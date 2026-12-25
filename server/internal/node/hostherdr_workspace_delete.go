@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
@@ -26,22 +25,23 @@ type herdrWorkspaceDeletion struct {
 	common    string
 }
 
-func (n *Node) inspectHerdrDeletion(ctx context.Context, id string, closeOnly bool) (*composerDeletion, int, error) {
+func (n *Node) inspectHerdrDeletion(ctx context.Context, id string, closeOnly bool) (*herdrWorkspaceDeletion, localws.WorktreeDeleteSnapshot, error) {
+	var zero localws.WorktreeDeleteSnapshot
 	h, err := n.hostOfKind(host.Herdr)
 	if err != nil {
-		return nil, 0, err
+		return nil, zero, err
 	}
 	hh, ok := h.(*herdrHost)
 	if !ok {
-		return nil, 0, localws.WorktreeUnsupported(host.Herdr)
+		return nil, zero, localws.WorktreeUnsupported(host.Herdr)
 	}
 	route, err := hh.Target(ctx, id)
 	if err != nil {
-		return nil, 0, err
+		return nil, zero, err
 	}
 	layout, err := hh.Snapshot(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, zero, err
 	}
 	var spaces []host.Space
 	var panes []string
@@ -58,7 +58,7 @@ func (n *Node) inspectHerdrDeletion(ctx context.Context, id string, closeOnly bo
 		}
 	}
 	if len(spaces) != 1 {
-		return nil, 0, composerError(ctx, "preview_stale")
+		return nil, zero, localws.ComposerError(ctx, "preview_stale")
 	}
 	slices.Sort(panes)
 	if real := n.sessionWorkspaceCwd(spaces[0].Cwd); real != "" {
@@ -69,40 +69,37 @@ func (n *Node) inspectHerdrDeletion(ctx context.Context, id string, closeOnly bo
 		// The CLI can reach servers whose socket is unavailable to this client.
 		target.socket, _ = os.Stat(route.Client().Socket)
 	}
-	entry := &composerDeletion{node: n, herdr: target, created: time.Now()}
 	if closeOnly {
-		return entry, 0, nil
+		return target, zero, nil
 	}
 	path := target.workspace.Cwd
 	if !filepath.IsAbs(path) {
-		return nil, 0, composerError(ctx, "identity_unavailable")
+		return nil, zero, localws.ComposerError(ctx, "identity_unavailable")
 	}
 	if err := n.localWorkspace().GuardBackendDeletion(path); err != nil {
-		return nil, 0, err
+		return nil, zero, err
 	}
 	top, err := git(ctx, path, "rev-parse", "--show-toplevel")
 	if err != nil || realPath(strings.TrimSpace(top)) != realPath(path) {
-		return nil, 0, composerError(ctx, "main_checkout")
+		return nil, zero, localws.ComposerError(ctx, "main_checkout")
 	}
-	inspected, dirty, err := inspectWorktreeDeletion(ctx, path, false)
+	snap, err := localws.InspectWorktreeDeletion(ctx, path, false)
 	if err != nil {
-		return nil, 0, err
+		return nil, zero, err
 	}
 	branch, err := git(ctx, path, "branch", "--show-current")
 	if err != nil {
-		return nil, 0, err
+		return nil, zero, err
 	}
 	target.branch = strings.TrimSpace(branch)
 	target.common, err = localws.AbsGit(ctx, path, "--git-common-dir")
 	if err != nil {
-		return nil, 0, err
+		return nil, zero, err
 	}
-	inspected.node, inspected.herdr = n, target
-	return inspected, dirty, nil
+	return target, snap, nil
 }
 
-func sameHerdrDeletion(a, b *composerDeletion) bool {
-	x, y := a.herdr, b.herdr
+func sameHerdrDeletion(x *herdrWorkspaceDeletion, xSnap localws.WorktreeDeleteSnapshot, y *herdrWorkspaceDeletion, ySnap localws.WorktreeDeleteSnapshot) bool {
 	if x == nil || y == nil || x.workspace.ID != y.workspace.ID || x.workspace.Cwd != y.workspace.Cwd ||
 		x.route.Client().Socket != y.route.Client().Socket || x.route.SessionName() != y.route.SessionName() || x.panes != y.panes ||
 		x.closeOnly != y.closeOnly || x.branch != y.branch || x.common != y.common {
@@ -111,7 +108,7 @@ func sameHerdrDeletion(a, b *composerDeletion) bool {
 	if x.socket != nil && (y.socket == nil || !os.SameFile(x.socket, y.socket)) {
 		return false
 	}
-	if !x.closeOnly && (!os.SameFile(a.pathInfo, b.pathInfo) || !os.SameFile(a.gitInfo, b.gitInfo) || a.dirtyState != b.dirtyState) {
+	if !x.closeOnly && !xSnap.SameCheckout(ySnap) {
 		return false
 	}
 	return true
@@ -119,98 +116,86 @@ func sameHerdrDeletion(a, b *composerDeletion) bool {
 
 func (n *Node) herdrWorktreeDelete(ctx context.Context, id string, in workspaceDeletionInput) (any, error) {
 	if in.CloseOnly && (in.Force || in.DeleteBranch) {
-		return nil, composerError(ctx, "folder_branch")
+		return nil, localws.ComposerError(ctx, "folder_branch")
 	}
-	var prior *composerDeletion
+	ws := n.localWorkspace()
+	var prior *localws.DeletePreviewEntry
+	var priorTarget *herdrWorkspaceDeletion
 	if !in.Preview {
-		composerDeletions.Lock()
-		prior = composerDeletions.previews[in.Token]
-		if prior == nil || prior.node != n || prior.herdr == nil || prior.herdr.workspace.ID != id ||
-			prior.herdr.closeOnly != in.CloseOnly || time.Since(prior.created) > 24*time.Hour {
-			composerDeletions.Unlock()
-			return nil, composerError(ctx, "preview_required")
+		var owned, revoked, dispatched bool
+		var err error
+		prior, owned, revoked, dispatched, err = ws.CheckHerdrDeletePreview(ctx, in.Token, in.Requester, in.RevokePreview, func(payload any) bool {
+			target, ok := payload.(*herdrWorkspaceDeletion)
+			return ok && target != nil && target.workspace.ID == id && target.closeOnly == in.CloseOnly
+		})
+		if err != nil {
+			return nil, err
 		}
-		owned := prior.requester != "" && prior.requester == in.Requester
-		if in.RevokePreview && prior.requester != "" && !owned {
-			composerDeletions.Unlock()
-			return nil, composerError(ctx, "preview_required")
-		}
-		if in.RevokePreview && owned && !prior.dispatched {
-			prior.revoked = true
-		}
-		revoked, dispatched := prior.revoked, prior.dispatched
-		composerDeletions.Unlock()
+		priorTarget = prior.Payload().(*herdrWorkspaceDeletion)
 		if in.Reconcile {
 			if revoked && owned {
 				return proto.WorktreeDeleteResult{WorkspaceID: proto.PaneWorkspaceID(id), State: proto.WorktreeDeleteResultStatePreviewRevoked, RevokedPreviewToken: in.Token}, nil
 			}
-			observation := n.reconcileHerdrDeletion(ctx, prior)
+			observation := n.reconcileHerdrDeletion(ctx, priorTarget)
 			// A later confirmation may win the race. RevokePreview checks again under the dispatch lock.
 			observation.CanRevokePreview = owned && !dispatched && !revoked && observation.State == proto.WorktreeDeleteResultStatePresent
 			return observation, nil
 		}
 		if revoked {
-			return nil, composerError(ctx, "preview_stale")
+			return nil, localws.ComposerError(ctx, "preview_stale")
 		}
 		if dispatched {
-			return nil, composerError(ctx, "delete_dispatched")
+			return nil, localws.ComposerError(ctx, "delete_dispatched")
 		}
 	}
-	current, dirty, err := n.inspectHerdrDeletion(ctx, id, in.CloseOnly)
+	target, snap, err := n.inspectHerdrDeletion(ctx, id, in.CloseOnly)
 	if err != nil {
 		return nil, err
 	}
+	dirty := snap.Dirty()
 	if in.Preview {
+		requester := ""
 		if !in.CloseOnly {
-			current.requester = in.Requester
+			requester = in.Requester
 		}
-		token, err := rememberWorkspaceDeletion(current)
+		token, err := ws.RememberDeletePreview(snap, requester, target)
 		if err != nil {
 			return nil, err
 		}
 		return proto.WorktreeDeletePreview{WorkspaceID: proto.PaneWorkspaceID(id), Kind: proto.WorktreeDeletePreviewKindHerdr, HostID: "local",
-			Path: current.herdr.workspace.Cwd, Branch: current.herdr.branch, Dirty: dirty, Folder: in.CloseOnly, CloseOnly: in.CloseOnly,
+			Path: target.workspace.Cwd, Branch: target.branch, Dirty: dirty, Folder: in.CloseOnly, CloseOnly: in.CloseOnly,
 			PreviewToken: token}, nil
 	}
-	if time.Since(prior.created) > 10*time.Minute || !sameHerdrDeletion(prior, current) {
-		return nil, composerError(ctx, "preview_stale")
+	if !ws.PreviewFresh(prior) || !sameHerdrDeletion(priorTarget, prior.Snapshot(), target, snap) {
+		return nil, localws.ComposerError(ctx, "preview_stale")
 	}
 	if dirty > 0 && !in.Force {
-		return nil, composerError(ctx, "dirty")
+		return nil, localws.ComposerError(ctx, "dirty")
 	}
-	composerDeletions.Lock()
-	if prior.revoked {
-		composerDeletions.Unlock()
-		return nil, composerError(ctx, "preview_stale")
+	if err := ws.ClaimDeleteDispatch(ctx, prior); err != nil {
+		return nil, err
 	}
-	if prior.dispatched {
-		composerDeletions.Unlock()
-		return nil, composerError(ctx, "delete_dispatched")
-	}
-	prior.dispatched = true
-	composerDeletions.Unlock()
 
-	target := current.herdr
 	var seeded []string
 	if in.CloseOnly {
 		err = target.route.Client().WorkspaceClose(ctx, target.route.PaneID())
 	} else {
-		n.localWorkspace().HarvestWorktreeTargetCache(ctx, target.workspace.Cwd)
+		ws.HarvestWorktreeTargetCache(ctx, target.workspace.Cwd)
 		seeded = localws.PrepareSeededWorktreeRemoval(target.workspace.Cwd)
 		err = target.route.Client().WorktreeRemove(ctx, target.route.PaneID(), in.Force)
 	}
-	result := n.reconcileHerdrDeletion(ctx, prior)
+	result := n.reconcileHerdrDeletion(ctx, priorTarget)
 	if err != nil {
 		if result.Removed {
 			return result, nil
 		}
 		var native *herdr.Error
 		if errors.As(err, &native) && native.Code == "workspace_group_close_required" {
-			return nil, refusal("worktree_herdr_children", composerError(ctx, "herdr_children").Error(), nil)
+			return nil, refusal("worktree_herdr_children", localws.ComposerError(ctx, "herdr_children").Error(), nil)
 		}
 		if !in.CloseOnly && localws.RemoveSeededPaths(seeded) {
 			err = target.route.Client().WorktreeRemove(ctx, target.route.PaneID(), in.Force)
-			result = n.reconcileHerdrDeletion(ctx, prior)
+			result = n.reconcileHerdrDeletion(ctx, priorTarget)
 			if result.Removed {
 				return result, nil
 			}
@@ -220,7 +205,7 @@ func (n *Node) herdrWorktreeDelete(ctx context.Context, id string, in workspaceD
 		}
 	}
 	if result.Removed && !in.CloseOnly {
-		n.localWorkspace().PruneOrphanWorktreeCacheByCommon(ctx, target.common)
+		ws.PruneOrphanWorktreeCacheByCommon(ctx, target.common)
 		if in.DeleteBranch && target.branch != "" {
 			_, err = git(ctx, target.common, "branch", "-d", target.branch)
 			result.BranchDeleted = err == nil
@@ -230,8 +215,7 @@ func (n *Node) herdrWorktreeDelete(ctx context.Context, id string, in workspaceD
 	return result, nil
 }
 
-func (n *Node) reconcileHerdrDeletion(ctx context.Context, prior *composerDeletion) proto.WorktreeDeleteResult {
-	target := prior.herdr
+func (n *Node) reconcileHerdrDeletion(ctx context.Context, target *herdrWorkspaceDeletion) proto.WorktreeDeleteResult {
 	result := proto.WorktreeDeleteResult{WorkspaceID: proto.PaneWorkspaceID(target.workspace.ID), State: proto.WorktreeDeleteResultStateUnknown}
 	layout, err := target.host.Snapshot(ctx)
 	if err != nil || layout == nil {

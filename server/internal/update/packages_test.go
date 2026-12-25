@@ -115,3 +115,23 @@ func TestPublishPackagesDoesNotWriteThroughDirectoryPointer(t *testing.T) {
 		t.Fatalf("publisher-owned tree changed: %v, %v", files, err)
 	}
 }
+
+func TestPublishPackagesSandboxInit(t *testing.T) {
+	stage, dir := t.TempDir(), t.TempDir()
+	name := PackageName("persona-sandbox-init", "linux-arm64")
+	if err := os.WriteFile(filepath.Join(stage, name), []byte("init build"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	build := Build{Version: "v2", Number: 202612200000, Commit: "fixture"}
+	if err := PublishPackages(stage, dir, build, nil); err != nil {
+		t.Fatal(err)
+	}
+	var m Manifest
+	if ok, err := Load(filepath.Join(dir, PackageIndex), &m); err != nil || !ok {
+		t.Fatalf("index: %v %v", ok, err)
+	}
+	f, ok := m.HelperFile("persona-sandbox-init", "linux-arm64")
+	if !ok || f.Name != name || f.BinarySHA256 == "" || PackagePath(dir, name) == "" {
+		t.Fatalf("init package: %+v", f)
+	}
+}

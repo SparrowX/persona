@@ -2,6 +2,7 @@ package autofresh
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
@@ -17,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -50,11 +54,21 @@ func TestFailedCompactionRefusal(t *testing.T) {
 type recoveryStore struct {
 	*platformtest.MemStore
 	ports.LogicalSwitchStore
+	durablehistory.PageStore
 	pending      bool
 	unresolved   *db.ConversationInput
 	conversation *db.LogicalConversation
+	history      *db.ConversationHistory
+	items        []logwire.Item
 	// beforeSubmit runs at the last read a rotation makes before it submits its intent.
 	beforeSubmit func()
+}
+
+func (s *recoveryStore) ConversationHistory(context.Context, string, string) (*db.ConversationHistory, error) {
+	return s.history, nil
+}
+func (s *recoveryStore) ConversationItems(_ context.Context, _, _, _ string, _, _, _ int, _ bool) ([]logwire.Item, error) {
+	return s.items, nil
 }
 
 func (s *recoveryStore) LogicalConversation(context.Context, string, string) (*db.LogicalConversation, error) {
@@ -89,6 +103,13 @@ func (recoveryModels) AdmissionLauncherGroups(context.Context) ([]models.Launche
 }
 func (recoveryModels) SavedLauncher(context.Context) (string, bool)      { return "", false }
 func (recoveryModels) DeviceList(context.Context) []assistantwire.Device { return nil }
+func (recoveryModels) Lang(context.Context) i18n.Lang                    { return i18n.Lang("en") }
+func (recoveryModels) Settings(context.Context) models.SettingsView      { return models.SettingsView{} }
+func (recoveryModels) Logf(string, ...any)                               {}
+func (recoveryModels) SameConversationMachine(_, a, b string) bool       { return a == b }
+func (m recoveryModels) LogicalPickConversation(context.Context, string, string) (*db.LogicalConversation, error) {
+	return m.store.conversation, nil
+}
 
 func (h *fakeHost) Convswitch() *convswitch.Component                         { return h.switches }
 func (h *fakeHost) Models() *models.Component                                 { return h.models }
@@ -474,4 +495,186 @@ func TestRotationSettlementOnlyAfterCommit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAutoFreshSkipsSupervisionModelFromHistoryAndDedicatedBinding(t *testing.T) {
+	t.Run("durable history ending in supervision turn recovers owner model", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := recoveryFixture(t)
+			now := time.Now()
+			row := failedSession(now, "context_length_exceeded")
+			row.Launcher, row.Model = "agy", "gemini-helium-high"
+			tail := 4
+			h.store.history = &db.ConversationHistory{History: "h1", TailSeq: &tail}
+			h.store.items = []logwire.Item{
+				{Item: proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: "normal"}},
+				{Item: proto.Item{Seq: 2, Role: "assistant", Kind: proto.KindText, Model: "gemini-4-neon-xhigh"}},
+				{Item: proto.Item{Seq: 3, Role: "user", Kind: proto.KindText, Text: "check", Source: &proto.MessageSource{Kind: proto.SourceSupervision}}},
+				{Item: proto.Item{Seq: 4, Role: "assistant", Kind: proto.KindText, Model: "gemini-helium-high", SupervisionUser: true}},
+			}
+			h.SetSessions("box", row)
+			New(h).ObserveCompactions("box", []proto.Session{row})
+			synctest.Wait()
+			if len(h.attempts) != 1 || h.attempts[0].Model != "gemini-4-neon-xhigh" {
+				t.Fatalf("autofresh inherited supervision model instead of owner model: %+v", h.attempts)
+			}
+		})
+	})
+
+	t.Run("dedicated supervision binding on unpicked leader falls back to assistant default with FollowsDefault", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := recoveryFixture(t)
+			now := time.Now()
+			h.roles = Roles{leaders: []string{"chat"}}
+			if err := h.models.SaveModel(t.Context(), "assistant", models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.models.SaveModel(t.Context(), models.PurposeSupervise, models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-helium-high", Effort: "high"}}); err != nil {
+				t.Fatal(err)
+			}
+			row := failedSession(now, "context_length_exceeded")
+			row.Launcher, row.Model = "agy", "gemini-helium-high"
+			h.SetSessions("box", row)
+			New(h).ObserveCompactions("box", []proto.Session{row})
+			synctest.Wait()
+			if len(h.attempts) != 1 || h.attempts[0].Model != "gemini-4-neon-xhigh" || h.attempts[0].Effort != "xhigh" || !h.attempts[0].FollowsDefault {
+				t.Fatalf("autofresh failed to fall back to default execution: %+v", h.attempts)
+			}
+		})
+	})
+
+	t.Run("default-following leader with older history and trailing supervision keeps FollowsDefault instead of pinning old model", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := recoveryFixture(t)
+			now := time.Now()
+			h.roles = Roles{leaders: []string{"chat"}}
+			if err := h.models.SaveModel(t.Context(), "assistant", models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"}}); err != nil {
+				t.Fatal(err)
+			}
+			row := failedSession(now, "context_length_exceeded")
+			row.Launcher, row.Model = "agy", "gemini-helium-high"
+			tail := 4
+			h.store.history = &db.ConversationHistory{History: "h1", TailSeq: &tail}
+			h.store.items = []logwire.Item{
+				{Item: proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: "old turn"}},
+				{Item: proto.Item{Seq: 2, Role: "assistant", Kind: proto.KindText, Model: "gemini-old-default"}},
+				{Item: proto.Item{Seq: 3, Role: "user", Kind: proto.KindText, Text: "check", Source: &proto.MessageSource{Kind: proto.SourceSupervision}}},
+				{Item: proto.Item{Seq: 4, Role: "assistant", Kind: proto.KindText, Model: "gemini-helium-high", SupervisionUser: true}},
+			}
+			h.SetSessions("box", row)
+			New(h).ObserveCompactions("box", []proto.Session{row})
+			synctest.Wait()
+			if len(h.attempts) != 1 || h.attempts[0].Model != "gemini-4-neon-xhigh" || h.attempts[0].Effort != "xhigh" || !h.attempts[0].FollowsDefault {
+				t.Fatalf("default-following leader pinned old model instead of FollowsDefault: %+v", h.attempts)
+			}
+		})
+	})
+
+	t.Run("dedicated supervision binding matches effort-suffix variant and fallback bindings", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := recoveryFixture(t)
+			now := time.Now()
+			h.roles = Roles{leaders: []string{"chat"}}
+			if err := h.models.SaveModel(t.Context(), "assistant", models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"}}); err != nil {
+				t.Fatal(err)
+			}
+			// Configured without -high suffix; row.Model reports gemini-4-helium-high.
+			if err := h.models.SaveModel(t.Context(), models.PurposeSupervise, models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-4-helium"}}); err != nil {
+				t.Fatal(err)
+			}
+			row := failedSession(now, "context_length_exceeded")
+			row.Launcher, row.Model = "agy", "gemini-4-helium-high"
+			h.SetSessions("box", row)
+			New(h).ObserveCompactions("box", []proto.Session{row})
+			synctest.Wait()
+			if len(h.attempts) != 1 || h.attempts[0].Model != "gemini-4-neon-xhigh" || !h.attempts[0].FollowsDefault {
+				t.Fatalf("dedicated supervision variant match failed: %+v", h.attempts)
+			}
+		})
+	})
+
+	t.Run("default-following session with non-nil empty RequestedModel does not bypass supervision guard", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := recoveryFixture(t)
+			now := time.Now()
+			h.roles = Roles{leaders: []string{"chat"}}
+			if err := h.models.SaveModel(t.Context(), "assistant", models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.models.SaveModel(t.Context(), models.PurposeSupervise, models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-helium-high", Effort: "high"}}); err != nil {
+				t.Fatal(err)
+			}
+			row := failedSession(now, "context_length_exceeded")
+			row.Launcher, row.Model = "agy", "gemini-helium-high"
+			row.RequestedModel = new("")
+			h.SetSessions("box", row)
+			New(h).ObserveCompactions("box", []proto.Session{row})
+			synctest.Wait()
+			if len(h.attempts) != 1 || h.attempts[0].Model != "gemini-4-neon-xhigh" || h.attempts[0].Effort != "xhigh" || !h.attempts[0].FollowsDefault {
+				t.Fatalf("empty non-nil RequestedModel bypassed supervision guard: %+v", h.attempts)
+			}
+		})
+	})
+
+	t.Run("explicit non-empty RequestedModel is preserved", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := recoveryFixture(t)
+			now := time.Now()
+			h.roles = Roles{leaders: []string{"chat"}}
+			if err := h.models.SaveModel(t.Context(), "assistant", models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.models.SaveModel(t.Context(), models.PurposeSupervise, models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-helium-high", Effort: "high"}}); err != nil {
+				t.Fatal(err)
+			}
+			row := failedSession(now, "context_length_exceeded")
+			row.Launcher, row.Model = "agy", "gemini-helium-high"
+			row.RequestedModel = new("gemini-helium-high")
+			h.SetSessions("box", row)
+			New(h).ObserveCompactions("box", []proto.Session{row})
+			synctest.Wait()
+			if len(h.attempts) != 1 || h.attempts[0].Model != "gemini-helium-high" || h.attempts[0].FollowsDefault {
+				t.Fatalf("explicit RequestedModel was unexpectedly overridden: %+v", h.attempts)
+			}
+		})
+	})
+
+	t.Run("empty durable history probes physical tail when dedicated supervision binding was already cleared", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := recoveryFixture(t)
+			now := time.Now()
+			h.roles = Roles{leaders: []string{"chat"}}
+			if err := h.models.SaveModel(t.Context(), "assistant", models.ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"}}); err != nil {
+				t.Fatal(err)
+			}
+			h.history = logicalhistory.New(autoFreshPhysicalHistoryHost{page: durablehistory.Page{Items: []proto.Item{
+				{Seq: 1, Role: "user", Kind: proto.KindText, Text: "normal"},
+				{Seq: 2, Role: "assistant", Kind: proto.KindText, Model: "gemini-4-neon-xhigh"},
+				{Seq: 3, Role: "user", Kind: proto.KindText, Text: "check", Source: &proto.MessageSource{Kind: proto.SourceSupervision}},
+				{Seq: 4, Role: "assistant", Kind: proto.KindText, Model: "gemini-helium-high", SupervisionUser: true},
+			}}}, nil)
+			row := failedSession(now, "context_length_exceeded")
+			row.Launcher, row.Model = "agy", "gemini-helium-high"
+			row.RequestedModel = new("")
+			h.SetSessions("box", row)
+			New(h).ObserveCompactions("box", []proto.Session{row})
+			synctest.Wait()
+			if len(h.attempts) != 1 || h.attempts[0].Model != "gemini-4-neon-xhigh" || h.attempts[0].Effort != "xhigh" || !h.attempts[0].FollowsDefault {
+				t.Fatalf("physical tail probe failed to recover default execution: %+v", h.attempts)
+			}
+		})
+	})
+}
+
+type autoFreshPhysicalHistoryHost struct {
+	logicalhistory.Host
+	page durablehistory.Page
+}
+
+func (autoFreshPhysicalHistoryHost) HistoryAnswer(context.Context, string, string, json.RawMessage) (json.RawMessage, bool, error) {
+	return nil, false, nil
+}
+
+func (h autoFreshPhysicalHistoryHost) ReadPhysical(context.Context, string, string, any) (json.RawMessage, error) {
+	return json.Marshal(h.page)
 }

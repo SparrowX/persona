@@ -287,6 +287,119 @@ func TestSummaryShowsTheRecordedExternalWait(t *testing.T) {
 	}
 }
 
+// Summary forwards TodoWait.Since onto CoreTaskWait.Since (UTC-normalized) for parked, runtime, usage-limit, and
+// run-wait rows, and omits "since" on the wire when the wait start is unknown.
+func TestSummaryProjectsWaitSince(t *testing.T) {
+	startedCST := time.Date(2026, 12, 24, 17, 15, 0, 0, time.FixedZone("CST", 8*3600))
+	startedUTC := startedCST.UTC()
+	now := startedUTC.Add(2 * time.Hour)
+	wakeAt := now.Add(time.Hour)
+	until := now.Add(24 * time.Hour)
+	linked := []todoview.Agent{{MachineID: "box", SessionID: "s1"}}
+
+	for _, tc := range []struct {
+		name      string
+		facts     todoview.Facts
+		wantKind  assistantwire.TaskWaitKind
+		wantSince time.Time
+	}{
+		{
+			name: "parked wait carries review start",
+			facts: todoview.Facts{
+				ID: "todo_parked", Title: "Wait on vendor", CreatedAt: startedUTC.Add(-time.Hour), UpdatedAt: now,
+				Supervision: &todoview.Supervision{
+					Supervisor: "main", State: "parked",
+					Parked:  &todoview.Parked{Reason: "Vendor review", WaitingOn: "external_event", Until: until},
+					Reviews: []todoview.Review{{At: startedCST, Verdict: "parked"}},
+				},
+			},
+			wantKind: assistantwire.TaskWaitKindExternal, wantSince: startedUTC,
+		},
+		{
+			name: "runtime wait carries normalized UTC start",
+			facts: todoview.Facts{
+				ID: "todo_runtime", Title: "Deploy check", CreatedAt: startedUTC.Add(-time.Hour), UpdatedAt: now,
+				Phase: assistantwire.TaskPhaseWaiting, RuntimeAt: startedCST,
+				WaitState: &assistantwire.TaskWaitState{
+					WaitingOn: assistantwire.WaitExternal,
+					Target:    assistantwire.TaskWaitTarget{Ref: "staging deploy"},
+					Reason:    "Waiting on deploy",
+					Until:     until,
+				},
+			},
+			wantKind: assistantwire.TaskWaitKindExternal, wantSince: startedUTC,
+		},
+		{
+			name: "usage limit wait carries session state start",
+			facts: todoview.Facts{
+				ID: "todo_limit", Title: "Batch job", CreatedAt: startedUTC.Add(-time.Hour), UpdatedAt: now,
+				Agents: linked,
+				Sessions: []proto.Session{{
+					MachineID: "box", SessionID: "s1", State: proto.StateIdle, Status: proto.StatusIdle,
+					StateSince: startedCST, UpdatedAt: startedCST,
+					TurnError: "usage limit reached", TurnErrorKind: proto.TurnErrorUsageLimit,
+					Work: &proto.WorkState{WakeAt: wakeAt},
+				}},
+			},
+			wantKind: assistantwire.TaskWaitKindUsageLimit, wantSince: startedUTC,
+		},
+		{
+			name: "run wait carries session state start",
+			facts: todoview.Facts{
+				ID: "todo_agent_wait", Title: "Cross-check", CreatedAt: startedUTC.Add(-time.Hour), UpdatedAt: now,
+				Agents: linked,
+				Sessions: []proto.Session{{
+					MachineID: "box", SessionID: "s1", State: proto.StateIdle, Status: proto.StatusIdle,
+					StateSince: startedCST, UpdatedAt: startedCST,
+					Work: &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitAgent, Wait: "Waiting on peer agent"},
+				}},
+			},
+			wantKind: assistantwire.TaskWaitKindAgent, wantSince: startedUTC,
+		},
+		{
+			name: "wait without recorded start omits since",
+			facts: todoview.Facts{
+				ID: "todo_no_since", Title: "Release check", CreatedAt: startedUTC.Add(-time.Hour), UpdatedAt: now,
+				WaitingKind: "external", WaitingOn: "the deploy",
+			},
+			wantKind: assistantwire.TaskWaitKindExternal,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Summary("assistant", &tc.facts, todoview.View(tc.facts, now), todoview.Wait(tc.facts, now), false)
+			if got.Phase != assistantwire.CoreTaskPhaseWaiting || got.Wait == nil {
+				t.Fatalf("phase = %q wait = %+v, want waiting with non-nil wait", got.Phase, got.Wait)
+			}
+			if got.Wait.Kind != tc.wantKind {
+				t.Fatalf("wait.kind = %q, want %q", got.Wait.Kind, tc.wantKind)
+			}
+			raw, err := json.Marshal(got.Wait)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire map[string]any
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantSince.IsZero() {
+				if !got.Wait.Since.IsZero() {
+					t.Fatalf("wait.since = %v, want zero", got.Wait.Since)
+				}
+				if _, ok := wire["since"]; ok {
+					t.Fatalf("wire wait should omit since when zero, got %s", raw)
+				}
+				return
+			}
+			if !got.Wait.Since.Equal(tc.wantSince) || got.Wait.Since.Location() != time.UTC {
+				t.Fatalf("wait.since = %v (%v), want %v UTC", got.Wait.Since, got.Wait.Since.Location(), tc.wantSince)
+			}
+			if wire["since"] != tc.wantSince.Format(time.RFC3339) {
+				t.Fatalf("wire wait.since = %v, want %s (raw %s)", wire["since"], tc.wantSince.Format(time.RFC3339), raw)
+			}
+		})
+	}
+}
+
 // The additive scalar fields carry the same objective facts the rich To-dos read exposes, so consumers can migrate
 // off /todos without a lossy projection (#34278, Plan C).
 func TestSummaryProjectsAdditiveFields(t *testing.T) {
@@ -297,6 +410,7 @@ func TestSummaryProjectsAdditiveFields(t *testing.T) {
 	facts := todoview.Facts{
 		ID: "todo_x", Title: "Ship it", CreatedAt: created, DoneAt: &done, CancelledAt: &cancelled, DueAt: &due,
 		Project: "proj-backend", EffectiveDirectionID: "dir_growth", EffectiveDirectionName: "Growth",
+		Origin: "conv-main", Supervision: &todoview.Supervision{Supervisor: "dir_growth", State: "working"},
 		Ask: &todoview.Ask{Question: "Approve?"}, Quiet: true, Priority: "high",
 	}
 	got := Summary("assistant", &facts, assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseNeedsYou}, nil, false)
@@ -308,6 +422,9 @@ func TestSummaryProjectsAdditiveFields(t *testing.T) {
 	}
 	if got.Project != "proj-backend" || got.EffectiveDirectionID != wireids.ConversationID("dir_growth") || got.EffectiveDirectionName != "Growth" {
 		t.Errorf("labels = project %q dir %q (%T) name %q", got.Project, got.EffectiveDirectionID, got.EffectiveDirectionID, got.EffectiveDirectionName)
+	}
+	if got.Origin != wireids.ConversationID("conv-main") || got.Supervisor != wireids.ConversationID("dir_growth") {
+		t.Errorf("attribution = origin %q supervisor %q", got.Origin, got.Supervisor)
 	}
 	if !got.AskPending {
 		t.Error("ask_pending = false, want true when facts carry an open ask")
@@ -331,7 +448,8 @@ func TestSummaryProjectsAdditiveFields(t *testing.T) {
 		"created_at": "2026-12-01T08:00:00Z", "done_at": done.Format(time.RFC3339),
 		"cancelled_at": cancelled.Format(time.RFC3339), "due_at": due.Format(time.RFC3339),
 		"project": "proj-backend", "effective_direction_id": "dir_growth",
-		"effective_direction_name": "Growth", "ask_pending": true, "quiet": true, "priority": "high",
+		"effective_direction_name": "Growth", "origin": "conv-main", "supervisor": "dir_growth",
+		"ask_pending": true, "quiet": true, "priority": "high",
 	} {
 		if wire[key] != want {
 			t.Errorf("wire[%q] = %v, want %v", key, wire[key], want)
@@ -346,7 +464,7 @@ func TestSummaryOmitsEmptyAdditiveFields(t *testing.T) {
 	if !got.CreatedAt.IsZero() || !got.DoneAt.IsZero() || !got.CancelledAt.IsZero() || !got.DueAt.IsZero() {
 		t.Fatalf("optional times should be zero: %+v", got)
 	}
-	if got.Project != "" || got.EffectiveDirectionID != "" || got.EffectiveDirectionName != "" || got.AskPending || got.Quiet || got.Priority != "" {
+	if got.Project != "" || got.EffectiveDirectionID != "" || got.EffectiveDirectionName != "" || got.Origin != "" || got.Supervisor != "" || got.AskPending || got.Quiet || got.Priority != "" {
 		t.Fatalf("optional scalars should be empty: %+v", got)
 	}
 	raw, err := json.Marshal(got)
@@ -357,10 +475,29 @@ func TestSummaryOmitsEmptyAdditiveFields(t *testing.T) {
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"created_at", "done_at", "cancelled_at", "due_at", "project", "effective_direction_id", "effective_direction_name", "ask_pending", "quiet", "priority"} {
+	for _, key := range []string{"created_at", "done_at", "cancelled_at", "due_at", "project", "effective_direction_id", "effective_direction_name", "origin", "supervisor", "ask_pending", "quiet", "priority"} {
 		if _, ok := wire[key]; ok {
 			t.Errorf("wire should omit %q, got %v", key, wire[key])
 		}
+	}
+}
+
+// Origin and supervisor carry the task's conversation attribution on the narrow summary, so a conversation
+// outside the main chat or a direction can still place its pipelines without a detail read. A task without either
+// keeps both fields absent, and WithoutEffectiveDirections leaves them as attribution rather than direction labels.
+func TestSummaryProjectsConversationAttribution(t *testing.T) {
+	directed := todoview.Facts{ID: "todo_a", Title: "Draft", Origin: "conv-side", EffectiveDirectionID: "dir-a"}
+	got := Summary("assistant", &directed, assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWorking}, nil, false)
+	if got.Origin != wireids.ConversationID("conv-side") || got.Supervisor != "" {
+		t.Errorf("origin/supervisor = %q/%q, want conv-side/empty", got.Origin, got.Supervisor)
+	}
+	if got.EffectiveDirectionID != wireids.ConversationID("dir-a") {
+		t.Errorf("effective_direction_id = %q, want dir-a", got.EffectiveDirectionID)
+	}
+	supervised := todoview.Facts{ID: "todo_b", Title: "Review", Supervision: &todoview.Supervision{Supervisor: "conv-lead", State: "working"}}
+	got = Summary("assistant", &supervised, assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWorking}, nil, false)
+	if got.Supervisor != wireids.ConversationID("conv-lead") || got.Origin != "" {
+		t.Errorf("origin/supervisor = %q/%q, want empty/conv-lead", got.Origin, got.Supervisor)
 	}
 }
 
@@ -625,6 +762,10 @@ func TestFingerprintCoversAdditiveFields(t *testing.T) {
 	withParent.PartOf = "todo_parent"
 	withWorking := base
 	withWorking.Working = &assistantwire.CoreTaskWorking{Reason: assistantwire.CoreTaskWorkingReasonStarting}
+	waitingBase := Summary("assistant", &todoview.Facts{ID: "todo_z", Title: "T"}, assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWaiting},
+		&assistantwire.TodoWait{Kind: assistantwire.TodoWaitKindExternalEvent}, false)
+	withWaitSince := waitingBase
+	withWaitSince.Wait = &assistantwire.CoreTaskWait{Kind: assistantwire.TaskWaitKindExternal, Since: time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)}
 	if Fingerprint(base) == Fingerprint(withProject) {
 		t.Error("fingerprint unchanged when project changes")
 	}
@@ -645,6 +786,9 @@ func TestFingerprintCoversAdditiveFields(t *testing.T) {
 	}
 	if Fingerprint(base) == Fingerprint(withWorking) {
 		t.Error("fingerprint unchanged when working changes")
+	}
+	if Fingerprint(waitingBase) == Fingerprint(withWaitSince) {
+		t.Error("fingerprint unchanged when wait.since changes")
 	}
 	if Fingerprint(base) != Fingerprint(base) {
 		t.Error("fingerprint is not deterministic")

@@ -1,0 +1,20 @@
+area	file	symbol	meaning
+preview-resolve	internal/assistant/task/permconfirm/policy.go	func EvaluateResolvedPermission	classifies a preview row as ready, unverified or unsupported
+preview-revision	internal/assistant/task/permconfirm/policy.go	func Revision\(	canonical preview revision token
+owner-confirmable	internal/assistant/task/permconfirm/owner_confirm.go	func OwnerConfirmable	only an unverified agent_unknown row on a resolved target may be confirmed
+owner-confirm	internal/assistant/task/permconfirm/owner_confirm.go	func ownerConfirms	owner confirmation must carry the same revision of a confirmable row
+mark-owner-confirmed	internal/assistant/task/permconfirm/owner_confirm.go	func MarkOwnerConfirmed	marks the submitted rows the owner confirmed
+plan-review	internal/assistant/task/permconfirm/plan_review.go	func BuildPlanReview	builds the fresh previews plus ready/blocked counts
+confirmed-review	internal/assistant/task/permconfirm/policy.go	func CheckConfirmedReview	refuses a drifted submitted preview fail-closed
+conflict-review	internal/assistant/task/permconfirm/policy.go	func ConflictReview	extracts the fresh review for the permission-preview conflict response
+confirm-plan-tasks	internal/assistant/task/permconfirm/apply.go	func ConfirmPlanTasks	applies confirmed previews and defers unconfirmed rows
+start-preconditions	internal/assistant/task/permconfirm/policy.go	func CheckStartPreconditions	refuses deferred, missing-revision or mismatched starts
+validate-task-start	internal/assistant/task/permconfirm/policy.go	func ValidateTaskPermissionStart	validates the applied preview revision, target and mode
+launch-params	internal/assistant/task/permconfirm/policy.go	func CheckLaunchParams	pins the applied cwd and permission mode
+execution-offer	internal/assistant/task/permconfirm/policy.go	func BuildExecutionOffer	derives the execution offer revision from the preview revision
+execution-mode	internal/assistant/task/permconfirm/policy.go	func CheckExecutionMode	refuses stale, by-default and non-granting execution answers
+execution-changed	internal/assistant/task/permconfirm/context.go	var ErrExecutionPermissionChanged	the single fail-closed permission change refusal
+apply-provenance	internal/assistant/task/permconfirm/context.go	func ApplyDecisionProvenance	records the verified execution grant on the decision row
+replay-mode	internal/assistant/task/permconfirm/context.go	func CheckReplayExecutionMode	refuses a replay that asks for a different execution mode
+execution-grant	internal/assistant/task/permconfirm/policy.go	func ValidateExecutionGrant	validates a continuation against the recorded owner decision grant
+execution-start	internal/assistant/task/permconfirm/policy.go	func ValidateExecutionStart	validates a continuation launch against the recorded owner decision grant

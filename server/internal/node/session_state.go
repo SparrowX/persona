@@ -29,6 +29,7 @@ type stateFile struct {
 	// and switchShare.drain releases switchShare.mu before adoptSwitch takes it.
 	persistMu             sync.Mutex
 	mu                    sync.Mutex
+	visitorNotes          sync.Mutex              // noteVisitorProcesses alone, before the others
 	Sessions              map[string]sessionState `json:"sessions"`
 	olderStarts           map[string]bool
 	startAliases          map[string]string
@@ -39,10 +40,11 @@ type stateFile struct {
 	// list and the runtime host's events ask once per session: a scan of every record per call made those O(records x
 	// sessions) under mu (#31687). Built by the first lookup; storeLocked and dropLocked set it to nil (rebuild) when a
 	// write changes or removes a record's GuestRoomID, which only meeting rooms have.
-	guestRooms   map[string]string
-	pendingTaint nodekit.PendingTaintBook
-	persist      func(id string, v sessionState)
-	onDelete     func(id string)
+	guestRooms      map[string]string
+	pendingTaint    nodekit.PendingTaintBook
+	pendingBoundary nodekit.PendingBoundaryBook
+	persist         func(id string, v sessionState)
+	onDelete        func(id string)
 	// loading: the hub's copy has yet to come (Serve opens it before loadState runs, which closes it). Until then a
 	// session missing from Sessions may still be Persona's. Nil once loaded.
 	loading chan struct{}
@@ -152,6 +154,7 @@ type sessionState struct {
 	// precedence.
 	// PlanThen: the mode this session, started in plan mode, goes on in once its plan is approved (planthen.go).
 	PlanThen         string `json:"plan_then,omitempty"`
+	PlanSelfEntered  bool   `json:"plan_self_entered,omitempty"`
 	DispatchReadonly bool   `json:"dispatch_readonly,omitempty"` // hub-resolved readonly capability; survives resume/switch
 	AppMode          string `json:"app_mode,omitempty"`
 	AppModeExplicit  bool   `json:"app_mode_explicit,omitempty"`
@@ -251,11 +254,17 @@ type sessionState struct {
 	InheritedTitle string `json:"inherited_title,omitempty"`
 	// PendingRewindAnchor, PendingRewindCutUUID, and PendingRewindReset persist an assistant conversation
 	// rewind until the next user message opens the replacement branch (assistant_rewind.go, #18238).
-	PendingRewindAnchor  string              `json:"pending_rewind_anchor,omitempty"`
-	PendingRewindCutUUID string              `json:"pending_rewind_cut_uuid,omitempty"`
-	PendingRewindReset   bool                `json:"pending_rewind_reset,omitempty"`
-	ContentTaint         *proto.ContentTaint `json:"content_taint,omitzero"`
-	contentTaintCleared  bool                `json:"-"`
+	PendingRewindAnchor  string `json:"pending_rewind_anchor,omitempty"`
+	PendingRewindCutUUID string `json:"pending_rewind_cut_uuid,omitempty"`
+	PendingRewindReset   bool   `json:"pending_rewind_reset,omitempty"`
+	// PendingRewindCut is what a rewind waiting for its next message left out; RewindCuts the ones already followed by one
+	// whose transcript does not show it by itself (transcript/rewind_point.go).
+	PendingRewindCut    *assistantwire.RewindCut   `json:"pending_rewind_cut,omitempty"`
+	RewindCuts          []assistantwire.RewindCut  `json:"rewind_cuts,omitempty"`
+	RewindHeld          []assistantwire.RewindHeld `json:"rewind_held,omitempty"` // go in again before anything newer (sendHeld)
+	ContentTaint        *proto.ContentTaint        `json:"content_taint,omitzero"`
+	BoundaryConstraints *proto.BoundaryConstraints `json:"boundary_constraints,omitempty"`
+	contentTaintCleared bool                       `json:"-"`
 }
 
 func newState() *stateFile { return &stateFile{Sessions: map[string]sessionState{}} }
@@ -319,7 +328,7 @@ func (s *stateFile) merge(m map[string]sessionState) {
 					s.revokedGuestRooms[revRoomID] = revokedGuest{kind: cmp.Or(specificGuestKind(prevRoom.kind, effKind), guestMeeting), cwd: cmp.Or(prevRoom.cwd, strings.TrimSpace(v.Cwd))}
 				}
 			}
-			if s.pendingTaint.Reconcile(id, &v.ContentTaint, &v.contentTaintCleared) {
+			if s.pendingTaint.Reconcile(id, &v.ContentTaint, &v.contentTaintCleared) || s.pendingBoundary.Reconcile(id, &v.BoundaryConstraints) {
 				overrides = append(overrides, pendingWrite{id: id, v: v})
 			}
 			s.storeLocked(id, v)
@@ -345,7 +354,7 @@ func (s *stateFile) merge(m map[string]sessionState) {
 			if cur.TodoCreationID == "" {
 				cur.TodoCreationID = v.TodoCreationID
 			}
-			cur.DispatchReadonly = cur.DispatchReadonly || v.DispatchReadonly
+			cur.DispatchReadonly, cur.BoundaryConstraints = cur.DispatchReadonly || v.DispatchReadonly, proto.MergeBoundaryConstraints(cur.BoundaryConstraints, v.BoundaryConstraints)
 			if v.RuntimeAssistant && cur.Pane == "" {
 				cur.RuntimeAssistant = true
 			}
@@ -377,7 +386,7 @@ func (s *stateFile) merge(m map[string]sessionState) {
 				cur.RevokedGuestRoomID = cmp.Or(cur.RevokedGuestRoomID, v.RevokedGuestRoomID)
 			}
 			cur.RemoteAgent = cur.RemoteAgent || v.RemoteAgent
-			if s.pendingTaint.Reconcile(id, &cur.ContentTaint, &cur.contentTaintCleared) {
+			if s.pendingTaint.Reconcile(id, &cur.ContentTaint, &cur.contentTaintCleared) || s.pendingBoundary.Reconcile(id, &cur.BoundaryConstraints) {
 				overrides = append(overrides, pendingWrite{id: id, v: cur})
 			}
 			s.storeLocked(id, cur)
@@ -410,7 +419,49 @@ func (v *sessionState) keepLaunchMetadata(previous sessionState) {
 	if !v.contentTaintCleared {
 		v.ContentTaint = proto.MergeContentTaint(v.ContentTaint, previous.ContentTaint)
 	}
+	v.BoundaryConstraints = proto.MergeBoundaryConstraints(v.BoundaryConstraints, previous.BoundaryConstraints)
 	nodekit.PreserveRouterState(&v.SessionProfile, &v.SystemPrompt, &v.RouterPreassignedID, &v.StartOpID, previous.SessionProfile, previous.SystemPrompt, previous.RouterPreassignedID, previous.StartOpID)
+}
+
+func (s *stateFile) mutateOrPend(id string, onMissing func(), onPresent func(*sessionState)) {
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	s.mu.Lock()
+	v, ok := s.Sessions[id]
+	if !ok {
+		onMissing()
+		s.mu.Unlock()
+		return
+	}
+	onPresent(&v)
+	s.storeLocked(id, v)
+	persist := s.persist
+	s.mu.Unlock()
+	if persist != nil {
+		persist(id, v)
+	}
+}
+
+func (s *stateFile) boundaryConstraints(id string) *proto.BoundaryConstraints {
+	if s == nil || id == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.Sessions[id]; ok {
+		return v.BoundaryConstraints.Clone()
+	}
+	return s.pendingBoundary.Get(id)
+}
+
+func (s *stateFile) setBoundaryConstraints(id string, bc *proto.BoundaryConstraints) {
+	if s == nil || id == "" || !bc.Active() {
+		return
+	}
+	s.mutateOrPend(id, func() { s.pendingBoundary.Record(id, bc) }, func(v *sessionState) {
+		s.pendingBoundary.Delete(id)
+		v.BoundaryConstraints = proto.MergeBoundaryConstraints(v.BoundaryConstraints, bc)
+	})
 }
 
 func (s *stateFile) contentTaint(id string) *proto.ContentTaint {
@@ -429,27 +480,14 @@ func (s *stateFile) setContentTaint(id string, ct *proto.ContentTaint, clear boo
 	if s == nil || id == "" || (!ct.Active() && !clear) {
 		return
 	}
-	s.persistMu.Lock()
-	defer s.persistMu.Unlock()
-	s.mu.Lock()
-	v, ok := s.Sessions[id]
-	if !ok {
-		s.pendingTaint.Record(id, ct, clear)
-		s.mu.Unlock()
-		return
-	}
-	s.pendingTaint.Delete(id)
-	if ct.Active() {
-		v.ContentTaint, v.contentTaintCleared = proto.MergeContentTaint(v.ContentTaint, ct), false
-	} else if clear {
-		v.ContentTaint, v.contentTaintCleared = nil, true
-	}
-	s.storeLocked(id, v)
-	persist := s.persist
-	s.mu.Unlock()
-	if persist != nil {
-		persist(id, v)
-	}
+	s.mutateOrPend(id, func() { s.pendingTaint.Record(id, ct, clear) }, func(v *sessionState) {
+		s.pendingTaint.Delete(id)
+		if ct.Active() {
+			v.ContentTaint, v.contentTaintCleared = proto.MergeContentTaint(v.ContentTaint, ct), false
+		} else if clear {
+			v.ContentTaint, v.contentTaintCleared = nil, true
+		}
+	})
 }
 
 // observationOnly: a record holding nothing but an ultracode observation, as a node of #3782 wrote for a session the
@@ -592,7 +630,7 @@ func (s *stateFile) restoreLaunch(id string, prev sessionState, had bool, launch
 		prev.keepLaunchMetadata(v)
 		v.Launcher, v.Model, v.ModelFingerprint, v.ModelEffort = prev.Launcher, prev.Model, prev.ModelFingerprint, prev.ModelEffort
 		v.Cwd, v.StartedAt, v.PlanThen, v.EngineRuntime = prev.Cwd, prev.StartedAt, prev.PlanThen, prev.EngineRuntime
-		v.DispatchReadonly = v.DispatchReadonly || prev.DispatchReadonly
+		v.DispatchReadonly, v.BoundaryConstraints = v.DispatchReadonly || prev.DispatchReadonly, proto.MergeBoundaryConstraints(v.BoundaryConstraints, prev.BoundaryConstraints)
 		v.MCPPolicy = cloneAgentMCPPolicy(prev.MCPPolicy)
 	} else {
 		v.Launcher, v.Model, v.ModelFingerprint = launcher, "", ""
@@ -892,6 +930,7 @@ func (s *stateFile) storeLocked(id string, v sessionState) {
 	if !v.contentTaintCleared {
 		s.pendingTaint.Reconcile(id, &v.ContentTaint, &v.contentTaintCleared)
 	}
+	s.pendingBoundary.Reconcile(id, &v.BoundaryConstraints)
 	s.Sessions[id] = v
 }
 
@@ -1004,6 +1043,7 @@ func (s *stateFile) preserveLocked(id string, v sessionState) (sessionState, boo
 	if !v.contentTaintCleared {
 		s.pendingTaint.Reconcile(id, &v.ContentTaint, &v.contentTaintCleared)
 	}
+	s.pendingBoundary.Reconcile(id, &v.BoundaryConstraints)
 	if old, ok := s.Sessions[id]; ok {
 		v.mergeExisting(old)
 	} else if len(v.SegmentInputs) > 0 {

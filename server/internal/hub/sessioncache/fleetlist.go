@@ -54,7 +54,7 @@ func (b *FleetList) Lost(epoch *byte, asked bool) { *b = FleetList{epoch: epoch,
 func (b *FleetList) Take(epoch *byte, p assistantwire.FleetSessions, raws []string, patches int) {
 	order := b.order
 	*b = FleetList{epoch: epoch}
-	if raws == nil {
+	if raws == nil || p.Incomplete {
 		return
 	}
 	order = order[:0]

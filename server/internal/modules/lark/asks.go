@@ -173,17 +173,10 @@ func (s core) postInteractionCard(ctx context.Context, ix proto.Interaction) err
 		s.dropClaim(ctx, ix.ID, post)
 		return nil
 	}
-	// A card for a topic is a reply to its run's message and belongs under it: if that message is gone it would be a
-	// stray card in the group (the hub would send it into the chat), and the owner may not see it there. It goes to the
-	// owner instead, as with a chat that refused it.
+	// Topic cards reply under their run anchor; fall back to DM on refusal or missing anchor so no stray group card lands.
 	to.NoDetour = to.ChatID != ""
 	mid, err := s.botPostTo(ctx, to, reply, card, fallback, "")
 	if err != nil && to.ChatID != "" && (chatRefused(err) || botcard.MessageGone(err)) {
-		// The topic was refused outright (the group was taken off the owner's list, the bot is not in it, it was
-		// dissolved) or the message to reply under is gone: nothing went out there, and the owner's DM gets the card
-		// instead, as a message of its own (a reply to the topic's message would land in the topic). Any other failure
-		// (a timeout, a gateway error) may have gone out, and a second card would show the same question twice: it is
-		// only logged.
 		s.logf("bots: card for %s refused in the topic: %v; sending it to the owner", ix.ID, err)
 		reply, to = "", feishuTarget{}
 		mid, err = s.botPostTo(ctx, to, "", card, fallback, "")
@@ -197,7 +190,11 @@ func (s core) postInteractionCard(ctx context.Context, ix proto.Interaction) err
 	kept, detached := false, false
 	dc.mu.Lock()
 	s.book(ctx, func(b chatBook) {
-		post.card = botCard{MessageID: mid, Ix: ix, At: b.Now(), Thread: reply, ChatID: to.ChatID}
+		thread := reply
+		if tid := s.topicThreadForAnchorLocked(to.ChatID, reply); tid != "" {
+			thread = tid
+		}
+		post.card = botCard{MessageID: mid, Ix: ix, At: b.Now(), Thread: thread, ChatID: to.ChatID}
 		if post.detached { // feishuDetach took it while Feishu had not answered: it closes this message, a reconnect reopens it
 			detached = true
 			return
@@ -227,8 +224,7 @@ func (s core) postInteractionCard(ctx context.Context, ix proto.Interaction) err
 	return nil
 }
 
-// dropClaim forgets card id's claim when its first post ends without a card to keep, unless feishuDetach took the card
-// meanwhile: what is kept under id then is the detached card's, or a reconnect's. A same-ID replacement's claim stays.
+// dropClaim clears id's in-flight claim unless feishuDetach took it or a same-ID replacement claimed it.
 func (s core) dropClaim(ctx context.Context, id string, post *botCardPost) {
 	dc := &s.t.detached
 	dc.mu.Lock()
@@ -244,8 +240,7 @@ func (s core) dropClaim(ctx context.Context, id string, post *botCardPost) {
 	})
 }
 
-// chatRefused: the hub or Feishu refused the send into a chat outright, so nothing went out: the hub's own refusal
-// (a code on the bus) or Feishu's "the bot is not in the chat" / "the chat was dissolved".
+// chatRefused reports a hard hub or Feishu refusal where nothing was posted to the chat.
 func chatRefused(err error) bool {
 	var re *rpc.Error
 	if errors.As(err, &re) && re.Code == assistantwire.CodeChatDenied {
@@ -254,22 +249,15 @@ func chatRefused(err error) bool {
 	return botcard.ChatRefused(err)
 }
 
-// interactionPlace is where the card of ix goes: the message of the run it answers to reply to, and the topic if that
-// run was asked in one (Host.AskRoute: the latest run of its conversation asked in the owner's DM and the latest asked
-// in a topic). A conversation can have a private chat's run and a topic's at once (they are not folded into one); then
-// the owner's DM wins, where only the owner sees the card (an approval or a plan must not be shown to a group), and of
-// several runs of one place the one asked last decides.
+// interactionPlace chooses DM vs topic placement; DM wins when both exist or AskDirect applies.
 func (s core) interactionPlace(ctx context.Context, ix proto.Interaction) (reply string, to feishuTarget, note *topicNote) {
 	r := s.h.AskRoute(ctx, ix)
 	private, topic := r.Private, r.Topic
-	// An eligible Assistant approval always goes to the owner directly, even
-	// when its only existing run is in a topic.
 	if private == nil && topic != nil && s.h.AskDirect(ctx, ix) {
 		return "", feishuTarget{}, &topicNote{reply: topic.ReplyTo, to: topic.To}
 	}
 	switch {
 	case private != nil && topic != nil:
-		// The card is not in the topic that asked: a short line there says it went to the DM.
 		return private.ReplyTo, feishuTarget{}, &topicNote{reply: topic.ReplyTo, to: topic.To}
 	case private != nil:
 		return private.ReplyTo, feishuTarget{}, nil
@@ -279,7 +267,6 @@ func (s core) interactionPlace(ctx context.Context, ix proto.Interaction) (reply
 	return "", feishuTarget{}, nil
 }
 
-// topicNote is where a line goes that tells a topic its run's card went to the DM: the run's message, in its topic.
 type topicNote struct {
 	reply string
 	to    feishuTarget
@@ -307,13 +294,11 @@ func (s core) botDrives(ctx context.Context, ix proto.Interaction) bool {
 	return cur.MachineID == machine && cur.SessionID == session
 }
 
-// feishuInteractionDone: a card is over (answered anywhere, withdrawn, expired): its card in Feishu says so.
 func (s core) feishuInteractionDone(ix proto.Interaction, how string) {
 	s.feishuInteractionEnded(ix, how, false)
 }
 
-// feishuInteractionEnded is feishuInteractionDone; inChat: the card was taken back because the user wrote in the
-// conversation, so their next words are no late answer to it.
+// feishuInteractionEnded closes a card; inChat suppresses b.ended because the user replied in the conversation.
 func (s core) feishuInteractionEnded(ix proto.Interaction, how string, inChat bool) {
 	var c botCard
 	ok := false
@@ -346,20 +331,15 @@ func (s core) feishuInteractionEnded(ix proto.Interaction, how string, inChat bo
 	s.closeCardMessagesAsync(ids, ix, how)
 }
 
-// detachedCard is a Feishu card closed because its node's connection ended (the core's cancelMachineInteractions): the
-// same card read again once the node is back opens it again (feishuCardBack). closed is shut once the close went out,
-// so the reopening lands after it.
+// detachedCard holds a card closed on node disconnect until reconnect reopens it after closed shuts.
 type detachedCard struct {
-	card botCard
-	// post is the card's first post when the node went away while it was in flight: card has no message ID then,
-	// and the post's (once done is shut) is the one closed and reopened.
-	post   *botCardPost
+	card   botCard
+	post   *botCardPost // in-flight post when the node disconnected before Feishu returned a message ID
 	at     time.Time
 	closed chan struct{}
 }
 
-// botCardPost is a card's first post while it is in flight (postInteractionCard): a node can go away after Feishu
-// took the post but before it returned the message ID (#15323).
+// botCardPost tracks a card's in-flight first post in case the node disconnects before Feishu replies (#15323).
 type botCardPost struct {
 	done     chan struct{}
 	card     botCard // set before done is shut; no message ID when the post returned none
@@ -523,10 +503,28 @@ func (s core) feishuCardBack(ix proto.Interaction, grace time.Duration) {
 }
 
 func (s core) botCardDone(ctx context.Context, messageID string, ix proto.Interaction, how string) {
+	s.botCardDoneIn(ctx, feishuTarget{}, messageID, ix, how)
+}
+
+func (s core) botCardDoneIn(ctx context.Context, to feishuTarget, messageID string, ix proto.Interaction, how string) {
 	if err := s.botUpdateCard(ctx, messageID, s.answeredCard(ctx, ix, how)); err != nil {
 		s.logf("bots: close card %s: %v", ix.ID, err)
-		s.botNote(ctx, messageID, botcard.ClosedOutcomeNote(s.botLang(ctx), how))
+		s.botNoteTo(ctx, to, messageID, botcard.ClosedOutcomeNote(s.botLang(ctx), how))
 	}
+}
+
+// topicThreadForAnchorLocked returns the Feishu thread_id remembered for reply anchor messageID in chatID (b.mu held).
+func (s core) topicThreadForAnchorLocked(chatID, messageID string) string {
+	if chatID != "" && messageID != "" {
+		for k, a := range s.fbot().st.Topics {
+			if a != nil && a.MessageID == messageID {
+				if tid, ok := strings.CutPrefix(k, chatID+"/"); ok && tid != "" {
+					return tid
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // closeEndedBotCards closes the bot's cards whose interaction is over. Not being in pending is not enough: right

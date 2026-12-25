@@ -12,6 +12,12 @@ import (
 	"sync"
 )
 
+const (
+	defaultDistillFileCacheBytes = int64(4 << 20)
+	distillFileCacheEnvBytes     = "KB_DISTILL_FILE_CACHE_BYTES"
+	distillEntryFixedBytes       = int64(192)
+)
+
 // distillSourceKey identifies one source across scans. A project and a chat can have the same ID.
 type distillSourceKey struct{ kind, id string }
 
@@ -31,14 +37,59 @@ func distillStamp(info os.FileInfo) distillFileStamp {
 type distillFileValue[T any] struct {
 	stamp distillFileStamp
 	value T
+	size  int64
 }
 
-// distillFileCache holds one value per source. Its mutex is a leaf lock.
+// distillFileCache holds one value per source. Its mutex is a leaf lock. bytes and maxBytes are guarded by mu; a zero
+// maxBytes uses defaultDistillFileCacheBytes. Once full, new sources are read but not retained (admit-until-full).
 type distillFileCache[T any] struct {
 	mu         sync.Mutex
 	entries    map[distillSourceKey]distillFileValue[T]
+	bytes      int64
+	maxBytes   int64
 	reads      uint64            // file reads observed by tests
 	beforeOpen func(path string) // test hook between the path stat and open in fill
+}
+
+func (c *distillFileCache[T]) configureFromEnv() {
+	c.maxBytes = itemMetaEnvLimit(distillFileCacheEnvBytes, defaultDistillFileCacheBytes)
+}
+
+func (c *distillFileCache[T]) byteLimitLocked() int64 {
+	if c.maxBytes > 0 {
+		return c.maxBytes
+	}
+	return defaultDistillFileCacheBytes
+}
+
+func distillValueBytes[T any](key distillSourceKey, value T) int64 {
+	n := distillEntryFixedBytes + int64(len(key.kind)+len(key.id))
+	switch v := any(value).(type) {
+	case string:
+		n += int64(len(v))
+	case topicMark:
+		n += int64(len(v.Summary))
+	case *topicMark:
+		if v != nil {
+			n += int64(len(v.Summary))
+		}
+	case distillLogCount:
+		n += int64(len(v.header))
+	}
+	return n
+}
+
+// forgetLocked removes key and its accounted bytes. The caller holds mu.
+func (c *distillFileCache[T]) forgetLocked(key distillSourceKey) {
+	old, ok := c.entries[key]
+	if !ok {
+		return
+	}
+	c.bytes -= old.size
+	if c.bytes < 0 {
+		c.bytes = 0
+	}
+	delete(c.entries, key)
 }
 
 // read holds mu from the path stat through any refill, so a lookup and a write-through cannot race to publish an
@@ -48,7 +99,7 @@ func (c *distillFileCache[T]) read(key distillSourceKey, path string, decode fun
 	defer c.mu.Unlock()
 	info, err := os.Stat(path)
 	if os.IsNotExist(err) {
-		delete(c.entries, key)
+		c.forgetLocked(key)
 		var zero T
 		return zero
 	}
@@ -69,7 +120,7 @@ func (c *distillFileCache[T]) match(key distillSourceKey, info os.FileInfo) (T, 
 // fill reads through one handle so a replacement between the path stat and open cannot pair a value with the
 // wrong stamp. The caller holds mu.
 func (c *distillFileCache[T]) fill(key distillSourceKey, path string, decode func([]byte, error) T) T {
-	delete(c.entries, key)
+	c.forgetLocked(key)
 	c.reads++
 	if c.beforeOpen != nil {
 		c.beforeOpen(path)
@@ -100,14 +151,19 @@ func (c *distillFileCache[T]) remember(key distillSourceKey, f *os.File, before 
 	if c.entries == nil {
 		c.entries = make(map[distillSourceKey]distillFileValue[T])
 	}
-	c.entries[key] = distillFileValue[T]{stamp, value}
+	size := distillValueBytes(key, value)
+	if c.bytes+size > c.byteLimitLocked() {
+		return
+	}
+	c.entries[key] = distillFileValue[T]{stamp: stamp, value: value, size: size}
+	c.bytes += size
 }
 
 // discard drops an entry after the scan can no longer stat its path.
 func (c *distillFileCache[T]) discard(key distillSourceKey) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.entries, key)
+	c.forgetLocked(key)
 }
 
 // prune drops entries for sources that disappeared from the listing and will no longer look up their paths.
@@ -116,7 +172,7 @@ func (c *distillFileCache[T]) prune(seen map[distillSourceKey]struct{}) {
 	defer c.mu.Unlock()
 	for key := range c.entries {
 		if _, ok := seen[key]; !ok {
-			delete(c.entries, key)
+			c.forgetLocked(key)
 		}
 	}
 }
@@ -198,7 +254,7 @@ func (s *Store) distillLogLines(slug, path string, info os.FileInfo) int {
 		s.unlockArchive()
 		return saved.lines
 	}
-	delete(c.entries, key)
+	c.forgetLocked(key)
 	c.reads++
 	_, settleErr := s.settleLogLocked(slug)
 	f, err := os.Open(path)

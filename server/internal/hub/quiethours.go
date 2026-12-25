@@ -5,6 +5,8 @@ import (
 	"maps"
 	"slices"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 )
 
 // Quiet hours (#5806): a device's nightly window in which agents' pushes stop ringing it. Inside the window,
@@ -39,67 +41,16 @@ var errQuietHours = errors.New(`quiet: start and end are "HH:MM", tz an IANA tim
 
 // validate reports a window the hub cannot read. One never set (off, no times) is fine.
 func (q QuietHours) validate() error {
-	if q == (QuietHours{}) {
+	if q == (QuietHours{}) || pushburst.ValidWindow(q.Start, q.End, q.TZ) {
 		return nil
 	}
-	if _, ok := clockMinutes(q.Start); !ok {
-		return errQuietHours
-	}
-	if _, ok := clockMinutes(q.End); !ok {
-		return errQuietHours
-	}
-	if q.TZ != "" {
-		if _, err := time.LoadLocation(q.TZ); err != nil {
-			return errQuietHours
-		}
-	}
-	return nil
+	return errQuietHours
 }
 
-// activeAt reports whether t falls inside the window, read in q.TZ or else in fallback, or else in UTC: the zone the hub
-// runs in, never the machine's (tzguard). The hub always passes the user's zone (Pusher.userLoc); only a pusher made
-// without it has none (#5878).
+// activeAt reports whether t falls inside the window, read in q.TZ or else in fallback. The hub always passes the user's
+// zone (Pusher.userLoc); only a pusher made without it has none (#5878).
 func (q QuietHours) activeAt(t time.Time, fallback *time.Location) bool {
-	if !q.Enabled {
-		return false
-	}
-	start, ok1 := clockMinutes(q.Start)
-	end, ok2 := clockMinutes(q.End)
-	if !ok1 || !ok2 || start == end {
-		return false
-	}
-	loc := fallback
-	if q.TZ != "" {
-		if l, err := time.LoadLocation(q.TZ); err == nil {
-			loc = l
-		}
-	}
-	if loc == nil {
-		loc = time.UTC
-	}
-	lt := t.In(loc)
-	now := lt.Hour()*60 + lt.Minute()
-	if start < end {
-		return now >= start && now < end
-	}
-	return now >= start || now < end // across midnight
-}
-
-// clockMinutes reads "HH:MM" (00:00–23:59) as minutes after midnight.
-func clockMinutes(s string) (int, bool) {
-	if len(s) != 5 || s[2] != ':' {
-		return 0, false
-	}
-	d := func(b byte) (int, bool) { return int(b - '0'), b >= '0' && b <= '9' }
-	h1, ok1 := d(s[0])
-	h2, ok2 := d(s[1])
-	m1, ok3 := d(s[3])
-	m2, ok4 := d(s[4])
-	h, m := h1*10+h2, m1*10+m2
-	if !ok1 || !ok2 || !ok3 || !ok4 || h > 23 || m > 59 {
-		return 0, false
-	}
-	return h*60 + m, true
+	return q.Enabled && pushburst.InWindow(t, q.Start, q.End, q.TZ, fallback)
 }
 
 // quiet is what quiet hours do to a push of this kind.

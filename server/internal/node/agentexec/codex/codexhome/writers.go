@@ -19,6 +19,9 @@ func (s WriterSnapshot) Incomplete(latest uint64, listed *WriterSnapshot) bool {
 	return s.incomplete || s.scan == 0 && latest != 0 || listed != nil && *listed != s
 }
 
+// Observed reports whether the snapshot is a finished, complete process scan.
+func (s WriterSnapshot) Observed() bool { return s.scan != 0 && !s.incomplete }
+
 func (s WriterSnapshot) ReplacedBy(next WriterSnapshot) bool {
 	return !next.incomplete && s.scan != next.scan
 }

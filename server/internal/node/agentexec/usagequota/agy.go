@@ -18,11 +18,59 @@ import (
 const (
 	// AgyAgent is the Antigravity agent/provider name.
 	AgyAgent = "agy"
-	// AgyRuntimeID is the built-in runtime id.
-	AgyRuntimeID = "agy"
+	// agyRuntimeID is the built-in runtime id.
+	agyRuntimeID = "agy"
 	// AgyUsagePrefix is the source prefix for wrapper-launcher readings.
 	AgyUsagePrefix = "agy-launcher:"
 )
+
+// IsAgyWrapperLauncher reports a per-account agy wrapper launcher the usage poller asks through
+// `<launcher> usage --json` or `<launcher> acp`. A remote-agent launcher is excluded because
+// `agy acp` takes no --remote-agent and the built-in remote row is no command of its own.
+func IsAgyWrapperLauncher(l proto.Launcher) bool {
+	return l.Agent == AgyAgent && l.Name != "" && l.Name != AgyAgent && !l.RemoteAgent && (l.Source == "path" || l.Source == "zshrc")
+}
+
+// ApplyAgyIdentity stamps a local GetUserStatus identity onto a built-in runtime usage account.
+func ApplyAgyIdentity(a *proto.UsageAccount, id AgyIdentity) {
+	a.AccountLabel = id.Name
+	if a.Plan == "" {
+		a.Plan = id.Plan
+	}
+}
+
+// BackfillAgyWrapperLaunchers populates missing Launcher names on hashed `agy-launcher:*` entries
+// from the cached wrapper launcher list when at least one entry lacks launcher attribution.
+func BackfillAgyWrapperLaunchers(view map[string]proto.UsageNodeAccount, cachedLaunchers func() []proto.Launcher) {
+	need := false
+	for source, account := range view {
+		if strings.HasPrefix(source, AgyUsagePrefix) && len(account.Launchers) == 0 {
+			need = true
+			break
+		}
+	}
+	if !need || cachedLaunchers == nil {
+		return
+	}
+	bySource := make(map[string]string)
+	for _, l := range cachedLaunchers() {
+		if !IsAgyWrapperLauncher(l) {
+			continue
+		}
+		source := proto.AgyLauncherUsageSource(l.Name)
+		if _, exists := bySource[source]; !exists {
+			bySource[source] = l.Name
+		}
+	}
+	for source, account := range view {
+		if strings.HasPrefix(source, AgyUsagePrefix) && len(account.Launchers) == 0 {
+			if name := bySource[source]; name != "" {
+				account.Launchers = []string{name}
+				view[source] = account
+			}
+		}
+	}
+}
 
 // IsAgyUsageProvider reports an Antigravity/agy provider.
 func IsAgyUsageProvider(provider string) bool {
@@ -69,11 +117,11 @@ func NormalizeAgyUsageTitle(a *proto.UsageAccount) {
 
 // IsBuiltinAgyRuntimeSource reports a built-in "runtime:agy" slot or its keyed variants.
 func IsBuiltinAgyRuntimeSource(source string) bool {
-	return source == "runtime:"+AgyRuntimeID || strings.HasPrefix(source, "runtime:"+AgyRuntimeID+":")
+	return source == "runtime:"+agyRuntimeID || strings.HasPrefix(source, "runtime:"+agyRuntimeID+":")
 }
 
-// MergeUsageLaunchers unions and sorts launcher names, dropping blanks/duplicates.
-func MergeUsageLaunchers(existing, extra []string) []string {
+// mergeUsageLaunchers unions and sorts launcher names, dropping blanks/duplicates.
+func mergeUsageLaunchers(existing, extra []string) []string {
 	var out []string
 	add := func(items []string) {
 		for _, raw := range items {
@@ -89,38 +137,19 @@ func MergeUsageLaunchers(existing, extra []string) []string {
 	return out
 }
 
-// AgySampleLaunchers preserves launcher attribution for a runtime sample, adding the built-in agy
+// agySampleLaunchers preserves launcher attribution for a runtime sample, adding the built-in agy
 // agent for the built-in runtime source.
-func AgySampleLaunchers(source string, account proto.UsageNodeAccount) []string {
+func agySampleLaunchers(source string, account proto.UsageNodeAccount) []string {
 	if IsBuiltinAgyRuntimeSource(source) {
-		return MergeUsageLaunchers(account.Launchers, []string{AgyAgent})
+		return mergeUsageLaunchers(account.Launchers, []string{AgyAgent})
 	}
-	return MergeUsageLaunchers(nil, account.Launchers)
-}
-
-// ReplaceSingleAgyRuntimeUsage preserves replacement for a legacy companion with one account. Once
-// a runtime reported multiple accounts, a locally inferred identity cannot safely replace any.
-func ReplaceSingleAgyRuntimeUsage(accounts map[string]proto.UsageNodeAccount, base string, sampledAt time.Time) bool {
-	if legacy, ok := accounts[base]; ok && IsAgyUsageProvider(legacy.Provider) && sampledAt.Before(legacy.SampledAt) {
-		return false
-	}
-	var previous string
-	for source, account := range accounts {
-		if strings.HasPrefix(source, base+":") && IsAgyUsageProvider(account.Provider) {
-			if previous != "" || sampledAt.Before(account.SampledAt) {
-				return false
-			}
-			previous = source
-		}
-	}
-	delete(accounts, previous)
-	return true
+	return mergeUsageLaunchers(nil, account.Launchers)
 }
 
 // ReplaceBuiltinAgyRuntimeUsage evicts older "runtime:agy" entries when switching accounts or
 // refreshing a verified account, rejecting out-of-order reports.
 func ReplaceBuiltinAgyRuntimeUsage(accounts map[string]proto.UsageNodeAccount, targetSource string, sampledAt time.Time) bool {
-	const base = "runtime:" + AgyRuntimeID
+	const base = "runtime:" + agyRuntimeID
 	const prefix = base + ":"
 	var stale []string
 	for source, account := range accounts {
@@ -142,7 +171,7 @@ func ReplaceBuiltinAgyRuntimeUsage(accounts map[string]proto.UsageNodeAccount, t
 
 // HasBuiltinAgyNamedOrKeyedEntry reports an identified built-in runtime:agy entry.
 func HasBuiltinAgyNamedOrKeyedEntry(accounts map[string]proto.UsageNodeAccount) bool {
-	const base = "runtime:" + AgyRuntimeID
+	const base = "runtime:" + agyRuntimeID
 	const prefix = base + ":"
 	for k, existing := range accounts {
 		if !IsAgyUsageProvider(existing.Provider) {
@@ -165,9 +194,9 @@ type agyTimedReset struct {
 	Reset   int64
 }
 
-// AgyTimedResetSignature canonicalizes the non-empty, non-expired timed windows (exact to the
+// agyTimedResetSignature canonicalizes the non-empty, non-expired timed windows (exact to the
 // second) of a sample. Open/full windows without ResetsAt are excluded.
-func AgyTimedResetSignature(windows []proto.UsageWindow, now time.Time) (string, bool) {
+func agyTimedResetSignature(windows []proto.UsageWindow, now time.Time) (string, bool) {
 	var timed []agyTimedReset
 	for _, w := range windows {
 		if w.ResetsAt == nil || !w.ResetsAt.After(now) {
@@ -239,7 +268,7 @@ func CollidingAgyWrapperTargets(
 		if account.AccountKey == "" {
 			continue
 		}
-		sig, ok := AgyTimedResetSignature(account.Windows, now)
+		sig, ok := agyTimedResetSignature(account.Windows, now)
 		if !ok {
 			continue
 		}
@@ -290,8 +319,8 @@ func CollidingAgyWrapperTargets(
 	return sources
 }
 
-// ApplyAgyWrapperIdentity stamps a wrapper reading with its cached identity.
-func ApplyAgyWrapperIdentity(account proto.UsageNodeAccount, name, plan, accountKey string) proto.UsageNodeAccount {
+// applyAgyWrapperIdentity stamps a wrapper reading with its cached identity.
+func applyAgyWrapperIdentity(account proto.UsageNodeAccount, name, plan, accountKey string) proto.UsageNodeAccount {
 	if len(account.Windows) == 0 {
 		return account
 	}
@@ -302,9 +331,9 @@ func ApplyAgyWrapperIdentity(account proto.UsageNodeAccount, name, plan, account
 	return account
 }
 
-// DedupeAgyUsage keeps the newest sample per account, using an unambiguous email when a key is
+// dedupeAgyUsage keeps the newest sample per account, using an unambiguous email when a key is
 // missing; a tied runtime sample wins and launcher names merge onto the survivor.
-func DedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
+func dedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
 	isAgySample := func(source string, account proto.UsageNodeAccount) bool {
 		return IsAgyUsageProvider(account.Provider) &&
 			(strings.HasPrefix(source, "runtime:agy") || strings.HasPrefix(source, AgyUsagePrefix))
@@ -328,7 +357,7 @@ func DedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
 		if !isAgySample(source, account) {
 			continue
 		}
-		account.Launchers = AgySampleLaunchers(source, account)
+		account.Launchers = agySampleLaunchers(source, account)
 		accounts[source] = account
 		group := "key:" + account.AccountKey
 		if account.AccountKey == "" {
@@ -351,7 +380,7 @@ func DedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
 			continue
 		}
 		prevAccount := accounts[previous]
-		mergedLaunchers := MergeUsageLaunchers(account.Launchers, prevAccount.Launchers)
+		mergedLaunchers := mergeUsageLaunchers(account.Launchers, prevAccount.Launchers)
 		order := account.SampledAt.Compare(prevAccount.SampledAt)
 		if order > 0 || order == 0 && source > previous {
 			account.Launchers = mergedLaunchers

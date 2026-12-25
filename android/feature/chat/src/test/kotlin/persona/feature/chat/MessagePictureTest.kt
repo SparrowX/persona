@@ -89,9 +89,18 @@ class MessagePictureTest {
         assertEquals(AgentMarkKind.Claude, source.mark?.kind)
         val reply = messagePicture(MessageTarget("r1", "Done: the tests pass.", user = false, time = "2026-11-12T06:05:00Z"), source)
         assertEquals("Done: the tests pass.", reply.text)
+        assertEquals("Done: the tests pass.", reply.sharedText)
         assertFalse(reply.user)
         assertEquals(claude.agentLabel, reply.agent)
         assertEquals(Instant.parse("2026-11-12T06:05:00Z"), reply.time)
+        val withPages = messagePicture(
+            MessageTarget("r2", "Europe is slow.", user = false),
+            source,
+            sharedText = "Europe is slow.\n\n[Page: Latency by region]\n[Page: errors.html]",
+        )
+        assertEquals("Europe is slow.", withPages.text)
+        assertEquals("Europe is slow.", withPages.cardText)
+        assertEquals("Europe is slow.\n\n[Page: Latency by region]\n[Page: errors.html]", withPages.sharedText)
         // Your own message, and one with no time the hub could give.
         val mine = messagePicture(MessageTarget("u1", "Run the tests", user = true), source)
         assertTrue(mine.user)

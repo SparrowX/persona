@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -12,13 +11,13 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
 	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
-	"github.com/nwverse/persona/server/internal/transcript"
 	"github.com/nwverse/persona/server/internal/writeboundary"
 )
 
@@ -417,7 +416,7 @@ func (c *runtimeCompaction) observe(row proto.Session) {
 }
 
 func (n *Node) awaitRuntimeCompaction(id string, c *runtimeCompaction, lang i18n.Lang) {
-	n.finishRuntimeCompaction(id, c, c.proof.Await(c.runtime.peer.Done(), assistantCompactTimeout, lang))
+	n.finishRuntimeCompaction(id, c, c.proof.Await(c.runtime.peer.Done(), nodeassistant.CompactTimeout, lang))
 }
 
 func (n *Node) finishRuntimeCompaction(id string, compaction *runtimeCompaction, failure error) {
@@ -455,51 +454,3 @@ func (n *Node) finishRuntimeCompaction(id string, compaction *runtimeCompaction,
 }
 
 const handoffSummaryMaxBytes = textfmt.HandoffSummaryMaxBytes
-
-func (n *Node) agyRuntimeHandoffSummary(host *runtimeConn, id string, items []proto.Item) (string, int) {
-	conversation, ok := strings.CutPrefix(id, agyAgent+"-")
-	if !localAgyCompactionRuntime(host) || !ok || !validID(conversation) {
-		return "", 0
-	}
-	dir := n.agyRootFor(conversation)
-	root, err := agyBrain(dir, conversation)
-	if err != nil {
-		return "", 0
-	}
-	defer root.Close()
-	h, _, err := n.agyRead(root, filepath.Join(dir, conversation), conversation, nil)
-	summary := textfmt.ClipHandoffSummaryBytes(h.CheckpointSummary(), handoffSummaryMaxBytes)
-	if err != nil || summary == "" {
-		return "", 0
-	}
-	after := h.CheckpointSeq()
-	if h.CheckpointSeqLatest() {
-		for _, it := range items {
-			if it.Compact != nil || (it.Kind == proto.KindNotice && it.Text == transcript.CompactedNotice) {
-				after = max(after, it.Seq)
-			}
-		}
-	}
-	return summary, after
-}
-
-func (n *Node) assistantHandoffRuntime(ctx context.Context, id string, skipBackground bool) (Handoff, error) {
-	ctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
-	defer cancel()
-	host, err := n.runtimeFor(ctx, "session.items", id)
-	if err != nil {
-		return Handoff{}, err
-	}
-	if host == nil {
-		return Handoff{}, refusal("gone", "The runtime conversation history is unavailable.", nil)
-	}
-	var page struct {
-		Items []proto.Item `json:"items"`
-	}
-	params := map[string]any{"session_id": id, "limit": handoffPageLimit}
-	if err := host.peer.Call(ctx, "session.items", params, &page); err != nil {
-		return Handoff{}, err
-	}
-	summary, after := n.agyRuntimeHandoffSummary(host, id, page.Items)
-	return Handoff{Summary: summary, Recent: recentTurns(page.Items, after, skipBackground)}, nil
-}

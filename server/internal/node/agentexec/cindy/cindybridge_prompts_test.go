@@ -222,9 +222,9 @@ func TestCindyRefreshPreservesPromptsOnTransientPendingError(t *testing.T) {
 }
 
 func TestCindyAskInteractionRetriesAfterRespondFailure(t *testing.T) {
-	oldRetry := AskRetry
-	AskRetry = 0
-	t.Cleanup(func() { AskRetry = oldRetry })
+	oldRetry := askRetry
+	askRetry = 0
+	t.Cleanup(func() { askRetry = oldRetry })
 
 	var createAttempts atomic.Int32
 	var respondAttempts atomic.Int32

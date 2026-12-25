@@ -98,11 +98,11 @@ func TestPublicHubIDDatabase(t *testing.T) {
 
 func newPublicTestHub(t *testing.T) *Hub {
 	t.Helper()
-	return &Hub{
+	return withLive(&Hub{
 		cfg:    &Config{Listen: "127.0.0.1:0", Token: "test-token", PublicURL: "http://example.com:18660", dir: t.TempDir()},
 		logger: log.New(io.Discard, "", 0), version: "test-version",
 		clients: map[*client]struct{}{},
-	}
+	})
 }
 
 func runPublicTestHub(t *testing.T, h *Hub) {

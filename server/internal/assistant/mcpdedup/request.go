@@ -30,6 +30,7 @@ type Request struct {
 	via                       assistantwire.MCPCallVia
 	sourcePermission          proto.SourcePermission
 	visibilitySessionID       wireids.SessionID
+	readScopeSessionID        wireids.SessionID
 	visibilityUnattributed    bool
 	verifiedEventCaller       bool
 	verifiedLaneCaller        bool
@@ -62,6 +63,7 @@ func DecodeRequest(params json.RawMessage) (Request, error) {
 		Via                       assistantwire.MCPCallVia     `json:"via,omitempty"`
 		SourcePermission          proto.SourcePermission       `json:"source_permission"`
 		VisibilitySessionID       wireids.SessionID            `json:"visibility_session_id"`
+		ReadScopeSessionID        wireids.SessionID            `json:"read_scope_session_id"`
 		VisibilityUnattributed    bool                         `json:"visibility_unattributed"`
 		VerifiedEventCaller       bool                         `json:"verified_event_caller"`
 		VerifiedLaneCaller        bool                         `json:"verified_lane_caller"`
@@ -92,6 +94,7 @@ func DecodeRequest(params json.RawMessage) (Request, error) {
 		via:                       wire.Via,
 		sourcePermission:          wire.SourcePermission,
 		visibilitySessionID:       wire.VisibilitySessionID,
+		readScopeSessionID:        wire.ReadScopeSessionID,
 		visibilityUnattributed:    wire.VisibilityUnattributed,
 		verifiedEventCaller:       wire.VerifiedEventCaller,
 		verifiedLaneCaller:        wire.VerifiedLaneCaller,
@@ -131,6 +134,7 @@ func (r Request) CodeWriteHash() string                        { return r.codeWr
 func (r Request) Via() assistantwire.MCPCallVia                { return r.via }
 func (r Request) SourcePermission() proto.SourcePermission     { return r.sourcePermission }
 func (r Request) VisibilitySessionID() wireids.SessionID       { return r.visibilitySessionID }
+func (r Request) ReadScopeSessionID() wireids.SessionID        { return r.readScopeSessionID }
 func (r Request) VisibilityUnattributed() bool                 { return r.visibilityUnattributed }
 func (r Request) VerifiedEventCaller() bool                    { return r.verifiedEventCaller }
 func (r Request) CompactScheduleOnce() bool                    { return r.compactScheduleOnce }
@@ -171,6 +175,12 @@ func (r Request) CallIDString() string {
 	var id string
 	_ = json.Unmarshal(r.callID, &id)
 	return id
+}
+
+// WithReadScopeSession binds the request to its node-attested worker after the manager verifies the grant.
+func (r Request) WithReadScopeSession() Request {
+	r.sessionID = r.readScopeSessionID.String()
+	return r
 }
 
 // WithName returns a copy of r with its canonicalized tool name updated.

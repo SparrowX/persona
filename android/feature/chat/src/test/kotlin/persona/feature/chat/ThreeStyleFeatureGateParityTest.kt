@@ -507,7 +507,7 @@ class ThreeStyleFeatureGateParityTest {
             rule.onAllNodesWithTag("chat-composer-mode-hint").assertCountEquals(0)
             rule.onNodeWithTag("chat-mode").performClick()
             rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.isPopup()).fetchSemanticsNodes().isNotEmpty() }
-            rule.onNode(hasText("Default permissions") and hasAnyAncestor(androidx.compose.ui.test.isPopup())).performClick()
+            rule.onNode(hasText("Ask per request") and hasAnyAncestor(androidx.compose.ui.test.isPopup())).performClick()
             rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.isPopup()).fetchSemanticsNodes().isEmpty() }
         }
     }

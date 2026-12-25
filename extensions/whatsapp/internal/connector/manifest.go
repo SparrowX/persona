@@ -93,6 +93,9 @@ type Manifest struct {
 	// writes it to run `personad tool --cli <id>`, which has the connector's <id>_cli tool read each command line and
 	// calls the tool it names, through the gate (docs/extensions/telegram.md#cli-reference). Empty: none.
 	CLI string
+	// SendsAsUser declares that the connector sends messages in the owner's name outside the write gate
+	// (such as /agent replies) and records model-authored sends via sent.record.
+	SendsAsUser bool
 	// Proxy: it answers for a program or a machine (connector/proc), so it implements every interface and has only
 	// what it declares. Check holds the others to "declared exactly what it implements".
 	Proxy bool

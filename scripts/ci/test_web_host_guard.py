@@ -3,6 +3,7 @@ import json
 import os
 from collections import Counter
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -35,6 +36,16 @@ def chat_path(file):
 
 
 HOST = SHELL_CHAT + "ChatView.tsx"
+# #40706 guard prep: the stopped-Agent surface is retiring ahead of the slots.json removal. The
+# parser stops pinning these composer-essential names (in both snapshots) while the Phase-1 catalog
+# still declares them; the product PR drops the declarations, migration and source together. Keep
+# this list explicit and delete it when the retirement lands.
+RETIRED_COMPOSER_ESSENTIALS = frozenset({
+    (HOST, "stoppedLine"),
+    (HOST, "StoppedAgentLine"),
+    (SHELL_CHAT + "ReadOnlyAgentLine.tsx", "canResume"),
+    (SHELL_CHAT + "ReadOnlyAgentLine.tsx", "resumeAgent"),
+})
 WEB = slots.local().web
 BINDING = WEB["bindings"]["placements"]
 ANCHOR = '<ChatHeaderActions actions={toolbar} />'
@@ -463,9 +474,177 @@ class WebHostTests(unittest.TestCase):
         ):
             with self.subTest(file=file, old=old):
                 path = chat_path(file)
+                if not (ROOT / path).is_file():
+                    # #40706 deletes StoppedAgentLine.tsx in the product change; its mutation
+                    # case is retired together with the file (covered by the ledger e2e tests).
+                    continue
                 source = (ROOT / path).read_text(encoding="utf-8")
+                if old not in source:
+                    # #40706 deletes the retired stopped-line anchors with the surface; their
+                    # replacement shapes are covered by
+                    # test_stopped_resume_vocabulary_keeps_live_composer_controls below.
+                    continue
+                self.assertTrue(self.page_diff({path: source}, {path: source.replace(old, new, 1)}))
+
+    def test_stopped_resume_vocabulary_keeps_live_composer_controls(self):
+        # #40706 guard prep: a stopped resumable Agent renders the standard Composer and resumes on
+        # send. The evolved parser treats the old stopped-line gates and the new canCompose /
+        # takeover-controller spellings as the same tokens, but every live control stays pinned.
+        chat = chat_path("ChatView.tsx")
+        readonly = chat_path("ReadOnlyAgentLine.tsx")
+        old_chat = header() + '''
+export default function ChatView(session) {
+  const canCompose = sessionCan(session, "send");
+  const stoppedLine = composerSlot(session) === "stopped";
+  const stoppedTakeover = Boolean(stoppedLine && takeover);
+  const footerTakeover = readOnlyTakeover || stoppedTakeover;
+  const composerDisabled = Boolean(offlineLine) || (!noRow && !hydrating && !sessionCan(session, "send"));
+  const readOnlyContinue = !childChat && !footerTakeover && (!stoppedLine || terminalAvailable === false);
+  return (
+    <div>
+      {foregroundWorking && canStopForeground ? <StopButton stopping={stopping} onStop={interrupt} /> : undefined}
+      {(commandQueueHeld || docked) && !stoppedLine && canCompose && (
+        <CommandWaitingNotice interactions={docked} onAnswer={answer} />
+      )}
+      {session && (footerTakeover || takeoverPending) && <CodexReadOnlyLine />}
+      {readOnlyContinue && session ? <ReadOnlyAgentLine /> : stoppedLine && !stoppedTakeover ? (
+        <StoppedAgentLine onTerminal={openTerminal} />
+      ) : !readOnlyTakeover && !stoppedTakeover && (
+        <CollapsibleComposer disabled={composerDisabled}>
+          <Composer onSend={send} onStop={interrupt} disabled={composerDisabled} />
+        </CollapsibleComposer>
+      )}
+    </div>
+  );
+}
+'''
+        new_chat = header() + '''
+export default function ChatView(session) {
+  const canDirectSend = sessionCan(session, "send");
+  const resumeOnSend = canResumeOnSend(session);
+  const canCompose = canDirectSend || resumeOnSend;
+  const footerTakeover = readOnlyTakeover || Boolean(claudeTakeover && !resumeOnSend);
+  const menuTakeoverOnly = Boolean(resumeOnSend && takeover);
+  const hasTakeoverController = footerTakeover || menuTakeoverOnly;
+  const composerDisabled = Boolean(offlineLine) || (!noRow && !hydrating && !canCompose);
+  const readOnlyContinue = !childChat && !footerTakeover && !resumeOnSend;
+  return (
+    <div>
+      {foregroundWorking && canStopForeground ? <StopButton stopping={stopping} onStop={interrupt} /> : undefined}
+      {(commandQueueHeld || docked) && canDirectSend && (
+        <CommandWaitingNotice interactions={docked} onAnswer={answer} />
+      )}
+      {session && (hasTakeoverController || takeoverPending) && <CodexReadOnlyLine />}
+      {readOnlyContinue && session ? <ReadOnlyAgentLine /> : !readOnlyTakeover && (
+        <CollapsibleComposer disabled={composerDisabled}>
+          <Composer onSend={send} onStop={interrupt} disabled={composerDisabled} />
+        </CollapsibleComposer>
+      )}
+    </div>
+  );
+}
+'''
+        old_readonly = '''
+export default function ReadOnlyAgentLine({ session, onResumed }) {
+  const canResume = machine?.online && terminalResume(session) === "available";
+  const resuming = resume.phase === "resuming";
+  const startNew = () => { openNewAgent({}); };
+  return (
+    <div>
+      {canResume && <Button busy={resuming} onClick={() => void resumeAgent(mid, sid)}>Resume</Button>}
+      <Button disabled={resuming} onClick={startNew}>Start new</Button>
+    </div>
+  );
+}
+'''
+        new_readonly = '''
+export default function ReadOnlyAgentLine({ session, onResumed }) {
+  const startNew = () => { openNewAgent({}); };
+  return (
+    <div>
+      <Button onClick={startNew}>Start new</Button>
+    </div>
+  );
+}
+'''
+        # The refactor must not look like a gate/control change to the governance comparison.
+        self.assertFalse(self.page_diff({chat: old_chat}, {chat: new_chat}))
+        self.assertFalse(self.page_diff({readonly: old_readonly}, {readonly: new_readonly}))
+
+        # The retired vocabulary emits no essential token, even while the Phase-1 source still has it.
+        catalog = slots.local()
+        owners = guard.discovery.Ownership((ROOT / guard.discovery.CLASSIFICATION).read_text(encoding="utf-8"))
+        with guard.parser(timeout_seconds=600) as parse:
+            _, chat_filters = guard.page_entries({chat: old_chat}, parse, owners, catalog)
+            _, readonly_filters = guard.page_entries({readonly: old_readonly}, parse, owners, catalog)
+        chat_tokens = {value.split(":", 1)[0] for _, value in chat_filters}
+        readonly_tokens = {value.split(":", 1)[0] for _, value in readonly_filters}
+        self.assertNotIn("stoppedLine", chat_tokens)
+        self.assertNotIn("StoppedAgentLine", chat_tokens)
+        self.assertNotIn("canResume", readonly_tokens)
+        self.assertNotIn("resumeAgent", readonly_tokens)
+
+        # Live controls keep their handlers and gates in the new stopped-resume shape.
+        mutations = (
+            ("Composer onSend removed", chat, new_chat, "onSend={send}", "onSend={undefined}"),
+            ("Composer onStop removed", chat, new_chat, "onStop={interrupt}", "onStop={undefined}"),
+            ("StopButton onStop removed", chat, new_chat,
+             "<StopButton stopping={stopping} onStop={interrupt} />",
+             "<StopButton stopping={stopping} onStop={undefined} />"),
+            ("CommandWaitingNotice removed", chat, new_chat,
+             "{(commandQueueHeld || docked) && canDirectSend && (", "{false && ("),
+            ("startNew onClick removed", readonly, new_readonly, "onClick={startNew}", ""),
+        )
+        for label, path, source, old, new in mutations:
+            with self.subTest(label=label):
                 self.assertIn(old, source)
                 self.assertTrue(self.page_diff({path: source}, {path: source.replace(old, new, 1)}))
+        # A new unregistered conditional control is still rejected even inside the resumed Composer branch.
+        injected = new_chat.replace(
+            "</div>", "{extraGate && <BrandNewControl onClick={runExtra} />}\n    </div>", 1)
+        self.assertTrue(self.page_diff({chat: new_chat}, {chat: injected}))
+
+    def test_context_restart_notice_survives_prompt_cache_notice_retirement(self):
+        # #41029: removing PromptCacheNotice promotes ContextRestartNotice out of the ternary else-branch
+        # without changing ContextRestartNotice's own session?.context_restart_recommended && !archivedHere gate.
+        chat = chat_path("ChatView.tsx")
+        old_chat = header() + '''
+function ActiveChatView() {
+  return (
+    <div hidden={Boolean(picker) || composerLockedByHistory}>
+      {session && promptCache && promptCacheCold && !archivedHere && !session.archived && !session.is_subagent &&
+        !session.read_only_reason && !compacting ? (
+        <Suspense fallback={null}>
+          <PromptCacheNotice session={session} cache={promptCache} />
+        </Suspense>
+      ) : session?.context_restart_recommended && !archivedHere && (
+        <Suspense fallback={null}>
+          <ContextRestartNotice session={session} />
+        </Suspense>
+      )}
+    </div>
+  );
+}
+'''
+        new_chat = header() + '''
+function ActiveChatView() {
+  return (
+    <div hidden={Boolean(picker) || composerLockedByHistory}>
+      {session?.context_restart_recommended && !archivedHere && (
+        <Suspense fallback={null}>
+          <ContextRestartNotice session={session} />
+        </Suspense>
+      )}
+    </div>
+  );
+}
+'''
+        self.assertFalse(self.page_diff({chat: old_chat}, {chat: new_chat}))
+        # Dropping ContextRestartNotice's own gate is still rejected.
+        self.assertTrue(self.page_diff(
+            {chat: new_chat},
+            {chat: new_chat.replace("session?.context_restart_recommended && !archivedHere", "false")},
+        ))
 
     def test_display_projection_cannot_be_replaced_with_an_unconditional_mode(self):
         for path, old, new in (
@@ -787,23 +966,31 @@ function projectTurnDisplay(opts) {
         chrome_p, web_p = guard.CHROME, guard.parity.WEB
         chrome = (ROOT / chrome_p).read_text(encoding="utf-8")
         web = (ROOT / web_p).read_text(encoding="utf-8")
-        chrome = chrome.replace(
+
+        def insert(text, anchor, replacement):
+            # Every anchor must still match the real file, so the fixture never silently stops adding the banner.
+            self.assertEqual(text.count(anchor), 1, anchor)
+            return text.replace(anchor, replacement)
+
+        chrome = insert(chrome,
             'export const CONVERSATION_QUEUE_STRIP = "core/conversation.queue-strip" satisfies Banner["id"];',
             'export const CONVERSATION_QUEUE_STRIP = "core/conversation.queue-strip" satisfies Banner["id"];\n'
             'export const CONVERSATION_DEMO_BANNER = "core/conversation.demo-banner" satisfies Banner["id"];')
-        chrome = chrome.replace(
+        chrome = insert(chrome,
             '[CONVERSATION_QUEUE_STRIP]: { defaultVisibility: "pinned" as UIPlacementVisibility },',
             '[CONVERSATION_QUEUE_STRIP]: { defaultVisibility: "pinned" as UIPlacementVisibility },\n'
             '    [CONVERSATION_DEMO_BANNER]: { defaultVisibility: "hidden" as UIPlacementVisibility },')
-        chrome = chrome.replace("  showQueueStrip: boolean;",
-                                "  showQueueStrip: boolean;\n  showDemoBanner: boolean;")
-        chrome = chrome.replace("  showQueueStrip: true,\n}",
-                              "  showQueueStrip: true,\n  showDemoBanner: false,\n}")
-        chrome = chrome.replace("    showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),",
-                                "    showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),\n"
-                                "    showDemoBanner: shown(CONVERSATION_DEMO_BANNER),")
-        web = web.replace('      "core/conversation.queue-strip",\n    ),',
-                          '      "core/conversation.queue-strip",\n      "core/conversation.demo-banner",\n    ),')
+        chrome = insert(chrome, "  showQueueStrip: boolean;",
+                        "  showQueueStrip: boolean;\n  showDemoBanner: boolean;")
+        chrome = insert(chrome, "  showQueueStrip: true,\n}",
+                        "  showQueueStrip: true,\n  showDemoBanner: false,\n}")
+        chrome = insert(chrome, "    showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),",
+                        "    showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),\n"
+                        "    showDemoBanner: shown(CONVERSATION_DEMO_BANNER),")
+        # The chrome region's entry list, at whatever indentation its declaration has.
+        queue = re.search(r'\n( +)"core/conversation\.queue-strip",\n', web)
+        self.assertIsNotNone(queue)
+        web = insert(web, queue.group(0), queue.group(0) + queue.group(1) + '"core/conversation.demo-banner",\n')
         return {chrome_p: chrome, web_p: web}
 
     def test_banner_registration_needs_the_registry_and_both_hidden_defaults(self):
@@ -1822,6 +2009,11 @@ export function TypeSelect({ types, value, onChange }) {
                 # Message renderers can compose content without owning an action. Require a real JSX mount.
                 mounts = {e["owner"] for e in self.parse(path, source)["entries"] if e["kind"] == "mount"}
                 for name in set.union(*roles.values()):
+                    if (path, name) in RETIRED_COMPOSER_ESSENTIALS:
+                        # The parser intentionally retired this essential pin before the catalog
+                        # entry is removed; assert the token stays gone so a stale pin cannot revive it.
+                        self.assertFalse(any(value.startswith(name + ":essential ") for _, value in filters), name)
+                        continue
                     root = catalog.root_hosts.get(path, {})
                     module = catalog.module_hosts.get(path, {})
                     if name in module.get("bindings", ()):
@@ -1853,6 +2045,92 @@ export function TypeSelect({ types, value, onChange }) {
                             # surface; a declaration plus a value reference is their liveness proof.
                             continue
                         self.assertIn(location, surfaces)
+
+    def test_declared_row_builder_push_descriptors_keep_live_surface(self):
+        # #39480: a builder assembled with `items.push({key, title})` row
+        # descriptors must still trace to the declared row-actions builder, not
+        # only an array literal of `.map()` spreads.
+        path = "web/src/views/SidebarRowHoverCard.tsx"
+        source = """
+function Progress({ tasks }) {
+  const items = [];
+  for (const task of tasks) {
+    items.push({ key: task.id, title: task.title, state: "working" });
+  }
+  items.push({ unrelated: true });
+  return <ul>{items.map((item) => <li key={item.key}>{item.title}</li>)}</ul>;
+}
+"""
+        catalog = slots.local()
+        owners = guard.discovery.Ownership(
+            (ROOT / guard.discovery.CLASSIFICATION).read_text(encoding="utf-8"))
+        entries, _ = guard.page_entries({path: source}, self.parse, owners, catalog)
+        item_entries = [entry for entry in entries if entry.identity.startswith("item items")]
+        self.assertEqual(
+            {"web/row-actions/react/builders/items"},
+            {entry.surface for entry in item_entries},
+        )
+        # Plain objects without a stable row identity/label are not row descriptors.
+        self.assertEqual(1, len(item_entries))
+
+    def test_row_descriptor_push_does_not_double_count_action_objects(self):
+        # Follow-up to #41074 (Refs #39480): descriptors already credited by the
+        # object-literal branch (carrying action fields such as onSelect, onClick,
+        # href, or role) must only be counted once, while plain stable row
+        # descriptors (`{ key, title, state }`) still trace to builders/items.
+        for label, field_expr in (
+            ("onSelect", "onSelect: () => openDialog()"),
+            ("onClick", "onClick: () => runAction()"),
+            ("href", 'href: "/tasks"'),
+            ("role", 'role: "menuitem"'),
+        ):
+            with self.subTest(action_field=label):
+                path = "web/src/views/inbox/InboxList.tsx"
+                source = f"""
+function rowMenu() {{
+  const items = [
+    {{ key: "initial", label: "Initial", {field_expr} }},
+  ];
+  items.push({{ key: "pushed", label: "Pushed", {field_expr} }});
+  return items;
+}}
+"""
+                parsed = self.parse(path, source)
+                item_entries = [entry for entry in parsed["entries"] if entry["kind"] == "item items"]
+                self.assertEqual(2, len(item_entries), item_entries)
+                self.assertEqual(["key=initial", "key=pushed"], [entry["id"] for entry in item_entries])
+                self.assertEqual(["items", "rowMenu"], [entry["owner"] for entry in item_entries])
+
+        # Mixed builder: an action descriptor is counted once by the object-literal
+        # branch, and a plain `{ key, title, state }` row descriptor is counted once
+        # and attributed to web/row-actions/react/builders/items.
+        path = "web/src/views/SidebarRowHoverCard.tsx"
+        source = """
+function Progress({ tasks }) {
+  const items = [];
+  items.push({ key: "act", label: "Open", onSelect: () => openTask() });
+  for (const task of tasks) {
+    items.push({ key: task.id, title: task.title, state: "working" });
+  }
+  return <ul>{items.map((item) => <li key={item.key}>{item.title}</li>)}</ul>;
+}
+"""
+        parsed = self.parse(path, source)
+        raw_items = [entry for entry in parsed["entries"] if entry["kind"] == "item items"]
+        self.assertEqual(2, len(raw_items), raw_items)
+        self.assertEqual(
+            [("key=act", "Progress"), ("key=task.id", "items")],
+            [(entry["id"], entry["owner"]) for entry in raw_items],
+        )
+        catalog = slots.local()
+        owners = guard.discovery.Ownership(
+            (ROOT / guard.discovery.CLASSIFICATION).read_text(encoding="utf-8"))
+        entries, _ = guard.page_entries({path: source}, self.parse, owners, catalog)
+        item_entries = [entry for entry in entries if entry.identity.startswith("item items")]
+        self.assertEqual(2, len(item_entries), item_entries)
+        plain_entries = [entry for entry in item_entries if "key=task.id" in entry.identity]
+        self.assertEqual(1, len(plain_entries))
+        self.assertEqual("web/row-actions/react/builders/items", plain_entries[0].surface)
 
     def test_message_marks_cannot_borrow_a_placement_or_disguise_a_badge_as_prose(self):
         for path in ("web/src/ui/MessageBody.tsx", "web/src/views/shell/chat/MessageStream.tsx"):

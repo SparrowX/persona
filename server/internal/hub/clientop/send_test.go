@@ -1,13 +1,16 @@
 package clientop
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestKeepableConflictAndLauncher(t *testing.T) {
@@ -41,9 +44,17 @@ func TestKeepableConflictAndLauncher(t *testing.T) {
 	if got := KeepLauncher(nil, nil); got != "" {
 		t.Fatalf("KeepLauncher empty = %q, want empty", got)
 	}
-	blocker, tasks, count := ParseBackgroundTasksBlocker([]byte(`{"reason":"background_tasks","background_tasks":[{"id":"t1","description":"build"}],"background_tasks_count":2}`))
-	if blocker != proto.UndeliveredBlockerBackgroundTasks || len(tasks) != 1 || count != 2 {
-		t.Fatalf("ParseBackgroundTasksBlocker = (%q, %d, %d), want (background_tasks, 1, 2)", blocker, len(tasks), count)
+	reason, blocker, tasks, count := ParseBusyRefusal(assistantwire.CodeConversationBusy,
+		[]byte(`{"reason":"background_tasks","background_tasks":[{"id":"t1","description":"build"}],"background_tasks_count":2}`))
+	if reason != assistantwire.BusyReasonBackgroundTasks || blocker != proto.UndeliveredBlockerBackgroundTasks || len(tasks) != 1 || count != 2 {
+		t.Fatalf("ParseBusyRefusal = (%q, %q, %d, %d), want background_tasks blocker with 1 task and count 2", reason, blocker, len(tasks), count)
+	}
+	reason, blocker, tasks, count = ParseBusyRefusal(assistantwire.CodeConversationBusy, []byte(`{"reason":"compacting"}`))
+	if reason != assistantwire.BusyReasonCompacting || blocker != "" || len(tasks) != 0 || count != 0 {
+		t.Fatalf("ParseBusyRefusal(compacting) = (%q, %q, %d, %d), want reason only", reason, blocker, len(tasks), count)
+	}
+	if reason, blocker, _, _ = ParseBusyRefusal(assistantwire.CodeConversationCompacting, []byte(`{"reason":"compacting"}`)); reason != "" || blocker != "" {
+		t.Fatalf("ParseBusyRefusal must ignore non-busy codes, got %q %q", reason, blocker)
 	}
 }
 
@@ -123,6 +134,25 @@ func TestSentSession(t *testing.T) {
 		got, ok := SentSession(c.status, []byte(c.body))
 		if ok != (c.want != "") || got.SessionID != c.want {
 			t.Errorf("SentSession(%d, %s) = %q %v, want %q", c.status, c.body, got.SessionID, ok, c.want)
+		}
+	}
+}
+
+func TestSendOutcomeDispatchBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{rpc.NotSent(context.DeadlineExceeded), ""},
+		{rpc.ErrNotWritten, ""},
+		{context.DeadlineExceeded, db.SendStateUnknown},
+		{rpc.NotSent(rpc.ErrDropped), db.SendStateUnknown},
+		{rpc.NotSent(&rpc.Error{Data: json.RawMessage(`{"delivered":"unknown"}`)}), db.SendStateUnknown},
+		{rpc.NotSent(&rpc.Error{Code: rpc.CodeLimitExceeded, Data: json.RawMessage(`{"delivered":"none","not_dispatched":true}`)}), ""},
+		{&rpc.Error{Code: rpc.CodeLimitExceeded, Message: "rpc: outgoing reply is too large"}, db.SendStateUnknown},
+	} {
+		if got := SendOutcome(tc.err); got != tc.want {
+			t.Errorf("%v: got %q, want %q", tc.err, got, tc.want)
 		}
 	}
 }

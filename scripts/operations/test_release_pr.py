@@ -546,7 +546,7 @@ class ReleasePRTests(unittest.TestCase):
             out = root / "plan.json"
             descriptor = {"version": "1.2.3", "channel": "release", "commit": COMMIT,
                           "bridge": "self", "notes": "User changelog"}
-            (descriptors / "1.2.3.json").write_text(json.dumps(descriptor))
+            (descriptors / "1.2.3.json").write_text(json.dumps(descriptor), encoding="utf-8")
             with patch.object(release, "snapshot", return_value=b"policy"), \
                     patch.object(release, "stable_baseline", return_value=("v1.1.0", OTHER, b"previous")):
                 plan = release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001, root)
@@ -560,17 +560,17 @@ class ReleasePRTests(unittest.TestCase):
                         release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001,
                                               root, bridge=bridge)
             # A descriptor pinning another commit or disagreeing on version/channel is refused.
-            (descriptors / "1.2.3.json").write_text(json.dumps({**descriptor, "commit": OTHER}))
+            (descriptors / "1.2.3.json").write_text(json.dumps({**descriptor, "commit": OTHER}), encoding="utf-8")
             with self.assertRaisesRegex(release.ReleaseError, "commit"):
                 release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001, root)
-            (descriptors / "1.2.3.json").write_text(json.dumps({**descriptor, "version": "1.2.4"}))
+            (descriptors / "1.2.3.json").write_text(json.dumps({**descriptor, "version": "1.2.4"}), encoding="utf-8")
             with self.assertRaises(release.ReleaseError):
                 release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001, root)
-            (descriptors / "1.2.3.json").write_text(json.dumps({**descriptor, "channel": "beta"}))
+            (descriptors / "1.2.3.json").write_text(json.dumps({**descriptor, "channel": "beta"}), encoding="utf-8")
             with self.assertRaises(release.ReleaseError):
                 release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001, root)
             # A malformed descriptor is never treated as absent.
-            (descriptors / "1.2.3.json").write_text("{not json")
+            (descriptors / "1.2.3.json").write_text("{not json", encoding="utf-8")
             with self.assertRaises(ValueError):
                 release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001, root)
 
@@ -592,7 +592,7 @@ class ReleasePRTests(unittest.TestCase):
             # workflow path must stay reachable for descriptor-backed dispatches (#32401 rework).
             for role in ("self", "required"):
                 (descriptors / "1.2.3.json").write_text(json.dumps(
-                    {"version": "1.2.3", "channel": "release", "commit": COMMIT, "bridge": role}))
+                    {"version": "1.2.3", "channel": "release", "commit": COMMIT, "bridge": role}), encoding="utf-8")
                 with patch.object(release, "publication_plan", wraps=release.publication_plan), \
                         patch.object(release, "snapshot", return_value=b"policy"), \
                         patch.object(release, "stable_baseline", return_value=("v1.1.0", OTHER, b"previous")):
@@ -663,6 +663,39 @@ class ReleasePRTests(unittest.TestCase):
                 with self.subTest(drift=drift), patch.object(release, "stable_baseline", return_value=drift), \
                         self.assertRaises(release.ReleaseError):
                     release.check_baseline(plan)
+
+    def test_publication_plan_preserves_supersedes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "plan.json"
+            descriptor = {
+                "version": "0.9.2", "channel": "release", "commit": COMMIT, "bridge": "self",
+                "supersedes": ["0.9.1=" + OTHER],
+            }
+            with patch.object(release, "stable_baseline", return_value=("v0.9.1", OTHER, b"previous")), \
+                    patch.object(release, "snapshot", return_value=b"candidate"):
+                plan = release.publication_plan(path, "example/project", descriptor,
+                                                202612151200, 7, OTHER, "c" * 40)
+            self.assertEqual(plan["supersedes"], ["0.9.1=" + OTHER])
+            self.assertEqual(json.loads(path.read_text())["supersedes"], ["0.9.1=" + OTHER])
+            # A leading v is accepted and preserved verbatim.
+            descriptor["supersedes"] = ["v0.9.1=" + OTHER]
+            with patch.object(release, "stable_baseline", return_value=("v0.9.1", OTHER, b"previous")), \
+                    patch.object(release, "snapshot", return_value=b"candidate"):
+                release.publication_plan(path, "example/project", descriptor,
+                                         202612151200, 7, OTHER, "c" * 40)
+            self.assertEqual(json.loads(path.read_text())["supersedes"], ["v0.9.1=" + OTHER])
+
+    def test_publication_plan_rejects_invalid_supersedes(self):
+        for value, channel, version in [
+            (["0.9.2=" + OTHER], "release", "0.9.2"),  # not older
+            (["0.9.1=short"], "release", "0.9.2"),    # bad commit
+            ("0.9.1=" + OTHER, "release", "0.9.2"),  # not a list
+            (["0.9.1=" + OTHER], "beta", "0.9.2-beta.1"),
+        ]:
+            with self.assertRaises(release.ReleaseError):
+                release.validate_supersedes(value, channel, version)
+        self.assertEqual(release.validate_supersedes([], "release", "0.9.2"), [])
+        self.assertEqual(release.validate_supersedes(None, "release", "0.9.2"), [])
 
     def test_restore_signed_manifest_reuses_notes_and_rejects_swapped_policy_or_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -644,20 +644,32 @@ func (d *logicalDevices) readSessions(dst []proto.Session, machine string, useLa
 // one read. An unavailable segment on another machine must prevent pruning,
 // but must not suppress a complete report from this machine after reconnect.
 func (d *logicalDevices) ReadSessionsSnapshot(dst []proto.Session, machine string, useLastGood bool, segments SegmentGenerations) (list []proto.Session, found, complete, sourceComplete bool, err error) {
+	list, found, complete, _, sourceComplete, err = d.ReadSessionsSnapshotState(dst, machine, useLastGood, segments)
+	return list, found, complete, sourceComplete, err
+}
+
+// ReadSessionsSnapshotState extends ReadSessionsSnapshot with sourceListed,
+// reporting whether machine's own current live connection supplied the snapshot.
+func (d *logicalDevices) ReadSessionsSnapshotState(dst []proto.Session, machine string, useLastGood bool, segments SegmentGenerations) (list []proto.Session, found, complete, sourceListed, sourceComplete bool, err error) {
 	rows, index, err := d.s.ReadLogicalIndex(useLastGood, useLastGood)
 	if err != nil {
-		return nil, false, false, false, err
+		return nil, false, false, false, false, err
 	}
-	list, found, complete, sourceComplete = d.projectSessions(dst, machine, rows, index, segments)
-	return list, found, complete, sourceComplete, nil
+	list, found, complete, sourceListed, sourceComplete = d.projectSessionsState(dst, machine, rows, index, segments)
+	return list, found, complete, sourceListed, sourceComplete, nil
 }
 
 func (d *logicalDevices) projectSessions(dst []proto.Session, machine string, rows []db.LogicalConversation, index map[[2]string]*db.LogicalConversation, segments SegmentGenerations) ([]proto.Session, bool, bool, bool) {
-	out, known, complete := dst, false, true
+	out, known, complete, _, sourceComplete := d.projectSessionsState(dst, machine, rows, index, segments)
+	return out, known, complete, sourceComplete
+}
+
+func (d *logicalDevices) projectSessionsState(dst []proto.Session, machine string, rows []db.LogicalConversation, index map[[2]string]*db.LogicalConversation, segments SegmentGenerations) ([]proto.Session, bool, bool, bool, bool) {
+	out, known, listed, complete := dst, false, true, true
 	// The canonical machine already lists the ordinary physical sessions of its aliases.
 	if d.Devices.Canonical(machine) == machine {
 		var physical []proto.Session
-		physical, known, complete = fleetinventory.SnapshotDeviceSessions(d.Devices, dst, machine)
+		physical, known, listed, complete = fleetinventory.SnapshotDeviceSessionsState(d.Devices, dst, machine)
 		// Keep the caller's prefix, and compact only the owned copy of this machine's rows.
 		out = physical[:len(dst)]
 		aliases := d.s.w.PhysicalAliases(machine)
@@ -672,11 +684,15 @@ func (d *logicalDevices) projectSessions(dst []proto.Session, machine string, ro
 		clear(physical[len(out):])
 	} else if d.Devices.Has(machine) {
 		known = true
-		if _, _, ok := fleetinventory.SnapshotDeviceSessions(d.Devices, nil, d.Devices.Canonical(machine)); !ok {
+		_, _, okListed, okComplete := fleetinventory.SnapshotDeviceSessionsState(d.Devices, nil, d.Devices.Canonical(machine))
+		if !okListed {
+			listed = false
+		}
+		if !okComplete {
 			complete = false
 		}
 	}
-	sourceComplete := complete
+	sourceListed, sourceComplete := listed, complete
 	start := len(out)
 	checkedMachines := map[string]bool{machine: true}
 	for i := range rows {
@@ -712,7 +728,7 @@ func (d *logicalDevices) projectSessions(dst []proto.Session, machine string, ro
 	if len(out) > beforeRecent {
 		known = true
 	}
-	return out, known, complete, sourceComplete
+	return out, known, complete, sourceListed, sourceComplete
 }
 
 func (d *logicalDevices) AppendSessions(dst []proto.Session, machine string) ([]proto.Session, bool) {
@@ -980,7 +996,8 @@ func (s *Component) IdleSwitchTarget(ctx context.Context, c *db.LogicalConversat
 
 // CheckSwitchControl runs on the conversation read under the execution lease.
 // An idle mode change keeps the first-turn receipt and rollback path intact.
-func (s *Component) CheckSwitchControl(ctx context.Context, c *db.LogicalConversation, method string, book *convswitch.Component, busy func(string, string, proto.Session) bool) error {
+// overQueue: RewindOverQueue.
+func (s *Component) CheckSwitchControl(ctx context.Context, c *db.LogicalConversation, method string, overQueue bool, book *convswitch.Component, busy func(string, string, proto.Session) bool) error {
 	switch method {
 	case "session.switch", "session.resume", assistantwire.DeviceAssistantWarm:
 		if c.Switch != nil {
@@ -1004,13 +1021,40 @@ func (s *Component) CheckSwitchControl(ctx context.Context, c *db.LogicalConvers
 		if c.Switch != nil && c.Switch.Phase != "active" {
 			return &rpc.Error{Code: "rewind_busy", Message: "Wait for the conversation switch to finish before rewinding."}
 		}
-		if queue, ok := s.host.Store().(LogicalSwitchStore); ok {
-			if pending, err := queue.ConversationInputPending(ctx, c.MachineID, c.SessionID); err != nil {
-				return err
-			} else if pending {
-				return &rpc.Error{Code: "rewind_busy", Message: "Wait for queued messages before rewinding."}
-			}
-		}
+		return s.rewindInputGate(ctx, c.MachineID, c.SessionID, overQueue)
+	}
+	return nil
+}
+
+// WaitingInputStore tells the messages that only wait for a conversation from one on its way to it, or that may have arrived.
+type WaitingInputStore interface {
+	ConversationInputUnsettled(ctx context.Context, machine, session string) (bool, error)
+	ConversationInputsWaiting(ctx context.Context, machine, session string) (int, error)
+}
+
+// RewindOverQueue says a rewind's parameters are those of a client that shows the messages that wait (a preview's boundary) or
+// stops the turn first.
+func RewindOverQueue(p map[string]any) bool {
+	boundary, _ := p["expected_boundary"].(string)
+	return boundary != "" || p["stop"] == true
+}
+
+// rewindInputGate refuses a rewind over a conversation's own input. With overQueue messages that only wait are no reason: they
+// stay queued behind the rewind, which holds the conversation's lease, and go in after it. One that may have arrived still is:
+// whether it did is read off the transcript, which the rewind would cut.
+func (s *Component) rewindInputGate(ctx context.Context, machine, session string, overQueue bool) error {
+	queue, ok := s.host.Store().(LogicalSwitchStore)
+	if !ok {
+		return nil
+	}
+	ask := queue.ConversationInputPending
+	if u, ok := s.host.Store().(WaitingInputStore); ok && overQueue {
+		ask = u.ConversationInputUnsettled
+	}
+	if waits, err := ask(ctx, machine, session); err != nil {
+		return err
+	} else if waits {
+		return &rpc.Error{Code: "rewind_busy", Message: "Wait for queued messages before rewinding."}
 	}
 	return nil
 }

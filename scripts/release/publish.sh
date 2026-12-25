@@ -72,7 +72,7 @@ served_is() { [ "$(curl -fsSL "$PERSONA_PUBLISH_URL/dl/$1" 2>/dev/null)" = "$(ca
 node_archives() {
   local gz
   for gz in "$1"/*.gz; do
-    [[ "${gz##*/}" =~ ^(personad|persona-node|persona-link|persona-iphone-bridge|persona-screen)-(linux|darwin|windows)-(amd64|arm64)(\.exe)?\.gz$ ]] && printf '%s\n' "$gz"
+    [[ "${gz##*/}" =~ ^(personad|persona-node|persona-link|persona-sandbox-init|persona-iphone-bridge|persona-screen)-(linux|darwin|windows)-(amd64|arm64)(\.exe)?\.gz$ ]] && printf '%s\n' "$gz"
   done
   return 0
 }
@@ -326,6 +326,10 @@ for t in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64; do
   # persona-node from dl/<version>/ for a device that runs it, docs/operations/node-update.md "Node packages").
   (cd server && GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -tags "$TAGS" -trimpath -ldflags "$LDFLAGS" \
     -o "../$OUT/bin/persona-node-${t%/*}-${t#*/}" ./cmd/persona-node)
+  if [ "${t%/*}" = linux ]; then
+    (cd server && GOOS=linux GOARCH=${t#*/} CGO_ENABLED=0 go build -tags "$TAGS" -trimpath -ldflags "$LDFLAGS" \
+      -o "../$OUT/bin/persona-sandbox-init-linux-${t#*/}" ./cmd/persona-sandbox-init)
+  fi
 done
 # The Windows connector and resident-node programs run natively on Windows. They are node downloads, not a native hub:
 # Windows personad is listed under Files so the manager can send it to a node; a hub never selects another OS for its
@@ -420,9 +424,14 @@ for p in persona-hub persona-manager; do
 done
 
 # Releases only move forward: a larger build number than the one served, and the served commit an ancestor of this one.
+# An explicit verified supersedes list is the sole opt-in exception for an off-main stable pin (#41294); empty by default.
+. "$(dirname "${BASH_SOURCE[0]}")/supersedes_args.sh"
+release_supersedes_load "$VERSION" "${RELEASE_CHANNEL:-release}"
 fetch_served_manifest "$OUT/served.json"
 RETRY_SAME_BUILD=0
-if ! "$host_bin" release check-next "$OUT/served.json" --build "$BUILD" --commit "$COMMIT"; then
+if ! "$host_bin" release check-next "$OUT/served.json" --build "$BUILD" --commit "$COMMIT" \
+  ${RELEASE_SUPERSEDES_VERSION_ARGS[@]+"${RELEASE_SUPERSEDES_VERSION_ARGS[@]}"} \
+  ${RELEASE_SUPERSEDES_ARGS[@]+"${RELEASE_SUPERSEDES_ARGS[@]}"}; then
   # A retry of the exact same commit/build is allowed only after the served manifest verifies against these bytes.
   if [ -s "$OUT/served.json" ] \
     && [ "$(python3 -c 'import json; print(json.load(open("'"$OUT"'/served.json"))["build"])' 2>/dev/null)" = "$BUILD" ] \
@@ -434,7 +443,7 @@ if ! "$host_bin" release check-next "$OUT/served.json" --build "$BUILD" --commit
 fi
 
 # The privacy scan checked the raw binaries; only the gzipped ones are published (to the bucket, see above).
-for bin in "$OUT/bin"/personad-* "$OUT/bin"/persona-link-* "$OUT/bin"/persona-node-* "$OUT/bin"/persona-hub-* "$OUT/bin"/persona-manager-* \
+for bin in "$OUT/bin"/personad-* "$OUT/bin"/persona-link-* "$OUT/bin"/persona-node-* "$OUT/bin"/persona-hub-* "$OUT/bin"/persona-manager-* "$OUT/bin"/persona-sandbox-init-* \
   "$OUT/bin"/persona-iphone-bridge-* "$OUT/bin"/persona-screen-*; do
   [ -f "$bin" ] || continue # no helper built here
   gzip -n -9 -c "$bin" > "$bin.gz"
@@ -451,7 +460,7 @@ fi
 
 # The manifest hubs update from: version, build number, commit and every download's sha256 (not signed, the user's
 # call: it guards against a broken download over HTTPS, docs/operations/hub-update.md "Security").
-"$host_bin" release manifest ${PERSONA_RELEASE_PLAN:+--plan "$PERSONA_RELEASE_PLAN"} --notes "$notes" --dir "$OUT/bin" --version "$VERSION" --build "$BUILD" --commit "$COMMIT" --channel "${RELEASE_CHANNEL:-release}" --out "$OUT/bin/latest.json"
+"$host_bin" release manifest ${PERSONA_RELEASE_PLAN:+--plan "$PERSONA_RELEASE_PLAN"} --notes "$notes" --dir "$OUT/bin" --version "$VERSION" --build "$BUILD" --commit "$COMMIT" --channel "${RELEASE_CHANNEL:-release}" --out "$OUT/bin/latest.json" ${RELEASE_SUPERSEDES_ARGS[@]+"${RELEASE_SUPERSEDES_ARGS[@]}"}
 # The latest.json about to go up, read back against the downloads it lists: sizes and sha256s, this machine's binaries
 # run (version -v), the others' build number. A manifest of another build than its binaries (v0.2.1, #4522) stops here.
 "$host_bin" release verify ${PERSONA_RELEASE_PLAN:+--plan "$PERSONA_RELEASE_PLAN"} --dir "$OUT/bin" --manifest "$OUT/bin/latest.json"
@@ -530,7 +539,7 @@ if [ -n "$PUBLISH_CORE" ]; then
   done
   for v in "${VERSIONS[@]}"; do
     for gz in "$PWD/$CORE/dl/"core-*.gz; do
-      [[ "${gz##*/}" =~ ^core-(personad|persona-node|persona-link)- ]] || continue
+      [[ "${gz##*/}" =~ ^core-(personad|persona-node|persona-link|persona-sandbox-init)- ]] || continue
       put_at "release/$v/${gz##*/}" "$gz" application/gzip
     done
     put_at "release/$v/core-manifest.json" "$PWD/$CORE/dl/core-latest.json" application/json

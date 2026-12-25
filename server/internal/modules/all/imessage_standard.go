@@ -26,5 +26,6 @@ func init() {
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module: imessage.ID, Subcommand: imessage.ID, Summary: "Run the read-only Messages connector",
 		Manifest: imessage.Manifest, Run: imessage.Run,
+		AutoHandoff: true,
 	})
 }

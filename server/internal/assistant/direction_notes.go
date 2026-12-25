@@ -72,13 +72,19 @@ func (s *Service) setDirectionNotesMode(ctx context.Context, id, notes string, f
 		defer s.prefs.change.Unlock()
 	}
 	notes = cleanDirectionNotes(notes)
-	// What a current leader was told of its direction before this save: the baseline notesInEffect keeps while it
+	// What a current leader or noted conversation was told before this save: the baseline notesInEffect keeps while it
 	// works when no send has recorded one yet (a leader from before #11392, or one never sent to since). Read before
 	// the lock, since directionPrompt reads the record itself, and used only if the notes are still the ones it read.
 	var before *prompts.DirectionNotes
-	if slices.Contains(s.settings(ctx).Leaders, id) {
+	if slices.Contains(s.settings(ctx).Leaders, id) || s.hasActiveConversationNotes(ctx, id) {
 		p := s.directionPrompt(ctx, id)
 		before = &p
+	}
+	legacyLeader := slices.Contains(s.settings(ctx).Leaders, id)
+	eligibleSide := !requireCurrent && s.ordinarySideEligible(ctx, id)
+	hostMachine := ""
+	if eligibleSide || !legacyLeader {
+		hostMachine = s.directionMachine(ctx, s.settings(ctx), id)
 	}
 	b := &s.directions
 	b.mu.Lock()
@@ -87,16 +93,30 @@ func (s *Service) setDirectionNotesMode(ctx context.Context, id, notes string, f
 		return "", nil, errors.New("the directions could not be read")
 	}
 	d := b.m[id]
-	if d == nil || (requireCurrent && !slices.Contains(s.settings(ctx).Leaders, id)) {
+	created := false
+	if d == nil {
+		if !convpins.CanCreateConversationDirection(id, requireCurrent, s.supervisionRoleOf(ctx, id).IsLeader(), eligibleSide) {
+			b.mu.Unlock()
+			return "", nil, errNoDirection
+		}
+		d = &direction{MachineID: hostMachine, By: directionByUser, At: b.clock(), ConversationOnly: !legacyLeader}
+		b.m[id], created = d, true
+	} else if requireCurrent && !legacyLeader {
 		b.mu.Unlock()
 		return "", nil, errNoDirection
 	}
 	if from != nil && !sameNotesAt(d.NotesAt, from.At) {
+		if created {
+			delete(b.m, id)
+		}
 		changed := &notesChanged{Notes: d.Notes, At: d.NotesAt}
 		b.mu.Unlock()
 		return "", nil, changed
 	}
 	if d.Notes == notes {
+		if created {
+			delete(b.m, id)
+		}
 		at := d.NotesAt
 		b.mu.Unlock()
 		return notes, at, nil
@@ -105,7 +125,11 @@ func (s *Service) setDirectionNotesMode(ctx context.Context, id, notes string, f
 	applyDirectionNotes(d, notes, before, b.clock())
 	at := d.NotesAt
 	if err := s.saveDirectionsCheckedLocked(ctx); err != nil {
-		*d = previous
+		if created {
+			delete(b.m, id)
+		} else {
+			*d = previous
+		}
 		b.mu.Unlock()
 		return "", nil, err
 	}
@@ -143,6 +167,12 @@ func (s *Service) setDirectionAutoReviewPolicy(ctx context.Context, id string, p
 		s.prefs.change.Lock()
 		defer s.prefs.change.Unlock()
 	}
+	legacyLeader := slices.Contains(s.settings(ctx).Leaders, id)
+	eligibleSide := !requireCurrent && s.ordinarySideEligible(ctx, id)
+	hostMachine := ""
+	if eligibleSide || !legacyLeader {
+		hostMachine = s.directionMachine(ctx, s.settings(ctx), id)
+	}
 	b := &s.directions
 	b.mu.Lock()
 	if !s.directionsLocked(ctx) {
@@ -150,22 +180,40 @@ func (s *Service) setDirectionAutoReviewPolicy(ctx context.Context, id string, p
 		return "", errors.New("the directions could not be read")
 	}
 	d := b.m[id]
-	if d == nil || (requireCurrent && !slices.Contains(s.settings(ctx).Leaders, id)) {
+	created := false
+	if d == nil {
+		if !convpins.CanCreateConversationDirection(id, requireCurrent, s.supervisionRoleOf(ctx, id).IsLeader(), eligibleSide) {
+			b.mu.Unlock()
+			return "", errNoDirection
+		}
+		d = &direction{MachineID: hostMachine, By: directionByUser, At: b.clock(), ConversationOnly: !legacyLeader}
+		b.m[id], created = d, true
+	} else if requireCurrent && !legacyLeader {
 		b.mu.Unlock()
 		return "", errNoDirection
 	}
 	if expected != nil && d.AutoReviewPolicy != *expected {
+		if created {
+			delete(b.m, id)
+		}
 		b.mu.Unlock()
 		return "", errPolicyChanged
 	}
 	if d.AutoReviewPolicy == policy {
+		if created {
+			delete(b.m, id)
+		}
 		b.mu.Unlock()
 		return policy, nil
 	}
 	prev := d.AutoReviewPolicy
 	d.AutoReviewPolicy = policy
 	if err := s.saveDirectionsCheckedLocked(ctx); err != nil {
-		d.AutoReviewPolicy = prev
+		if created {
+			delete(b.m, id)
+		} else {
+			d.AutoReviewPolicy = prev
+		}
 		b.mu.Unlock()
 		return "", err
 	}
@@ -212,9 +260,10 @@ func (s *Service) directionPrompt(ctx context.Context, id string) prompts.Direct
 	}
 	out.Notes = d.Notes
 	out.Name = s.leaderNames(ctx, []string{id})[id]
-	if d.Project != "" {
+	project := cmp.Or(d.Project, s.archived.projects.Project(ctx, s.store(), id))
+	if project != "" {
 		if e, err := s.knowledge.Get(ctx); err == nil && e != nil {
-			if p, ok := kbProjectBySlug(e, d.Project); ok {
+			if p, ok := kbProjectBySlug(e, project); ok {
 				out.ProjectName, out.ProjectGoal = oneLine(p.Name), clip(oneLine(p.Goal), 300)
 			}
 		}
@@ -229,7 +278,12 @@ func (s *Service) directionPrompt(ctx context.Context, id string) prompts.Direct
 
 func directionLang(l i18n.Lang) string { return convpins.DirectionLang(l) }
 
-// leaderPolicy is the policy in effect for a direction's conversation. Notes and the leader/side role move together on
+func (s *Service) hasActiveConversationNotes(ctx context.Context, id string) bool {
+	d := s.directionOf(id)
+	return d != nil && convpins.ShouldApplyConversationNotes(s.isLeader(ctx, id), true, d.ConversationOnly, d.EndedAt != nil, d.Outside != nil, d.Notes != "")
+}
+
+// leaderPolicy is the policy in effect for a direction's or noted conversation. Notes and the leader/side role move together on
 // a send that finds it idle. A busy send keeps both the role and notes already running, and the same in-flight outcome
 // handling puts back a move the node refused. That covers ending and re-pinning a direction in either order.
 func (s *Service) leaderPolicy(ctx context.Context, id, policy string, idle bool, role supervisionrole.Role, cfg Settings) (string, error) {
@@ -237,7 +291,7 @@ func (s *Service) leaderPolicy(ctx context.Context, id, policy string, idle bool
 		return policy, nil
 	}
 	block := ""
-	if s.isLeader(ctx, id) {
+	if s.isLeader(ctx, id) || s.hasActiveConversationNotes(ctx, id) {
 		block = prompts.RenderDirectionNotes(s.directionPrompt(ctx, id))
 	}
 	word := supervisionRoleWord(role)
@@ -773,7 +827,7 @@ func leadIdle(c proto.Session, known bool) bool {
 func (s *Service) directionContext(ctx context.Context, lead string, slugs []string) string {
 	cfg := s.settings(ctx)
 	var ids []string
-	if lead != "" && slices.Contains(cfg.Leaders, lead) {
+	if lead != "" && (slices.Contains(cfg.Leaders, lead) || s.hasActiveConversationNotes(ctx, lead)) {
 		ids = append(ids, lead)
 	}
 	if len(slugs) > 0 {
@@ -782,7 +836,8 @@ func (s *Service) directionContext(ctx context.Context, lead string, slugs []str
 		if s.directionsLocked(ctx) {
 			var more []string
 			for id, d := range b.m {
-				if d.EndedAt == nil && d.Notes != "" && d.Project != "" && slices.Contains(slugs, d.Project) && !slices.Contains(ids, id) {
+				proj := cmp.Or(d.Project, s.archived.projects.Project(ctx, s.store(), id))
+				if d.EndedAt == nil && d.Notes != "" && proj != "" && slices.Contains(slugs, proj) && !slices.Contains(ids, id) {
 					more = append(more, id)
 				}
 			}
@@ -793,7 +848,7 @@ func (s *Service) directionContext(ctx context.Context, lead string, slugs []str
 	}
 	var blocks []string
 	for _, id := range ids {
-		if !slices.Contains(cfg.Leaders, id) {
+		if !slices.Contains(cfg.Leaders, id) && !s.hasActiveConversationNotes(ctx, id) {
 			continue
 		}
 		if block := prompts.RenderTodoDirection(s.directionPrompt(ctx, id)); block != "" {

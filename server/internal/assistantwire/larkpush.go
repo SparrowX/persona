@@ -86,6 +86,7 @@ type LarkMirrorTurn struct {
 // LarkAgentDone is the visible content and reply title of a finished Agent notice cleared by Core.
 type LarkAgentDone struct {
 	Head, Text, Place, Secondary, ThreadTitle string
+	StoryText, TaskLink                       string
 	AwaitsReply                               bool
 	Failed                                    bool `json:"failed,omitempty"`
 	Blocked                                   bool `json:"blocked,omitempty"`

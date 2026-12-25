@@ -444,6 +444,7 @@ func TestJoinByNumberReasonsByCode(t *testing.T) {
 		{121013, larkmeetingwire.LarkMeetingJoinReasonNotAllowed, false, larkmeetingwire.LarkMeetingJoinActionNone},
 		{121015, larkmeetingwire.LarkMeetingJoinReasonSecurityBlocked, false, larkmeetingwire.LarkMeetingJoinActionNone},
 		{121016, larkmeetingwire.LarkMeetingJoinReasonAgentsNotAllowed, true, larkmeetingwire.LarkMeetingJoinActionNone},
+		{121027, larkmeetingwire.LarkMeetingJoinReasonAiSummaryOff, true, larkmeetingwire.LarkMeetingJoinActionNone},
 		{121001, larkmeetingwire.LarkMeetingJoinReasonJoinFailed, true, larkmeetingwire.LarkMeetingJoinActionNone},
 		{121002, larkmeetingwire.LarkMeetingJoinReasonJoinFailed, true, larkmeetingwire.LarkMeetingJoinActionNone},
 	}
@@ -500,10 +501,22 @@ func TestInviteKeepsRetrying121005WhileThePickDoesNot(t *testing.T) {
 	}
 }
 
-func TestJoinByNumber121016WordsForTheOrganizer(t *testing.T) {
-	if reasonMessage(i18n.En, larkmeetingwire.LarkMeetingJoinReasonAgentsNotAllowed, true) ==
-		reasonMessage(i18n.En, larkmeetingwire.LarkMeetingJoinReasonAgentsNotAllowed, false) {
-		t.Fatal("the organizer gets words of their own for 121016")
+func TestJoinByNumberWordsForTheOrganizer(t *testing.T) {
+	generic := larkmeetingwire.LarkMeetingJoinReasonJoinFailed
+	for _, reason := range []larkmeetingwire.LarkMeetingJoinReason{
+		larkmeetingwire.LarkMeetingJoinReasonAgentsNotAllowed, larkmeetingwire.LarkMeetingJoinReasonAiSummaryOff,
+	} {
+		for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+			others, organizers := reasonMessage(lang, reason, false), reasonMessage(lang, reason, true)
+			if others == organizers {
+				t.Errorf("%s in %s: the organizer gets no words of their own", reason, lang)
+			}
+			for _, got := range []string{others, organizers} {
+				if strings.HasPrefix(got, "hub-meeting_join.") || got == reasonMessage(lang, generic, false) {
+					t.Errorf("%s in %s = %q, want words that say why", reason, lang, got)
+				}
+			}
+		}
 	}
 	if got := reasonMessage(i18n.En, "something_new", false); got != reasonMessage(i18n.En, larkmeetingwire.LarkMeetingJoinReasonJoinFailed, false) {
 		t.Fatalf("an unknown reason = %q, want the generic words", got)
@@ -691,6 +704,28 @@ func TestWaitingJoinRefusedLaterTellsTheOwner(t *testing.T) {
 	if !strings.Contains(text, "6789") || strings.Contains(text, "123456789") ||
 		!strings.Contains(text, strings.SplitN(reasonMessage(i18n.En, larkmeetingwire.LarkMeetingJoinReasonBotBusy, false), ",", 2)[0]) {
 		t.Fatalf("the owner's message = %s", text)
+	}
+}
+
+// A meeting that starts with AI Summary off ends the wait with that reason, and the owner reads it in the bot's chat.
+func TestWaitingJoinTellsTheOwnerAISummaryIsOff(t *testing.T) {
+	feishu := newJoinFeishu(t)
+	feishu.joinErrFn = func(call int) int {
+		if call == 1 {
+			return 121014
+		}
+		return 121027
+	}
+	host := newJoinHost(t, feishu.fakeFeishuServer, newFakeCapturePort(true), t.Context())
+	svc := joinService(t, host)
+	out, _ := svc.JoinByNumber(t.Context(), larkmeetingwire.LarkMeetingJoinRequest{MeetingNo: "123456789"})
+	waitUntil(t, "the owner told", func() bool { return len(feishu.ownerTexts()) == 1 })
+	st, _ := svc.JoinStatus(t.Context(), out.RecordingID)
+	if st.State != larkmeetingwire.LarkMeetingJoinStateFailed || st.Reason != larkmeetingwire.LarkMeetingJoinReasonAiSummaryOff || !st.Retryable {
+		t.Fatalf("status = %+v, want failed ai_summary_off, retryable", st)
+	}
+	if text := feishu.ownerTexts()[0]; !strings.Contains(text, "turn on AI Summary") {
+		t.Fatalf("the owner's message = %s, want what to ask the host for", text)
 	}
 }
 

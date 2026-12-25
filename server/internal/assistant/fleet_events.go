@@ -310,6 +310,8 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		}
 		ctx = context.WithValue(ctx, readonlyStopReportKey{}, true)
 		return s.agentTool(ctx, s.canonical(machine), p.SessionID(), "report_to_supervisor", p.Args()), true, nil
+	case assistantwire.NodeHeldRefused:
+		return struct{}{}, true, s.keptMessages().KeepRefused(ctx, machine, params)
 	case assistantwire.NodeTerminalReclaim:
 		var q assistantwire.TerminalReclaimQuery
 		if err := json.Unmarshal(params, &q); err != nil {
@@ -318,9 +320,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		if err := s.ensureTodosLoaded(ctx); err != nil {
 			return nil, true, err
 		}
-		return assistantwire.TerminalReclaimReply{
-			Allowed: s.terminalReclaimAllowed(ctx, machine, q, time.Now()), IdleChecked: q.IdleSeconds != nil,
-		}, true, nil
+		return assistantwire.TerminalReclaimReply{Allowed: s.terminalReclaimAllowed(ctx, machine, q, time.Now()), IdleChecked: q.IdleSeconds != nil}, true, nil
 	case assistantwire.MethodOwnerLines: // its Agents' lines, for the owner's words (#25219)
 		out, err := s.ownerWords().NodeLines(ctx, machine, s.settings(ctx).MachineID, params, s.lineJudged)
 		return out, true, err
@@ -592,14 +592,29 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		if err != nil {
 			return nil, true, err
 		}
-		ctx = withNodeCallerCwd(sessionauth.WithRouterAttestation(ctx, p.SessionProfile(), p.RouterStartOpID(), p.RouterPreassignedSession()), machine, p.SessionID(), p.CallerCwd())
+		ctx = sessionauth.WithRouterAttestation(ctx, p.SessionProfile(), p.RouterStartOpID(), p.RouterPreassignedSession())
+		name := compat.MCPToolIdentity(p.Name())
+		if candidate := p.ReadScopeSessionID().String(); candidate != "" && p.SessionID() == "" && !p.Assistant() && !p.Guest() && !p.VisibilityUnattributed() {
+			scoped := withNodeCallerCwd(ctx, machine, candidate, p.CallerCwd())
+			if _, ok := readAccess(s).ForCall(scoped, s.canonical(machine), candidate, name, false); ok {
+				// Logical callers must enter with their session ID so the outer route can verify
+				// the active segment before dispatch.
+				if _, _, logical, err := s.logicalCaller(ctx, machine, candidate); err != nil || logical != nil {
+					return proto.TextResult("unknown tool "+name, true), true, nil
+				}
+				p = p.WithReadScopeSession()
+			}
+		}
+		ctx = withNodeCallerCwd(ctx, machine, p.SessionID(), p.CallerCwd())
 		ctx = devicewire.WithSourcePermission(ctx, proto.SourcePermission{})
 		if sp := p.SourcePermission(); sp.Matches(p.SessionID(), p.Name(), p.Args()) {
 			ctx = devicewire.WithSourcePermission(ctx, sp)
 		}
 		p = p.WithName(compat.MCPToolIdentity(p.Name()))
-		if p.CodeWriteHash() != "" && !s.codeWriteAllowed(ctx, machine, p) {
-			return proto.ErrorResult("write_not_allowed", "This tool is unavailable for Code Mode writes in this conversation.", 0), true, nil
+		if p.CodeWriteHash() != "" {
+			if reason := s.codeWriteDenialReason(ctx, machine, p); reason != "" {
+				return proto.ErrorResult("write_not_allowed", reason, 0), true, nil
+			}
 		}
 		// Check the attested role before consulting receipts. A former main
 		// conversation cannot replay its board after the owner switches chats.
@@ -652,7 +667,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			if id, handoff, err := s.handoffOf(ctx, machine, p.SessionID()); err == nil && handoff {
 				return s.larkModule().HandoffToolCall(ctx, id, p.Name(), p.Args())
 			}
-			if key, dm, err := larkxDMGuestOf(s, ctx, machine, p.SessionID()); err == nil && dm {
+			if key, dm, err := s.guests.dm.KeyFor(ctx, s.meetingSession(), machine, p.SessionID()); err == nil && dm {
 				return larkxComponent(s).Dispatch(ctx, key, p.SessionID(), p.Name(), p.Args(), p.Origin(),
 					func(ctx context.Context, session, name string, args json.RawMessage, origin string) proto.ToolResult {
 						res := s.mcpCallWithOrigin(ctx, machine, session, name, args, true, origin)

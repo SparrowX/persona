@@ -42,5 +42,7 @@
     <string name="chat_context_inspector_jump">メッセージへ移動</string>
     <string name="chat_context_inspector_jump_unavailable">この項目は単一の表示メッセージに対応しないため移動できません。</string>
     <string name="chat_context_inspector_bar_segment_cd">%1$s: %2$s</string>
-    <string name="chat_context_inspector_item_count">%1$d 件</string>
+    <plurals name="chat_context_inspector_item_count">
+        <item quantity="other">%1$d 件</item>
+    </plurals>
 </resources>

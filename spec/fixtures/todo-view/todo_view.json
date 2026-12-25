@@ -577,7 +577,7 @@
     },
     {
       "name": "owner_decides_execution_permission",
-      "description": "The to-do's own decision carrying a writable continuation's execution permission offer: the listed option names the mode, target and workspace the manager can launch with.",
+      "description": "The to-do's own decision carrying a writable continuation's execution permission offer: the listed option names the mode, target and workspace the manager can launch with, and the other one, whose launcher nothing proves, says why it cannot be chosen.",
       "source": [
         "spec/fixtures/todo-view/README.md \"asks\"",
         "server/internal/assistant/decision_permission.go executionOffer"
@@ -665,7 +665,22 @@
               },
               {
                 "label": "Kiyomizu Inn",
-                "leads_to": "Two nights for 51,000 yen, a short walk to the temple"
+                "leads_to": "Two nights for 51,000 yen, a short walk to the temple",
+                "execution_permission": {
+                  "revision": "offer-r2",
+                  "role_handle": "dev",
+                  "machine": "m1",
+                  "agent": "claude",
+                  "launcher": "cc-wrap",
+                  "host": "herdr",
+                  "mode": "bypassPermissions",
+                  "source": "launcher",
+                  "reason": "unverified",
+                  "unverified_cause": "agent_unknown",
+                  "allowed_modes": [],
+                  "workspace": "/home/user/project",
+                  "role_label": "开发工程"
+                }
               }
             ],
             "responses": [
@@ -735,7 +750,22 @@
                 },
                 {
                   "label": "Kiyomizu Inn",
-                  "leads_to": "Two nights for 51,000 yen, a short walk to the temple"
+                  "leads_to": "Two nights for 51,000 yen, a short walk to the temple",
+                  "execution_permission": {
+                    "revision": "offer-r2",
+                    "role_handle": "dev",
+                    "machine": "m1",
+                    "agent": "claude",
+                    "launcher": "cc-wrap",
+                    "host": "herdr",
+                    "mode": "bypassPermissions",
+                    "source": "launcher",
+                    "reason": "unverified",
+                    "unverified_cause": "agent_unknown",
+                    "allowed_modes": [],
+                    "workspace": "/home/user/project",
+                    "role_label": "开发工程"
+                  }
                 }
               ],
               "risk": "safe",

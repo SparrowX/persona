@@ -20,7 +20,6 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // What a finished task came to (#2820, docs/assistant/todos.md "Record conclusions on completion"). When a task the main conversation opened (its todo
@@ -211,7 +210,7 @@ func repliedAgents(agents []outcomeAgent) []outcomeAgent {
 
 // taskOutcomeAgents are t's agents still linked, the most recently linked first, each with its last reply ("" when it
 // has none to read): outcomeAgents' and, for where the work was done, those that said nothing usable too. skipLeadIn:
-// the reply is the outcome's (outcomeTurnReply), else the turn's last text (turnExchange's).
+// the reply is the outcome's (turnread.OutcomeReply), else the turn's last text (turnread.Exchange's).
 func (s *Service) taskOutcomeAgents(ctx context.Context, t Todo, skipLeadIn bool) (out []outcomeAgent, unlinked []unlinkedPane) {
 	awaitingAnswer := false
 	for i := len(t.Agents) - 1; i >= 0; i-- {
@@ -233,14 +232,14 @@ func (s *Service) taskOutcomeAgents(ctx context.Context, t Todo, skipLeadIn bool
 		var text string
 		leadIn := false
 		if skipLeadIn {
-			text, leadIn = outcomeTurnReply(items)
+			text, leadIn = turnread.OutcomeReply(items)
 		} else {
 			_, text = turnread.Exchange(items)
 		}
 		cwd := a.Cwd
 		if listed {
 			// The list's last_text is the same line a passed-over lead-in was, and one ending as a lead-in is none either.
-			if last := strings.TrimSpace(resolved.LastText); text == "" && !leadIn && (!skipLeadIn || !leadsIn(last)) {
+			if last := strings.TrimSpace(resolved.LastText); text == "" && !leadIn && (!skipLeadIn || !turnread.LeadsIn(last)) {
 				text = last
 			}
 			if cwd == "" {
@@ -256,39 +255,6 @@ func (s *Service) taskOutcomeAgents(ctx context.Context, t Todo, skipLeadIn bool
 		unlinked = nil // an unfinished turn also explains why the task has no outcome yet
 	}
 	return out, unlinked
-}
-
-// outcomeTurnReply is an agent's reply in its last turn's items as what the task came to reads it: turnExchange's answer,
-// except that a text which only leads into the tool calls after it ("Let me check what's left before deleting it:")
-// is no reply (#25023); an earlier text of the turn that is not one still is. leadIn: one was passed over. Only the
-// outcome reads replies so: the other readers of taskReplyItem keep the turn's last text.
-func outcomeTurnReply(items []proto.Item) (reply string, leadIn bool) {
-	tools := false
-	for i := len(items) - 1; i >= 0; i-- {
-		it := items[i]
-		switch {
-		case it.Kind == proto.KindToolUse:
-			tools = true
-		case it.Kind == proto.KindText && it.Role == "assistant" && strings.TrimSpace(it.Text) != "":
-			if tools && leadsIn(it.Text) {
-				leadIn = true
-				continue
-			}
-			return turnread.ReplyText(it.Text, it.FullSize > 0), leadIn
-		}
-	}
-	return "", leadIn
-}
-
-// leadsIn: text ends as a line that introduces what comes next, with a colon (full-width too) or an ellipsis.
-func leadsIn(text string) bool {
-	text = strings.TrimRight(strings.TrimSpace(text), "*_` ")
-	for _, end := range []string{":", "：", "…", "..."} { // i18n-ignore: the ends an Agent's lead-in line may have, matched, never shown
-		if strings.HasSuffix(text, end) {
-			return true
-		}
-	}
-	return false
 }
 
 // outcomeClose is what the task's close says besides its agents' replies (#25023): the accepted review's note and

@@ -68,13 +68,14 @@ struct AttachedDocumentCard: View {
 
     var body: some View {
         let gone = gone
+        let tint = FileGlyph(file.name).tint
         Button { open?(file.path) } label: {
             HStack(spacing: Theme.Space.m) {
                 ZStack {
                     RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-                        .fill(gone ? Theme.Fill.chip : Theme.accent.opacity(0.14))
+                        .fill(gone ? AnyShapeStyle(Theme.Fill.chip) : tint.map { AnyShapeStyle($0.opacity(0.14)) } ?? AnyShapeStyle(Theme.Fill.chip))
                     ThemedIcon(gone ? Theme.Icon.missingFile : FileViewer.symbol(for: file.name)).font(Theme.Font.heading)
-                        .foregroundStyle(gone ? Color.secondary : Theme.accent)
+                        .foregroundStyle(gone ? Color.secondary : tint ?? Color.secondary)
                 }
                 .scaledFrame(width: Theme.Size.avatarL, height: Theme.Size.avatarL)
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {

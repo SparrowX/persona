@@ -29,7 +29,7 @@ const OWN = { name: "own", source: "persona", base_url: "https://own.example.com
 vi.mock("../lib/api", async (original) => ({
   ...(await original<typeof import("../lib/api")>()),
   api: (path: string) => {
-    if (path === "/launchers") return Promise.resolve({ launchers: [OWN, ALIAS] });
+    if (path.split("?")[0] === "/launchers") return Promise.resolve({ launchers: [OWN, ALIAS] });
     if (path === "/launchers/gw-claude") return Promise.resolve({ launcher: ALIAS });
     if (path === "/launchers/own") return Promise.resolve({ launcher: OWN });
     return Promise.resolve({});

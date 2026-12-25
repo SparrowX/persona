@@ -1,6 +1,8 @@
 package decisionformat
 
 import (
+	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -166,4 +168,73 @@ func SanitizeTruncatedMarkdown(s string) string {
 		}
 	}
 	return CloseOpenMarkdown(strings.TrimSpace(s))
+}
+
+// CauseRef is the link a batch groups decisions by, without the slashes that end a web address.
+func CauseRef(raw string) string {
+	s := strings.TrimSpace(raw)
+	if IsWebLink(s) {
+		s = strings.TrimRight(s, "/")
+	}
+	return s
+}
+
+// IsWebLink says whether s is a web address.
+func IsWebLink(s string) bool {
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+}
+
+// CauseKey groups decisions with no common link: the first scope and the first reason that say something, and that
+// reason as it is shown. Both are empty when either is missing.
+func CauseKey(scopes, reasons []string) (key, reason string) {
+	first := func(list []string) string {
+		for _, s := range list {
+			if s = strings.TrimSpace(s); s != "" {
+				return s
+			}
+		}
+		return ""
+	}
+	scope, reason := first(scopes), first(reasons)
+	if scope == "" || reason == "" {
+		return "", ""
+	}
+	return scope + "|" + strings.ToLower(strings.Join(strings.Fields(reason), " ")), reason
+}
+
+// CheckReply says what is wrong with an answer to a decision: it takes one of its options or words of the owner's
+// own, of up to most characters, and not both.
+func CheckReply(option, reply string, most int) error {
+	switch {
+	case option == "" && reply == "":
+		return errors.New("option or reply must be specified")
+	case option != "" && reply != "":
+		return errors.New("specify either option or reply, not both")
+	case utf8.RuneCountInString(reply) > most:
+		return fmt.Errorf("reply is longer than %d characters", most)
+	}
+	return nil
+}
+
+// EndsTask reports whether the owner's words end the task instead of answering it. Only explicit task-ending choices
+// can use the cancellation transition.
+func EndsTask(text string) bool {
+	switch strings.TrimRight(strings.ToLower(strings.TrimSpace(text)), ".!。！") { // i18n-ignore: punctuation matched in the owner's reply
+	case "cancel task", "cancel this task", "terminate", "terminate the task",
+		"终止", "终止任务", "终止，不再跟进", "不再跟进": // i18n-ignore: the owner's own words, matched as written
+		return true
+	}
+	return false
+}
+
+// Line is a decision as a line quotes it: the question and what was chosen.
+func Line(question, choice string) string {
+	q, c := textfmt.Clip(textfmt.OneLine(question), 40), textfmt.Clip(textfmt.OneLine(choice), 60)
+	switch {
+	case q == "":
+		return c
+	case c == "":
+		return q
+	}
+	return q + " → " + c
 }

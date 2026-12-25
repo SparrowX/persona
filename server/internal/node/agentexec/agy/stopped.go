@@ -1,0 +1,109 @@
+package agy
+
+import (
+	"cmp"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+const (
+	// StopGrace: what the conversation does in the minute after the close is
+	// the close's own (agy ending its turn, herdr taking the pane away), not new work.
+	StopGrace    = time.Minute
+	StopMarksMax = 256
+)
+
+// StopMark is the pane row the user closed or stopped a conversation in, and when.
+type StopMark struct {
+	row string
+	at  time.Time
+}
+
+// NewStopMark constructs a StopMark value.
+func NewStopMark(row string, at time.Time) StopMark {
+	return StopMark{row: row, at: at}
+}
+
+// Row is the pane session row that was closed or stopped.
+func (m StopMark) Row() string { return m.row }
+
+// At is when the stop mark was recorded.
+func (m StopMark) At() time.Time { return m.at }
+
+// NoteStopMark records a user-stop mark for conversation and evicts the oldest
+// entries once marks exceeds StopMarksMax.
+func NoteStopMark(marks *map[string]StopMark, conversation, row string, now time.Time) {
+	if conversation == "" {
+		return
+	}
+	if *marks == nil {
+		*marks = map[string]StopMark{}
+	}
+	(*marks)[conversation] = StopMark{row: row, at: now}
+	if over := len(*marks) - StopMarksMax; over > 0 {
+		oldest := slices.SortedFunc(maps.Keys(*marks), func(a, b string) int {
+			return cmp.Or((*marks)[a].at.Compare((*marks)[b].at), strings.Compare(a, b))
+		})
+		for _, c := range oldest[:over] {
+			delete(*marks, c)
+		}
+	}
+}
+
+// ClearStopMark forgets a user-stop mark on companion session id when recorded
+// at or before at, preserving newer concurrent user closes.
+func ClearStopMark(marks map[string]StopMark, id string, at time.Time) bool {
+	conversation, ok := strings.CutPrefix(id, "agy-")
+	if !ok || conversation == "" {
+		return false
+	}
+	st, ok := marks[conversation]
+	if !ok || st.at.After(at) {
+		return false
+	}
+	delete(marks, conversation)
+	return true
+}
+
+// ApplyStopMarks projects user-stopped AGY conversations as StatusOffline with
+// StopUser onto companion rows in list, and forgets marks once the conversation
+// runs again in a pane or after StopGrace.
+func ApplyStopMarks(marks map[string]StopMark, list []proto.Session, live map[string]string, now time.Time) {
+	if len(marks) == 0 {
+		return
+	}
+	for row, own := range live {
+		// A pane runs it again: another one, or the same one once the close had time to take it away (it did not).
+		conversation := strings.TrimPrefix(own, "agy-")
+		if st, ok := marks[conversation]; ok && (row != st.row || now.Sub(st.at) > StopGrace) {
+			delete(marks, conversation)
+		}
+	}
+	for i := range list {
+		s := &list[i]
+		conversation, ok := strings.CutPrefix(s.SessionID, "agy-")
+		if !ok || s.PaneID != "" {
+			continue
+		}
+		st, ok := marks[conversation]
+		if !ok {
+			continue
+		}
+		busy := s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked
+		if busy && now.Sub(st.at) > StopGrace || s.UpdatedAt.After(st.at.Add(StopGrace)) {
+			delete(marks, conversation) // it runs again
+			continue
+		}
+		caps := proto.SessionCapabilities{} // the row's own are shared with its other copies: a new one
+		if s.Capabilities != nil {
+			caps = *s.Capabilities
+		}
+		caps.StopCause = proto.StopUser
+		s.Status, s.Capabilities = proto.StatusOffline, &caps
+		s.Background = nil
+	}
+}

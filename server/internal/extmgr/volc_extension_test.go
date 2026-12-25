@@ -184,7 +184,7 @@ func TestNoVolcWithoutItsModule(t *testing.T) {
 	if p := h.extensions.reg.Get("volc"); p != nil {
 		t.Fatalf("%+v", p.Record)
 	}
-	if h.IsTranscriptionContribution("volc/volc") || h.volcMeetingsOffer(t.Context(), assistantwire.MeetingTranscriptionChoice{}, i18n.En) != nil {
+	if h.IsTranscriptionContribution("volc/volc") {
 		t.Fatal("the extension is named without its module")
 	}
 }

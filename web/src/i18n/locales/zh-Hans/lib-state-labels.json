@@ -6,6 +6,7 @@
   "offline": "未运行",
   "unknown": "未知",
   "waiting": "待唤醒",
+  "paused": "已暂停",
   "bg_waiting": "后台等待中",
   "awaits_reply": "待你回复",
   "just_finished": "刚做完待看",

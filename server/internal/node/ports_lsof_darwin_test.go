@@ -28,7 +28,7 @@ func TestPortsHelperServer(t *testing.T) {
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		os.Exit(2)
+		exitNodeTest(2)
 	}
 	go func() {
 		_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -37,7 +37,7 @@ func TestPortsHelperServer(t *testing.T) {
 	}()
 	fmt.Println(ln.Addr().(*net.TCPAddr).Port)
 	_, _ = io.Copy(io.Discard, os.Stdin)
-	os.Exit(0)
+	exitNodeTest(0)
 }
 
 // A kicked scan on macOS does not run lsof while the agents' processes are old and the listing is new, still finds

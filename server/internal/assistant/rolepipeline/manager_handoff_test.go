@@ -59,7 +59,7 @@ func (h *handoffTestHost) StartWorker(ctx context.Context, _ string, _ assistant
 	return proto.Session{MachineID: "box", SessionID: "sess_new", Agent: "claude"}, nil
 }
 
-func (h *handoffTestHost) NewWorktree(context.Context, string, int, string, string) (string, error) {
+func (h *handoffTestHost) NewWorktree(context.Context, string, int, string, string, WorkspacePermit) (string, error) {
 	return "", h.newWorktreeErr
 }
 

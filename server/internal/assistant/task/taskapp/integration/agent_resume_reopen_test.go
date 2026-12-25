@@ -394,7 +394,7 @@ func (h *resumeFakeHub) DeviceCall(_ context.Context, p assistant.DeviceCall) (j
 		b, _ := json.Marshal(p.Params)
 		_ = json.Unmarshal(b, &m)
 		h.sends = append(h.sends, m)
-		return json.RawMessage(`{}`), nil
+		return json.RawMessage(`{"ok":true}`), nil // as a node answers a message it handed over; {} is no receipt
 	case "session.info":
 		var m map[string]any
 		b, _ := json.Marshal(p.Params)

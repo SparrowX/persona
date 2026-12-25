@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -103,7 +104,7 @@ func TestADesktopSessionWithStaleCopiesIsListedOnce(t *testing.T) {
 		t.Errorf("about = %+v", x.About[now])
 	}
 	for _, id := range []string{last, oldest} {
-		if got := x.Earlier[id]; len(got) != 1 || got[0] != (claudeDesktopNow{Transcript: now}) {
+		if got := x.Earlier[id]; len(got) != 1 || got[0] != (desktop.ClaudeDesktopNow{Transcript: now}) {
 			t.Errorf("earlier[%s] = %v", id, got)
 		}
 	}

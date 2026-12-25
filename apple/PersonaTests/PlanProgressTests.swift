@@ -23,6 +23,16 @@ struct PlanProgressTests {
         #expect(PlanProgress.text([]) == "")
     }
 
+    @Test func completedPlanDoesNotAnnounceTheEndOfTheTurn() throws {
+        let item = use(1, "write", Array(repeating: "completed", count: 4))
+        let latest = try #require(ChatPlan.latest([item]))
+        #expect(PlanProgress.timeline(latest) == "4/4")
+        #expect(ToolPresentation.subject(ToolCall(use: item, result: nil)) == "4/4")
+        #expect(PlanProgress.text(latest) == String(localized: "All \(4) steps done [Plan Progress]"))
+        let active = try #require(ChatPlan.latest([use(2, "next", ["completed", "in_progress"])]))
+        #expect(PlanProgress.timeline(active) == PlanProgress.summary(active))
+    }
+
     private func use(_ seq: Int, _ id: String, _ status: [String]) -> Item {
         Item(id: "\(seq)#0", seq: seq, ts: nil, role: "assistant", kind: .toolUse, text: nil, toolUseID: id, toolName: "TodoWrite",
              toolInput: .object(["todos": .array(plan(status))]), isError: nil, image: nil)

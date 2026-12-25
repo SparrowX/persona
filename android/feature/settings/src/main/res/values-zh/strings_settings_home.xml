@@ -65,6 +65,9 @@
     <string name="settings_home_labs">实验室</string>
     <string name="settings_home_labs_detail">试用功能</string>
     <string name="settings_search_labs_aliases">实验室 实验功能 试用 预览 原生对话 原生聊天 收件箱 待办 时间轴 推荐 Highlights Labs</string>
+    <string name="settings_hide_dispatched_agents">仅在对话下显示派发的 Agent</string>
+    <string name="settings_hide_dispatched_agents_hint">开启后，由对话派发的 Agent 只附着在所属对话与任务下，不再出现在 Agent 列表中；你仍可在对应对话和任务中查看与打开。此设置会在你的设备间同步。</string>
+    <string name="settings_hide_dispatched_agents_saving">正在保存派发 Agent 显示设置…</string>
     <string name="settings_hide_agent_introduced_unread">减少 Agent 引入会话的未读提示</string>
     <string name="settings_hide_agent_introduced_unread_hint">默认跳过由 Agent（Codex、Antigravity、Claude 或 Persona）自行引入会话的完成推送，并在「完成未看」中将其隐藏；需要你确认的审批、提问与报错仍会正常提醒。此设置会在你的设备间同步。</string>
     <string name="settings_hide_agent_introduced_unread_saving">正在保存未读降噪设置…</string>

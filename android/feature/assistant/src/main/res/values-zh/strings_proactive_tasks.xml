@@ -26,7 +26,7 @@
     <string name="assistant_proactive_default_model">任务默认模型</string>
     <string name="assistant_proactive_task_model">任务模型</string>
     <string name="assistant_proactive_permission_mode">权限模式</string>
-    <string name="assistant_proactive_mode_default">默认权限</string>
+    <string name="assistant_proactive_mode_default">逐项确认</string>
     <string name="assistant_proactive_mode_unset">默认</string>
     <string name="assistant_proactive_mode_default_detail">和平时一样：改文件、跑命令前先问你</string>
     <string name="assistant_proactive_mode_accept_edits">允许编辑</string>

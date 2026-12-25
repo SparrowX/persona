@@ -374,6 +374,14 @@ import PersonaWire
             return
         }
 
+        // 4b. failed_ai_summary_off -> the hub's words, retryable=true, action=none.
+        hub.on("POST", "/api/v1/meetings/lark/join", json: try fixtureString("failed_ai_summary_off"))
+        await model.join(meetingNo: "123456789")
+        guard case .failed(_, true, .none, false, nil, false) = model.status?.phase else {
+            Issue.record("Expected retryable failed_ai_summary_off, got \(String(describing: model.status))")
+            return
+        }
+
         // 5. Client never derives affordances from `reason`: even mismatched reason follows hub's retryable & action.
         hub.on("POST", "/api/v1/meetings/lark/join",
                json: #"{"state":"failed","reason":"password_required","message":"No retry.","retryable":false,"action":"none"}"#)

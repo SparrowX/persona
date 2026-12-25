@@ -4,7 +4,7 @@
 // supporting both new Agent sessions and Persona Assistant conversations via `opencode acp`.
 //
 //   node integrations/opencode/companion.mjs [--socket <runtime.sock>] [--bin <path>]
-//     [--db <opencode.db>] [--config-dir <dir>] [--launcher <name>] [--name <label>]
+//     [--personad-bin <path>] [--db <opencode.db>] [--config-dir <dir>] [--launcher <name>] [--name <label>]
 //     [--model <provider/model>] [--instance <id>] [--no-assistant] [--no-update] [--parent-stdin]
 //     [--assistant-workers <1..64>] [--assistant-idle-ms <milliseconds>]
 
@@ -20,6 +20,7 @@ export function parseCompanionArgs(argv = process.argv.slice(2), env = process.e
       socket: { type: 'string' },
       bin: { type: 'string' },
       'opencode-bin': { type: 'string' },
+      'personad-bin': { type: 'string' },
       db: { type: 'string' },
       'config-dir': { type: 'string' },
       launcher: { type: 'string' },
@@ -49,6 +50,7 @@ export function parseCompanionArgs(argv = process.argv.slice(2), env = process.e
     ...(assistantIdleMs === undefined ? {} : { assistantIdleMs }),
     socketPath: values.socket || undefined,
     bin,
+    personadBin: values['personad-bin'],
     dbPath: values.db || undefined,
     configDir: values['config-dir'] || undefined,
     launcher: values.launcher,

@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -753,7 +754,8 @@ func (n *Node) codexAnswerAtDelivery(ctx context.Context, session, id string, cr
 		if held {
 			return refusal("codex_busy", "Codex is already processing this answer.", nil)
 		}
-		err = n.codexReplyDesktop(ctx, session, card, r, waitUntilIdle, allowNative)
+		cdxCard := toCdxCard(card)
+		err = n.cdxDriver().CodexReplyDesktop(ctx, session, &cdxCard, r, waitUntilIdle, allowNative)
 	case codexask.RouteQueued:
 		err = n.deliverCodexQuestion(ctx, session, card, r, allowNative)
 	case codexask.RouteRemote:
@@ -812,66 +814,43 @@ func (n *Node) codexReady(ctx context.Context, pane string, strict bool) error {
 func codexDraftMessage(draft string) string { return codexask.DraftMessage(draft) }
 
 // codexType types text into an empty Codex input box as one paste (a newline or an "@" in it stays text) and submits
-// it once the box shows it. Callers check the empty box with codexReady. Match exactly what we pasted, including
-// any control characters rendered as text.
+// it once the box shows it. The paste/wait state machine lives in codexstart.TypeAndSubmit.
 func (n *Node) codexType(ctx context.Context, pane, text string, shows func(draft, pasted string) bool) error {
-	text = inertControls(text)
-	if err := n.sendText(ctx, pane, pasteStart+text+pasteEnd); err != nil {
-		return err
-	}
-	var s screen.CodexScreen
-	for wait := time.Now().Add(2 * time.Second); ; {
-		time.Sleep(codexStep)
-		var err error
-		if s, err = n.codexScreen(ctx, pane); err != nil {
+	return codexstart.TypeAndSubmit(ctx, pane, text, shows, codexstart.TypeAndSubmitPorts{
+		SendText:      n.sendText,
+		SendKeys:      n.sendKeys,
+		Paste:         func(s string) string { return pasteStart + s + pasteEnd },
+		InertControls: inertControls,
+		Screen:        n.codexScreen,
+		OnError: func(pane string, err error) {
 			if errors.Is(err, errTerminalFinished) {
 				n.refreshFinishedHerdrPane(pane)
 			}
-			return uncertain(err)
-		}
-		if s.View == screen.CodexComposer && shows(s.Draft, text) {
-			break
-		}
-		if time.Now().After(wait) {
-			return uncertain(fmt.Errorf("粘贴进 Codex 的输入框后没看到它（%s），没有按回车：在电脑上看看输入框", s.View))
-		}
-	}
-	err := n.sendKeys(ctx, pane, "enter")
-	if errors.Is(err, errTerminalFinished) {
-		n.refreshFinishedHerdrPane(pane)
-	}
-	return uncertain(err)
+		},
+		Uncertain: uncertain,
+		PasteUnseen: func(view string) error {
+			return fmt.Errorf("粘贴进 Codex 的输入框后没看到它（%s），没有按回车：在电脑上看看输入框", view)
+		},
+		Timeout: 2 * time.Second,
+		Step:    codexStep,
+	})
 }
 
 // codexSubmitted confirms that a terminal send left the composer, not just that the host accepted Enter.
-// A remaining draft or another view is never cleared, submitted again, or treated as proof of delivery.
+// The confirmation loop lives in codexstart.ConfirmSubmitted.
 func (n *Node) codexSubmitted(ctx context.Context, pane string) error {
-	ctx, cancel := context.WithTimeout(ctx, codexConfirm)
-	defer cancel()
-	for {
-		select {
-		case <-ctx.Done():
-			return uncertain(fmt.Errorf("Codex submission was not confirmed; check the computer before sending again: %w", ctx.Err()))
-		case <-time.After(codexStep):
-		}
-		s, err := n.codexScreen(ctx, pane)
-		if err != nil {
+	return codexstart.ConfirmSubmitted(ctx, pane, codexstart.ConfirmSubmittedPorts{
+		Screen: n.codexScreen,
+		OnError: func(pane string, err error) {
 			if errors.Is(err, errTerminalFinished) {
 				n.refreshFinishedHerdrPane(pane)
 			}
-			return uncertain(err)
-		}
-		if s.View == screen.CodexComposer && s.Draft == "" {
-			return nil
-		}
-	}
-}
-
-// codexPasted accepts the long-paste marker and numbered chips ("#2"),
-// multi-chip pastes, and chips with a visible tail (#2133). The marker rule
-// lives in codexask; the chip/tail predicate stays with the start-input rules.
-func codexPasted(draft, text string) bool {
-	return codexask.Pasted(draft, text, codexFirstPromptShown)
+		},
+		Uncertain:      uncertain,
+		Wait:           sleepCtx,
+		ConfirmTimeout: codexConfirm,
+		Step:           codexStep,
+	})
 }
 
 func codexReplyText(card *codexCard, r proto.Resolution) (string, error) {
@@ -891,11 +870,11 @@ func (n *Node) codexReply(ctx context.Context, session string, card *codexCard, 
 	if err := n.codexReady(ctx, card.pane, true); err != nil {
 		return err
 	}
-	if err := n.codexType(ctx, card.pane, msg, codexBoxShows); err != nil {
+	if err := n.codexType(ctx, card.pane, msg, codexstart.BoxShows); err != nil {
 		return err
 	}
 	// Taken: the rollout has the reply (the question closes), or the turn queued it to send after the current step.
-	return n.codexTaken(ctx, session, card, queuedReply)
+	return n.codexTaken(ctx, session, card, codexask.QueuedReply)
 }
 
 // codexTaken waits for Codex to take an answer: the card's question no longer open in the rollout (or, when shown
@@ -920,10 +899,6 @@ func (n *Node) codexTaken(ctx context.Context, session string, card *codexCard, 
 	}
 	return uncertain(fmt.Errorf("按了回车，但 %s 秒内 Codex 的会话记录里还没有这个回答：在电脑上看看", fmt.Sprint(int(codexConfirm.Seconds()))))
 }
-
-// queuedReply: Codex queued the reply ("Queued follow-up inputs", sent when the current step ends) rather than
-// sending it at once; it is in Codex's hands.
-func queuedReply(s screen.CodexScreen) bool { return codexask.QueuedReply(s) }
 
 // codexOverlay answers request_user_input's overlay question by question: an option by its number (which also moves
 // on), anything else as notes on "None of the above". Before each key the overlay must show that question.
@@ -1097,7 +1072,9 @@ func (n *Node) codexApprove(ctx context.Context, card *codexCard, r proto.Resolu
 	var last error
 	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(codexPoll) {
 		if last = n.codexReady(ctx, card.pane, true); last == nil {
-			return n.codexType(ctx, card.pane, strings.TrimSpace(r.Message), codexPasted)
+			return n.codexType(ctx, card.pane, strings.TrimSpace(r.Message), func(draft, text string) bool {
+				return codexask.Pasted(draft, text, codexstart.FirstPromptShown)
+			})
 		}
 	}
 	return uncertain(fmt.Errorf("已经拒绝并停下了这一轮，但理由没发出去（%v）：在电脑上告诉它", last))

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	claudedesktop "github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -210,7 +211,7 @@ func TestDesktopSessionsHaveACountOfTheirOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, third := useDesktopDirs(t)
-	for i := 0; i < maxDesktopOffline+5; i++ {
+	for i := 0; i < claudedesktop.MaxOffline+5; i++ {
 		id := fmt.Sprintf("dddddddd-0000-4000-8000-%012d", i)
 		writeEntrypointTranscript(t, dir, id, "claude-desktop-3p", time.Duration(i+1)*time.Minute)
 		writeDesktopEntry(t, third, fmt.Sprintf("d%d", i), id, false, nil, "")
@@ -234,10 +235,10 @@ func TestDesktopSessionsHaveACountOfTheirOwn(t *testing.T) {
 			others++
 		}
 	}
-	if desktop != maxDesktopOffline || others != 80 {
-		t.Fatalf("desktop sessions %d, others %d; want %d and 80", desktop, others, maxDesktopOffline)
+	if desktop != claudedesktop.MaxOffline || others != 80 {
+		t.Fatalf("desktop sessions %d, others %d; want %d and 80", desktop, others, claudedesktop.MaxOffline)
 	}
-	if !listed[fmt.Sprintf("dddddddd-0000-4000-8000-%012d", 0)] || listed[fmt.Sprintf("dddddddd-0000-4000-8000-%012d", maxDesktopOffline)] {
+	if !listed[fmt.Sprintf("dddddddd-0000-4000-8000-%012d", 0)] || listed[fmt.Sprintf("dddddddd-0000-4000-8000-%012d", claudedesktop.MaxOffline)] {
 		t.Fatal("not the newest of the desktop sessions")
 	}
 	if listed[platform] {
@@ -259,12 +260,12 @@ func TestDesktopFoldedSessionsDoNotTakeTheTopLevelPlaces(t *testing.T) {
 	_, third := useDesktopDirs(t)
 	top := func(i int) string { return fmt.Sprintf("dddddddd-0000-4000-8000-%012d", i) }
 	side := func(i int) string { return fmt.Sprintf("ffffffff-0000-4000-8000-%012d", i) }
-	for i := 0; i < maxDesktopOffline+5; i++ { // older than every folded one
+	for i := 0; i < claudedesktop.MaxOffline+5; i++ { // older than every folded one
 		writeEntrypointTranscript(t, dir, top(i), "claude-desktop-3p", time.Duration(1000+i)*time.Minute)
 		writeDesktopEntry(t, third, top(i), top(i), false, nil, "")
 	}
 	from := `,"spawnedFrom":{"sessionId":"local_` + top(0) + `","taskId":"task_1","sideSession":true}`
-	for i := 0; i < maxDesktopFolded+5; i++ {
+	for i := 0; i < claudedesktop.MaxFolded+5; i++ {
 		writeEntrypointTranscript(t, dir, side(i), "claude-desktop-3p", time.Duration(i+1)*time.Minute)
 		writeDesktopEntry(t, third, side(i), side(i), false, nil, from)
 	}
@@ -279,13 +280,13 @@ func TestDesktopFoldedSessionsDoNotTakeTheTopLevelPlaces(t *testing.T) {
 			sides++
 		}
 	}
-	if tops != maxDesktopOffline || sides != maxDesktopFolded {
-		t.Fatalf("top-level sessions %d, folded %d; want %d and %d", tops, sides, maxDesktopOffline, maxDesktopFolded)
+	if tops != claudedesktop.MaxOffline || sides != claudedesktop.MaxFolded {
+		t.Fatalf("top-level sessions %d, folded %d; want %d and %d", tops, sides, claudedesktop.MaxOffline, claudedesktop.MaxFolded)
 	}
-	if !listed[top(0)] || listed[top(maxDesktopOffline)] {
+	if !listed[top(0)] || listed[top(claudedesktop.MaxOffline)] {
 		t.Fatal("not the newest of the top-level sessions")
 	}
-	if !listed[side(0)] || listed[side(maxDesktopFolded)] {
+	if !listed[side(0)] || listed[side(claudedesktop.MaxFolded)] {
 		t.Fatal("not the newest of the folded sessions")
 	}
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
+	light "github.com/nwverse/persona/server/internal/node/agentexec/light"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -707,7 +708,7 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 			}
 			continue
 		}
-		if piFamily(a.Agent) { // its session: herdr's integration, or the extension in it (pi.go, pifamily.go)
+		if light.IsPiFamily(a.Agent) { // its session: herdr's integration, or the extension in it (pi.go, pifamily.go)
 			family = append(family, a)
 			continue
 		}
@@ -985,7 +986,7 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 		}
 		live[a.PaneID] = true
 		if old := was[a.PaneID]; old != "" && old != id &&
-			(!validID(old) && piFamily(a.Agent) || a.Agent == cursorAgent && !cursor.EIsCursorSessionID(old) && cursor.EIsCursorSessionID(id)) {
+			(!validID(old) && light.IsPiFamily(a.Agent) || a.Agent == cursorAgent && !cursor.EIsCursorSessionID(old) && cursor.EIsCursorSessionID(id)) {
 			prevBound := n.panes[a.PaneID]
 			n.idAlias[old] = paneAlias{id: id, pane: a.PaneID}
 			// The pane is the session's now: herdr's restore and a later send find the real id (herdrresume.go stays

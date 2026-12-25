@@ -87,92 +87,92 @@ type AssistantBridgeHost interface {
 // WireAssistantBridge binds a live ACPBridge to its Node-provided AssistantBridgeHost and
 // triggers authority-gated root restoration if a host is already attached.
 func WireAssistantBridge(b *ACPBridge, current func() AssistantBridgeHost) {
-	b.SetNodeInfo(func() (bin, dir string) {
+	b.nodeInfo = func() (bin, dir string) {
 		if h := current(); h != nil {
 			return h.NodeInfo()
 		}
 		return "", ""
-	})
-	b.SetAssistantEnabled(func() bool {
+	}
+	b.asstEnabled = func() bool {
 		if h := current(); h != nil {
 			return h.CursorACPEnabled()
 		}
 		return false
-	})
-	b.SetBindAssistantRoot(func(pid int, assistantSessionID, cwd string, alive func() bool) error {
+	}
+	b.bindAssistantRoot = func(pid int, assistantSessionID, cwd string, alive func() bool) error {
 		h := current()
 		if h == nil {
 			return ErrAssistantDisabled
 		}
 		return h.AssistantRootStore().Register(h, pid, assistantSessionID, cwd, alive)
-	})
-	b.SetPromoteAssistantRoot(func(pid int, fromSessionID, toSessionID string) error {
+	}
+	b.promoteAssistantRoot = func(pid int, fromSessionID, toSessionID string) error {
 		h := current()
 		if h == nil {
 			return ErrAssistantDisabled
 		}
 		return h.AssistantRootStore().Promote(h, pid, fromSessionID, toSessionID)
-	})
-	b.SetUnbindAssistantRoot(func(pid int) {
+	}
+	b.unbindAssistantRoot = func(pid int) {
 		if h := current(); h != nil {
 			h.AssistantRootStore().Unregister(h, pid)
 		}
-	})
-	b.SetVerifyReadonlyReportCaller(func(sessionID, assistantSessionID string, workerPID int, dispatchReadonly bool) bool {
+	}
+	b.verifyReadonlyReportCaller = func(sessionID, assistantSessionID string, workerPID int, dispatchReadonly bool) bool {
 		h := current()
 		if h == nil {
 			return false
 		}
 		return VerifyReadonlyReportBound(h, sessionID, assistantSessionID, workerPID, dispatchReadonly)
-	})
-	b.SetIsRuntimeAssistant(func(sessionID string) bool {
+	}
+	b.isRuntimeAssistant = func(sessionID string) bool {
 		if h := current(); h != nil {
 			return h.IsAuthoritativeCursorAssistantSession(sessionID)
 		}
 		return false
-	})
-	b.SetReclaimAdoptedAssistantWorker(func(sessionID string, extPID int) (bool, string) {
+	}
+	b.reclaimAdoptedAssistantWorker = func(sessionID string, extPID int) (bool, string) {
 		h := current()
 		if h == nil {
 			return false, "assistant_disabled"
 		}
 		return h.AssistantRootStore().ReclaimAdopted(h, sessionID, extPID)
-	})
-	b.SetCloseAdoptedAssistantWorker(func(sessionID string) {
+	}
+	b.closeAdoptedAssistantWorker = func(sessionID string) {
 		if h := current(); h != nil {
 			h.AssistantRootStore().CloseAdopted(h, sessionID)
 		}
-	})
-	b.SetAssistantRecoveryState(func(sessionID string) (AssistantRecoveryState, bool) {
+	}
+	b.assistantRecoveryState = func(sessionID string) (AssistantRecoveryState, bool) {
 		if h := current(); h != nil {
 			return h.AssistantRootStore().RecoveryOf(sessionID)
 		}
 		return AssistantRecoveryState{}, false
-	})
-	b.SetMarkAssistantRecovery(func(sessionID string, st AssistantRecoveryState) {
+	}
+	b.markAssistantRecovery = func(sessionID string, st AssistantRecoveryState) {
 		if h := current(); h != nil {
 			h.AssistantRootStore().SetRecovery(sessionID, st)
 		}
-	})
-	b.SetClearAssistantRecovery(func(sessionID string) {
+	}
+	b.clearAssistantRecovery = func(sessionID string) {
 		if h := current(); h != nil {
 			h.AssistantRootStore().ClearRecovery(sessionID)
 		}
-	})
-	b.SetPreCompactSnapshot(func(conv string) (PreCompactSnapshot, bool) {
+	}
+	b.preCompactSnapshot = func(conv string) (PreCompactSnapshot, bool) {
 		if h := current(); h != nil {
 			if st := h.PreCompactStore(); st != nil {
 				return st.Get(h.PreCompactPath(), conv)
 			}
 		}
 		return PreCompactSnapshot{}, false
-	})
-	b.SetContextWindowLookup(func(model string, recorded, used int) int {
+	}
+	b.contextWindowLookup = func(model string, recorded, used int) int {
 		if h := current(); h != nil {
 			return h.ContextWindowLookup(model, recorded, used)
 		}
 		return 0
-	})
+	}
 	if h := current(); h != nil {
 		h.AssistantRootStore().Restore(h)
 	}

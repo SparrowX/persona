@@ -4,6 +4,7 @@ package assistant
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,12 +35,14 @@ type branchTestNode struct {
 	history         map[string]string
 	offline         bool
 	rewindErr       error
+	onRewind        func()
 	rewindCalls     []map[string]any
 	nodeBranches    map[string][]proto.BranchPoint
 	nodeSubtrees    map[string][]proto.Item
 	rawNodeSubtree  json.RawMessage
 	branchCallCount int
 	sessions        map[string]proto.Session
+	movedCut        map[string]string // a rewind to the item goes back to an earlier one, as after a refused turn
 }
 
 func newBranchTestNode() *branchTestNode {
@@ -114,20 +117,17 @@ func (n *branchTestNode) dispatch(method string, params json.RawMessage) (json.R
 
 	case assistantwire.DeviceSessionRewind:
 		n.rewindCalls = append(n.rewindCalls, p)
+		if n.onRewind != nil {
+			n.onRewind()
+		}
 		if n.rewindErr != nil {
 			return nil, n.rewindErr
 		}
 		targetID, _ := p["target_item_id"].(string)
+		_, moved := n.movedCut[targetID]
+		targetID = cmp.Or(n.movedCut[targetID], targetID)
 		cur := n.items[sid]
-		cut := -1
-		if targetID != "" {
-			for i, it := range cur {
-				if it.ID == targetID {
-					cut = i
-					break
-				}
-			}
-		}
+		cut := slices.IndexFunc(cur, func(it proto.Item) bool { return targetID != "" && it.ID == targetID })
 		if cut < 0 {
 			prompt, _ := p["prompt"].(string)
 			for i := len(cur) - 1; i >= 0; i-- {
@@ -140,17 +140,20 @@ func (n *branchTestNode) dispatch(method string, params json.RawMessage) (json.R
 		if cut < 0 {
 			return nil, &rpc.Error{Code: "rewind_mismatch", Message: "target not found"}
 		}
-		targetPrompt := cur[cut].Text
+		target := cur[cut] // the whole line it is in goes
+		cut = slices.IndexFunc(cur, func(it proto.Item) bool { return strings.Split(it.ID, "#")[0] == strings.Split(target.ID, "#")[0] })
 		n.items[sid] = slices.Clone(cur[:cut])
 		n.history[sid] = n.history[sid] + ".r1"
 		return json.Marshal(map[string]any{
-			"prompt":        targetPrompt,
-			"restore":       "conversation",
+			"prompt": target.Text, "restore": "conversation",
 			"code_restored": false,
 			"input_cleared": true,
 			"history":       n.history[sid],
-			"first_message": cut == 0,
+			"first_message": cut == 0, "target_item_id": target.ID, "moved": moved, "cut": assistantwire.RewindReport{Items: cur[cut:], After: proto.ItemID(append([]proto.Item{{}}, cur...)[cut].ID)},
 		})
+
+	case assistantwire.DeviceSessionRewindPreview:
+		return json.Marshal(map[string]any{"target_item_id": p["target_item_id"], "turns": 1})
 
 	case assistantwire.DeviceSessionBranches:
 		n.branchCallCount++
@@ -218,23 +221,9 @@ func newBranchTestHarness(t *testing.T, database *db.DB) (*Service, *fakeHub, *B
 		MachineID: "server", SessionID: "agent-1", Assistant: false, PaneID: "p1", Status: proto.StatusIdle, Rev: 100,
 		Capabilities: &proto.SessionCapabilities{Rewind: proto.Bool(true), EditInPlace: true},
 	}
-	for _, method := range []string{
-		DeviceSessionItems,
-		assistantwire.DeviceSessionItem,
-		assistantwire.DeviceSessionRewind,
-		assistantwire.DeviceSessionBranches,
-		assistantwire.DeviceSessionBranchSubtree,
-		DeviceSessionSend,
-		DeviceAssistantSend,
-	} {
-		m := method
-		f.answerNode(m, func(_ string, raw json.RawMessage) (any, error) {
-			out, err := node.dispatch(m, raw)
-			if err != nil {
-				return nil, err
-			}
-			return out, nil
-		})
+	for _, method := range []string{DeviceSessionItems, assistantwire.DeviceSessionItem, assistantwire.DeviceSessionRewind,
+		assistantwire.DeviceSessionBranches, assistantwire.DeviceSessionBranchSubtree, DeviceSessionSend, DeviceAssistantSend} {
+		f.answerNode(method, func(_ string, raw json.RawMessage) (any, error) { return node.dispatch(method, raw) })
 	}
 	bh := NewBusHub(BusOptions{Hub: "http://127.0.0.1:1", Token: "test-only", Devices: node})
 	bh.helloOnce.Do(func() { close(bh.helloed) })
@@ -645,46 +634,6 @@ func TestConversationBranchesNodeMergeDeduplicationAndSubtree(t *testing.T) {
 	}
 }
 
-func TestConversationBranchesSuppressInterruptOnlyVersions(t *testing.T) {
-	s, _, _, node := newBranchTestHarness(t, nil)
-	ctx := context.Background()
-	node.nodeBranches["agent-1"] = []proto.BranchPoint{
-		{RootUUID: "interrupted-empty", AnchorUUID: "anchor", SupersededUUID: "current"},
-		{RootUUID: "interrupted-identical", AnchorUUID: "anchor", SupersededUUID: "current", Preview: "Current prompt", ItemCount: 2},
-		{RootUUID: "interrupted-partial", AnchorUUID: "anchor", SupersededUUID: "current", Preview: "Other prompt", ItemCount: 3},
-		{RootUUID: "empty-manual", AnchorUUID: "anchor", SupersededUUID: "current", Manual: true},
-	}
-	if _, err := s.logicalHistory().SnapshotBranch(ctx, db.ConversationBranchSnapshot{
-		ID: "br_empty", GroupID: "bg_edit", MachineID: "server", SessionID: "agent-1",
-		AnchorItemID: "anchor#0", ReplacedItemID: "empty#0", Kind: proto.BranchKindRewind,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.logicalHistory().CommitPendingBranch(ctx, "br_empty"); err != nil {
-		t.Fatal(err)
-	}
-	params := json.RawMessage(`{"session_id":"agent-1","limit":80}`)
-	page := json.RawMessage(`{"history":"h1.r4","items":[
-		{"id":"anchor#0","seq":1,"role":"assistant","kind":"text","text":"Previous reply"},
-		{"id":"current#0","seq":8,"role":"user","kind":"text","text":"Current prompt"}
-	]}`)
-	if got := s.logicalHistory().OverlayBranches(ctx, "server", params, page); !bytes.Equal(got, page) {
-		t.Fatalf("interrupt-only branches changed the page: %s", got)
-	}
-	node.nodeBranches["agent-1"] = append(node.nodeBranches["agent-1"], proto.BranchPoint{
-		RootUUID: "edited", AnchorUUID: "anchor", SupersededUUID: "current", Preview: "Original prompt", ItemCount: 1, Manual: true,
-	})
-	got := s.logicalHistory().OverlayBranches(ctx, "server", params, page)
-	var projected historyPage
-	if err := json.Unmarshal(got, &projected); err != nil {
-		t.Fatal(err)
-	}
-	group := projected.Items[1].BranchGroup
-	if group == nil || group.CurrentIndex != 2 || group.Total != 2 || group.Versions[0].BranchID != "node:edited" {
-		t.Fatalf("expected only the recorded edit, got %+v", group)
-	}
-}
-
 func TestConversationBranchesNodeSnapshotDropsStreamingState(t *testing.T) {
 	s, _, _, node := newBranchTestHarness(t, nil)
 	node.rawNodeSubtree = json.RawMessage(`{"root_uuid":"edited","streaming":"live preview","items":[
@@ -811,11 +760,11 @@ func TestConversationBranchesOperationalKillSwitch(t *testing.T) {
 	}
 
 	// Assistant row capabilities are stripped; Agent row capabilities are untouched.
-	asstRow := proto.Session{Assistant: true, Capabilities: &proto.SessionCapabilities{Rewind: proto.Bool(true), EditInPlace: true}}
+	asstRow := proto.Session{Assistant: true, Capabilities: &proto.SessionCapabilities{Rewind: proto.Bool(true), EditInPlace: true, RewindAnyPoint: true}}
 	agentRow := proto.Session{Assistant: false, Capabilities: &proto.SessionCapabilities{Rewind: proto.Bool(true), EditInPlace: true}}
 	s.logicalHistory().ApplyRewindSwitch(ctx, &asstRow)
 	s.logicalHistory().ApplyRewindSwitch(ctx, &agentRow)
-	if asstRow.Capabilities.Rewind == nil || *asstRow.Capabilities.Rewind || asstRow.Capabilities.EditInPlace {
+	if asstRow.Capabilities.Rewind == nil || *asstRow.Capabilities.Rewind || asstRow.Capabilities.EditInPlace || asstRow.Capabilities.RewindAnyPoint {
 		t.Fatalf("expected Assistant rewind capabilities stripped when disabled, got %+v", asstRow.Capabilities)
 	}
 	if agentRow.Capabilities.Rewind == nil || !*agentRow.Capabilities.Rewind || !agentRow.Capabilities.EditInPlace {
@@ -927,16 +876,43 @@ func TestConversationBranchesLogicalRetiredSegmentAndBusyGuardsPostgres(t *testi
 		t.Fatalf("expected %s for retired segment item, got %v", proto.CodeRewindRetiredSegment, err)
 	}
 
+	// The conversation is idle with a message in its queue. A preview asks the computer by its own id, answers by the
+	// conversation's, counts that message, and saves no branch.
+	if err := database.EnqueueConversationInput(ctx, "server", "main-chat", "waiting-1", 2, json.RawMessage(`{"text":"later"}`)); err != nil {
+		t.Fatal(err)
+	}
+	previewRaw, err := busNodeCall(t, bh, "server", assistantwire.DeviceSessionRewindPreview, map[string]any{
+		"session_id": "main-chat", "target_item_id": wantActiveID,
+	})
+	if err != nil || !strings.Contains(string(previewRaw), wantActiveID) || !strings.Contains(string(previewRaw), `"waiting":1`) || len(node.rewindCalls) != 0 {
+		t.Fatalf("preview %s, %v, rewinds %v", previewRaw, err, node.rewindCalls)
+	}
+	if saved, err := database.ListCommittedBranches(ctx, "server", "main-chat"); err != nil || len(saved) != 0 {
+		t.Fatalf("a preview saved branches: %+v, %v", saved, err)
+	}
+
+	// The message refuses the rewind of an older client. One that showed it (it names the preview's boundary) goes ahead below,
+	// with nothing to stop, and the message stays queued behind it.
+	_, err = busNodeCall(t, bh, "server", assistantwire.DeviceSessionRewind, map[string]any{
+		"session_id": "main-chat", "target_item_id": wantActiveID, "restore": "conversation",
+	})
+	if !errors.As(err, &rpcErr) || rpcErr.Code != "rewind_busy" || len(node.rewindCalls) != 0 {
+		t.Fatalf("a waiting message, no boundary: %v", err)
+	}
 	// Rewinding an active segment item translates segment:seg2:u2#0 -> u2#0 for physical node and commits snapshot under public ID.
 	rewRaw, err := busNodeCall(t, bh, "server", assistantwire.DeviceSessionRewind, map[string]any{
-		"session_id":       "main-chat",
-		"target_item_id":   wantActiveID,
-		"expected_history": page.History,
-		"restore":          "conversation",
-		"reason":           "edit",
+		"session_id":        "main-chat",
+		"target_item_id":    wantActiveID,
+		"expected_history":  page.History,
+		"restore":           "conversation",
+		"reason":            "edit",
+		"expected_boundary": "a2",
 	})
 	if err != nil {
 		t.Fatalf("active segment rewind failed: %v", err)
+	}
+	if n, err := database.ConversationInputsWaiting(ctx, "server", "main-chat"); err != nil || n != 1 || node.rewindCalls[0]["expected_boundary"] != "a2" {
+		t.Fatalf("after the rewind %d message(s) wait, %v; asked %v", n, err, node.rewindCalls)
 	}
 	if len(node.rewindCalls) != 1 || node.rewindCalls[0]["session_id"] != "seg-two" || node.rewindCalls[0]["target_item_id"] != "u2#0" {
 		t.Fatalf("unexpected physical rewind params: %+v", node.rewindCalls)
@@ -978,6 +954,24 @@ func TestConversationBranchesLogicalRetiredSegmentAndBusyGuardsPostgres(t *testi
 	if len(page.Items) != 4 || page.Items[2].BranchGroup == nil || page.Items[2].BranchGroup.Total != 2 ||
 		page.Items[2].BranchGroup.Versions[0].BranchID != rewRes.BranchID {
 		t.Fatalf("expected deduplicated 2/2 branch_group on logical segment 2, got %+v", page.Items)
+	}
+
+	// The computer moves a rewind to an earlier item of its own: the conversation archives from that item on, by its public id.
+	node.items["seg-two"] = append(node.items["seg-two"],
+		proto.Item{ID: "u3#0", Seq: 5, Role: "user", Kind: proto.KindText, Text: "After a refused turn"},
+		proto.Item{ID: "a3#0", Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "Refused too"})
+	node.movedCut = map[string]string{"u3#0": "u2_v2#1"}
+	node.bumpRev("server/seg-two")
+	rewRaw, err = busNodeCall(t, bh, "server", assistantwire.DeviceSessionRewind, map[string]any{
+		"session_id": "main-chat", "target_item_id": proto.SegmentItemID("seg2", "u3#0"), "restore": "conversation", "reason": "rewind", "expected_boundary": "a3",
+	})
+	if err != nil || !strings.Contains(string(rewRaw), `"moved":true`) || node.rewindCalls[1]["target_item_id"] != "u3#0" {
+		t.Fatalf("a moved rewind: %s, %v; asked %v", rewRaw, err, node.rewindCalls)
+	}
+	_ = json.Unmarshal(rewRaw, &rewRes)
+	br, stored, err = database.GetCommittedBranch(ctx, "server", "main-chat", rewRes.BranchID)
+	if err != nil || br == nil || br.AnchorItemID != "a1#0" || br.ReplacedItemID != proto.ItemID(proto.SegmentItemID("seg2", "u2_v2#1")) || len(stored) != 4 {
+		t.Fatalf("branch of a moved rewind: br=%+v len=%d err=%v", br, len(stored), err)
 	}
 }
 
@@ -1385,5 +1379,29 @@ func TestOfflineAssistantConversationsStateProjectionRewindAndEdit(t *testing.T)
 		if got := s.logicalHistory().PendingEditGroup("server", c.id); got != rew.BranchGroupID {
 			t.Fatalf("%s: expected pending edit_group_id %q recorded for resend, got %q", c.id, rew.BranchGroupID, got)
 		}
+	}
+}
+
+// After a rewind out of a refused turn what waits lets the owner's edited message go first; after any other, nothing waits.
+func TestRewindOutOfRefusalWaitsForOwner(t *testing.T) {
+	for turnError, waits := range map[string]bool{"": false, "The model's safeguards flagged this request.": true} {
+		s, _, bh, node := newBranchTestHarness(t, managerDB(t))
+		node.items["main-chat"], node.history["main-chat"] = []proto.Item{{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Hi"}}, "h1"
+		row := node.sessions["server/main-chat"]
+		row.TurnError = turnError
+		node.sessions["server/main-chat"] = row
+		s.relays.refusals.Resume("main-chat") // clicked before, and no message has gone in on it
+		look := func(when string) {
+			s.relays.mu.Lock()
+			defer s.relays.mu.Unlock()
+			if hold := s.relays.holdLocked("main-chat", relayMsg{Tool: noticeTool, At: time.Now()}, time.Now(), false); (hold > 0) != waits {
+				t.Errorf("refused=%v, %s: what waits goes in after %s", waits, when, hold)
+			}
+		}
+		node.onRewind = func() { look("rewound, not answered yet") } // the node may list it before it answers
+		if _, err := busNodeCall(t, bh, "server", assistantwire.DeviceSessionRewind, map[string]any{"session_id": "main-chat", "target_item_id": "u1#0"}); err != nil {
+			t.Fatal(err)
+		}
+		look("answered")
 	}
 }

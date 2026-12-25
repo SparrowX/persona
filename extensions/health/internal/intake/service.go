@@ -26,6 +26,13 @@ type Options struct {
 	// manager-resolved installation on every call; a different generation revokes old occurrences.
 	InstallationID string
 	DefaultItems   []ItemID
+	// SendAllowed is the host-owned enablement/notification gate checked before
+	// every reminder round. Nil means allowed (standalone tests). A false result
+	// skips the round without consuming or failing the persisted occurrence.
+	SendAllowed func(context.Context) bool
+	// GatePollInterval overrides the suppressed-state poll interval. Production
+	// leaves it at the host-state cache interval; tests shorten it.
+	GatePollInterval time.Duration
 }
 
 // Intake is one Health intake feature. It implements healthapi.Page,
@@ -39,6 +46,8 @@ type Intake struct {
 	locale       string
 	installation string
 	defaultItems []ItemID
+	sendAllowed  func(context.Context) bool
+	gatePoll     time.Duration
 
 	commandMu sync.Mutex
 	sendMu    sync.Mutex
@@ -81,6 +90,8 @@ func New(options Options) (*Intake, error) {
 		locale:       locale,
 		installation: options.InstallationID,
 		defaultItems: cloneIDs(defaults),
+		sendAllowed:  options.SendAllowed,
+		gatePoll:     options.GatePollInterval,
 		wake:         make(chan struct{}, 1),
 	}, nil
 }
@@ -117,7 +128,12 @@ func (in *Intake) FreshRunInstance() *Intake {
 		locale:       in.locale,
 		installation: in.installation,
 		defaultItems: cloneIDs(in.defaultItems),
-		wake:         make(chan struct{}, 1),
+		// The suppression gate belongs to the host process and must survive
+		// drain/resume or extension reassembly; otherwise a fresh loop instance
+		// would send while disabled, on standby or quiet.
+		sendAllowed: in.sendAllowed,
+		gatePoll:    in.gatePoll,
+		wake:        make(chan struct{}, 1),
 	}
 }
 

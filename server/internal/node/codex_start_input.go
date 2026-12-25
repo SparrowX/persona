@@ -6,15 +6,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/screen"
 )
-
-// codexFirstPromptShown reports whether the draft already holds the complete
-// first prompt; the matching core lives in codexstart (paste chips included).
-func codexFirstPromptShown(draft, prompt string) bool {
-	return codexstart.FirstPromptShown(draft, prompt)
-}
 
 // typeCodexFirst handles only startup, including a waiting row's first message.
 // The skip/replay state machine lives in codexstart.FirstInput; this method
@@ -25,7 +20,7 @@ func (n *Node) typeCodexFirst(ctx context.Context, pane, prompt string) error {
 		ReadVisible: func(ctx context.Context, pane string) (string, error) {
 			return n.readPane(ctx, pane, "visible", screen.DialogLines)
 		},
-		SkipUpdateKeys: codexSkipUpdateKeys,
+		SkipUpdateKeys: codexask.SkipUpdateKeys,
 		SendKeys:       n.sendKeys,
 		SendText:       n.sendText,
 		Paste:          func(prompt string) string { return pasteStart + prompt + pasteEnd },

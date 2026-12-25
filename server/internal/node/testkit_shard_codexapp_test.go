@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sqlitecli"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,8 +16,7 @@ import (
 	"time"
 )
 
-// Universal codexapp helpers for every node compile shard. Mechanically split from the former
-// monolithic testkit_node_shard_test.go (Refs #33387); helpers only, no Test/Benchmark/Fuzz/Example.
+// Universal codexapp shard helpers (Refs #33387); helpers only, no Test/Benchmark/Fuzz/Example.
 
 func projectSQL(t *testing.T, home, sql string) string {
 	t.Helper()
@@ -24,7 +24,7 @@ func projectSQL(t *testing.T, home, sql string) string {
 	cmd := exec.Command(sqlite3WithJSON(t), p)
 	// Read SQL as UTF-8 bytes; Windows sqlite builds may decode command-line SQL with the active code page.
 	cmd.Stdin = strings.NewReader(sql)
-	hideCodexSQLiteWindow(cmd)
+	sqlitecli.HideWindow(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("sqlite3: %v: %s", err, out)
 	}

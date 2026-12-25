@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	light "github.com/nwverse/persona/server/internal/node/agentexec/light"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -62,7 +63,7 @@ func TestManagedProviderHeadersReachSupportedLaunches(t *testing.T) {
 			} else {
 				l.API = "messages"
 			}
-			provider, ok := piProviderOf(l)
+			provider, ok := light.ProviderOf(l)
 			if !ok {
 				t.Fatal("pi rejected a compatible provider")
 			}
@@ -119,7 +120,7 @@ func TestManagedProviderHeadersNoHeaderDefault(t *testing.T) {
 	})
 
 	t.Run("pi registration", func(t *testing.T) {
-		provider, ok := piProviderOf(proto.ManagedLauncher{
+		provider, ok := light.ProviderOf(proto.ManagedLauncher{
 			Name: "provider", Kind: "launcher", API: "messages", BaseURL: "https://gw.example.com",
 			APIKey: "sk-test", Model: "model-x",
 		})

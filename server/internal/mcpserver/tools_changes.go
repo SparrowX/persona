@@ -40,6 +40,9 @@ type toolSnapshot struct {
 	// CodeCatalog holds the session's full tool catalog with authoritative Access tags for
 	// local code_exec orchestration. Excluded from fingerprint like Fold.
 	CodeCatalog []codemode.ToolSpec
+	// CodeWriteTargets and CodePlanTargets list the tools code_exec's requestWrite and
+	// plan.add accept in this session; nil when the manager announced no such list.
+	CodeWriteTargets, CodePlanTargets []string
 }
 
 func (s toolSnapshot) listResult() map[string]any {

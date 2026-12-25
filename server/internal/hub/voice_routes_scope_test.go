@@ -26,8 +26,8 @@ import (
 //   - GET /api/v1/recordings/{id}/live (hub.go meetingRoom): the package tells a meeting's room by its session row,
 //     origin "meeting" and origin_ref the recording;
 //   - GET /api/v1/channels (hub.go channels): the package names the built-in channels itself;
-//   - POST /api/v1/machines/{mid}/files/mkdir and …/files/write (archive.go), a call's archive: the first package
-//     version writes none, and a hub with an archive computer set keeps the built-in (#16264).
+//   - POST /api/v1/machines/{mid}/files/mkdir and …/files/write (archive.go), a call's archive: package 1.3.0 writes
+//     it, but the files family stays closed to extension tokens; writes are refused/dropped and the handoff no longer waits for one.
 //
 // They stay closed on purpose (closedToExtensions, closedFamilies; the channel list has no scope either), and
 // TestVoiceProgramOnAnExtensionsToken checks that a token of voiceScopes is refused on each.

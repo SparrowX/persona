@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // The site, read gently: one request at a time and at least requestGap apart, answers kept for a while, and no
@@ -83,7 +85,7 @@ type reading struct {
 
 func newSite(base string) *site {
 	// The default transport, so the proxy a sandboxed extension is given still applies.
-	return &site{base: base, http: &http.Client{Timeout: 20 * time.Second}, gate: make(chan struct{}, 1), cache: map[string]cached{}}
+	return &site{base: base, http: ext.NewSafeHTTPClient(20 * time.Second), gate: make(chan struct{}, 1), cache: map[string]cached{}}
 }
 
 func nodePath(name string) string { return "/topics/show.json?node_name=" + url.QueryEscape(name) }

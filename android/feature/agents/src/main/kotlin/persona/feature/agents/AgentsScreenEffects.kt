@@ -73,7 +73,7 @@ internal fun AgentsScreenEffects(
     allRequestsState: MutableState<Boolean>, requestDetailState: MutableState<Interaction?>,
     nowState: MutableState<Instant>, machines: List<Machine>, connection: ConnectionState, feedback: AppFeedback?,
     toast: JToastState, archives: AgentArchivesState?, archiveState: AgentArchiveSnapshot, showArchives: Boolean,
-    notice: AgentText?, clock: Clock,
+    notice: AgentText?, clock: Clock, botsShown: Boolean,
 ) {
     var newAgent by newAgentState
     var historyMachine by historyMachineState
@@ -114,6 +114,10 @@ internal fun AgentsScreenEffects(
         lifecycle.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             model.watchWorkspaceCatalog(workspaceService)
         }
+    }
+    // Read only while the section is on the list: a phone that does not show it asks the hub for nothing more.
+    LaunchedEffect(lifecycle, model, botsShown) {
+        if (botsShown) lifecycle.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.watchBots() }
     }
     LaunchedEffect(lifecycle, clock) {
         lifecycle.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {

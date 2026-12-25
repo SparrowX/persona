@@ -124,7 +124,7 @@ func TestOwnerWordsWorkspaceOff(t *testing.T) {
 	if len(mods) != 0 {
 		k := r.Current().Kernel()
 		tool, ok := k.MCPTool("workspace_progress")
-		if !ok || len(k.BackgroundJobs()) != 2 {
+		if !ok || len(k.BackgroundJobs()) != 3 { // triage, progress and the OKR collection
 			t.Fatal("missing workspace tools or jobs before unload")
 		}
 		// Wait for an actual main-chat start so refusals below cannot

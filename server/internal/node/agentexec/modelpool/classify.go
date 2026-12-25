@@ -11,16 +11,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
-)
-
-// The failure-classification regexes are the same rules the node's assistantrecovery package owns; they are declared
-// here because agentexec may not import the node subtree.
-var (
-	rateLimitRe   = lazyre.New(`\b429\b`)
-	clientErrorRe = lazyre.New(`\b4(?:0[0-9]|1[0-9]|2[0-8]|[3-9][0-9])\b`) // every 4xx but 429
 )
 
 // ShellStartupNoise reports a shell startup notice that is not command output (Ubuntu sudo warning, job-control
@@ -222,7 +215,7 @@ func CodexLimitCode(errCode, errMsg string) string {
 		return proto.CodeModelRunQuota
 	}
 	low := strings.ToLower(msg)
-	client4xx := codeLow == "" && clientErrorRe.MatchString(low) && !rateLimitRe.MatchString(low)
+	client4xx := codeLow == "" && httpstatus.ClientError(low) && !httpstatus.Has(low, "429")
 	if CodexQuotaString(low, client4xx) {
 		return proto.CodeModelRunQuota
 	}
@@ -258,7 +251,7 @@ func CodexQuotaString(low string, client4xx bool) bool {
 
 // CodexRateLimitString reports whether low names a rate limit.
 func CodexRateLimitString(low string, checkStatus429 bool) bool {
-	if checkStatus429 && rateLimitRe.MatchString(low) {
+	if checkStatus429 && httpstatus.Has(low, "429") {
 		return true
 	}
 	return strings.Contains(low, "rate_limit") ||
@@ -270,8 +263,12 @@ func CodexRateLimitString(low string, checkStatus429 bool) bool {
 // IsCodexLoggedOut reports a codex authentication failure.
 func IsCodexLoggedOut(text string) bool {
 	low := strings.ToLower(text)
+	for i, code := range httpstatus.Codes(low) {
+		if code == "401" && strings.HasPrefix(low[i+3:], " unauthorized") {
+			return true
+		}
+	}
 	for _, needle := range []string{
-		"401 unauthorized",
 		"missing bearer or basic authentication",
 		"not logged in",
 		"codex login",

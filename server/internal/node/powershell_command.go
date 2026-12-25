@@ -125,6 +125,15 @@ func localCallableCommand(command string) string {
 	return "command -v " + shellQuote(command) + " >/dev/null"
 }
 
+// localProgramCommand succeeds when program is a file on the shell's PATH, or the path of one, as `personad launch`
+// finds a local launcher's: a shell function or alias of the name does not count.
+func localProgramCommand(program string) string {
+	if runtime.GOOS == "windows" {
+		return "Get-Command -CommandType Application -Name " + powerShellQuote(program) + " -ErrorAction Stop | Out-Null"
+	}
+	return `sh -c 'command -v "$0" >/dev/null' ` + shellQuote(program)
+}
+
 func powerShellAgyFileSignIn(dataDir, command string) string {
 	if !agy.KeepsFileSignIn(nil, dataDir) {
 		return command

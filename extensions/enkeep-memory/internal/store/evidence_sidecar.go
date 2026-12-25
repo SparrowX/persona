@@ -53,6 +53,10 @@ const (
 	evidenceCompactMinGarbage = 4096
 	evidenceCompactTailBytes  = 64 << 20
 	evidenceReadBufSize       = 256 * 1024
+	// evidencePointReadBufSize bounds the pooled reader used for one sparse
+	// block window; underlying reads never exceed the block/tail window.
+	evidencePointReadBufSize = 16 * 1024
+	evidenceTailScanBufSize  = 16 * 1024
 )
 
 func evidenceGenName(gen int) string {
@@ -354,13 +358,57 @@ type evidenceSidecar struct {
 	lastEncoded int // records the last diff encoded
 
 	// Lazy read side (concurrent with serve-mode writers via ioMu).
-	ioMu      sync.RWMutex
-	reads     atomic.Int64
-	lazyMu    sync.Mutex
-	lazyReady bool
-	lazyErr   error
-	sparse    []evidenceSparseRef
-	tail      map[string]int64 // id -> offset of its latest tail record; -1 when deleted in the tail
+	ioMu  sync.RWMutex
+	reads atomic.Int64
+	opens atomic.Int64
+	// lastWindowBytes records the largest sparse-block section window used by a
+	// point lookup; tests assert it stays within one block regardless of file size.
+	lastWindowBytes atomic.Int64
+	lazyMu          sync.Mutex
+	lazyReady       bool
+	lazyErr         error
+	sparse          []evidenceSparseRef
+	tail            map[string]int64 // id -> offset of its latest tail record; -1 when deleted in the tail
+
+	// dataFile is the persistent read fd for the committed generation;
+	// tailScanned records how much of the append tail has been folded into
+	// tail so later appends are scanned incrementally.
+	dataFile    *os.File
+	tailScanned int64
+
+	// readCache is the shared byte-bounded read-through cache hub. It is
+	// optional for standalone sidecar tests and stored atomically so concurrent
+	// writers and readers never race on cache attachment.
+	readCache atomic.Pointer[serveReadCache]
+
+	// testBeforeCachePut is an optional test hook invoked under ioMu.RLock right
+	// before filling readCache, to deterministically interleave concurrent writes.
+	testBeforeCachePut func(id string)
+}
+
+func (es *evidenceSidecar) attachReadCache(c *serveReadCache) {
+	if es == nil || c == nil {
+		return
+	}
+	es.readCache.Store(c)
+}
+
+// currentGen returns the committed generation under the read lock.
+func (es *evidenceSidecar) currentGen() int {
+	if es == nil {
+		return 0
+	}
+	es.ioMu.RLock()
+	defer es.ioMu.RUnlock()
+	return es.gen
+}
+
+// OpenCount reports how many persistent reader fds have been opened.
+func (es *evidenceSidecar) OpenCount() int64 {
+	if es == nil {
+		return 0
+	}
+	return es.opens.Load()
 }
 
 func newEvidenceSidecar(dataDir string) *evidenceSidecar {
@@ -549,12 +597,13 @@ const evidenceFullRescanEvery = 64
 
 // evidenceDiff is what a save must write to bring the sidecar to a set of entries.
 type evidenceDiff struct {
-	lines    [][]byte
-	sums     map[string][32]byte
-	seen     map[string]evidenceSeen
-	replaced int // lines that supersede or delete a live record
-	dels     int // deletion records (garbage themselves)
-	encoded  int // records encoded by this diff (the rest reused a remembered sum)
+	lines      [][]byte
+	changedIDs []string
+	sums       map[string][32]byte
+	seen       map[string]evidenceSeen
+	replaced   int // lines that supersede or delete a live record
+	dels       int // deletion records (garbage themselves)
+	encoded    int // records encoded by this diff (the rest reused a remembered sum)
 }
 
 // diff compares entries with the sidecar's live records; only records whose bytes changed (and deletions of entries
@@ -616,6 +665,7 @@ func (es *evidenceSidecar) diffCtx(ctx context.Context, entries map[string]*entr
 			es.lastEncoded = d.encoded
 			d.sums[id] = sha256.Sum256(line)
 			d.lines = append(d.lines, line)
+			d.changedIDs = append(d.changedIDs, id)
 			continue
 		}
 		isFrozen := frozen > 0 && e.Gen() <= frozen
@@ -645,6 +695,7 @@ func (es *evidenceSidecar) diffCtx(ctx context.Context, entries map[string]*entr
 			d.replaced++
 		}
 		d.lines = append(d.lines, line)
+		d.changedIDs = append(d.changedIDs, id)
 	}
 	var gone []string
 	for id := range es.sums {
@@ -664,6 +715,7 @@ func (es *evidenceSidecar) diffCtx(ctx context.Context, entries map[string]*entr
 			return nil, err
 		}
 		d.lines = append(d.lines, line)
+		d.changedIDs = append(d.changedIDs, id)
 		d.replaced++
 		d.dels++
 	}
@@ -757,7 +809,10 @@ func (es *evidenceSidecar) applyCtx(ctx context.Context, d *evidenceDiff, entrie
 	es.garbage += d.replaced + d.dels
 	es.sums = d.sums
 	es.seen = d.seen
-	es.lazyReset()
+	es.markTailDirtyLocked()
+	if rc := es.readCache.Load(); rc != nil && len(d.changedIDs) > 0 {
+		rc.evict(ReadCacheEvidence, es.gen, d.changedIDs...)
+	}
 	return nil
 }
 
@@ -913,14 +968,34 @@ func removeStaleEvidenceGens(dataDir string, keep int) {
 
 func (es *evidenceSidecar) lazyReset() {
 	es.lazyMu.Lock()
+	if es.dataFile != nil {
+		_ = es.dataFile.Close()
+		es.dataFile = nil
+	}
 	es.lazyReady = false
 	es.lazyErr = nil
 	es.tail = nil
+	es.tailScanned = 0
 	es.lazyMu.Unlock()
+	if rc := es.readCache.Load(); rc != nil {
+		rc.resetDomain(ReadCacheEvidence, es.gen)
+	}
+}
+
+// Close releases the persistent reader fd and resets cached lazy state.
+func (es *evidenceSidecar) Close() error {
+	if es == nil {
+		return nil
+	}
+	es.ioMu.Lock()
+	es.lazyReset()
+	es.ioMu.Unlock()
+	return nil
 }
 
 // lookup reads one entry's complete evidence from disk: the latest tail record when there is one, otherwise the
-// sorted region through the sparse index (at most evidenceSparseEvery records scanned).
+// sorted region through the sparse index (at most evidenceSparseEvery records scanned). It is a pure disk read
+// and never touches readCache, so writer hydration and diff paths never share mutable objects with online readers.
 func (es *evidenceSidecar) lookup(id string) ([]entry.Evidence, bool, error) {
 	if es == nil || id == "" {
 		return nil, false, nil
@@ -932,6 +1007,33 @@ func (es *evidenceSidecar) lookup(id string) ([]entry.Evidence, bool, error) {
 	}
 	es.reads.Add(1)
 	return es.lookupRLocked(id)
+}
+
+// lookupCached is the online read-only lookup path. It reads from disk and fills
+// readCache under the same ioMu.RLock (lock order: ioMu -> readCache.mu) so a
+// concurrent same-generation append or deletion can never be overwritten by a late fill.
+// Callers MUST treat the returned slice as read-only.
+func (es *evidenceSidecar) lookupCached(id string) ([]entry.Evidence, bool, error) {
+	if es == nil || id == "" {
+		return nil, false, nil
+	}
+	es.ioMu.RLock()
+	defer es.ioMu.RUnlock()
+	if es.gen <= 0 {
+		return nil, false, nil
+	}
+	es.reads.Add(1)
+	ev, ok, err := es.lookupRLocked(id)
+	if err == nil && ok {
+		ev = ev[:len(ev):len(ev)]
+		if es.testBeforeCachePut != nil {
+			es.testBeforeCachePut(id)
+		}
+		if rc := es.readCache.Load(); rc != nil {
+			rc.put(ReadCacheEvidence, es.gen, id, ev)
+		}
+	}
+	return ev, ok, err
 }
 
 func (es *evidenceSidecar) lookupNoCount(id string) ([]entry.Evidence, bool, error) {
@@ -950,11 +1052,19 @@ func (es *evidenceSidecar) lookupRLocked(id string) ([]entry.Evidence, bool, err
 	if err := es.ensureLazy(); err != nil {
 		return nil, false, err
 	}
+	if es.dataFile == nil {
+		return nil, false, fmt.Errorf("evidence sidecar: reader fd unavailable for gen %d", es.gen)
+	}
+	if fi, serr := es.dataFile.Stat(); serr != nil {
+		return nil, false, serr
+	} else if fi.Size() < es.size {
+		return nil, false, fmt.Errorf("evidence sidecar: file truncated (size=%d < committed=%d)", fi.Size(), es.size)
+	}
 	if off, ok := es.tail[id]; ok {
 		if off < 0 {
 			return nil, false, nil
 		}
-		rec, err := es.readRecordAt(off)
+		rec, err := es.readRecordFromFileAt(es.dataFile, off)
 		if err != nil {
 			return nil, false, err
 		}
@@ -973,19 +1083,24 @@ func (es *evidenceSidecar) lookupRLocked(id string) ([]entry.Evidence, bool, err
 	if i < 0 {
 		return nil, false, nil
 	}
-	f, err := os.Open(evidenceGenPath(es.dataDir, es.gen))
-	if err != nil {
-		return nil, false, err
-	}
-	defer f.Close()
-	if fi, serr := f.Stat(); serr != nil {
-		return nil, false, serr
-	} else if fi.Size() < es.size {
-		return nil, false, fmt.Errorf("evidence sidecar: file truncated (size=%d < committed=%d)", fi.Size(), es.size)
-	}
 	start := es.sparse[i].Off
+	end := es.sortedBytes
+	if i+1 < len(es.sparse) && es.sparse[i+1].Off > start {
+		end = es.sparse[i+1].Off
+	}
+	if end < start {
+		end = es.sortedBytes
+	}
+	if w := end - start; w > 0 {
+		for {
+			old := es.lastWindowBytes.Load()
+			if w <= old || es.lastWindowBytes.CompareAndSwap(old, w) {
+				break
+			}
+		}
+	}
 	br := evidenceReaderPool.Get().(*bufio.Reader)
-	br.Reset(io.NewSectionReader(f, start, es.sortedBytes-start))
+	br.Reset(io.NewSectionReader(es.dataFile, start, end-start))
 	defer func() {
 		br.Reset(nil)
 		evidenceReaderPool.Put(br)
@@ -1026,6 +1141,12 @@ func (es *evidenceSidecar) ensureLazy() error {
 	es.lazyMu.Lock()
 	defer es.lazyMu.Unlock()
 	if es.lazyReady {
+		if es.dataFile != nil && es.size > es.tailScanned {
+			if err := es.scanTailLocked(); err != nil {
+				es.lazyErr = err
+				return err
+			}
+		}
 		return nil
 	}
 	if es.sortedBytes > 0 && len(es.sparse) == 0 && es.gen > 0 {
@@ -1041,48 +1162,115 @@ func (es *evidenceSidecar) ensureLazy() error {
 		}
 		es.sparse = idx.Sparse
 	}
-	tail := map[string]int64{}
+	f, err := os.Open(evidenceGenPath(es.dataDir, es.gen))
+	if err != nil {
+		es.lazyErr = err
+		return err
+	}
+	es.opens.Add(1)
+	if fi, serr := f.Stat(); serr == nil && fi.Size() < es.size {
+		_ = f.Close()
+		err = fmt.Errorf("evidence sidecar: file truncated (size=%d < committed=%d)", fi.Size(), es.size)
+		es.lazyErr = err
+		return err
+	}
+	es.dataFile = f
+	if es.tail == nil {
+		es.tail = map[string]int64{}
+	}
+	es.tailScanned = es.sortedBytes
 	if es.size > es.sortedBytes {
-		f, err := os.Open(evidenceGenPath(es.dataDir, es.gen))
-		if err != nil {
+		if err := es.scanTailLocked(); err != nil {
+			_ = f.Close()
+			es.dataFile = nil
+			es.tail = nil
+			es.tailScanned = 0
 			es.lazyErr = err
 			return err
 		}
-		defer f.Close()
-		br := bufio.NewReaderSize(io.NewSectionReader(f, es.sortedBytes, es.size-es.sortedBytes), evidenceReadBufSize)
-		off := es.sortedBytes
-		for {
-			line, rerr := br.ReadBytes('\n')
-			if len(line) > 0 && line[len(line)-1] == '\n' {
-				var head struct {
-					ID  string `json:"id"`
-					Del bool   `json:"del"`
-				}
-				if err := json.Unmarshal(line, &head); err == nil && head.ID != "" {
-					if head.Del {
-						tail[head.ID] = -1
-					} else {
-						tail[head.ID] = off
-					}
-				}
-				off += int64(len(line))
-			}
-			if rerr != nil {
-				if !errors.Is(rerr, io.EOF) {
-					es.lazyErr = rerr
-					return rerr
-				}
-				break
-			}
-		}
+	} else {
+		es.tailScanned = es.size
 	}
-	es.tail = tail
 	es.lazyErr = nil
 	es.lazyReady = true
 	return nil
 }
 
+// scanTailLocked folds new append-tail records since tailScanned into the
+// in-memory id -> offset map. The persistent reader fd and sparse index are
+// reused; only the newly appended byte window is read. Caller holds lazyMu.
+func (es *evidenceSidecar) scanTailLocked() error {
+	if es.dataFile == nil || es.size <= es.tailScanned {
+		if es.size > es.tailScanned {
+			es.tailScanned = es.size
+		}
+		return nil
+	}
+	start := es.tailScanned
+	if start < es.sortedBytes {
+		start = es.sortedBytes
+	}
+	if start > es.size {
+		start = es.sortedBytes
+	}
+	if start >= es.size {
+		es.tailScanned = es.size
+		return nil
+	}
+	br := bufio.NewReaderSize(io.NewSectionReader(es.dataFile, start, es.size-start), evidenceTailScanBufSize)
+	off := start
+	for {
+		line, rerr := br.ReadBytes('\n')
+		if len(line) > 0 && line[len(line)-1] == '\n' {
+			var head struct {
+				ID  string `json:"id"`
+				Del bool   `json:"del"`
+			}
+			if err := json.Unmarshal(line, &head); err == nil && head.ID != "" {
+				if head.Del {
+					es.tail[head.ID] = -1
+				} else {
+					es.tail[head.ID] = off
+				}
+			}
+			off += int64(len(line))
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				return rerr
+			}
+			break
+		}
+	}
+	es.tailScanned = off
+	return nil
+}
+
+// markTailDirtyLocked signals that the writer appended records. The persistent
+// fd, sparse blocks and existing tail map are retained; the next point lookup
+// scans only the new tail window. Caller holds ioMu.Lock.
+func (es *evidenceSidecar) markTailDirtyLocked() {
+	es.lazyMu.Lock()
+	if es.dataFile != nil {
+		// Keep the fd and blocks; the next ensureLazy folds only new tail bytes.
+		es.lazyReady = true
+		es.lazyErr = nil
+	} else {
+		// No reader has initialized yet; the first lookup performs the full init.
+		es.lazyReady = false
+	}
+	es.lazyMu.Unlock()
+}
+
 func (es *evidenceSidecar) readRecordAt(off int64) (*evidenceRecord, error) {
+	if es.dataFile != nil {
+		if fi, serr := es.dataFile.Stat(); serr != nil {
+			return nil, serr
+		} else if fi.Size() < es.size {
+			return nil, fmt.Errorf("evidence sidecar: file truncated (size=%d < committed=%d)", fi.Size(), es.size)
+		}
+		return es.readRecordFromFileAt(es.dataFile, off)
+	}
 	f, err := os.Open(evidenceGenPath(es.dataDir, es.gen))
 	if err != nil {
 		return nil, err
@@ -1098,7 +1286,7 @@ func (es *evidenceSidecar) readRecordAt(off int64) (*evidenceRecord, error) {
 
 var evidenceReaderPool = sync.Pool{
 	New: func() any {
-		return bufio.NewReaderSize(nil, 64*1024)
+		return bufio.NewReaderSize(nil, evidencePointReadBufSize)
 	},
 }
 
@@ -1131,7 +1319,8 @@ func (es *evidenceSidecar) readRecordFromFileAt(f *os.File, off int64) (*evidenc
 }
 
 // lookupBatch resolves a batch of entry IDs with a single file open, coalescing sorted-region
-// sparse blocks so multiple IDs sharing one block are scanned once. Safe for concurrent readers.
+// sparse blocks so multiple IDs sharing one block are scanned once. It is a pure disk read
+// and does not touch readCache. Safe for concurrent readers.
 func (es *evidenceSidecar) lookupBatch(ids []string) (map[string][]entry.Evidence, error) {
 	if es == nil || len(ids) == 0 {
 		return nil, nil
@@ -1141,6 +1330,38 @@ func (es *evidenceSidecar) lookupBatch(ids []string) (map[string][]entry.Evidenc
 	if es.gen <= 0 {
 		return nil, nil
 	}
+	return es.lookupBatchRLocked(ids)
+}
+
+// lookupBatchCached is the online read-only batch prefetch path. It resolves ids
+// and fills readCache under the same ioMu.RLock (lock order: ioMu -> readCache.mu)
+// so concurrent same-generation appends or deletions can never be overwritten by
+// a late prefetch fill.
+func (es *evidenceSidecar) lookupBatchCached(ids []string) (map[string][]entry.Evidence, error) {
+	if es == nil || len(ids) == 0 {
+		return nil, nil
+	}
+	es.ioMu.RLock()
+	defer es.ioMu.RUnlock()
+	if es.gen <= 0 {
+		return nil, nil
+	}
+	out, err := es.lookupBatchRLocked(ids)
+	if err == nil && len(out) > 0 {
+		rc := es.readCache.Load()
+		for id, ev := range out {
+			if es.testBeforeCachePut != nil {
+				es.testBeforeCachePut(id)
+			}
+			if rc != nil {
+				rc.put(ReadCacheEvidence, es.gen, id, ev)
+			}
+		}
+	}
+	return out, err
+}
+
+func (es *evidenceSidecar) lookupBatchRLocked(ids []string) (map[string][]entry.Evidence, error) {
 	if err := es.ensureLazy(); err != nil {
 		return nil, err
 	}
@@ -1346,10 +1567,12 @@ func (s *State) EntryEvidence(e *entry.Entry) []entry.Evidence {
 	if !lazy || meta.count <= len(e.Evidence) {
 		return e.Evidence
 	}
-	if cached, ok := s.transient.lookupEv(e.ID); ok {
-		return cached
+	if cached, ok := s.readCacheGet(ReadCacheEvidence, s.evSidecar.currentGen(), e.ID); ok {
+		if ev, ok := cached.([]entry.Evidence); ok {
+			return ev
+		}
 	}
-	ev, ok, err := s.evSidecar.lookup(e.ID)
+	ev, ok, err := s.evSidecar.lookupCached(e.ID)
 	if err != nil {
 		log.Printf("enkeep-memory: evidence sidecar lookup %s failed: %v", e.ID, err)
 		return e.Evidence
@@ -1357,9 +1580,7 @@ func (s *State) EntryEvidence(e *entry.Entry) []entry.Evidence {
 	if !ok {
 		return e.Evidence
 	}
-	ev = ev[:len(ev):len(ev)]
-	s.transient.storeEv(e.ID, ev)
-	return ev
+	return ev[:len(ev):len(ev)]
 }
 
 // ForEachEntryEvidence visits every entry matching filter (nil means all non-nil entries) with its
@@ -1390,9 +1611,11 @@ func (s *State) ForEachEntryEvidenceE(filter func(e *entry.Entry) bool, fn func(
 			continue
 		}
 		if meta, lazy := entryIsLazy(e, s.evLazy); lazy && meta.count > len(e.Evidence) && s.evSidecar != nil {
-			if cached, ok := s.transient.lookupEv(id); ok {
-				fn(e, cached)
-				continue
+			if cached, ok := s.readCacheGet(ReadCacheEvidence, s.evSidecar.currentGen(), id); ok {
+				if ev, ok := cached.([]entry.Evidence); ok {
+					fn(e, ev)
+					continue
+				}
 			}
 			if lazyWant == nil {
 				lazyWant = map[string]*entry.Entry{}

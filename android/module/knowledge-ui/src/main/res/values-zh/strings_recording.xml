@@ -18,8 +18,12 @@
     <string name="knowledge_ui_record_default_title">会议 · %1$s</string>
     <string name="knowledge_ui_record_privacy_hub">音频将发送至 Persona 服务器配置的语音服务进行转写；生成纪要后服务器会删除音频，本机音频将保留至自动清理或手动删除。</string>
     <string name="knowledge_ui_record_sync_uploading">正在同步音频（%1$d/%2$d 段）</string>
-    <string name="knowledge_ui_record_sync_uploaded">已同步 %1$d 段至知识库</string>
-    <string name="knowledge_ui_record_sync_waiting">等待同步（本机已保存 %1$d 段）</string>
+    <plurals name="knowledge_ui_record_sync_uploaded">
+        <item quantity="other">已同步 %1$d 段至知识库</item>
+    </plurals>
+    <plurals name="knowledge_ui_record_sync_waiting">
+        <item quantity="other">等待同步（本机已保存 %1$d 段）</item>
+    </plurals>
     <string name="knowledge_ui_record_sync_starting">正在连接 Persona 服务器…</string>
     <string name="knowledge_ui_record_sync_hub_unavailable">服务器语音转写暂未就绪，音频已安全保存在本机。</string>
     <string name="knowledge_ui_record_sync_paused_tag">同步已暂停</string>
@@ -42,7 +46,9 @@
     <string name="knowledge_ui_record_notification_text">%1$s · %2$s</string>
     <string name="knowledge_ui_record_local_section">仍在本机</string>
     <string name="knowledge_ui_record_recovered_note">异常中断后已保留之前完成的音频分段。</string>
-    <string name="knowledge_ui_record_bookmarks_count">已标记 %1$d 处</string>
+    <plurals name="knowledge_ui_record_bookmarks_count">
+        <item quantity="other">已标记 %1$d 处</item>
+    </plurals>
 
     <!-- Feishu meeting bot join & recording elsewhere (#32151, docs/protocol/protocol.md) -->
     <string name="knowledge_ui_meeting_source_this_device">本设备</string>

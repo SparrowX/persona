@@ -352,7 +352,7 @@ func orcaStartRow(persona, agent string, p orcaStartParams, tree *orcart.Worktre
 	}
 	row := &orcawire.SessionRow{SessionID: orcawire.SessionID(persona), Title: firstOf(firstLine(p.Prompt), filepath.Base(tree.Path)),
 		Cwd: tree.Path, Status: status, UpdatedAt: now.UTC(), Rev: now.UnixMilli(), SpaceID: orcawire.SpaceID(tree.WorktreeID),
-		SpaceName: SpaceLabel(tree.Branch, tree.Path), Launcher: p.Launcher, StartedByPersona: true}
+		SpaceName: SpaceName(*tree), Launcher: p.Launcher, StartedByPersona: true}
 	if parent := Parent(tree.WorktreeID, tree.ParentWorktreeID); parent != "" {
 		row.ParentSpaceID = orcawire.SpaceID(parent)
 	}
@@ -372,7 +372,9 @@ func orcaStartRow(persona, agent string, p orcaStartParams, tree *orcart.Worktre
 // noteStarted keeps a started chat's row listed until Orca lists the chat (orcaStartKeep), puts it in the book under
 // its id, and has the next refresh read the chat tabs (where Orca shows it first).
 func (b *Bridge) noteStarted(orca, agent string, row *orcawire.SessionRow, tree *orcart.Worktree, now time.Time) {
-	b.local.NoteChat(orca, agent, "", firstLine(row.Title), *tree, now.UnixMilli(), now)
+	entry := bookEntry(orca, agent, "", *tree, now.UnixMilli())
+	entry.Title = firstLine(row.Title)
+	b.local.NoteChat(entry, now)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.starts == nil {

@@ -11,10 +11,15 @@ const KBStatsRoute = "GET /api/v1/kb/stats"
 func init() { Routes = append(Routes, KBStatsRoute) }
 
 // KBStats is GET /api/v1/kb/stats' body. Disk is omitted until the first background measurement completes.
+// CountsReady is false until the first background entry-count scan completes; CountsPending is its complement.
+// While false, Entries holds zeros and means "not counted yet", not a real empty knowledge base. Older hubs omit both
+// fields, which clients treat as ready because their Entries were computed synchronously.
 type KBStats struct {
-	Entries KBEntryCounts `json:"entries"`
-	Disk    KBDiskUse     `json:"disk,omitzero"`
-	Search  KBSearchIndex `json:"search_index"`
+	Entries       KBEntryCounts `json:"entries"`
+	CountsReady   bool          `json:"counts_ready"`
+	CountsPending bool          `json:"counts_pending"`
+	Disk          KBDiskUse     `json:"disk,omitzero"`
+	Search        KBSearchIndex `json:"search_index"`
 }
 
 // KBEntryCounts is how many entries each kind's list shows (GET /api/v1/kb/{kind}: a person marked ignored, a

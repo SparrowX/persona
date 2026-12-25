@@ -119,6 +119,131 @@ func TestCursorACPCLIConfigAndPermissionModeRules(t *testing.T) {
 	}
 }
 
+func TestCursorACPAutoApproveReadOnlyAndCLIConfigRules(t *testing.T) {
+	// Serial (mutates package-level read-only probe callbacks restored on cleanup).
+	origPath, origBash, origCmd := PathAllowedProbe, LocalBashProbe, LocalCommandProbe
+	t.Cleanup(func() {
+		PathAllowedProbe, LocalBashProbe, LocalCommandProbe = origPath, origBash, origCmd
+	})
+	PathAllowedProbe = func(_, _, _ string, _ bool) bool { return true }
+	LocalBashProbe = func(_, _, _, _ string) bool { return false }
+	LocalCommandProbe = func(_ string, name string, args []string, _ string, _ bool) bool {
+		switch name {
+		case "pwd", "ls", "cat":
+			return true
+		case "git":
+			return len(args) > 0 && (args[0] == "status" || args[0] == "log" || args[0] == "branch")
+		default:
+			return false
+		}
+	}
+
+	home := t.TempDir()
+	workDir := filepath.Join(home, "repo")
+	if err := os.MkdirAll(filepath.Join(workDir, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readme := filepath.Join(workDir, "README.md")
+	if err := os.WriteFile(readme, []byte("# demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	allowedOutsideDir := filepath.Join(t.TempDir(), "docs")
+	if err := os.MkdirAll(allowedOutsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	allowedOutsideFile := filepath.Join(allowedOutsideDir, "guide.md")
+	if err := os.WriteFile(allowedOutsideFile, []byte("guide\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cursorHome := filepath.Join(home, ".cursor")
+	if err := os.MkdirAll(cursorHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cliConfigPath := filepath.Join(cursorHome, "cli-config.json")
+	origCfg := `{
+  "approvalMode": "allowlist",
+  "autoAcceptWebSearch": true,
+  "permissions": {
+    "allow": [
+      "Shell(npm test)",
+      "Shell(make *)",
+      "Read(` + filepath.ToSlash(allowedOutsideDir) + `/**)",
+      "Write(` + filepath.ToSlash(filepath.Join(workDir, "generated")) + `/**)",
+      "WebFetch(domain:example.com)",
+      "Mcp(myserver:lookup)"
+    ],
+    "deny": [
+      "Shell(cat)",
+      "Read(README.md)"
+    ]
+  }
+}`
+	if err := os.WriteFile(cliConfigPath, []byte(origCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mustJSON := func(v any) json.RawMessage {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	cases := []struct {
+		name      string
+		mode      string
+		toolName  string
+		toolInput json.RawMessage
+		want      bool
+	}{
+		// Strictly read-only Bash commands auto-approve in default mode.
+		{"readonly git status", proto.ModeDefault, "Bash", mustJSON(map[string]string{"command": "git status --short"}), true},
+		{"readonly git log", proto.ModeDefault, "Bash", mustJSON(map[string]string{"command": "git log -n 3 --oneline"}), true},
+		{"readonly git branch", proto.ModeDefault, "Bash", mustJSON(map[string]string{"command": "git branch --show-current"}), true},
+		{"readonly chained cd+echo+git", proto.ModeDefault, "Bash", mustJSON(map[string]string{"command": `cd ` + filepath.ToSlash(workDir) + ` && git status --short && echo "---" && git log -n 2 --oneline && echo "---" && git branch --show-current`}), true},
+		{"cd outside cwd still cards", proto.ModeDefault, "Bash", mustJSON(map[string]string{"command": `cd ` + filepath.Dir(outsideFile) + ` && pwd`}), false},
+		{"cd outside cwd spelled from / still cards", proto.ModeDefault, "Bash", mustJSON(map[string]string{"command": `cd /` + strings.Replace(filepath.ToSlash(filepath.Dir(outsideFile)), ":", "", 1) + ` && pwd`}), false},
+		{"echo redirect still cards", proto.ModeDefault, "Bash", mustJSON(map[string]string{"command": `echo hi > out.txt`}), false},
+		{"echo var expansion still cards", proto.ModeDefault, "Bash", mustJSON(map[string]string{"command": `echo "$HOME"`}), false},
+		{"readonly pwd", proto.ModeDefault, "Bash", mustJSON(map[string]string{"command": "pwd"}), true},
+		{"readonly ls", proto.ModeDefault, "Bash", mustJSON(map[string]string{"command": "ls -la pkg"}), true},
+		// Deny rule in cli-config.json overrides built-in read-only default.
+		{"denied cat by cli-config", proto.ModeDefault, "Bash", mustJSON(map[string]string{"command": "cat pkg/a.go"}), false},
+		{"denied README read by cli-config", proto.ModeDefault, "Read", mustJSON(map[string]string{"file_path": readme}), false},
+		// Mutating or sensitive Bash commands still require a card in default mode.
+		{"mutating bash", proto.ModeDefault, "Bash", mustJSON(map[string]string{"command": "rm -rf pkg"}), false},
+		{"redirect bash", proto.ModeDefault, "Bash", mustJSON(map[string]string{"command": "echo hi > out.txt"}), false},
+		// Workspace read/search auto-approve; outside-workspace read still cards.
+		{"workspace read inside cwd", proto.ModeDefault, "Read", mustJSON(map[string]string{"file_path": filepath.Join(workDir, "pkg", "main.go")}), true},
+		{"outside workspace read cards", proto.ModeDefault, "Read", mustJSON(map[string]string{"file_path": outsideFile}), false},
+		{"workspace search inside cwd", proto.ModeDefault, "Search", mustJSON(map[string]string{"pattern": "foo", "path": workDir}), true},
+		{"outside workspace search cards", proto.ModeDefault, "Search", mustJSON(map[string]string{"pattern": "foo", "path": filepath.Dir(outsideFile)}), false},
+		// acceptEdits never auto-approves mutating Bash.
+		{"acceptEdits mutating bash still cards", "acceptEdits", "Bash", mustJSON(map[string]string{"command": "rm -rf pkg"}), false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := cursorACPAutoApprove(tc.mode, tc.toolName, tc.toolInput, workDir, home)
+			if got != tc.want {
+				t.Fatalf("cursorACPAutoApprove(%q, %q, %s) = %v, want %v", tc.mode, tc.toolName, string(tc.toolInput), got, tc.want)
+			}
+		})
+	}
+
+	// Verify ~/.cursor/cli-config.json was strictly read-only and never modified.
+	afterCfg, err := os.ReadFile(cliConfigPath)
+	if err != nil || string(afterCfg) != origCfg {
+		t.Fatalf("cli-config.json modified! got=%q want=%q", string(afterCfg), origCfg)
+	}
+}
+
 func TestCursorACPAlwaysKeysAndDeleteClassification(t *testing.T) {
 	t.Parallel()
 

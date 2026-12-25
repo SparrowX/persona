@@ -22,8 +22,8 @@ import (
 // links alone: no terminal there sees the home only by its own spelling, and Git for Windows misreads a link written
 // with backslashes (its worktree list strips only "/.git", so the checkout reads as its .git file).
 
-// WorktreeLinksGOOS is the system PortableWorktreeLinks runs on; tests replace it.
-var WorktreeLinksGOOS = runtime.GOOS
+// worktreeLinksGOOS is the system PortableWorktreeLinks runs on; tests replace it.
+var worktreeLinksGOOS = runtime.GOOS
 
 // AddWorktree runs `git worktree add` (args, from "worktree") in root for the checkout at dest, then makes its links
 // portable. The node's three ways of adding one use it: a task or "New worktree…" checkout (worktreeByGit), an
@@ -47,7 +47,7 @@ func (n *Service) AddWorktree(ctx context.Context, root, dest string, args ...st
 // home's spelling would not reach the same file through stays as git wrote it; so does everything on a computer whose
 // home is no link, and on Windows. A failure is only logged: the checkout works on this computer either way.
 func (n *Service) PortableWorktreeLinks(dest string) {
-	if WorktreeLinksGOOS == "windows" || localpath.RealHome(n.home) == "" {
+	if worktreeLinksGOOS == "windows" || localpath.RealHome(n.home) == "" {
 		return
 	}
 	dotGit := filepath.Join(dest, ".git")

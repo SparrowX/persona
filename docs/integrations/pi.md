@@ -165,6 +165,66 @@ usage, cache warming's `usage` entries and the compaction and branch summaries' 
 - pi itself has no plan approval, so there is no corresponding card.
 - pi-web's HTTP API is not a public, stable API (the companion uses only `POST /api/agent/new` and `POST /api/agent/<id>`). Run the end-to-end tests below after upgrading pi-web.
 
+## Headless RPC companion (`rpc-companion.mjs`)
+
+`integrations/pi/rpc-companion.mjs` is a standalone, headless runtime that runs a pool of independent `pi --mode rpc` worker processes and speaks the Persona runtime protocol on the node socket (`~/.persona/runtime.sock` by default). It provides the same session surface as the pi-web companion (`session.start`, `session.send`, `session.modes`, `session.items`, `session.watch`, `session.close`, …) without requiring pi-web or a terminal pane. The library entry point `createPiRpcCompanion` (`integrations/pi/lib/rpc/index.js`) embeds the same driver in other hosts.
+
+### Architecture
+
+- The parent process owns the Persona socket connection, the worker pool, the durable session store and the bridge IPC server (`<data-dir>/bridge/bridge.sock`).
+- Every session runs in its own Pi RPC child process. The Persona pi extension inside that child connects back to the private bridge socket using a one-shot, per-epoch bootstrap token; tokens are bound to exactly one session and a token presented under another session id is rejected.
+- Session state is written atomically (`0700` directory, `0600` files, temp-file plus rename) and reset safely after a crash. Session history is rebuilt from the JSONL session file; unknown or foreign session files are quarantined rather than trusted.
+- Projection is incremental: item sequence numbers, history pages and watch deltas are derived from the store, with mtime/size caching for the on-disk session file.
+
+### Command line
+
+```sh
+node integrations/pi/rpc-companion.mjs [options]
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--socket <path>` | Persona runtime socket (default: `~/.persona/runtime.sock`) |
+| `--data-dir <path>` | Companion state directory (default: `~/.persona/pi-companion`) |
+| `--config <path>` | Required JSON config file; a missing file fails startup |
+| `--config-optional <path>` | JSON config file that may be absent |
+| `--models-file <path>` | Standard `models.json` provider catalog (default: `~/.pi/agent/models.json`). A missing default file means an empty catalog and startup still succeeds; an explicit `--models-file` path that does not exist is a startup error |
+| `--default-model <id>` | Default `provider/model` id |
+| `--runtime <id>` | Runtime identity reported to the hub (advanced override) |
+| `--launcher <name>` | Launcher name reported to the hub (advanced override) |
+| `--pi-cli <path>` | Path to the Pi CLI entry (`dist/bundle/cli.js`); also `PERSONA_PI_CLI` |
+| `--bwrap-bin <path>` | Path to the bubblewrap binary; also `PERSONA_PI_BWRAP_BIN` |
+| `-h`, `--help` | Print the flags and exit |
+
+The `PI_COMPANION_SOCKET`, `PI_COMPANION_DATA_DIR`, `PI_COMPANION_CONFIG`, `PI_COMPANION_CONFIG_OPTIONAL`, `PI_COMPANION_MODELS_FILE` and `PI_COMPANION_DEFAULT_MODEL` environment variables provide the same defaults. The process stays alive while the runtime socket is absent (the SDK reconnects in the background) and exits cleanly on `SIGINT`/`SIGTERM`.
+
+### Model catalog and cost normalization
+
+The catalog is loaded from an explicit `providerConfig`, `--models-file`/config, or the standard `~/.pi/agent/models.json`. A missing default catalog is an empty catalog, not a startup failure; an explicit `--models-file` that does not exist fails startup (`models_file_unreadable`). A session start or `session.modes` call that explicitly names a model absent from the resolved catalog is rejected with `bad_request`; when no model is named, the configured default id is used even if the catalog is empty. Each provider/model is normalized before Pi sees it: every model receives complete `cost` rates (`input`, `output`, `cacheRead`, `cacheWrite`) while any existing `cost.tiers` are preserved. Pi 1.6 and later call `calculateCost` while processing Responses usage and throw a `TypeError` when a model lacks the cost structure, which surfaces in the conversation as a system notice; normalization keeps that path valid. Provider ids `__proto__`, `constructor` and `prototype` are rejected, and every provider must carry a `models` array of plain objects with non-empty string `id` values (`invalid_provider_config`). Custom HTTP headers are supported only at provider level: a `headers` field on an individual model is rejected with `invalid_provider_config`, so header policy cannot differ per model; the child projection strips model-level `headers` as well. A provider `apiKey` must be a `$ENV_VAR` or `${ENV_VAR}` reference; literal keys, including command-substitution forms such as `!printenv KEY`, are rejected with `unsafe_api_key` before any directory or process is created. Parse errors in a catalog file are reported with the file name and the parse error type only, never the offending config line.
+
+The selected provider catalog is written into the per-session agent directory as `models.json` (`0600`) through the runtime agent-directory writer. The default model resolves from `--default-model`, a model marked `default`, the first catalog model, or an empty string.
+
+### Provider credentials stay in the parent
+
+When the LLM proxy is enabled (the default), the parent process runs a loopback HTTP proxy for the OpenAI Responses API, one route per provider (`/p/<provider>/v1/responses`). Each session/epoch gets an unguessable bearer key; the proxy validates it, buffers the full request body under a bounded size limit and forwards it with an exact `Content-Length` (chunked request framing is never forwarded). A body over the limit gets `413`, and an empty body gets `400`; non-empty bodies are forwarded without validating their JSON syntax. If the client disconnects while the request body or upstream response is in flight, the upstream request is aborted and the proxy replies `499` on a best-effort basis. Upstream keys never appear in child environment variables, spawn arguments, argv, `models.json`, or process metadata. Custom provider `headers` are likewise resolved in the parent from the provider environment (or `extraEnv`) and injected only at forward time; the child-side `models.json` and the one-shot bootstrap projection keep only `name`, `baseUrl`, `api`, `apiKey`, `authHeader`, `compat` and `models`, so custom headers are never copied into files the child reads.
+
+The child receives only the proxy base URL and the placeholder `$PERSONA_PI_PROXY_KEY` reference. Provider environment variable names (for example `$ALPHA_API_KEY`) are collected dynamically from the configured providers (including header references); when proxying is on, the real names are removed from the child environment and `PERSONA_PI_BLOCKED_ENV` is passed to the extension's shell environment cleaner. With the proxy disabled (`useLlmProxy: false`), the gateway-key stripping is off and only the environment names referenced by the selected provider are allowed (`PERSONA_PI_ALLOWED_ENV`); every other provider's names remain blocked, while `PERSONA_PI_BLOCKED_ENV` only hides explicitly blocked or generic secret names and never removes the selected provider's own credential. Because those names and the provider projection are baked into the worker at spawn time, switching a live session (through `session.modes` or a later `session.start`, including a bare model name resolved through the catalog) to a model on another provider in direct mode retires the old worker, revokes its epoch credentials and rebuilds it for the new provider; the atomic store commit and failure rollback follow the same path as an immutable binding change. The proxy key itself is delivered through a per-epoch one-shot bootstrap file that the extension deletes after reading it.
+
+### Enforced read-only sandbox
+
+When bubblewrap is available and the runtime advertises `caps.enforce_readonly`, read-only sessions are spawned through the sandbox (`--unshare-all --share-net`, no `--setenv`). The system root is bound read-only (`--ro-bind / /`) with a fresh private tmpfs at `/tmp`; the per-session `sessionDir` and `agentDir` are bound writable so Pi can write its session and agent state, and only a concrete `/tmp/<subdir>` workspace is bound (after `realpath` normalization; `..` traversal and symlinks escaping `/tmp`, or pointing at `/tmp` itself, are rejected). By default (when no explicit boolean `enforceReadonly` override is configured), the capability is derived at startup from a real `bwrap` probe (`PERSONA_PI_BWRAP_BIN`, then `PATH`) and advertised only when the probe succeeds. An explicit boolean `enforceReadonly` in configuration or dependencies takes precedence over the startup probe; when false the SDK omits the capability from the hello message. If enforcement is requested but no working sandbox exists, startup fails closed with `readonly_unsupported` rather than running an unsandboxed process.
+
+Inside a read-only session, only tools annotated as read-only are advertised and calls to write tools are denied by the bridge before they reach the hub; permission-mode escalation (for example `default` or `bypassPermissions`) is rejected as unsupported. Reopening the same session id with read-only enforcement retires the writable worker and starts a fresh sandboxed worker, so no writable process is reused. On POSIX systems (Linux and macOS) each worker is started in its own detached process group; closing the session sends `SIGTERM`/`SIGKILL` to the whole group (`-pid`), so descendants spawned by Pi are reaped too, and it waits for the group to disappear. On Windows the companion degrades to stopping only the direct child process because process-group signals are unavailable.
+
+### Assistant mode and memory
+
+Sessions started with `assistant: true` receive the standing-memory prompt and hidden context through `bridge.state`; ordinary sessions receive an empty memory prompt and no memory directory. Memory note normalization rejects symlinks and paths that resolve outside the allowed memory root, and memory writes are confined to the Assistant memory directory. Every bridge call carries the session id and the Assistant flag so the hub can apply the correct tools, memory boundary and approval policy. Bridge tokens remain session-bound for the lifetime of the epoch; closing or retiring a session revokes them and aborts in-flight bridge requests.
+
+### Tests
+
+- `cd integrations/pi && npm test` runs the full suite, including `integrations/pi/test/rpc-driver.test.js` (atomic commit/rollback, retirement and credential revocation, bridge authorization, tool gates, memory boundaries, proxy behavior and capability derivation with an injected Pi client) and `integrations/pi/test/rpc-integration.test.js` (real IPC server, LLM proxy, store and driver against a loopback OpenAI Responses SSE gateway that emits token usage).
+- Integration cases that launch the real Pi CLI run automatically when `resolveDefaultPiCli()` finds one (`PERSONA_PI_CLI` overrides discovery); the read-only cases additionally require a working bubblewrap binary (`PERSONA_PI_BWRAP_BIN`). Without them those cases skip rather than mock the process boundary.
+
 ## Validation
 
 - `cd integrations/pi && npm test`: mapping, lists, pagination, sending (steer, images), interrupting, renaming, push continuity and branches, live model catalogs and session model/thinking changes, scoped-model priority, unsupported effort and permission refusals, busy mode changes, the pi-web default-only catalog, the companion's disk listing and pi-web APIs,
@@ -242,21 +302,31 @@ session it names. The node tells it by the command's process and its parents
 A terminal's Pi runs one session. pi-web runs many in one process, so a command
 there cannot be told apart: while pi-web lists a visitor's session, a command
 that does not name that session gets no Persona tools, the owner's commands
-included. Once it lists none, they work again. The node keeps the process a
-visitor's session runs in (`visitor_process`), so this holds while Pi is
-disconnected and after the node restarts. The owner's sessions in pi-web ask
+included. Once it lists none, they work again. The node records the process a
+session runs in as a runtime lists it, before anything else sees the session
+(`nodekit/session_processes.go`), and keeps a visitor's (`visitor_process`). So
+this holds while Pi or the hub is disconnected, when another connection takes
+the runtime's id, and after the node restarts. Any runtime that lists a
+visitor's session and does not isolate it counts as one it runs in. The owner's sessions in pi-web ask
 through Pi's connection, which names them, and keep their tools. So do the
 owner's other sessions, terminals, timers and Agents.
+
+On Linux, Persona starts a visitor's terminal `pi` through `personad visitor-run`
+(`server/internal/node/nodekit/visitor_left.go`). It stays the parent of Pi and
+of the commands that leave it. So both are a visitor's for as long as they run,
+before Pi has told its session and after it has ended, whichever session a
+runtime lists there, and get none of the owner's tools. For a session of the
+owner's, open Pi in a terminal of your own. Pi's exit code, signals and terminal
+are as without it, and it ends once none of those commands is left. A program that a
+visitor's command starts first, such as a tmux server, counts as the visitor's
+until that program ends; started again by the owner, it is the owner's. An Agent
+in a terminal of Persona's engine is told by its terminal.
 
 This decides whose request an ordinary command is. It is not a sandbox. Its
 limits:
 
-- A process that no longer has a parent in the visitor's session is not told as
-  theirs.
 - A command left running after pi-web stops listing the visitor's session is
   treated as the owner's, like any other command there.
-- On Windows the node cannot yet tell which process is calling (#40033), so
-  commands in a visitor's session there are treated as the owner's.
 
 Persona restricts its own tools and omits owner memory, but Pi retains its local
 file and shell permissions: a visitor on a launcher without isolation can act as

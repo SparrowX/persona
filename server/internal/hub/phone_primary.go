@@ -3,14 +3,12 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -202,50 +200,48 @@ func (h *Hub) phonePrimaryView(tokens []db.DeviceToken) phonePrimaryView {
 	return view
 }
 
-// phonePrimaryRoutes: choosing the primary device (full credentials only: an answer-only device puts nothing but its
-// widgets, allowed()).
+// phonePrimaryRoutes mounts PUT /api/v1/phone/primary in httpauth at the same register point in
+// registerAPIRoutes as before (full credentials only: an answer-only device puts nothing but its
+// widgets, allowed()). The root keeps the setting, candidate view and queued-write wake.
 func (h *Hub) phonePrimaryRoutes(api *http.ServeMux) {
-	// The device that takes phone calls first, or Automatic with credential_id "": Settings › Devices on iPhone and iPad.
-	api.HandleFunc("PUT /api/v1/phone/primary", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			CredentialID *string `json:"credential_id"`
+	httpauth.RegisterPhonePrimaryRoutes(api, h.phonePrimaryDeps())
+}
+
+func (h *Hub) phonePrimaryDeps() httpauth.PhonePrimaryDeps {
+	return httpauth.PhonePrimaryDeps{Choose: h.choosePhonePrimary}
+}
+
+// choosePhonePrimary validates the already-trimmed credential against the active phone-offering
+// devices, persists it and returns the view to answer. The HTTP decoding and status mapping live in
+// httpauth.
+func (h *Hub) choosePhonePrimary(ctx context.Context, id string) (phonePrimaryView, error) {
+	if h.store == nil {
+		return phonePrimaryView{}, httpauth.ErrNoDatabase
+	}
+	// One choice written at a time, so the setting and what calls read agree on the last one. Not under h.mu:
+	// the hub's global lock never waits on the database (#5358).
+	h.primaryPhoneMu.Lock()
+	defer h.primaryPhoneMu.Unlock()
+	tokens, err := h.store.DeviceTokens(ctx)
+	if err != nil {
+		return phonePrimaryView{}, err
+	}
+	var next phonePrimary
+	if id != "" {
+		i := slices.IndexFunc(tokens, func(t db.DeviceToken) bool { return t.ID == id && t.RevokedAt == nil })
+		if i < 0 || !slices.Contains(h.phonePrimaryView(tokens).Candidates, id) {
+			return phonePrimaryView{}, httpauth.ErrPhonePrimaryNotCandidate
 		}
-		if err := decodeJSONBody(w, r, &body, 4<<10); err != nil || body.CredentialID == nil {
-			writeBodyErr(w, err, errors.New("credential_id is required"))
-			return
-		}
-		if h.store == nil {
-			writeErr(w, http.StatusServiceUnavailable, errors.New("no database"))
-			return
-		}
-		// One choice written at a time, so the setting and what calls read agree on the last one. Not under h.mu:
-		// the hub's global lock never waits on the database (#5358).
-		h.primaryPhoneMu.Lock()
-		defer h.primaryPhoneMu.Unlock()
-		tokens, err := h.store.DeviceTokens(r.Context())
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		var next phonePrimary
-		if id := strings.TrimSpace(*body.CredentialID); id != "" {
-			i := slices.IndexFunc(tokens, func(t db.DeviceToken) bool { return t.ID == id && t.RevokedAt == nil })
-			if i < 0 || !slices.Contains(h.phonePrimaryView(tokens).Candidates, id) {
-				writeErrCode(w, http.StatusConflict, "not_a_phone", i18n.Err("hub-phone_primary.not_candidate"))
-				return
-			}
-			next = phonePrimary{CredentialID: id, Name: tokens[i].Name}
-		}
-		if err := h.store.PutSetting(r.Context(), phonePrimaryKey, next); err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		h.mu.Lock()
-		h.primaryPhone = next
-		h.mu.Unlock()
-		h.wakePhoneWrites() // writes queued for the previous choice may go now
-		writeJSON(w, h.phonePrimaryView(tokens))
-	})
+		next = phonePrimary{CredentialID: id, Name: tokens[i].Name}
+	}
+	if err := h.store.PutSetting(ctx, phonePrimaryKey, next); err != nil {
+		return phonePrimaryView{}, err
+	}
+	h.mu.Lock()
+	h.primaryPhone = next
+	h.mu.Unlock()
+	h.wakePhoneWrites() // writes queued for the previous choice may go now
+	return h.phonePrimaryView(tokens), nil
 }
 
 // withStandInNote tells the model which device answered when a primary device is chosen and another one took the

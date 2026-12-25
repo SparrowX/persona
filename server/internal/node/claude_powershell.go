@@ -6,39 +6,9 @@ import (
 	"errors"
 	"os"
 	"runtime"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 )
-
-const claudePowerShellToolEnv = claude.PowerShellToolEnv
-
-// claudePowerShellPolicy changes only the session overlay; the user's profile files stay untouched. The map is the
-// typed JSON boundary: node validates and extracts PATH, the sink owns the path decision.
-func claudePowerShellPolicy(settings map[string]any, pwsh string) error {
-	env, ok := settings["env"].(map[string]any)
-	if settings["env"] != nil && !ok {
-		return errors.New("Claude settings.env must be an object")
-	}
-	if env == nil {
-		env = map[string]any{}
-	}
-	settingsPath, hasSettingsPath := "", false
-	for key, value := range env {
-		if strings.EqualFold(key, "PATH") {
-			path, valid := value.(string)
-			if !valid {
-				return errors.New("Claude settings PATH must be a string")
-			}
-			settingsPath, hasSettingsPath = path, true
-			delete(env, key)
-		}
-	}
-	env[claudePowerShellToolEnv] = "1"
-	env["PATH"] = claude.ResolvePowerShellPath(settingsPath, os.Getenv("PATH"), pwsh, hasSettingsPath)
-	settings["env"], settings["defaultShell"] = env, "powershell"
-	return nil
-}
 
 func claudePowerShellSettings(ctx context.Context, dir, settings, cwd, home string) (string, error) {
 	if runtime.GOOS != "windows" {
@@ -64,10 +34,18 @@ func claudePowerShellSettings(ctx context.Context, dir, settings, cwd, home stri
 			merged = map[string]any{}
 		}
 	}
-	if err := claudePowerShellPolicy(merged, pwsh); err != nil {
+	doc := make(map[string]json.RawMessage, len(merged))
+	for key, value := range merged {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return "", err
+		}
+		doc[key] = encoded
+	}
+	if err := claude.ApplyPowerShellSettingsPolicy(doc, pwsh); err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(merged)
+	raw, err := json.Marshal(doc)
 	if err != nil {
 		return "", err
 	}
@@ -78,7 +56,7 @@ func (n *Node) claudePowerShellStartSettings(ctx context.Context, launcher, cwd,
 	if runtime.GOOS != "windows" {
 		return settings, nil
 	}
-	if _, managed := n.managedLauncher(launcher); !managed && launcher != "" && launcher != "claude" {
+	if m, managed := n.managedLauncher(launcher); !claude.ApplyPowerShellStartSettingsForLauncher(launcher, managed, m.Local) {
 		// An opaque launcher owns its settings/auth: prefer PowerShell via process env, not replaced config.
 		return settings, nil
 	}

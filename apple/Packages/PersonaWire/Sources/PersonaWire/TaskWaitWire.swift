@@ -94,15 +94,18 @@ public nonisolated struct CoreTaskWait: Codable, Hashable, Sendable {
     public var wakeAt: String?
     /// Absolute deadline or fallback check-in, when known.
     public var until: String?
+    /// Absolute RFC 3339 UTC time when the current wait began. Omitted when unknown or from older managers.
+    public var since: String?
     /// For a dependency wait, the tasks it waits for, oldest link first (#26743). Omitted when the wait is on
     /// something else, such as a pull request or a manual check.
     public var blockedBy: [CoreTaskPrerequisite]?
 
-    public init(kind: TaskWaitKind = .unknown(""), reason: TaskWaitReason? = nil, wakeAt: String? = nil, until: String? = nil, blockedBy: [CoreTaskPrerequisite]? = nil) {
+    public init(kind: TaskWaitKind = .unknown(""), reason: TaskWaitReason? = nil, wakeAt: String? = nil, until: String? = nil, since: String? = nil, blockedBy: [CoreTaskPrerequisite]? = nil) {
         self.kind = kind
         self.reason = reason
         self.wakeAt = wakeAt
         self.until = until
+        self.since = since
         self.blockedBy = blockedBy
     }
 
@@ -111,6 +114,7 @@ public nonisolated struct CoreTaskWait: Codable, Hashable, Sendable {
         case reason
         case wakeAt = "wake_at"
         case until
+        case since
         case blockedBy = "blocked_by"
     }
 
@@ -120,6 +124,7 @@ public nonisolated struct CoreTaskWait: Codable, Hashable, Sendable {
         self.reason = try c.decodeIfPresent(TaskWaitReason.self, forKey: .reason)
         self.wakeAt = try c.decodeIfPresent(String.self, forKey: .wakeAt)
         self.until = try c.decodeIfPresent(String.self, forKey: .until)
+        self.since = try c.decodeIfPresent(String.self, forKey: .since)
         self.blockedBy = try c.decodeIfPresent([CoreTaskPrerequisite].self, forKey: .blockedBy)
     }
 }

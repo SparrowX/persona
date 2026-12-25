@@ -27,5 +27,6 @@ func init() {
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module: "mail", Subcommand: "mail", Summary: "Run the Mail connector",
 		Manifest: standard.Manifest, Run: program.Run, EnabledByDefault: true,
+		AutoHandoff: true,
 	})
 }

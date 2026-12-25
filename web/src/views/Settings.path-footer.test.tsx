@@ -26,7 +26,7 @@ vi.mock("../lib/api", async (original) => ({
   ...(await original<typeof import("../lib/api")>()),
   api: (path: string, init?: { method?: string }) => {
     calls.push(`${init?.method ?? "GET"} ${path}`);
-    if (path === "/launchers") return Promise.resolve({ launchers: LAUNCHERS });
+    if (path.split("?")[0] === "/launchers") return Promise.resolve({ launchers: LAUNCHERS });
     const launcher = LAUNCHERS.find((l) => path === `/launchers/${l.name}`);
     if (launcher) return Promise.resolve({ launcher });
     if (path.endsWith("/check?machine=laptop")) return Promise.resolve({ check: { ok: true, millis: 5 } });

@@ -12,8 +12,10 @@ import (
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 )
 
-var composerTestCapabilities = []string{"worktree.open-existing-branch.v2-request.v1", "worktree.create.exact-name.v1", "worktree.set.folder-parent.v1",
-	"worktree.remove-branch-policy.v1", "worktree.archive-failure-blocking.v1", "folder-workspace.unique-id-mutation.v1"}
+func composerTestCapabilities() []string {
+	return []string{"worktree.open-existing-branch.v2-request.v1", "worktree.create.exact-name.v1", "worktree.set.folder-parent.v1",
+		"worktree.remove-branch-policy.v1", "worktree.archive-failure-blocking.v1", "folder-workspace.unique-id-mutation.v1"}
+}
 
 type deleteFixture struct {
 	*orcaWorktreeFixture
@@ -94,6 +96,8 @@ func TestWorktreeDeletionRefusesStaleOrUnsafePreview(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			now := time.Now()
+			w.n.workspaceState.SetDeletePreviewClock(func() time.Time { return now })
 			token := w.preview(t)
 			switch scenario {
 			case "instance":
@@ -124,9 +128,7 @@ func TestWorktreeDeletionRefusesStaleOrUnsafePreview(t *testing.T) {
 			case "ambiguous":
 				w.o.SetWorktrees(w.main, w.child, w.child)
 			case "expired":
-				composerDeletions.Lock()
-				composerDeletions.previews[token].created = time.Now().Add(-11 * time.Minute)
-				composerDeletions.Unlock()
+				now = now.Add(11 * time.Minute)
 			}
 			if scenario != "children" && scenario != "ambiguous" {
 				w.o.SetWorktrees(w.main, w.child)
@@ -165,7 +167,7 @@ func TestWorktreeDeletionRequiresSafetyCapabilitiesAndInstance(t *testing.T) {
 		t.Run(missing, func(t *testing.T) {
 			w := deletionNode(t)
 			caps := []string{}
-			for _, cap := range composerTestCapabilities {
+			for _, cap := range composerTestCapabilities() {
 				if cap != missing {
 					caps = append(caps, cap)
 				}
@@ -189,6 +191,8 @@ func TestWorktreeDeletionUnknownAndBackgroundOnlyReconcile(t *testing.T) {
 	for _, outcome := range []string{"background", "timeout", "false-completion", "catalog-only", "archive-failure"} {
 		t.Run(outcome, func(t *testing.T) {
 			w := deletionNode(t)
+			now := time.Now()
+			w.n.workspaceState.SetDeletePreviewClock(func() time.Time { return now })
 			token := w.preview(t)
 			w.o.Handle("worktree.rm", func(p map[string]any) any {
 				switch outcome {
@@ -240,6 +244,8 @@ func TestWorktreeDeletionFolderUnregisterKeepsDirectory(t *testing.T) {
 				w.o.Handle("repo.show", func(p map[string]any) any { return map[string]any{"repo": map[string]any{"kind": "folder"}} })
 			}
 			w.o.SetWorktrees(w.main, w.child)
+			now := time.Now()
+			w.n.workspaceState.SetDeletePreviewClock(func() time.Time { return now })
 			token := w.preview(t)
 			method := "worktree.rm"
 			if scoped {

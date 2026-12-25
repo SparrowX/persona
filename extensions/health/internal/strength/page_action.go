@@ -160,12 +160,17 @@ func (s *Strength) Action(ctx context.Context, req healthapi.PageRequest) (*wire
 		if current == nil {
 			return nil, invalidError(lang)
 		}
-		input := ExerciseInput{
-			Name: values["name"], Aliases: current.Aliases,
-			PrimaryMuscles: current.PrimaryMuscles, SecondaryMuscles: current.SecondaryMuscles,
-			Equipment: current.Equipment, WeightRule: current.WeightRule, Setting: current.Setting,
-		}
-		updated, err := s.UpdateExercise(ctx, current.ID, input)
+		// The page form edits the name only. Carry the other fields from the
+		// row the CAS loop reads inside UpdateExercise, not from this pre-read
+		// snapshot, so a concurrent tool partial update cannot be overwritten
+		// when the store retries against the latest revision.
+		updated, err := s.UpdateExercise(ctx, current.ID, func(fresh Exercise) ExerciseInput {
+			return ExerciseInput{
+				Name: values["name"], Aliases: fresh.Aliases,
+				PrimaryMuscles: fresh.PrimaryMuscles, SecondaryMuscles: fresh.SecondaryMuscles,
+				Equipment: fresh.Equipment, WeightRule: fresh.WeightRule, Setting: fresh.Setting,
+			}
+		})
 		if err != nil {
 			return nil, s.actionError(lang, err)
 		}

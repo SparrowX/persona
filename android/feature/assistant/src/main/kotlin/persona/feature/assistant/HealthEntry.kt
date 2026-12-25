@@ -9,9 +9,9 @@ import persona.core.contracts.api.AssistantSpace
  * Both the sidebar's Health entry and a health chat's New open the home; its first message starts a health chat.
  */
 internal object HealthEntry {
-    /** The health chats to list, newest first (`updated_at`; ties by session id), archived ones left out. */
+    /** The health chats to list, newest first (`updated_at`; ties by session id), archived ones and side chats left out. */
     fun history(conversations: List<Session>): List<Session> = conversations
-        .filter { !it.archived }
+        .filter { !it.archived && !it.isSideChat }
         .distinctBy { it.key }
         .sortedWith(compareByDescending<Session> { it.updated }.thenBy { it.sessionId })
 

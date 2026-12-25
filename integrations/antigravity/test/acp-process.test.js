@@ -818,12 +818,13 @@ describe('ACP session recovery', () => {
 })
 
 it('cold-start gate is single flight and stop cancels it without spawning', TIMEOUT, async (t) => {
-  const { waitForColdStart } = await import('../lib/start-gate.js')
+  const { createColdStartGate } = await import('../lib/start-gate.js')
+  const gate = createColdStartGate()
   let entered = 0
   const { client, pids } = fakeClient(t, 'normal', {
     beforeStart: signal => {
       entered++
-      return waitForColdStart({ busy: () => true, signal, maxMs: 1000, pollMs: 20 })
+      return gate.wait({ busy: () => true, signal, maxMs: 1000, pollMs: 20 })
     },
   })
   const first = client.ensureStarted()

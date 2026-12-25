@@ -191,7 +191,7 @@ test('coldTailPage and rollingTails serve automated sessions and before_seq > 1 
   const meter = installTranscriptReadMeter(t, join(agyDir, 'brain'))
   const fakeBinAuto = join(home, 'fake-agy.mjs')
   writeFileSync(fakeBinAuto, '#!/usr/bin/env node\nif (process.argv.includes("models")) { console.log("test\\tTest"); process.exit(0) }\nprocess.exit(0)\n', { mode: 0o700 })
-  const { createAgyRuntime } = await import('../lib/runtime.js')
+  const { createAgyRuntime } = await import('./fast-timing.mjs')
   const node = await startFakeNode(t)
   const runtime = createAgyRuntime({ home, agyDir, agyBin: fakeBinAuto, socketPath: node.path, orphanSweep: false, log: () => {} })
   t.after(async () => {
@@ -413,7 +413,7 @@ test('listSessions incremental brainCandidateCache eliminates sync statSync stor
 
   const fakeBin = join(home, 'fake-agy.mjs')
   writeFileSync(fakeBin, '#!/usr/bin/env node\nif (process.argv.includes("models")) { console.log("test\\tTest"); process.exit(0) }\nprocess.exit(0)\n', { mode: 0o700 })
-  const { createAgyRuntime } = await import('../lib/runtime.js')
+  const { createAgyRuntime } = await import('./fast-timing.mjs')
   const node = await startFakeNode(t)
   const runtime = createAgyRuntime({
     home,
@@ -511,7 +511,7 @@ test('summary_behind avoids done/unknown oscillation during cutChecks and skips 
 
   const fakeBin = join(home, 'fake-agy.mjs')
   writeFileSync(fakeBin, '#!/usr/bin/env node\nif (process.argv.includes("models")) { console.log("test\\tTest"); process.exit(0) }\nprocess.exit(0)\n', { mode: 0o700 })
-  const { createAgyRuntime } = await import('../lib/runtime.js')
+  const { createAgyRuntime } = await import('./fast-timing.mjs')
   const node = await startFakeNode(t)
   const runtime = createAgyRuntime({
     home,
@@ -639,7 +639,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
 })
 `)
 
-  const { createAgyRuntime } = await import('../lib/runtime.js')
+  const { createAgyRuntime } = await import('./fast-timing.mjs')
   const node = await startFakeNode(t)
   const runtime = createAgyRuntime({
     home,

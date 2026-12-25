@@ -11,6 +11,7 @@ import (
 	"errors"
 	"runtime"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/node/computerport"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -34,7 +35,7 @@ type cuaHost struct{}
 func (cuaHost) ScreenVideo(ctx context.Context) *proto.ScreenVideo { return screenVideoStatus(ctx) }
 func (cuaHost) ScreenInput(ctx context.Context) *proto.ScreenInput { return screenInputStatus(ctx) }
 func (cuaHost) PhoneScreen(ctx context.Context) *proto.PhoneScreen { return phoneScreenStatus(ctx) }
-func (cuaHost) ScreenSharing(ctx context.Context) bool             { return screenSharing(ctx) }
+func (cuaHost) ScreenSharing(ctx context.Context) bool             { return termhost.ScreenSharing(ctx) }
 func (cuaHost) AwakeOperated()                                     { awake.operated() }
 func (cuaHost) Clipboard(ctx context.Context, params json.RawMessage) (any, error) {
 	return macClipboard(ctx, params)

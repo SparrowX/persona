@@ -23,7 +23,30 @@ type channelSpec struct {
 	AuthMode string            `json:"auth_mode"`
 	Rev      string            `json:"rev,omitempty"`
 	Scope    string            `json:"scope,omitempty"`
+	Migrate  bool              `json:"migrate,omitempty"`
 	Env      map[string]string `json:"env,omitempty"`
+}
+
+// ParseNativeAuthMode validates and canonicalizes a confirmed native Antigravity auth mode ("oauth" or "gemini-api-key").
+func ParseNativeAuthMode(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case proto.AgyAuthModeOAuth:
+		return proto.AgyAuthModeOAuth, true
+	case proto.AgyAuthModeGeminiAPIKey:
+		return proto.AgyAuthModeGeminiAPIKey, true
+	default:
+		return "", false
+	}
+}
+
+// NewNativeMigrateChannelSpec builds an explicit native Antigravity channel spec carrying migrate intent (#36259).
+// It leaves Env, Rev, and Scope empty so the companion routes strictly to its current native default pool.
+func NewNativeMigrateChannelSpec(authMode string) (*ChannelSpec, bool) {
+	canonical, ok := ParseNativeAuthMode(authMode)
+	if !ok {
+		return nil, false
+	}
+	return &ChannelSpec{ID: "native", AuthMode: canonical, Migrate: true}, true
 }
 
 // NewChannelSpec builds a channel spec from launcher id, revision and env.

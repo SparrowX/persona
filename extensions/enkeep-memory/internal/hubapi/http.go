@@ -189,7 +189,7 @@ func (h *HTTP) doBufHeader(ctx context.Context, kind, method, path string, q url
 	}
 	c := h.Client
 	if c == nil {
-		c = &http.Client{Timeout: 60 * time.Second}
+		c = ext.NewSafeHTTPClient(60 * time.Second)
 	}
 	resp, err := c.Do(req)
 	if err != nil {

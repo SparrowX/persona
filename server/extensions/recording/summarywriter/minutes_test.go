@@ -113,6 +113,9 @@ func TestMinutesSinglePartEquivalence(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
+	if doc["revision"] != float64(0) {
+		t.Errorf("the stored minutes carry revision %v: a phone's clock number is too big for the Android app", doc["revision"])
+	}
 	if doc["version"].(float64) != 1 || doc["title"] != "发布评审" {
 		t.Fatalf("minutes doc head: %+v", doc)
 	}
@@ -380,9 +383,14 @@ func TestAskMinutesSilentGuardsAndNonSilentPreservation(t *testing.T) {
 			m["minutes_rev"] = float64(1)
 			m["minutes_version"] = float64(1)
 		})
+		asked := false
 		hook := minutesHookModel{fn: func(ctx context.Context, purpose, system, user string, maxTokens int) ([]byte, error) {
 			// Simulate a concurrent manual AskMinutes bumping minutes_asks while
 			// the silent refresh's model call is in flight.
+			if asked {
+				return []byte(validMinutesAnswer), nil
+			}
+			asked = true
 			did := kbdoc.DomainID(recID)
 			meta := st.meta(did)
 			meta["minutes_asked"] = true
@@ -412,6 +420,12 @@ func TestAskMinutesSilentGuardsAndNonSilentPreservation(t *testing.T) {
 		}
 		if res.Quiet {
 			t.Fatalf("res.Quiet = true, want false after concurrent manual ask")
+		}
+		if len(note.minutesWritten) != 0 {
+			t.Fatalf("OnMinutesWritten calls = %d, want none before the asked-for minutes", len(note.minutesWritten))
+		}
+		if _, err := svc.WriteMinutes(ctx, 1); err != nil {
+			t.Fatal(err)
 		}
 		if len(note.minutesWritten) != 1 {
 			t.Fatalf("OnMinutesWritten calls = %d, want 1", len(note.minutesWritten))

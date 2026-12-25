@@ -45,38 +45,9 @@ func (s *Service) workTick(ctx context.Context, now time.Time) {
 	full := s.workOn(ctx) // off: only transient errors' "Continue" (transient_retry)
 	s.work.mu.Lock()
 	s.work.init()
-	var due, quotaDue, waits, cards [][2]string
-	agents := map[[2]string]proto.WorkAgent{}
-	for k, e := range s.work.entries {
-		switch {
-		case !full:
-			if e.WakeAt != nil && !e.WakeAt.After(now) && e.Work.CI == nil {
-				if e.Work.On == proto.WaitTransient {
-					due = append(due, k)
-				} else if !e.Work.ResetsAt.IsZero() {
-					quotaDue = append(quotaDue, k) // classify outside work.mu; ordinary workers remain untouched
-				}
-			}
-		case e.WakeAt != nil && !e.WakeAt.After(now):
-			due = append(due, k)
-		case e.WakeAt != nil && e.Work.On == proto.WaitAgent && e.Work.Agent != nil:
-			waits, agents[k] = append(waits, k), *e.Work.Agent
-		case e.InteractionID != "":
-			cards = append(cards, k)
-		}
-	}
-	sample := full && now.Sub(s.work.sampleAt) >= workSampleGap
-	if sample {
-		s.work.sampleAt = now
-	}
-	prune := now.Sub(s.work.pruneAt) >= 24*time.Hour
-	if prune {
-		s.work.pruneAt = now
-	}
-	backfill := now.Sub(s.work.backfillAt) >= workBackfillEvery
-	if backfill {
-		s.work.backfillAt = now
-	}
+	due, quotaDue, waits, cards, agents, sample, prune, backfill := agentdelivery.ScanWorkTickEntries(
+		s.work.entries, now, full, &s.work.sampleAt, &s.work.pruneAt, &s.work.backfillAt, workSampleGap, workBackfillEvery,
+	)
 	s.work.mu.Unlock()
 	for _, k := range quotaDue {
 		if c, ok := v.session(k[0], k[1]); ok && s.protectedQuotaWait(ctx, k[0], c) {
@@ -186,6 +157,39 @@ func (s *Service) clearWorkWakeAndCI(ctx context.Context, before db.SessionWork)
 	s.putWork(ctx, e)
 }
 
+func (s *Service) applyWorkWakeGuard(ctx context.Context, k [2]string, e db.SessionWork, now time.Time, postFailover bool) (proto.Session, bool) {
+	c, why := s.workGuard(s.newWorkView(ctx), e, false)
+	if retired, recovered := retiredRetry(c, e); recovered {
+		s.putWork(ctx, retired)
+		return proto.Session{}, false
+	}
+	if why == "" && postFailover {
+		if turnrecovery.WorkTurn1HasPendingInput(c) {
+			why = "input queued"
+		} else if len(s.pendingInteractionsForSession(k[0], k[1])) > 0 {
+			why = "asking"
+		}
+	}
+	switch why {
+	case "":
+		return c, true
+	case "offline", "todo state unavailable", "inbox state unavailable":
+		before := e
+		at := now.Add(time.Minute).UTC() // try again when it is back
+		e.WakeAt, e.Work.WakeAt = &at, at
+		if before.Work.CI != nil {
+			s.replaceCI(before, e)
+		} else {
+			s.putWork(ctx, e)
+		}
+		return proto.Session{}, false
+	default:
+		s.logf("work %s/%s: not woken: %s", k[0], short(k[1]), why)
+		s.clearWorkWakeAndCI(ctx, e)
+		return proto.Session{}, false
+	}
+}
+
 // workWake sends what is due for k: "Continue" after a transient error, the continue once a usage limit reset, or a
 // wake for a wait.
 func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now time.Time) {
@@ -210,26 +214,8 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 		return
 	}
 	// Read again right before acting: the pass's view may be a send or two old.
-	c, why := s.workGuard(s.newWorkView(ctx), e, false)
-	if retired, recovered := retiredRetry(c, e); recovered {
-		s.putWork(ctx, retired)
-		return
-	}
-	switch why {
-	case "":
-	case "offline", "todo state unavailable", "inbox state unavailable":
-		before := e
-		at := now.Add(time.Minute).UTC() // try again when it is back
-		e.WakeAt, e.Work.WakeAt = &at, at
-		if before.Work.CI != nil {
-			s.replaceCI(before, e)
-		} else {
-			s.putWork(ctx, e)
-		}
-		return
-	default:
-		s.logf("work %s/%s: not woken: %s", k[0], short(k[1]), why)
-		s.clearWorkWakeAndCI(ctx, e)
+	c, ok := s.applyWorkWakeGuard(ctx, k, e, now, false)
+	if !ok {
 		return
 	}
 	sw := s.triageSwitches(ctx)
@@ -240,10 +226,18 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 			if todo, open := s.openTodoOfAgent(k[0], k[1]); open && s.taskStartOnWay(todo.ID) {
 				return
 			}
-			if e.Retries == 0 && !e.Turn1FailoverDone {
+			if e.Retries == 0 && !e.Turn1FailoverDone && len(c.Queued) == 0 && c.QueuedRelayed == 0 {
 				if handled, retryLater := s.tryWorkTurn1Failover(ctx, k[0], c, e); handled || retryLater {
 					return
 				}
+				var still bool
+				if e, still = s.workEntry(k); !still || e.WakeAt == nil || !e.Work.RetiredAt.IsZero() {
+					return
+				}
+				if c, ok = s.applyWorkWakeGuard(ctx, k, e, now, true); !ok {
+					return
+				}
+				retrySess = c
 			}
 		}
 		if !turnErrorTransient(c) && !s.invalidArgumentRecovers(ctx, c) {

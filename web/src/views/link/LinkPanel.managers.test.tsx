@@ -44,7 +44,7 @@ beforeEach(() => {
     if (url.includes("/documents/read?")) body = { title: "Plan", markdown: "Body\n\n![pic](</api/v1/lark/raw/documents/media/k1>)\n\n[next](https://example.feishu.cn/docx/Next1)" };
     else if (url.includes("/documents/comments")) body = { threads: [] };
     else if (url.includes("/moments/posts/12345/comments")) body = { comments: [] };
-    else if (url.includes("/moments/posts/12345")) body = { id: "12345", userName: "Sample", content: "Post" };
+    else if (url.includes("/moments/posts/12345")) body = { id: "12345", userName: "🦊 Sample", content: "Post" };
     return { ok: true, status: 200, text: async () => JSON.stringify(body), headers: new Headers() };
   }));
   host = document.createElement("div");
@@ -118,6 +118,8 @@ describe("the panel of another manager's link", () => {
     const moments = calls.filter((c) => c.url.includes("/lark/moments/"));
     expect(moments.map((c) => new URL(c.url, "http://hub").pathname).sort()).toEqual(["/api/v1/lark/moments/posts/12345", "/api/v1/lark/moments/posts/12345/comments"]);
     expect(moments.map((c) => c.header)).toEqual(["m-2", "m-2"]);
+    // the author has no picture: the tile shows the name's whole first character
+    expect(host.querySelector("span.rounded-full")?.textContent).toBe("🦊");
   });
 
   it("names none for the default's", async () => {

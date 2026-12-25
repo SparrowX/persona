@@ -2,8 +2,17 @@
 import { useState } from "react";
 import { t } from "../../../i18n";
 import { Icon } from "../../../ui/icons";
+import { COMPOSER_ACTIONS_REGION } from "../../chat/composer-actions-placements";
 import { MESSAGE_BACKGROUND_ACTIVITY } from "../../chat/message-process-blocks-placements";
-import { supportsWorkbenchReorder, type ResolvedWorkbenchItem, type ResolvedWorkbenchRegion } from "../interface-layout-model";
+import { DerivedClickPopoverOption } from "../../settings/DerivedClickPopoverOption";
+import {
+  groupComposerWorkbenchItems,
+  supportsWorkbenchReorder,
+  type ComposerDestination,
+  type ComposerInspectorSlotId,
+  type ResolvedWorkbenchItem,
+  type ResolvedWorkbenchRegion,
+} from "../interface-layout-model";
 import {
   EntryDestinationPicker,
   EntryVariantPicker,
@@ -12,6 +21,7 @@ import {
 } from "./EntryPresentationControls";
 import { RegionIndentControls } from "./RegionIndentControls";
 import { SidebarPagesEditor } from "./SidebarPagesEditor";
+import { legalComposerDropTargets } from "./useCanvasDrag";
 import type { WorkbenchController } from "./useWorkbenchController";
 import {
   formatLimitTextFor,
@@ -124,7 +134,7 @@ export function RegionEditorBody({
   onFilterInteraction,
 }: RegionEditorBodyProps) {
   const { navigation, layout, sidebar, status, adoption, overallAdoption, edits } = controller;
-  const { deckFilter, setDeckFilter, focusedItemId, syncCanvasToRegion, jumpToManagement } = navigation;
+  const { deckFilter, setDeckFilter, focusedItemId, syncCanvasToRegion, selectControl, jumpToManagement } = navigation;
   const { assistantName } = layout;
   const { canWritePlacements, canResetEntry } = status;
   const {
@@ -134,6 +144,7 @@ export function RegionEditorBody({
     handleResetEntry: commitResetEntry,
     handleReorder,
     handleMoveItem,
+    handleCanvasComposerDrop,
     handleVariantChange: commitVariantChange,
     handleOverviewVisibilityChange: commitOverviewVisibilityChange,
     handleOverviewReorder,
@@ -141,7 +152,9 @@ export function RegionEditorBody({
   } = edits;
 
   const [dragId, setDragId] = useState<string | null>(null);
+  const [dragGroupId, setDragGroupId] = useState<ComposerInspectorSlotId | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; pos: "before" | "after" } | null>(null);
+  const [dropGroupId, setDropGroupId] = useState<ComposerInspectorSlotId | null>(null);
 
   const { region, items, variant, offeredVariants } = resolved;
   const variants = visibleRegionVariants(resolved);
@@ -225,14 +238,23 @@ export function RegionEditorBody({
       }
     : controller;
 
+  const isComposerSlotted = region.id === COMPOSER_ACTIONS_REGION && Boolean(resolved.composerLayout);
+  const allComposerGroups = isComposerSlotted ? groupComposerWorkbenchItems(resolved) : [];
+  const composerSlotGroups = isComposerSlotted && !showOnlyHidden
+    ? allComposerGroups.filter((group) => group.items.length > 0)
+    : null;
+  const orderedSourceItems = isComposerSlotted
+    ? allComposerGroups.flatMap((group) => group.items)
+    : items;
+
   const visibleItems = showOnlyHidden
-    ? items.filter(
+    ? orderedSourceItems.filter(
         (e) =>
           e.visibility === "hidden" ||
           retainedInFilterIds.has(e.item.id) ||
           Boolean(externalRetainedItemIds?.has(e.item.id)),
       )
-    : items;
+    : orderedSourceItems;
 
   const isOverviewCards = region.containerKind === "overview_cards";
   const supportsReorder = supportsWorkbenchReorder(region.id);
@@ -244,6 +266,307 @@ export function RegionEditorBody({
           (!e.item.targetRegionId || e.item.targetRegionId === region.id) &&
           (e.source === "live" || e.source === "adoptable"),
       ).length;
+
+  const resolveComposerGroupDestination = (
+    entry: ResolvedWorkbenchItem | undefined,
+    targetGroupId: ComposerInspectorSlotId,
+  ): ComposerDestination | null => {
+    if (!entry) return null;
+    const legal = legalComposerDropTargets(entry, region.id);
+    if (legal.has(targetGroupId)) return targetGroupId;
+    if ((targetGroupId === "in-composer-left" || targetGroupId === "in-composer-right") && legal.has("in-composer")) {
+      return "in-composer";
+    }
+    return null;
+  };
+
+  const clearDragState = () => {
+    setDragId(null);
+    setDragGroupId(null);
+    setDropTarget(null);
+    setDropGroupId(null);
+  };
+
+  const commitComposerCrossGroupDrop = (
+    sourceId: string,
+    targetGroupId: ComposerInspectorSlotId,
+    anchorItemId?: string,
+    position?: "before" | "after",
+  ) => {
+    const sourceEntry = items.find((e) => e.item.id === sourceId);
+    const destination = resolveComposerGroupDestination(sourceEntry, targetGroupId);
+    if (!sourceEntry || !destination) return;
+    recordRowInteraction(sourceId);
+    syncCanvasToRegion(region.id);
+    if (handleCanvasComposerDrop) {
+      handleCanvasComposerDrop({
+        subject: { kind: "placement", owner: "hub_public", regionId: region.id, entryId: sourceId },
+        destination,
+        anchorItemId,
+        position,
+      });
+    } else if ((sourceEntry.entryChoices?.slots?.length ?? 0) > 0) {
+      handleEntryDestinationChange(region, sourceEntry, destination);
+    } else if (destination === "more" || destination === "hidden") {
+      handleVisibilityChange(region, sourceEntry, destination);
+    } else {
+      handleVisibilityChange(region, sourceEntry, "pinned");
+    }
+  };
+
+  const renderComposerCompactRow = (
+    entry: ResolvedWorkbenchItem,
+    groupId?: ComposerInspectorSlotId,
+    groupReorderableIds?: readonly string[],
+  ) => {
+    const { item, visibility, source } = entry;
+    const isFocused = focusedItemId === item.id;
+    const isLive = source === "live";
+    const isAdoptable = source === "adoptable";
+    const isFoldedCrossRegion = Boolean(item.targetRegionId && item.targetRegionId !== region.id);
+    const isProtected = source === "protected" || Boolean(item.visibilityLocked);
+    const canEditRow = canWritePlacements && (isLive || isAdoptable);
+    const canReorderWithinGroup =
+      supportsReorder &&
+      !isFoldedCrossRegion &&
+      !isProtected &&
+      (isLive || isAdoptable) &&
+      canWritePlacements &&
+      (groupReorderableIds ? groupReorderableIds.length > 1 : reorderableCount > 1);
+    const canMoveAcrossGroups =
+      Boolean(groupId) &&
+      !isProtected &&
+      canEditRow &&
+      legalComposerDropTargets(entry, region.id).size > 1;
+    const isDraggable = canReorderWithinGroup || canMoveAcrossGroups;
+    const isDragging = dragId === item.id;
+    const dropPos = dropTarget?.id === item.id ? dropTarget.pos : undefined;
+    const hasEntrySlots = !isProtected && (entry.entryChoices?.slots?.length ?? 0) > 0;
+    const hasEntryVariants = !isProtected && (entry.entryChoices?.variants?.length ?? 0) > 1;
+    const isRichRow = !isProtected && hasEntryPresentationChoices(entry);
+    const entryResettable = !isProtected && canResetEntry(region, entry);
+    const groupOrderIdx = groupReorderableIds ? groupReorderableIds.indexOf(item.id) : -1;
+
+    const handleStepWithinGroup = (direction: -1 | 1) => {
+      if (!canReorderWithinGroup) return;
+      syncCanvasToRegion(region.id);
+      if (groupReorderableIds && groupOrderIdx >= 0) {
+        const neighborId = groupReorderableIds[groupOrderIdx + direction];
+        if (!neighborId) return;
+        handleMoveItem(resolved, item.id, neighborId, direction > 0 ? "after" : "before");
+      } else {
+        handleReorder(resolved, item.id, direction);
+      }
+    };
+
+    return (
+      <div
+        key={item.id}
+        role="listitem"
+        draggable={isDraggable}
+        className="uil-linear-row uil-linear-row-compact"
+        data-deck-row={item.id}
+        data-entry-source={source}
+        data-entry-rich={isRichRow ? "true" : undefined}
+        data-slot-group={groupId}
+        data-focused={isFocused ? "true" : undefined}
+        data-expanded={isFocused ? "true" : undefined}
+        data-dragging={isDragging ? "true" : undefined}
+        data-drop-pos={dropPos}
+        onDragStart={(e) => {
+          if (!isDraggable) return;
+          setDragId(item.id);
+          setDragGroupId(groupId ?? null);
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", item.id);
+        }}
+        onDragOver={(e) => {
+          if (!dragId || dragId === item.id) return;
+          const sameGroup = !groupId || dragGroupId === groupId;
+          if (sameGroup) {
+            if (!canReorderWithinGroup) return;
+          } else {
+            const sourceEntry = items.find((row) => row.item.id === dragId);
+            if (!resolveComposerGroupDestination(sourceEntry, groupId)) return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "move";
+          const rect = e.currentTarget.getBoundingClientRect();
+          const pos: "before" | "after" = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+          setDropGroupId(groupId ?? null);
+          setDropTarget((prev) => (prev && prev.id === item.id && prev.pos === pos ? prev : { id: item.id, pos }));
+        }}
+        onDrop={(e) => {
+          const sourceId = dragId || e.dataTransfer.getData("text/plain");
+          if (!sourceId || sourceId === item.id) {
+            clearDragState();
+            return;
+          }
+          const sameGroup = !groupId || dragGroupId === groupId;
+          if (sameGroup) {
+            if (canReorderWithinGroup) {
+              e.preventDefault();
+              e.stopPropagation();
+              syncCanvasToRegion(region.id);
+              handleMoveItem(resolved, sourceId, item.id, dropPos ?? "before");
+            }
+          } else {
+            e.preventDefault();
+            e.stopPropagation();
+            commitComposerCrossGroupDrop(sourceId, groupId, isProtected ? undefined : item.id, dropPos ?? "before");
+          }
+          clearDragState();
+        }}
+        onDragEnd={clearDragState}
+      >
+        <div className="uil-linear-row-bar">
+          {supportsReorder && (
+            <button
+              type="button"
+              className="uil-drag-handle"
+              disabled={!canReorderWithinGroup}
+              aria-label={t("settings-ui-layout.drag_reorder_hint")}
+              title={t("settings-ui-layout.drag_reorder_hint")}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (!canReorderWithinGroup) return;
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  handleStepWithinGroup(-1);
+                } else if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  handleStepWithinGroup(1);
+                }
+              }}
+            >
+              <Icon name="grip" size={12} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="uil-row-trigger"
+            data-deck-row-toggle={item.id}
+            aria-expanded={isFocused}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectControl?.(region.id, isFocused ? null : item.id, {
+                surface: compact ? "inspector" : "feed",
+                syncCanvas: !compact,
+              });
+            }}
+          >
+            <span className="uil-linear-icon">
+              <Icon name={item.icon} size={14} stroke={1.85} />
+            </span>
+            <span className="uil-linear-name">{t(item.titleKey)}</span>
+            {entry.overridden && (
+              <span className="uil-modified-dot" title={t("settings-ui-layout.feed_modified_badge")} />
+            )}
+            {isAdoptable && visibility === "hidden" && (
+              <span
+                className="uil-new-dot"
+                data-default-hidden-badge={item.id}
+                title={t("settings-ui-layout.default_hidden_hint")}
+              >
+                {t("settings-ui-layout.new_badge")}
+              </span>
+            )}
+          </button>
+
+          <div className="uil-linear-state">
+            {isProtected ? (
+              <span
+                className="uil-lock-pill"
+                data-visibility-locked={item.visibilityLocked ? "true" : undefined}
+                title={t(item.protectedReasonKey ?? "settings-ui-layout.protected_float_hint")}
+              >
+                <Icon name="lock" size={11} />
+                <span>{t("settings-ui-layout.protected_short")}</span>
+              </span>
+            ) : hasEntrySlots ? (
+              <EntryDestinationPicker
+                entry={entry}
+                disabled={!canEditRow}
+                surface="editor"
+                onSelect={(dest) => {
+                  syncCanvasToRegion(region.id);
+                  handleEntryDestinationChange(region, entry, dest);
+                }}
+              />
+            ) : (
+              <EntryVisibilityPicker
+                region={region}
+                entry={entry}
+                disabled={!canEditRow}
+                surface="editor"
+                onSelect={(mode) => {
+                  syncCanvasToRegion(region.id);
+                  handleVisibilityChange(region, entry, mode);
+                }}
+              />
+            )}
+          </div>
+        </div>
+
+        {isFocused && (
+          <div className="uil-row-details" data-deck-details={item.id}>
+            <p className="uil-linear-sub uil-row-detail-desc" data-deck-desc={item.id}>
+              {t(item.descKey)}
+            </p>
+            {hasEntryVariants && (
+              <div className="uil-entry-pres-group">
+                <span className="uil-entry-pres-label">{t("settings-ui-layout.entry_variant_label")}</span>
+                <EntryVariantPicker
+                  entry={entry}
+                  disabled={!canEditRow}
+                  surface="editor"
+                  onSelect={(variantId) => {
+                    syncCanvasToRegion(region.id);
+                    handleEntryVariantChange(region, entry, variantId);
+                  }}
+                />
+              </div>
+            )}
+            {(item.management || entryResettable) && (
+              <div className="uil-row-detail-actions">
+                {item.management && (
+                  <button
+                    type="button"
+                    className="uil-setting-link"
+                    data-jump-setting={item.management.route.category}
+                    title={formatManagementLinkTitle(item.management, assistantName)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      jumpToManagement(item.management!, t(item.titleKey));
+                    }}
+                  >
+                    <span>{formatManagementLinkText(item.management, assistantName, compact)}</span>
+                    <Icon name="arrowUpRight" size={11} stroke={2} />
+                  </button>
+                )}
+                {entryResettable && (
+                  <button
+                    type="button"
+                    className="uil-subtle-btn uil-entry-reset-btn"
+                    data-entry-reset={item.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      syncCanvasToRegion(region.id);
+                      handleResetEntry(region, entry);
+                    }}
+                  >
+                    {t("settings-ui-layout.reset_entry")}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderActionRow = (entry: ResolvedWorkbenchItem) => {
     const { item, visibility, source } = entry;
@@ -678,6 +1001,25 @@ export function RegionEditorBody({
         </div>
       )}
 
+      {/* Three-column-specific derived popover behavior (kept visible with a clear hint in single-column mode) */}
+      {!onlyHidden && region.id === "core/navigation.sidebar-conversations" && (
+        <div className="uil-inspector-block" data-testid="uil-sidebar-derived-options">
+          <DerivedClickPopoverOption
+            manager={layout.shownManagerId}
+            passiveRead
+            inactiveInSingleColumn={variant !== "three-column"}
+            onSwitchToThreeColumn={
+              canWritePlacements && offeredVariants.includes("three-column")
+                ? () => {
+                    syncCanvasToRegion(region.id);
+                    handleVariantChange(region, "three-column");
+                  }
+                : undefined
+            }
+          />
+        </div>
+      )}
+
       {/* Compact single-row display limit stepper */}
       {!onlyHidden && region.limitConfig && (
         <div className="uil-limit-row" data-testid={compact ? "uil-limit-control" : `uil-limit-${region.id}`}>
@@ -738,9 +1080,66 @@ export function RegionEditorBody({
 
             {visibleItems.length === 0 ? (
               <p className="uil-empty-note">{t("settings-ui-layout.filter_empty")}</p>
+            ) : composerSlotGroups ? (
+              <div className="uil-slot-groups" data-testid="uil-composer-slot-groups">
+                {composerSlotGroups.map((group) => {
+                  const groupReorderableIds = group.items
+                    .filter(
+                      (e) =>
+                        !e.item.hostProtected &&
+                        !e.item.visibilityLocked &&
+                        (!e.item.targetRegionId || e.item.targetRegionId === region.id) &&
+                        (e.source === "live" || e.source === "adoptable"),
+                    )
+                    .map((e) => e.item.id);
+                  const isGroupDropActive = dropGroupId === group.id && dragGroupId !== null && dragGroupId !== group.id;
+                  return (
+                    <section
+                      key={group.id}
+                      className="uil-slot-group"
+                      data-composer-slot-group={group.id}
+                      data-group-drop={isGroupDropActive ? "true" : undefined}
+                      aria-label={t(group.titleKey)}
+                      onDragOver={(e) => {
+                        if (!dragId || dragGroupId === group.id) return;
+                        const sourceEntry = items.find((row) => row.item.id === dragId);
+                        if (!resolveComposerGroupDestination(sourceEntry, group.id)) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        setDropGroupId(group.id);
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setDropGroupId((cur) => (cur === group.id ? null : cur));
+                        }
+                      }}
+                      onDrop={(e) => {
+                        const sourceId = dragId || e.dataTransfer.getData("text/plain");
+                        if (!sourceId || dragGroupId === group.id) {
+                          clearDragState();
+                          return;
+                        }
+                        e.preventDefault();
+                        commitComposerCrossGroupDrop(sourceId, group.id);
+                        clearDragState();
+                      }}
+                    >
+                      <div className="uil-slot-group-head">
+                        <span className="uil-slot-group-title">{t(group.titleKey)}</span>
+                        <span className="uil-slot-group-count">{group.items.length}</span>
+                      </div>
+                      <div className="uil-linear-list" role="list">
+                        {group.items.map((entry) => renderComposerCompactRow(entry, group.id, groupReorderableIds))}
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
             ) : (
               <div className="uil-linear-list" role="list">
-                {visibleItems.map(renderActionRow)}
+                {visibleItems.map((entry) =>
+                  isComposerSlotted ? renderComposerCompactRow(entry) : renderActionRow(entry),
+                )}
               </div>
             )}
           </div>

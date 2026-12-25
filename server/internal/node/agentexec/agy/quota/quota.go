@@ -16,9 +16,9 @@ import (
 
 var durationRE = lazyre.New(`^(\d+(?:\.\d+)?)([smhdw])$`)
 
-// Candidates yields the whole output, each line that starts an object from the last one up,
+// candidates yields the whole output, each line that starts an object from the last one up,
 // and finally multi-line column-0 JSON objects (e.g. pretty-printed JSON preceded by shell startup output).
-func Candidates(out []byte) func(func([]byte) bool) {
+func candidates(out []byte) func(func([]byte) bool) {
 	return func(yield func([]byte) bool) {
 		out = bytes.TrimSpace(out)
 		if len(out) == 0 || !yield(out) {
@@ -60,9 +60,9 @@ func Candidates(out []byte) func(func([]byte) bool) {
 	}
 }
 
-// Minutes is a quota window's length in minutes: from its window (a name such as `weekly`, or a span such as `5h`
+// minutes is a quota window's length in minutes: from its window (a name such as `weekly`, or a span such as `5h`
 // or `18000s`), else from words in its bucket id (`…-5h`, `…-weekly`); 0 when neither says.
-func Minutes(window, bucketID string) int {
+func minutes(window, bucketID string) int {
 	window = strings.ToLower(strings.TrimSpace(window))
 	switch window {
 	case "daily":

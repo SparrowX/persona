@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -368,8 +369,10 @@ func SessionQueueEditParams(sessionID string, params json.RawMessage) (map[strin
 		return nil, err
 	}
 	editParams := map[string]any{"session_id": sessionID}
+	if edit.ExpectedQueue != nil || edit.ExpectedUnconfirmed != nil {
+		editParams["expected_queue"] = edit.ExpectedQueue // the queue as the app shows it, when it says so
+	}
 	if edit.ExpectedUnconfirmed != nil {
-		editParams["expected_queue"] = edit.ExpectedQueue
 		editParams["expected_unconfirmed"] = edit.ExpectedUnconfirmed
 	}
 	if keep := bytes.TrimSpace(edit.Keep); len(keep) > 0 && !bytes.Equal(keep, []byte("null")) {
@@ -760,4 +763,25 @@ func RetireResultToken(res any) string {
 		return token
 	}
 	return ""
+}
+
+// StartRefused says whether err, a runtime's answer to a start, means that nothing runs: it refused, or was not asked. An
+// answer that was lost does not.
+func StartRefused(err error) bool {
+	var re *rpc.Error
+	return errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten) ||
+		errors.As(err, &re) && re.Code != proto.CodeStartOutcomeUnknown && re.Message != rpc.ErrClosed.Error() && !sessionexec.MaybeDelivered(err)
+}
+
+// SendSeen forwards a read only to the runtime still listing the same result. An ordinary session.seen
+// from an older manager has no turn reference and leaves the legacy call shape intact.
+func SendSeen(receipt proto.RuntimeSeen, lookup func(string) (proto.Session, bool), call func(string, any) (json.RawMessage, error)) error {
+	if receipt.Turn != "" {
+		current, listed := lookup(string(receipt.SessionID))
+		if !listed || current.RuntimeReadTurn() != receipt.Turn {
+			return nil
+		}
+	}
+	_, err := call("session.seen", receipt)
+	return err
 }

@@ -1,6 +1,6 @@
 Run a bounded JavaScript program that calls the session's Persona tools and keeps large results inside the sandbox for filtering, joining, deduplication and aggregation. Use it for deterministic multi-source queries, batch reads and controlled writes after filtering. The script returns only the small aggregated answer.
 
-For concurrent reads, prefer `tools.parallel([{tool, args}, ...])`. Its Go workers run up to 6 reads at once and report failures per item. `tools.batch` is an alias. Use `tools.<name>(args)` for a synchronous read and `tools.async.<name>(args)` for a Promise when you need `.catch()` or `Promise.all`. `tools.list()` returns the callable read-only tool names, and the global `args` contains the JSON input. The runtime enforces a 25s default timeout (max 60s), 32 tool calls, an 8 KiB result cap and a 64 KiB code cap. Intermediate results stay in the VM.
+For concurrent reads, prefer `tools.parallel([{tool, args}, ...])`. Its Go workers run up to 6 reads at once and report failures per item. `tools.batch` is an alias. Use `tools.<name>(args)` for a synchronous read and `tools.async.<name>(args)` for a Promise when you need `.catch()` or `Promise.all`. `tools.list()` returns `{name, description, group}` objects; use `tools.list().map(t => t.name)` for names or test each object directly with `/name/i.test(t)`. The global `args` contains the JSON input. The runtime enforces a 25s default timeout (max 60s), 32 tool calls, an 8 KiB result cap and a 64 KiB code cap. Intermediate results stay in the VM.
 
 Selection rule: prefer `code_exec` for 3 or more same-shape read-only queries, cross-source checks, multi-keyword searches, cross-project or cross-conversation counts, and large payloads that need filter/dedupe/statistics before reading. Use an ordinary tool directly for 1-2 small point lookups. Only tools tagged `access: "read"` are callable with `tools.call` or direct functions.
 
@@ -8,7 +8,7 @@ In `write` or `primary`, use `await requestWrite(name, args, reason)` for one wr
 
 For a batch, call `plan.add(name, args, reason)` after reads, then `await plan.prepare(summary)` once. Use either a single write or one plan per script. Plans support `task_update` for `title`, `notes`, `quiet` and `waiting_on`. When offered, the older `todo_update` supports title, notes and priority. Plans also support managed settings, model-profile changes and supported connector writes. The card lists exact operations and risks. After approval, Persona runs the items sequentially and stops at the first failure. Earlier changes may already be saved. Read item outcomes in a later script with `await plan.status(planId)` using the returned `data.plan_id`.
 
-Writes are unavailable in `read`. Use normal tools for unsupported writes. Keep writes out of `parallel` and `batch`. Check the effect of an uncertain result before taking further action. A denial or expiry ends the operation.
+Writes are unavailable in `read`. In `write`/`primary`, `tools.writeTargets()` returns `{request_write, plan_add}`, the names `requestWrite` and `plan.add` accept (`null` if unknown); for any other write, use the normal tool outside `code_exec` (or the session's offered dispatch tool). Keep writes out of `parallel` and `batch`. Check the effect of an uncertain result before taking further action. A denial or expiry ends the operation.
 
 Example:
 ```js

@@ -39,7 +39,7 @@ func TestCompletedTodoOwnershipDoesNotBecomeActiveWork(t *testing.T) {
 		report.Completed[0].TodoID != "cancelled" || report.Completed[0].SessionID != "cancelled-history" ||
 		!report.Completed[0].Cancelled || report.Completed[0].Task ||
 		report.Completed[1].TodoID != "done" || report.Completed[1].SessionID != "history" ||
-		report.Completed[1].Cancelled || report.Completed[1].Task {
+		report.Completed[1].Cancelled || !report.Completed[1].Task { // a conversation opened it: hide_dispatched_agents asks (#40716)
 		t.Fatalf("completed ownership: %+v", report.Completed)
 	}
 	if _, ok := e.s.openTodoOfAgent("box", "history"); ok {
@@ -84,7 +84,7 @@ func TestCompletedTodoOwnershipDecoratesAndClearsWithoutTaskSignals(t *testing.T
 	report := &TodoReport{
 		Links: []TodoLink{{MachineID: "mac", SessionID: "active", TodoID: "current", Title: "Current task", Task: true}},
 		Completed: []TodoLink{
-			{MachineID: "mac", SessionID: "history", TodoID: "done", Title: "Completed task"},
+			{MachineID: "mac", SessionID: "history", TodoID: "done", Title: "Completed task", Task: true},
 			{MachineID: "mac", SessionID: "active", TodoID: "old", Title: "Older task"},
 		},
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -207,7 +208,7 @@ func summarizeWork(hours int, events []db.WorkEvent) workStats {
 	}
 	s.WrongDone = wrongDoneStats{Reopened: len(reopened), Rework: len(rework)}
 	s.Unread, s.NeedsYou = samples(unread), samples(needs)
-	s.OwnerCannotAnswer = ownerCannotStats(events)
+	s.OwnerCannotAnswer = agentdelivery.OwnerCannotStats(events, workOwnerCannot)
 	for k, v := range waits {
 		slices.Sort(v)
 		s.Waits[k] = waitStats{N: len(v), Median: v[len(v)/2], P90: v[min(len(v)-1, len(v)*9/10)]}

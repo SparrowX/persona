@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
 	"github.com/nwverse/persona/server/internal/assistant/routinecheck"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -51,9 +52,9 @@ type parkWatchAsk struct {
 	recheckOnApproval    bool
 }
 
-// parkWatchAutoApproveOn is assistant.park_watch_auto_approve: off unless explicitly true.
+// parkWatchAutoApproveOn is assistant.park_watch_auto_approve: governed by the unified permission tier when set.
 func parkWatchAutoApproveOn(v Settings) bool {
-	return v.ParkWatchAutoApprove != nil && *v.ParkWatchAutoApprove
+	return dispatchcap.EffectiveParkWatchAutoApprove(v.PermissionTier, v.ParkWatchAutoApprove)
 }
 
 // parkWatchAutoApproveKey is the settings catalog key used by the log messages below.

@@ -27,7 +27,7 @@ export function useCanPickMessages() {
 }
 
 // Keep menu keys stable for keyboard navigation. The three footer renderers share one binding.
-const footerIDs = {
+export const footerIDs = {
   copy: "core/message.copy",
   fork: "core/message.fork",
   quote: "core/message.quote",

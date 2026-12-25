@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/node/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -657,7 +658,7 @@ func TestRestoreModelRefusesActiveRecovery(t *testing.T) {
 					t.Fatal("registered process was removed during active recovery")
 				}
 			}
-			if r := e.n.modelRecovery(rsID); !modelRecoverySwitched(r) {
+			if r := e.n.modelRecovery(rsID); !assistantrecovery.Switched(r) {
 				t.Fatalf("modelRecovery was cleared during active recovery: %+v", r)
 			}
 			if s := e.view(t); s.ModelRestore != nil {

@@ -27,13 +27,18 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func startTestHubProcess(t *testing.T, home, addr, hubDSN string) (baseURL string, stop func()) {
+func startTestHubProcess(t *testing.T, home, addr, hubDSN string, computers ...string) (baseURL string, stop func()) {
 	t.Helper()
+	machines := []map[string]any{}
+	for _, id := range computers {
+		machines = append(machines, map[string]any{"id": id, "name": id, "kind": "local"})
+	}
 	cfgRaw, err := json.Marshal(map[string]any{
 		"listen":       addr,
 		"database_url": hubDSN,
 		"token":        "owner-test-token",
 		"assistant":    map[string]any{"external": true},
+		"machines":     machines,
 	})
 	if err != nil {
 		t.Fatal(err)

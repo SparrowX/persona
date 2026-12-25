@@ -191,7 +191,7 @@ func TestConversationRenameTool(t *testing.T) {
 	h, n := conversationsHub(t)
 	started := time.Now().Add(-20 * time.Hour) // a pending title older than a day is forgotten
 	noteStarted(t, h, "server", "trip-0002", started)
-	want := started.In(h.userLocation()).Format("0102") + " | 研究 | 周末出游的酒店和路线安排比较"
+	want := started.In(h.userLocation()).Format("0102") + " | 研究 | 周末出游的酒店和路线安排比…"
 	out, isErr := tool(t, h, n, "trip-0002", "conversation_rename", `{"id":"trip-0002","kind":"研究","topic":"周末出游的酒店和路线安排比较表"}`)
 	if isErr || shown(h, "trip-0002").Title != want || !strings.Contains(out, "this conversation") {
 		t.Fatalf("%v %s %q", isErr, out, shown(h, "trip-0002").Title)

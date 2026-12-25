@@ -33,6 +33,7 @@ internal fun conversationBusyForDelete(session: Session): Boolean =
  * Whether permanent deletion may be offered and executed for [session]:
  * - Hub advertises `assistant_conversation_delete` ([supported]).
  * - Never the current main conversation ([main]) or built-in background supervisor ([builtIn]).
+ * - Never a pinned conversation ([pinned]) or active direction ([leader]); unpinning restores delete eligibility.
  * - Never an already-deleted tombstone or external placeholder without a session key.
  * - Never while actively working, waiting, compacting, queued, or holding pending interactions.
  */
@@ -41,15 +42,42 @@ internal fun conversationDeleteAllowed(
     supported: Boolean,
     main: SessionKey?,
     builtIn: String? = null,
+    pinned: Boolean = false,
+    leader: Boolean = false,
 ): Boolean {
     if (!supported) return false
     if (session.machineId.isBlank() || session.sessionId.isBlank()) return false
-    if (session.deleted) return false
+    if (session.unlisted || session.deleted) return false
     if (main != null && (session.key == main || session.sessionId == main.sessionId)) return false
     if (!builtIn.isNullOrBlank() && session.sessionId == builtIn) return false
+    if (pinned || leader) return false
     if (conversationBusyForDelete(session)) return false
     return true
 }
+
+/** True when [session] is currently pinned in [snapshot] (respecting orthogonal vs legacy pin filtering). */
+internal fun isConversationPinnedForDelete(
+    session: Session,
+    snapshot: persona.core.contracts.api.AssistantSnapshot,
+): Boolean {
+    val background = snapshot.backgroundSupervisor?.takeIf(String::isNotBlank)
+    if (session.sessionId == background) return false
+    val mainId = snapshot.mainSession?.sessionId
+    if (mainId != null && session.sessionId == mainId) return false
+    val legacyLeaders = if (snapshot.conversationPinsOrthogonal) emptySet() else snapshot.leaders.toSet()
+    return snapshot.conversationPins.any { rawPin ->
+        val pin = rawPin.normalized() ?: return@any false
+        pin.conversationId == session.sessionId &&
+            pin.conversationId !in legacyLeaders &&
+            (pin.machineId.isEmpty() || session.machineId.isBlank() || pin.machineId == session.machineId)
+    }
+}
+
+/** True when [session] is an active direction leader in [snapshot]. */
+internal fun isConversationLeaderForDelete(
+    session: Session,
+    snapshot: persona.core.contracts.api.AssistantSnapshot,
+): Boolean = session.sessionId.isNotBlank() && session.sessionId in snapshot.leaders
 
 /**
  * Shared irreversible confirmation dialog for permanently deleting a non-main assistant conversation across Glass,

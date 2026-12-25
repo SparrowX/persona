@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -74,7 +75,7 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 	p.ProviderIDs = c.purposeProviderIDs(p, providers, stored, roomHere)
 	var effectiveProvider ModelProvider
 	for _, v := range providers {
-		if v.ID == p.Effective.Provider {
+		if v.ID == p.Effective.Provider && !c.registeredElsewhere(v, stored, p.MachineID) {
 			effectiveProvider = v
 			if p.Effective.Model == "" {
 				p.Effective.Model = v.Model
@@ -82,6 +83,7 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 			if p.Kind == "api" && providerOffersAPIEffort(v) {
 				p.Fields = append(p.Fields, "effort")
 			}
+			break
 		}
 	}
 	if p.Candidates != nil {
@@ -106,7 +108,7 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 	p.Status = ModelUnverified
 	if room := roomNotClaudeStatus(l, p, providers, stored, roomHere); room != "" {
 		p.Status = room // it follows a main chat on Codex, say: no room starts until a Claude Code launcher is picked here
-	} else if scope := c.purposeScopeStatus(ctx, l, p.Effective.Provider, p.MachineID); p.Kind == "launcher" && scope != "" {
+	} else if scope := c.purposeScopeStatus(ctx, l, p.Effective.Provider, p.MachineID); scope != "" && (p.Kind == "launcher" || c.localProvider(ctx, p.Effective.Provider)) {
 		p.Status = scope // the provider is out of the main chat's computer's scope: why it does not run there
 	} else if (p.ID == PurposeReviewCode || p.ID == PurposeReviewPlan) && p.Effective.Provider == "" {
 		p.Status = ModelUnverified
@@ -146,6 +148,8 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 				p.Status = i18n.Localize(e, l) // no main chat computer
 			} else if d, ok := c.host.Device(ctx, config.ViaMachine); ok && !d.Online {
 				p.Status = Mc(l, "status_machine_offline")
+			} else if h, native := c.nativeRunHealth(ctx, config); native && h.SignedOut(time.Now()) {
+				p.Status = Mc(l, "err_run_logged_out", i18n.Args{"launcher": config.RunLauncher, "name": cmp.Or(d.Name, config.ViaMachine)})
 			}
 		case effectiveProvider.Kind == proto.KindFallback:
 			if e != nil {
@@ -276,6 +280,9 @@ func providerOffersAPIEffort(p ModelProvider) bool {
 func (c *Component) purposeProviderIDs(p ModelPurpose, providers []ModelProvider, stored []StoredLauncher, roomHere []assistantwire.ConfiguredLauncher) []string {
 	ids := []string{}
 	for _, v := range providers {
+		if slices.Contains(ids, v.ID) { // a local registration and another computer's own launcher share one
+			continue
+		}
 		if v.Kind == proto.KindFallback {
 			if c.fallbackProviderCompatibleWith(p, v, providers, stored, roomHere, false) {
 				ids = append(ids, v.ID)
@@ -455,11 +462,16 @@ func (c *Component) ModelConfigRoutes() {
 			purposes = append(purposes, p)
 		}
 		c.addModelUsage(ctx, purposes)
-		apierr.WriteJSON(w, map[string]any{
+		sv := c.host.Settings(ctx)
+		body := map[string]any{
 			"purposes":                purposes,
-			"providers":               providers,
-			"default_permission_mode": c.host.Settings(ctx).defaultPermissionMode,
-		})
+			"providers":               c.shownProviders(ctx, providers),
+			"default_permission_mode": sv.defaultPermissionMode,
+		}
+		if tier := sv.WirePermissionTier(); tier != "" {
+			body["permission_tier"] = tier
+		}
+		apierr.WriteJSON(w, body)
 	})
 	detail := func(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 		providers := c.ModelProviders(ctx)
@@ -490,11 +502,16 @@ func (c *Component) ModelConfigRoutes() {
 			}
 			p.Inheritance = c.purposeInheritance(ctx, p, evaluated, providers)
 		}
-		apierr.WriteJSON(w, map[string]any{
+		sv := c.host.Settings(ctx)
+		body := map[string]any{
 			"purpose":                 p,
-			"providers":               providers,
-			"default_permission_mode": c.host.Settings(ctx).defaultPermissionMode,
-		})
+			"providers":               c.shownProviders(ctx, providers),
+			"default_permission_mode": sv.defaultPermissionMode,
+		}
+		if tier := sv.WirePermissionTier(); tier != "" {
+			body["permission_tier"] = tier
+		}
+		apierr.WriteJSON(w, body)
 	}
 	c.host.Handle("GET /api/v1/model-config/purposes/{id}", func(w http.ResponseWriter, r *http.Request) {
 		ctx := c.host.WithRequestDeviceMemo(r.Context())

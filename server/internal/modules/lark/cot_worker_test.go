@@ -747,7 +747,7 @@ func TestFeishuTopicTerminalRefusalWithoutDeliveredAnswerStops(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("worker waited for an answer target after the run ended")
 	}
-	if len(*posts) != 1 {
+	if len(*posts) != 0 {
 		t.Fatalf("undelivered answer produced extra visible cards: %v", *posts)
 	}
 }

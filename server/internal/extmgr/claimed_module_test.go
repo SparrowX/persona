@@ -2,7 +2,9 @@ package extmgr
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
@@ -217,18 +220,31 @@ func TestClaimedProviderIdentitiesHaveDifferentLifetimes(t *testing.T) {
 type testClaimedPolicy struct {
 	contract  modapi.ClaimedModuleContract
 	ownership modapi.ModuleOwnership
+	refreshed []testEvidenceRefresh
 }
 
-func (p testClaimedPolicy) Contract() modapi.ClaimedModuleContract { return p.contract }
-func (p testClaimedPolicy) ModuleOwnershipSnapshot(context.Context) (modapi.ModuleOwnership, error) {
+type testEvidenceRefresh struct {
+	ownership modapi.ModuleOwnership
+	evidence  modapi.PackageEvidence
+	actor     string
+}
+
+func (p *testClaimedPolicy) Contract() modapi.ClaimedModuleContract { return p.contract }
+func (p *testClaimedPolicy) ModuleOwnershipSnapshot(context.Context) (modapi.ModuleOwnership, error) {
 	return p.ownership, nil
+}
+func (p *testClaimedPolicy) RefreshClaimEvidence(_ context.Context, ownership modapi.ModuleOwnership,
+	evidence modapi.PackageEvidence, actor string) error {
+	p.refreshed = append(p.refreshed, testEvidenceRefresh{ownership: ownership, evidence: evidence, actor: actor})
+	p.ownership.Evidence = evidence
+	return nil
 }
 
 func TestClaimedModuleCallIsolationBeforeClaim(t *testing.T) {
 	ctx := t.Context()
 	p := claimedTestExtension(t)
 	contract := claimedTestContract(p)
-	policy := testClaimedPolicy{contract: contract, ownership: modapi.ModuleOwnership{
+	policy := &testClaimedPolicy{contract: contract, ownership: modapi.ModuleOwnership{
 		State: modapi.ModuleOwnershipLegacy, Epoch: 1,
 	}}
 	manager := &Manager{opts: Options{ClaimedModule: policy}}
@@ -256,7 +272,7 @@ func TestClaimedModuleSwitchWithholdsContributionsWithoutDisablingRecord(t *test
 	claimed := claimedTestExtension(t)
 	claimed.Full.ID = testClaimedID
 	contract := claimedTestContract(claimed)
-	policy := testClaimedPolicy{contract: contract, ownership: modapi.ModuleOwnership{
+	policy := &testClaimedPolicy{contract: contract, ownership: modapi.ModuleOwnership{
 		State: modapi.ModuleOwnershipLegacy, Epoch: 1,
 	}}
 	h := &Manager{opts: Options{ClaimedModule: policy}}
@@ -322,4 +338,220 @@ func TestClaimedModuleSwitchWithholdsContributionsWithoutDisablingRecord(t *test
 	on := moduleswitch.Set{}
 	h.moduleSwitch.Store(&on)
 	assertState(true)
+}
+
+// claimedSpaceStore wraps the in-memory extension store with the stable storage-space lookup the claimed-module
+// status and evidence refresh use.
+type claimedSpaceStore struct {
+	*extensionStore
+	spaceID string
+}
+
+func (s *claimedSpaceStore) ExtensionStorageSpaceID(context.Context, string, time.Time) (string, bool, error) {
+	return s.spaceID, true, nil
+}
+
+type claimedUpgradeOptions struct {
+	manifest func(*extension.Manifest)
+	record   func(*extension.Record)
+	target   func(*modapi.ClaimedInstallationTarget)
+	state    string
+	spaceID  string
+}
+
+// newClaimedUpgradeHarness loads the real Health manifest (the post-upgrade 0.1.1 shape) as an official installed
+// package with the same storage key and installation generation a registry upgrade preserves, then wires the
+// claimed-module policy and market verdict exactly as production does.
+func newClaimedUpgradeHarness(t *testing.T, opts claimedUpgradeOptions) (
+	*Manager, *testClaimedPolicy, modapi.ClaimedInstallationTarget, *extension.Extension) {
+	t.Helper()
+	ctx := t.Context()
+	key := newMarketKey(t)
+	useOfficialMarket(t, "github:example/plugins", key.text)
+
+	raw, err := os.ReadFile("../../../extensions/health/persona-extension.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := extension.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.manifest != nil {
+		opts.manifest(full)
+	}
+	manifestBytes, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installedAt := time.UnixMicro(1766476800123456).UTC()
+	row := extension.Record{
+		ID: healthhost.ProviderID, Source: extension.SourceInstalled, Version: full.Version,
+		Manifest: manifestBytes, Enabled: true, InstalledAt: installedAt, UpdatedAt: installedAt,
+		Granted: full.Permissions, GrantedDigest: extension.Digest(full),
+		Origin:    extension.MarketOrigin("official", healthhost.ProviderID),
+		MarketKey: key.text, PackageDigest: "sha256:package-new",
+	}
+	if opts.record != nil {
+		opts.record(&row)
+	}
+
+	spaceID := opts.spaceID
+	if spaceID == "" {
+		spaceID = "space-1"
+	}
+	store := &claimedSpaceStore{extensionStore: newExtensionStore(), spaceID: spaceID}
+	if err := store.PutExtension(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	reg := extension.NewRegistry(root, store, nil, 0)
+	dir := filepath.Join(root, "installed", row.StorageKey(), row.Version)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, extension.ManifestFile), manifestBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p := reg.SnapshotExact(healthhost.ProviderID)
+	if p == nil || p.Problem != "" {
+		t.Fatalf("health package did not load cleanly: %+v", p)
+	}
+
+	contract := healthhost.ClaimedModule(nil).Contract()
+	target := modapi.ClaimedInstallationTarget{
+		Extension: contract.ID, StorageKey: row.StorageKey(), SpaceID: modapi.StorageSpaceID(spaceID),
+		InstallationGeneration: installedAt.UnixMicro(),
+	}
+	if opts.target != nil {
+		opts.target(&target)
+	}
+	state := opts.state
+	if state == "" {
+		state = modapi.ModuleOwnershipClaimed
+	}
+	policy := &testClaimedPolicy{
+		contract: contract,
+		ownership: modapi.ModuleOwnership{
+			State: state, Epoch: 3, Target: target,
+			Evidence: modapi.PackageEvidence{PackageVersion: "0.1.0", PackageDigest: "sha256:package-old"},
+		},
+	}
+	h := &Manager{
+		opts:  Options{ClaimedModule: policy, Store: store, Logf: t.Logf},
+		store: store,
+		extensions: &extensions{
+			reg: reg,
+			markets: markets{loaded: true, byID: map[string]*marketState{
+				"official": {rec: extension.MarketRecord{
+					ID: "official", Spec: "github:example/plugins", SigningKey: key.text,
+					Signature: extension.MarketSignature{
+						State: extension.SigSigned, KeyID: keyIDText(t, key.text),
+					},
+				}},
+			}},
+		},
+	}
+	return h, policy, target, p
+}
+
+func TestClaimedModuleEvidenceRefreshOnOfficialUpgrade(t *testing.T) {
+	h, policy, _, p := newClaimedUpgradeHarness(t, claimedUpgradeOptions{})
+	ctx := t.Context()
+
+	before, err := h.moduleProviderStatus(ctx, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Matched {
+		t.Fatal("stale 0.1.0 evidence must not match the upgraded 0.1.1 package")
+	}
+
+	h.refreshClaimedModuleEvidenceAfterUpgrade(ctx, p, "admin UI")
+	if len(policy.refreshed) != 1 {
+		t.Fatalf("refresh calls = %d, want 1: %+v", len(policy.refreshed), policy.refreshed)
+	}
+	call := policy.refreshed[0]
+	if call.evidence.PackageVersion != p.Record.Version ||
+		call.evidence.PackageDigest != p.Record.PackageDigest || call.actor != "admin UI" {
+		t.Fatalf("refresh payload = %+v, want %s/%s by admin UI", call.evidence, p.Record.Version, p.Record.PackageDigest)
+	}
+
+	status, err := h.moduleProviderStatus(ctx, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.Matched || !status.Enabled {
+		t.Fatalf("after verified upgrade status = %+v, want matched and enabled", status)
+	}
+	if status.Provider == nil || status.Provider.Version != p.Record.Version ||
+		status.Provider.PackageDigest != p.Record.PackageDigest {
+		t.Fatalf("provider = %+v, want the upgraded package", status.Provider)
+	}
+}
+
+func TestClaimedModuleEvidenceRefreshIdempotentWhenEvidenceCurrent(t *testing.T) {
+	h, policy, _, p := newClaimedUpgradeHarness(t, claimedUpgradeOptions{})
+	policy.ownership.Evidence = modapi.PackageEvidence{
+		PackageVersion: p.Record.Version, PackageDigest: p.Record.PackageDigest,
+	}
+	h.refreshClaimedModuleEvidenceAfterUpgrade(t.Context(), p, "admin UI")
+	if len(policy.refreshed) != 0 {
+		t.Fatalf("an already-current evidence pin must not be rewritten: %+v", policy.refreshed)
+	}
+}
+
+func TestClaimedModuleEvidenceRefreshRefusesInvalidUpgrades(t *testing.T) {
+	tests := []struct {
+		name string
+		opts claimedUpgradeOptions
+	}{
+		{name: "non-official source", opts: claimedUpgradeOptions{
+			record: func(r *extension.Record) { r.Origin = ""; r.MarketKey = "" },
+		}},
+		{name: "tampered granted digest", opts: claimedUpgradeOptions{
+			record: func(r *extension.Record) { r.GrantedDigest = "tampered-digest" },
+		}},
+		{name: "changed installation generation", opts: claimedUpgradeOptions{
+			target: func(target *modapi.ClaimedInstallationTarget) { target.InstallationGeneration++ },
+		}},
+		{name: "missing required record grant", opts: claimedUpgradeOptions{
+			record: func(r *extension.Record) {
+				granted := *r.Granted.Storage
+				granted.Records = slices.DeleteFunc(slices.Clone(granted.Records), func(c string) bool {
+					return c == "entries"
+				})
+				r.Granted.Storage = &granted
+			},
+		}},
+		{name: "missing required contribution", opts: claimedUpgradeOptions{
+			manifest: func(m *extension.Manifest) { delete(m.Contributes, "shortcuts") },
+		}},
+		{name: "different storage space", opts: claimedUpgradeOptions{
+			spaceID: "other-space",
+			target:  func(target *modapi.ClaimedInstallationTarget) { target.SpaceID = "space-1" },
+		}},
+		{name: "ownership frozen", opts: claimedUpgradeOptions{
+			state: modapi.ModuleOwnershipFrozen,
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h, policy, _, p := newClaimedUpgradeHarness(t, tc.opts)
+			h.refreshClaimedModuleEvidenceAfterUpgrade(t.Context(), p, "admin UI")
+			if len(policy.refreshed) != 0 {
+				t.Fatalf("invalid upgrade refreshed evidence: %+v", policy.refreshed)
+			}
+			status, err := h.moduleProviderStatus(t.Context(), policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status.Matched {
+				t.Fatalf("invalid upgrade matched after refresh refusal: %+v", status)
+			}
+		})
+	}
 }

@@ -152,8 +152,8 @@ func (n *Node) confirmWorkFirst(ctx context.Context, pane, kind, prompt string) 
 			return fmt.Sprintf(lostTries, firstPromptTries)
 		}
 		if kind == agyAgent {
-			if err := n.agyClearOverlay(ctx, pane, s); err != nil {
-				if errors.Is(err, errAgyEligibility) {
+			if err := panebind.ClearOverlay(ctx, pane, s, n.agyTrustPorts(nil)); err != nil {
+				if errors.Is(err, panebind.ErrEligibility) {
 					return lostAgyEligibility()
 				}
 				log.Printf("start in pane %s: clear agy overlay before retry: %v", pane, err)

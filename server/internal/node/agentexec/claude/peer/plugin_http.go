@@ -8,8 +8,85 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 )
+
+// PluginRoute parses a plugin HTTP method and path into one of the six known
+// bridge endpoints ("poll", "ack", "compact", "permission", "elicitation",
+// "permission-done").
+func PluginRoute(method, path string) (string, bool) {
+	if method != http.MethodPost {
+		return "", false
+	}
+	what, ok := strings.CutPrefix(path, pluginPrefix)
+	if !ok {
+		return "", false
+	}
+	switch what {
+	case "poll", "ack", "compact", "permission", "elicitation", "permission-done":
+		return what, true
+	default:
+		return "", false
+	}
+}
+
+// RequestLimits returns the body and whole-request byte caps for a plugin HTTP
+// request based on its first line. Interactive permission and elicitation
+// requests carry larger plans, tool inputs, or schemas.
+func RequestLimits(firstLine []byte) (bodyLimit, reqLimit int64) {
+	if bytes.HasPrefix(firstLine, []byte("POST "+pluginPrefix+"permission ")) ||
+		bytes.HasPrefix(firstLine, []byte("POST "+pluginPrefix+"elicitation ")) {
+		return pluginPermBodyMost, pluginPermRequestMost
+	}
+	return pluginBodyMost, pluginRequestMost
+}
+
+// ClampPollWait bounds a plugin long-poll wait in milliseconds to (0, pluginPollMost].
+func ClampPollWait(waitMS int64) time.Duration {
+	wait := time.Duration(waitMS) * time.Millisecond
+	if wait <= 0 || wait > pluginPollMost {
+		return pluginPollMost
+	}
+	return wait
+}
+
+// ParsePluginCaps decodes the capability names advertised by a plugin poll.
+func ParsePluginCaps(list []string) PluginCaps {
+	return PluginCaps{
+		BusyInput:   slices.Contains(list, "busy_input"),
+		Interrupt:   slices.Contains(list, "interrupt"),
+		Settings:    slices.Contains(list, "settings"),
+		Permissions: slices.Contains(list, "permissions"),
+	}
+}
+
+// NormalizeObservedEffort zeroes effort observations from non-desktop sessions
+// and clears unrecognized levels while preserving autoLevel and validLevels.
+func NormalizeObservedEffort(desktop bool, effort PluginEffort, autoLevel string, validLevels []string) PluginEffort {
+	if !desktop {
+		return PluginEffort{}
+	}
+	if effort.Level != autoLevel && !slices.Contains(validLevels, effort.Level) {
+		effort.Level = ""
+	}
+	return effort
+}
+
+// ValidCompactionReport reports whether a plugin compaction report carries an
+// accepted phase and trigger.
+func ValidCompactionReport(phase, trigger string) bool {
+	if phase != "start" && phase != "end" {
+		return false
+	}
+	switch trigger {
+	case "manual", "auto", "plugin", "precompute":
+		return true
+	default:
+		return false
+	}
+}
 
 // IsHTTPRequestLine reports whether the socket's first line is an HTTP request
 // (the plugin's), not a JSON request.

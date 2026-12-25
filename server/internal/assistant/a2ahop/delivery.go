@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/quotaroute"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -107,8 +108,15 @@ func (s *Engine) CollabLease(ctx context.Context, t *a2aTask) bool {
 		s.a2aWakes.groups.Live(ctx, t.Owner, t.ID, t.Request, t.Target(), t.Events[0].Text)
 }
 
+// CollabListening says whether t's message already went out when the owner took the turn back, so its answer may still
+// be read for a while. Every send checks CollabLease again.
+func (s *Engine) CollabListening(ctx context.Context, t *a2aTask) bool {
+	return t.State != a2aQueued && len(t.Events) > 0 && t.Events[0].Delivery != a2aQueued &&
+		s.a2aWakes.groups.Listening(ctx, t.Owner, t.ID, t.Request, t.Target(), t.Events[0].Text)
+}
+
 func (s *Engine) A2AProcess(ctx context.Context, st a2aStore, cfg assistantwire.A2AConfig, t *a2aTask) error {
-	if !relaypriority.A2ATerminal(t.State) && !s.CollabLease(ctx, t) {
+	if !relaypriority.A2ATerminal(t.State) && !s.CollabLease(ctx, t) && !s.CollabListening(ctx, t) {
 		t.Fail("The collaboration turn is no longer authorized.", false)
 		return s.A2ASave(ctx, st, t)
 	}
@@ -165,9 +173,12 @@ func (s *Engine) A2AProcess(ctx context.Context, st a2aStore, cfg assistantwire.
 			continue
 		}
 		// Start the bounded delivery wait only when the task is active, not
-		// while it is behind another task in the recipient's FIFO.
-		if e.Kind == "message" && e.Delivery == a2aQueued && e.WaitingSince.IsZero() {
-			t.Events[i].WaitingSince = time.Now().UTC()
+		// while it is behind another task in the recipient's FIFO or outside a refused conversation (safetyrefusal).
+		if e.Kind == "message" && e.Delivery == a2aQueued && e.WaitingSince.IsZero() == !s.d.RefusalStops(ctx, t.Target().Machine, t.Target().Session) {
+			t.Events[i].WaitingSince = time.Time{}
+			if e.WaitingSince.IsZero() {
+				t.Events[i].WaitingSince = time.Now().UTC()
+			}
 			if err := s.A2ASave(ctx, st, t); err != nil {
 				return err
 			}
@@ -480,6 +491,9 @@ func (s *Engine) A2ADeliver(ctx context.Context, st a2aStore, cfg assistantwire.
 	now := s.a2aWakes.clock()
 	urgent := relaypriority.IsUrgent(t.Priority, t.OwnerAuthorized)
 	allowBusy, canInterrupt := relaypriority.A2ABusyEligible(e.Kind == "message", cfg.PriorityQueueEnabled(), cfg.UrgentInterruptEnabled(), t.Interrupt, urgent, sess.Assistant, sess.Agent, sess.Status, sess.Starting)
+	if s.d.RefusalStops(ctx, to.Machine, to.Session) {
+		return deferOrExpire() // its latest turn was refused for safety (safetyrefusal)
+	}
 	if sess.Assistant && s.A2AOwnerTurnActive(to.Session, now) && !(canInterrupt && relaypriority.OwnerTurnPreemptAllowed(relaypriority.BoolPtrOn(s.settings(ctx).RelayNoInterruptOwnerTurn), true, t.OwnerAuthorized)) {
 		s.A2AHoldInTurn(ctx, t, i, to, from, sess) // the parent sees a child's report at its next tool call (a2a_inturn.go)
 		if _, err := s.A2ASetWaitingReason(ctx, st, t, i, a2aOwnerTurnWaitingReason); err != nil {
@@ -565,6 +579,10 @@ func (s *Engine) A2ADeliver(ctx context.Context, st a2aStore, cfg assistantwire.
 			defer cancel()
 			if !s.CollabLease(wakeCtx, t) {
 				s.a2aWakes.abort(to, senderKey, now)
+				// Nothing went out: say so, or the task would hold the recipient's queue as if it might have.
+				if err := s.A2AReceipt(wakeCtx, st, taskID, seq, a2aQueued, ""); err != nil {
+					s.logf("A2A withdraw %s: %v", taskID, err)
+				}
 				s.A2ASignal()
 				return
 			}
@@ -634,7 +652,7 @@ func (s *Engine) A2ASendNode(ctx context.Context, st a2aStore, taskID string, se
 
 func (s *Engine) A2ASendNodeWithOutcome(ctx context.Context, st a2aStore, taskID string, seq int, to a2aRef, method string, params map[string]any, assistantWake bool) (receipt, reason string, noDelivery bool, err error) {
 	var out relaypriority.A2AReply
-	callErr := s.call(ctx, to.Machine, method, params, &out)
+	callErr := s.call(safetyrefusal.Automatic(ctx), to.Machine, method, params, &out)
 	receipt, reason = out.Receipt(method, to.Session, callErr, assistantWake)
 	if assistantWake && reason == relaypriority.NodeBusyWaitingReason && s.A2AOwnerTurnActive(to.Session, s.a2aWakes.clock()) {
 		reason = a2aOwnerTurnWaitingReason
@@ -717,7 +735,7 @@ func (s *Engine) A2ALaunchExecutable(ctx context.Context, dev Device, params map
 	if launcher == "" || launcher == "claude" || proto.IsExternalLauncher(launcher) {
 		return ""
 	}
-	if m, ok := s.models().ManagedNamed(ctx, launcher); ok {
+	if m, ok := s.models().ManagedOn(ctx, dev.ID, launcher); ok {
 		if m.AgentType() == "claude" || m.AgentType() == "agy" {
 			return ""
 		}

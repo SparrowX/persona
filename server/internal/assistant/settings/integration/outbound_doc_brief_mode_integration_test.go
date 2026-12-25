@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -479,5 +480,191 @@ func TestMethodLarkSentDocLedgerModePrivacyAndAccountGating(t *testing.T) {
 	}
 	if _, ok := reloaded.Lookup("https://team.feishu.cn/docx/doxcnHealthPriv1", "acct-work", visiblewrite.PrivacyExternalShared); ok {
 		t.Fatal("restricted health session doc write unexpectedly found in ledger")
+	}
+}
+
+func TestOutboundDocPrepareMCPVisibilitySyncAndZeroDefaultBloat(t *testing.T) {
+	hub := newBatchTestHub("en", true, assistant.Device{ID: "server", Name: "Server", Home: "/home/dev", Online: true})
+	store := newBoardIntegrationStore()
+	if err := store.PutSetting(t.Context(), "assistant", map[string]any{
+		"main":       "main-1",
+		"machine_id": "server",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutSetting(t.Context(), "assistant.origins", map[string]any{
+		"main-1": map[string]any{"origin": "user", "machine_id": "server"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := assistant.New(assistant.Options{
+		Hub:     hub,
+		Store:   func() assistant.Store { return store },
+		Devices: devices.New(devices.Options{}),
+		Modules: []modapi.Module{},
+		Logf:    safeBatchLogf(t),
+	})
+
+	hasTool := func(tools []proto.Tool, name string) bool {
+		for _, tool := range tools {
+			if tool.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	listMCPTools := func(session string, isAssistant bool) []proto.Tool {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{
+			"session_id": session,
+			"assistant":  isAssistant,
+		})
+		res, handled, err := svc.NodeRequest(t.Context(), "server", assistantwire.NodeMCPTools, raw)
+		if !handled || err != nil {
+			t.Fatalf("mcp.tools(%s, asst=%v): handled=%v err=%v", session, isAssistant, handled, err)
+		}
+		b, _ := json.Marshal(res)
+		var reply assistantwire.MCPToolsReply
+		if err := json.Unmarshal(b, &reply); err != nil {
+			t.Fatalf("unmarshal MCPToolsReply: %v (%s)", err, b)
+		}
+		return reply.Tools
+	}
+	callDocPrepare := func(session string, isAssistant bool, args map[string]any) proto.ToolResult {
+		t.Helper()
+		rawArgs, _ := json.Marshal(args)
+		raw, _ := json.Marshal(map[string]any{
+			"session_id": session,
+			"assistant":  isAssistant,
+			"name":       outboundcomposeadapt.DocPrepareToolName,
+			"args":       json.RawMessage(rawArgs),
+		})
+		res, handled, err := svc.NodeRequest(t.Context(), "server", "mcp.call", raw)
+		if !handled || err != nil {
+			t.Fatalf("mcp.call(%s, asst=%v): handled=%v err=%v", session, isAssistant, handled, err)
+		}
+		b, _ := json.Marshal(res)
+		var out proto.ToolResult
+		if err := json.Unmarshal(b, &out); err != nil {
+			t.Fatalf("unmarshal ToolResult: %v (%s)", err, b)
+		}
+		return out
+	}
+	readAssistantLark := func() proto.AssistantLark {
+		t.Helper()
+		res, handled, err := svc.NodeRequest(t.Context(), "server", "assistant.lark", json.RawMessage(`{}`))
+		if !handled || err != nil {
+			t.Fatalf("assistant.lark: handled=%v err=%v", handled, err)
+		}
+		b, _ := json.Marshal(res)
+		var cfg proto.AssistantLark
+		if err := json.Unmarshal(b, &cfg); err != nil {
+			t.Fatalf("unmarshal AssistantLark: %v (%s)", err, b)
+		}
+		return cfg
+	}
+
+	// 1. Redline #5: Under default mode == off, outbound_doc_prepare MUST NOT appear anywhere,
+	//    AssistantLark omits OutboundDocBriefMode, and calls are refused.
+	if hasTool(svc.Tools(t.Context()), outboundcomposeadapt.DocPrepareToolName) || hasTool(svc.AgentTools(), outboundcomposeadapt.DocPrepareToolName) {
+		t.Fatal("outbound_doc_prepare must never be listed in Tools/AgentTools when mode is off")
+	}
+	if hasTool(listMCPTools("main-1", true), outboundcomposeadapt.DocPrepareToolName) {
+		t.Fatal("outbound_doc_prepare listed for Assistant when mode is off")
+	}
+	if hasTool(listMCPTools("worker-1", false), outboundcomposeadapt.DocPrepareToolName) {
+		t.Fatal("outbound_doc_prepare listed for Worker Agent when mode is off")
+	}
+	if cfgOff := readAssistantLark(); cfgOff.OutboundDocBriefMode != "" {
+		t.Fatalf("default AssistantLark.OutboundDocBriefMode = %q, want empty", cfgOff.OutboundDocBriefMode)
+	}
+	if resOff := callDocPrepare("main-1", true, map[string]any{"raw_body": "draft"}); !resOff.IsError {
+		t.Fatalf("expected error calling outbound_doc_prepare while mode is off, got %+v", resOff)
+	}
+
+	// 2. Switch to shadow: visible to BOTH Assistant and Worker Agent, AssistantLark carries shadow.
+	if rec := assistantHTTPRequest(t, svc, http.MethodPut, "/api/v1/assistant", "assistant", "full", `{"outbound_doc_brief_mode":"shadow"}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT shadow status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !hasTool(listMCPTools("main-1", true), outboundcomposeadapt.DocPrepareToolName) {
+		t.Fatal("outbound_doc_prepare missing for Assistant in shadow mode")
+	}
+	if !hasTool(listMCPTools("worker-1", false), outboundcomposeadapt.DocPrepareToolName) {
+		t.Fatal("outbound_doc_prepare missing for Worker Agent in shadow mode")
+	}
+	if cfgShadow := readAssistantLark(); cfgShadow.OutboundDocBriefMode != proto.OutboundComposeModeShadow {
+		t.Fatalf("AssistantLark.OutboundDocBriefMode = %q, want shadow", cfgShadow.OutboundDocBriefMode)
+	}
+
+	// 3. Switch to enforce: AssistantLark carries enforce; BOTH Assistant & Worker Agent execute
+	//    Phase 1 (receiving valid obe_<32hex> action_id) and Phase 2 readback!
+	if rec := assistantHTTPRequest(t, svc, http.MethodPut, "/api/v1/assistant", "assistant", "full", `{"outbound_doc_brief_mode":"enforce"}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT enforce status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if cfgEnforce := readAssistantLark(); cfgEnforce.OutboundDocBriefMode != proto.OutboundComposeModeEnforce {
+		t.Fatalf("AssistantLark.OutboundDocBriefMode = %q, want enforce", cfgEnforce.OutboundDocBriefMode)
+	}
+	for _, tc := range []struct {
+		label       string
+		session     string
+		isAssistant bool
+	}{
+		{"assistant", "main-1", true},
+		{"worker", "worker-1", false},
+	} {
+		res1 := callDocPrepare(tc.session, tc.isAssistant, map[string]any{
+			"title":     "Design Spec",
+			"raw_body":  "## Context\nConcise release plan.",
+			"operation": "create",
+			"verbatim":  true,
+		})
+		if res1.IsError {
+			t.Fatalf("%s Phase 1 error: %+v", tc.label, res1)
+		}
+		var parsed struct {
+			ActionID string `json:"action_id"`
+			FinalDoc string `json:"final_doc"`
+			Mode     string `json:"mode"`
+			Status   string `json:"status"`
+		}
+		if err := json.Unmarshal([]byte(toolText(res1)), &parsed); err != nil {
+			t.Fatalf("%s unmarshal Phase 1: %v (%s)", tc.label, err, toolText(res1))
+		}
+		if !strings.HasPrefix(parsed.ActionID, "obe_") || len(parsed.ActionID) != 36 || parsed.Mode != "enforce" || parsed.Status != "verbatim" {
+			t.Fatalf("%s Phase 1 response mismatch: %+v", tc.label, parsed)
+		}
+		res2 := callDocPrepare(tc.session, tc.isAssistant, map[string]any{
+			"action_id":       parsed.ActionID,
+			"raw_body":        parsed.FinalDoc,
+			"written_content": parsed.FinalDoc,
+			"readback_format": "markdown",
+		})
+		if res2.IsError || !strings.Contains(toolText(res2), `"readback_verified"`) {
+			t.Fatalf("%s Phase 2 readback mismatch: err=%v body=%s", tc.label, res2.IsError, toolText(res2))
+		}
+	}
+
+	// 4. Guest session NEVER receives outbound_doc_prepare.
+	rawGuest, _ := json.Marshal(map[string]any{"session_id": "guest-1", "assistant": true, "guest": true})
+	if resG, handled, err := svc.NodeRequest(t.Context(), "server", assistantwire.NodeMCPTools, rawGuest); !handled || err != nil {
+		t.Fatalf("guest mcp.tools: handled=%v err=%v", handled, err)
+	} else {
+		b, _ := json.Marshal(resG)
+		var reply assistantwire.MCPToolsReply
+		_ = json.Unmarshal(b, &reply)
+		if hasTool(reply.Tools, outboundcomposeadapt.DocPrepareToolName) {
+			t.Fatal("guest session must never list outbound_doc_prepare")
+		}
+	}
+
+	// 5. Switch back to off: disappears cleanly from BOTH Assistant & Worker Agent and AssistantLark.
+	if rec := assistantHTTPRequest(t, svc, http.MethodPut, "/api/v1/assistant", "assistant", "full", `{"outbound_doc_brief_mode":"off"}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT off status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if hasTool(listMCPTools("main-1", true), outboundcomposeadapt.DocPrepareToolName) || hasTool(listMCPTools("worker-1", false), outboundcomposeadapt.DocPrepareToolName) {
+		t.Fatal("outbound_doc_prepare still listed after switching back to off")
+	}
+	if cfgBack := readAssistantLark(); cfgBack.OutboundDocBriefMode != "" {
+		t.Fatalf("AssistantLark.OutboundDocBriefMode after off = %q, want empty", cfgBack.OutboundDocBriefMode)
 	}
 }

@@ -5,7 +5,7 @@ import { containsCredential, feedCacheScope, rememberMemoryPage, validFeed, vali
 import { conversationDeleted } from "./conversation-deleted";
 import { hasPrivateRefusal } from "./refusal-public";
 import type { Item, ItemsPage } from "./types";
-import { mergeItems, withoutFolded } from "./turns";
+import { fromLoaded, mergeItems, withoutFolded } from "./turns";
 
 type IDBModule = typeof import("./feed-cache-idb");
 let idbLoad: Promise<IDBModule | undefined> | undefined;
@@ -262,7 +262,8 @@ function reconcileCachedResponse(
   if (page.to_seq !== undefined && page.to_seq < cached.covered) {
     return { status: "authoritative", reason: "shrink" };
   }
-  page.items = got.length ? mergeItems(withoutFolded(latest, got), got) : latest;
+  const joins = fromLoaded(latest, latestMore, got);
+  page.items = joins.length ? mergeItems(withoutFolded(latest, joins), joins) : latest;
   page.history = page.history || cached.history;
   page.has_more = latestMore;
   // The shrink case above already rejected a lower authoritative end; this max now only grows the cursor.

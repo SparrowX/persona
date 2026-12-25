@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/limitwait"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -78,13 +79,13 @@ func (s Skip) Code() string { return s.code }
 func ClassifyReason(raw string) string {
 	s := strings.ToLower(raw)
 	switch {
-	case strings.Contains(s, "usage_limit") || strings.Contains(s, "usage limit") || strings.Contains(s, "quota") || strings.Contains(s, "429"):
+	case strings.Contains(s, "usage_limit") || strings.Contains(s, "usage limit") || strings.Contains(s, "quota") || httpstatus.Has(s, "429"):
 		return SkipUsageLimit
 	case strings.Contains(s, "capacity_cooldown") || strings.Contains(s, "cooldown"):
 		return SkipCapacity
 	case strings.Contains(s, "supervision policy") || strings.Contains(s, "policy"):
 		return SkipPolicy
-	case strings.Contains(s, "503") || strings.Contains(s, "gateway") || strings.Contains(s, "upstream") || strings.Contains(s, "timeout") || strings.Contains(s, "model_route") || strings.Contains(s, "route"):
+	case httpstatus.Has(s, "503") || strings.Contains(s, "gateway") || strings.Contains(s, "upstream") || strings.Contains(s, "timeout") || strings.Contains(s, "model_route") || strings.Contains(s, "route"):
 		return SkipGateway
 	case strings.Contains(s, "unavailable") || strings.Contains(s, "unusable") || strings.Contains(s, "failing") || strings.Contains(s, "offline") || strings.Contains(s, "refused"):
 		return SkipUnavailable

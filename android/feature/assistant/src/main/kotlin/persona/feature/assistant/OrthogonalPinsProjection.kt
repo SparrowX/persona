@@ -27,7 +27,7 @@ internal fun orthogonalPinnedConversations(snapshot: AssistantSnapshot): List<Se
     if (snapshot.conversationPins.isEmpty()) return emptyList()
     val background = snapshot.backgroundSupervisor?.takeIf(String::isNotBlank)
     val eligible = snapshot.conversations.distinctBy { it.key }.filter {
-        !it.deleted && !it.archived && it.key != snapshot.mainSession && it.sessionId != background
+        !it.deleted && !it.archived && !it.isSideChat && it.key != snapshot.mainSession && it.sessionId != background
     }
     if (eligible.isEmpty()) return emptyList()
     val seenKeys = HashSet<SessionKey>()
@@ -57,8 +57,9 @@ internal fun orthogonalConversationGroups(
     if (!snapshot.conversationPinsOrthogonal) {
         return conversationGroups(snapshot, query, words, activeTag = activeTag, conversationTreeEnabled = conversationTreeEnabled)
     }
-    val filtered = if (activeTag.isNullOrEmpty()) snapshot
-        else snapshot.copy(conversations = snapshot.conversations.withConversationTag(activeTag))
+    val source = snapshot.withoutSideChats()
+    val filtered = if (activeTag.isNullOrEmpty()) source
+        else source.copy(conversations = source.conversations.withConversationTag(activeTag))
     val background = filtered.backgroundSupervisor?.takeIf(String::isNotBlank)
     val names = filtered.directionNames
     val leaderIds = filtered.leaders.filterTo(HashSet()) { it != background }
@@ -136,7 +137,7 @@ internal fun orthogonalConversationGroups(
 
 private fun eligibleOrthogonalRecent(snapshot: AssistantSnapshot, pinned: List<Session>): List<Session> {
     val pinnedKeys = pinned.mapTo(HashSet()) { it.key }
-    return snapshot.conversations.distinctBy { it.key }
+    return snapshot.conversations.withoutSideChats().distinctBy { it.key }
         .filter {
             !it.deleted && it.key != snapshot.mainSession && it.key !in pinnedKeys && !it.archived &&
                 (snapshot.recentTaskChats == true || (it.sessionId != snapshot.backgroundSupervisor &&

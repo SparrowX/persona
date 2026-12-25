@@ -87,7 +87,6 @@ beforeEach(() => {
       headers: new Headers({ "Content-Type": "application/json" }),
     });
     if (url.endsWith("/api/v1/assistant")) return ok({ meeting_transcription_ready: true });
-    if (url.includes("/extensions/-/speech-setup")) return ok({ code: "not_found", error: "not found" }, 404);
     if (url.endsWith("/api/v1/kb/recordings")) return ok({ items: [] });
     if (url.endsWith("/api/v1/recordings")) return ok({ now: [] });
     if (url.includes("/extensions/-/ui") && !url.includes("/-/ui/")) return ok({ ui: places });

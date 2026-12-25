@@ -99,13 +99,13 @@ func (n *Service) WorktreeReadTracked(ctx context.Context, p proto.WorktreeReadT
 		if err := n.host.OffLimitsResolved(absCandidate); err != nil {
 			return proto.WorktreeReadTrackedResult{}, fmt.Errorf("path refused (%s): %w", rel, err)
 		}
-		leafInfo, err := VerifyNoSymlinkSegments(root, rel)
+		leafInfo, err := verifyNoSymlinkSegments(root, rel)
 		if err != nil {
 			return proto.WorktreeReadTrackedResult{}, err
 		}
 		remaining := maxTotal - totalRead
 		allowed := min(maxFile, max(remaining, 0))
-		item, err := ReadBoundedTrackedFile(root, rel, osRel, allowed, leafInfo)
+		item, err := readBoundedTrackedFile(root, rel, osRel, allowed, leafInfo)
 		if err != nil {
 			return proto.WorktreeReadTrackedResult{}, err
 		}
@@ -149,7 +149,7 @@ func validateTrackedPaths(rawPaths []string) ([]string, error) {
 	return out, nil
 }
 
-func VerifyNoSymlinkSegments(root *os.Root, rel string) (os.FileInfo, error) {
+func verifyNoSymlinkSegments(root *os.Root, rel string) (os.FileInfo, error) {
 	parts := strings.Split(rel, "/")
 	cur := ""
 	var leaf os.FileInfo
@@ -183,7 +183,7 @@ func VerifyNoSymlinkSegments(root *os.Root, rel string) (os.FileInfo, error) {
 	return leaf, nil
 }
 
-func ReadBoundedTrackedFile(root *os.Root, rel, osRel string, allowed int, expected os.FileInfo) (proto.WorktreeTrackedFile, error) {
+func readBoundedTrackedFile(root *os.Root, rel, osRel string, allowed int, expected os.FileInfo) (proto.WorktreeTrackedFile, error) {
 	f, err := root.Open(osRel)
 	if err != nil {
 		return proto.WorktreeTrackedFile{}, fmt.Errorf("open %s: %w", rel, err)

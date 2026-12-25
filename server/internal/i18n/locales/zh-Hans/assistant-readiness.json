@@ -30,6 +30,8 @@
   "images_too_large_detail": "这个对话里的图片太多或太大，超出了模型限制。压缩对话后再重发即可。",
   "context_stalled_title": "这段对话已连续超时",
   "context_stalled_detail": "请切换到新上下文继续。再次发送消息前，请先检查上次操作的结果。",
+  "foreground_unconfirmed_title": "上一轮的结果尚未确认",
+  "foreground_unconfirmed_detail": "这一轮停止时还有后台任务在运行。请先查看对话，再决定是否重发；它不会自动重试。",
   "media_budget_exceeded_title": "对话里的媒体超出了上限",
   "media_budget_exceeded_detail": "这个对话累计的视频、图片等媒体超出了单次请求上限。在干净上下文中继续即可保留对话脉络。",
   "context_too_long_title": "对话太长了",

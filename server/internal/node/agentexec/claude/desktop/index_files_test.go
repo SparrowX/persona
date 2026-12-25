@@ -45,7 +45,7 @@ func TestDesktopIndexFilesMatchGlobs(t *testing.T) {
 			found, _ = filepath.Glob(filepath.Join(dir, "claude-code-sessions", "*", "*", "deleted_*"))
 			wantMarkers = append(wantMarkers, found...)
 		}
-		entries, markers := IndexFiles(dirs)
+		entries, markers := desktopIndexFiles(dirs)
 		if !slices.Equal(entries, wantEntries) {
 			t.Errorf("entries = %q, want %q", entries, wantEntries)
 		}

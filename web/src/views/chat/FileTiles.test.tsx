@@ -21,9 +21,18 @@ describe("FileTiles", () => {
   });
 
   it("exposes progress, size and a named recovery action for each state", () => {
-    const files = [file("waiting"), { ...file("uploading"), sent: 3 }, file("ready"), { ...file("failed"), error: "Storage full" }];
+    const files = [
+      file("waiting"),
+      { ...file("compressing"), name: "clip.mov", progress: 0.42 },
+      { ...file("uploading"), sent: 3 },
+      file("ready"),
+      { ...file("failed"), error: "Storage full" },
+    ];
     const html = renderToStaticMarkup(<FileTiles draftKey="k" files={files} />);
-    expect(html.match(/role="progressbar"/g)).toHaveLength(2);
+    expect(html.match(/role="progressbar"/g)).toHaveLength(3);
+    expect(html).toContain('aria-label="clip.mov" aria-valuenow="42" aria-valuetext="压缩中 42%"');
+    expect(html).toContain('style="width:42%"');
+    expect(html).toContain('aria-label="取消压缩 clip.mov"');
     expect(html).toContain('aria-label="uploading.txt" aria-valuenow="25" aria-valuetext="3 B / 12 B"');
     expect(html).toContain('style="width:25%"');
     expect(html).toMatch(/data-state="ready".*?>12 B<\/span>/);

@@ -92,9 +92,9 @@ func TestParseClaudePrintUsage(t *testing.T) {
 	}
 
 	// Login-shell rc banners, wrapper log lines, and trailing `exit` are stripped before JSON decoding.
-	wrapped := "rc-banner-no-newline\n" + ClaudeBeginMarker + "\n[wrapper] auth ready\n" +
+	wrapped := "rc-banner-no-newline\n" + claudeUsageBeginMarker + "\n[wrapper] auth ready\n" +
 		string(quotaUsageFixture(t, "claude-print-usage-verbose.json")) + "\n[wrapper] done\n" +
-		ClaudeEndMarker + "\nexit\n"
+		ClaudeUsageEndMarker + "\nexit\n"
 	acct, ok, modelTurn = ParseClaudePrintUsage([]byte(wrapped), now)
 	if !ok || modelTurn || len(acct.Windows) != 3 || acct.Windows[2].Model != "Sonnet" {
 		t.Fatalf("wrapped verbose json = %+v ok=%v modelTurn=%v", acct, ok, modelTurn)
@@ -119,7 +119,7 @@ func TestParseClaudePrintUsage(t *testing.T) {
 	if _, ok, _ := ParseClaudePrintUsage([]byte(`{"type":"result","is_error":true,"result":"Current session: 10% used"}`), now); ok {
 		t.Error("is_error result parsed")
 	}
-	if _, ok := ParseClaudeUsageText("Error: HTTP 401 Unauthorized\nCurrent session: 10% used", now); ok {
+	if _, ok := parseClaudeUsageText("Error: HTTP 401 Unauthorized\nCurrent session: 10% used", now); ok {
 		t.Error("auth error text parsed")
 	}
 
@@ -136,26 +136,26 @@ func TestParseClaudePrintUsage(t *testing.T) {
 func TestParseClaudeResetTime(t *testing.T) {
 	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 
-	got, ok := ParseClaudeResetTime("Nov 21 at 6:30pm (UTC)", now, 5*time.Hour)
+	got, ok := parseClaudeResetTime("Nov 21 at 6:30pm (UTC)", now, 5*time.Hour)
 	want := time.Date(2026, 11, 21, 18, 30, 0, 0, time.UTC)
 	if !ok || !got.Equal(want) {
 		t.Errorf("UTC date: got %v (%v), want %v", got, ok, want)
 	}
 
 	// Named IANA timezone conversion (America/New_York is UTC-5 in November).
-	got, ok = ParseClaudeResetTime("Nov 21 at 1:30pm (America/New_York)", now, 5*time.Hour)
+	got, ok = parseClaudeResetTime("Nov 21 at 1:30pm (America/New_York)", now, 5*time.Hour)
 	if !ok || !got.UTC().Equal(want) {
 		t.Errorf("New_York date: got %v (%v), want %v", got.UTC(), ok, want)
 	}
 
 	// Comma separator and time-only format.
-	got, ok = ParseClaudeResetTime("Nov 23, 9am (UTC)", now, 7*24*time.Hour)
+	got, ok = parseClaudeResetTime("Nov 23, 9am (UTC)", now, 7*24*time.Hour)
 	wantWeek := time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)
 	if !ok || !got.Equal(wantWeek) {
 		t.Errorf("comma date: got %v (%v), want %v", got, ok, wantWeek)
 	}
 
-	got, ok = ParseClaudeResetTime("3:30pm (UTC)", now, 5*time.Hour)
+	got, ok = parseClaudeResetTime("3:30pm (UTC)", now, 5*time.Hour)
 	wantToday := time.Date(2026, 11, 21, 15, 30, 0, 0, time.UTC)
 	if !ok || !got.Equal(wantToday) {
 		t.Errorf("time-only: got %v (%v), want %v", got, ok, wantToday)
@@ -163,7 +163,7 @@ func TestParseClaudeResetTime(t *testing.T) {
 
 	// Year rollover: Dec 30 reading a Jan 2 weekly reset lands in the next year.
 	dec := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	got, ok = ParseClaudeResetTime("Jan 2 at 9am (UTC)", dec, 7*24*time.Hour)
+	got, ok = parseClaudeResetTime("Jan 2 at 9am (UTC)", dec, 7*24*time.Hour)
 	wantJan := time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC)
 	if !ok || !got.Equal(wantJan) {
 		t.Errorf("year rollover: got %v (%v), want %v", got, ok, wantJan)
@@ -197,7 +197,7 @@ func TestDedupeClaudeUsagePrefersFreshStatusLine(t *testing.T) {
 			},
 		},
 	}
-	DedupeClaudeUsage(accounts, now)
+	dedupeClaudeUsage(accounts, now)
 	if _, ok := accounts["claude:claude.json"]; !ok {
 		t.Error("fresh status-line sample was dropped")
 	}
@@ -223,7 +223,7 @@ func TestDedupeClaudeUsagePrefersFreshStatusLine(t *testing.T) {
 			},
 		},
 	}
-	DedupeClaudeUsage(staleAccounts, now)
+	dedupeClaudeUsage(staleAccounts, now)
 	if _, ok := staleAccounts["claude:claude.json"]; ok {
 		t.Error("stale status-line sample was not replaced by newer CLI sample")
 	}
@@ -271,7 +271,7 @@ func TestDedupeClaudeUsageReconcilesStreamAndCLI(t *testing.T) {
 			},
 		},
 	}
-	DedupeClaudeUsage(accounts, now)
+	dedupeClaudeUsage(accounts, now)
 	if len(accounts) != 2 {
 		t.Fatalf("expected 2 accounts after reconciling stream+CLI, got %d: %+v", len(accounts), accounts)
 	}
@@ -315,7 +315,7 @@ func TestDedupeClaudeUsageReconcilesStreamAndCLI(t *testing.T) {
 			},
 		},
 	}
-	DedupeClaudeUsage(cliNewer, now)
+	dedupeClaudeUsage(cliNewer, now)
 	if len(cliNewer) != 1 {
 		t.Fatalf("expected 1 account when CLI is newer than stream, got %d: %+v", len(cliNewer), cliNewer)
 	}
@@ -493,7 +493,7 @@ func TestDedupeClaudeUsageRespectsAccountKeys(t *testing.T) {
 			},
 		},
 	}
-	DedupeClaudeUsage(distinct, now)
+	dedupeClaudeUsage(distinct, now)
 	if len(distinct) != 2 {
 		t.Fatalf("distinct AccountKeys wrongly merged: %+v", distinct)
 	}
@@ -515,7 +515,7 @@ func TestDedupeClaudeUsageRespectsAccountKeys(t *testing.T) {
 			},
 		},
 	}
-	DedupeClaudeUsage(sameKey, now)
+	dedupeClaudeUsage(sameKey, now)
 	if len(sameKey) != 1 {
 		t.Fatalf("matching AccountKeys did not merge across rollover: %+v", sameKey)
 	}
@@ -546,7 +546,7 @@ func TestDedupeClaudeUsagePreservesPlanOnWinningStatusLine(t *testing.T) {
 			},
 		},
 	}
-	DedupeClaudeUsage(fresh, now)
+	dedupeClaudeUsage(fresh, now)
 	if got, ok := fresh["claude:claude.json"]; !ok || len(fresh) != 1 || got.Plan != "max 20x" || got.Name != "Claude Max 20x" {
 		t.Fatalf("fresh status drop lost CLI plan: %+v", fresh)
 	}
@@ -566,7 +566,7 @@ func TestDedupeClaudeUsagePreservesPlanOnWinningStatusLine(t *testing.T) {
 			},
 		},
 	}
-	DedupeClaudeUsage(newer, now)
+	dedupeClaudeUsage(newer, now)
 	if got, ok := newer["claude:claude.json"]; !ok || len(newer) != 1 || got.Plan != "ultra" || got.Name != "Claude Ultra" {
 		t.Fatalf("newer status drop lost CLI plan: %+v", newer)
 	}
@@ -592,7 +592,7 @@ func TestDedupeClaudeUsagePreservesPlanOnWinningStatusLine(t *testing.T) {
 			},
 		},
 	}
-	DedupeClaudeUsage(ambiguous, now)
+	dedupeClaudeUsage(ambiguous, now)
 	if ambiguous["claude:claude-a.json"].Plan != "" || ambiguous["claude:claude-b.json"].Plan != "" {
 		t.Fatalf("ambiguous status drops unexpectedly received CLI plan: %+v", ambiguous)
 	}
@@ -617,7 +617,7 @@ func TestDedupeClaudeUsagePreservesPlanOnWinningStatusLine(t *testing.T) {
 			},
 		},
 	}
-	DedupeClaudeUsage(ambiguousCLI, now)
+	dedupeClaudeUsage(ambiguousCLI, now)
 	if ambiguousCLI["claude:claude.json"].Plan != "" {
 		t.Fatalf("unnamed status drop matching two CLIs guessed a plan: %+v", ambiguousCLI)
 	}
@@ -696,7 +696,7 @@ func TestMergeUsagePersistsCarriedClaudePlanAcrossRefreshesAndCLIExpiry(t *testi
 	// Adversarial regression: named persona_account drops NEVER inherit heuristic plans from unnamed CLI readings
 	// on shared reset seconds—even across email switches, fresh re-probes in found, and 3-day sleep/expiry.
 	t1 := t0.Add(time.Hour)
-	t1b := t1.Add(5 * time.Minute) // within ClaudeStatusFresh so the fresh named drop wins over the CLI reading
+	t1b := t1.Add(5 * time.Minute) // within claudeStatusFresh so the fresh named drop wins over the CLI reading
 	namedState := MergeUsage(nil, map[string]proto.UsageNodeAccount{
 		"claude:claude-a.json": {
 			UsageAccount: proto.UsageAccount{
@@ -792,10 +792,10 @@ func TestDedupeClaudeUsageOutlivedNamedDropClearsUnnamedHeuristicPlan(t *testing
 	now := time.Date(2026, 11, 21, 14, 0, 0, 0, time.UTC)
 	r5 := now.Add(3 * time.Hour)
 	r7 := now.Add(5 * 24 * time.Hour)
-	staleAt := now.Add(-ClaudeStatusFresh - 5*time.Minute)
+	staleAt := now.Add(-claudeStatusFresh - 5*time.Minute)
 	cliAt := now.Add(-2 * time.Minute)
 
-	// 1. Stale named drop (> ClaudeStatusFresh) replaced by a newer unnamed CLI reading via outlived:
+	// 1. Stale named drop (> claudeStatusFresh) replaced by a newer unnamed CLI reading via outlived:
 	//    Details.Email stays, but the CLI's heuristic local-config Plan/Name must NOT leak onto the named seat.
 	outlived := map[string]proto.UsageNodeAccount{
 		"claude:claude-a.json": {
@@ -818,7 +818,7 @@ func TestDedupeClaudeUsageOutlivedNamedDropClearsUnnamedHeuristicPlan(t *testing
 			},
 		},
 	}
-	DedupeClaudeUsage(outlived, now)
+	dedupeClaudeUsage(outlived, now)
 	got, ok := outlived[ClaudeUsagePrefix+"a"]
 	if len(outlived) != 1 || !ok || got.Details == nil || got.Details.Email != "other@example.com" {
 		t.Fatalf("outlived named drop did not transfer Details: %+v", outlived)
@@ -858,7 +858,7 @@ func TestDedupeClaudeUsageOutlivedNamedDropClearsUnnamedHeuristicPlan(t *testing
 			},
 		},
 	}
-	DedupeClaudeUsage(withNewerStream, now)
+	dedupeClaudeUsage(withNewerStream, now)
 	sGot, sOK := withNewerStream["claude-stream:default"]
 	if len(withNewerStream) != 1 || !sOK || sGot.Details == nil || sGot.Details.Email != "other@example.com" {
 		t.Fatalf("outlived + newer stream lost Details: %+v", withNewerStream)
@@ -895,7 +895,7 @@ func TestDedupeClaudeUsageOutlivedNamedDropClearsUnnamedHeuristicPlan(t *testing
 			},
 		},
 	}
-	DedupeClaudeUsage(withOlderStream, now)
+	dedupeClaudeUsage(withOlderStream, now)
 	cGot, cOK := withOlderStream[ClaudeUsagePrefix+"a"]
 	if len(withOlderStream) != 1 || !cOK || cGot.Details == nil || cGot.Details.Email != "other@example.com" || cGot.Details.Plan != "pro" {
 		t.Fatalf("outlived + older stream lost Details: %+v", withOlderStream)
@@ -904,7 +904,7 @@ func TestDedupeClaudeUsageOutlivedNamedDropClearsUnnamedHeuristicPlan(t *testing
 		t.Fatalf("outlived + older stream leaked heuristic plan: %+v", cGot)
 	}
 
-	// 4. Plan-only persona_account drop (no email) older than ClaudeStatusFresh + newer matching CLI:
+	// 4. Plan-only persona_account drop (no email) older than claudeStatusFresh + newer matching CLI:
 	//    the plan-only drop must NOT be deleted and keeps its own row with Details.Plan == "pro".
 	planOnly := map[string]proto.UsageNodeAccount{
 		"claude:claude-a.json": {
@@ -925,7 +925,7 @@ func TestDedupeClaudeUsageOutlivedNamedDropClearsUnnamedHeuristicPlan(t *testing
 			},
 		},
 	}
-	DedupeClaudeUsage(planOnly, now)
+	dedupeClaudeUsage(planOnly, now)
 	pGot, pOK := planOnly["claude:claude-a.json"]
 	if !pOK || pGot.Details == nil || pGot.Details.Email != "" || pGot.Details.Plan != "pro" {
 		t.Fatalf("stale plan-only persona_account drop lost its row/plan: %+v", planOnly)

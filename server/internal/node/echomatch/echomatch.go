@@ -61,20 +61,26 @@ func NewSend(text, literal string, images int) Send {
 }
 
 type part struct {
-	words []rune
-	user  bool
-	image bool
-	cut   bool
+	words  []rune
+	user   bool
+	images int
+	cut    bool
 }
 
 var (
 	boxChips = lazyre.New(`\[(Image|Pasted text) #\d+[^\]]*\]`)
-	dropped  = []*lazyre.Regexp{
+	// tuiImageMarkers is the assistant terminal bridge's own "[Image attached: <temp path>]" line
+	// (assistant_tui_run.go): it types each image as that path text, and the transcript keeps the line without an
+	// image item. Only the bridge's generated form (its private persona-tui temp directory and image-N-I file) is
+	// dropped; a person typing a similar note keeps its words.
+	tuiImageMarkers = lazyre.New(`\[Image attached: [^\]]*persona-tui-[^\]]*image-\d+-\d+\.(?:png|jpe?g|gif|webp)\]`)
+	dropped         = []*lazyre.Regexp{
 		transcript.ViewErrorsRe,                                  // the assistant's view feedback before the message
 		lazyre.New(`(?s)<system-reminder>.*?</system-reminder>`), // a hook's context on the user's line
 		lazyre.New(`(?s)<attached_images>.*?</attached_images>`),
 		lazyre.New(`<[\\/]*pasted_content[^>]*>`),
-		boxChips, // [Image #1], [Pasted text #2 …]
+		boxChips,        // [Image #1], [Pasted text #2 …]
+		tuiImageMarkers, // [Image attached: …/persona-tui-…/image-1-0.png]
 	}
 )
 
@@ -279,9 +285,16 @@ func SplitSpans(items []proto.Item, sends []Send, inert func(string) string) [][
 	for i, it := range items {
 		switch {
 		case IsUserText(it):
-			parts[i] = part{words: Words(it.Text), user: true, cut: it.FullSize > 0}
+			// The terminal bridge types each image as its own marker line in the text item; count those markers with
+			// the native image items so coalesced sends keep their image counts apart (see tuiImageMarkers).
+			parts[i] = part{
+				words:  Words(it.Text),
+				user:   true,
+				images: len(tuiImageMarkers.FindAllString(it.Text, -1)),
+				cut:    it.FullSize > 0,
+			}
 		case IsUserImage(it):
-			parts[i] = part{user: true, image: true}
+			parts[i] = part{user: true, images: 1}
 		}
 	}
 	sent, whole := make([][]rune, len(sends)), make([]bool, len(sends))
@@ -337,9 +350,7 @@ func partFits(r Send, sent []rune, whole bool, parts []part, items []proto.Item,
 	images, user, cut := 0, false, false
 	var words []rune
 	for _, p := range parts {
-		if p.image {
-			images++
-		}
+		images += p.images
 		user, cut = user || p.user, cut || p.cut
 		words = append(words, p.words...)
 	}

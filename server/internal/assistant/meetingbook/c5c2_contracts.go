@@ -282,9 +282,22 @@ type policySnapshot struct {
 	LiveExplainerEnabled   bool                `json:"live_explainer_enabled"`
 	LiveExplainerContext   string              `json:"live_explainer_context,omitempty"`
 	PrivateAskSupported    bool                `json:"private_ask_supported,omitempty"`
-	PrivateAskEnabled      bool                `json:"private_ask_enabled,omitempty"`
+	PrivateAskEnabled      bool                `json:"private_ask_enabled"`
 	PrivateAskMode         string              `json:"private_ask_mode,omitempty"`
+	Owner                  OwnerSnapshot       `json:"owner"`
 }
+
+// ownerSnapshot is what the recording rules need to know of the owner: whose times, words and evening they go by. A
+// field the host cannot tell is empty.
+type ownerSnapshot struct {
+	Zone     string `json:"zone,omitempty"`     // IANA name, or Local: this computer's
+	Name     string `json:"name,omitempty"`     // as the prompts call the owner
+	Language string `json:"language,omitempty"` // of a recording that says none
+	Evening  string `json:"evening,omitempty"`  // HH:MM, the evening routine's time, on or off
+}
+
+// OwnerSnapshot is the exported alias of the owner's part of the policy read.
+type OwnerSnapshot = ownerSnapshot
 
 // PolicySnapshot is the exported alias of the policy read.
 type PolicySnapshot = policySnapshot

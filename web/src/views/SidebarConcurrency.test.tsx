@@ -52,6 +52,8 @@ const TODOS: Todo[] = [
   { id: "todo_6", title: "Zeta Urgent", created_at: at(11), updated_at: at(11), agents: [] },
 ];
 
+// The hub always lists the main chat among the conversations; its own rows read its feed.
+const MAIN: Session = { machine_id: "hub", session_id: "main", title: "Main", cwd: "/", status: "idle", state: "idle", assistant: true, updated_at: "2026-01-02T03:00:00Z" };
 const ROWS: Session[] = [
   makeRow("s1", "todo_1", "working"),
   makeRow("s2", "todo_2", "idle"),
@@ -201,7 +203,7 @@ describe("Sidebar lazy loading, section concurrency cap, and route-switch safety
       const url = new URL(input, "http://hub.example.com");
       requestedPaths.push(`${url.pathname}${url.search}`);
       if (url.pathname === "/api/v1/todos") return Promise.resolve(Response.json({ todos: TODOS.slice(0, 2) }));
-      if (url.pathname === "/api/v1/assistant") return Promise.resolve(Response.json({ machine_id: "hub", main: "main", conversations: [] }));
+      if (url.pathname === "/api/v1/assistant") return Promise.resolve(Response.json({ machine_id: "hub", main: "main", conversations: [MAIN] }));
       if (url.pathname === "/api/v1/sessions") {
         if (url.searchParams.has("counts")) return Promise.resolve(Response.json({ total: 2, state: { working: 1, idle: 1 }, machine: { mac: 2 }, group: {}, project: {}, todo: { todo_1: 1, todo_2: 1 }, revision: "r1" }));
         return Promise.resolve(Response.json({ sessions: ROWS.slice(0, 2), remove: [], has_more: false, revision: "r1", total: 2 }));

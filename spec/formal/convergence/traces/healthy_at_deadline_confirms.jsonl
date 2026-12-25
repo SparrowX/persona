@@ -1,0 +1,2 @@
+{"scenario":"healthy_at_deadline_confirms","seq":0,"actions":[],"state":{"confirmed":false,"failed":false,"wakeClosed":false,"abortCalls":0,"lastConfirm":"none","lastFail":"none","lastHalt":"none","lastEval":"none","lastWake":"none"}}
+{"scenario":"healthy_at_deadline_confirms","seq":1,"actions":["EvalHealthy"],"state":{"confirmed":true,"failed":false,"wakeClosed":false,"abortCalls":0,"lastConfirm":"none","lastFail":"none","lastHalt":"none","lastEval":"confirmed","lastWake":"none"}}

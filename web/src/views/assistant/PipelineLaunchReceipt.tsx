@@ -170,9 +170,9 @@ export default function PipelineLaunchReceipt({ todo }: { todo: Todo }) {
       <span className={cx("shrink-0 font-medium tabular-nums", badgeTone)}>
         {stateWord}
       </span>
-      {blocked && summary.last_finding && (
+      {blocked && summary.human_reason && (
         <span data-pipeline-launch-blocked-finding className="min-w-0 flex-1 truncate text-orange">
-          {summary.last_finding}
+          {summary.human_reason}
         </span>
       )}
     </span>

@@ -54,33 +54,22 @@ private struct TextLookupSurface: ViewModifier {
     }
 }
 
-/// The words a block draws: Markdown (its plain text is what MarkdownUI's `Text` holds) or a plain string.
+/// The words a block draws, worked out on a tap, never in `body` (P4): `drawn` says them character for character.
 enum LookupSource {
     case markdown(MarkdownContent)
     case plain(String)
+    /// Words with their links, as they are drawn (`PathText`).
+    case linked(AttributedString)
+}
 
-    /// The characters the block's `Text` draws, worked out on a tap, never in `body` (P4).
-    var plainText: String {
-        switch self {
-        case .markdown(let content): content.renderPlainText()
-        case .plain(let text): text
-        }
-    }
-
-    /// Where the block's links and inline code are, in the plain text's UTF-16 offsets: a tap there is the link's
-    /// (MarkdownUI's own handling) or code, never a lookup. nil when that cannot be told for sure (then nothing in the
-    /// block is looked up where a link or code may be).
-    func blocked(in plain: String) -> [NSRange]? {
-        guard case .markdown(let content) = self else { return [] }
-        let markdown = content.renderMarkdown()
-        guard markdown.contains("[") || markdown.contains("`") || markdown.contains("<") || markdown.contains("](") else { return [] }
-        guard let parsed = try? AttributedString(markdown: SingleTildeEscape.apply(markdown), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)),
-              String(parsed.characters).utf16.count == plain.utf16.count else { return nil }
-        var out: [NSRange] = []
-        for run in parsed.runs where run.link != nil || run.inlinePresentationIntent?.contains(.code) == true {
-            out.append(NSRange(run.range, in: parsed))
-        }
-        return out
+extension DrawnWords {
+    /// The word to look up at `at`, where it is in the words, and its sentence; nil in a link or code, or where no word is.
+    func word(at: Int) -> (word: String, range: NSRange, context: String)? {
+        let text = spaced
+        guard let found = TextLookupWords.word(in: text, at: inSpaced(at)) else { return nil }
+        let range = fromSpaced(found.range)
+        guard !taken.contains(where: { NSIntersectionRange($0, range).length > 0 }) else { return nil }
+        return (found.word, range, TextLookupWords.context(in: text, around: found.range))
     }
 }
 
@@ -137,9 +126,10 @@ private struct LookUpTaps: ViewModifier {
         glyphs.placed = new.items
         let rects: [CGRect]
         if scope.model.underlines {
-            let text = words.plainText
-            let ranges = TextLookupWords.occurrences(of: scope.model.saved, in: text)
-            rects = ranges.flatMap { LookupGeometry.lineRects(for: $0, in: new.items) }
+            let drawn = words.drawn(as: new.items)
+            let ranges = TextLookupWords.occurrences(of: scope.model.saved, in: drawn.spaced).map(drawn.fromSpaced)
+            let glyphs = ranges.isEmpty ? [] : LookupGeometry.glyphs(in: new.items, words: drawn) ?? []
+            rects = ranges.flatMap { LookupGeometry.lineRects(for: $0, in: glyphs) }
         } else {
             rects = []
         }
@@ -148,20 +138,15 @@ private struct LookUpTaps: ViewModifier {
 
     /// `point` in the block, `window` the same touch in the window (which places the card).
     private func tap(at point: CGPoint, window inWindow: CGPoint) {
-        guard let index = LookupGeometry.characterIndex(at: point, in: glyphs.placed) else { return }
-        let text = words.plainText
-        let length = (text as NSString).length
-        // The layout and the plain text must be the same characters; when they are not (a picture in the line), no
-        // word is guessed.
-        guard index < length, LookupGeometry.lastIndex(in: glyphs.placed).map({ $0 < length }) ?? false else { return }
-        guard let found = TextLookupWords.word(in: text, at: index) else { return }
-        guard let blocked = words.blocked(in: text) else { return }
-        if blocked.contains(where: { NSIntersectionRange($0, found.range).length > 0 }) { return }
-        let rect = LookupGeometry.lineRects(for: found.range, in: glyphs.placed).first ?? CGRect(origin: point, size: .zero)
+        let drawn = words.drawn(as: glyphs.placed)
+        guard let glyphs = LookupGeometry.glyphs(in: glyphs.placed, words: drawn),
+              let index = LookupGeometry.characterIndex(at: point, in: glyphs),
+              let found = drawn.word(at: index) else { return }
+        let rect = LookupGeometry.lineRects(for: found.range, in: glyphs).first ?? CGRect(origin: point, size: .zero)
         Haptics.selection()
         // A UIKit popover over the word: it grows with the card as the lookup loads (SwiftUI's kept the loading size).
         guard let window = TextLookupMenu.pageWindow() else { return }
-        let card = TextLookupCard(model: scope.model, word: found.word, context: TextLookupWords.context(in: text, around: found.range),
+        let card = TextLookupCard(model: scope.model, word: found.word, context: found.context,
                                   source: scope.source)
         TextLookupMenu.present(card, from: window, rect: rect.offsetBy(dx: inWindow.x - point.x, dy: inWindow.y - point.y))
     }
@@ -178,61 +163,46 @@ struct PlacedLayouts: Equatable {
 
 /// Glyph geometry over `Text.Layout`.
 enum LookupGeometry {
-    /// A character index as an offset into the text's characters (UTF-16, as the layout counts them).
-    static func offset(_ i: Text.Layout.CharacterIndex) -> Int {
-        // `CharacterIndex` is a frozen wrapper of one Int (its offset); there is no public accessor.
-        unsafeBitCast(i, to: Int.self)
+    nonisolated static func offset(_ i: Text.Layout.CharacterIndex) -> Int { DrawnPlaces.offset(i) }
+
+    /// A glyph of a block: its line and that line's box, where it is in the block's words, and its own box (in the block).
+    struct Glyph {
+        var line: Int
+        var lineBox: CGRect
+        /// nil: a picture, which is no character of the words.
+        var at: Int?
+        var box: CGRect
+    }
+
+    /// A block's glyphs with their places in its words (`DrawnPlaces`: a layout counts from 0 again after every line break).
+    /// nil when the layout and the words are not the same characters, or the block is not one text: no word is guessed then.
+    static func glyphs(in placed: [(origin: CGPoint, layout: Text.Layout)], words: DrawnWords) -> [Glyph]? {
+        guard placed.count == 1, let (origin, layout) = placed.first else { return nil }
+        var places = DrawnPlaces(words), out: [Glyph] = []
+        for (n, line) in layout.enumerated() {
+            places.next(line)
+            let lineBox = line.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
+            for run in line {
+                for glyph in run {
+                    out.append(Glyph(line: n, lineBox: lineBox, at: places.place(of: glyph),
+                                     box: glyph.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)))
+                }
+            }
+        }
+        let length = words.text.utf16.count
+        return out.allSatisfy { $0.at.map { $0 < length } ?? true } ? out : nil
     }
 
     /// The character under `point`, if a glyph is there: the line whose box holds the point, then the glyph across it.
-    static func characterIndex(at point: CGPoint, in placed: [(origin: CGPoint, layout: Text.Layout)]) -> Int? {
-        for (origin, layout) in placed {
-            for line in layout {
-                let box = line.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
-                guard point.y >= box.minY, point.y <= box.maxY else { continue }
-                for run in line {
-                    for i in run.indices {
-                        let glyph = run[i]
-                        let r = glyph.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
-                        if point.x >= r.minX, point.x <= r.maxX, let c = glyph.characterIndices.first { return offset(c) }
-                    }
-                }
-            }
-        }
-        return nil
-    }
-
-    /// The last character any glyph draws.
-    static func lastIndex(in placed: [(origin: CGPoint, layout: Text.Layout)]) -> Int? {
-        var last: Int?
-        for (_, layout) in placed {
-            for line in layout {
-                for run in line {
-                    if let m = run.characterIndices.max() { last = max(last ?? 0, offset(m)) }
-                }
-            }
-        }
-        return last
+    static func characterIndex(at point: CGPoint, in glyphs: [Glyph]) -> Int? {
+        glyphs.first { $0.at != nil && $0.lineBox.minY <= point.y && point.y <= $0.lineBox.maxY && $0.box.minX <= point.x && point.x <= $0.box.maxX }?.at
     }
 
     /// The boxes the characters of `range` take, one per line.
-    static func lineRects(for range: NSRange, in placed: [(origin: CGPoint, layout: Text.Layout)]) -> [CGRect] {
-        var out: [CGRect] = []
-        for (origin, layout) in placed {
-            for line in layout {
-                var box: CGRect?
-                for run in line {
-                    for i in run.indices {
-                        let glyph = run[i]
-                        guard let c = glyph.characterIndices.first, NSLocationInRange(offset(c), range) else { continue }
-                        let r = glyph.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
-                        box = box.map { $0.union(r) } ?? r
-                    }
-                }
-                if let box { out.append(box) }
-            }
-        }
-        return out
+    static func lineRects(for range: NSRange, in glyphs: [Glyph]) -> [CGRect] {
+        let picked = glyphs.filter { $0.at.map { NSLocationInRange($0, range) } ?? false }
+        return Dictionary(grouping: picked, by: \.line).sorted { $0.key < $1.key }
+            .compactMap { $0.value.map(\.box).reduce(nil) { $0?.union($1) ?? $1 } }
     }
 }
 

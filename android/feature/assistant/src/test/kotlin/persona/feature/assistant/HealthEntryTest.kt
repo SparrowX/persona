@@ -30,6 +30,10 @@ class HealthEntryTest {
     @Test fun noOpenChatsLeavesTheHistoryEmpty() {
         assertEquals(emptyList<Session>(), HealthEntry.history(emptyList()))
         assertEquals(emptyList<Session>(), HealthEntry.history(listOf(chat("put-away", "2026-11-11T08:00:00Z", archived = true))))
+        // A side chat is listed nowhere, so it is never the chat a Space or Health entry opens (#40584).
+        assertEquals(listOf("kept"), HealthEntry.history(listOf(
+            chat("side", "2026-11-12T08:00:00Z").copy(origin = "aside"), chat("kept", "2026-11-11T08:00:00Z"),
+        )).map { it.sessionId })
     }
 
     @Test fun newOnAHealthChatOpensTheHealthNewPage() {

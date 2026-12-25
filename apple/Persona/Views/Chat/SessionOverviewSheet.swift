@@ -116,9 +116,10 @@ struct SessionOverviewSheet: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: Theme.Space.flush, leading: Theme.Space.xs, bottom: Theme.Space.xs, trailing: Theme.Space.xs))
 
-                // 0. Conversation Topics (Assistant conversations only; zero presence when empty)
+                // 0. Conversation Topics & per-conversation standing notes / project (Assistant only)
                 if isAssistant {
                     ConversationTopicsSection(key: key, onCloseOverview: { closeOverview() })
+                    ConversationNotesProjectSection(key: key, session: liveSession)
                 }
 
                 if let liveSession, liveSession.isArchivedAgent {

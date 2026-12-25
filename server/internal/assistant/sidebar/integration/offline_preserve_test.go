@@ -188,7 +188,6 @@ func TestOfflineRuntimePreservesDirectionsAndPinsAndMergesOnRecovery(t *testing.
 		"pinned_conversations": []map[string]string{
 			{"conversation_id": "agy-pin-1", "machine_id": "box"},
 			{"conversation_id": "agy-pin-2", "machine_id": "box"},
-			{"conversation_id": "agy-pin-live-del", "machine_id": "box"},
 			{"conversation_id": "agy-pin-archived", "machine_id": "box"},
 			{"conversation_id": "agy-pin-deleted", "machine_id": "box"},
 			{"conversation_id": "agy-pin-hidden-seg", "machine_id": "box"},
@@ -268,7 +267,7 @@ func TestOfflineRuntimePreservesDirectionsAndPinsAndMergesOnRecovery(t *testing.
 	delRec := httptest.NewRecorder()
 	svc.ServeHTTP(delRec, delReq)
 	if delRec.Code != http.StatusOK {
-		t.Fatalf("delete live pin before outage: %d %s", delRec.Code, delRec.Body.String())
+		t.Fatalf("delete live chat before outage: %d %s", delRec.Code, delRec.Body.String())
 	}
 
 	// Host machine stays online, while its agy runtime goes offline so only Claude sessions report.

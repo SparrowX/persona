@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { backgroundRow, extractBackground, nonDaemonShell, priorBackgroundNotice, runningLimit } from '../lib/background.js'
+import { backgroundRow, extractBackground, isServerRestartNotice, nonDaemonShell, priorBackgroundNotice, runningLimit } from '../lib/background.js'
 
 const conversation = '11111111-2222-4333-8444-555555555555'
 const id = `${conversation}/task-1`
@@ -64,6 +64,16 @@ for (const { name, args, description = 'Timer: 60s', sender = id, message = 'Che
     assert.deepEqual(ended, completed ? [{ ...task, status: 'completed', ended_at: fired }] : [])
   })
 }
+
+test('only complete system restart notices qualify for maintenance cancellation', () => {
+  const notice = '[Notice] All your background tasks have been stopped due to server restart. Interrupted subagents are being resumed automatically.'
+  const bare = systemMessage(1, started, notice)
+  assert.equal(isServerRestartNotice(bare), true)
+  assert.equal(isServerRestartNotice({ ...bare, type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE' }), true)
+  assert.equal(isServerRestartNotice({ ...bare, type: 'USER_INPUT' }), false)
+  assert.equal(isServerRestartNotice({ ...bare, truncated_fields: ['content'] }), false)
+  assert.equal(isServerRestartNotice({ ...bare, content: `${notice} <truncated 500 bytes>` }), false)
+})
 
 test('AGY server restart notice kills prior running tasks and keeps later tasks running', () => {
   const completedAt = '2026-06-01T10:01:00Z'
@@ -155,6 +165,8 @@ test('AGY server restart notice handles bare notices, message timestamp fallback
       systemMessage(2, restartedAt, fromTask),
       systemMessage(3, restartedAt, fromSubagentReport),
     ], conversation)
+    assert.equal(isServerRestartNotice(systemMessage(2, restartedAt, fromTask)), false)
+    assert.equal(isServerRestartNotice(systemMessage(3, restartedAt, fromSubagentReport)), false)
     assert.deepEqual(running.map(t => t.id), [`${conversation}/task-1`, `${conversation}/task-2`])
     assert.deepEqual(ended, [])
   }

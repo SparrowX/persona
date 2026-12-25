@@ -706,4 +706,92 @@ describe("Inbox History tab", () => {
       await initI18n("zh-Hans");
     }
   });
+
+  it("renders format: markdown answered questions in plain words across rows and details while leaving plain cards as written (#41541)", async () => {
+    const raw = "**Publish the 2.4 notes**\n\nThe notes are drafted in `CHANGELOG.md`.\n\nPublish the 2.4 notes today?";
+    const plain = "Publish the 2.4 notes The notes are drafted in CHANGELOG.md. Publish the 2.4 notes today?";
+    const history: InteractionHistoryRecord[] = [
+      {
+        interaction: {
+          id: "ask_md_header",
+          kind: "question",
+          format: "markdown",
+          machine_id: "mac-1",
+          session_id: "agent-1",
+          session_title: "Release",
+          questions: [{ header: "Release", question: raw }],
+          created_at: ago(5 * MIN),
+        },
+        status: "answered",
+        resolved_at: ago(4 * MIN),
+        resolution: { answers: { [raw]: "Wait for Monday" } },
+      },
+      {
+        interaction: {
+          id: "ask_md_no_header",
+          kind: "question",
+          format: "markdown",
+          machine_id: "mac-1",
+          session_id: "agent-1",
+          session_title: "Release",
+          questions: [{ question: raw }],
+          created_at: ago(9 * MIN),
+        },
+        status: "answered",
+        resolved_at: ago(8 * MIN),
+        resolution: { answers: { [raw]: "Wait for Monday" } },
+      },
+      {
+        interaction: {
+          id: "ask_literal",
+          kind: "question",
+          machine_id: "mac-1",
+          session_id: "agent-1",
+          session_title: "Release",
+          questions: [{ question: "Keep **marks** and `code` literally?" }],
+          created_at: ago(12 * MIN),
+        },
+        status: "answered",
+        resolved_at: ago(11 * MIN),
+        resolution: { answers: { "Keep **marks** and `code` literally?": "Yes" } },
+      },
+    ];
+    apiMock.mockImplementation(async (path: string) => {
+      if (path.startsWith("/assistant/notifications")) return { notifications: [] };
+      if (path.startsWith("/interactions/history")) return { interactions: history };
+      throw new Error(`unexpected api call: ${path}`);
+    });
+    await act(async () => {
+      root.render(<InboxHistory />);
+    });
+    await flush();
+
+    // Headerless Markdown row shows plain words without marks; non-Markdown row keeps marks as written.
+    const noHeaderRow = host.querySelector<HTMLElement>('[data-notification-row="ix:ask_md_no_header"]')!;
+    expect(noHeaderRow.textContent).toContain(plain);
+    expect(noHeaderRow.textContent).not.toContain("**");
+    expect(noHeaderRow.textContent).not.toContain("`");
+
+    const literalRow = host.querySelector<HTMLElement>('[data-notification-row="ix:ask_literal"]')!;
+    expect(literalRow.textContent).toContain("Keep **marks** and `code` literally?");
+
+    // Details for both Markdown records show plain words and the matched answer.
+    for (const id of ["ix:ask_md_header", "ix:ask_md_no_header"]) {
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>(`[data-notification-row="${id}"] [data-notification-open]`)!.click();
+      });
+      const panel = host.querySelector<HTMLElement>("[data-history-details]")!;
+      expect(panel.querySelector("[data-history-answers]")?.textContent).toContain(plain);
+      expect(panel.querySelector("[data-history-answers]")?.textContent).toContain("Wait for Monday");
+      expect(panel.textContent).not.toContain("**");
+      expect(panel.textContent).not.toContain("`");
+    }
+
+    // Details for non-Markdown record keep marks as written.
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-notification-row="ix:ask_literal"] [data-notification-open]')!.click();
+    });
+    const literalPanel = host.querySelector<HTMLElement>("[data-history-details]")!;
+    expect(literalPanel.querySelector("[data-history-answers]")?.textContent).toContain("Keep **marks** and `code` literally?");
+  });
 });

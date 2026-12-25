@@ -111,6 +111,9 @@ export interface ProviderView extends ScopeView {
   origin?: string;
   /** A direct API connection's "Send through": the computer whose node sends its requests; none: the hub itself. */
   via_machine?: string;
+  /** The computer's own CLI (lib/local-launcher.ts) and the file it runs ("" is claude). */
+  local?: boolean;
+  program?: string;
 }
 
 /** One model row of step 3: numbers as typed, and what the gateway reported that the row does not show. */

@@ -12,7 +12,10 @@
     <string name="weekly_review_pages_label">Pages</string>
     <string name="weekly_review_rhythm_label">Your messages to Persona by day and hour</string>
     <string name="weekly_review_rhythm_day_empty">%1$s: no messages</string>
-    <string name="weekly_review_rhythm_day_busy">%1$s: %2$d messages, most at %3$s</string>
+    <plurals name="weekly_review_rhythm_day_busy">
+        <item quantity="one">%1$s: %2$d message, most at %3$s</item>
+        <item quantity="other">%1$s: %2$d messages, most at %3$s</item>
+    </plurals>
     <string name="weekly_review_load_failed">Couldn’t load: %1$s</string>
     <string name="weekly_review_save_failed">Couldn’t save: %1$s</string>
     <string name="weekly_review_start_failed">Couldn’t start a review: %1$s</string>

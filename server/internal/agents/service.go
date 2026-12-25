@@ -617,6 +617,11 @@ func (s *Service) PollOnce(ctx context.Context) {
 			s.noteListing(src, err)
 			continue // the next tick tries again; the routes report errors themselves
 		}
+		if r, ok := src.(changeReporter); ok && r.reportsChanges() {
+			s.cache.putSessions(n, gen, list)
+			s.noteListing(src, nil)
+			continue
+		}
 		changed := s.mark(n, marks[i], list)
 		if len(changed) > 0 {
 			s.report(n, changed, gen, list)
@@ -626,6 +631,10 @@ func (s *Service) PollOnce(ctx context.Context) {
 		s.noteListing(src, nil)
 	}
 }
+
+// changeReporter is a source whose every change reaches Updated as it happens: the poll keeps its list and reports
+// nothing, or the apps would be told of each change twice.
+type changeReporter interface{ reportsChanges() bool }
 
 // pollTargets is the sources in order with what the poll saw of each.
 func (s *Service) pollTargets() ([]Source, []*pollMarks) {

@@ -126,7 +126,7 @@ func (b *cindyBridge) askInteraction(ctx context.Context, key, cindyID, requestI
 func (b *cindyBridge) scheduleAskRetry(key string, ask *cindyAsk) {
 	b.mu.Lock()
 	if b.asks[key] == ask {
-		ask.retryAt = time.Now().Add(AskRetry)
+		ask.retryAt = time.Now().Add(askRetry)
 	}
 	b.mu.Unlock()
 }

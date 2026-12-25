@@ -163,7 +163,6 @@ func TestGuidedSupervisionUsesOfferedToolSchemas(t *testing.T) {
 		"in the direction tree with result-oriented `task_create` titles. Private notes hold details",
 		"Use `task_dispatch` for one item if it takes `todo_id`. Otherwise find `task_plan`, also for splits, continuations and approvals. Reuse the ID.",
 		"Schedule with `schedule_followup` if it offers `every`, else `schedule_routine`",
-		"Unrequested or cross-turn recurrence needs phone confirmation",
 		sendFallback,
 	} {
 		if !strings.Contains(leader, want) {

@@ -1,0 +1,194 @@
+{
+  "name": "JobRunner",
+  "spec": "JobRunner.tla",
+  "configs": {
+    "normal": "cfg/normal.cfg",
+    "fault": "cfg/fault.cfg",
+    "deadlock": "cfg/deadlock.cfg",
+    "graph": "cfg/graph.cfg"
+  },
+  "invariants": [
+    "I1_ConcurrencyBound",
+    "I2_UniqueLease",
+    "I3_TerminalIrreversible",
+    "I4_GenerationFence",
+    "I5_RestartRecovery",
+    "I6_LeaseExpiryNoReplay"
+  ],
+  "required_actions": [
+    "EnableRunner",
+    "DisableRunner",
+    "EnableExtension",
+    "DisableExtension",
+    "DeclareQueue",
+    "Enqueue",
+    "ClockAdvance",
+    "Claim",
+    "ClaimRefused",
+    "Ack",
+    "Retry",
+    "DeadLetter",
+    "LeaseExpire",
+    "ReleaseUnstarted",
+    "FencedOutcome",
+    "StaleOutcome",
+    "FencePreviousRuns",
+    "Restart"
+  ],
+  "probes": [
+    {
+      "name": "Queued",
+      "cfg": "cfg/probe_Queued.cfg",
+      "invariant": "ProbeQueued",
+      "target": {
+        "j1State": "pending_due"
+      }
+    },
+    {
+      "name": "Claimed",
+      "cfg": "cfg/probe_Claimed.cfg",
+      "invariant": "ProbeClaimed",
+      "target": {
+        "j1State": "leased",
+        "j1Slot": true,
+        "j1Run": "m1",
+        "j1ClaimGen": 1
+      }
+    },
+    {
+      "name": "Acked",
+      "cfg": "cfg/probe_Acked.cfg",
+      "invariant": "ProbeAcked",
+      "target": {
+        "j1State": "completed",
+        "j1End": "completed",
+        "j1Slot": false
+      }
+    },
+    {
+      "name": "Retried",
+      "cfg": "cfg/probe_Retried.cfg",
+      "invariant": "ProbeRetried",
+      "target": {
+        "j1State": "pending_future",
+        "j1End": "none",
+        "j1Retried": true
+      }
+    },
+    {
+      "name": "RetriedDue",
+      "cfg": "cfg/probe_RetriedDue.cfg",
+      "invariant": "ProbeRetriedDue",
+      "target": {
+        "j1State": "pending_due",
+        "j1End": "none",
+        "j1Retried": true
+      }
+    },
+    {
+      "name": "DeadLettered",
+      "cfg": "cfg/probe_DeadLettered.cfg",
+      "invariant": "ProbeDeadLettered",
+      "target": {
+        "j1State": "unknown",
+        "j1End": "unknown"
+      }
+    },
+    {
+      "name": "Expired",
+      "cfg": "cfg/probe_Expired.cfg",
+      "invariant": "ProbeExpired",
+      "target": {
+        "j1State": "unknown",
+        "j1End": "expired"
+      }
+    },
+    {
+      "name": "Fenced",
+      "cfg": "cfg/probe_Fenced.cfg",
+      "invariant": "ProbeFenced",
+      "target": {
+        "j1State": "unknown",
+        "j1End": "fenced"
+      }
+    },
+    {
+      "name": "RestartFenced",
+      "cfg": "cfg/probe_RestartFenced.cfg",
+      "invariant": "ProbeRestartFenced",
+      "target": {
+        "owner": "m2",
+        "fencedOnce": true,
+        "j1State": "unknown",
+        "j1End": "unknown"
+      }
+    }
+  ],
+  "ablation": {
+    "cfg": "cfg/ablate.cfg",
+    "expect_invariant": "AllSafe"
+  },
+  "invariant_cfg": "CONSTANTS Strict = TRUE\nINIT Init\nNEXT Next\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n",
+  "mutants": [
+    {
+      "id": "M1_concurrency_overrun",
+      "old": "  /\\ ActiveCount < MaxConc  (* concurrency bound *)",
+      "new": "  /\\ ActiveCount <= MaxConc  (* concurrency bound *)",
+      "target": "I1_ConcurrencyBound"
+    },
+    {
+      "id": "M2_claim_without_lease",
+      "old": "  /\\ SetJLease(j, leaseSeq + 1)  (* assign lease token *)",
+      "new": "  /\\ SetJLease(j, 0)  (* assign lease token *)",
+      "target": "I2_UniqueLease"
+    },
+    {
+      "id": "M3_ack_resurrects_unknown",
+      "old": "  /\\ (StateOf(j) = \"leased\" /\\ SlotOf(j))  (* live lease guard *)",
+      "new": "  /\\ ((StateOf(j) = \"leased\" /\\ SlotOf(j)) \\/ (StateOf(j) = \"unknown\" /\\ EndOf(j) = \"unknown\"))  (* live lease guard *)",
+      "target": "I3_TerminalIrreversible"
+    },
+    {
+      "id": "M4_fenced_outcome_completes",
+      "old": "  /\\ SetJState(j, \"unknown\")  (* fenced outcome freezes unknown *)",
+      "new": "  /\\ SetJState(j, \"completed\")  (* fenced outcome freezes unknown *)",
+      "target": "I4_GenerationFence"
+    },
+    {
+      "id": "M5_restart_keeps_owner",
+      "old": "  /\\ owner' = IF owner = \"m1\" THEN \"m2\" ELSE \"m3\"  (* restart advances owner *)",
+      "new": "  /\\ owner' = owner  (* restart advances owner *)",
+      "target": "I5_RestartRecovery"
+    },
+    {
+      "id": "M6_expiry_redelivers",
+      "old": "  /\\ SetJState(j, \"unknown\")  (* lease expiry freezes unknown *)",
+      "new": "  /\\ SetJState(j, \"pending_due\")  (* lease expiry freezes unknown *)",
+      "target": "I6_LeaseExpiryNoReplay"
+    },
+    {
+      "id": "M7_retry_keeps_slot",
+      "old": "  /\\ SetJSlot(j, FALSE)  (* release slot on retry *)",
+      "new": "  /\\ SetJSlot(j, TRUE)  (* release slot on retry *)",
+      "target": "I2_UniqueLease"
+    }
+  ],
+  "traces": [
+    "traces/ack_and_stale_outcome.jsonl",
+    "traces/retry_immediate_due_and_ack.jsonl",
+    "traces/retry_due_and_ack.jsonl",
+    "traces/dead_letter_and_stale_outcome.jsonl",
+    "traces/lease_expiry_no_replay.jsonl",
+    "traces/disable_fences_unstarted.jsonl",
+    "traces/enable_generation_fence.jsonl",
+    "traces/disable_runner_fences_inflight.jsonl",
+    "traces/restart_fence_previous_runs.jsonl",
+    "traces/concurrency_bound_and_refusal.jsonl"
+  ],
+  "workers": 1,
+  "timeout": 60,
+  "java_args": [
+    "-XX:+UseParallelGC",
+    "-XX:TieredStopAtLevel=1"
+  ]
+}

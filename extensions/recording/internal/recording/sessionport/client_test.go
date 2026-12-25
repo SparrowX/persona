@@ -1,0 +1,439 @@
+package sessionport
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestFromEnvFailsClosed(t *testing.T) {
+	t.Setenv(EnvSocket, "")
+	t.Setenv(EnvToken, "")
+	if _, err := FromEnv(); !errors.Is(err, ErrConfigMissing) {
+		t.Fatalf("empty env err = %v, want ErrConfigMissing", err)
+	}
+	t.Setenv(EnvSocket, "/tmp/session.sock")
+	if _, err := FromEnv(); !errors.Is(err, ErrConfigMissing) {
+		t.Fatalf("missing token err = %v, want ErrConfigMissing", err)
+	}
+	t.Setenv(EnvSocket, "")
+	t.Setenv(EnvToken, "token")
+	if _, err := FromEnv(); !errors.Is(err, ErrConfigMissing) {
+		t.Fatalf("missing socket err = %v, want ErrConfigMissing", err)
+	}
+	if _, err := NewClient("", "token"); !errors.Is(err, ErrConfigMissing) {
+		t.Fatalf("NewClient empty socket err = %v", err)
+	}
+	if _, err := NewClient("/tmp/session.sock", ""); !errors.Is(err, ErrConfigMissing) {
+		t.Fatalf("NewClient empty token err = %v", err)
+	}
+}
+
+type sessionProtocolServer struct {
+	t         *testing.T
+	token     string
+	path      string
+	ln        net.Listener
+	srv       *http.Server
+	mu        sync.Mutex
+	seen      map[string]int
+	rollbacks int
+	releases  int
+}
+
+func newSessionProtocolServer(t *testing.T, token string, handler http.HandlerFunc) *sessionProtocolServer {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "session.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &sessionProtocolServer{t: t, token: token, path: path, ln: ln, seen: map[string]int{}}
+	s.srv = &http.Server{Handler: handler}
+	go func() { _ = s.srv.Serve(ln) }()
+	t.Cleanup(func() { _ = s.srv.Close() })
+	return s
+}
+
+func (s *sessionProtocolServer) count(path string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seen[path]
+}
+
+func TestClientAllMethodsProtocol(t *testing.T) {
+	const token = "run-token"
+	sentAt := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	stoppedAt := sentAt.Add(time.Minute)
+	ctx := context.Background()
+
+	var s *sessionProtocolServer
+	s = newSessionProtocolServer(t, token, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			writeSessionTestJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		var raw json.RawMessage
+		if r.Body != nil {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&raw); err != nil {
+				t.Errorf("%s decode: %v", r.URL.Path, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		s.mu.Lock()
+		s.seen[r.URL.Path]++
+		s.mu.Unlock()
+
+		switch r.URL.Path {
+		case pathTurnSent:
+			var req turnSentRequest
+			decodeSessionTestBody(t, raw, &req)
+			if req.Machine != "m" || req.Session != "s" || req.Domain != "rec" || req.Persona {
+				t.Errorf("TurnSent request = %+v", req)
+			}
+			writeSessionTestJSON(w, http.StatusOK, turnSentResponse{At: sentAt})
+		case pathTurnUnsent:
+			var req turnUnsentRequest
+			decodeSessionTestBody(t, raw, &req)
+			if !req.At.Equal(sentAt) {
+				t.Errorf("TurnUnsent at = %v", req.At)
+			}
+			writeSessionTestJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		case pathTurnStopped:
+			var req turnStoppedRequest
+			decodeSessionTestBody(t, raw, &req)
+			if !req.StoppedAt.Equal(stoppedAt) || req.StoppedStatus != "done" || !req.Restarted {
+				t.Errorf("TurnStopped request = %+v", req)
+			}
+			writeSessionTestJSON(w, http.StatusOK, stoppedResponse{Stopped: true})
+		case pathTurnRunning:
+			var req machineRequest
+			decodeSessionTestBody(t, raw, &req)
+			writeSessionTestJSON(w, http.StatusOK, runningResponse{Running: true})
+		case pathTurnAgentRunning:
+			var req agentRunningRequest
+			decodeSessionTestBody(t, raw, &req)
+			writeSessionTestJSON(w, http.StatusOK, runningResponse{Running: true})
+		case pathJustMeMark:
+			writeSessionTestJSON(w, http.StatusOK, justMeMarkResponse{MarkID: "mark-1"})
+		case pathJustMeRollback, pathJustMeRelease:
+			var req justMeRollbackRequest
+			decodeSessionTestBody(t, raw, &req)
+			if req.MarkID != "mark-1" {
+				t.Errorf("%s mark = %q", r.URL.Path, req.MarkID)
+			}
+			s.mu.Lock()
+			if r.URL.Path == pathJustMeRollback {
+				s.rollbacks++
+			} else {
+				s.releases++
+			}
+			s.mu.Unlock()
+			writeSessionTestJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		case pathGuestOf:
+			writeSessionTestJSON(w, http.StatusOK, guestOfResponse{Tools: []string{"read"}, Guest: true})
+		case pathRoomOf:
+			writeSessionTestJSON(w, http.StatusOK, roomOfResponse{Room: "rec", Found: true})
+		case pathGuestSetRoom:
+			var req guestSetRoomRequest
+			decodeSessionTestBody(t, raw, &req)
+			if len(req.Tools) != 2 || req.Domain != "rec" {
+				t.Errorf("GuestSetRoom request = %+v", req)
+			}
+			writeSessionTestJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		case pathGuestDrop:
+			var req guestDropRequest
+			decodeSessionTestBody(t, raw, &req)
+			if req.ID != "room" {
+				t.Errorf("GuestDrop id = %q", req.ID)
+			}
+			writeSessionTestJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		case pathIsRoom:
+			writeSessionTestJSON(w, http.StatusOK, isRoomResponse{IsRoom: true})
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	c, err := NewClient(s.path, token, WithCallTimeout(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	gotAt, err := c.SessionTurnSent(ctx, "m", "s", "rec", false)
+	if err != nil || !gotAt.Equal(sentAt) {
+		t.Fatalf("TurnSent = %v, %v", gotAt, err)
+	}
+	c.SessionTurnUnsent("m", "s", sentAt)
+	if !c.SessionTurnStopped("m", "s", stoppedAt, "done", true) {
+		t.Fatal("TurnStopped = false")
+	}
+	if running, err := c.SessionTurnRunning(ctx, "m", "s"); err != nil || !running {
+		t.Fatalf("TurnRunning = %v, %v", running, err)
+	}
+	if running, err := c.SessionTurnAgentRunning(ctx, "m"); err != nil || !running {
+		t.Fatalf("TurnAgentRunning = %v, %v", running, err)
+	}
+	rollback, release := c.SessionJustMeMarkLease("m", "just")
+	rollback()
+	release()
+	rollback() // shared once: one HTTP rollback
+	rollback, release = c.SessionJustMeMarkLease("m", "just")
+	release()
+	rollback()
+	release() // shared once: one HTTP release
+	if tools, guest, err := c.GuestOf(ctx, "m", "room"); err != nil || !guest || len(tools) != 1 || tools[0] != "read" {
+		t.Fatalf("GuestOf = %v, %v, %v", tools, guest, err)
+	}
+	if room, found, err := c.RoomOf(ctx, "m", "room"); err != nil || !found || room != "rec" {
+		t.Fatalf("RoomOf = %q, %v, %v", room, found, err)
+	}
+	if err := c.GuestSetRoom(ctx, "m", "room", "rec", "read", "write"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.GuestDrop(ctx, "room"); err != nil {
+		t.Fatal(err)
+	}
+	if !c.IsRoom("room") {
+		t.Fatal("IsRoom = false")
+	}
+
+	paths := []string{
+		pathTurnSent, pathTurnUnsent, pathTurnStopped, pathTurnRunning,
+		pathTurnAgentRunning, pathJustMeMark, pathJustMeRollback, pathJustMeRelease, pathGuestOf,
+		pathRoomOf, pathGuestSetRoom, pathGuestDrop, pathIsRoom,
+	}
+	for _, path := range paths {
+		if s.count(path) == 0 {
+			t.Errorf("path %s was not called", path)
+		}
+	}
+	s.mu.Lock()
+	rollbacks := s.rollbacks
+	releases := s.releases
+	s.mu.Unlock()
+	if rollbacks != 1 {
+		t.Fatalf("rollback requests = %d, want 1", rollbacks)
+	}
+	if releases != 1 {
+		t.Fatalf("release requests = %d, want 1", releases)
+	}
+}
+
+func TestClientJustMeLeaseMarkFailureIsNoop(t *testing.T) {
+	const token = "run-token"
+	var s *sessionProtocolServer
+	s = newSessionProtocolServer(t, token, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		s.mu.Lock()
+		s.seen[r.URL.Path]++
+		s.mu.Unlock()
+		if r.URL.Path == pathJustMeMark {
+			writeSessionTestJSON(w, http.StatusInternalServerError, map[string]string{"error": "session_backend"})
+			return
+		}
+		t.Errorf("unexpected settle request %s", r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	})
+	c, err := NewClient(s.path, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	rollback, release := c.SessionJustMeMarkLease("m", "broken")
+	rollback()
+	release()
+	rollback()
+	if got := s.count(pathJustMeRollback); got != 0 {
+		t.Fatalf("rollback calls after failed mark = %d", got)
+	}
+	if got := s.count(pathJustMeRelease); got != 0 {
+		t.Fatalf("release calls after failed mark = %d", got)
+	}
+}
+
+func TestClientErrorPassthrough(t *testing.T) {
+	const token = "right"
+	s := newSessionProtocolServer(t, token, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			writeSessionTestJSON(w, http.StatusUnauthorized, map[string]string{
+				"error": "unauthorized", "message": "revoked",
+			})
+			return
+		}
+		var req turnSentRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Machine == "broken" {
+			writeSessionTestJSON(w, http.StatusInternalServerError, map[string]string{
+				"error": "session_backend", "message": "store unavailable",
+			})
+			return
+		}
+		writeSessionTestJSON(w, http.StatusOK, turnSentResponse{At: time.Now()})
+	})
+	ctx := context.Background()
+
+	unauthorized, err := NewClient(s.path, "wrong")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unauthorized.Close()
+	_, err = unauthorized.SessionTurnRunning(ctx, "m", "s")
+	var se *Error
+	if !errors.As(err, &se) || !se.Unauthorized() || se.Status() != http.StatusUnauthorized || se.Code() != "unauthorized" {
+		t.Fatalf("unauthorized err = %#v", err)
+	}
+
+	c, err := NewClient(s.path, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, err = c.SessionTurnSent(ctx, "broken", "s", "rec", true)
+	if !errors.As(err, &se) || se.Status() != http.StatusInternalServerError ||
+		se.Code() != "session_backend" || se.Error() == "" {
+		t.Fatalf("backend err = %#v", err)
+	}
+}
+
+func decodeSessionTestBody(t *testing.T, raw json.RawMessage, dst any) {
+	t.Helper()
+	if err := json.Unmarshal(raw, dst); err != nil {
+		t.Errorf("decode %T: %v", dst, err)
+	}
+}
+
+func writeSessionTestJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func TestClientPolicySnapshot(t *testing.T) {
+	const token = "run-token"
+	var body map[string]any
+	srv := newSessionProtocolServer(t, token, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != pathPolicySnapshot {
+			writeSessionTestJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		// Mirror the host's bare meetingbook.DomainRef decode: unknown fields
+		// (including a domain_ref wrapper) are rejected as invalid_request.
+		var domain struct {
+			RecordingID string `json:"recording_id"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&domain); err != nil {
+			writeSessionTestJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+			return
+		}
+		_ = json.Unmarshal(raw, &body)
+		writeSessionTestJSON(w, http.StatusOK, map[string]any{
+			"main":                 map[string]string{"machine_id": "m1", "session_id": "s1"},
+			"guard":                map[string]any{"quiet_seconds": 60, "limit_seconds": 3600, "auto_end": true},
+			"debug_speaker_import": true,
+			"room_read_policy":     false,
+			"glossary":             []string{"Persona"},
+			"day_staging":          map[string]any{"upload_enabled": true, "window_seconds": 129600},
+		})
+	})
+	client, err := NewClient(srv.path, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := client.PolicySnapshot(context.Background(), "rec-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Main == nil || snap.Main.MachineID != "m1" || snap.Main.SessionID != "s1" ||
+		!snap.DebugSpeakerImport || snap.Guard.QuietSeconds != 60 || !snap.DayStaging.UploadEnabled ||
+		len(snap.Glossary) != 1 || snap.Glossary[0] != "Persona" {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	if body["recording_id"] != "rec-1" {
+		t.Fatalf("request body = %v, want bare top-level recording_id", body)
+	}
+	if _, wrapped := body["domain_ref"]; wrapped {
+		t.Fatalf("request body must not wrap DomainRef: %v", body)
+	}
+}
+
+func TestOptionalBoolJSON(t *testing.T) {
+	var unset PolicySnapshot
+	if err := json.Unmarshal([]byte(`{}`), &unset); err != nil {
+		t.Fatalf("unmarshal omitted: %v", err)
+	}
+	if unset.PrivateAskEnabled.Set() || unset.PrivateAskEnabled.Bool() || !unset.PrivateAskEnabled.IsZero() {
+		t.Fatalf("omitted PrivateAskEnabled = %+v, want unset", unset.PrivateAskEnabled)
+	}
+	rawUnset, err := json.Marshal(unset)
+	if err != nil {
+		t.Fatalf("marshal unset: %v", err)
+	}
+	if bytes.Contains(rawUnset, []byte("private_ask_enabled")) {
+		t.Fatalf("unset PrivateAskEnabled should omitzero, got %s", rawUnset)
+	}
+
+	var explicitFalse PolicySnapshot
+	if err := json.Unmarshal([]byte(`{"private_ask_enabled":false}`), &explicitFalse); err != nil {
+		t.Fatalf("unmarshal false: %v", err)
+	}
+	if !explicitFalse.PrivateAskEnabled.Set() || explicitFalse.PrivateAskEnabled.Bool() || explicitFalse.PrivateAskEnabled.IsZero() {
+		t.Fatalf("false PrivateAskEnabled = %+v, want set=true val=false", explicitFalse.PrivateAskEnabled)
+	}
+	rawFalse, err := json.Marshal(explicitFalse)
+	if err != nil {
+		t.Fatalf("marshal false: %v", err)
+	}
+	if !bytes.Contains(rawFalse, []byte(`"private_ask_enabled":false`)) {
+		t.Fatalf("explicit false must serialize, got %s", rawFalse)
+	}
+
+	var explicitTrue PolicySnapshot
+	if err := json.Unmarshal([]byte(`{"private_ask_enabled":true}`), &explicitTrue); err != nil {
+		t.Fatalf("unmarshal true: %v", err)
+	}
+	if !explicitTrue.PrivateAskEnabled.Set() || !explicitTrue.PrivateAskEnabled.Bool() {
+		t.Fatalf("true PrivateAskEnabled = %+v, want set=true val=true", explicitTrue.PrivateAskEnabled)
+	}
+	rawTrue, err := json.Marshal(explicitTrue)
+	if err != nil {
+		t.Fatalf("marshal true: %v", err)
+	}
+	if !bytes.Contains(rawTrue, []byte(`"private_ask_enabled":true`)) {
+		t.Fatalf("explicit true must serialize, got %s", rawTrue)
+	}
+
+	if err := json.Unmarshal([]byte(`{"private_ask_enabled":null}`), &explicitTrue); err != nil {
+		t.Fatalf("unmarshal null: %v", err)
+	}
+	if explicitTrue.PrivateAskEnabled.Set() || explicitTrue.PrivateAskEnabled.Bool() {
+		t.Fatalf("null PrivateAskEnabled = %+v, want reset to unset", explicitTrue.PrivateAskEnabled)
+	}
+
+	var invalid PolicySnapshot
+	if err := json.Unmarshal([]byte(`{"private_ask_enabled":"yes"}`), &invalid); err == nil {
+		t.Fatal("expected error for non-boolean private_ask_enabled")
+	}
+}

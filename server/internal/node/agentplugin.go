@@ -5,12 +5,11 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"path/filepath"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 )
 
@@ -110,21 +109,25 @@ func (n *Node) assistantSkillsDir() string {
 
 // claudeLoadsPlugins says whether this machine's claude takes --plugin-dir; not when its version is not known.
 func (n *Node) claudeLoadsPlugins(ctx context.Context) bool {
+	return ctx.Value(claudePluginsChecked{}) != nil || n.claudePluginsBy(ctx, (*claude.VersionCache).Get)
+}
+
+// claudePluginsChecked marks the context of a takeover's start: the original Claude was stopped because the installed
+// one loads plugins, so a version read since does not decide otherwise.
+type claudePluginsChecked struct{}
+
+// claudePluginsBy is claudeLoadsPlugins by the version ask gives: VersionCache.Get, or Fresh to wait for a current one.
+func (n *Node) claudePluginsBy(ctx context.Context, ask func(*claude.VersionCache, context.Context, func(context.Context) string) string) bool {
+	cache, read := &n.claudeV, claudeVersionOf
 	if nativeHerdrCoreHost(n.startKind(ctx)) {
-		return versionAtLeast(n.claudeNativeV.getWith(ctx, herdrCoreClaudeVersionOf), pluginMinVersion)
+		cache, read = &n.claudeNativeV, herdrCoreClaudeVersionOf
 	}
-	return versionAtLeast(n.claudeV.get(ctx), pluginMinVersion)
+	return versionAtLeast(ask(&cache.last, ctx, read), pluginMinVersion)
 }
 
-// claudeVersionCache is claude's version as last asked: at each hello, and at a start when it is older than
-// claudeVersionFor (asking runs a login shell).
-type claudeVersionCache struct {
-	mu sync.Mutex
-	v  string
-	at time.Time
-}
-
-const claudeVersionFor = 10 * time.Minute
+// claudeVersionCache is claude's version as last asked (asking runs a login shell): at each hello, and by a start when
+// it is out of date (claude.VersionCache).
+type claudeVersionCache struct{ last claude.VersionCache }
 
 // claudeVersionOf is how the version is asked (tests replace it).
 var claudeVersionOf = claudeVersion
@@ -132,32 +135,12 @@ var claudeVersionOf = claudeVersion
 // herdrCoreClaudeVersionOf is the native executable probe; tests replace it.
 var herdrCoreClaudeVersionOf = herdrCoreClaudeVersion
 
-func (c *claudeVersionCache) set(v string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.v, c.at = v, time.Now()
-	return v
-}
+func (c *claudeVersionCache) set(v string) string { return c.last.Set(v) }
 
-func (c *claudeVersionCache) get(ctx context.Context) string {
-	return c.getWith(ctx, claudeVersionOf)
-}
-
-func (c *claudeVersionCache) getWith(ctx context.Context, read func(context.Context) string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.at.IsZero() || time.Since(c.at) > claudeVersionFor {
-		c.v, c.at = read(ctx), time.Now()
-	}
-	return c.v
-}
+func (c *claudeVersionCache) get(ctx context.Context) string { return c.last.Get(ctx, claudeVersionOf) }
 
 // cached returns the last observed Claude Code version without shelling out.
-func (c *claudeVersionCache) cached() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.v
-}
+func (c *claudeVersionCache) cached() string { return c.last.Cached() }
 
 // versionAtLeast says whether version v ("2.1.318", "2.1.0-beta") is min or later; false when it is not one.
 // The parser lives in termhost.VersionAtLeast (shared with the terminal speed gate).

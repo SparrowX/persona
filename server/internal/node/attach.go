@@ -333,9 +333,9 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 			// binds the same tables before serving plugin/hook requests.
 			n.ccPlugins.bindPermLedger(kernel.Approvals())
 			n.activeAsksShared = kernel.ActiveAsks()
-			n.keeperState = keeper   // conversations go on from one connection to the next (assistant_keep.go)
-			n.recovery = recoveryReg // the same cross-generation table the keeper uses
-			n.spool = sp             // what standby took goes to this connection first (spool.go)
+			n.keeperState = keeper                  // conversations go on from one connection to the next (assistant_keep.go)
+			n.assistantState.recovery = recoveryReg // the same cross-generation table the keeper uses
+			n.spool = sp                            // what standby took goes to this connection first (spool.go)
 			// The connection outlives a transport that ends, for the manager to resume (attach_resume.go). It writes on c
 			// until a resume gives its frame writer the new transport (rpc.Peer.AcceptResume).
 			n.resumeWindow, n.onPeer = resumeWindow, a.setPeer

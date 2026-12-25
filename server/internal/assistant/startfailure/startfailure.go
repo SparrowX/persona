@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -190,7 +191,9 @@ func (f Failure) MarshalJSON() ([]byte, error) {
 var transientWords = lazyre.New(`(?i)deadline exceeded|timed? ?out|i/o timeout|connection (?:reset|refused|closed|aborted)|` +
 	`broken pipe|unexpected eof|\beof\b|temporar(?:y|ily) (?:unavailable|failure)|try again|\bbusy\b|overloaded|` +
 	`too many (?:requests|concurrent|starts|sessions)|concurrency limit|rate[- ]limit|no route to host|network is unreachable|` +
-	`bad gateway|service unavailable|gateway time-?out|\b(?:http|status|upstream|code)\W{0,3}(?:404|429|5\d\d)\b|\b(?:502|503|504)\b`)
+	`bad gateway|service unavailable|gateway time-?out`)
+
+var statusPrefix = lazyre.New(`(?i)\b(?:http|status|upstream|code)\W{0,3}$`)
 
 // permanentWords are failures that say something definite about the request: retrying them changes nothing.
 var permanentWords = lazyre.New(`(?i)does not exist|no such file|not a directory|permission denied|not permitted|` +
@@ -204,7 +207,15 @@ func ReadsPermanent(text string) bool {
 
 // ReadsPassing: text reads as a failure that passes (transientWords) and says nothing definite (permanentWords).
 func ReadsPassing(text string) bool {
-	return !ReadsPermanent(text) && transientWords.MatchString(text)
+	if ReadsPermanent(text) {
+		return false
+	}
+	for i, code := range httpstatus.Codes(text) {
+		if code == "502" || code == "503" || code == "504" || ((code == "404" || code == "429" || code[0] == '5') && statusPrefix.MatchString(text[:i])) {
+			return true
+		}
+	}
+	return transientWords.MatchString(text)
 }
 
 // WaitWords is how long a start waited in its queue, for people: "30 minutes", "2 hours", "1 hour 30 minutes";

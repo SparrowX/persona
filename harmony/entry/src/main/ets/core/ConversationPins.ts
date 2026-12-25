@@ -251,6 +251,54 @@ export function removeConversationFromSidebarConfig(
   return next;
 }
 
+function relativeInsertionIndex(previousOrder: readonly string[], currentOrder: readonly string[], id: string): number {
+  const index = previousOrder.indexOf(id);
+  for (let i = index - 1; i >= 0; i--) {
+    const anchor = currentOrder.indexOf(previousOrder[i]);
+    if (anchor >= 0) return anchor + 1;
+  }
+  for (let i = index + 1; i < previousOrder.length; i++) {
+    const anchor = currentOrder.indexOf(previousOrder[i]);
+    if (anchor >= 0) return anchor;
+  }
+  return currentOrder.length;
+}
+
+/**
+ * Restores only `conversationId`'s sidebar membership (direction leadership and pin) from a previous
+ * snapshot into the current config, preserving its relative order. Other conversations' later changes,
+ * such as a concurrent archive removing another pin, stay intact.
+ */
+export function restoreConversationToSidebarConfig(
+  current: Record<string, Object>,
+  previous: Record<string, Object>,
+  conversationId: string
+): Record<string, Object> {
+  const cleanId = (conversationId || '').trim();
+  const next: Record<string, Object> = { ...current };
+  if (!cleanId) return next;
+  const previousLeaders = stringList(previous, 'leaders');
+  const currentLeaders = stringList(current, 'leaders');
+  if (previousLeaders.includes(cleanId) && !currentLeaders.includes(cleanId)) {
+    const at = relativeInsertionIndex(previousLeaders, currentLeaders, cleanId);
+    next['leaders'] = currentLeaders.slice(0, at).concat([cleanId], currentLeaders.slice(at));
+  }
+  const previousPins = readConversationPins(previous).pins;
+  const previousPin = previousPins.find((entry: ConversationPin): boolean => entry.conversation_id === cleanId);
+  if (previousPin) {
+    const currentPins = readConversationPins(current).pins;
+    if (!currentPins.some((entry: ConversationPin): boolean => entry.conversation_id === cleanId)) {
+      const at = relativeInsertionIndex(
+        previousPins.map((entry: ConversationPin): string => entry.conversation_id),
+        currentPins.map((entry: ConversationPin): string => entry.conversation_id),
+        cleanId
+      );
+      next['pinned_conversations'] = serializeConversationPins(currentPins.slice(0, at).concat([previousPin], currentPins.slice(at)));
+    }
+  }
+  return next;
+}
+
 export function mapConversationPinErrorCode(code: string, status: number, pinRoute: boolean = false): string {
   const clean = (code || '').trim();
   if (['full_access_required', 'forbidden'].includes(clean) || status === 403) return 'permission_denied';

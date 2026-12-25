@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/usageledger"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -50,9 +51,9 @@ func (w resplitManager) Write(p []byte) (int, error) {
 // Once, the node re-reads the range the manager names by the ten minutes, each bucket under the directory its
 // session started in, and sends it with the last ten minutes and done; with an older manager it sends nothing (#16530).
 func TestResplitUsage(t *testing.T) {
-	old := resplitDelay
-	resplitDelay = 0
-	t.Cleanup(func() { resplitDelay = old })
+	old := usageledger.ResplitDelay
+	usageledger.ResplitDelay = 0
+	t.Cleanup(func() { usageledger.ResplitDelay = old })
 	for _, knows := range []bool{true, false} {
 		config := filepath.Join(t.TempDir(), "claude-fixture")
 		t.Setenv("CLAUDE_CONFIG_DIR", config)
@@ -66,12 +67,12 @@ func TestResplitUsage(t *testing.T) {
 			t.Fatal(err)
 		}
 		in, answers := io.Pipe()
-		since, before := now.Add(-48*time.Hour).Truncate(resplitStep), now.Add(-26*time.Hour).Truncate(resplitStep)
+		since, before := now.Add(-48*time.Hour).Truncate(usageledger.ResplitStep), now.Add(-26*time.Hour).Truncate(usageledger.ResplitStep)
 		w := resplitManager{answers: answers, since: since.Unix(), before: before.Unix(), knows: knows, requests: make(chan json.RawMessage, 4)}
 		n := &Node{home: home, dir: t.TempDir(), state: newState(), logger: log.New(io.Discard, "", 0)}
 		n.peer = rpc.New("resplit-test", w)
 		go func() { _ = n.peer.Serve(context.Background(), in) }()
-		n.usageDirs.p.Store(newUsageDirs(n.home)) // as the meter does with a manager that keeps directories
+		n.usageDirs.p.Store(usageledger.NewDirBook(n.home)) // as the meter does with a manager that keeps directories
 		ready := make(chan struct{})
 		close(ready)
 		n.resplitUsage(context.Background(), ready)
@@ -150,9 +151,9 @@ func TestResplitUsageTempPass(t *testing.T) {
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	old := resplitDelay
-	resplitDelay = 0
-	t.Cleanup(func() { resplitDelay = old })
+	old := usageledger.ResplitDelay
+	usageledger.ResplitDelay = 0
+	t.Cleanup(func() { usageledger.ResplitDelay = old })
 	base := t.TempDir()
 	tmp := usageMkdir(t, base, "tmp")
 	usageTempRootsAre(t, tmp)
@@ -178,7 +179,7 @@ func TestResplitUsageTempPass(t *testing.T) {
 			}
 		}
 		in, answers := io.Pipe()
-		since, before := now.Add(-48*time.Hour).Truncate(resplitStep), now.Add(-26*time.Hour).Truncate(resplitStep)
+		since, before := now.Add(-48*time.Hour).Truncate(usageledger.ResplitStep), now.Add(-26*time.Hour).Truncate(usageledger.ResplitStep)
 		w := resplitPassManager{answers: answers, statuses: make(chan map[string]any, 2), asks: make(chan json.RawMessage, 4),
 			requests: make(chan json.RawMessage, 4)}
 		w.statuses <- map[string]any{"done": false, "since": since.Unix(), "before": before.Unix()}
@@ -186,7 +187,7 @@ func TestResplitUsageTempPass(t *testing.T) {
 		n := &Node{home: home, dir: t.TempDir(), state: newState(), logger: log.New(io.Discard, "", 0)}
 		n.peer = rpc.New("resplit-test", w)
 		go func() { _ = n.peer.Serve(context.Background(), in) }()
-		dirs := newUsageDirs(n.home)
+		dirs := usageledger.NewDirBook(n.home)
 		dirs.Temps = temps
 		n.usageDirs.p.Store(dirs)
 		ready := make(chan struct{})

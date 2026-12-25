@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -117,11 +118,11 @@ func TestDeclarativeMentionMetadataValidate(t *testing.T) {
 	if !legacy.IsOwnerReply() || legacy.EffectiveDefaultPurpose() != "lark.agent" {
 		t.Fatalf("legacy larkx compatibility broken: ownerReply=%v purpose=%q", legacy.IsOwnerReply(), legacy.EffectiveDefaultPurpose())
 	}
-	if got := (&ModelOverride{Launcher: " claude ", Model: " opus ", Effort: " high "}).Normalized(); got == nil || got.Launcher != "claude" || got.Model != "opus" || got.Effort != "high" {
-		t.Fatalf("ModelOverride.Normalized() = %#v", got)
+	if got := NormalizedModelOverride(&wire.ChannelModelOverride{Launcher: " claude ", Model: " opus ", Effort: " high "}); got == nil || got.Launcher != "claude" || got.Model != "opus" || got.Effort != "high" {
+		t.Fatalf("NormalizedModelOverride = %#v", got)
 	}
-	if got := (&ModelOverride{Model: "   "}).Normalized(); got != nil {
-		t.Fatalf("empty ModelOverride.Normalized() = %#v, want nil", got)
+	if got := NormalizedModelOverride(&wire.ChannelModelOverride{Model: "   "}); got != nil {
+		t.Fatalf("empty NormalizedModelOverride = %#v, want nil", got)
 	}
 }
 
@@ -447,6 +448,15 @@ func TestPluginRunReplyDestinations(t *testing.T) {
 		{"shared thread", true, Message{Thread: "root"}, Message{Thread: "root"}, true},
 		{"different threads", true, Message{Thread: "first"}, Message{Thread: "second"}, false},
 		{"shared structured topic", true, Message{ChatID: "chat", TopicID: "topic"}, Message{ChatID: "chat", TopicID: "topic"}, true},
+		{"same structured group top-level without thread", true, Message{ChatID: "oc_g1", ChatKind: ChatKindGroup}, Message{ChatID: "oc_g1", ChatKind: ChatKindGroup}, true},
+		{"same structured group top-level with per-message legacy thread", true, Message{ChatID: "oc_g1", ChatKind: ChatKindGroup, Thread: "oc_g1:message-1"}, Message{ChatID: "oc_g1", ChatKind: ChatKindGroup, Thread: "oc_g1:message-2"}, true},
+		{"different structured groups top-level", true, Message{ChatID: "oc_g1", ChatKind: ChatKindGroup, Thread: "oc_g1:message-1"}, Message{ChatID: "oc_g2", ChatKind: ChatKindGroup, Thread: "oc_g2:message-2"}, false},
+		{"same structured direct top-level without thread", true, Message{ChatID: "oc_dm1", ChatKind: ChatKindDirect}, Message{ChatID: "oc_dm1", ChatKind: ChatKindDirect}, true},
+		{"same structured direct top-level with per-message legacy thread", true, Message{ChatID: "oc_dm1", ChatKind: ChatKindDirect, Thread: "oc_dm1:message-1"}, Message{ChatID: "oc_dm1", ChatKind: ChatKindDirect, Thread: "oc_dm1:message-2"}, true},
+		{"different structured directs top-level", true, Message{ChatID: "oc_dm1", ChatKind: ChatKindDirect, Thread: "oc_dm1:message-1"}, Message{ChatID: "oc_dm2", ChatKind: ChatKindDirect, Thread: "oc_dm2:message-2"}, false},
+		{"structured group top-level vs topic", true, Message{ChatID: "oc_g1", ChatKind: ChatKindGroup, Thread: "oc_g1:message-1"}, Message{ChatID: "oc_g1", ChatKind: ChatKindTopic, TopicID: "omt_1", Thread: "oc_g1:omt_1"}, false},
+		{"structured group top-level vs custom thread", true, Message{ChatID: "oc_g1", ChatKind: ChatKindGroup, Thread: "oc_g1:message-1"}, Message{ChatID: "oc_g1", ChatKind: ChatKindGroup, Thread: "cmd:shared:oc_g1:first"}, false},
+		{"same chat id across group and direct", true, Message{ChatID: "oc_1", ChatKind: ChatKindGroup}, Message{ChatID: "oc_1", ChatKind: ChatKindDirect}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := View{Kind: KindIM, Capabilities: Capabilities{Threads: tc.threads}}
@@ -498,6 +508,23 @@ func TestAnswerIsTheLastWords(t *testing.T) {
 	}
 	if got := Answer(items[:3]); len(got) != 1 || got[0].Text != "先看看" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// A turn that ended with nothing to say sends a channel nothing, also when the Agent wrote a line on the way.
+func TestAnswerOfAQuietTurn(t *testing.T) {
+	items := []proto.Item{
+		{Role: "user", Kind: proto.KindText, Text: "Check the inbox."},
+		{Role: "assistant", Kind: proto.KindText, Text: "Three new mails, reading them."},
+		{Role: "assistant", Kind: proto.KindToolUse, ToolName: "Bash"},
+		{Role: "assistant", Kind: proto.KindText, Text: "Nothing to report.", CodexHeartbeatQuiet: true},
+	}
+	if got := Answer(items); len(got) != 0 {
+		t.Fatalf("answer %+v, want none", got)
+	}
+	items[3].CodexHeartbeatQuiet = false
+	if got := Answer(items); len(got) != 1 || got[0].Text != "Nothing to report." {
+		t.Fatalf("the same words as an answer: %+v", got)
 	}
 }
 

@@ -47,7 +47,7 @@ func TestLegacyTerminalResumeDecisionRemindedOnceAtDeadline(t *testing.T) {
 			if row := e.s.todoAsks(t.Context())["task"]; row.Risk != assistantwire.OwnerAskRiskOpen || row.Default != defaultNever {
 				t.Fatalf("manual recommendation before deadline: risk %q, default %q", row.Risk, row.Default)
 			}
-			if !e.s.pushDecision(t.Context(), "task") {
+			if sent, _ := e.s.pushDecisionErr(t.Context(), "task"); !sent {
 				t.Fatal("missing initial decision push")
 			}
 			initial := e.f.pushed()[0]

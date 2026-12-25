@@ -112,7 +112,7 @@ func (h *peer) peerHello() peerHello {
 	ms.Mu.Lock()
 	epoch := (*ms.Epoch)
 	ms.Mu.Unlock()
-	g := h.Host.Group()
+	g := h.group()
 	return peerHello{
 		HubID:    wireids.HubID(h.hubID()),
 		Name:     h.hubName(),

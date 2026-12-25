@@ -12,6 +12,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
+	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -87,8 +89,8 @@ func (w *botWorld) quiet(t *testing.T, total int, marker string) {
 	}
 }
 
-// 1. The owner's message in a topic of an opted-in group goes to the assistant, without an owner action (it answers no
-// card), and it leaves the owner's private chat as it was (5).
+// 1. The owner's message in a topic of an opted-in group goes to the assistant with a question-only owner action
+// (never plans, permissions, or terminal dialogs), and leaves the owner's private chat unchanged (5).
 func TestTopicOwnerMessageInAnOptedInGroupReachesTheAssistant(t *testing.T) {
 	needsLarkModule(t)
 	w := newBotWorld(t)
@@ -98,8 +100,24 @@ func TestTopicOwnerMessageInAnOptedInGroupReachesTheAssistant(t *testing.T) {
 	eventually(t, 5*time.Second, "handed", func() bool { return len(w.handed()) == 1 })
 	var m assistantwire.FeishuMessage
 	_ = json.Unmarshal(w.a.got(assistantwire.MethodFeishuMessage)[0], &m)
-	if w.handed()[0] != "om_g1" || m.Action != "" || !strings.Contains(string(m.Event), `"thread_id":"omt_1"`) {
-		t.Fatalf("handed %v, action %q, event %s", w.handed(), m.Action, m.Event)
+	if w.handed()[0] != "om_g1" || m.Action == "" || m.From != "" || !strings.Contains(string(m.Event), `"thread_id":"omt_1"`) {
+		t.Fatalf("handed %v, action %q, from %q, event %s", w.handed(), m.Action, m.From, m.Event)
+	}
+	for _, kind := range []string{proto.IxPlan, proto.IxPermission, proto.IxScreen} {
+		if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_other", kind); !errors.Is(err, errNoOwnerAction) {
+			t.Fatalf("topic owner action answered %s: %v", kind, err)
+		}
+	}
+	if _, err := w.h.takeOwnerApproval(m.Action, channel.Feishu, "ix_perm", proto.IxPermission, assistantwire.OwnerApprovalProof{
+		MessageID: "om_g1", ParentID: "om_parent", ChatID: topicChat, Text: "yes",
+	}); !errors.Is(err, errNoOwnerAction) {
+		t.Fatalf("topic owner action approved permission: %v", err)
+	}
+	if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_q1", proto.IxQuestion); err != nil {
+		t.Fatalf("topic owner action did not answer IxQuestion: %v", err)
+	}
+	if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_q2", proto.IxQuestion); !errors.Is(err, errNoOwnerAction) {
+		t.Fatalf("topic owner action was reusable: %v", err)
 	}
 	if set := w.settings(); set.Owner.ChatID != "oc_p2p" {
 		t.Fatalf("a group message moved the owner's private chat to %q", set.Owner.ChatID)
@@ -780,6 +798,118 @@ func TestTopicBotsOwnPostIsDropped(t *testing.T) {
 	w.quiet(t, total, "om_marker")
 	if got := w.handed(); len(got) != 1 || got[0] != "om_marker" {
 		t.Fatalf("handed %v: only the marker should have been", got)
+	}
+}
+
+// RequireOwnerMention=true keeps dropping non-topic messages, topic roots, non-owners, attachments, slash commands,
+// merged forwards, and mentions of others; only the owner's plain-text reply inside an existing topic passes with
+// FeishuFromTopicAnswer and a question-only owner action.
+func TestTopicRequireOwnerMentionAnswerOnlyBypass(t *testing.T) {
+	needsLarkModule(t)
+	w := newBotWorld(t)
+	w.pair(t)
+	if code, out := w.do(t, "PUT", "/api/v1/bots/feishu", `{"topic_chats":[{"chat_id":"oc_strict","require_owner_mention":true},{"chat_id":"`+topicChat+`"}]}`); code != 200 {
+		t.Fatalf("topic_chats: %d %v", code, out)
+	}
+	total := w.api.total()
+
+	// All of these must stay blocked silently by the require_owner_mention gate.
+	blocked := [][]byte{
+		// Top-level group message (outside any topic).
+		botMessageEvent("om_drop_top", "ou_me", "text", textContent("1"), map[string]any{"chat_type": "group", "chat_id": "oc_strict"}),
+		// New topic root without a reply anchor (cannot answer an existing question card).
+		botMessageEvent("om_drop_root", "ou_me", "text", textContent("1"), map[string]any{"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_new"}),
+		// Non-owner reply inside an existing topic.
+		botMessageEvent("om_drop_stranger", "ou_stranger", "text", textContent("1"), map[string]any{"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root"}),
+		// Attachments (image, file, post with img, post with media).
+		botMessageEvent("om_drop_img", "ou_me", "image", `{"image_key":"img_1"}`, map[string]any{"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root"}),
+		botMessageEvent("om_drop_file", "ou_me", "file", `{"file_key":"file_1","file_name":"notes.txt"}`, map[string]any{"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root"}),
+		botMessageEvent("om_drop_post_img", "ou_me", "post", `{"title":"","content":[[{"tag":"text","text":"1"},{"tag":"img","image_key":"img_1"}]]}`, map[string]any{"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root"}),
+		// Merged forward.
+		botMessageEvent("om_drop_fwd", "ou_me", "merge_forward", `{}`, map[string]any{"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root"}),
+		// Slash commands (ASCII and full-width).
+		botMessageEvent("om_drop_slash", "ou_me", "text", textContent("/topics off"), map[string]any{"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root"}),
+		botMessageEvent("om_drop_fw_slash", "ou_me", "text", textContent("／stop"), map[string]any{"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root"}),
+		// Mentions of other users, another bot, @all, or a post at tag without mentions.
+		botMessageEvent("om_drop_at_other", "ou_me", "text", textContent("@_user_1 1"), map[string]any{
+			"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root",
+			"mentions": []any{map[string]any{"key": "@_user_1", "name": "Teammate", "id": map[string]string{"open_id": "ou_other_user"}}},
+		}),
+		botMessageEvent("om_drop_at_all", "ou_me", "text", textContent("@_all 1"), map[string]any{
+			"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root",
+			"mentions": []any{map[string]any{"key": "@_all", "name": "all", "id": map[string]string{"open_id": "all"}}},
+		}),
+		botMessageEvent("om_drop_post_at", "ou_me", "post", `{"title":"","content":[[{"tag":"at","user_id":"ou_other_user","user_name":"Teammate"},{"tag":"text","text":"1"}]]}`, map[string]any{"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root"}),
+		// Whitespace-only text.
+		botMessageEvent("om_drop_blank", "ou_me", "text", textContent("   "), map[string]any{"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root"}),
+	}
+	for _, ev := range blocked {
+		w.send(t, ev)
+	}
+	w.quiet(t, total, "om_strict_marker_1")
+	if got := w.handed(); len(got) != 1 || got[0] != "om_strict_marker_1" {
+		t.Fatalf("blocked messages reached assistant: %v", got)
+	}
+
+	// Owner plain-text and rich-text replies inside an existing topic pass with FeishuFromTopicAnswer + IxQuestion-only action.
+	w.send(t, botMessageEvent("om_ans_text", "ou_me", "text", textContent("1"), map[string]any{
+		"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root",
+	}))
+	w.send(t, botMessageEvent("om_ans_post", "ou_me", "post", `{"title":"","content":[[{"tag":"text","text":"PostgreSQL"}]]}`, map[string]any{
+		"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_card",
+	}))
+	// Mentioning the bot still takes the regular topic path (From == "") with an IxQuestion-only action.
+	w.send(t, botMessageEvent("om_mentioned", "ou_me", "text", textContent("@_user_1 hello"), map[string]any{
+		"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root",
+		"mentions": []any{map[string]any{"key": "@_user_1", "name": "Persona", "id": map[string]string{"open_id": "ou_bot"}}},
+	}))
+	eventually(t, 5*time.Second, "strict topic replies handed", func() bool { return len(w.handed()) == 4 })
+
+	rawCalls := w.a.got(assistantwire.MethodFeishuMessage)
+	check := func(idx int, wantID, wantFrom string) {
+		t.Helper()
+		var m assistantwire.FeishuMessage
+		if err := json.Unmarshal(rawCalls[idx], &m); err != nil {
+			t.Fatalf("unmarshal %d: %v", idx, err)
+		}
+		var ev botcard.MessageEvent
+		_ = json.Unmarshal(m.Event, &ev)
+		if ev.Message.MessageID != wantID || m.From != wantFrom || m.Action == "" {
+			t.Fatalf("call %d: id=%q from=%q action=%q; want id=%q from=%q non-empty action", idx, ev.Message.MessageID, m.From, m.Action, wantID, wantFrom)
+		}
+		if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_perm", proto.IxPermission); !errors.Is(err, errNoOwnerAction) {
+			t.Fatalf("call %d (%s): action authorized IxPermission: %v", idx, wantID, err)
+		}
+		if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_q_"+wantID, proto.IxQuestion); err != nil {
+			t.Fatalf("call %d (%s): action rejected IxQuestion: %v", idx, wantID, err)
+		}
+	}
+	check(1, "om_ans_text", assistantwire.FeishuFromTopicAnswer)
+	check(2, "om_ans_post", assistantwire.FeishuFromTopicAnswer)
+	check(3, "om_mentioned", "")
+}
+
+// An answer-only topic reply that cannot reach an offline assistant never posts an offline error note into a
+// require_owner_mention group.
+func TestTopicAnswerOnlyWhileAssistantAwayPostsNoNote(t *testing.T) {
+	needsLarkModule(t)
+	w := newBotWorld(t)
+	w.pair(t)
+	if code, out := w.do(t, "PUT", "/api/v1/bots/feishu", `{"topic_chats":[{"chat_id":"oc_strict","require_owner_mention":true},{"chat_id":"`+topicChat+`"}]}`); code != 200 {
+		t.Fatalf("topic_chats: %d %v", code, out)
+	}
+	shortInboundWait(t)
+	before := w.api.total()
+	w.away(true)
+	w.send(t, botMessageEvent("om_away_ans", "ou_me", "text", textContent("1"), map[string]any{
+		"chat_type": "group", "chat_id": "oc_strict", "thread_id": "omt_1", "root_id": "om_root", "parent_id": "om_root",
+	}))
+	// Send a regular topic message in the non-strict group afterward; once its offline note lands, om_away_ans has already
+	// been processed in order without writing anything into oc_strict.
+	w.send(t, groupEvent("om_away_marker", "ou_me", "ping", topicChat, "omt_2"))
+	w.api.find(t, "/messages/om_away_marker/reply", "助手暂时连不上")
+	if calls := w.api.since(before); strings.Contains(calls, "om_away_ans") || strings.Contains(calls, "oc_strict") {
+		t.Fatalf("answer-only offline message wrote to Feishu:\n%s", calls)
 	}
 }
 

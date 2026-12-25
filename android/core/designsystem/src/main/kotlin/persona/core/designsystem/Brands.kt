@@ -99,7 +99,7 @@ fun JSourceMark(name: String, modifier: Modifier = Modifier, brand: Brand? = nul
     Box(described.size(box).clip(shape).background(palette.surfaceStrong), contentAlignment = Alignment.Center) {
         if (brand != null) JBrandMark(brand, box * BrandInTile, contentDescription = null)
         else Text(
-            name.trim().take(1).ifEmpty { "·" }, color = palette.ink2, maxLines = 1,
+            firstCharacter(name).ifEmpty { "·" }, color = palette.ink2, maxLines = 1,
             style = PersonaTheme.type.label.copy(fontWeight = FontWeight.SemiBold,
                 fontSize = TextUnit(box.value * MonogramScale, TextUnitType.Sp), lineHeight = TextUnit(box.value * MonogramScale, TextUnitType.Sp)),
         )

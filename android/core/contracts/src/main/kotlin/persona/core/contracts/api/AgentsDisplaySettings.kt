@@ -120,6 +120,7 @@ data class AgentsDisplaySettings(
     /** True when the hub response carried `row_style` (even `""` or an unknown future word); false on older hubs omitting it. */
     val rowStyleSupported: Boolean = rowStyle != null,
     val hideAgentIntroducedUnread: Boolean? = null,
+    val hideDispatchedAgents: Boolean? = null,
 )
 
 /**
@@ -160,6 +161,7 @@ object AgentsDisplaySettingsSerializer : KSerializer<AgentsDisplaySettings> {
             sortSupported = sortSupported,
             rowStyleSupported = rowStyleSupported,
             hideAgentIntroducedUnread = obj.optionalBoolean("hide_agent_introduced_unread"),
+            hideDispatchedAgents = obj.optionalBoolean("hide_dispatched_agents"),
         )
     }
 
@@ -175,6 +177,7 @@ object AgentsDisplaySettingsSerializer : KSerializer<AgentsDisplaySettings> {
                 if (value.sortSupported || value.sort != null) put("sort", value.sort?.wire.orEmpty())
                 if (value.rowStyleSupported || value.rowStyle != null) put("row_style", value.rowStyle?.wire.orEmpty())
                 value.hideAgentIntroducedUnread?.let { put("hide_agent_introduced_unread", it) }
+                value.hideDispatchedAgents?.let { put("hide_dispatched_agents", it) }
             },
         )
     }
@@ -202,6 +205,9 @@ interface AgentDisplayApi {
     /** Persists the hub-wide "Quiet Agent-introduced sessions" preference. */
     suspend fun setHideAgentIntroducedUnread(enabled: Boolean): AgentsDisplaySettings =
         throw UnsupportedOperationException("Updating hide_agent_introduced_unread is unsupported")
+    /** Persists the hub-wide "Show dispatched Agents only under their conversations" preference (#40686). */
+    suspend fun setHideDispatchedAgents(enabled: Boolean): AgentsDisplaySettings =
+        throw UnsupportedOperationException("Updating hide_dispatched_agents is unsupported")
 }
 
 /** Stable pairing identity for the cache; namespace is only the row's identifier in the merged list. */

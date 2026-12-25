@@ -1,4 +1,5 @@
 import { modelDisplayName } from '../core/ModelDisplay';
+import { plainPreview } from '../core/AgentRowPreview';
 import type { ClientModel } from './ClientModel';
 import { ResourceRow, Wire } from './Wire';
 import { SessionSpaceTab } from './SessionSpace';
@@ -84,7 +85,7 @@ export class ProjectAgent {
     this.markRuntime = this.sourceKind === 'codex_app_server' || this.sourceKind === 'codex_history' ? 'codex' : runtime.toLowerCase() || 'claude';
     const picked = Wire.text(data, 'requested_model', Wire.text(data, 'model'));
     this.model = modelDisplayName(picked);
-    this.preview = (Wire.text(data,'last_text') || row.detail).trim();
+    this.preview = plainPreview((Wire.text(data,'last_text') || row.detail).trim());
     this.tab = Wire.text(data,'slot_name') || Wire.text(data,'space_name');
     this.spaceName = Wire.text(data,'space_name');
     this.spaceId = Wire.text(data,'space_id'); this.spaceKind = Wire.text(data,'space_kind');

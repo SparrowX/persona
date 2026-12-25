@@ -3,6 +3,7 @@ package orcahost
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"testing"
 
@@ -114,6 +115,63 @@ func TestOrcaSubagentWaitingNeedsYou(t *testing.T) {
 			t.Errorf("row %s, main %s: %s, want %s", c.row, c.main, a.AgentStatus, c.want)
 		}
 
+	}
+}
+
+// A folder workspace is called what it is called in Orca, in the layout and in the catalog; a Git worktree by its branch,
+// whatever Orca's sidebar shows for it. A read of the workspaces that fails changes no name.
+func TestOrcaSpaceNames(t *testing.T) {
+	const folder = "/home/example/.orca/bots/bot-2"
+	o := orcarttest.New(t)
+	bot := orcarttest.Worktree("folder:b", folder, "")
+	bot["workspaceKind"], bot["displayName"], bot["bot"], bot["botHome"] = "folder-workspace", "Ελεγκτής", "Ελεγκτής", true
+	git := orcarttest.Worktree("repo::"+orcaCwd, orcaCwd, "refs/heads/feature-x")
+	git["workspaceKind"], git["displayName"] = "git", "Login work"
+	project := orcarttest.Worktree("notes::/home/example/notes", "/home/example/notes", "") // a folder project's own row
+	project["workspaceKind"], project["displayName"] = "git", "All my notes"
+	o.SetWorktrees(bot, git, project)
+	o.SetTerminals(orcarttest.Terminal("term_1", "tab1", "leaf1", "folder:b", folder, "", "zsh", ""),
+		orcarttest.Terminal("term_2", "tab2", "leaf2", "repo::"+orcaCwd, orcaCwd, "refs/heads/feature-x", "zsh", ""))
+	h := testHost(o)
+	labels := func(spaces []host.Space) map[string]string {
+		out := map[string]string{}
+		for _, s := range spaces {
+			out[s.ID] = s.Label
+		}
+		return out
+	}
+	want := map[string]string{"folder:b": "Ελεγκτής", "repo::" + orcaCwd: "feature-x", "notes::/home/example/notes": "notes"}
+	catalog, err := h.Spaces(t.Context())
+	if err != nil || !maps.Equal(labels(catalog), want) {
+		t.Fatalf("catalog %v %v, want %v", labels(catalog), err, want)
+	}
+	layout, err := h.Snapshot(t.Context())
+	if err != nil || !maps.Equal(labels(layout.Spaces), want) {
+		t.Fatalf("layout %v %v, want %v", labels(layout.Spaces), err, want)
+	}
+	o.Handle("worktree.ps", func(orcarttest.Params) any { return orcarttest.Fail{Code: "runtime_busy"} })
+	delete(want, "notes::/home/example/notes") // only the terminals' workspaces are known now
+	if layout, err = h.Snapshot(t.Context()); err != nil || !maps.Equal(labels(layout.Spaces), want) {
+		t.Fatalf("layout without the worktrees %v %v, want %v", labels(layout.Spaces), err, want)
+	}
+}
+
+// A folder workspace is its own folder's, whatever it is called, and no other's, though it has that folder's name; any
+// other workspace is the folder's it is named after.
+func TestStandsForFolder(t *testing.T) {
+	for _, c := range []struct {
+		kind, label, cwd, base string
+		want                   bool
+	}{
+		{"folder-workspace", "Week notes", "/home/example/notes", "notes", true},
+		{"folder-workspace", "app", "/home/example/.orca/bots/bot", "app", false},
+		{"git", "app", "/w/app", "app", true},
+		{"git", "feature-x", "/w/app", "app", false},
+		{"", "app", "/w/other", "app", true}, // another engine's: by its name alone
+	} {
+		if got := StandsForFolder(host.Space{WorkspaceKind: c.kind, Label: c.label, Cwd: c.cwd}, c.base); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
 	}
 }
 

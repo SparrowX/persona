@@ -66,12 +66,12 @@ func (v LarkMeetingJoinState) Valid() bool {
 // number (it is wrong or has expired). bot_busy: the bot is in another meeting; it can be in one at a time.
 // meeting_full, meeting_locked, not_allowed (this meeting does not let the bot in), security_blocked (a security
 // policy forbids it). password_required, password_wrong, password_attempts (too many wrong passwords).
-// agents_not_allowed: the host has not turned on AI Summary and Allow agents to join meetings. no_permission: the
-// bot's app lacks the meeting permission (offer Enable meeting permissions). meeting_unavailable: the meeting cannot
-// be joined in its state (ended or cancelled). rate_limited: Feishu asked to slow down. not_started_timeout: the
-// meeting did not start before the hub stopped waiting. join_failed: anything else (the network, Feishu unavailable,
-// a request Feishu calls invalid). action and retryable on the answer say what to offer, so a client never maps
-// reasons itself.
+// agents_not_allowed: the host has not turned on AI Summary and Allow agents to join meetings. ai_summary_off: AI
+// Summary is off in this meeting; the host can turn it on during the meeting. no_permission: the bot's app lacks the
+// meeting permission (offer Enable meeting permissions). meeting_unavailable: the meeting cannot be joined in its
+// state (ended or cancelled). rate_limited: Feishu asked to slow down. not_started_timeout: the meeting did not start
+// before the hub stopped waiting. join_failed: anything else (the network, Feishu unavailable, a request Feishu calls
+// invalid). action and retryable on the answer say what to offer, so a client never maps reasons itself.
 // A value this side does not know keeps its raw string and is not Valid.
 type LarkMeetingJoinReason string
 
@@ -87,6 +87,7 @@ const (
 	LarkMeetingJoinReasonPasswordWrong      LarkMeetingJoinReason = "password_wrong"
 	LarkMeetingJoinReasonPasswordAttempts   LarkMeetingJoinReason = "password_attempts"
 	LarkMeetingJoinReasonAgentsNotAllowed   LarkMeetingJoinReason = "agents_not_allowed"
+	LarkMeetingJoinReasonAiSummaryOff       LarkMeetingJoinReason = "ai_summary_off"
 	LarkMeetingJoinReasonNoPermission       LarkMeetingJoinReason = "no_permission"
 	LarkMeetingJoinReasonMeetingUnavailable LarkMeetingJoinReason = "meeting_unavailable"
 	LarkMeetingJoinReasonRateLimited        LarkMeetingJoinReason = "rate_limited"
@@ -95,12 +96,12 @@ const (
 )
 
 // LarkMeetingJoinReasons are the values of LarkMeetingJoinReason, in order.
-var LarkMeetingJoinReasons = []LarkMeetingJoinReason{LarkMeetingJoinReasonNotStarted, LarkMeetingJoinReasonMeetingNotFound, LarkMeetingJoinReasonBotBusy, LarkMeetingJoinReasonMeetingFull, LarkMeetingJoinReasonMeetingLocked, LarkMeetingJoinReasonNotAllowed, LarkMeetingJoinReasonSecurityBlocked, LarkMeetingJoinReasonPasswordRequired, LarkMeetingJoinReasonPasswordWrong, LarkMeetingJoinReasonPasswordAttempts, LarkMeetingJoinReasonAgentsNotAllowed, LarkMeetingJoinReasonNoPermission, LarkMeetingJoinReasonMeetingUnavailable, LarkMeetingJoinReasonRateLimited, LarkMeetingJoinReasonNotStartedTimeout, LarkMeetingJoinReasonJoinFailed}
+var LarkMeetingJoinReasons = []LarkMeetingJoinReason{LarkMeetingJoinReasonNotStarted, LarkMeetingJoinReasonMeetingNotFound, LarkMeetingJoinReasonBotBusy, LarkMeetingJoinReasonMeetingFull, LarkMeetingJoinReasonMeetingLocked, LarkMeetingJoinReasonNotAllowed, LarkMeetingJoinReasonSecurityBlocked, LarkMeetingJoinReasonPasswordRequired, LarkMeetingJoinReasonPasswordWrong, LarkMeetingJoinReasonPasswordAttempts, LarkMeetingJoinReasonAgentsNotAllowed, LarkMeetingJoinReasonAiSummaryOff, LarkMeetingJoinReasonNoPermission, LarkMeetingJoinReasonMeetingUnavailable, LarkMeetingJoinReasonRateLimited, LarkMeetingJoinReasonNotStartedTimeout, LarkMeetingJoinReasonJoinFailed}
 
 // Valid reports whether v is one of LarkMeetingJoinReasons.
 func (v LarkMeetingJoinReason) Valid() bool {
 	switch v {
-	case LarkMeetingJoinReasonNotStarted, LarkMeetingJoinReasonMeetingNotFound, LarkMeetingJoinReasonBotBusy, LarkMeetingJoinReasonMeetingFull, LarkMeetingJoinReasonMeetingLocked, LarkMeetingJoinReasonNotAllowed, LarkMeetingJoinReasonSecurityBlocked, LarkMeetingJoinReasonPasswordRequired, LarkMeetingJoinReasonPasswordWrong, LarkMeetingJoinReasonPasswordAttempts, LarkMeetingJoinReasonAgentsNotAllowed, LarkMeetingJoinReasonNoPermission, LarkMeetingJoinReasonMeetingUnavailable, LarkMeetingJoinReasonRateLimited, LarkMeetingJoinReasonNotStartedTimeout, LarkMeetingJoinReasonJoinFailed:
+	case LarkMeetingJoinReasonNotStarted, LarkMeetingJoinReasonMeetingNotFound, LarkMeetingJoinReasonBotBusy, LarkMeetingJoinReasonMeetingFull, LarkMeetingJoinReasonMeetingLocked, LarkMeetingJoinReasonNotAllowed, LarkMeetingJoinReasonSecurityBlocked, LarkMeetingJoinReasonPasswordRequired, LarkMeetingJoinReasonPasswordWrong, LarkMeetingJoinReasonPasswordAttempts, LarkMeetingJoinReasonAgentsNotAllowed, LarkMeetingJoinReasonAiSummaryOff, LarkMeetingJoinReasonNoPermission, LarkMeetingJoinReasonMeetingUnavailable, LarkMeetingJoinReasonRateLimited, LarkMeetingJoinReasonNotStartedTimeout, LarkMeetingJoinReasonJoinFailed:
 		return true
 	}
 	return false

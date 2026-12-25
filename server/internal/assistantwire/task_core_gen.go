@@ -365,6 +365,11 @@ type TaskSummary struct {
 	EffectiveDirectionID wireids.ConversationID `json:"effective_direction_id,omitempty"`
 	// The label of effective_direction_id from the owner's direction settings; absent when no label is known.
 	EffectiveDirectionName string `json:"effective_direction_name,omitempty"`
+	// The conversation that started the task, when it has one. Absent for a task started outside a conversation and from
+	// an older manager.
+	Origin wireids.ConversationID `json:"origin,omitempty"`
+	// The conversation supervising the task, when one is set. Absent for an unsupervised task and from an older manager.
+	Supervisor wireids.ConversationID `json:"supervisor,omitempty"`
 	// Whether the task currently has an open ask awaiting the owner.
 	AskPending bool `json:"ask_pending,omitempty"`
 	// Whether the task is muted from supervision and digest nudges, aligned with PUT /api/v1/tasks/{id}/quiet and the
@@ -659,6 +664,133 @@ type RolePipelineSummaryStage struct {
 	VerifySeats []RolePipelineSummarySeat `json:"verify_seats,omitempty"`
 }
 
+// RolePipelineAttentionState: the single authoritative attention category of a pipeline: owner_action_required means
+// the owner must act (an open decision, a blocked stage, an escalated missing receipt, or a failed or interrupted
+// start); auto_processing means Persona or the supervisor is handling it; terminal means the pipeline is settled and
+// needs no action.
+// A value this side does not know keeps its raw string and is not Valid.
+type RolePipelineAttentionState string
+
+const (
+	RolePipelineAttentionStateOwnerActionRequired RolePipelineAttentionState = "owner_action_required"
+	RolePipelineAttentionStateAutoProcessing      RolePipelineAttentionState = "auto_processing"
+	RolePipelineAttentionStateTerminal            RolePipelineAttentionState = "terminal"
+)
+
+// RolePipelineAttentionStates are the values of RolePipelineAttentionState, in order.
+var RolePipelineAttentionStates = []RolePipelineAttentionState{RolePipelineAttentionStateOwnerActionRequired, RolePipelineAttentionStateAutoProcessing, RolePipelineAttentionStateTerminal}
+
+// Valid reports whether v is one of RolePipelineAttentionStates.
+func (v RolePipelineAttentionState) Valid() bool {
+	switch v {
+	case RolePipelineAttentionStateOwnerActionRequired, RolePipelineAttentionStateAutoProcessing, RolePipelineAttentionStateTerminal:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TaskCoreWireUnknownEnum.
+func (v *RolePipelineAttentionState) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = RolePipelineAttentionState(raw)
+	if !v.Valid() && TaskCoreWireUnknownEnum != nil {
+		TaskCoreWireUnknownEnum("RolePipelineAttentionState", raw)
+	}
+	return nil
+}
+
+// RolePipelineRecoveryKind: one user recovery action for a collaboration pipeline: retry the current stage, retry a
+// failed start, ask the stage agent for its receipt again, unblock a stale blocked state, skip the pending review,
+// hand the pipeline to the supervisor, or archive it.
+// A value this side does not know keeps its raw string and is not Valid.
+type RolePipelineRecoveryKind string
+
+const (
+	RolePipelineRecoveryKindRetryStage        RolePipelineRecoveryKind = "retry_stage"
+	RolePipelineRecoveryKindRetryStart        RolePipelineRecoveryKind = "retry_start"
+	RolePipelineRecoveryKindNudgeReceipt      RolePipelineRecoveryKind = "nudge_receipt"
+	RolePipelineRecoveryKindUnblock           RolePipelineRecoveryKind = "unblock"
+	RolePipelineRecoveryKindSkipReview        RolePipelineRecoveryKind = "skip_review"
+	RolePipelineRecoveryKindHandoffSupervisor RolePipelineRecoveryKind = "handoff_supervisor"
+	RolePipelineRecoveryKindArchive           RolePipelineRecoveryKind = "archive"
+)
+
+// RolePipelineRecoveryKinds are the values of RolePipelineRecoveryKind, in order.
+var RolePipelineRecoveryKinds = []RolePipelineRecoveryKind{RolePipelineRecoveryKindRetryStage, RolePipelineRecoveryKindRetryStart, RolePipelineRecoveryKindNudgeReceipt, RolePipelineRecoveryKindUnblock, RolePipelineRecoveryKindSkipReview, RolePipelineRecoveryKindHandoffSupervisor, RolePipelineRecoveryKindArchive}
+
+// Valid reports whether v is one of RolePipelineRecoveryKinds.
+func (v RolePipelineRecoveryKind) Valid() bool {
+	switch v {
+	case RolePipelineRecoveryKindRetryStage, RolePipelineRecoveryKindRetryStart, RolePipelineRecoveryKindNudgeReceipt, RolePipelineRecoveryKindUnblock, RolePipelineRecoveryKindSkipReview, RolePipelineRecoveryKindHandoffSupervisor, RolePipelineRecoveryKindArchive:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TaskCoreWireUnknownEnum.
+func (v *RolePipelineRecoveryKind) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = RolePipelineRecoveryKind(raw)
+	if !v.Valid() && TaskCoreWireUnknownEnum != nil {
+		TaskCoreWireUnknownEnum("RolePipelineRecoveryKind", raw)
+	}
+	return nil
+}
+
+// RolePipelineHandlerKind: who currently handles the pipeline: the bound stage agent, the supervisor, an external
+// wait, or the owner.
+// A value this side does not know keeps its raw string and is not Valid.
+type RolePipelineHandlerKind string
+
+const (
+	RolePipelineHandlerKindStageAgent   RolePipelineHandlerKind = "stage_agent"
+	RolePipelineHandlerKindSupervisor   RolePipelineHandlerKind = "supervisor"
+	RolePipelineHandlerKindExternalWait RolePipelineHandlerKind = "external_wait"
+	RolePipelineHandlerKindOwner        RolePipelineHandlerKind = "owner"
+)
+
+// RolePipelineHandlerKinds are the values of RolePipelineHandlerKind, in order.
+var RolePipelineHandlerKinds = []RolePipelineHandlerKind{RolePipelineHandlerKindStageAgent, RolePipelineHandlerKindSupervisor, RolePipelineHandlerKindExternalWait, RolePipelineHandlerKindOwner}
+
+// Valid reports whether v is one of RolePipelineHandlerKinds.
+func (v RolePipelineHandlerKind) Valid() bool {
+	switch v {
+	case RolePipelineHandlerKindStageAgent, RolePipelineHandlerKindSupervisor, RolePipelineHandlerKindExternalWait, RolePipelineHandlerKindOwner:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TaskCoreWireUnknownEnum.
+func (v *RolePipelineHandlerKind) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = RolePipelineHandlerKind(raw)
+	if !v.Valid() && TaskCoreWireUnknownEnum != nil {
+		TaskCoreWireUnknownEnum("RolePipelineHandlerKind", raw)
+	}
+	return nil
+}
+
+// RolePipelineHandler: the current handler of an automatically processed pipeline and its retry progress.
+type RolePipelineHandler struct {
+	Kind          RolePipelineHandlerKind `json:"kind"`
+	Role          CollaborationRoleSlug   `json:"role,omitempty"`
+	MachineID     string                  `json:"machine_id,omitempty"`
+	SessionID     string                  `json:"session_id,omitempty"`
+	RetryCount    int                     `json:"retry_count,omitempty"`
+	MaxRetries    int                     `json:"max_retries,omitempty"`
+	NextAttemptAt time.Time               `json:"next_attempt_at,omitzero"`
+}
+
 type RolePipelineSummary struct {
 	State RolePipelineState `json:"state"`
 	// The authoritative server-side effective pipeline state. Older managers omit it; clients fall back to state.
@@ -676,6 +808,20 @@ type RolePipelineSummary struct {
 	LastFinding     string                     `json:"last_finding,omitempty"`
 	LastSwap        *RolePipelineSummarySwap   `json:"last_swap,omitempty"`
 	UpdatedAt       time.Time                  `json:"updated_at"`
+	// Whether the task dock should show this pipeline. Archived and settled pipelines are hidden.
+	VisibleInDock *bool `json:"visible_in_dock,omitempty"`
+	// The authoritative attention category; older managers omit it and clients derive it from effective_state.
+	AttentionState RolePipelineAttentionState `json:"attention_state,omitempty"`
+	// True when the owner must act (attention_state is owner_action_required).
+	OwnerActionRequired *bool `json:"owner_action_required,omitempty"`
+	// Who is handling the pipeline now, including automatic retry progress.
+	Handler *RolePipelineHandler `json:"handler,omitempty"`
+	// Plain-language explanation of the pipeline's current state, without raw paths or commands.
+	HumanReason string `json:"human_reason,omitempty"`
+	// Recovery actions the owner can take through POST /api/v1/todos/{id}/pipeline/recover.
+	SuggestedActions []RolePipelineRecoveryKind `json:"suggested_actions,omitempty"`
+	// Raw diagnostic detail for a folded technical-details view; never shown on the main row or subtitle.
+	TechnicalDetail string `json:"technical_detail,omitempty"`
 }
 
 // taskCoreDefs makes a value of each definition, for tests that read examples by definition name.
@@ -691,5 +837,6 @@ var taskCoreDefs = map[string]func() any{
 	"RolePipelineSummarySwap":  func() any { return new(RolePipelineSummarySwap) },
 	"RolePipelineSummarySeat":  func() any { return new(RolePipelineSummarySeat) },
 	"RolePipelineSummaryStage": func() any { return new(RolePipelineSummaryStage) },
+	"RolePipelineHandler":      func() any { return new(RolePipelineHandler) },
 	"RolePipelineSummary":      func() any { return new(RolePipelineSummary) },
 }

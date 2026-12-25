@@ -33,9 +33,13 @@ func digestTestService(t *testing.T, now *time.Time) (*Service, *fakeHub) {
 	return s, f
 }
 
-func digestView(head, text string, session string) func(context.Context) (assistantwire.LarkAgentDone, bool) {
+func digestView(head, text string, session string, story ...string) func(context.Context) (assistantwire.LarkAgentDone, bool) {
 	return func(context.Context) (assistantwire.LarkAgentDone, bool) {
-		return assistantwire.LarkAgentDone{Head: head, Text: text, Place: "Mac", Secondary: "dev", ThreadTitle: "Claude"}, true
+		v := assistantwire.LarkAgentDone{Head: head, Text: text, Place: "Mac", Secondary: "dev", ThreadTitle: "Claude"}
+		if len(story) > 0 {
+			v.StoryText, v.TaskLink = story[0], story[1]
+		}
+		return v, true
 	}
 }
 
@@ -45,13 +49,14 @@ func TestAgentDoneDigestCoalescesNormalCompletions(t *testing.T) {
 	layer := s.layer
 	to := assistantwire.SessionRef{MachineID: "mac", SessionID: "s1"}
 
-	layer.AgentDone(to, digestView("修登录", "改好了", "s1")) // first: its own card
+	layer.AgentDone(to, digestView("修登录", "改好了", "s1", "Restore owner sign-in", "https://hub.example/todos/todo_story")) // first: its own card
 	posts := f.appParams(AppFeishu, FeishuPost)
 	if len(posts) != 1 {
 		t.Fatalf("first completion posted %d cards, want 1", len(posts))
 	}
-	if card, _ := posts[0]["card"].(string); !strings.Contains(card, `"title":{"tag":"plain_text","content":"修登录"}`) {
-		t.Fatalf("first card is not the single-agent card:\n%s", card)
+	if card, _ := posts[0]["card"].(string); !strings.Contains(card, `"title":{"tag":"plain_text","content":"修登录"}`) ||
+		!strings.Contains(card, "Restore owner sign-in") || !strings.Contains(card, `"default_url":"https://hub.example/todos/todo_story"`) {
+		t.Fatalf("first single-agent card lost its story or task link:\n%s", card)
 	}
 	if got := len(f.appParams(AppFeishu, FeishuUpdateCard)); got != 0 {
 		t.Fatalf("first completion updated %d cards, want none", got)

@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
 	"github.com/nwverse/persona/server/internal/outboundhookwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/visiblewrite"
 )
@@ -43,6 +44,23 @@ func (a aiClientCompleter) Complete(ctx context.Context, req outboundcompose.Com
 		reply.Usage.InputTokens,
 		reply.Usage.OutputTokens,
 	), nil
+}
+
+// OwnerStyleSamplesFunc fetches recent pure hand-typed owner messages for an IM target,
+// strictly excluding agent/model-authored sends and respecting privacy/visibility boundaries.
+// When allowBackfill is false, only target-chat samples may be returned.
+type OwnerStyleSamplesFunc func(ctx context.Context, channel, target, account string, isGroup, allowBackfill bool, maxSamples int) ([]string, bool)
+
+const voiceCalibrationSampleLimit = 20
+
+// WithOwnerStyleSamples registers a read-only pure hand-typed owner sample provider for IM
+// VoiceCalibration without expanding outboundcomposeadapt.Host.
+func WithOwnerStyleSamples(fn OwnerStyleSamplesFunc) ComponentOption {
+	return func(c *Component) {
+		if c != nil {
+			c.ownerStyleSamples = fn
+		}
+	}
 }
 
 // WithCompleter overrides the single-clock tool-less Completer used by the Core communication primitive.
@@ -319,7 +337,7 @@ func (c *Component) dispatchEnforce(
 		c.RecordComposeSkipped(req, FunnelReasonNoProvider)
 		intent := buildEffectiveCoreIntent(req, env, pack)
 		degraded := outboundcompose.CoreCompose(runCtx, nil, intent, env, pack, req.deadline, c.now)
-		return freezeCoreResult(pendingID, actionID, env, degraded, true)
+		return freezeCoreResult(pendingID, actionID, env, intent, degraded, true)
 	}
 	if c.legacyHookFallback && c.hook != nil {
 		if c.hook.ProviderCount() == 0 && c.actionLedger != nil && req.eventID != "" {
@@ -327,6 +345,7 @@ func (c *Component) dispatchEnforce(
 		}
 		res := c.composeEnforceViaHook(runCtx, pendingID, env, pack, req)
 		res.actionToken = actionID
+		res.deterministicWarnings = enforceBaselineDeterministicWarnings(env, req, res.baselineText)
 		return res
 	}
 	if c.actionLedger != nil && actionID != "" {
@@ -335,6 +354,7 @@ func (c *Component) dispatchEnforce(
 	c.RecordComposeSkipped(req, FunnelReasonNoProvider)
 	res := freezeDirectBaseline(pendingID, env)
 	res.actionToken = actionID
+	res.deterministicWarnings = enforceBaselineDeterministicWarnings(env, req, res.baselineText)
 	return res
 }
 
@@ -388,8 +408,6 @@ func (c *Component) composeEnforceCore(
 		}
 	}
 
-	intent := buildEffectiveCoreIntent(req, env, pack)
-
 	// Paid-gen-zero-render auto circuit breaker: skip paid LLM call when OPEN or probe slot busy.
 	nowFn := c.now
 	if nowFn == nil {
@@ -398,8 +416,9 @@ func (c *Component) composeEnforceCore(
 	if c.actionLedger != nil && !c.actionLedger.AllowPaidGeneration(actionID, nowFn()) {
 		c.actionLedger.UpdateEligibility(actionID, channel, origin, outboundreceipt.AudienceExternalHuman, true, outboundreceipt.EligibilitySkippedBreakerOpen)
 		emit(FunnelStageSkipped, WithFunnelReason(FunnelReasonUnavailable))
+		intent := buildEffectiveCoreIntent(req, env, pack)
 		degraded := outboundcompose.CoreCompose(runCtx, nil, intent, env, pack, req.deadline, nowFn)
-		return freezeCoreResult(pendingID, actionID, env, degraded, hasExplicitIntent)
+		return freezeCoreResult(pendingID, actionID, env, intent, degraded, hasExplicitIntent)
 	}
 
 	// Ensure a panic or non-model early return inside CoreCompose always releases any bound half-open probe.
@@ -411,10 +430,14 @@ func (c *Component) composeEnforceCore(
 		}
 	}()
 
+	intent := c.buildEffectiveCoreIntentWithVoice(runCtx, req, env, pack)
 	if c.actionLedger != nil && actionID != "" {
 		c.actionLedger.UpdateEligibility(actionID, channel, origin, outboundreceipt.AudienceExternalHuman, true, outboundreceipt.EligibilityEligible)
 	}
-	res := outboundcompose.CoreCompose(runCtx, completer, intent, env, pack, req.deadline, nowFn)
+	res := outboundcompose.CoreCompose(
+		runCtx, completer, intent, env, pack, req.deadline, nowFn,
+		outboundcompose.WithSurfacePrompts(prompts.RenderCoreComposeIM(), prompts.RenderCoreComposeDoc()),
+	)
 	panicked = false
 
 	if c.actionLedger != nil && actionID != "" {
@@ -444,7 +467,7 @@ func (c *Component) composeEnforceCore(
 	}
 	if res.Adopted() {
 		emit(FunnelStageApplied, WithFunnelLatencyMS(res.LatencyMS()))
-		return freezeCoreResult(pendingID, actionID, env, res, hasExplicitIntent)
+		return freezeCoreResult(pendingID, actionID, env, intent, res, hasExplicitIntent)
 	}
 	failReason := FunnelReasonProviderError
 	switch res.Fallback() {
@@ -456,7 +479,7 @@ func (c *Component) composeEnforceCore(
 		failReason = FunnelReasonEmptyCandidate
 	}
 	emit(FunnelStageFailed, WithFunnelReason(failReason), WithFunnelFindings(len(res.GuardCodes()), sanitizeFunnelCodes(res.GuardCodes())), WithFunnelLatencyMS(res.LatencyMS()))
-	return freezeCoreResult(pendingID, actionID, env, res, hasExplicitIntent)
+	return freezeCoreResult(pendingID, actionID, env, intent, res, hasExplicitIntent)
 }
 
 func (c *Component) allowLegacyShadowHook() bool {
@@ -576,12 +599,15 @@ func (c *Component) composeShadowCore(
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	intent := buildEffectiveCoreIntent(req, env, pack)
+	intent := c.buildEffectiveCoreIntentWithVoice(runCtx, req, env, pack)
 
 	if c.actionLedger != nil && actionID != "" {
 		c.actionLedger.UpdateEligibility(actionID, channel, origin, outboundreceipt.AudienceExternalHuman, false, outboundreceipt.EligibilityEligible)
 	}
-	res := outboundcompose.CoreCompose(runCtx, completer, intent, env, pack, req.deadline, nowFn)
+	res := outboundcompose.CoreCompose(
+		runCtx, completer, intent, env, pack, req.deadline, nowFn,
+		outboundcompose.WithSurfacePrompts(prompts.RenderCoreComposeIM(), prompts.RenderCoreComposeDoc()),
+	)
 
 	if c.actionLedger != nil && actionID != "" {
 		var warnings []string
@@ -622,6 +648,51 @@ func (c *Component) composeShadowCore(
 	return freezeShadowBaseline(newComposeOutcome(res.Outcome(), res.Fallback(), res.GuardCodes(), res.LatencyMS()))
 }
 
+func (c *Component) buildEffectiveCoreIntentWithVoice(ctx context.Context, req AsyncPublishRequest, env visiblewrite.Envelope, pack outboundcompose.ContextPack) outboundcompose.OutboundIntent {
+	intent := buildEffectiveCoreIntent(req, env, pack)
+	rec := intent.Recipient()
+	if !env.Scope().Valid() ||
+		!req.contextReq.TargetScope().Valid() ||
+		!rec.Privacy().Valid() ||
+		env.Scope() == visiblewrite.PrivacyOwnerPrivate ||
+		req.contextReq.TargetScope() == visiblewrite.PrivacyOwnerPrivate ||
+		rec.Privacy() == visiblewrite.PrivacyOwnerPrivate {
+		return intent.WithVoiceCalibration(outboundcompose.VoiceCalibration{})
+	}
+	if c == nil || c.ownerStyleSamples == nil {
+		return intent
+	}
+	if rec.VoiceCalibration().Valid() {
+		return intent
+	}
+	aud := rec.Audience()
+	if (aud != outboundcompose.AudienceIMDM && aud != outboundcompose.AudienceIMGroup) || env.Channel() != visiblewrite.ChannelIM {
+		return intent
+	}
+	channel := strings.TrimSpace(req.contextReq.Channel())
+	target := strings.TrimSpace(req.contextReq.Target())
+	if channel == "" || target == "" {
+		return intent
+	}
+	bucket := outboundcompose.ResolveVoiceBucket(aud, rec.Register())
+	if !bucket.Valid() {
+		return intent
+	}
+	allowBackfill := (bucket == outboundcompose.VoiceBucketPeerDM || bucket == outboundcompose.VoiceBucketTeamGroup) &&
+		env.Scope() != visiblewrite.PrivacyPublic &&
+		req.contextReq.TargetScope() != visiblewrite.PrivacyPublic &&
+		rec.Privacy() != visiblewrite.PrivacyPublic
+	samples, ok := c.ownerStyleSamples(ctx, channel, target, req.contextReq.AccountScope(), aud == outboundcompose.AudienceIMGroup, allowBackfill, voiceCalibrationSampleLimit)
+	if !ok || len(samples) == 0 {
+		return intent
+	}
+	cal := outboundcompose.BuildVoiceCalibration(bucket, samples)
+	if !cal.Valid() {
+		return intent
+	}
+	return intent.WithVoiceCalibration(cal)
+}
+
 func buildEffectiveCoreIntent(req AsyncPublishRequest, env visiblewrite.Envelope, pack outboundcompose.ContextPack) outboundcompose.OutboundIntent {
 	if req.intent != nil && req.intent.HasContent() {
 		in := *req.intent
@@ -634,20 +705,19 @@ func buildEffectiveCoreIntent(req AsyncPublishRequest, env visiblewrite.Envelope
 			aud = outboundcompose.AudienceDoc
 		}
 		var reg visiblewrite.AudienceRegister
-		if rec.Register() == visiblewrite.RegisterExecutive || pack.AudienceRegister() == visiblewrite.RegisterExecutive || env.AudienceRegister() == visiblewrite.RegisterExecutive {
-			reg = visiblewrite.RegisterExecutive
-		} else if rec.RegisterExplicit() {
-			reg = rec.Register()
-		} else if pack.AudienceRegister().Valid() {
-			reg = pack.AudienceRegister()
-		} else if env.AudienceRegister().Valid() {
-			reg = env.AudienceRegister()
+		if rec.RegisterExplicit() {
+			reg = outboundcompose.MergeAudienceRegister(rec.Register(), env.AudienceRegister(), pack.AudienceRegister())
+		} else {
+			reg = outboundcompose.MergeAudienceRegister(env.AudienceRegister(), pack.AudienceRegister())
 		}
 		count := rec.RecipientCount()
 		if count == 0 && pack.RecipientCount() > 0 {
 			count = pack.RecipientCount()
 		}
 		enriched := outboundcompose.NewRecipientProfile(aud, rec.ExternalHuman(), count, reg, env.Scope(), rec.Cue())
+		if cal := rec.VoiceCalibration(); cal.Valid() {
+			enriched = enriched.WithVoiceCalibration(cal)
+		}
 		opts := []outboundcompose.OutboundIntentOption{
 			outboundcompose.WithIntentContext(in.Topic(), in.WhyNow()),
 			outboundcompose.WithRequestedAction(cmp.Or(in.RequestedAction(), env.Ask())),
@@ -670,14 +740,7 @@ func buildEffectiveCoreIntent(req AsyncPublishRequest, env visiblewrite.Envelope
 	} else if pack.IsGroup() {
 		aud = outboundcompose.AudienceIMGroup
 	}
-	var reg visiblewrite.AudienceRegister
-	if pack.AudienceRegister() == visiblewrite.RegisterExecutive || env.AudienceRegister() == visiblewrite.RegisterExecutive {
-		reg = visiblewrite.RegisterExecutive
-	} else if pack.AudienceRegister().Valid() {
-		reg = pack.AudienceRegister()
-	} else if env.AudienceRegister().Valid() {
-		reg = env.AudienceRegister()
-	}
+	reg := outboundcompose.MergeAudienceRegister(env.AudienceRegister(), pack.AudienceRegister())
 	rec := outboundcompose.NewRecipientProfile(aud, true, pack.RecipientCount(), reg, env.Scope(), "")
 	purpose := outboundcompose.ResolveEffectivePurpose(env)
 	var refs []outboundcompose.IntentRef
@@ -742,7 +805,7 @@ func mapCoreAirlockOutcome(res outboundcompose.CoreComposeResult) outboundreceip
 	return outboundreceipt.AirlockDegradedPlain
 }
 
-func freezeCoreResult(pendingID, eventID string, env visiblewrite.Envelope, res outboundcompose.CoreComposeResult, hasExplicitIntent bool) FrozenPublishResult {
+func freezeCoreResult(pendingID, eventID string, env visiblewrite.Envelope, intent outboundcompose.OutboundIntent, res outboundcompose.CoreComposeResult, hasExplicitIntent bool) FrozenPublishResult {
 	prep := visiblewrite.PrepareEnvelope(env)
 	baseline := prep.BaselineBody()
 	finalText := res.Text()
@@ -755,9 +818,18 @@ func freezeCoreResult(pendingID, eventID string, env visiblewrite.Envelope, res 
 	}
 	frozenEnv := cloneEnvelope(env, pendingID, finalText)
 	oc := newComposeOutcome(res.Outcome(), res.Fallback(), res.GuardCodes(), res.LatencyMS())
-	var warnings []string
+	isIM := env.Channel() == visiblewrite.ChannelIM && !outboundcompose.IsDocSurface(intent, env)
+	var warnings, detWarnings []string
 	if res.Adopted() {
 		warnings = res.PreSendWarnings()
+		if isIM && strings.TrimSpace(baseline) != "" {
+			detWarnings = outboundcompose.MissingRequiredRefWarnings(baseline, intent)
+		}
+	} else if res.Degraded() {
+		detWarnings = res.FallbackWarnings()
+		if len(detWarnings) == 0 && isIM && strings.TrimSpace(baseline) != "" {
+			detWarnings = outboundcompose.MissingRequiredRefWarnings(baseline, intent)
+		}
 	}
 	return FrozenPublishResult{
 		pendingActionID:        pendingID,
@@ -768,9 +840,10 @@ func freezeCoreResult(pendingID, eventID string, env visiblewrite.Envelope, res 
 		composed:               res.Adopted() && finalText != baseline,
 		usedBaseline:           !res.Adopted() || finalText == baseline,
 		degraded:               res.Degraded(),
-		degradedExplicitIntent: res.Degraded() && hasExplicitIntent,
+		degradedExplicitIntent: res.Degraded() && hasExplicitIntent && (!isIM || strings.TrimSpace(baseline) == ""),
 		candidateHash:          outboundreceipt.HashPayload(res.CandidateText()),
 		preSendWarnings:        warnings,
+		deterministicWarnings:  detWarnings,
 		rendererVersion:        rendererVer,
 		canonicalPayloadHash:   visiblewrite.CanonicalPayloadHash(frozenEnv),
 		outcome:                oc,
@@ -778,10 +851,41 @@ func freezeCoreResult(pendingID, eventID string, env visiblewrite.Envelope, res 
 	}
 }
 
+func enforceBaselineDeterministicWarnings(env visiblewrite.Envelope, req AsyncPublishRequest, baseline string) []string {
+	if req.mode != outboundcompose.ModeEnforce || req.Verbatim() || req.UserEdited() || req.intent == nil {
+		return nil
+	}
+	if env.Channel() != visiblewrite.ChannelIM || outboundcompose.IsDocSurface(*req.intent, env) {
+		return nil
+	}
+	if strings.TrimSpace(baseline) == "" {
+		return nil
+	}
+	if !reqHasExplicitIntent(req) {
+		if eligible, _ := outboundcompose.CheckEligibility(env, req.Verbatim(), req.UserEdited()); !eligible {
+			return nil
+		}
+	}
+	return outboundcompose.MissingRequiredRefWarnings(baseline, *req.intent)
+}
+
+// FallbackMissingRefWarnings returns deterministic missing-reference notice tokens for an eligible
+// enforce-mode IM request when composition falls through directly to the prepared baseline (such as
+// after a recoverable async reservation failure). Returns nil in ModeShadow, ModeOff, non-IM
+// surfaces, or verbatim/user-edited requests.
+func (c *Component) FallbackMissingRefWarnings(req AsyncPublishRequest) []string {
+	if c == nil {
+		return nil
+	}
+	prep := visiblewrite.PrepareEnvelope(req.envelope)
+	return enforceBaselineDeterministicWarnings(req.envelope, req, prep.BaselineBody())
+}
+
 type nodeWriteBypassAuditParams struct {
 	Command          string               `json:"command"`
 	Method           string               `json:"method"`
 	Path             string               `json:"path"`
+	DocRef           string               `json:"doc_ref"`
 	LetThrough       proto.LarkLetThrough `json:"let_through"`
 	OutboundActionID string               `json:"outbound_action_id"`
 }
@@ -812,7 +916,17 @@ func (c *Component) RecordNodeWriteBypassAudit(rawParams json.RawMessage) (recor
 		return false, ""
 	}
 	if aid := outboundvoice.NormalizeOutboundEventID(p.OutboundActionID); aid != "" {
-		if c.actionLedger.ClaimCLIObserve(aid, channel == "doc", func(recCh string) bool {
+		var targetHash string
+		if channel == "doc" {
+			docRef := p.DocRef
+			if docRef == "" {
+				if extracted, _, _, isComment, found := extractNodeLarkDocEvent(rawParams); found && !isComment {
+					docRef = extracted
+				}
+			}
+			targetHash = hashDocTargetForClaim(docRef)
+		}
+		if c.actionLedger.ClaimCLIObserveTarget(aid, channel == "doc", targetHash, func(recCh string) bool {
 			return actionReceiptChannelMatches(recCh, channel)
 		}) {
 			return false, aid
@@ -820,6 +934,21 @@ func (c *Component) RecordNodeWriteBypassAudit(rawParams json.RawMessage) (recor
 	}
 	bypassID := c.actionLedger.RecordUncoveredBypass("", channel, "bash_cli", outboundreceipt.AudienceExternalHuman, "", "")
 	return true, bypassID
+}
+
+// hashDocTargetForClaim produces a zero-PII normalized target hash for doc action_id binding.
+// Legacy /docs/ and modern /docx/ aliases fold onto one canonical feishu:docx/<tok> namespace so
+// mixed URL/flag/API block writes for the same document share one hash. Wiki node URLs/keys are
+// excluded because a wiki node token differs from its underlying docx token.
+func hashDocTargetForClaim(raw string) string {
+	key := normalizeRouteDocRef(raw, "docx")
+	if key == "" || strings.HasPrefix(key, "feishu:wiki/") {
+		return ""
+	}
+	if tok, ok := strings.CutPrefix(key, "feishu:docs/"); ok {
+		key = "feishu:docx/" + tok
+	}
+	return HashDocKey32(key)
 }
 
 func classifyNodeObserveBypassChannel(command, method, rawPath string) (string, bool) {

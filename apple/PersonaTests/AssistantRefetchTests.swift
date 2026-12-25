@@ -71,6 +71,9 @@ private final class PushedHub {
     var holdNext = false
     /// The next read fails, as offline or with a 5xx.
     var failNext = false
+    /// A read sent the tag of the list as it is answers 304 (no rows), as the hub does.
+    var answers304 = false
+    private(set) var notModified = 0
     private var held: CheckedContinuation<Void, Never>?
 
     func release() {
@@ -79,7 +82,7 @@ private final class PushedHub {
     }
 
     /// The list as it was when the read began.
-    func read(_: APIClient, _: String?) async throws -> TodosPage {
+    func read(_: APIClient, _ sent: String?) async throws -> TodosPage {
         listReads += 1
         let v = version
         if failNext {
@@ -92,6 +95,10 @@ private final class PushedHub {
             await withCheckedContinuation { held = $0 }
         } else {
             await Task.yield() // a read takes a moment
+        }
+        if answers304, sent == "e\(v)" {
+            notModified += 1
+            return TodosPage(list: nil, etag: "e\(v)", revision: tagged ? "r\(v)" : nil)
         }
         return TodosPage(list: [TodoItem(id: "v\(v)", title: "Version \(v)")], etag: "e\(v)", revision: tagged ? "r\(v)" : nil)
     }
@@ -109,7 +116,7 @@ private final class PushedHub {
 @MainActor
 struct AssistantRefetchTests {
     private func store(_ hub: PushedHub, clock: PushClock? = nil, revision: Bool = false,
-                       shown: @escaping @MainActor () -> Bool = { true }) -> TodoStore {
+                       shown: @escaping @MainActor () -> Bool = { true }, openReads: TodoStore.OpenReads = TodoStore.OpenReads()) -> TodoStore {
         var pushes = TodoStore.Pushes(cooldown: .seconds(10), ownerFloor: .seconds(2), hiddenWait: .seconds(30), revisionListed: { revision },
                                       shown: shown, revision: { try await hub.revision($0, $1) })
         if let clock {
@@ -118,7 +125,7 @@ struct AssistantRefetchTests {
             pushes.now = { start + clock.now }
         }
         return TodoStore(cachedTodos: [], cacheWriter: nil, hubListChanged: {}, read: { try await hub.read($0, $1) },
-                         pushes: pushes)
+                         pushes: pushes, openReads: openReads)
     }
 
     /// Waits until the pushed reads' loop waits out its cooldown, or is done.
@@ -711,3 +718,210 @@ struct DirectionTreeRereadTests {
         #expect(hub.sent("GET", "/api/v1/assistant").count == settled + 2, "a new direction is read for, once")
     }
 }
+
+/// The event socket the open reads ask about (`TodoStore.OpenReads.connection`): its connection while it is connected.
+@MainActor
+private final class Socket { var connection: Int? = 1 }
+
+/// Opening a Persona conversation reads the task list only when it may be stale (#41256): it is the hub's list, and the
+/// connected event socket's pushes keep it current. Each opening goes through `TasksStore.load`, as `ChatView` does.
+@Suite(.serialized)
+@MainActor
+struct TaskListOpenReadTests {
+    private func rig(clock: PushClock, hub: PushedHub, socket: Socket) -> (TodoStore, TasksStore) {
+        var pushes = TodoStore.Pushes(cooldown: .seconds(10), ownerFloor: .seconds(2), hiddenWait: .seconds(30), revisionListed: { false },
+                                      shown: { true }, revision: { try await hub.revision($0, $1) })
+        let start = ContinuousClock.now
+        pushes.sleep = { try await clock.sleep($0) }
+        pushes.now = { start + clock.now }
+        let todos = TodoStore(cachedTodos: [], cacheWriter: nil, hubListChanged: {}, read: { try await hub.read($0, $1) },
+                              pushes: pushes, openReads: TodoStore.OpenReads(connection: { socket.connection }))
+        return (todos, TasksStore(todoStore: todos, toast: { _ in }))
+    }
+
+    /// Opens conversations, a new one each time as switching does, and waits for what each read.
+    @MainActor private final class Opener {
+        private var opened = 0
+        func callAsFunction(_ tasks: TasksStore, _ todos: TodoStore, api: APIClient) async throws {
+            opened += 1
+            tasks.load("conversation-\(opened)", api: api)
+            for _ in 0..<40 { await Task.yield() }
+            try await waitForRefreshTest { !todos.loading }
+        }
+    }
+
+    @Test func aSecondOpeningWithinThirtySecondsDoesNotRead() async throws {
+        let hub = PushedHub(), clock = PushClock(), socket = Socket(), open = Opener()
+        let (todos, tasks) = rig(clock: clock, hub: hub, socket: socket)
+        defer { todos.forget() }
+        let api = FakeHub().client
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 1, "the first opening on this connection reads")
+        clock.tick(.seconds(5))
+        try await open(tasks, todos, api: api)
+        clock.tick(.seconds(20))
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 1, "within 30 s: the pushes keep it current")
+        clock.tick(.seconds(6))
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 2, "31 s after the last read")
+    }
+
+    /// A push whose read is still out when a change is made here (a rename: the store takes the write's reply and reads
+    /// nothing after it) has that read's answer thrown away: the push is read again, so what it said is not lost.
+    @Test func aPushedReadThrownAwayByAChangeHereIsReadAgain() async throws {
+        let hub = PushedHub(), fake = FakeHub()
+        fake.on("PATCH", "/api/v1/todos/v1", json: #"{"todo":{"id":"v1","title":"renamed"}}"#)
+        let todos = TodoStore(cachedTodos: [], cacheWriter: nil, hubListChanged: {}, read: { try await hub.read($0, $1) },
+                              pushes: .immediate)
+        defer { todos.forget() }
+        hub.version = 1
+        todos.pushed(api: fake.client)
+        await todos.pushesSettled()
+        #expect(todos.todos.map(\.id) == ["v1"])
+        hub.version = 2
+        hub.holdNext = true
+        todos.pushed(api: fake.client)
+        try await waitForRefreshTest { todos.loading }
+        _ = try await todos.update(id: "v1", title: "renamed", api: fake.client)
+        hub.release()
+        await todos.pushesSettled()
+        #expect(hub.listReads == 3, "the push's read again")
+        #expect(todos.todos.map(\.id) == ["v2"], "what the push said landed")
+    }
+
+    /// A write's confirmation read, begun after the change and after the push, lands with what the push said: the push
+    /// whose read was thrown away is not read a third time.
+    @Test func aConfirmationThatLandedAfterTheThrownReadCoversThePush() async throws {
+        let hub = PushedHub(), fake = FakeHub()
+        let todos = TodoStore(cachedTodos: [], cacheWriter: nil, hubListChanged: {}, read: { try await hub.read($0, $1) },
+                              pushes: .immediate)
+        defer { todos.forget() }
+        hub.version = 1
+        todos.pushed(api: fake.client)
+        await todos.pushesSettled()
+        hub.version = 2
+        hub.holdNext = true
+        todos.pushed(api: fake.client)
+        try await waitForRefreshTest { todos.loading }
+        let write = Task { try await todos.applyConfirmed(TodoItem(id: "v1", title: "renamed"), api: fake.client) }
+        for _ in 0..<50 { await Task.yield() }
+        hub.release()
+        try await write.value
+        await todos.pushesSettled()
+        #expect(hub.listReads == 3, "the first push, the thrown read and the confirmation; no read again")
+        #expect(todos.todos.map(\.id) == ["v2"])
+    }
+
+    /// Switching conversations, most answers are 304: one counts as answered as much as a list does.
+    @Test func anOpeningWithinThirtySecondsOfA304DoesNotRead() async throws {
+        let hub = PushedHub(), clock = PushClock(), socket = Socket(), open = Opener()
+        hub.answers304 = true
+        let (todos, tasks) = rig(clock: clock, hub: hub, socket: socket)
+        defer { todos.forget() }
+        let api = FakeHub().client
+        try await open(tasks, todos, api: api)
+        clock.tick(.seconds(31))
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 2 && hub.notModified == 1, "31 s on: read again, and the hub answered 304")
+        clock.tick(.seconds(5))
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 2, "within 30 s of the 304")
+    }
+
+    @Test func anOpeningReadsWhileTheSocketIsDownAfterAReconnectAndAfterComingBack() async throws {
+        let hub = PushedHub(), clock = PushClock(), socket = Socket(), open = Opener()
+        let (todos, tasks) = rig(clock: clock, hub: hub, socket: socket)
+        defer { todos.forget() }
+        let api = FakeHub().client
+        try await open(tasks, todos, api: api)
+        socket.connection = nil
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 2, "the socket is down")
+        socket.connection = 2
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 3, "the first opening after a reconnect")
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 3)
+        todos.cameToFront()
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 4, "the first opening after coming back to the front")
+    }
+
+    /// The socket reconnects between two openings and no read lands in between (a resumed reconnect reads nothing): the
+    /// first opening on the new connection reads. So does one through another account's client.
+    @Test func anOpeningReadsOnANewConnectionAndForAnotherAccount() async throws {
+        let hub = PushedHub(), clock = PushClock(), socket = Socket(), open = Opener()
+        let (todos, tasks) = rig(clock: clock, hub: hub, socket: socket)
+        defer { todos.forget() }
+        let api = FakeHub().client
+        try await open(tasks, todos, api: api)
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 1)
+        socket.connection = 2
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 2, "the first opening on the new connection")
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 2)
+        var other = api
+        other.config.token = "another-account"
+        try await open(tasks, todos, api: other)
+        #expect(hub.listReads == 3, "another account's client")
+    }
+
+    @Test func anOpeningDoesNotShortenThePushCooldown() async throws {
+        let hub = PushedHub(), clock = PushClock(), socket = Socket(), open = Opener()
+        let (todos, tasks) = rig(clock: clock, hub: hub, socket: socket)
+        defer { todos.forget() }
+        let api = FakeHub().client
+        hub.version = 1
+        todos.pushed(api: api) // a pushed read at 0
+        try await waitForRefreshTest { !todos.loading && !todos.pushing }
+        clock.tick(.seconds(2))
+        try await open(tasks, todos, api: api) // the first opening reads, at 2
+        #expect(hub.listReads == 2)
+        clock.tick(.seconds(1))
+        hub.version = 2
+        todos.pushed(api: api) // at 3: waits for the cooldown since the pushed read at 0, to 10
+        try await waitForRefreshTest { clock.sleeping == 1 }
+        #expect(clock.naps.last == .seconds(7), "the cooldown, not the 2 s after the owner's own read")
+        #expect(hub.listReads == 2)
+        clock.tick(.seconds(7))
+        await todos.pushesSettled()
+        #expect(hub.listReads == 3)
+        #expect(todos.todos.map(\.id) == ["v2"])
+    }
+
+    @Test func anOpeningAfterAFailedReadReads() async throws {
+        let hub = PushedHub(), clock = PushClock(), socket = Socket(), open = Opener()
+        let (todos, tasks) = rig(clock: clock, hub: hub, socket: socket)
+        defer { todos.forget() }
+        let api = FakeHub().client
+        try await open(tasks, todos, api: api)
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 1)
+        hub.failNext = true
+        todos.pushed(api: api)
+        try await waitForRefreshTest { !todos.loading && !todos.pushing }
+        #expect(hub.listReads == 2, "the pushed read failed")
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 3, "an opening after a failed read reads")
+    }
+
+    @Test func anOpeningFromANotificationReads() async throws {
+        let hub = PushedHub(), clock = PushClock(), socket = Socket(), open = Opener()
+        let (todos, tasks) = rig(clock: clock, hub: hub, socket: socket)
+        defer { todos.forget() }
+        let api = FakeHub().client
+        try await open(tasks, todos, api: api)
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 1)
+        todos.openedFromOutside()
+        clock.tick(.seconds(2))
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 2, "the person came for what just appeared")
+        try await open(tasks, todos, api: api)
+        #expect(hub.listReads == 2, "once")
+    }
+}
+

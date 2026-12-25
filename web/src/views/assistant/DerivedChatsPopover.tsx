@@ -12,6 +12,7 @@ import {
   TODO_RELATED_CONVERSATION_FEATURE,
 } from "../../features/tasks/closed-history";
 import { errorText } from "../../lib/api";
+import { sessionRowKey } from "../../lib/child-sessions";
 import { t } from "../../i18n";
 import { conversationPage, spacePage } from "../../lib/conversation-page";
 import { conversationTitle } from "../../lib/conversations";
@@ -75,7 +76,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
   anchor: HTMLElement | null;
   target: DerivedPopoverTarget;
   conversations: Session[];
-  /** Currently open route key (`s:<mid>/<sid>`, `session:<mid>/<sid>`, or `j:<sid>`), drawn lit. */
+  /** Currently open route key (`sessionRowKey`, its `session:` form, or `j:<sid>`), drawn lit. */
   activeKey: string;
   /** Auto-close after a short debounce once a mouse pointer leaves both anchor and panel. */
   closeOnPointerLeave?: boolean;
@@ -367,7 +368,8 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
   const renderWorkerRow = (item: RelatedSession) => {
     const i = indexByKey.get(`w:${item.key}`) ?? -1;
     const to = workerRoute(item);
-    const current = activeKey === `s:${item.key}` || activeKey === `session:${item.key}` || activeKey === `j:${item.sid}`;
+    const rowKey = sessionRowKey(item.mid, item.sid);
+    const current = activeKey === rowKey || activeKey === `session:${rowKey.slice(2)}` || activeKey === `j:${item.sid}`;
     const machine = item.machineName || t("session-relations.unknown_machine");
     const statusText = item.state === "needs_you"
       ? t("assistant-history.derived_status_needs")

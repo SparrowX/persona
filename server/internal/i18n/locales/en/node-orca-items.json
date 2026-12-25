@@ -1,0 +1,7 @@
+{
+  "message": "Item {number} “{title}”:",
+  "not_running": "The bot didn’t get your last answer, because Orca wasn’t running on that computer.",
+  "no_chat": "The bot didn’t get your last answer, because Persona couldn’t find an open chat of the bot in Orca.",
+  "refused": "The bot didn’t get your last answer. Orca turned it down: {detail}",
+  "unknown": "It’s not clear whether the bot got your last answer. Check its chat before you answer again."
+}

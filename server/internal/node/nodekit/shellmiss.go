@@ -2,6 +2,7 @@ package nodekit
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/host"
@@ -103,6 +104,9 @@ func MissingFrom(launcher string, lines []string, notFound bool) string {
 			return proto.CodeClaudeMissing
 		}
 	}
+	if _, ok := LocalProgramMissing(launcher, lines); ok {
+		return proto.CodeLauncherMissing
+	}
 	code, other := "", false
 	for _, l := range lines {
 		word := ""
@@ -132,4 +136,33 @@ func MissingFrom(launcher string, lines []string, notFound bool) string {
 		return proto.CodeClaudeMissing
 	}
 	return proto.CodeLauncherMissing
+}
+
+// localProgramMark is in the line `personad launch` prints when a local launcher's program is not there or cannot be
+// run (proto.ManagedLauncher.Local).
+const localProgramMark = ": cannot run its program "
+
+// LocalProgramLine is that line for launcher, whose registered program failed with err.
+func LocalProgramLine(launcher, program string, err error) string {
+	return "personad launch " + launcher + localProgramMark + strconv.Quote(program) + ": " + err.Error()
+}
+
+// LocalProgramMissing reads LocalProgramLine for launcher among lines: the program it could not run.
+func LocalProgramMissing(launcher string, lines []string) (program string, ok bool) {
+	if launcher == "" {
+		return "", false
+	}
+	for _, l := range lines {
+		_, rest, found := strings.Cut(l, "personad launch "+launcher+localProgramMark)
+		if !found {
+			continue
+		}
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return "", true // the terminal wrapped or cut it: still that line
+		}
+		program, _ = strconv.Unquote(quoted)
+		return program, true
+	}
+	return "", false
 }

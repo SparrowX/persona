@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,6 +39,11 @@ func (c *Component) Recover(ctx context.Context, machine string, sess proto.Sess
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
+	cfg := c.emptyNudgeSettings(ctx)
+	if !cfg.Enabled() {
+		return // the owner switched automatic empty-turn nudges off: the web Retry row stays the recovery path
+	}
+
 	var page struct {
 		Items   []proto.Item `json:"items"`
 		HasMore *bool        `json:"has_more"`
@@ -47,88 +53,150 @@ func (c *Component) Recover(ctx context.Context, machine string, sess proto.Sess
 	}, &page); err != nil {
 		return
 	}
-	owner, reply, retried, ok := missingReplyExchange(page.Items)
-	if !ok || (owner.ClientMsgID == "" && (page.HasMore == nil || *page.HasMore)) || !missingFinalReply(reply) {
+	episode, ok := missingReplyEpisodeOf(page.Items)
+	if !ok || (episode.owner.ClientMsgID == "" && (page.HasMore == nil || *page.HasMore)) || !missingFinalReply(episode.tail) {
 		return
 	}
-	if !retried && sess.TurnError != "" {
+	// A silent supervision finish legitimately ends the round quietly (#34570); never nudge it. The exchange
+	// already rejects sourced/background inputs, but this explicit disposition covers a finish inside the page.
+	if transcript.CompletedSilentSupervisionRound(page.Items) {
 		return
 	}
 	if c.host.HeldBy(ctx, machine, sid) != nil {
 		return
 	}
 
-	id := fmt.Sprintf("assistant-reply-%x", sha256.Sum256([]byte(machine+"\x00"+sid+"\x00"+owner.ID)))
 	lang := c.host.Lang(ctx)
-	if !retried {
-		// A second completion event can arrive before the follow-up reaches the transcript.
-		if !c.claimMissingReply(ctx, machine, sid, owner) {
-			return
+	if sess.TurnError != "" {
+		// An errored turn is never nudged, at any attempt. The first owner failure keeps its existing error card; once a
+		// nudge is durable and that follow-up itself errored with no text, persist the manual-retry notice instead of
+		// spending another model call up to the cap. Stopped turns are already excluded above.
+		if episode.nudges > 0 {
+			c.writeExhaustedNotice(ctx, machine, sid, episode.owner, lang)
 		}
-		params, err := c.host.SendParams(ctx, assistantwire.SendParams{MachineID: machine, SessionID: sid, Params: map[string]any{
-			"session_id": sid,
-			"text":       prompts.RenderAssistantAnswerAgain(prompts.AssistantAnswerAgain{Language: lang.Name()}),
-		}})
-		if err == nil {
-			if !c.replyInputCurrent(ctx, machine, sid, owner) {
-				return
-			}
-			params["client_msg_id"] = id
-			params["answer_again_after"] = page.Items[len(page.Items)-1].ID
-			err = c.host.Call(ctx, machine, assistantwire.DeviceAssistantAnswerAgain, params, nil)
-		}
-		if err == nil {
-			c.host.Logf("assistant %s: asked for a missing reply again", textfmt.Short(sid))
-			return
-		}
-		var refused *rpc.Error
-		if errors.As(err, &refused) && refused.Code == assistantwire.CodeAnswerAgainChanged {
-			return // a newer message, Stop or work in progress won the race
-		}
-		c.host.Logf("assistant %s: could not ask for the missing reply again", textfmt.Short(sid))
+		return
 	}
-	// Keep the notice if the client reloads. Its ID also covers an uncertain send
-	// that arrived and later ended without an answer.
+	// Every nudge is a distinct, deterministic attempt: the hub's send-once claim and the node tail guard make a
+	// duplicated completion or manager failover deliver at most once per attempt, while a genuinely new empty nudge
+	// turn advances the count. The count is the number of answer_again markers already durable in the transcript.
+	if episode.nudges >= cfg.MaxAttempts() {
+		c.writeExhaustedNotice(ctx, machine, sid, episode.owner, lang)
+		return
+	}
+	attempt := episode.nudges + 1
+	id := emptyNudgeID(machine, sid, episode.owner.ID, attempt)
+	// A second completion event for the same attempt can arrive before the nudge reaches the transcript.
+	if !c.claimMissingReplyAttempt(ctx, machine, sid, episode.owner, attempt) {
+		return
+	}
+	params, err := c.host.SendParams(ctx, assistantwire.SendParams{MachineID: machine, SessionID: sid, Params: map[string]any{
+		"session_id": sid,
+		"text":       prompts.RenderAssistantAnswerAgain(prompts.AssistantAnswerAgain{Language: lang.Name()}),
+	}})
+	if err == nil {
+		if !c.replyInputCurrent(ctx, machine, sid, episode.owner) {
+			return
+		}
+		params["client_msg_id"] = id
+		params["answer_again_after"] = page.Items[len(page.Items)-1].ID
+		err = c.host.Call(ctx, machine, assistantwire.DeviceAssistantAnswerAgain, params, nil)
+	}
+	if err == nil {
+		c.host.Logf("assistant %s: asked for a missing reply again (%d/%d)", textfmt.Short(sid), attempt, cfg.MaxAttempts())
+		return
+	}
+	var refused *rpc.Error
+	if errors.As(err, &refused) && refused.Code == assistantwire.CodeAnswerAgainChanged {
+		return // a newer message, Stop or work in progress won the race
+	}
+	c.host.Logf("assistant %s: could not ask for the missing reply again: %v", textfmt.Short(sid), err)
+	// A delivery failure converges to the manual Retry notice rather than burning the remaining model nudges on an
+	// unreachable runtime. The notice id stays stable per original owner turn so reloads do not duplicate it.
+	c.writeExhaustedNotice(ctx, machine, sid, episode.owner, lang)
+}
+
+// writeExhaustedNotice records the one manual-retry notice for an owner turn whose automatic nudges are spent or
+// could not be delivered. Its id covers the whole episode (not one attempt) so a client reload shows one line.
+func (c *Component) writeExhaustedNotice(ctx context.Context, machine, sid string, owner proto.Item, lang i18n.Lang) {
+	id := fmt.Sprintf("assistant-reply-%x", sha256.Sum256([]byte(machine+"\x00"+sid+"\x00"+owner.ID)))
 	text := i18n.T(lang, "injected.answer_again_failed")
 	writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer writeCancel()
 	if !c.replyInputCurrent(writeCtx, machine, sid, owner) {
 		return
 	}
-	if _, err := c.host.AppendFeedOnce(writeCtx, id, sid, assistantwire.FeedNotice, "", assistantwire.FeedNoticeBody{Text: text}); err != nil {
+	if _, err := c.host.AppendFeedOnce(writeCtx, id, sid, assistantwire.FeedNotice, owner.ID, assistantwire.FeedNoticeBody{
+		Text:                text,
+		EmptyNudgeExhausted: true,
+		OwnerItemID:         assistantwire.ConversationItemID(owner.ID),
+	}); err != nil {
 		c.host.Logf("assistant %s: could not record the missing reply notice", textfmt.Short(sid))
 	}
 }
 
+// emptyNudgeID is the deterministic send-once id for one attempt of one owner turn.
+func emptyNudgeID(machine, sid, ownerID string, attempt int) string {
+	sum := sha256.Sum256([]byte(machine + "\x00" + sid + "\x00" + ownerID + "\x00" + strconv.Itoa(attempt)))
+	return fmt.Sprintf("assistant-reply-%x-n%d", sum[:12], attempt)
+}
+
+// missingReplyEpisode is one owner turn plus every Persona answer_again nudge already durable in its page.
+type missingReplyEpisode struct {
+	owner  proto.Item
+	tail   []proto.Item // output after the last nudge (or after the owner when there is no nudge)
+	nudges int          // number of answer_again markers in the exchange
+}
+
 // missingReplyExchange returns the owner input and the output after it (or after Persona's follow-up).
 // The node pages from the last user prompt, including subsequent automated inputs and wake boundaries.
+// It is the one-nudge view of missingReplyEpisode.
 func missingReplyExchange(items []proto.Item) (owner proto.Item, reply []proto.Item, retried, ok bool) {
+	ep, ok := missingReplyEpisodeOf(items)
+	if !ok {
+		return proto.Item{}, nil, false, false
+	}
+	return ep.owner, ep.tail, ep.nudges > 0, true
+}
+
+// missingReplyEpisodeOf parses the paged turn. Every Persona answer_again marker between the owner and the tail
+// counts as one consumed nudge; any other ordinary user input, queue marker, wake boundary or sourced message makes
+// the attribution ambiguous and rejects the episode.
+func missingReplyEpisodeOf(items []proto.Item) (missingReplyEpisode, bool) {
+	var ep missingReplyEpisode
 	if len(items) == 0 || len(items) >= sharedelegation.HandoffTurnMost {
-		return owner, nil, false, false
+		return ep, false
 	}
-	owner = items[0]
+	ep.owner = items[0]
+	owner := ep.owner
 	if msg, user := conversationhistory.Message(owner); !user || msg.Role != "user" || owner.ID == "" || owner.Queued || owner.Wake {
-		return owner, nil, false, false
+		return ep, false
 	}
-	reply = items[1:]
-	for i, it := range items[1:] {
+	ep.tail = items[1:]
+	lastNudgeAt := -1
+	for idx := 1; idx < len(items); idx++ {
+		it := items[idx]
 		if it.Wake {
-			return owner, nil, false, false
+			return ep, false
 		}
 		if it.Role != "user" || it.ToolUseID != "" || (it.Kind != proto.KindText && it.Kind != proto.KindImage) || it.Seq == owner.Seq {
 			continue
 		}
-		// Only the generated follow-up may be part of this exchange. An ordinary second input,
+		// A generated follow-up is the only automated user line allowed in the exchange. An ordinary second input,
 		// even if queued in the same turn, makes its attribution ambiguous.
-		if retried || it.Queued || it.ClientMsgID != "" || it.From != "" || prompts.ItemSource(it) != nil {
-			return owner, nil, false, false
+		if it.Queued || it.ClientMsgID != "" || it.From != "" || prompts.ItemSource(it) != nil {
+			return ep, false
 		}
-		if in := prompts.ParseInjected(it.Text); in == nil || in.State != "answer_again" {
-			return owner, nil, false, false
+		in := prompts.ParseInjected(it.Text)
+		if in == nil || in.State != "answer_again" {
+			return ep, false
 		}
-		reply, retried = items[i+2:], true
+		ep.nudges++
+		lastNudgeAt = idx
 	}
-	return owner, reply, retried, true
+	if lastNudgeAt >= 0 {
+		ep.tail = items[lastNudgeAt+1:]
+	}
+	return ep, true
 }
 
 func missingFinalReply(items []proto.Item) bool {

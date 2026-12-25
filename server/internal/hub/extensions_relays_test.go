@@ -873,11 +873,8 @@ func TestExtensionRelayClientCancelIs499AndRevocationStays502(t *testing.T) {
 		<-r.Context().Done()
 	})
 
-	h, _, _ := relayTestHubVia(t, mux, nil)
-	const phoneTok = "relay-phone-cancel-tok"
-	h.store = &tokenStore{memStore: *newMemStore(), rows: map[string]db.DeviceToken{
-		hashToken(phoneTok): {ID: "dev-relay-1", Name: "Phone", Role: roleFull},
-	}, rev: map[string]bool{}}
+	h, _, srv := relayTestHubVia(t, mux, nil)
+	phoneID, phoneTok := relayDevice(t, srv, h.cfg.Token, "Phone", "phone")
 	routes := h.routes()
 
 	// 1. Client cancels its own request context -> 499.
@@ -921,7 +918,7 @@ func TestExtensionRelayClientCancelIs499AndRevocationStays502(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("revocation request did not reach extension handler")
 	}
-	if code, out := call(t, routes, "DELETE", "/api/v1/auth/tokens/dev-relay-1", h.cfg.Token, ""); code != http.StatusOK {
+	if code, out := call(t, routes, "DELETE", "/api/v1/auth/tokens/"+phoneID, h.cfg.Token, ""); code != http.StatusOK {
 		t.Fatalf("revoke token: %d %v", code, out)
 	}
 	select {

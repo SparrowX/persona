@@ -181,7 +181,7 @@
     <string name="assistant_settings_next_suggestions_caption">After a reply in a chat you have open, a small model suggests what you might send next, above the empty message box. Claude Code in a terminal keeps its own suggestions. Uses one extra model call per reply; the model is set under Model configuration › Next-message suggestions.</string>
     <string name="assistant_settings_supervise_header">Task follow-up</string>
     <string name="assistant_settings_supervise_own">Main chat supervises its own tasks</string>
-    <string name="assistant_settings_supervise_caption">When off, a background supervisor follows up the tasks the main chat hands out, so the main chat answers you first; turn it on to have the main chat follow them up itself.</string>
+    <string name="assistant_settings_supervise_caption">When off, a background supervisor follows up the tasks the main chat hands out, so the main chat answers you first; turn it on to have the main chat follow them up itself. The independent background model is used only by that standalone supervisor; the main chat, direction leads and other conversations keep their own model settings when they supervise tasks.</string>
     <string name="assistant_settings_terminals_header">Terminals</string>
     <string name="assistant_settings_close_ended_terminals">Close an Agent\'s terminal when it ends</string>
     <string name="assistant_settings_close_ended_terminals_caption">When an Agent Persona started is done, cancelled or quits, its terminal tab closes too. Busy Agents and terminals you opened yourself are never closed; the conversation is kept and can be resumed.</string>

@@ -100,8 +100,249 @@ function hasUnsafeRedirect(source: string): boolean {
   return false;
 }
 
-/** Tokenizes literal shell commands for presentation and proportional confirmation, allowing home-relative `~` paths
- *  and output-to-null/descriptor redirections while rejecting substitution, real-file redirection, and shell evaluation. */
+/** Collapse unquoted POSIX backslash-newline line continuations (`\\\r?\n`) by removing them directly
+ *  (matching POSIX/Bash tokenization, where `\\\n` joins adjacent word fragments without inserting whitespace),
+ *  while leaving quoted strings and other escape sequences untouched. Unterminated quotes return null (fail-closed).
+ *  Multiple consecutive backslashes before a newline (e.g. `\\` + `\n`, where the backslash is escaped rather
+ *  than continuing the line) are left intact so the tokenizer fails closed on ambiguous trailing escapes. */
+function foldUnquotedLineContinuations(source: string): string | null {
+  let out = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < source.length; ) {
+    const c = source[i];
+    if (quote === "'") {
+      out += c;
+      if (c === "'") quote = null;
+      i++;
+      continue;
+    }
+    if (quote === '"') {
+      if (c === "\\" && i + 1 < source.length) {
+        out += c + source[i + 1];
+        i += 2;
+        continue;
+      }
+      out += c;
+      if (c === '"') quote = null;
+      i++;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      out += c;
+      i++;
+      continue;
+    }
+    if (c === "\\") {
+      // Count consecutive backslashes; only a single unescaped `\` directly before `\n` or `\r\n` is removed.
+      let bs = 0;
+      while (i + bs < source.length && source[i + bs] === "\\") bs++;
+      const after = i + bs;
+      const isCR = source[after] === "\r" && source[after + 1] === "\n";
+      const isLF = source[after] === "\n";
+      if (bs === 1 && (isCR || isLF)) {
+        // POSIX line continuation removes `\` + newline directly so split words (e.g. `-del\\\nete` or `-\\\nD`)
+        // reassemble into the exact argv word Bash executes.
+        i = after + (isCR ? 2 : 1);
+        continue;
+      }
+      if (bs === 1 && after < source.length) {
+        out += c + source[after];
+        i += 2;
+        continue;
+      }
+      out += source.slice(i, after);
+      i = after;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return quote ? null : out;
+}
+
+/** Matches a strictly literal single-quoted `cat <<'EOF'\n...\nEOF\n` (or `<<-'EOF'`) command substitution
+ *  starting at `start` in `source` (either `"$(cat <<'EOF'...)"` or `$(cat <<'EOF'...)`).
+ *  Returns the unquoted literal message and the index immediately after the closing quote/paren, or null if
+ *  the construct is anything other than a pure single-quoted literal heredoc. */
+function matchLiteralCatHeredoc(source: string, start: number): { value: string; end: number } | null {
+  let pos = start;
+  const doubleQuoted = source[pos] === '"';
+  if (doubleQuoted) pos++;
+  if (!source.startsWith("$(", pos)) return null;
+  pos += 2;
+  while (pos < source.length && (source[pos] === " " || source[pos] === "\t")) pos++;
+  if (!source.startsWith("cat", pos)) return null;
+  pos += 3;
+  if (pos >= source.length || (source[pos] !== " " && source[pos] !== "\t" && source[pos] !== "<")) return null;
+  while (pos < source.length && (source[pos] === " " || source[pos] === "\t")) pos++;
+  if (!source.startsWith("<<", pos)) return null;
+  pos += 2;
+  const stripTabs = source[pos] === "-";
+  if (stripTabs) pos++;
+  while (pos < source.length && (source[pos] === " " || source[pos] === "\t")) pos++;
+  if (source[pos] !== "'") return null;
+  const delimEnd = source.indexOf("'", pos + 1);
+  if (delimEnd === -1) return null;
+  const delim = source.slice(pos + 1, delimEnd);
+  if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(delim)) return null;
+  pos = delimEnd + 1;
+  // Nothing else (no extra redirects, pipes, flags, or commands) may appear on the `cat <<'EOF'` line.
+  while (pos < source.length && (source[pos] === " " || source[pos] === "\t")) pos++;
+  if (source[pos] === "\r") pos++;
+  if (source[pos] !== "\n") return null;
+  pos++;
+
+  const lines: string[] = [];
+  let closed = false;
+  while (pos <= source.length) {
+    const nl = source.indexOf("\n", pos);
+    const lineEnd = nl === -1 ? source.length : nl;
+    let line = source.slice(pos, lineEnd);
+    if (line.endsWith("\r")) line = line.slice(0, -1);
+    const trimmed = stripTabs ? line.replace(/^\t+/, "") : line;
+    if (trimmed === delim) {
+      closed = true;
+      pos = nl === -1 ? source.length : nl + 1;
+      break;
+    }
+    if (nl === -1) break;
+    lines.push(line);
+    pos = nl + 1;
+  }
+  if (!closed) return null;
+  while (pos < source.length && (source[pos] === " " || source[pos] === "\t" || source[pos] === "\r" || source[pos] === "\n")) pos++;
+  if (source[pos] !== ")") return null;
+  pos++;
+  if (doubleQuoted) {
+    if (source[pos] !== '"') return null;
+    pos++;
+  }
+  // Must terminate at end of source or a shell separator so no trailing expansion or redirection glues on.
+  if (pos < source.length && !/^[ \t\r\n;|&]/.test(source[pos])) return null;
+  return { value: lines.join("\n"), end: pos };
+}
+
+const BENIGN_GIT_CONFIG_KEYS = new Set([
+  "http.proxy", "https.proxy", "http.sslverify", "core.quotepath", "color.ui",
+  "user.name", "user.email", "commit.gpgsign", "tag.gpgsign", "fetch.prune",
+]);
+
+function isBenignGitConfigOverride(value: string): boolean {
+  const eq = value.indexOf("=");
+  if (eq === -1) return false;
+  return BENIGN_GIT_CONFIG_KEYS.has(value.slice(0, eq).trim().toLowerCase());
+}
+
+/** Skips leading git `-C <dir>` and benign `-c <key>=<val>` option pairs. Returns -1 on unsafe `-c`. */
+function gitSubcommandIndex(args: string[]): number {
+  let i = 0;
+  while ((args[i] === "-C" || args[i] === "-c") && i + 1 < args.length) {
+    if (args[i] === "-c" && !isBenignGitConfigOverride(args[i + 1])) return -1;
+    i += 2;
+  }
+  return i;
+}
+
+/** Reports whether the current in-progress command words represent `git ... commit` (with optional `-C <dir>`
+ *  or benign `-c <key>=<val>`) waiting for the `-m` / `--message` (or bundled `-am` / `-sm` / etc.) message argument. */
+function expectsGitCommitMessageArg(words: string[]): boolean {
+  if (words.length < 3 || basename(words[0]) !== "git") return false;
+  const sub = gitSubcommandIndex(words.slice(1));
+  if (sub < 0 || words[1 + sub] !== "commit") return false;
+  // Never treat arguments after `--` as message flags.
+  if (words.slice(2 + sub).includes("--")) return false;
+  const last = words[words.length - 1];
+  return last === "-m" || last === "--message" || /^-[asnvqe]+m$/.test(last);
+}
+
+/** Replaces strictly literal single-quoted heredoc message arguments on `git commit` (`-m "$(cat <<'EOF'...)"`
+ *  or `--message="$(cat <<'EOF'...)"`) with a safe placeholder token before redirect scanning and tokenization.
+ *  Every other `$(...)` or `<<` construct is left untouched so `hasUnsafeRedirect` and the tokenizer fail closed. */
+function replaceLiteralGitCommitHeredocs(source: string): string {
+  // Fast path: skip scanning if there is no `<<` at all.
+  if (!source.includes("<<")) return source;
+  // Walk command tokens lightly only to detect `git [-C <dir>] commit ... (-m|--message|-am) "$(cat <<'EOF'...)"`
+  // or `--message="$(cat <<'EOF'...)"` / `-m"$(cat <<'EOF'...)"`.
+  let out = "";
+  let words: string[] = [];
+  let i = 0;
+  while (i < source.length) {
+    const c = source[i];
+    if (c === " " || c === "\t") {
+      out += c;
+      i++;
+      continue;
+    }
+    if (c === ";" || c === "|" || c === "&" || c === "\n" || c === "\r") {
+      words = [];
+      out += c;
+      i++;
+      continue;
+    }
+    // Check standalone `"$(cat <<'EOF'...)"` or `$(cat <<'EOF'...)` directly after `git commit ... -m`.
+    if ((c === '"' || c === "$") && expectsGitCommitMessageArg(words)) {
+      const m = matchLiteralCatHeredoc(source, i);
+      if (m) {
+        out += "''";
+        words.push("");
+        i = m.end;
+        continue;
+      }
+    }
+    // Check prefixed `--message="$(cat <<'EOF'...)"` or `-m"$(cat <<'EOF'...)"` on `git commit`.
+    if (words.length >= 2 && basename(words[0]) === "git") {
+      const sub = gitSubcommandIndex(words.slice(1));
+      if (sub >= 0 && words[1 + sub] === "commit" && !words.slice(2 + sub).includes("--")) {
+        const prefix = source.startsWith("--message=", i) ? "--message=" : source.startsWith("-m", i) ? "-m" : "";
+        if (prefix && (source[i + prefix.length] === '"' || source[i + prefix.length] === "$")) {
+          const m = matchLiteralCatHeredoc(source, i + prefix.length);
+          if (m) {
+            out += prefix + "''";
+            words.push(prefix);
+            i = m.end;
+            continue;
+          }
+        }
+      }
+    }
+    // Consume one ordinary shell word (respecting single/double quotes and single-char escapes) verbatim.
+    const wordStart = i;
+    let wordVal = "";
+    let q: "'" | '"' | null = null;
+    while (i < source.length) {
+      const ch = source[i];
+      if (q === "'") {
+        if (ch === "'") { q = null; i++; continue; }
+        wordVal += ch; i++; continue;
+      }
+      if (q === '"') {
+        if (ch === "\\" && i + 1 < source.length) { wordVal += source[i + 1]; i += 2; continue; }
+        if (ch === '"') { q = null; i++; continue; }
+        wordVal += ch; i++; continue;
+      }
+      if (ch === "'" || ch === '"') { q = ch; i++; continue; }
+      if (ch === "\\" && i + 1 < source.length) { wordVal += source[i + 1]; i += 2; continue; }
+      if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === ";" || ch === "|" || ch === "&") break;
+      wordVal += ch; i++;
+    }
+    out += source.slice(wordStart, i);
+    words.push(wordVal);
+  }
+  return out;
+}
+
+/** Preprocesses a shell command string by folding unquoted POSIX backslash line continuations and replacing
+ *  strictly literal single-quoted `git commit` message heredocs before redirect scanning and tokenization. */
+function normalizeActionSource(source: string): string | null {
+  const folded = foldUnquotedLineContinuations(source);
+  if (folded === null) return null;
+  return replaceLiteralGitCommitHeredocs(folded);
+}
+
+/** Tokenizes literal shell commands for presentation and proportional confirmation, allowing home-relative `~` paths,
+ *  unquoted backslash line continuations, literal single-quoted `git commit` heredoc messages, and output-to-null /
+ *  descriptor redirections while rejecting arbitrary substitution, real-file redirection, and shell evaluation. */
 function literalActionCommands(source: string): string[][] | null {
   if (hasUnsafeRedirect(source)) return null;
   // The benign-redirection alternative consumes the whole construct (operator plus exact target) as one token so it can
@@ -148,12 +389,64 @@ export function approvalCommand(ix: Interaction): string | string[] | undefined 
   if (Array.isArray(value) && value.length && value.every(v => typeof v === "string")) return value;
 }
 
+function gitPushAction(flags: string[]): Action {
+  let afterDashDash = false;
+  let skipNext = false;
+  let deletesRef = false;
+  let forcesHistory = false;
+  for (const f of flags) {
+    if (skipNext) {
+      skipNext = false;
+      continue;
+    }
+    if (!afterDashDash) {
+      if (f === "--") {
+        afterDashDash = true;
+        continue;
+      }
+      if (f === "--exec" || f.startsWith("--exec=") || f === "--receive-pack" || f.startsWith("--receive-pack=")) {
+        return unknown;
+      }
+      if (f === "--delete" || f === "-d") {
+        deletesRef = true;
+        continue;
+      }
+      if (f === "--force" || f === "-f" || f === "--force-with-lease" || f.startsWith("--force-with-lease=") || f === "--force-if-includes") {
+        forcesHistory = true;
+        continue;
+      }
+      if (f.startsWith("-") && !f.startsWith("--")) {
+        if (f.slice(1).includes("d")) deletesRef = true;
+        if (f.slice(1).includes("f")) forcesHistory = true;
+        if (f === "-o") skipNext = true;
+        continue;
+      }
+      if (f === "--push-option" || f === "--repo") {
+        skipNext = true;
+        continue;
+      }
+      if (f.startsWith("-")) continue;
+    }
+    if (f.startsWith("+") && f.length > 1) {
+      if (f.slice(1).startsWith(":") && f !== "+:") deletesRef = true;
+      else forcesHistory = true;
+      continue;
+    }
+    if (f.startsWith(":") && f !== ":") {
+      deletesRef = true;
+    }
+  }
+  if (deletesRef) return effect("delete_files", "irreversible");
+  if (forcesHistory) return effect("push", "irreversible");
+  return effect("push", "push");
+}
+
 function gitAction(args: string[]): Action {
-  let index = 0;
-  while (args[index] === "-C" && args[index + 1]) index += 2;
+  const index = gitSubcommandIndex(args);
+  if (index < 0) return unknown;
   const [verb, ...flags] = args.slice(index);
   switch (verb) {
-    case "push": return effect("push", "push");
+    case "push": return gitPushAction(flags);
     case "send-email": return effect("send", "send");
     case "fetch": case "ls-remote": return remoteRead;
     case "pull": return effect("git_pull", "external");
@@ -268,7 +561,12 @@ function commandActions(ix: Interaction): Action[] {
   if (!command || ix.tool_input?.env || ix.tool_input?.shell) return [unknown];
   const wrapped = Array.isArray(command) && command.length === 3 && shells.includes(basename(command[0])) && /^-l?c$/.test(command[1]);
   const source = typeof command === "string" ? command : wrapped ? command[2] : undefined;
-  const commands = source === undefined ? [command as string[]] : literalActionCommands(source.trim());
+  const commands = source === undefined
+    ? [command as string[]]
+    : (() => {
+        const normalized = normalizeActionSource(source.trim());
+        return normalized === null ? null : literalActionCommands(normalized);
+      })();
   if (!commands?.length) return [unknown];
   const hasRemoteFetch = commands.some(([prog]) => ["curl", "wget"].includes(basename(prog)));
   const hasShellExec = commands.some(([prog]) => shells.includes(basename(prog)));
@@ -363,10 +661,10 @@ export function confirmationImpact(ix: Interaction): ApprovalImpact | null {
   if (ix.kind === "screen") return policyImpact;
   if (ix.kind !== "permission") return null;
   const action = approvalAction(ix);
-  if (policyImpact && DANGEROUS_CONFIRM_IMPACTS.has(policyImpact)) return policyImpact;
   if (action.impact !== "local_read" && action.impact !== "local_change" && DANGEROUS_CONFIRM_IMPACTS.has(action.impact)) {
     return action.impact;
   }
+  if (policyImpact && DANGEROUS_CONFIRM_IMPACTS.has(policyImpact)) return policyImpact;
   if (!policyImpact) return null;
   if (ix.gated_command && ix.gated_command.risk !== "read") return policyImpact;
   if (ix.fields?.length) return policyImpact;

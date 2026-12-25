@@ -762,3 +762,49 @@ func TestCheckView(t *testing.T) {
 		}
 	}
 }
+
+func TestSetBadgeSilentlyDropsDisabledFullUIContribution(t *testing.T) {
+	var logs []string
+	reg := extension.NewRegistry(t.TempDir(), nil, nil, 0)
+	manifest, err := extension.Parse([]byte(fmt.Sprintf(`{
+		"manifest_version": 1,
+		"id": "rsshub",
+		"name": "RSSHub",
+		"version": "0.2.3",
+		"engines": {"plugin_protocol": 1},
+		"runtime": {"command": {%q: "bin/rsshub"}},
+		"activation_events": ["on_startup"],
+		"contributes": {
+			"ui": [{"id": "feeds", "placement": "nav_page", "title": "Feeds"}]
+		}
+	}`, runtime.GOOS+"-"+runtime.GOARCH)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.AddStandardBuiltin(manifest, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	ext := reg.Get("rsshub")
+	if ext == nil {
+		t.Fatal("missing rsshub extension in registry")
+	}
+	ext.Full = manifest
+	ext.Manifest = &extension.Manifest{ID: "rsshub", Contributes: map[string]json.RawMessage{}}
+
+	ps := &extensions{
+		reg: reg,
+		logf: func(format string, args ...any) {
+			logs = append(logs, fmt.Sprintf(format, args...))
+		},
+	}
+
+	ps.setBadge("rsshub", json.RawMessage(`{"contribution":"feeds","text":"3","tone":"info"}`))
+	if len(logs) != 0 {
+		t.Fatalf("unexpected log for disabled UI contribution: %v", logs)
+	}
+
+	ps.setBadge("rsshub", json.RawMessage(`{"contribution":"ghost","text":"1","tone":"info"}`))
+	if len(logs) != 1 || !strings.Contains(logs[0], `ui.badge for "ghost", which it does not have: dropped`) {
+		t.Fatalf("expected warning log for unknown contribution, got: %v", logs)
+	}
+}

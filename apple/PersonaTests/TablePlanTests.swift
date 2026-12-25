@@ -1,4 +1,5 @@
 import Foundation
+import PersonaKit
 import MarkdownUI
 import SwiftUI
 import Testing
@@ -142,9 +143,66 @@ struct TablePlanTests {
         #expect(MarkdownTableText.rows("| a<br/>b | c<BR> |")[0] == ["a\nb", "c\n"])
     }
 
+    /// A file's icon stays with its name (#40074): the narrowest column has room for both.
+    /// In a chat every code span is in a link that copies it, and one that is a path in a link to it: as wide as the code alone.
+    @Test func codeInALinkIsMeasuredAsCode() {
+        for cell in ["`make test-all`", "见 `arr[0]` 和 `x`", "**`make`** 之后", "``a`b`` 好"] {
+            func table(_ cell: String) -> String { "| 命令 | 说明 |\n| --- | --- |\n| \(cell) | 说明 |" }
+            let plain = MarkdownTableText.measure(table(cell), fontSize: 17)
+            let chat = MarkdownTableText.measure(MarkdownContent(CodeCopyMarkdown.linked(table(cell))).renderMarkdown(), fontSize: 17)
+            #expect(chat.natural == plain.natural && chat.minimum == plain.minimum, "\(cell)")
+        }
+        // A link the reply wrote around code, brackets in its address too.
+        func written(_ cell: String) -> CGFloat { MarkdownTableText.measure(MarkdownContent("| t |\n| --- |\n| \(cell) |").renderMarkdown(), fontSize: 17).natural[0] }
+        #expect(written("[`src/illi.md`](https://e.com/a_(b)_c)") == written("`src/illi.md`"))
+        let path = PathMarkdown("| 文件 |\n| --- |\n| `/work/iiii.md` |")
+        #expect(MarkdownTableText.measure(path.linked { _ in true }.markdown, fontSize: 17).natural == MarkdownTableText.measure(path.source, fontSize: 17).natural)
+    }
+
+    @Test func anIconsRoomCountsWithItsName() {
+        func least(_ cell: String) -> CGFloat { MarkdownTableText.measure("| t |\n| --- |\n| 看 \(cell) |", fontSize: 15).minimum[0] }
+        let name = least("[notes.md](persona-path:/w/notes.md)"), withIcon = least("[\(PathMarkdown.mark)notes.md](persona-path:/w/notes.md)")
+        #expect(withIcon > name + 12)
+        // The first of a cell's line too: only the space behind a break is not drawn, not the icon's room.
+        func whole(_ cell: String) -> CGFloat { MarkdownTableText.measure("| t |\n| --- |\n| \(cell) |", fontSize: 15).natural[0] }
+        let file = "[\(PathMarkdown.mark)notes.md](persona-path:/w/notes.md)"
+        #expect(whole("a<br> \(file)") == whole(file) && whole("a<br>\(file)") == whole(file))
+    }
+
     @Test func rowsOfMarkdown() {
         let rows = MarkdownTableText.rows("| # | 事项 | 裁定 |\n| --- | :-: | ---: |\n| 1 | **小组件** | 见 [文档](https://x) 和 `a\\|b` |")
         #expect(rows == [["#", "事项", "裁定"], ["1", "小组件", "见 文档 和 a|b"]])
+    }
+
+    /// Valid GFM tables without outer pipes parse all columns and measure non-empty column widths instead of
+    /// collapsing to zero columns.
+    @Test func rowsAndMeasureSupportPipeLessGFMTables() {
+        let pipeLess = "Component | Owner | Status\n--- | :-: | ---:\nParser | Core | Ready\nPlanner | Layout | `a\\|b`"
+        #expect(MarkdownTableText.rows(pipeLess) == [
+            ["Component", "Owner", "Status"],
+            ["Parser", "Core", "Ready"],
+            ["Planner", "Layout", "a|b"],
+        ])
+        let measured = MarkdownTableText.measure(pipeLess, fontSize: 15)
+        #expect(measured.natural.count == 3)
+        #expect(measured.minimum.count == 3)
+        #expect(measured.alignments == [.leading, .center, .trailing])
+        #expect(measured.natural.allSatisfy { $0 > 0 })
+
+        // Mixed outer pipes (leading-only, trailing-only, and trailing empty cell).
+        #expect(MarkdownTableText.rows("| a | b\n| --- | ---\n| 1 | 2") == [["a", "b"], ["1", "2"]])
+        #expect(MarkdownTableText.rows("a | b |\n--- | --- |\n1 | 2 |") == [["a", "b"], ["1", "2"]])
+        #expect(MarkdownTableText.rows("| a | b |\n| --- | --- |\n| 1 | |") == [["a", "b"], ["1", ""]])
+    }
+
+    /// An empty column plan (0 columns) never produces a 1 pt clamped width equal to `chrome(columns: 0)`.
+    @Test func emptyPlanNeverClampsToOnePoint() {
+        let empty = TablePlan(minimum: [], maximum: [], scrolls: false)
+        #expect(FittedTable.fittedWidth(for: empty, chrome: TablePlan.chrome(columns: 0)) == nil)
+        let scrolling = TablePlan(minimum: [120, 120], maximum: [120, 120], scrolls: true)
+        #expect(FittedTable.fittedWidth(for: scrolling, chrome: TablePlan.chrome(columns: 2)) == nil)
+        let fitting = TablePlan(minimum: [80, 120], maximum: [80, 120], scrolls: false)
+        #expect(FittedTable.fittedWidth(for: fitting, chrome: TablePlan.chrome(columns: 2)) == 200 + TablePlan.chrome(columns: 2))
     }
 
     /// Each column's alignment from the delimiter row, as GFM reads it (#3863): `--:` trailing, `:-:` centered, `:--`

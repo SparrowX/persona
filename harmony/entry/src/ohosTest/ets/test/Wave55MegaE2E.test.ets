@@ -144,8 +144,7 @@ export default function wave55MegaE2ETests(): void {
         requiresProtocol2: true,
         extensionId: 'voice-ext',
         protocol: 2,
-        voiceStatus: 'voice_ready',
-        callsOfferPresent: true
+        voiceStatus: 'voice_ready'
       });
       expect(avail.kind).assertEqual('available');
       expect(avail.canStart).assertTrue();

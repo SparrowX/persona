@@ -213,12 +213,28 @@ export struct TodoWorkspacePage {
   private queuedRefresh: boolean = false;
   private openSerial: number = 0;
 
+  private resolveDerivedNavEnabled(): boolean {
+    return typeof this.model?.sidebarThreeColumnEnabled === 'function'
+      ? this.model.sidebarThreeColumnEnabled()
+      : isSidebarDerivedNavEnabled();
+  }
+
+  @Monitor('model.publicPlacementRead', 'model.legacySidebarDerivedNavServer')
+  onSidebarLayoutVariantUpdated(): void {
+    const next = this.resolveDerivedNavEnabled();
+    if (this.derivedNavEnabled !== next) {
+      this.derivedNavEnabled = next;
+      this.syncRowBindings();
+    }
+  }
+
   aboutToAppear(): void {
     this.pageAvailable = true;
-    this.derivedNavEnabled = isSidebarDerivedNavEnabled();
-    this.derivedNavUnsub = subscribeSidebarDerivedNav((enabled: boolean) => {
-      if (this.derivedNavEnabled !== enabled) {
-        this.derivedNavEnabled = enabled;
+    this.derivedNavEnabled = this.resolveDerivedNavEnabled();
+    this.derivedNavUnsub = subscribeSidebarDerivedNav(() => {
+      const next = this.resolveDerivedNavEnabled();
+      if (this.derivedNavEnabled !== next) {
+        this.derivedNavEnabled = next;
         this.syncRowBindings();
       }
     });
@@ -227,10 +243,10 @@ export struct TodoWorkspacePage {
       const scope = this.model.scope();
       this.model.captureView(SIDEBAR_DERIVED_NAV_STORAGE_KEY).read().then((raw: string) => {
         if (!this.pageAvailable || !this.model.owns(gen, scope)) return;
-        const enabled = parseSidebarDerivedNavEnabled(raw);
-        setSidebarDerivedNavEnabled(enabled);
-        if (this.derivedNavEnabled !== enabled) {
-          this.derivedNavEnabled = enabled;
+        setSidebarDerivedNavEnabled(parseSidebarDerivedNavEnabled(raw));
+        const next = this.resolveDerivedNavEnabled();
+        if (this.derivedNavEnabled !== next) {
+          this.derivedNavEnabled = next;
           this.syncRowBindings();
         }
       }).catch(() => {});

@@ -12,6 +12,7 @@ import (
 func CloneConfig(c proto.CodexConfig) proto.CodexConfig {
 	c.BlockedIDs = slices.Clone(c.BlockedIDs)
 	c.Homes = slices.Clone(c.Homes)
+	c.AutoHomes = slices.Clone(c.AutoHomes)
 	c.Servers = slices.Clone(c.Servers)
 	c.Joined = maps.Clone(c.Joined)
 	return c

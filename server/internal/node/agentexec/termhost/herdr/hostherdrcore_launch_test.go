@@ -250,10 +250,37 @@ func TestHerdrCoreUnknownOpenedShellIsClosed(t *testing.T) {
 		hc := newFakeHC(t)
 		hc.doc = appDoc("/work")
 		hc.handle("terminal.run", func(map[string]any) any { return map[string]any{"address": "t1", "argv": argv} })
+		hc.handle("terminal.kill", func(map[string]any) any { return map[string]any{"address": "t1", "state": "finished"} })
 		created, err := hcHost(hc).CreateSpace(context.Background(), "/work", "work")
 		if created != nil || !errors.Is(err, host.ErrNotDelivered) || len(hc.trace("terminal.kill")) != 1 || len(hc.trace("terminal.send", "doc.set")) != 0 {
 			t.Errorf("argv %v: created %+v, error %v, calls %v", argv, created, err, hc.trace())
 		}
+	}
+}
+
+func TestHerdrCoreLaunchRejectsInvalidTerminalAddress(t *testing.T) {
+	for _, address := range []string{"", "t", "t0", "t01", " t7 ", "other/t7", "t7:tab", "current"} {
+		hc := newFakeHC(t)
+		hc.doc = appDoc("/work")
+		hc.handle("terminal.run", func(map[string]any) any {
+			return map[string]any{"address": address, "argv": []string{"zsh"}}
+		})
+		created, err := hcHost(hc).CreateSpace(t.Context(), "/work", "work")
+		if created != nil || err == nil || errors.Is(err, host.ErrNotDelivered) || len(hc.trace("terminal.kill", "doc.set")) != 0 {
+			t.Fatalf("address %q: created %+v, error %v, calls %v", address, created, err, hc.trace())
+		}
+	}
+}
+
+func TestHerdrCoreNativeProgramCleanupDoesNotUndoDispatch(t *testing.T) {
+	hc := newFakeHC(t)
+	hc.handle("terminal.run", func(map[string]any) any { return map[string]any{"address": "t1b"} })
+	hc.handle("terminal.kill", func(map[string]any) any { return map[string]any{"address": "t1b", "state": "finished"} })
+	program := &CoreProgram{}
+	program.opts.Argv = []string{"agent"}
+	created, err := hcHost(hc).CreateSpace(WithCoreProgram(t.Context(), program), "/work", "work")
+	if created != nil || err == nil || errors.Is(err, host.ErrNotDelivered) || len(hc.trace("terminal.kill")) != 1 {
+		t.Fatalf("created %+v, error %v, calls %v", created, err, hc.trace())
 	}
 }
 

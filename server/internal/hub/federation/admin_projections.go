@@ -86,7 +86,7 @@ func (p *peer) MeshRoutes() meshRoutes {
 	if v == nil || !v.Available() {
 		return out
 	}
-	center := p.Host.CenterID()
+	center := p.centerID()
 	var hubs []meshHubRoute
 	for _, vh := range v.RouteHubs() {
 		hr := meshHubRoute{HubID: vh.HubID, Name: vh.Name, Reachable: vh.Reachable, Hops: vh.Hops, Next: vh.Next,

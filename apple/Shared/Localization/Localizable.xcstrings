@@ -1,6 +1,98 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Cached on hub (%lld devices)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cached on hub (%lld devices)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハブにキャッシュ済み（%lld 台のデバイス）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 Hub 缓存（%lld 台设备）"
+          }
+        }
+      }
+    },
+    "Cached on hub (1 device)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cached on hub (1 device)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハブにキャッシュ済み（1 台のデバイス）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 Hub 缓存（1 台设备）"
+          }
+        }
+      }
+    },
+    "Clear cached summaries": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear cached summaries"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュ済みサマリーを消去"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空已缓存摘要"
+          }
+        }
+      }
+    },
+    "Clearing cached summaries…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clearing cached summaries…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュ済みサマリーを消去中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在清空已缓存摘要…"
+          }
+        }
+      }
+    },
     "Continuing to download “%@” from %lld%%": {
       "localizations": {
         "en": {
@@ -23,6 +115,75 @@
         }
       },
       "extractionState": "manual"
+    },
+    "Last cached": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last cached"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最終キャッシュ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次缓存"
+          }
+        }
+      }
+    },
+    "Off by default. When enabled on this iPhone, Persona caches up to 90 days of daily health summary metrics on your hub for 48 hours so your Health space can answer while your iPhone is unreachable. Turning this off clears all cached summaries immediately. Turning off Apple Health on this iPhone clears this device's cache.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default. When enabled on this iPhone, Persona caches up to 90 days of daily health summary metrics on your hub for 48 hours so your Health space can answer while your iPhone is unreachable. Turning this off clears all cached summaries immediately. Turning off Apple Health on this iPhone clears this device's cache."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デフォルトではオフです。この iPhone で有効にすると、最大 90 日分の毎日の健康サマリー指標をハブに 48 時間一時キャッシュし、iPhone に接続できない間も健康スペースが回答できるようになります。オフにするとキャッシュ済みサマリーはすべて直ちに消去されます。この iPhone で Apple ヘルスケアをオフにすると、このデバイスのキャッシュが消去されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认关闭。在此 iPhone 上开启后，Persona 会将最近 90 天的每日健康摘要指标在你的 Hub 上临时缓存 48 小时，以便 iPhone 无法连接时健康空间仍可作答。关闭此开关会立即清空全部已缓存摘要；在此 iPhone 上关闭 Apple 健康数据源会清空本设备的缓存。"
+          }
+        }
+      }
+    },
+    "Offline health summary cache": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline health summary cache"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフライン健康サマリーキャッシュ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线健康摘要缓存"
+          }
+        }
+      }
     },
     "Redirect URI": {
       "localizations": {
@@ -1823,54 +1984,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 发来一条消息，电脑上的 Claude 先扣下了"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "%@ The next message rewrites about %@ tokens and costs much more than usual.": {
-      "comment": "The expired prompt cache line without a price: the first sentence (idle for how long), the tokens",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@ The next message rewrites about %2$@ tokens and costs much more than usual."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@次のメッセージで約 %2$@ トークンを再書き込みするため、普段よりかなり高くなります。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@下一条消息要重写约 %2$@ token，会比平时贵很多。"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "%@ The next message rewrites about %@ tokens, about %@ more at list prices.": {
-      "comment": "The expired prompt cache line: the first sentence (idle for how long), the tokens, the extra cost",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@ The next message rewrites about %2$@ tokens, about %3$@ more at list prices."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@次のメッセージで約 %2$@ トークンを再書き込みし、定価で約 %3$@ 多くかかります。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@下一条消息要重写约 %2$@ token，按标价约多花 %3$@。"
           }
         }
       },
@@ -36859,19 +36972,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Default permissions"
+            "value": "Ask per request"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "デフォルト権限"
+            "value": "リクエストごとに確認"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "默认权限"
+            "value": "逐项确认"
           }
         }
       },
@@ -37316,19 +37429,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Default permissions"
+            "value": "Ask per request"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "デフォルト権限"
+            "value": "リクエストごとに確認"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "默认权限"
+            "value": "逐项确认"
           }
         }
       },
@@ -60589,29 +60702,6 @@
       },
       "extractionState": "manual"
     },
-    "Compact First": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compact First"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "先に圧縮"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "先压缩"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
     "Compact List [Agents Menus 06829c]": {
       "localizations": {
         "en": {
@@ -62356,19 +62446,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Default permissions"
+            "value": "Ask per request"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "デフォルト権限"
+            "value": "リクエストごとに確認"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "默认权限"
+            "value": "逐项确认"
           }
         }
       },
@@ -67092,7 +67182,29 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "パスをコピー"
+            "value": "パスコピー"
+          }
+        }
+      }
+    },
+    "Copy Path [Worktree Menu]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拷贝路径"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パスコピー"
           }
         }
       }
@@ -73780,6 +73892,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "没能恢复会话"
+          }
+        }
+      }
+    },
+    "Couldn't send the message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't send the message"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージを送信できませんでした"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息未能发送"
           }
         }
       }
@@ -85431,29 +85566,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "关掉这条提示"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "Dismiss cache notice": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dismiss cache notice"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "キャッシュの通知を閉じる"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭缓存提醒"
           }
         }
       },
@@ -111550,75 +111662,6 @@
           }
         }
       }
-    },
-    "Idle for a while, so its cache may have expired.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Idle for a while, so its cache may have expired."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "しばらく操作がなかったため、キャッシュが期限切れの可能性があります。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "闲置较久，缓存可能已过期。"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "Idle for over 5 minutes, so its cache has likely expired.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Idle for over 5 minutes, so its cache has likely expired."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "5 分以上操作がなかったため、キャッシュは期限切れの可能性が高いです。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "闲置超过 5 分钟，缓存多半已过期。"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "Idle for over an hour, so its cache has likely expired.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Idle for over an hour, so its cache has likely expired."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 時間以上操作がなかったため、キャッシュは期限切れの可能性が高いです。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "闲置超过 1 小时，缓存多半已过期。"
-          }
-        }
-      },
-      "extractionState": "manual"
     },
     "If it isn't signed in or doesn't work, you can pick a provider and paste its API key.": {
       "localizations": {
@@ -140291,6 +140334,29 @@
         }
       }
     },
+    "Waiting for next health summary refresh": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for next health summary refresh"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次回の健康サマリー更新を待機中"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待下次健康摘要刷新"
+          }
+        }
+      }
+    },
     "Waiting for You [Assistant Sidebar dd81ed]": {
       "comment": "Sidebar section heading: Persona chats with a question, an approval or a reply waiting on the user.",
       "extractionState": "manual",
@@ -166065,25 +166131,25 @@
         }
       }
     },
-    "Only applies to the background supervisor, the conversation that follows up tasks for the main chat. Empty fields follow Main Chat. Changing the provider clears the previous model and thinking effort. Choose Follow Main Chat and save to clear the independent settings.": {
+    "Only applies to the standalone background supervisor. Main chat, direction leads and other conversations keep their own model settings when they handle supervision tasks. Empty fields follow Main Chat. Changing the provider clears the previous model and thinking effort. Choose Follow Main Chat and save to clear the independent settings.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Only applies to the background supervisor, the conversation that follows up tasks for the main chat. Empty fields follow Main Chat. Changing the provider clears the previous model and thinking effort. Choose Follow Main Chat and save to clear the independent settings."
+            "value": "Only applies to the standalone background supervisor. Main chat, direction leads and other conversations keep their own model settings when they handle supervision tasks. Empty fields follow Main Chat. Changing the provider clears the previous model and thinking effort. Choose Follow Main Chat and save to clear the independent settings."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "仅用于后台督办，即替主对话跟进任务的对话。留空的字段跟随主对话。更换供应商会清除原来的模型和思考强度。选择「跟随主对话」并保存，即可清除独立设置。"
+            "value": "仅适用于独立的后台督办。主对话、方向主管及其他对话处理督办任务时，沿用自身的模型设置。留空的字段跟随主对话。更换供应商会清除原来的模型和思考强度。选择「跟随主对话」并保存，即可清除独立设置。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "バックグラウンド監督（メインチャットに代わってタスクをフォローする会話）のみに適用されます。空欄はメインチャットの設定に従います。プロバイダーを変更すると、以前のモデルと思考量がクリアされます。「メインチャットに従う」を選んで保存すると、個別設定を解除できます。"
+            "value": "独立したバックグラウンド監督専用です。メインチャット、方向リーダー、その他の会話は、監督タスクを処理するときも会話ごとのモデル設定を使用します。空欄はメインチャットに従います。プロバイダーを変更すると、以前のモデルと思考量がクリアされます。「メインチャットに従う」を選んで保存すると、個別設定を解除できます。"
           }
         }
       }
@@ -182841,7 +182907,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "计划"
+            "value": "执行计划"
           }
         }
       },
@@ -247632,6 +247698,29 @@
         }
       }
     },
+    "The session resumed, but isn't ready to take messages yet. Try sending again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The session resumed, but isn't ready to take messages yet. Try sending again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "セッションは再開されましたが、まだメッセージを受け取れる状態ではありません。もう一度送信してみてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话已恢复，但暂时还不能接收消息，请再试一次。"
+          }
+        }
+      }
+    },
     "The settings below take effect only after you allow Persona to send notifications in Settings.": {
       "localizations": {
         "en": {
@@ -273061,6 +273150,29 @@
         }
       }
     },
+    "Update Plan": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Plan"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プランを更新"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新计划"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "Update Published Page [Web Publishing]": {
       "extractionState": "manual",
       "localizations": {
@@ -273135,29 +273247,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Update To-Do"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ToDoを更新"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "更新待办"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "Update To-dos": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update To-dos"
           }
         },
         "ja": {
@@ -275253,29 +275342,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "用 %@"
-          }
-        }
-      }
-    },
-    "Use %@ [Meeting Speech Setup]": {
-      "comment": "The link at the end of the Meetings page's transcription line that opens the steps of the speech service the hub recommends; %@ is the service's name.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use %@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@を使う"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "用%@"
           }
         }
       }
@@ -330500,6 +330566,167 @@
         }
       }
     },
+    "To go on: have Persona close this read-only task and start a new one, and confirm the permission yourself on its Start card. Or switch to a launcher it recognizes, such as Claude Code. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To go on: have Persona close this read-only task and start a new one, and confirm the permission yourself on its Start card. Or switch to a launcher it recognizes, such as Claude Code."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "続けるには、Persona にこの読み取り専用タスクを閉じて新しいタスクを始めてもらい、開始カードで権限をご自身で確認してください。または、Claude Code など Persona が判別できるランチャーに切り替えてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要继续：让 Persona 关掉这项只读任务，另开一个新任务，在启动卡上由你确认权限；或者换成 Claude Code 这类它认得的启动器。"
+          }
+        }
+      }
+    },
+    "This Agent’s own settings decide its permission, so Persona can’t allow it here. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Agent’s own settings decide its permission, so Persona can’t allow it here."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Agent の権限は Agent 自身の設定で決まるため、ここから Persona が許可することはできません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个 Agent 的权限由它自己的设置决定，Persona 没法在这里替你放行。"
+          }
+        }
+      }
+    },
+    "To go on: have Persona close this read-only task and start a new one. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To go on: have Persona close this read-only task and start a new one."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "続けるには、Persona にこの読み取り専用タスクを閉じて新しいタスクを始めてもらってください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要继续：让 Persona 关掉这项只读任务，另开一个新任务来做。"
+          }
+        }
+      }
+    },
+    "Choose this once the computer is back. To use another one, have Persona start a new task. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose this once the computer is back. To use another one, have Persona start a new task."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "つながってから選んでください。別のコンピュータを使うには、Persona に新しいタスクを始めてもらってください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等它连上后再选这一项。要换电脑，就让 Persona 另开一个新任务。"
+          }
+        }
+      }
+    },
+    "To go on: have Persona close this read-only task and start a new one that names the computer and folder. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To go on: have Persona close this read-only task and start a new one that names the computer and folder."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "続けるには、Persona にこの読み取り専用タスクを閉じて、コンピュータとフォルダを指定した新しいタスクを始めてもらってください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要继续：让 Persona 关掉这项只读任务，另开一个新任务，说清在哪台电脑、哪个文件夹里做。"
+          }
+        }
+      }
+    },
+    "This card no longer matches the task’s current conversation or folder. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This card no longer matches the task’s current conversation or folder."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このカードは、タスクの現在の会話やフォルダと一致しなくなりました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这张卡和任务现在的会话或文件夹对不上了。"
+          }
+        }
+      }
+    },
+    "If it still says this after a refresh, ask Persona for a new card. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If it still says this after a refresh, ask Persona for a new card."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新しても変わらない場合は、Persona に新しいカードを出してもらってください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新后还是这样，就让 Persona 重新发一张卡。"
+          }
+        }
+      }
+    },
     "Couldn’t verify permissions. Refresh and try again. [Agent Permissions]": {
       "extractionState": "manual",
       "localizations": {
@@ -335277,6 +335504,1882 @@
           "stringUnit": {
             "state": "translated",
             "value": "ToDoの詳細を開いてこのタスクを確認するか、新しいエージェントを開始できます。"
+          }
+        }
+      }
+    },
+    "Show dispatched Agents only under their conversations": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show dispatched Agents only under their conversations"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在对话下显示派发的 Agent"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話から派遣した Agent は会話配下のみに表示"
+          }
+        }
+      }
+    },
+    "Saving dispatched Agents display setting…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saving dispatched Agents display setting…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在保存派发 Agent 显示设置…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "派遣 Agent の表示設定を保存中…"
+          }
+        }
+      }
+    },
+    "When enabled, Agents dispatched from conversations stay attached under their owning conversations and tasks and are hidden from the Agents list. You can still view and open them from their conversation or task. Syncs across your devices.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When enabled, Agents dispatched from conversations stay attached under their owning conversations and tasks and are hidden from the Agents list. You can still view and open them from their conversation or task. Syncs across your devices."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启后，由对话派发的 Agent 只附着在所属对话与任务下，不再出现在 Agent 列表中；你仍可在对应对话和任务中查看与打开。此设置会在你的设备间同步。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オンにすると、会話から派遣された Agent は元の会話とタスクの下にのみ表示され、Agent 一覧には表示されなくなります。対象の会話やタスクからは引き続き確認・開くことができます。デバイス間で同期されます。"
+          }
+        }
+      }
+    },
+    "Supervises its own tasks and filed sessions. Every chat already supports task follow-up, project binding, and standing notes—pin a chat to keep it at the top with deletion protection. [Direction Membership]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supervises its own tasks and filed sessions. Every chat already supports task follow-up, project binding, and standing notes—pin a chat to keep it at the top with deletion protection."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配下のタスクと関連セッションを監督しています。すべてのチャットでタスク追跡・プロジェクト紐付け・専用メモが使えます。ピン留めすると上部に固定され、誤削除からも保護されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在独立跟进其下属任务与关联会话。所有对话都已具备任务跟进、项目绑定和专属说明能力——置顶即可常驻顶部并受防误删保护。"
+          }
+        }
+      }
+    },
+    "Every chat already supports tasks, project binding, and standing notes. Pin it to keep it at the top and protected from accidental deletion. [Direction Membership]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every chat already supports tasks, project binding, and standing notes. Pin it to keep it at the top and protected from accidental deletion."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべてのチャットでタスク追跡・プロジェクト紐付け・専用メモが使えます。ピン留めすると上部に固定され、誤削除から保護されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有对话都已具备任务跟进、项目绑定和专属说明能力。置顶即可常驻顶部并受防误删保护。"
+          }
+        }
+      }
+    },
+    "Use a legacy direction when you also want to file other chats or Agents under this chat. [Direction Membership]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use a legacy direction when you also want to file other chats or Agents under this chat."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "他のチャットやエージェントをこのチャット配下にまとめて整理したい場合のみ、従来の方向を使用します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅当需要把其他对话或 Agent 归入该对话名下整理时，才需要设为旧版独立方向。"
+          }
+        }
+      }
+    },
+    "Every chat already supports task follow-up, project binding, and standing notes. Pinning keeps a chat at the top with deletion protection; as a direction, this chat defaults to pinned and can be unpinned anytime without ending it. [Direction Membership]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every chat already supports task follow-up, project binding, and standing notes. Pinning keeps a chat at the top with deletion protection; as a direction, this chat defaults to pinned and can be unpinned anytime without ending it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべてのチャットでタスク追跡・プロジェクト紐付け・専用メモが使え、ピン留めで上部固定と誤削除防止が有効になります。方向にすると既定でピン留めされ、終了せずにいつでも解除できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有对话都已支持任务跟进、项目绑定和专属说明，置顶即可常驻顶部并防误删；设为方向后会默认置顶，之后可随时取消置顶而不结束方向。"
+          }
+        }
+      }
+    },
+    "Chat instructions & project [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat instructions & project"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャットメモとプロジェクト"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话说明与项目"
+          }
+        }
+      }
+    },
+    "Standing notes guide this chat and new tasks started from it. Tasks without a project inherit this chat's project. [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standing notes guide this chat and new tasks started from it. Tasks without a project inherit this chat's project."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "専用メモはこのチャットとそこから始まる新しいタスクに適用されます。プロジェクト未指定のタスクはこのチャットのプロジェクトを引き継ぎます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "专属说明会指导本对话以及它新发起的任务。未指定项目的新任务会自动继承这里绑定的项目。"
+          }
+        }
+      }
+    },
+    "Loading notes… [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading notes…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メモを読み込み中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载说明…"
+          }
+        }
+      }
+    },
+    "Couldn't load notes. [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't load notes."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メモを読み込めませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载说明。"
+          }
+        }
+      }
+    },
+    "Couldn't save notes. [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't save notes."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メモを保存できませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存说明。"
+          }
+        }
+      }
+    },
+    "Standing notes [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standing notes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "専用メモ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "专属说明"
+          }
+        }
+      }
+    },
+    "Collapse [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "折りたたむ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起"
+          }
+        }
+      }
+    },
+    "Add [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "追加"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加"
+          }
+        }
+      }
+    },
+    "No standing notes yet. [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No standing notes yet."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "専用メモはまだありません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂未填写专属说明。"
+          }
+        }
+      }
+    },
+    "Notes were updated elsewhere. [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notes were updated elsewhere."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メモは別の場所で更新されました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "说明已在别处更新。"
+          }
+        }
+      }
+    },
+    "Load latest [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load latest"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最新を読み込む"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加载最新"
+          }
+        }
+      }
+    },
+    "Overwrite [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overwrite"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上書き保存"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "覆盖保存"
+          }
+        }
+      }
+    },
+    "Notes saved [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notes saved"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メモを保存しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "说明已保存"
+          }
+        }
+      }
+    },
+    "Loading project… [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading project…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトを読み込み中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载项目…"
+          }
+        }
+      }
+    },
+    "Couldn't load project. [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't load project."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトを読み込めませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载项目。"
+          }
+        }
+      }
+    },
+    "Couldn't save project. [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't save project."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトを保存できませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存项目。"
+          }
+        }
+      }
+    },
+    "None [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "なし"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未绑定"
+          }
+        }
+      }
+    },
+    "Search projects [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search projects"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトを検索"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索项目"
+          }
+        }
+      }
+    },
+    "No knowledge-base projects yet. [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No knowledge-base projects yet."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ナレッジベースにプロジェクトがありません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "知识库中还没有项目。"
+          }
+        }
+      }
+    },
+    "Suggested [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggested"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "候補"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推荐"
+          }
+        }
+      }
+    },
+    "Remove from project [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove from project"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトから外す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移出当前项目"
+          }
+        }
+      }
+    },
+    "Removed from project [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed from project"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトから外しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移出项目"
+          }
+        }
+      }
+    },
+    "Project updated [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Project updated"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトを更新しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目已更新"
+          }
+        }
+      }
+    },
+    "Chat & direction notes [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat & direction notes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャットと方向のメモ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话与方向说明"
+          }
+        }
+      }
+    },
+    "Pin a chat to keep it at the top and manage its standing notes here. [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin a chat to keep it at the top and manage its standing notes here."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャットをピン留めすると上部に固定され、ここで専用メモをまとめて管理できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "置顶对话后可使其常驻顶部，并在这里统一管理它的专属说明。"
+          }
+        }
+      }
+    },
+    "Standing notes for pinned chats and active directions. Each chat's notes only apply to that chat and new tasks it starts. [Conversation Notes]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standing notes for pinned chats and active directions. Each chat's notes only apply to that chat and new tasks it starts."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ピン留めしたチャットと進行中の方向の専用メモです。各メモはそのチャットとそこから始まる新しいタスクのみに適用されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "覆盖所有已置顶对话与进行中的方向。每条说明仅作用于对应对话及它新发起的任务。"
+          }
+        }
+      }
+    },
+    "%@ saved “%@” for next start": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ saved “%2$@” for next start"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@が「%2$@」を保存しました（次回起動時に反映）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@已将权限模式保存为「%2$@」，下次启动时生效"
+          }
+        }
+      }
+    },
+    "Saved. Takes effect on next start.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved. Takes effect on next start."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存しました。次回起動時に反映されます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存，下次启动时生效"
+          }
+        }
+      }
+    },
+    "Takes effect on next start": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Takes effect on next start"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次回起動時に反映されます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下次启动时生效"
+          }
+        }
+      }
+    },
+    "Paused [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一時停止"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停"
+          }
+        }
+      }
+    },
+    "Completed [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Completed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完了"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成"
+          }
+        }
+      }
+    },
+    "Archived [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archived"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アーカイブ済み"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已归档"
+          }
+        }
+      }
+    },
+    "Draft [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Draft"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下書き"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "草稿"
+          }
+        }
+      }
+    },
+    "Planning [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Planning"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "計画中"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "规划中"
+          }
+        }
+      }
+    },
+    "Tracking [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tracking"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "追跡中"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "追踪中"
+          }
+        }
+      }
+    },
+    "In Review [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Review"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レビュー中"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复盘中"
+          }
+        }
+      }
+    },
+    "Closed [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Closed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "終了"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭"
+          }
+        }
+      }
+    },
+    "Achieved [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Achieved"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "達成"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已达成"
+          }
+        }
+      }
+    },
+    "In Progress [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Progress"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "進行中"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进行中"
+          }
+        }
+      }
+    },
+    "Incomparable [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incomparable"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "比較不可"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不可直接对比"
+          }
+        }
+      }
+    },
+    "No Baseline [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Baseline"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基準値なし"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无基线"
+          }
+        }
+      }
+    },
+    "No Data [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Data"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "データなし"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无数据"
+          }
+        }
+      }
+    },
+    "Within Budget [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Within Budget"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予算内"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预算内"
+          }
+        }
+      }
+    },
+    "Over Budget [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Over Budget"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予算超過"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超出预算"
+          }
+        }
+      }
+    },
+    "Budget Unknown [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Budget Unknown"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予算不明"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预算未知"
+          }
+        }
+      }
+    },
+    "Definition Changed [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Definition Changed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定義が変更されました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "口径已变更"
+          }
+        }
+      }
+    },
+    "Untrusted Data [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Untrusted Data"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信頼できないデータ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据不可信"
+          }
+        }
+      }
+    },
+    "Provisional [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Provisional"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫定"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂定"
+          }
+        }
+      }
+    },
+    "Fresh [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fresh"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最新"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最新"
+          }
+        }
+      }
+    },
+    "Stale [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stale"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "古いデータ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已过期"
+          }
+        }
+      }
+    },
+    "Matrix [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Matrix"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マトリクス"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "矩阵"
+          }
+        }
+      }
+    },
+    "Chart [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chart"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャート"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图表"
+          }
+        }
+      }
+    },
+    "Table [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Table"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テーブル"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表格"
+          }
+        }
+      }
+    },
+    "All %lld rows [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All %lld rows"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全 %lld 行"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部 %lld 行"
+          }
+        }
+      }
+    },
+    "Rows %lld–%lld of %lld [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rows %1$lld–%2$lld of %3$lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%3$lld 行中 %1$lld–%2$lld 行目"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %1$lld–%2$lld 行，共 %3$lld 行"
+          }
+        }
+      }
+    },
+    "OKR [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OKR"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OKR"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OKR"
+          }
+        }
+      }
+    },
+    "Refreshing… [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refreshing…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在刷新…"
+          }
+        }
+      }
+    },
+    "Refresh OKR [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh OKR"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OKR を更新"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新 OKR"
+          }
+        }
+      }
+    },
+    "Target %@ [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目標 %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标 %@"
+          }
+        }
+      }
+    },
+    "Custom Details [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom Details"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カスタム詳細"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义详情"
+          }
+        }
+      }
+    },
+    "Loading details… [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading details…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "詳細を読み込み中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载详情…"
+          }
+        }
+      }
+    },
+    "Refresh [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新"
+          }
+        }
+      }
+    },
+    "Load Latest [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load Latest"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最新を読み込む"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加载最新快照"
+          }
+        }
+      }
+    },
+    "No custom detail view is configured for this direction. [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No custom detail view is configured for this direction."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この方向にはカスタム詳細ビューが設定されていません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该方向尚未配置自定义详情视图。"
+          }
+        }
+      }
+    },
+    "No structured detail rows recorded yet. [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No structured detail rows recorded yet."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "構造化された明細行はまだ記録されていません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂未记录结构化明细行。"
+          }
+        }
+      }
+    },
+    "Detail view exceeds display size limit. Authoritative summary above remains current. [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detail view exceeds display size limit. Authoritative summary above remains current."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "詳細ビューが表示サイズ上限を超えています。上の公式サマリーは最新です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "详情视图超出展示大小限制，上方权威摘要仍为最新数据。"
+          }
+        }
+      }
+    },
+    "Detail view layout is out of date after a metric contract change. [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detail view layout is out of date after a metric contract change."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指標コントラクトの変更により、詳細レイアウトが古くなっています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指标契约已变更，当前详情布局已失效。"
+          }
+        }
+      }
+    },
+    "Snapshot updated while viewing details. Load the latest snapshot to continue. [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snapshot updated while viewing details. Load the latest snapshot to continue."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "閲覧中にスナップショットが更新されました。最新を読み込んで続けてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览期间快照已更新，请加载最新快照以继续查看。"
+          }
+        }
+      }
+    },
+    "Custom detail view is unavailable on this version. Authoritative summary above remains current. [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom detail view is unavailable on this version. Authoritative summary above remains current."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このバージョンではカスタム詳細ビューを表示できません。上の公式サマリーは最新です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前版本暂不支持该自定义详情视图，上方权威摘要仍为最新数据。"
+          }
+        }
+      }
+    },
+    "Layout v%lld [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Layout v%lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レイアウト v%lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "布局 v%lld"
+          }
+        }
+      }
+    },
+    "Refresh Details [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh Details"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "詳細を更新"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新详情"
+          }
+        }
+      }
+    },
+    "Detail layout changed while paging. Load the latest snapshot to view it. [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detail layout changed while paging. Load the latest snapshot to view it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ページ移動中にレイアウトが変更されました。最新スナップショットを読み込んでください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "翻页期间布局已变更，请加载最新快照查看。"
+          }
+        }
+      }
+    },
+    "A newer snapshot is available. Paging paused to avoid mixing data. [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A newer snapshot is available. Paging paused to avoid mixing data."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいスナップショットがあります。データ混在を防ぐためページ移動を一時停止しました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到更新的快照，已暂停翻页以避免跨批次混拼。"
+          }
+        }
+      }
+    },
+    "Custom view isn't fully supported on this device. Showing text summary instead. [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom view isn't fully supported on this device. Showing text summary instead."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスではカスタムビューに完全対応していないため、テキスト要約を表示しています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前设备暂不完全支持该自定义视图，已切换为纯文本摘要。"
+          }
+        }
+      }
+    },
+    "Custom view couldn't be rendered. Authoritative summary above remains current. [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom view couldn't be rendered. Authoritative summary above remains current."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カスタムビューを描画できませんでした。上の公式サマリーは最新です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法渲染自定义视图，上方权威摘要仍为最新数据。"
+          }
+        }
+      }
+    },
+    "Page %lld of %lld [Direction OKR]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Page %1$lld of %2$lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$lld ページ中 %1$lld ページ目"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %1$lld / %2$lld 页"
           }
         }
       }

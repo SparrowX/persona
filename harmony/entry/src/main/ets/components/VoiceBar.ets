@@ -24,7 +24,6 @@ import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
 import { ClientModel } from '../models/ClientModel';
 import { DeviceFeatures, DeviceVoiceLine, DeviceVoiceRun, deviceFeatures } from '../models/DeviceFeatures';
-import { SpeechSetupSheet } from './SpeechSetupSheet';
 import { Decision, ResourceRow, Wire } from '../models/Wire';
 import { Haptics } from '../platform/Haptics';
 import { HttpFailure } from '../platform/HubTransport';
@@ -118,7 +117,6 @@ export struct VoiceBar {
   @Local private typedLine: string = '';
   @Local private captionsSheetOpen: boolean = false;
   @Local private timbreSheetOpen: boolean = false;
-  @Local private speechSetupOpen: boolean = false;
 
   private ticker: number = -1;
 
@@ -375,23 +373,6 @@ export struct VoiceBar {
     .id('voicebar.captions.sheet')
   }
 
-  @Builder speechSetupSheetContent() {
-    if (this.device.voiceCallsOffer) {
-      SpeechSetupSheet({
-        offer: this.device.voiceCallsOffer,
-        onSubmit: async (key: string): Promise<void> => {
-          await this.device.submitCallsSpeechSetup(key);
-        },
-        onDone: () => {
-          this.speechSetupOpen = false;
-        },
-        onClose: () => {
-          this.speechSetupOpen = false;
-        }
-      })
-    }
-  }
-
   @Builder timbreSheetContent() {
     Column({ space: Tokens.gap }) {
       PersonaSheetHeader({
@@ -626,23 +607,7 @@ export struct VoiceBar {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
             .id('voicebar.notice')
-          if (!this.device.canStartVoice() && !this.model.demo && this.device.voiceCallsOffer) {
-            Button(tr('speech_setup_button').replace('{service}', this.device.voiceCallsOffer.name), { type: ButtonType.Capsule })
-              .constraintSize({ minWidth: Tokens.controlBar, minHeight: Tokens.controlBar, maxWidth: '100%' })
-              .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceSm, bottom: Tokens.spaceSm })
-              .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-              .backgroundColor(Colors.selection)
-              .fontColor(Colors.ink)
-              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
-              .minFontScale(Tokens.typeMinScale('caption'))
-              .maxFontScale(Tokens.typeMaxScale('caption'))
-              .fontWeight(FontWeight.Medium)
-              .onClick(() => {
-                Haptics.tap();
-                this.speechSetupOpen = true;
-              })
-              .id('voicebar.notice.speech_setup')
-          } else if (this.device.voiceSettingsDestination()) {
+          if (this.device.voiceSettingsDestination()) {
             Button(tr('open_settings'), { type: ButtonType.Capsule })
               .constraintSize({ minWidth: Tokens.controlBar, minHeight: Tokens.controlBar, maxWidth: '100%' })
               .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceSm, bottom: Tokens.spaceSm })
@@ -661,23 +626,6 @@ export struct VoiceBar {
               })
               .id('voicebar.notice.settings')
           }
-        } else if (!this.device.canStartVoice() && !this.model.demo && this.device.voiceCallsOffer &&
-          this.device.voiceStatus === 'voice_needs_setup') {
-          Button(tr('speech_setup_button').replace('{service}', this.device.voiceCallsOffer.name), { type: ButtonType.Capsule })
-            .constraintSize({ minWidth: Tokens.controlBar, minHeight: Tokens.controlBar, maxWidth: '100%' })
-            .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceSm, bottom: Tokens.spaceSm })
-            .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-            .backgroundColor(Colors.selection)
-            .fontColor(Colors.ink)
-            .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
-            .minFontScale(Tokens.typeMinScale('caption'))
-            .maxFontScale(Tokens.typeMaxScale('caption'))
-            .fontWeight(FontWeight.Medium)
-            .onClick(() => {
-              Haptics.tap();
-              this.speechSetupOpen = true;
-            })
-            .id('voicebar.offer.speech_setup')
         }
 
         if (this.barLine.actions.length > 0) {
@@ -755,12 +703,6 @@ export struct VoiceBar {
         showClose: false,
         backgroundColor: Colors.sheetBackground,
         onDisappear: () => { this.timbreSheetOpen = false; }
-      })
-      Column().width(0).height(0).bindSheet($$this.speechSetupOpen, this.speechSetupSheetContent(), {
-        height: SheetSize.LARGE,
-        showClose: false,
-        backgroundColor: Colors.sheetBackground,
-        onDisappear: () => { this.speechSetupOpen = false; }
       })
     }
     .width('100%')

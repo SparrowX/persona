@@ -3,6 +3,7 @@
 // Stays hidden when the hub has no tracks API or when there are 0 active spaces, so empty setups stay uncluttered.
 import { Suspense, lazy, useMemo, useState } from "react";
 import { t } from "../i18n";
+import { countUse } from "../lib/ui-placement-activation";
 import { spaceNavKey } from "../lib/persona-nav";
 import { href, navigate, type Route } from "../lib/router";
 import { sidebarSpaces, spaceIcon, useTracks, type Track } from "../lib/tracks";
@@ -24,23 +25,30 @@ const AUTO_EXPAND_MAX_SPACES = 3;
 const MORE_BUTTON = "whitespace-nowrap rounded-row px-2 py-1 text-left text-label text-ink-3 hover:text-ink-2 [@media(pointer:coarse)]:min-h-11";
 const ACTION_BUTTON = "inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink [@media(pointer:coarse)]:size-9";
 
-export function SidebarSpaces({ route, reg, hover, activeKey, go, onNavigate, variant = "icon-label" }: { route: Route; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn; onNavigate?: () => void; variant?: SidebarSpacesVariant }) {
+export function SidebarSpaces({ route, reg, hover, activeKey, go: rawGo, onNavigate, variant = "icon-label" }: { route: Route; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn; onNavigate?: () => void; variant?: SidebarSpacesVariant }) {
   const { tracks, supported } = useTracks();
   const spaces = useMemo(() => (tracks ? sidebarSpaces(tracks) : []), [tracks]);
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const holdsSection = spaces.some((s) => activeKey === spaceNavKey(s.slug)) || activeKey === "track-new";
-  const [folded, toggle] = useFolded("domain-spaces", false, { holds: holdsSection });
+  const [folded, rawToggle] = useFolded("domain-spaces", false, { holds: holdsSection });
 
   // Keep the sidebar uncluttered when the hub has no tracks API or 0 active spaces.
   if (!supported || !tracks || spaces.length === 0) return null;
 
   const newSpaceRoute: Route = { name: "track-new" };
+  const trackSpaceUse = () => countUse(NAV_SIDEBAR_SPACES);
+  const toggle = () => { trackSpaceUse(); rawToggle(); };
+  const go: GoFn = (to) => {
+    const h = rawGo(to);
+    return (e) => { trackSpaceUse(); h(e); };
+  };
   if (variant === "icon" || variant === "icon-badge") {
     const withBadge = variant === "icon-badge";
     const baseLabel = t("sidebar.spaces");
     const ariaLabel = withBadge ? `${baseLabel} (${spaces.length})` : baseLabel;
     const openRoute = (to: Route) => {
+      trackSpaceUse();
       navigate(to);
       onNavigate?.();
     };
@@ -118,7 +126,10 @@ export function SidebarSpaces({ route, reg, hover, activeKey, go, onNavigate, va
               hover={hover}
               go={go}
               defaultFolded={spaces.length > AUTO_EXPAND_MAX_SPACES}
-              onEditMd={() => setEditingSlug(space.slug)}
+              onEditMd={() => {
+                trackSpaceUse();
+                setEditingSlug(space.slug);
+              }}
             />
           ))}
         </div>

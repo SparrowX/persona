@@ -77,7 +77,13 @@ func (r *sandboxRun) writeAPI(vm *goja.Runtime, builtins *pristineBuiltins, toJS
 			return fail(tool, NewCodedError("recursion_blocked", fmt.Sprintf("tool %q cannot run inside code execution", tool)))
 		}
 		spec, found := r.exec.catalog[tool]
-		if !found || spec.Access() != AccessWrite {
+		if !found {
+			return fail(tool, NewCodedError("unknown_tool", unknownToolMessage(tool, r.exec.catalogToolMap())))
+		}
+		if reason := r.exec.planUnsupportedReason(tool); reason != "" {
+			return fail(tool, NewCodedError("write_not_allowed", reason))
+		}
+		if spec.Access() != AccessWrite {
 			return fail(tool, NewCodedError("invalid_write_target", fmt.Sprintf("tool %q is not classified as write in this session", tool)))
 		}
 		raw, err := marshalArgsObject(params)

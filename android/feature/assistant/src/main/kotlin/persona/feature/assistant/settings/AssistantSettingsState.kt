@@ -71,6 +71,7 @@ internal interface AssistantSettingsApi {
     suspend fun taskTrust(): List<TaskTrustKind> = throw UnsupportedOperationException("Task trust unavailable")
     suspend fun revokeTaskTrust(key: String): Unit = throw UnsupportedOperationException("Task trust unavailable")
     suspend fun leaders(): List<DirectionLeader> = throw UnsupportedOperationException("Leaders unavailable")
+    suspend fun directionNotes(id: String): DirectionLeader? = null
     suspend fun updateDirectionNotes(id: String, notes: String, notesAt: String?): DirectionNotesResult =
         throw UnsupportedOperationException("Direction notes unavailable")
     suspend fun repositories(): RepositoryCatalog = throw UnsupportedOperationException("Repositories unavailable")
@@ -102,6 +103,7 @@ internal fun AssistantManagement.settingsApi(): AssistantSettingsApi {
         override suspend fun taskTrust() = management.taskTrust()
         override suspend fun revokeTaskTrust(key: String) = management.revokeTaskTrust(key)
         override suspend fun leaders() = management.leaders()
+        override suspend fun directionNotes(id: String) = management.directionNotes(id)
         override suspend fun updateDirectionNotes(id: String, notes: String, notesAt: String?) =
             management.updateDirectionNotes(id, notes, notesAt)
         override suspend fun repositories() = management.repositories()
@@ -279,6 +281,8 @@ internal class AssistantSettingsState(
      */
     private val mainChanged: suspend () -> Unit = {},
     private val recentTaskChatsChanged: suspend () -> suspend (Boolean?) -> Unit = { {} },
+    /** Current conversation titles by session id, used to label pinned conversations in the notes list (#40579). */
+    private val conversationTitles: () -> Map<String, String> = { emptyMap() },
     /** After a move: the conversation list now comes from the other machine. */
     private val onMoved: suspend () -> Unit = {},
 ) {
@@ -1268,7 +1272,33 @@ internal class AssistantSettingsState(
         set { copy(directionNotes = directionNotes.copy(loading = true, failed = false)) }
         try {
             val active = api.leaders().filter { it.id.isNotBlank() && !it.ended }
-            set { copy(directionNotes = DirectionNotesState(leaders = active, supported = true)) }
+            val seen = active.mapTo(HashSet()) { it.id }
+            val cfg = state.value.config ?: runCatching { api.config() }.getOrNull()
+            val mainId = cfg?.main?.takeIf(String::isNotBlank)
+            val background = cfg?.backgroundSupervisor?.takeIf(String::isNotBlank)
+            val titleMap = conversationTitles()
+            val pinnedEntries = cfg?.conversationPins.orEmpty().mapNotNull { raw ->
+                val id = raw.normalized()?.conversationId ?: return@mapNotNull null
+                if (id == mainId || id == background || !seen.add(id)) return@mapNotNull null
+                val fallbackTitle = titleMap[id].orEmpty()
+                val detail = try {
+                    api.directionNotes(id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                DirectionLeader(
+                    id = id,
+                    name = detail?.name.orEmpty(),
+                    title = detail?.title?.takeIf(String::isNotBlank) ?: fallbackTitle,
+                    project = detail?.project.orEmpty(),
+                    ended = false,
+                    notes = detail?.notes.orEmpty(),
+                    notesAt = detail?.notesAt,
+                )
+            }
+            set { copy(directionNotes = DirectionNotesState(leaders = active + pinnedEntries, supported = true)) }
         } catch (error: CancellationException) {
             throw error
         } catch (_: UnsupportedOperationException) {

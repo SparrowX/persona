@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // The client for Open-Meteo: one request at a time, answers kept for 10 minutes (a refresh reads again), and a
@@ -65,7 +67,7 @@ type cached struct {
 func newClient() *client {
 	// The default transport, so the proxy a sandboxed extension is given still applies.
 	return &client{forecast: forecastBase, air: airBase, geo: geoBase,
-		http: &http.Client{Timeout: 8 * time.Second}, gate: make(chan struct{}, 1), cache: map[string]cached{}}
+		http: ext.NewSafeHTTPClient(8 * time.Second), gate: make(chan struct{}, 1), cache: map[string]cached{}}
 }
 
 // reading is what get answers.

@@ -458,7 +458,7 @@ func TestManifestMemorySourceMethods(t *testing.T) {
 	if ms.ID != memorySourceID {
 		t.Fatalf("memory_sources[0].id = %q, want %q", ms.ID, memorySourceID)
 	}
-	wantMethods := []string{"tension_brief", "ledger_feedback"}
+	wantMethods := []string{"tension_brief", "ledger_feedback", "recall"}
 	if !reflect.DeepEqual(ms.Methods, wantMethods) {
 		t.Fatalf("memory_sources[0].methods = %v, want %v", ms.Methods, wantMethods)
 	}

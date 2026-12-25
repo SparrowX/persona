@@ -125,7 +125,7 @@ func TestReadCodexOriginCompressedAndCached(t *testing.T) {
 		t.Fatalf("first read opens = %d, want %d", got, len(cases))
 	}
 
-	// Second reads (including concurrent readers) must hit codexOrigins without reopening any file.
+	// Second reads (including concurrent readers) must hit the shared origin cache without reopening any file.
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Add(1)

@@ -156,6 +156,17 @@ const readOnlySource: MessagingSource = {
   capabilities: ["read_only"],
 };
 
+/** What a letter avatar shows: the text of the round tile. */
+const avatars = () => [...host.querySelectorAll<HTMLElement>("div.rounded-full")].map((el) => el.textContent);
+
+it("draws the whole first character of a sender with no picture, an emoji included", async () => {
+  const from = (id: string, name: string): MessagingMessage => ({ ...baseMsg, id, position: id, sender: { name } });
+  const { provider } = makeProvider(readOnlySource, [from("1", "🦊 Fox"), from("2", "👩‍💻 dev"), from("3", "taylor"), from("4", "")]);
+  await act(async () => root.render(<MessagingThread provider={provider} conversationId="d1" />));
+  await flush();
+  expect(avatars()).toEqual(["🦊", "👩‍💻", "T", "?"]);
+});
+
 describe("Surface 4b: MessagingThread outbound sender picker", () => {
   it("makes zero /senders requests for read-only sources and fails open to provider.send on older-hub 404", async () => {
     const ro = makeProvider(readOnlySource, [baseMsg]);

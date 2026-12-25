@@ -2,4 +2,10 @@
 <resources>
     <string name="chat_stopped_resume">再開</string>
     <string name="chat_new_agent_started">新規</string>
+    <string name="chat_stopped_auto_resume_hint">送信すると自動で再開します</string>
+    <string name="chat_stopped_resuming">セッションを再開しています…</string>
+    <string name="chat_stopped_resume_failed">このセッションを再開できませんでした。下書きは保持されています。もう一度送信してください。</string>
+    <string name="chat_stopped_resume_unavailable">現在セッションを再開できません。下書きは保持されています。しばらくしてからもう一度お試しください。</string>
+    <string name="chat_stopped_resume_pending">セッションを起動しています。下書きは保持されています。少し待ってからもう一度送信してください。</string>
+    <string name="chat_stopped_resume_uncertain">セッションが再開されたか確認できませんでした。下書きは保持されています。もう一度送信してください。</string>
 </resources>

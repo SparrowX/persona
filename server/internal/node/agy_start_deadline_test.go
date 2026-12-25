@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -35,7 +36,7 @@ func TestWaitWorkAgentAgyRegisterDeadlineRefusesStartTimeout(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, _, err := n.waitWorkAgent(ctx, pane, agyAgent, nil, &agyWelcomeWatch{})
+	_, _, err := n.waitWorkAgent(ctx, pane, agyAgent, nil, &panebind.WelcomeWatch{})
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("bounded agy register wait took %s", elapsed)
 	}
@@ -72,7 +73,7 @@ func TestWaitWorkAgentOtherKindRegisterDeadlineBounded(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, _, err := n.waitWorkAgent(ctx, pane, cursorAgent, nil, &agyWelcomeWatch{})
+	_, _, err := n.waitWorkAgent(ctx, pane, cursorAgent, nil, &panebind.WelcomeWatch{})
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("bounded cursor register wait took %s", elapsed)
 	}

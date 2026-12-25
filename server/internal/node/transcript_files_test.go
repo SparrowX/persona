@@ -88,10 +88,10 @@ func TestEvictFilesKeepsLiveAssistantProcs(t *testing.T) {
 				t.Fatalf("open live %d: %v", i, err)
 			}
 		}
-		n2.mu.Lock()
-		defer n2.mu.Unlock()
-		if len(n2.files) != liveTotal {
-			t.Fatalf("kept %d live assistant transcripts, want %d", len(n2.files), liveTotal)
+		writeCodexToolLines(t, filepath.Join(dir2, id(2000)+".jsonl"), 0, 1) // one at rest stays beside them
+		rest, _ := n2.file(id(2000))
+		if again, _ := n2.file(id(2000)); len(n2.files) != liveTotal+1 || rest == nil || again != rest {
+			t.Fatalf("kept %d transcripts, want %d live and the one at rest", len(n2.files), liveTotal)
 		}
 	})
 }

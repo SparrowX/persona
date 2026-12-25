@@ -51,6 +51,9 @@ func RunLarkCLI(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		return 1
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if aid := strings.TrimSpace(os.Getenv("PERSONA_OUTBOUND_ACTION_ID")); aid != "" {
+		req.Header.Set("X-Persona-Outbound-Action-ID", aid)
+	}
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
 	res, err := client.Do(req)

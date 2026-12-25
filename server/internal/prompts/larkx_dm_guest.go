@@ -8,6 +8,7 @@ type LarkxDMGuestSource struct {
 
 // LarkxDMGuestTurn is one turn of a private-DM visitor. The source text and question are rendered as data.
 type LarkxDMGuestTurn struct {
+	Group     bool
 	Owner     string
 	Language  string
 	Max       int
@@ -71,6 +72,7 @@ func RenderLarkxDMFullTurn(d LarkxDMFullTurn) string {
 // boundary for this visitor (or the per-visitor rules); CustomPrompt is the owner's supplementary review guidance.
 // Both are owner-authored data rendered through the context escaper; neither can remove the built-in safety floor.
 type LarkxDMReview struct {
+	Group        bool
 	Language     string
 	OwnerNote    string
 	CustomPrompt string
@@ -79,4 +81,9 @@ type LarkxDMReview struct {
 // RenderLarkxDMReview renders the strict-JSON review instruction.
 func RenderLarkxDMReview(d LarkxDMReview) string {
 	return render("assistant/larkx_dm_review", d)
+}
+
+// RenderGuestTopicGate keeps owner policy out of the untrusted message.
+func RenderGuestTopicGate(allow, deny string) string {
+	return render("assistant/guest_topic_gate", struct{ Allow, Deny string }{allow, deny})
 }

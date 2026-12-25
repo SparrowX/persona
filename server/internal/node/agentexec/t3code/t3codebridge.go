@@ -89,8 +89,8 @@ var (
 	SessionTTL = "7d"
 	// ListMost is the most threads the bridge lists (newest first).
 	ListMost = 300
-	// ReadPages is the most timeline pages (of 100 items) one session.items reads.
-	ReadPages = 20
+	// readPages is the most timeline pages (of 100 items) one session.items reads.
+	readPages = 20
 )
 
 // t3codeServerState is what the T3 server writes to server-runtime.json while it runs (PersistedServerRuntimeState).

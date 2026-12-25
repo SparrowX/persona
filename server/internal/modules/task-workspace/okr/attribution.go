@@ -600,6 +600,8 @@ func migrationBetween(spec MetricSpec, from, to Observation) *DefinitionMigratio
 	changed = changed || (fromDen != "" && toDen != "" && fromDen != toDen)
 	changed = changed || (fromPop != "" && toPop != "" && fromPop != toPop)
 	changed = changed || (from.MeasurementScope != "" && to.MeasurementScope != "" && from.MeasurementScope != to.MeasurementScope)
+	changed = changed || (from.FactContractFingerprint != "" && to.FactContractFingerprint != "" &&
+		from.FactContractFingerprint != to.FactContractFingerprint)
 	if spec.RatioScope != nil && to.Ratio != nil {
 		if spec.RatioScope.DenominatorID != "" && toDen != "" && toDen != spec.RatioScope.DenominatorID {
 			changed = true
@@ -612,14 +614,16 @@ func migrationBetween(spec MetricSpec, from, to Observation) *DefinitionMigratio
 		return nil
 	}
 	return &DefinitionMigration{
-		FromObsID:             from.ID,
-		ToObsID:               to.ID,
-		FromDefinitionVersion: fromVersion,
-		ToDefinitionVersion:   toVersion,
-		FromDenominatorID:     fromDen,
-		ToDenominatorID:       toDen,
-		FromPopulationID:      fromPop,
-		ToPopulationID:        toPop,
+		FromObsID:               from.ID,
+		ToObsID:                 to.ID,
+		FromDefinitionVersion:   fromVersion,
+		ToDefinitionVersion:     toVersion,
+		FromDenominatorID:       fromDen,
+		ToDenominatorID:         toDen,
+		FromPopulationID:        fromPop,
+		ToPopulationID:          toPop,
+		FromContractFingerprint: from.FactContractFingerprint,
+		ToContractFingerprint:   to.FactContractFingerprint,
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec"
+	light "github.com/nwverse/persona/server/internal/node/agentexec/light"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -193,7 +194,7 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 		if id == "" {
 			continue
 		}
-		if piFamily(kind) && id == otherSession(agent) {
+		if light.IsPiFamily(kind) && id == otherSession(agent) {
 			// The host knows the pane but not its session yet: the extension may report it in a moment.
 			if grace.IsZero() {
 				grace = time.Now().Add(piFamilyIDGrace)

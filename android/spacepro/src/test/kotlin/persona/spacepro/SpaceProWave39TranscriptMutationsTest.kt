@@ -596,8 +596,8 @@ class SpaceProWave39TranscriptMutationsTest {
         )
         val hubGen = controller.state.value.machineTelemetry.hubGeneration
 
-        // F2: Item.serializer() normalizes kind="visualization" to "unknown" and drops visualization payload;
-        // controller.loadExportVisualizationMeta recovers titles/filenames cleanly from raw /items JSON.
+        // F2: controller.loadExportVisualizationMeta recovers titles/filenames cleanly from raw /items JSON, for items
+        // decoded before the contract knew the kind ("unknown", as older caches hold them) as well.
         val rawItemsJson = """
             {
               "items": [
@@ -624,7 +624,7 @@ class SpaceProWave39TranscriptMutationsTest {
         val decodedItems = lenient.parseToJsonElement(rawItemsJson).jsonObject["items"]!!.jsonArray.map {
             lenient.decodeFromJsonElement(Item.serializer(), it)
         }
-        assertEquals("unknown", decodedItems[0].kind)
+        assertEquals("visualization", decodedItems[0].kind)
 
         var fetchCalls = 0
         controller.rawItemsJsonFetcherOverrideForTest = { _, fromSeq, throughSeq ->

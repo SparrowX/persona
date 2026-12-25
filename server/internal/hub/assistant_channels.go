@@ -46,17 +46,17 @@ func (h *Hub) channelsDeviceCall(ctx context.Context, m *Machine, p assistantwir
 	case assistantwire.DeviceSessionSendOnce, assistantwire.DeviceAssistantAnswerAgain:
 		var a map[string]any
 		if err := json.Unmarshal(p.Params, &a); err != nil {
-			return nil, true, err
+			return nil, true, rpc.NotSent(err)
 		}
 		if id, _ := a["client_msg_id"].(string); id == "" {
-			return nil, true, errors.New("session.send_once needs client_msg_id")
+			return nil, true, rpc.NotSent(errors.New("session.send_once needs client_msg_id"))
 		}
 		manager, _ := callerOf(ctx)
 		method := "session.send"
 		if p.Method == assistantwire.DeviceAssistantAnswerAgain {
 			method = p.Method
 			if after, _ := a["answer_again_after"].(string); after == "" {
-				return nil, true, errors.New("assistant.answer_again needs the transcript tail")
+				return nil, true, rpc.NotSent(errors.New("assistant.answer_again needs the transcript tail"))
 			}
 		}
 		out, err := h.sendOnce(ctx, m, method, a, manager)
@@ -76,23 +76,17 @@ func (h *Hub) sendOnce(ctx context.Context, m *Machine, method string, p map[str
 	interactionID, _ := p[assistantwire.ClarificationInteractionParam].(string)
 	delete(p, assistantwire.ClarificationProofParam)
 	delete(p, assistantwire.ClarificationInteractionParam)
+	var settle func(error) error
 	if h.store != nil {
 		if !h.quiesce.begin() {
-			return nil, i18n.Err("hub-selfupdate.err_quiesced")
+			return nil, rpc.NotSent(i18n.Err("hub-selfupdate.err_quiesced"))
 		}
 		defer h.quiesce.end()
-		state, err := clientop.SendReceipt(ctx, h.store, id, m.cfg.ID, sid, true)
-		switch {
-		case errors.Is(err, clientop.ErrSendTarget):
-			return nil, &rpc.Error{Code: "client_msg_id_reused", Message: err.Error(), Data: json.RawMessage(`{"delivered":"none"}`)}
-		case err != nil:
-			return nil, err
-		case state == sendDelivered: // sent before, nothing now
-			return json.RawMessage(`{"sent_before":true}`), nil
-		case state == sendSending || state == sendUnknown:
-			return nil, &rpc.Error{Code: assistantwire.CodeChannelSendInDoubt, Message: i18n.T(i18n.From(ctx), "hub-assistant_channels.send_in_doubt"),
-				Data: json.RawMessage(`{"delivered":"unknown"}`)}
+		finish, prior, err := clientop.BeginChannelSend(ctx, h.store, id, m.cfg.ID, sid)
+		if finish == nil {
+			return prior, err
 		}
+		settle = finish
 	}
 	if token != "" {
 		proof, err := h.takeClarificationProof(ctx, manager, token)
@@ -103,14 +97,13 @@ func (h *Hub) sendOnce(ctx context.Context, m *Machine, method string, p map[str
 			}
 		}
 		if err != nil {
-			if h.store != nil {
-				// Validation happened before any node call: this is a definite failed
-				// claim, never an uncertain delivery.
-				if serr := h.store.SettleSend(context.WithoutCancel(ctx), id, ""); serr != nil {
+			if settle != nil {
+				// The proof lookup may have failed ambiguously, but no send was attempted.
+				if serr := settle(rpc.ErrNotSent); serr != nil {
 					h.logf("channels: settle unverified clarification: %v", serr)
 				}
 			}
-			return nil, err
+			return nil, rpc.NotSent(err)
 		}
 		ctx = withVerifiedClarification(ctx, proof.Text)
 	}
@@ -120,8 +113,8 @@ func (h *Hub) sendOnce(ctx context.Context, m *Machine, method string, p map[str
 	}
 	out := json.RawMessage(`{}`)
 	err := m.call(ctx, method, p, &out)
-	if h.store != nil {
-		if serr := h.store.SettleSend(context.WithoutCancel(ctx), id, sendOutcome(err)); serr != nil {
+	if settle != nil {
+		if serr := settle(err); serr != nil {
 			h.logf("channels: settle send: %v", serr)
 		}
 	}
@@ -165,11 +158,7 @@ func isAssistantSocket(r *http.Request) bool {
 	return pattern != ""
 }
 
-// managerBotConflict identifies the managers sharing a bot, without exposing the bot's account ID to clients.
-type managerBotConflict struct {
-	Platform string   `json:"platform"`
-	Managers []string `json:"managers"`
-}
+// managerBotConflict is the federation wire record aliased in managers.go.
 
 // managerBotConflicts compares the last reports of installed managers, including offline ones. Reports from
 // removed managers and repeated identities within one manager cannot create a warning.

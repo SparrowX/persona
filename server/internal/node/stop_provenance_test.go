@@ -207,23 +207,33 @@ func TestUnconfirmedAutomaticStopDoesNotGrantRecovery(t *testing.T) {
 }
 
 func TestRestartStatusDoesNotAuthorizeUnknownStopCause(t *testing.T) {
-	for _, cause := range []proto.StopCause{proto.StopUnknown, proto.StopUser, proto.StopIdle, proto.StopRestart, proto.StopCause("future")} {
-		t.Run(cause.String(), func(t *testing.T) {
+	for _, tc := range []struct {
+		cause  proto.StopCause
+		status string
+	}{
+		{proto.StopUnknown, proto.StatusInterrupted},
+		{proto.StopUser, proto.StatusOffline},
+		{proto.StopIdle, proto.StatusOffline},
+		{proto.StopTimeout, proto.StatusOffline},
+		{proto.StopRestart, proto.StatusInterrupted},
+		{proto.StopCause("future"), proto.StatusInterrupted},
+	} {
+		t.Run(tc.cause.String(), func(t *testing.T) {
 			n, _, home := herdrNode(t)
 			provenanceHerdr(n)
 			cwd := mkdir(t, filepath.Join(home, "project"))
 			n.state.put(sidA, sessionState{Launcher: "claude", Cwd: cwd, Pane: "w1:p1", AppMode: "plan",
-				StartedAt: n.bootAt.Add(-time.Hour), StopCause: cause})
+				StartedAt: n.boot.node.Add(-time.Hour), StopCause: tc.cause})
 			writeTranscript(t, home, cwd, sidA, time.Now().Add(-time.Hour), `{"type":"user","cwd":"`+cwd+`","message":{"role":"user","content":"hi"},"uuid":"u1"}`,
 				`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"`+strings.Repeat("done ", 600)+`"}]},"uuid":"a1","parentUuid":"u1"}`)
 			r := byID(listSessions(t, n))[sidA] // herdr answers this list: the pane is gone (#25955)
-			if r.Status != proto.StatusInterrupted || r.Capabilities == nil || r.Capabilities.StopCause != cause {
-				t.Fatalf("restart display invented provenance: %+v", r.Capabilities)
+			if r.Status != tc.status || r.Capabilities == nil || r.Capabilities.StopCause != tc.cause {
+				t.Fatalf("status=%q want %q; capabilities=%+v", r.Status, tc.status, r.Capabilities)
 			} // and the marks an automatic update's idle wait reads on it (devices/deploy_idle.go stoppedInTerminal, #39198)
 			if c := r.Capabilities; r.State+r.PaneID+r.SourceKind+r.Host != "" || !c.Read || !c.Terminal || c.Send || c.Interrupt || c.Approve || c.Attach {
 				t.Fatalf("the update's wait cannot tell it stopped: state=%q pane=%q source=%q host=%q %+v", r.State, r.PaneID, r.SourceKind, r.Host, c)
 			}
-			if st, _ := n.state.get(sidA); st.StopCause != cause || st.AppMode != "plan" {
+			if st, _ := n.state.get(sidA); st.StopCause != tc.cause || st.AppMode != "plan" {
 				t.Fatalf("restart classification changed authorization: %+v", st)
 			}
 		})
@@ -264,7 +274,7 @@ func TestAcceptedAssistantInputKeepsNewerStop(t *testing.T) {
 
 	before.AppMode = "plan"
 	n.state.put(sidA, before)
-	n.state.clearStopAfterAssistantInput(sidA, before.StopCauseAt)
+	n.inputAccepted(t.Context(), sidA, before.StopCauseAt, false)
 	after, _ := n.state.get(sidA)
 	if after.StopCause != proto.StopUser || after.StopCauseAt != stopped.StopCauseAt || after.AppMode != "plan" {
 		t.Fatalf("accepting the input lost the newer Stop or its updated mode: %+v", after)

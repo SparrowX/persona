@@ -23,11 +23,9 @@ func seedCoveringTask(t *testing.T, s *Service, title string) Todo {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.todos.mu.Lock()
-	if cur := s.todos.todos[target.ID]; cur != nil {
-		cur.Agents = append(cur.Agents, TodoAgent{MachineID: "box", SessionID: "cover-agent-1"})
+	if err := s.linkTodoAgent(context.Background(), target.ID, "box", "cover-agent-1", "", "", ""); err != nil { // stored too: a database rechecks it
+		t.Fatal(err)
 	}
-	s.todos.mu.Unlock()
 	return todoNow(s, target.ID)
 }
 

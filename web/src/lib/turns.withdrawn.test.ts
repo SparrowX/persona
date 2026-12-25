@@ -3,7 +3,7 @@
 // interruption (its reply and the "Interrupted" notice) is drawn as before.
 import { describe, expect, it } from "vitest";
 import { awaitingTurn } from "../views/chat/dock";
-import { chatLines, segments } from "./turns";
+import { chatLines, foregroundTurnOf, segments } from "./turns";
 import type { Item } from "./types";
 
 const now = Date.parse("2026-12-06T10:00:30Z");
@@ -15,6 +15,8 @@ const taken = (extra: Partial<Item> = {}): Item[] => [
   { id: "u2#0", seq: 3, role: "user", kind: "text", text: "Close the oldest one", ts: "2026-12-06T10:00:00Z", client_msg_id: "send-2", withdrawn: true, ...extra },
   { id: "u2#1", seq: 3, role: "user", kind: "image", image: { mime: "image/png", lazy: true }, ts: "2026-12-06T10:00:00Z", client_msg_id: "send-2", withdrawn: true, ...extra },
 ];
+/** The turn the chat asks about, as ChatView reads it. */
+const latestTurn = (items: Item[]) => foregroundTurnOf(segments(items).at(-1));
 const bubbles = (lines: ReturnType<typeof chatLines>) => lines.flatMap((l) => (l.kind === "segment" && l.seg.user ? [l.seg.user] : []));
 
 describe("a withdrawn message (#24231)", () => {
@@ -32,9 +34,9 @@ describe("a withdrawn message (#24231)", () => {
 
   it("makes nothing wait for a reply: no Thinking, no empty-response note, even right after it was written", () => {
     const items = [...earlier, ...taken()];
-    expect(awaitingTurn(segments(items).at(-1), "idle", now)).toBe(false);
+    expect(awaitingTurn(latestTurn(items), "idle", now)).toBe(false);
     // the same message not withdrawn is a turn waiting to start
-    expect(awaitingTurn(segments([...earlier, ...taken({ withdrawn: undefined })]).at(-1), "idle", now)).toBe(true);
+    expect(awaitingTurn(latestTurn([...earlier, ...taken({ withdrawn: undefined })]), "idle", now)).toBe(true);
     // the first message of a chat taken back: an empty chat, not a turn
     expect(segments(taken())).toEqual([]);
     expect(chatLines(taken(), { live: false, statusUnknown: true })).toEqual([]);

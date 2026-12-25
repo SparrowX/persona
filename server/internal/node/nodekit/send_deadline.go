@@ -53,10 +53,23 @@ func PreparationTimeout(ctx context.Context, began time.Time) error {
 	return preparationRefusal(i18n.T(i18n.From(ctx), "node-assistant-start.preparation_timeout", i18n.Args{"wait": wait}), context.DeadlineExceeded)
 }
 
+// NotReady is cause, met while this node still waits for something its manager sends after a (re)connect. Preparing
+// again a little later can succeed.
+func NotReady(cause error) error { return notReadyError{cause} }
+
+type notReadyError struct{ error }
+
+func (e notReadyError) Unwrap() error { return e.error }
+
 // PreparationFailed is err, which stopped a start's preparation (a launcher probe, the profile's login shell) before
 // anything was spawned or written. When that preparation ran out of time it is PreparationTimeout's refusal worded as
-// err, which still matches err's chain; any other err is returned as it is.
+// err, which still matches err's chain; a NotReady one is a retryable refusal without a code, so it reads as before.
+// Any other err is returned as it is.
 func PreparationFailed(err error) error {
+	if errors.As(err, new(notReadyError)) {
+		return &preStartContextError{cause: err, rpc: &rpc.Error{Message: err.Error(),
+			Data: json.RawMessage(`{"delivered":"none","retryable":true,"stage":"launchers_pending"}`)}}
+	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}

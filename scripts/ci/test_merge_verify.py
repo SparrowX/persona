@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/ci"))
@@ -82,6 +83,17 @@ def _json_run_of_text(text, package="example.com/m/pkg"):
 
 class SelectionRuleTests(unittest.TestCase):
     """Reverse-importer selection, heavy-package exclusion, formatting, and guard rules."""
+
+    def test_base_compare_timeout_env_controls_deadline(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(mv.base_compare_deadline(2000, 1000), 1090)
+            os.environ[mv.BASE_COMPARE_TIMEOUT_ENV] = "300"
+            self.assertEqual(mv.base_compare_deadline(2000, 1000), 1300)
+            self.assertEqual(mv.base_compare_deadline(1200, 1000), 1200)
+            for raw in ("0", "-1", "bad"):
+                os.environ[mv.BASE_COMPARE_TIMEOUT_ENV] = raw
+                with self.subTest(raw=raw), self.assertRaises(mv.VerifyError):
+                    mv.base_compare_deadline(2000, 1000)
 
     def test_test_only_edit_does_not_pull_in_reverse_importers(self):
         dir_to_import = {"./pkg/a": "example.com/m/pkg/a", "./pkg/b": "example.com/m/pkg/b"}
@@ -699,6 +711,35 @@ class MergeVerifyRepoTests(unittest.TestCase):
         self.assertEqual(res_bad.returncode, 1, res_bad.stdout + res_bad.stderr)
         self.assertIn("undefinedSymbol", res_bad.stderr)
         self.assertIn("full log:", res_bad.stderr)
+        self.assert_cleaned_up()
+
+    @unittest.skipUnless(shutil.which("go"), "requires go on PATH")
+    def test_base_compare_timeout_env_is_used_and_validated_at_startup(self):
+        self.write_files({
+            "server/pkg/budget/budget.go": "package budget\n\nfunc Value() int { return 1 }\n",
+            "server/pkg/budget/budget_test.go": (
+                "package budget\n\nimport \"testing\"\n\n"
+                "func TestBaseRed(t *testing.T) { t.Fatal(\"base failure\") }\n"
+            ),
+        })
+        base = self.commit("Add a base-red package for comparison-budget coverage")
+        self.git("checkout", "-q", "-b", "pr-base-budget", base)
+        self.write_files({"server/pkg/budget/budget.go": "// touched\npackage budget\n\nfunc Value() int { return 1 }\n"})
+        head = self.commit("Touch the package without changing its test")
+        bad = self.run_verify(base, head, extra_env={mv.BASE_COMPARE_TIMEOUT_ENV: "bad"})
+        self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
+        self.assertNotIn("passed", bad.stdout)
+        self.assertIn("positive number of seconds", bad.stderr)
+        self.assertIn(mv.BASE_COMPARE_TIMEOUT_ENV, bad.stderr)
+        tiny = self.run_verify(base, head, extra_env={
+            mv.BASE_COMPARE_TIMEOUT_ENV: "0.000001",
+            mv.TOTAL_TIMEOUT_ENV: "120",
+            mv.BUILD_TIMEOUT_ENV: "120",
+            mv.TEST_TIMEOUT_ENV: "120",
+        })
+        self.assertEqual(tiny.returncode, 2, tiny.stdout + tiny.stderr)
+        self.assertIn("base comparison", tiny.stderr.lower())
+        self.assertIn(mv.BASE_COMPARE_TIMEOUT_ENV, tiny.stderr)
         self.assert_cleaned_up()
 
     @unittest.skipUnless(shutil.which("go"), "requires go on PATH")

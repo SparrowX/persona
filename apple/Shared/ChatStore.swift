@@ -733,6 +733,22 @@ final class ChatStore {
     /// case): a failed message goes by the phone's own times, not by when the computer wrote a copy (a queued message
     /// is written when the agent takes it in, minutes later; its clock may differ) (#6023). This run's only.
     @ObservationIgnored private(set) var writtenAt: [String: Date] = [:]
+    func forgetWritten(_ id: UUID) { writtenAt[id.uuidString] = nil }
+    /// Whether the chat's hub can say what became of a message (`client_ops`), or has not said yet; set by the app.
+    @ObservationIgnored var hubKeepsReceipts: (() -> Bool)?
+
+    /// The hub has it: the line with its words was its copy (`PendingMessage.wordsSeen`).
+    @discardableResult func settleSeen(_ id: UUID) -> PendingMessage? {
+        guard let i = pending.firstIndex(where: { $0.id == id }) else { return nil }
+        let p = pending.remove(at: i)
+        if let at = p.createdAt { writtenAt[id.uuidString] = at }
+        onArrived?()
+        onArrivedMessages?([p])
+        return p
+    }
+    /// A line with its words and no `client_msg_id` came in. It took the bubble of a message whose request was still out: how the
+    /// send ends says whether that was its copy (`AppModel.echoed`). A failed one keeps its bubble (`AppModel.askAboutFailed`).
+    @ObservationIgnored var onEchoed: ((PendingMessage) -> Void)?
     /// A pending message's real copy arrived and its bubble went (the app saves its outbox).
     @ObservationIgnored var onArrived: (() -> Void)?
     /// Pending messages removed because their transcript copy arrived (for outbox receipt reconciliation, and the app's
@@ -1580,7 +1596,7 @@ final class ChatStore {
         }
         if !pending.isEmpty { // the real message arrived: drop the local copy, one per message
             let before = pending.count
-            var arrived: [PendingMessage] = []
+            var arrived: [PendingMessage] = [], saysSeen = false
             let priorUserTextsBySlot: [PriorUserSlot: [String]] = replacedByID.isEmpty ? [:] :
                 Dictionary(grouping: replacedByID.values.filter {
                     $0.role == "user" && $0.kind == .text && Injected.of($0) == nil && MessageSource.of($0) == nil
@@ -1597,9 +1613,19 @@ final class ChatStore {
                    priorTexts.contains(where: { Self.matchesPriorUserText($0, it) }) {
                     continue
                 }
-                if let i = pending.firstIndex(where: { PendingMessage.arrived($0, as: it) }) {
+                // One whose words were seen already takes no second line, but its own.
+                if let i = pending.firstIndex(where: {
+                    ($0.wordsSeen != true || PendingMessage.tied(it, to: $0.id) == true) && PendingMessage.arrived($0, as: it)
+                }) {
+                    if it.clientMsgID == nil, pending[i].onlyHere, pending[i].dispatched == true, hubKeepsReceipts?() == true {
+                        pending[i].wordsSeen = true
+                        saysSeen = true
+                        if pending[i].state == .failed { onEchoed?(pending[i]) }
+                        continue
+                    }
                     let p = pending.remove(at: i)
                     arrived.append(p)
+                    if p.state == .sending, it.clientMsgID == nil { onEchoed?(p) }
                     if sendFeedback?.id == p.id { sendFeedback?.echo(sequence: it.seq) }
                     if let at = p.createdAt {
                         if writtenAt.count >= 500 { writtenAt = writtenAt.filter { $0.value > at.addingTimeInterval(-86400) } }
@@ -1617,10 +1643,8 @@ final class ChatStore {
                 }
                 pending.removeAll { p in arrived.contains { $0.id == p.id } }
             }
-            if pending.count != before {
-                onArrived?()
-                onArrivedMessages?(arrived)
-            }
+            if pending.count != before || saysSeen { onArrived?() }
+            if pending.count != before { onArrivedMessages?(arrived) }
         }
         let echoedClientIDs = added.compactMap(\.clientMsgID)
         if !echoedClientIDs.isEmpty { onEchoClientMsgIDs?(echoedClientIDs) }
@@ -3151,11 +3175,26 @@ nonisolated struct PendingMessage: Identifiable, Hashable, Codable, Sendable {
     var waitsForSwitch: Bool? = nil
     /// Persisted once the handoff send has been dispatched to the Hub so reconnect/relaunch checks receipts before retry.
     var switchDispatched: Bool? = nil
+    /// Whether a request with it ever left for the hub. false: never, so nothing in the chat can be it (`arrived`). It turns
+    /// true, on disk too, before the first request leaves, and stays so for a message sent again after an unknown outcome:
+    /// the first try's copy may still come in. nil where it is not known (an outbox saved before this was kept).
+    var dispatched: Bool?
+    /// A line of the chat with its words and no id came in, and nobody knows whether it is this message (a request left, no
+    /// answer came): the hub is asked before it goes again or its bubble does (`AppModel.askAboutSeen`).
+    var wordsSeen: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case id, text, images, state, failure, failureCode, inboxHandOff, createdAt, mayHaveArrived, refused, via, queuedMode, steer, delivery, requiredEffort
         case editGroupID, reuseImagesFromItemID, editClearDraft
-        case switchIntent, waitsForSwitch, switchDispatched
+        case switchIntent, waitsForSwitch, switchDispatched, dispatched, wordsSeen
+    }
+
+    /// The hub refused it with nothing typed, and answers its id with that refusal from then on: it goes again as a message
+    /// that has not been out yet.
+    mutating func renewAfterRefusal() {
+        id = UUID()
+        refused = nil
+        dispatched = false
     }
 
     /// Only on this phone as far as it knows: failed, or waiting for the network. Deleting it (its long press, its mark's
@@ -3183,9 +3222,12 @@ nonisolated struct PendingMessage: Identifiable, Hashable, Codable, Sendable {
     /// id, whatever its role, kind or words (a rewritten text, the notice `/compact` became), and no other: two "Continue"
     /// each take their own bubble. One it tied to none: a user message that arrived after it was written (two minutes'
     /// slack for the computer's clock), with its text — when the page cut a long one, its start. An older message with
-    /// the same words (a second "Continue") is not it: the bubble of one never sent stayed gone.
+    /// the same words (a second "Continue") is not it: the bubble of one never sent stayed gone. Nor is any item one that
+    /// never left this device (`dispatched`): the same words typed on the computer while the phone was offline took it for
+    /// arrived, and it was never sent. Nor one the hub refused with nothing typed: its bubble is where Retry is.
     static func arrived(_ p: PendingMessage, as item: Item) -> Bool {
         if let tied = tied(item, to: p.id) { return tied }
+        if p.dispatched == false || p.refused == true { return false }
         guard item.role == "user", item.kind == .text, Injected.of(item) == nil, MessageSource.of(item) == nil else { return false }
         if let created = p.createdAt, let ts = item.ts, ts < created.addingTimeInterval(-120) { return false }
         guard item.fullSize != nil else { return same(item.text ?? "", p.text) }

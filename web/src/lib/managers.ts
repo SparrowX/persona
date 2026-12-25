@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { api, ApiError } from "./api";
+import { firstCharacter } from "./first-character";
 import { ago } from "./format";
 import { BUILTIN_MANAGER, chooseManager, chosenManager, clearConfirmedDefault, notePickedName, noteShownIdentity, onManagerChoice, setRosterDefault, settleRosterDefault, shownManager } from "./manager-choice";
 import { getState, onHubEvent, syncConversationFeatures, syncCountsRoster } from "./store";
@@ -78,6 +79,8 @@ export interface Manager {
   tasks_rounds_v1?: boolean;
   /** The connected assistant advertises the optional UI placements contract (#28869). */
   ui_placements_v1?: boolean;
+  /** The connected assistant advertises owner-scoped placement usage counting (#40301). */
+  ui_placements_usage_v1?: boolean;
 }
 
 export interface ManagerList {
@@ -341,7 +344,7 @@ export function avatarColor(id: string): string {
 
 /** The letter on an assistant's avatar: its name's first character (a whole emoji or accented letter), upper case. */
 export function avatarInitial(name: string): string {
-  return new Intl.Segmenter().segment(name.trim()).containing(0)?.segment.toLocaleUpperCase() ?? "";
+  return firstCharacter(name).toLocaleUpperCase();
 }
 
 /** The line under an assistant's name in the switcher: "Online · <computer>", "Offline · last synced …", or

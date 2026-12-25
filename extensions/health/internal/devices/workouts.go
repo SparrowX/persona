@@ -17,6 +17,11 @@ import (
 
 // WorkoutReport contains workout aggregates only: no route coordinates and no
 // raw HealthKit sample series beyond the optional summary heart-rate values.
+const (
+	workoutMaxHeartRateSamples = 10080
+	workoutMaxSplits           = 1000
+)
+
 type WorkoutReport struct {
 	ID            string    `json:"id"`
 	Title         string    `json:"title,omitempty"`
@@ -31,9 +36,25 @@ type WorkoutReport struct {
 	ElevationGain *float64  `json:"elevation_gain,omitempty"`
 	HeartRateAvg  *float64  `json:"heart_rate_avg,omitempty"`
 	HeartRateMax  *float64  `json:"heart_rate_max,omitempty"`
+	// HeartRate is the minute-average series; the report prompt draws its line chart from it.
+	HeartRate []WorkoutHeartRate `json:"heart_rate,omitempty"`
+	// Splits are whole-kilometre times in order; the report prompt draws its pace chart from them.
+	Splits []WorkoutSplit `json:"splits,omitempty"`
 	// Timezone is the record's IANA zone or a fixed ±HH:MM offset. When it is
 	// empty, the user's zone is used for training-day attribution.
 	Timezone string `json:"timezone,omitempty"`
+}
+
+// WorkoutHeartRate is the average heart rate over one minute of the workout, first being minute 0.
+type WorkoutHeartRate struct {
+	Minute int     `json:"minute"`
+	BPM    float64 `json:"bpm"`
+}
+
+// WorkoutSplit is the time one whole kilometre took, first being kilometre 1.
+type WorkoutSplit struct {
+	KM      int     `json:"km"`
+	Seconds float64 `json:"seconds"`
 }
 
 func validWorkoutID(id string) bool {
@@ -102,6 +123,30 @@ func (r *WorkoutReport) normalize(now time.Time) error {
 		}
 	}
 	if r.HeartRateAvg != nil && r.HeartRateMax != nil && *r.HeartRateAvg > *r.HeartRateMax {
+		return ErrInvalidQuery
+	}
+	if len(r.HeartRate) > workoutMaxHeartRateSamples {
+		return ErrInvalidQuery
+	}
+	lastMinute := -1
+	for _, point := range r.HeartRate {
+		if point.Minute <= lastMinute || point.Minute > int(r.End.Sub(r.Start).Minutes()) ||
+			point.BPM <= 0 || point.BPM > 300 || math.IsNaN(point.BPM) || math.IsInf(point.BPM, 0) {
+			return ErrInvalidQuery
+		}
+		lastMinute = point.Minute
+	}
+	if len(r.Splits) > workoutMaxSplits {
+		return ErrInvalidQuery
+	}
+	var splitTotal float64
+	for i, split := range r.Splits {
+		if split.KM != i+1 || math.IsNaN(split.Seconds) || math.IsInf(split.Seconds, 0) || split.Seconds <= 0 {
+			return ErrInvalidQuery
+		}
+		splitTotal += split.Seconds
+	}
+	if splitTotal > r.End.Sub(r.Start).Seconds()+1 {
 		return ErrInvalidQuery
 	}
 	return nil
@@ -247,6 +292,10 @@ type WorkoutTask struct {
 	Activity       string
 	TrainingDay    TrainingDay
 	Report         WorkoutReport
+	// ReportDocument is the validated report JSON the host embeds in the task
+	// prompt. It is the serialized normalized report (strongly typed on both
+	// sides), carrying duration, distance, heart rate and splits.
+	ReportDocument string
 }
 
 // WorkoutTaskConfirmation is the host's answer to EnsureWorkoutTask.
@@ -373,6 +422,10 @@ func (w *Workouts) Submit(ctx context.Context, report WorkoutReport) (WorkoutRes
 		return WorkoutResult{}, ErrUnavailable
 	}
 
+	document, err := json.Marshal(report)
+	if err != nil {
+		return WorkoutResult{}, err
+	}
 	task := WorkoutTask{
 		ID:             TaskID(report.ID),
 		IdempotencyKey: key,
@@ -381,6 +434,7 @@ func (w *Workouts) Submit(ctx context.Context, report WorkoutReport) (WorkoutRes
 		Activity:       report.Activity,
 		TrainingDay:    day,
 		Report:         report,
+		ReportDocument: string(document),
 	}
 	confirmation, err := w.tasks.EnsureWorkoutTask(ctx, task)
 	if err != nil {

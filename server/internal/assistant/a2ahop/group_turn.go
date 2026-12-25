@@ -69,6 +69,23 @@ func (b *GroupTurns) Live(ctx context.Context, owner, id, request string, target
 	return b.active[owner] == t && ctx.Err() == nil && t.ctx.Err() == nil
 }
 
+// Listening says whether the owner took this exact turn back after its message went out, and Dispatch still listens for
+// the answer. It lets the task be observed; sending needs Live.
+func (b *GroupTurns) Listening(ctx context.Context, owner, id, request string, target assistantwire.A2AEndpoint, text string) bool {
+	b.mu.Lock()
+	t := b.active[owner]
+	b.mu.Unlock()
+	if t == nil || id == "" || request != t.request || target != t.target || text != t.text {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.ready:
+	}
+	return id == t.id && errors.Is(t.check(ctx), collabwire.ErrOwnerTookOver)
+}
+
 // GroupSource distinguishes manager-originated work from an owner message,
 // without attaching another conversation's identity.
 func GroupSource(owner string) *proto.MessageSource {
@@ -82,7 +99,7 @@ func (b *GroupTurns) Dispatch(ctx context.Context, req collabwire.TurnDispatchRe
 	resolve func(context.Context, string) (proto.Session, error),
 	allow func(context.Context, assistantwire.A2AEndpoint, bool) bool,
 	start func(string, string, assistantwire.A2AEndpoint) (string, error),
-	read func(string, string) (assistantwire.A2ATaskView, error),
+	read func(context.Context, string, string) (assistantwire.A2ATaskView, error),
 	cancel func(string, string),
 ) (collabwire.TurnDispatchOutput, error) {
 	var empty collabwire.TurnDispatchOutput
@@ -161,40 +178,69 @@ func (b *GroupTurns) Dispatch(ctx context.Context, req collabwire.TurnDispatchRe
 	defer cancel(owner, id)
 	poll := time.NewTicker(time.Second)
 	defer poll.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return empty, ctx.Err()
-		case <-poll.C:
+	// observe reads the task once. It returns the answer, or "" while there is none yet. After a takeover (late) it only
+	// looks for the answer of a member that has the message.
+	observe := func(ctx context.Context, late bool) (string, error) {
+		permitted := func(err error) bool { return err == nil || late && errors.Is(err, collabwire.ErrOwnerTookOver) }
+		if err := live(ctx); !permitted(err) {
+			return "", err
 		}
-		if err := live(ctx); err != nil {
-			return empty, err
-		}
-		task, err := read(owner, id)
+		task, err := read(ctx, owner, id)
 		if err != nil {
-			return empty, err
+			return "", err
 		}
 		if task.ID != id || task.Target != to || task.Source != (assistantwire.A2AEndpoint{}) || len(task.Events) == 0 {
-			return empty, errTurn
+			return "", errTurn
 		}
 		input := task.Events[0]
 		if input.ID != request || input.Kind != "message" || input.Text != req.Prompt {
-			return empty, errTurn
+			return "", errTurn
+		}
+		if late && (input.Delivery == "" || input.Delivery == relaypriority.A2AQueued) {
+			return "", errTurn // the member never got it: there is nothing to wait for
 		}
 		switch task.State {
 		case "submitted", "queued", "working", "auth_required":
-			continue
+			return "", nil
 		case "completed", "input_required":
-			if input.Delivery != relaypriority.A2ADelivered || check(ctx) != nil {
-				return empty, errTurn
+			if input.Delivery != relaypriority.A2ADelivered {
+				return "", errTurn
+			}
+			if err := check(ctx); !permitted(err) {
+				return "", err
 			}
 			for i := len(task.Events) - 1; i > 0; i-- {
 				e := task.Events[i]
 				if e.Kind == "status" && e.State == task.State && strings.TrimSpace(e.Text) != "" {
-					return collabwire.TurnDispatchOutput{Text: e.Text}, nil
+					return e.Text, nil
 				}
 			}
 		}
-		return empty, errTurn
+		return "", errTurn
+	}
+	// watch is ctx until the owner takes over, and from then on a context that lasts LateReplyWindow longer.
+	watch, late := ctx, false
+	for {
+		select {
+		case <-watch.Done():
+			if late || !errors.Is(context.Cause(ctx), collabwire.ErrOwnerTookOver) {
+				return empty, watch.Err()
+			}
+			var stop context.CancelFunc
+			watch, stop = context.WithTimeout(context.WithoutCancel(ctx), collabwire.LateReplyWindow)
+			defer stop()
+			late = true
+		case <-poll.C:
+		}
+		text, err := observe(watch, late)
+		if !late && (errors.Is(err, collabwire.ErrOwnerTookOver) || err != nil && errors.Is(context.Cause(ctx), collabwire.ErrOwnerTookOver)) {
+			continue // the takeover came while this read was under way: ctx ends with that cause, and listening starts
+		}
+		if err != nil {
+			return empty, err
+		}
+		if text != "" {
+			return collabwire.TurnDispatchOutput{Text: text}, nil
+		}
 	}
 }

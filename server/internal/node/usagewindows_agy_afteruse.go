@@ -14,29 +14,12 @@ import (
 // After-use reads of a managed Antigravity profile's quota. The queue/throttle
 // state machine lives in agentexec/usagequota/orchestrator.AfterUseQueue; the
 // root keeps the *Node probe binding, the shared agyProbes scheduling map and
-// the runtime session tracking. The historical constants and thin methods are
-// preserved as white-box call sites.
-
-// agyUsageAfterUseGap is the least time between two reads of one account when the second is an after-use read.
-const agyUsageAfterUseGap = orchestrator.AgyAfterUseGap
-
-var (
-	// agyUsageAfterUseDelay is how long after a use its read runs: the quota service has caught up by then, and uses
-	// close together share the read.
-	agyUsageAfterUseDelay = orchestrator.AgyAfterUseDelay
-	// agyAfterUseProbe reads one profile account; tests replace it.
-	agyAfterUseProbe = (*Node).probeAgyProfileUsage
-)
+// the runtime session tracking.
 
 // agyWorkingSession is a profile session this node saw working, on the runtime that lists it.
 type agyWorkingSession struct {
 	host     *runtimeConn
 	launcher string
-}
-
-// afterUseDue reports whether an after-use read may run at now given the account's last probe.
-func (p agyUsageProbe) afterUseDue(now time.Time) bool {
-	return orchestrator.AfterUseDue(p.next, p.failed, now)
 }
 
 // afterUseQueue lazily builds the orchestrator queue owned by the root state. The runner goroutine starts before the
@@ -47,17 +30,6 @@ func (st *usageWindowsState) afterUseQueue() *orchestrator.AfterUseQueue {
 		st.afterUse = orchestrator.NewAfterUseQueue()
 	})
 	return st.afterUse
-}
-
-// wakeAgyAfterUse is the channel that tells runAgyAfterUse its queue changed.
-func (st *usageWindowsState) wakeAgyAfterUse() <-chan struct{} {
-	return st.afterUseQueue().Wake()
-}
-
-// takeAgyAfterUse removes and returns the queued launcher whose read is due at now; otherwise how long until the next
-// one is due, and ok false when nothing is queued.
-func (st *usageWindowsState) takeAgyAfterUse(now time.Time) (launcher string, wait time.Duration, ok bool) {
-	return st.afterUseQueue().TakeDue(now)
 }
 
 // noteAgyProfileUse queues an after-use read of launcher's account when launcher is a managed profile.
@@ -73,7 +45,7 @@ func (n *Node) noteAgyProfileUse(launcher string) {
 	if off {
 		return
 	}
-	st.afterUseQueue().QueueUse(launcher, agyUsageNow())
+	st.afterUseQueue().QueueUse(launcher, n.usageNow())
 }
 
 // noteAgyProfileTurns queues an after-use read for every profile session in h's list that this node saw working and
@@ -123,7 +95,7 @@ func (n *Node) runAgyAfterUse(ctx context.Context) {
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for ctx.Err() == nil {
-		launcher, wait, ok := st.takeAgyAfterUse(agyUsageNow())
+		launcher, wait, ok := st.afterUseQueue().TakeDue(n.usageNow())
 		if launcher != "" {
 			n.readAgyProfileAfterUse(ctx, launcher)
 			continue
@@ -141,9 +113,9 @@ func (n *Node) runAgyAfterUse(ctx context.Context) {
 	}
 }
 
-// readAgyProfileAfterUse reads launcher's account once, when afterUseDue allows it, and records the result as a polling
-// round would: a reading replaces the account's sample and schedules its next read; a failure starts its error backoff
-// and keeps the last sample.
+// readAgyProfileAfterUse reads launcher's account once, when orchestrator.AfterUseDue allows it, and records the result
+// as a polling round would: a reading replaces the account's sample and schedules its next read; a failure starts its
+// error backoff and keeps the last sample.
 func (n *Node) readAgyProfileAfterUse(ctx context.Context, launcher string) {
 	id, ok := strings.CutPrefix(launcher, agyProfilePrefix)
 	if !ok || !validAgyProfileID(id) {
@@ -152,20 +124,27 @@ func (n *Node) readAgyProfileAfterUse(ctx context.Context, launcher string) {
 	st := &n.usageWin
 	st.round.Lock() // never alongside a polling round or another after-use read
 	defer st.round.Unlock()
-	started := agyUsageNow()
+	started := n.usageNow()
 	st.mu.Lock()
-	if st.off || st.cancel != nil || ctx.Err() != nil || !st.agyProbes[launcher].afterUseDue(started) {
+	last := st.agyProbes[launcher]
+	if st.off || st.cancel != nil || ctx.Err() != nil || !orchestrator.AfterUseDue(last.next, last.failed, started) {
 		st.mu.Unlock()
 		return
 	}
+	probeFn := st.agyAfterUseProbe
 	st.mu.Unlock()
 
 	target := agyUsageLauncher{name: launcher, profileID: id}
 	if n.dir != "" {
 		target.usageRoot = filepath.Join(n.dir, usagedir.Folder)
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, agyUsageProbeTimeout)
-	account := agyAfterUseProbe(n, probeCtx, target)
+	probeCtx, cancel := context.WithTimeout(ctx, orchestrator.AgyProbeTimeout)
+	var account proto.UsageNodeAccount
+	if probeFn != nil {
+		account = probeFn(probeCtx, target)
+	} else {
+		account = n.probeAgyProfileUsage(probeCtx, target)
+	}
 	timedOut := probeCtx.Err() != nil
 	cancel()
 
@@ -179,13 +158,13 @@ func (n *Node) readAgyProfileAfterUse(ctx context.Context, launcher string) {
 	}
 	read := !timedOut && len(account.Windows) > 0
 	if read {
-		st.agyProbes[launcher] = agyUsageProbe{next: started.Add(agyUsageMinInterval)}
+		st.agyProbes[launcher] = agyUsageProbe{next: started.Add(orchestrator.AgyMinInterval)}
 		source := target.sourceKey()
 		account.SourceKey, account.Launchers = source, []string{launcher}
 		now := time.Now()
 		st.setAccounts(mergeUsage(st.accounts, map[string]proto.UsageNodeAccount{source: account}, now), now)
 	} else {
-		st.agyProbes[launcher] = agyUsageProbe{next: started.Add(agyUsageErrorBackoff), failed: true}
+		st.agyProbes[launcher] = agyUsageProbe{next: started.Add(orchestrator.AgyErrorBackoff), failed: true}
 	}
 	st.mu.Unlock()
 	if read {

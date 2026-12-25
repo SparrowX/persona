@@ -38,7 +38,7 @@ func TestSessionsExistsMatchesFreshRuntimeAndHostAliases(t *testing.T) {
 func TestSessionsExistsRegisteredWithoutRebuildingInventory(t *testing.T) {
 	row := proto.Session{SessionID: "listed"}
 	row.SetAliases([]string{"listed-alias"})
-	n := &Node{sessionProbeList: []proto.Session{row}, sessionProbeAt: time.Now().Add(-sessionProbeInventoryMaxAge - time.Second)}
+	n := &Node{sessionProbeList: []proto.Session{row}, sessionProbeAt: time.Now().Add(-sessionexec.SessionProbeInventoryMaxAge - time.Second)}
 	if _, err := n.handle(t.Context(), devicewire.MethodSessionsExists, json.RawMessage(`{"session_id":"listed-alias"}`)); err == nil {
 		t.Fatal("stale sessions.exists incorrectly used an old alias as a public presence proof")
 	}
@@ -61,7 +61,7 @@ func TestSessionsExistsUnavailableOrCancelledFailsClosed(t *testing.T) {
 	n := &Node{}
 	check(n, t.Context(), "")
 	check(n, t.Context(), "worker")
-	n.sessionProbeAt = time.Now().Add(-sessionProbeInventoryMaxAge - time.Second)
+	n.sessionProbeAt = time.Now().Add(-sessionexec.SessionProbeInventoryMaxAge - time.Second)
 	check(n, t.Context(), "worker")
 	n.rememberSessionProbeList([]proto.Session{{SessionID: "other"}}, false)
 	check(n, cancelled, "worker")

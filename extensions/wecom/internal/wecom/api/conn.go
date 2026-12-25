@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // Origin is WeCom's long-connection endpoint.
@@ -79,7 +81,9 @@ func New(opt Options) (*Client, error) {
 		return nil, fmt.Errorf("wecom: the long-connection address must be wss: %q", opt.URL)
 	}
 	if opt.HTTP == nil {
-		opt.HTTP = &http.Client{}
+		// No Timeout: the WebSocket dial refuses one. The redirect guard is explicit;
+		// open() clones the client and installs the same policy on the dial copy.
+		opt.HTTP = &http.Client{CheckRedirect: ext.NoRedirectCheck}
 	}
 	if opt.DialTimeout <= 0 {
 		opt.DialTimeout = dialTimeout
@@ -255,9 +259,12 @@ func (c *Client) open(ctx context.Context) (*Session, error) {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	hc := *c.opt.HTTP
+	// Never follow a redirect on the handshake: the first frame (aibot_subscribe) sends the
+	// BotID and Secret to whatever host the handshake lands on. A 3xx response is returned to
+	// the dialer as-is and fails the handshake. The clone keeps the caller's client untouched.
+	hc := ext.CloneNoRedirectClient(c.opt.HTTP)
 	hc.Transport = wsCasing{base}
-	conn, resp, err := websocket.Dial(dctx, c.opt.URL, &websocket.DialOptions{HTTPClient: &hc})
+	conn, resp, err := websocket.Dial(dctx, c.opt.URL, &websocket.DialOptions{HTTPClient: hc})
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}

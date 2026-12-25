@@ -5079,7 +5079,12 @@ class SpaceProWave18DeskTelemetryTest {
             "Stale openComputerSessions/selectMachineFilter callback must NOT set previous hub machine filter",
             controller.state.value.selectedMachineFilterId,
         )
-        // Current hub gen succeeds cleanly:
+        // Current hub gen succeeds cleanly when target machine exists in the roster:
+        controller.seedTestStateForTest(
+            controller.state.value.copy(
+                machines = listOf(Machine(id = "mac-current", name = "Current Mac", online = true)),
+            ),
+        )
         controller.openComputerSessions("mac-current", expectedHubGen = newHubGen)
         assertEquals(PrimaryDestination.Agents, controller.state.value.primaryDestination)
         assertEquals("mac-current", controller.state.value.selectedMachineFilterId)

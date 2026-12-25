@@ -3,6 +3,7 @@ package rpc
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -24,6 +25,19 @@ const (
 
 // ErrLimitExceeded marks outbound calls refused locally by LimitsEnforce without blocking or closing the peer.
 var ErrLimitExceeded = errors.New("rpc: limit exceeded")
+
+var inboundLimitNotDispatched = json.RawMessage(`{"delivered":"none","not_dispatched":true}`)
+
+func isInboundLimitNotDispatched(err *Error) bool {
+	if err == nil || err.Code != CodeLimitExceeded || len(err.Data) == 0 {
+		return false
+	}
+	var data struct {
+		Delivered     string `json:"delivered"`
+		NotDispatched bool   `json:"not_dispatched"`
+	}
+	return json.Unmarshal(err.Data, &data) == nil && data.NotDispatched && data.Delivered == "none"
+}
 
 // LimitsMode controls how a Peer handles configured Limits (zero value LimitsClose preserves legacy callers).
 type LimitsMode uint8
@@ -365,11 +379,11 @@ func (p *Peer) rejectLoop() {
 		}
 		p.mu.Unlock()
 		_, err := p.sendPrepared(context.Background(), p.rejectRoute(r.method), frameLabel{kind: FrameReply, name: r.method}, false, func() ([]byte, error) {
-			return encodeLine(message{ID: r.id, Error: &Error{Code: CodeLimitExceeded, Message: r.msg}})
+			return encodeLine(message{ID: r.id, Error: &Error{Code: CodeLimitExceeded, Message: r.msg, Data: inboundLimitNotDispatched}})
 		})
 		if err != nil && !p.isClosed() && (errors.Is(err, ErrMessageTooLarge) || errors.Is(err, errFrameBudget)) {
 			if _, ferr := p.sendPrepared(context.Background(), p.rejectRoute(r.method), frameLabel{kind: FrameReply, name: r.method}, false, func() ([]byte, error) {
-				return encodeLine(message{ID: r.id, Error: &Error{Code: CodeLimitExceeded, Message: "rpc: limit exceeded"}})
+				return encodeLine(message{ID: r.id, Error: &Error{Code: CodeLimitExceeded, Message: "rpc: limit exceeded", Data: inboundLimitNotDispatched}})
 			}); ferr != nil {
 				p.Close(ferr)
 				return

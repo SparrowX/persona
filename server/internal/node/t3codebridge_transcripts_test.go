@@ -6,17 +6,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/t3code"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -29,7 +28,7 @@ const t3codeProviderThreadsTable = `CREATE TABLE orchestration_v2_projection_pro
 // t3codeStateDBIn writes an empty T3 Code state database in dir and returns its path.
 func t3codeStateDBIn(t *testing.T, dir string) string {
 	t.Helper()
-	db := filepath.Join(dir, t3codeStateDB)
+	db := filepath.Join(dir, t3code.StateDB)
 	sqliteWrite(t, db, t3codeProviderThreadsTable)
 	return db
 }
@@ -242,102 +241,6 @@ func TestT3CodeCodexThreadIsListedOnce(t *testing.T) {
 	}
 }
 
-// The bridge reads which Claude session each thread runs from T3 Code's state database: the latest provider thread of
-// each, when it is Claude's (a Claude instance of any name) and knows its session, and the sessions of its earlier Claude
-// provider threads, newest first (#26214); when it is Codex's and names a Codex thread, that thread. It reads the database again only when a thread's latest run or status
-// changes; one it cannot read names none, said once in the log.
-func TestT3CodeClaudeSessionsFromTheStateDatabase(t *testing.T) {
-	const a, b, d, e, s = "aaaaaaaa-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000002",
-		"dddddddd-0000-4000-8000-000000000004", "eeeeeeee-0000-4000-8000-000000000005", "ffffffff-0000-4000-8000-000000000006"
-	sqlite3WithJSON(t)
-	dir := t.TempDir()
-	db := t3codeStateDBIn(t, dir)
-	t3codeProviderThread(t, db, "thr-1", "claudeAgent", "claudeAgent", a, 1, 2)
-	t3codeProviderThread(t, db, "thr-2", "codex", "codex", "019ae000-0000-7000-8000-000000000002", 1, 1)
-	t3codeProviderThread(t, db, "thr-3", "claudeAgent", "claudeAgent", s, 1, 1) // then moved to Codex: none
-	t3codeProviderThread(t, db, "thr-3", "codex", "codex", "019ae000-0000-7000-8000-000000000003", 2, 4)
-	t3codeProviderThread(t, db, "thr-4", "claudeAgent", "claudeAgent", "", 1, 1) // its first run: no session yet
-	t3codeProviderThread(t, db, "thr-5", "claudeAgent", "work", e, 1, 1)         // a Claude instance of the user's own
-	t3codeProviderThread(t, db, "thr-6", "claudeAgent", "claudeAgent", "not a session id", 1, 1)
-	t3codeProviderThread(t, db, "thr-8", "codex", "work-codex", "019ae000-0000-7000-8000-000000000008", 1, 1) // a Codex instance of the user's own
-	t3codeProviderThread(t, db, "thr-9", "codex", "codex", "", 1, 1)                                          // its first run: no thread yet
-	t3codeProviderThread(t, db, "thr-10", "codex", "codex", "not a thread id", 1, 1)
-	// thr-7 ran three Claude sessions (its first run rolled back, later a Codex run between them, one of them twice):
-	// the latest is its conversation, the others earlier, newest first, each once.
-	const x, y, z = "0a000000-0000-4000-8000-00000000000a", "0b000000-0000-4000-8000-00000000000b", "0c000000-0000-4000-8000-00000000000c"
-	t3codeProviderThread(t, db, "thr-7", "claudeAgent", "claudeAgent", x, 1, 1)
-	t3codeProviderThread(t, db, "thr-7", "claudeAgent", "claudeAgent", y, 2, 3)
-	t3codeProviderThread(t, db, "thr-7", "codex", "codex", "019ae000-0000-7000-8000-000000000007", 4, 4)
-	t3codeProviderThread(t, db, "thr-7", "claudeAgent", "claudeAgent", x, 5, 5)
-	t3codeProviderThread(t, db, "thr-7", "claudeAgent", "claudeAgent", z, 6, 8)
-	t3codeProviderThread(t, db, "thr-7", "claudeAgent", "claudeAgent", "", 0, 0) // never ran: no session
-
-	var logs []string
-	br := newT3CodeBridgeForTest(db, func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) })
-	threads := []t3codeThreadListed{
-		{ThreadID: "thr-1", ProviderInstanceID: "claudeAgent", LatestRunID: "r2", Status: "completed"},
-		{ThreadID: "thr-2", ProviderInstanceID: "codex", LatestRunID: "r1", Status: "completed"},
-		{ThreadID: "thr-3", ProviderInstanceID: "codex", LatestRunID: "r4", Status: "completed"},
-		{ThreadID: "thr-4", ProviderInstanceID: "claudeAgent", LatestRunID: "r1", Status: "starting"},
-		{ThreadID: "thr-5", ProviderInstanceID: "work", LatestRunID: "r1", Status: "completed"},
-		{ThreadID: "thr-6", ProviderInstanceID: "claudeAgent", LatestRunID: "r1", Status: "completed"},
-		{ThreadID: "thr-7", ProviderInstanceID: "claudeAgent", LatestRunID: "r8", Status: "completed"},
-		{ThreadID: "thr-8", ProviderInstanceID: "work-codex", LatestRunID: "r1", Status: "completed"},
-		{ThreadID: "thr-9", ProviderInstanceID: "codex", LatestRunID: "r1", Status: "starting"},
-		{ThreadID: "thr-10", ProviderInstanceID: "codex", LatestRunID: "r1", Status: "completed"},
-	}
-	ctx := context.Background()
-	want := func(step string, got map[string]t3codeClaude, w map[string]t3codeClaude) {
-		t.Helper()
-		if !reflect.DeepEqual(got, w) {
-			t.Fatalf("%s: %+v, want %+v", step, got, w)
-		}
-	}
-	thr7 := newT3CodeClaude(z, []string{x, y}, "")
-	// The Codex threads: thr-2's, thr-3's latest (it moved from Claude), thr-8's.
-	codex := map[string]t3codeClaude{"thr-2": newT3CodeClaude("", nil, "019ae000-0000-7000-8000-000000000002"),
-		"thr-3": newT3CodeClaude("", nil, "019ae000-0000-7000-8000-000000000003"), "thr-8": newT3CodeClaude("", nil, "019ae000-0000-7000-8000-000000000008")}
-	with := func(m map[string]t3codeClaude) map[string]t3codeClaude {
-		maps.Copy(m, codex)
-		return m
-	}
-	want("first read", br.ClaudeSessionsForTest(ctx, threads), with(map[string]t3codeClaude{"thr-1": newT3CodeClaude(a, nil, ""), "thr-5": newT3CodeClaude(e, nil, ""), "thr-7": thr7}))
-
-	// A new run of thr-1 on a new Claude session, and thr-4's session known: not read again while the list is the same…
-	t3codeProviderThread(t, db, "thr-1", "claudeAgent", "claudeAgent", b, 3, 3)
-	sqliteWrite(t, db, `UPDATE orchestration_v2_projection_provider_threads SET payload_json =
-  json_set(payload_json, '$.nativeThreadRef.nativeId', '`+d+`') WHERE thread_id = 'thr-4';`)
-	want("the same list", br.ClaudeSessionsForTest(ctx, threads), with(map[string]t3codeClaude{"thr-1": newT3CodeClaude(a, nil, ""), "thr-5": newT3CodeClaude(e, nil, ""), "thr-7": thr7}))
-	// …and read again once it says so: thr-1's latest run (its earlier session now named), thr-4's status.
-	threads[0].LatestRunID, threads[0].Status = "r3", "running"
-	threads[3].Status = "running"
-	want("a new run", br.ClaudeSessionsForTest(ctx, threads), with(map[string]t3codeClaude{"thr-1": newT3CodeClaude(b, []string{a}, ""),
-		"thr-4": newT3CodeClaude(d, nil, ""), "thr-5": newT3CodeClaude(e, nil, ""), "thr-7": thr7}))
-
-	// No thread listed: nothing read, none named.
-	if got := br.ClaudeSessionsForTest(ctx, nil); got != nil {
-		t.Fatalf("no thread: %v", got)
-	}
-
-	// A database it cannot read (gone, another schema): none named, and said once until a read works again.
-	gone := newT3CodeBridgeForTest(filepath.Join(dir, "missing", t3codeStateDB), br.LogfForTest())
-	if got := gone.ClaudeSessionsForTest(ctx, threads); got != nil {
-		t.Fatalf("no database: %v", got)
-	}
-	threads[0].Status = "completed"
-	if got := gone.ClaudeSessionsForTest(ctx, threads); got != nil || len(logs) != 1 {
-		t.Fatalf("no database, again: %v, logs %q", got, logs)
-	}
-	other := filepath.Join(t.TempDir(), t3codeStateDB)
-	sqliteWrite(t, other, `CREATE TABLE something_else (a TEXT);`)
-	if got := newT3CodeBridgeForTest(other, br.LogfForTest()).ClaudeSessionsForTest(ctx, threads); got != nil || len(logs) != 2 {
-		t.Fatalf("another schema: %v, logs %q", got, logs)
-	}
-	if got := newT3CodeBridgeForTest("", br.LogfForTest()).ClaudeSessionsForTest(ctx, threads); got != nil {
-		t.Fatalf("no database known: %v", got)
-	}
-}
-
 const (
 	t3codeCallerClaude = "dddddddd-0000-4000-8000-0000000000c3" // the Claude session the thread runs
 	t3codeCallerThread = "t3code-new-0b5c9a51-6f1e-4f0a-9d7c-3c1e2a4b5d6f"
@@ -449,7 +352,7 @@ func TestT3CodeThreadIdentityStaysTheNodes(t *testing.T) {
 	}
 }
 
-// A finished thread read in T3 Code since its latest run ended (thr-2) is listed idle, not done (node/t3codestatus); one
+// A finished thread read in T3 Code since its latest run ended (thr-2) is listed idle, not done (node/agentexec/t3code/status); one
 // settled there (thr-3) asks nothing, so its last words do not make it Awaiting your reply (#32482). thr-1 has neither.
 func TestT3CodeThreadReadOrSettledInT3Code(t *testing.T) {
 	f := newFakeT3Code(t)
@@ -458,7 +361,7 @@ func TestT3CodeThreadReadOrSettledInT3Code(t *testing.T) {
 			"status": "completed", "latestRunId": "run:" + id, "itemCount": 4, "updatedAt": "2026-12-04T10:00:00.000Z"})
 	}
 	useFakeT3Code(t, f)
-	sqliteWrite(t, filepath.Join(os.Getenv("T3CODE_HOME"), "userdata", t3codeStateDB), `
+	sqliteWrite(t, filepath.Join(os.Getenv("T3CODE_HOME"), "userdata", t3code.StateDB), `
 CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL);
 CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, completed_at TEXT);
 INSERT INTO orchestration_v2_projection_threads (thread_id, payload_json) VALUES

@@ -21,6 +21,7 @@ const (
 	DefaultBreakerWindow    = 15 * time.Minute
 	DefaultBreakerCooldown  = 10 * time.Minute
 	DefaultBreakerProbeTTL  = 45 * time.Second
+	DefaultDocClaimWindow   = 15 * time.Minute
 	maxReceiptWarnings      = 8
 	maxReceiptWarningRunes  = 200
 )
@@ -384,6 +385,7 @@ type ActionReceipt struct {
 	breakerAccounted    bool
 	shadowModelCall     bool
 	cliObserveClaimed   bool
+	docTargetHash       string
 }
 
 func (r ActionReceipt) ActionID() string                     { return r.actionToken }
@@ -544,6 +546,14 @@ func WithBreakerLogf(logf func(string, ...any)) LedgerOption {
 	return func(l *ActionLedger) { l.logf = logf }
 }
 
+func WithDocClaimWindow(d time.Duration) LedgerOption {
+	return func(l *ActionLedger) {
+		if d > 0 {
+			l.docClaimWindow = d
+		}
+	}
+}
+
 type ActionLedger struct {
 	mu              sync.Mutex
 	capacity        int
@@ -556,6 +566,7 @@ type ActionLedger struct {
 	window          time.Duration
 	cooldown        time.Duration
 	probeTTL        time.Duration
+	docClaimWindow  time.Duration
 	logf            func(string, ...any)
 	breakerState    BreakerState
 	openUntil       time.Time
@@ -567,13 +578,14 @@ type ActionLedger struct {
 
 func NewActionLedger(opts ...LedgerOption) *ActionLedger {
 	l := &ActionLedger{
-		capacity:     DefaultLedgerCapacity,
-		now:          time.Now,
-		threshold:    DefaultBreakerThreshold,
-		window:       DefaultBreakerWindow,
-		cooldown:     DefaultBreakerCooldown,
-		probeTTL:     DefaultBreakerProbeTTL,
-		breakerState: BreakerClosed,
+		capacity:       DefaultLedgerCapacity,
+		now:            time.Now,
+		threshold:      DefaultBreakerThreshold,
+		window:         DefaultBreakerWindow,
+		cooldown:       DefaultBreakerCooldown,
+		probeTTL:       DefaultBreakerProbeTTL,
+		docClaimWindow: DefaultDocClaimWindow,
+		breakerState:   BreakerClosed,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -1020,13 +1032,37 @@ func (l *ActionLedger) RecordPlatformOutcome(actionID string, outcome PlatformOu
 	rec.updatedAt = now
 }
 
-// ClaimCLIObserve atomically verifies and claims a single-use CLI observe receipt for actionID.
-// It returns true only when actionID exists, is covered by Core's primitive, has not already been
-// claimed by an earlier CLI observe event, matches matchChannel, was not declined/withdrawn/expired,
-// and has an eligible platform outcome (PlatformNone strictly when allowAlreadySent is false;
-// PlatformNone or PlatformSent when allowAlreadySent is true). On success it marks the receipt
-// claimed and transitions PlatformNone to PlatformSent under a single lock.
+// SetDocTargetHash binds an anonymous normalized document target hash onto an existing receipt
+// when not yet set, preventing cross-document action_id reuse across sequential block writes.
+func (l *ActionLedger) SetDocTargetHash(actionID, targetHash string) {
+	if l == nil {
+		return
+	}
+	id := strings.TrimSpace(actionID)
+	th := strings.TrimSpace(targetHash)
+	if id == "" || th == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if idx, ok := l.index[id]; ok && l.slots[idx].docTargetHash == "" {
+		l.slots[idx].docTargetHash = th
+	}
+}
+
+// ClaimCLIObserve atomically verifies and claims a CLI observe receipt for actionID.
+// For IM receipts (allowAlreadySent == false), claims are strictly single-use on covered PlatformNone
+// receipts. For document receipts (allowAlreadySent == true), valid prepared doc receipts may be
+// idempotently reused across sequential block writes within the bounded doc claim window without
+// double-counting coverage or creating false uncovered_bypass records.
 func (l *ActionLedger) ClaimCLIObserve(actionID string, allowAlreadySent bool, matchChannel func(string) bool) bool {
+	return l.ClaimCLIObserveTarget(actionID, allowAlreadySent, "", matchChannel)
+}
+
+// ClaimCLIObserveTarget extends ClaimCLIObserve with optional anonymous target-hash binding for
+// multi-block document writes. When targetHash is non-empty on a document claim, it binds on first
+// observation and rejects subsequent writes targeting a different document.
+func (l *ActionLedger) ClaimCLIObserveTarget(actionID string, allowAlreadySent bool, targetHash string, matchChannel func(string) bool) bool {
 	if l == nil || matchChannel == nil {
 		return false
 	}
@@ -1042,22 +1078,52 @@ func (l *ActionLedger) ClaimCLIObserve(actionID string, allowAlreadySent bool, m
 		return false
 	}
 	rec := &l.slots[idx]
-	if !rec.coveredByPrimitive || rec.cliObserveClaimed || !matchChannel(rec.channel) {
+	if !matchChannel(rec.channel) {
 		return false
 	}
 	switch rec.userResolution {
 	case ResolutionDeclined, ResolutionWithdrawn, ResolutionExpired:
 		return false
 	}
-	switch rec.platformOutcome {
-	case PlatformNone:
-		rec.platformOutcome = PlatformSent
-	case PlatformSent:
-		if !allowAlreadySent {
+	if !allowAlreadySent {
+		if !rec.coveredByPrimitive || rec.cliObserveClaimed || rec.platformOutcome != PlatformNone {
 			return false
 		}
-	default:
+		rec.platformOutcome = PlatformSent
+		rec.cliObserveClaimed = true
+		rec.updatedAt = now
+		return true
+	}
+	// Document multi-block lifecycle path:
+	// - Accept covered receipts (enforce composed/degraded/breaker/no-model), legitimate prepared
+	//   passthrough receipts (verbatim, owner_private, ineligible/short/partial_edit), AND real
+	//   ModeShadow prepared receipts (preserving coveredByPrimitive=false so CoveredCount stays 0
+	//   while preventing 1+N denominator double-counting and false uncovered_bypass entries).
+	// - Reject ModeOff (EligibilitySkippedModeOff), expired, cross-document, and terminal-failed IDs.
+	if rec.eligibility == EligibilitySkippedModeOff {
 		return false
+	}
+	if rec.platformOutcome != PlatformNone && rec.platformOutcome != PlatformSent {
+		return false
+	}
+	win := l.docClaimWindow
+	if win <= 0 {
+		win = DefaultDocClaimWindow
+	}
+	if !rec.createdAt.IsZero() && now.Sub(rec.createdAt) > win {
+		return false
+	}
+	th := strings.TrimSpace(targetHash)
+	if th != "" {
+		if rec.docTargetHash != "" && rec.docTargetHash != th {
+			return false
+		}
+		if rec.docTargetHash == "" {
+			rec.docTargetHash = th
+		}
+	}
+	if rec.platformOutcome == PlatformNone {
+		rec.platformOutcome = PlatformSent
 	}
 	rec.cliObserveClaimed = true
 	rec.updatedAt = now

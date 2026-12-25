@@ -2,9 +2,12 @@
 // notice and its words outside the eagerly loaded Lines module keeps rare recovery UI off the first screen.
 import { refusalFacts } from "../../lib/model-fallback";
 import { whenExact } from "../../lib/format";
+import { isUserInput } from "../../lib/turns";
 import type { Item } from "../../lib/types";
+import { Button } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { t } from "../../i18n";
+import { useChatActions } from "./chat-actions";
 import { ModelChangeDivider } from "./ModelChangeDivider";
 
 /** A refusal in the chat, said once and quietly in every chat (#23233; a terminal session too, #24276): no card, the
@@ -26,4 +29,31 @@ export function RefusalNotice({ item }: { item: Item }) {
       <span aria-hidden className="h-px min-w-4 flex-1 bg-line-strong" />
     </div>
   );
+}
+
+// The way out of a refused turn. What was refused stays in the conversation, so every later turn is refused too until it goes back to
+// before the cause: this recovers it, and the confirmation leads further back when the cause is an earlier turn.
+
+/** The item "Rewind to before this turn" names under a refusal: the refusal's own, else (the error is known from the session only)
+ *  what started the last turn. */
+function refusedTurnItem(errorId: string | undefined, items: readonly Item[]): string | undefined {
+  if (items.some((it) => it.id === errorId)) return errorId;
+  return items.findLast((it) => (isUserInput(it) || it.wake) && !it.queued && !it.withdrawn)?.id;
+}
+
+export interface RefusedTurn {
+  itemId?: string;
+  /** The error over the composer stands outside the messages' context: the chat's items, since that error may be known from the
+   *  session only and name no line of them, and the chat's way to the confirmation. */
+  items?: readonly Item[];
+  open?: (itemId: string) => void;
+}
+
+export function RefusedTurnRecovery({ itemId: named, items, open: given }: RefusedTurn) {
+  const inChat = useChatActions()?.rewind?.open;
+  const open = given ?? inChat;
+  const itemId = items ? refusedTurnItem(named, items) : named;
+  if (!open || !itemId?.includes("#") || itemId.startsWith("err-turn:")) return null;
+  const recover = () => open(itemId);
+  return <Button size="sm" icon="undo" className="touch-hit" testId="rewind-refused" onClick={recover}>{t("chat-rewind-list.refused_action")}</Button>;
 }

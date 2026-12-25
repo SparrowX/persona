@@ -124,8 +124,8 @@
     <string name="assistant_open_settings">設定</string>
     <string name="assistant_pin_conversation">ピン留め</string>
     <string name="assistant_unpin_conversation">ピン留めを外す</string>
-    <string name="assistant_pinned_notice">ピン留めしました</string>
-    <string name="assistant_unpinned_notice">ピン留めを外しました</string>
+    <string name="assistant_pinned_notice">ピン留めしました（上部に常駐し削除から保護）</string>
+    <string name="assistant_unpinned_notice">ピン留めを外しました（削除可能）</string>
     <string name="assistant_make_leader">方向にする…</string>
     <string name="assistant_make_leader_confirm">方向にする</string>
     <string name="assistant_end_leader">方向を終了…</string>
@@ -145,6 +145,7 @@
     <string name="assistant_direction_membership_menu">方向設定…</string>
     <string name="assistant_direction_membership_title">方向設定</string>
     <string name="assistant_direction_assign_standalone">独立したチャット</string>
+    <string name="assistant_direction_unified_hint">すべてのチャットでタスク追跡、プロジェクト連携、専用メモをそのまま使えます。ピン留めすると上部に常駐し削除から保護され、解除すると削除できるようになります。</string>
     <string name="assistant_direction_assign_standalone_desc">方向にもせず、どの方向にも属さない通常のチャットとして扱います。</string>
     <string name="assistant_direction_assign_filed">既存の方向にまとめる</string>
     <string name="assistant_direction_assign_filed_desc">既存の方向の下に整理し、自動アーカイブを防ぎます。</string>
@@ -217,7 +218,7 @@
     <string name="assistant_settings_target">アシスタント</string>
     <string name="assistant_settings_permission">新しい会話の権限</string>
     <string name="assistant_settings_permission_hint">権限を明示的に選択していない新しい会話に適用します。既存の会話の権限は変わりません。</string>
-    <string name="assistant_settings_permission_default">デフォルト権限</string>
+    <string name="assistant_settings_permission_default">リクエストごとに確認</string>
     <string name="assistant_settings_permission_edits">編集を自動承認</string>
     <string name="assistant_settings_permission_plan">計画モード</string>
     <string name="assistant_settings_permission_auto">自動レビュー</string>
@@ -379,9 +380,9 @@
     <string name="assistant_deleted">削除しました</string>
     <string name="assistant_delete_unavailable">この会話は処理中または応答待ちのため、削除できません。</string>
     <!-- Conversation knowledge-base project binding -->
-    <string name="assistant_conversation_project_title">プロジェクト</string>
-    <string name="assistant_conversation_project_menu">プロジェクト…</string>
-    <string name="assistant_conversation_project_explain">このチャットをナレッジベースのプロジェクトに入れます。ここから作るタスクと ToDo はそのプロジェクトに入ります。</string>
+    <string name="assistant_conversation_project_title">プロジェクトとメモ</string>
+    <string name="assistant_conversation_project_menu">プロジェクトとメモ…</string>
+    <string name="assistant_conversation_project_explain">必要に応じてこのチャットをナレッジベースのプロジェクトに入れます。ここから作るタスクと ToDo はそのプロジェクトに入ります。</string>
     <string name="assistant_conversation_project_search">プロジェクトを検索</string>
     <string name="assistant_conversation_project_loading">読み込み中…</string>
     <string name="assistant_conversation_project_none">プロジェクトが見つかりません</string>
@@ -391,5 +392,9 @@
     <string name="assistant_conversation_project_saved">%1$s に入れました</string>
     <string name="assistant_conversation_project_cleared">プロジェクトから外しました</string>
     <string name="assistant_conversation_project_unsupported">この Persona サーバーはまだチャットのプロジェクト設定に対応していません。</string>
+    <string name="assistant_conversation_notes_title">チャット専用メモ</string>
+    <string name="assistant_conversation_notes_explain">このチャットとそこから開始する Agent にのみ共有されます。ルール、確認基準、用語などを書けます。</string>
+    <string name="assistant_conversation_notes_save">メモを保存</string>
+    <string name="assistant_conversation_notes_saved">チャットのメモを保存しました</string>
     <string name="assistant_open_conversation_failed">新しいチャットを開始できませんでした。</string>
 </resources>

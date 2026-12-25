@@ -45,11 +45,13 @@ Apply `.claude/skills/ma-review/SKILL.md`'s complete first-fitting-rung ladder t
 `docs/extensions/capability-map.md` supplies the existing extension points/scopes. Do not merge if any rung
 is unsupported or review evidence does not establish it:
 
-- **Extension first:** new vertical features, single-channel/vendor integrations, and independent business
-  workflows belong in standalone extensions under top-level `extensions/<id>/`. A deliverable extension feature placed in Core, a new
-  vertical package under `server/internal/`, or vertical/single-channel functionality smuggled into existing
-  Core packages/files blocks automatic merge; return it for standalone-extension refactoring.
-- **Thin seam only:** retain business logic/data externally. Stable SDK/RPC/permission/contribution additions
+- **Extension first (extend existing, then create new):** new vertical features, single-channel/vendor
+  integrations, and independent business workflows belong in standalone extensions under top-level
+  `extensions/<id>/`—first check `extensions/` to extend a matching existing extension, otherwise create a
+  new `extensions/<id>/`. A deliverable extension feature placed in Core, a new vertical package under
+  `server/internal/`, or vertical/single-channel functionality smuggled into existing Core packages/files
+  or legacy `server/internal/modules/` blocks automatic merge; return it for standalone-extension refactoring.
+- **Thin seam only:** retain business logic/data in `extensions/<id>/`. Stable SDK/RPC/permission/contribution additions
   need two independent production domains, checked against
   `server/internal/archguard/public_contract_two_domain_test.go` and
   `server/internal/archguard/testdata/two_domain.txt`. An experimental single-domain seam needs explicit Core
@@ -60,10 +62,13 @@ is unsupported or review evidence does not establish it:
   `server/internal` imports even in tests. Never grow `internal_temp` or add a temporary Core implementation.
 - **Core last:** for any non-test change to a trusted `schema/core-paths.txt` tier-`core` path, require
   `core-change`, Core owners' review, and substantive, falsifiable Q1–Q3 answers under
-  `## Why this must change the core`: why external delivery fails; why a minimal Core seam plus external
-  business fails; and confirmation of no hardcoded single channel/vendor/vertical workflow, naming the
-  domain-neutral capability. Reject `n/a`, template comments, placeholders, vague assertions, and answers
-  contradicted by the implementation. Panel/module/docs/pure-test changes do not require this label/section.
+  `## Why this must change the core`: why neither extending an existing `extensions/<id>/` nor creating a new
+  standalone `extensions/<id>/` fits; why a minimal Core seam plus `extensions/<id>/` business logic fails;
+  and confirmation of no hardcoded single channel/vendor/vertical workflow, naming the domain-neutral
+  capability. For non-test `feat` or new-capability PRs touching `server/internal/`, require an explicit
+  `Extension-First:` determination in `ma-review`'s `overall_explanation` and reject missing or placeholder
+  Q1–Q3 answers. Reject `n/a`, template comments, placeholders, vague assertions, and answers contradicted by
+  the implementation. Panel/module/docs/pure-test changes do not require this label/section.
 
 Run the trusted `scripts/hooks/core-change-check.py` with `--snapshot <trusted PR snapshot>` and
 `--files-from <NUL-separated changed paths>` for the exact verified range. Generate that list with

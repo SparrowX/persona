@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -61,20 +62,20 @@ func TestAgyDesktopEnrichCwdAndTitle(t *testing.T) {
 	n.runtimes = newRuntimeRegistry()
 	rt := n.runtimes.add(nil)
 	rt.ready = true
-	rt.hello.Runtime, rt.hello.Agent, rt.hello.Name = agyDesktopRuntimeID, agyDesktopRuntimeID, agyStandIn
+	rt.hello.Runtime, rt.hello.Agent, rt.hello.Name = agyDesktopRuntimeID, agyDesktopRuntimeID, panebind.StandInTitle
 
 	now := time.Now().UTC()
 	// Place subID BEFORE rootID to verify parent cwd inheritance works regardless of list order.
 	rawRows := []proto.Session{
-		{SessionID: agyDesktopPrefix + subID, Agent: agyDesktopRuntimeID, AgentLabel: agyStandIn, Title: agyStandIn, Status: proto.StatusIdle, UpdatedAt: now},
-		{SessionID: agyDesktopPrefix + rootID, Agent: agyDesktopRuntimeID, AgentLabel: agyStandIn, Title: agyStandIn, Model: "gemini-4-neon-xhigh", ContextTokens: 1200, Status: proto.StatusDone, UpdatedAt: now},
+		{SessionID: agyDesktopPrefix + subID, Agent: agyDesktopRuntimeID, AgentLabel: panebind.StandInTitle, Title: panebind.StandInTitle, Status: proto.StatusIdle, UpdatedAt: now},
+		{SessionID: agyDesktopPrefix + rootID, Agent: agyDesktopRuntimeID, AgentLabel: panebind.StandInTitle, Title: panebind.StandInTitle, Model: "gemini-4-neon-xhigh", ContextTokens: 1200, Status: proto.StatusDone, UpdatedAt: now},
 		{SessionID: agyDesktopPrefix + diskOnlySubID, Agent: agyDesktopRuntimeID, AgentLabel: agyDesktopStandIn, Title: agyDesktopStandIn, Status: proto.StatusIdle, UpdatedAt: now},
-		{SessionID: agyDesktopPrefix + noTranscriptID, Agent: agyDesktopRuntimeID, AgentLabel: agyStandIn, Title: agyStandIn, LastText: "Created the watchdog health check service and reported back", Status: proto.StatusUnknown, UpdatedAt: now},
-		{SessionID: agyDesktopPrefix + titledID, Agent: agyDesktopRuntimeID, AgentLabel: agyStandIn, Title: "Fix Local Extension Installation", Cwd: "/explicit/workspace", Status: proto.StatusIdle, UpdatedAt: now},
-		{SessionID: agyDesktopPrefix + manualID, Agent: agyDesktopRuntimeID, AgentLabel: agyStandIn, Title: agyStandIn, TitleManual: true, TitleSource: proto.TitleSourceManual, Cwd: "/explicit/manual", LastText: "Should not overwrite manual title", Status: proto.StatusIdle, UpdatedAt: now},
-		{SessionID: agyDesktopPrefix + populatedSubID, Agent: agyDesktopRuntimeID, AgentLabel: agyStandIn, Title: "Audit retry loop summary", Cwd: repoDir, Status: proto.StatusDone, UpdatedAt: now},
-		{SessionID: agyDesktopPrefix + startedSubID, Agent: agyDesktopRuntimeID, AgentLabel: agyStandIn, Title: "Persona started summary", Cwd: repoDir, StartedByPersona: true, Status: proto.StatusDone, UpdatedAt: now},
-		{SessionID: agyDesktopPrefix + blockedSubID, Agent: agyDesktopRuntimeID, AgentLabel: agyStandIn, Title: "Approval needed", Cwd: repoDir, IsSubagent: true, ParentSessionID: agyDesktopPrefix + rootID, Status: proto.StatusBlocked, UpdatedAt: now},
+		{SessionID: agyDesktopPrefix + noTranscriptID, Agent: agyDesktopRuntimeID, AgentLabel: panebind.StandInTitle, Title: panebind.StandInTitle, LastText: "Created the watchdog health check service and reported back", Status: proto.StatusUnknown, UpdatedAt: now},
+		{SessionID: agyDesktopPrefix + titledID, Agent: agyDesktopRuntimeID, AgentLabel: panebind.StandInTitle, Title: "Fix Local Extension Installation", Cwd: "/explicit/workspace", Status: proto.StatusIdle, UpdatedAt: now},
+		{SessionID: agyDesktopPrefix + manualID, Agent: agyDesktopRuntimeID, AgentLabel: panebind.StandInTitle, Title: panebind.StandInTitle, TitleManual: true, TitleSource: proto.TitleSourceManual, Cwd: "/explicit/manual", LastText: "Should not overwrite manual title", Status: proto.StatusIdle, UpdatedAt: now},
+		{SessionID: agyDesktopPrefix + populatedSubID, Agent: agyDesktopRuntimeID, AgentLabel: panebind.StandInTitle, Title: "Audit retry loop summary", Cwd: repoDir, Status: proto.StatusDone, UpdatedAt: now},
+		{SessionID: agyDesktopPrefix + startedSubID, Agent: agyDesktopRuntimeID, AgentLabel: panebind.StandInTitle, Title: "Persona started summary", Cwd: repoDir, StartedByPersona: true, Status: proto.StatusDone, UpdatedAt: now},
+		{SessionID: agyDesktopPrefix + blockedSubID, Agent: agyDesktopRuntimeID, AgentLabel: panebind.StandInTitle, Title: "Approval needed", Cwd: repoDir, IsSubagent: true, ParentSessionID: agyDesktopPrefix + rootID, Status: proto.StatusBlocked, UpdatedAt: now},
 	}
 	n.runtimes.setSessions(rt, normalizeRuntimeSessions(rt, rawRows))
 
@@ -118,7 +119,7 @@ func TestAgyDesktopEnrichCwdAndTitle(t *testing.T) {
 
 	// 6. Manual title is never overwritten even if equal to stand-in text.
 	manualRow := byID[agyDesktopPrefix+manualID]
-	if manualRow.Title != agyStandIn || !manualRow.TitleManual || manualRow.TitleSource != proto.TitleSourceManual {
+	if manualRow.Title != panebind.StandInTitle || !manualRow.TitleManual || manualRow.TitleSource != proto.TitleSourceManual {
 		t.Fatalf("manual title mutated unexpectedly: %+v", manualRow)
 	}
 
@@ -152,13 +153,13 @@ func TestAgyDesktopScopedNodeDoesNotFallbackToHome(t *testing.T) {
 	rt.ready = true
 	rt.hello.Runtime = agyDesktopRuntimeID
 	rt.hello.Agent = agyDesktopRuntimeID
-	rt.hello.Name = agyStandIn
+	rt.hello.Name = panebind.StandInTitle
 
 	n.runtimes.setSessions(rt, normalizeRuntimeSessions(rt, []proto.Session{{
 		SessionID:  agyDesktopPrefix + "88888888-9999-4aaa-8bbb-cccccccccccc",
 		Agent:      agyDesktopRuntimeID,
-		AgentLabel: agyStandIn,
-		Title:      agyStandIn,
+		AgentLabel: panebind.StandInTitle,
+		Title:      panebind.StandInTitle,
 		Cwd:        "",
 		Status:     proto.StatusIdle,
 		UpdatedAt:  time.Now().UTC(),
@@ -203,14 +204,14 @@ func TestAgyDesktopEnrichReadsAntigravityIDERoot(t *testing.T) {
 	rt.ready = true
 	rt.hello.Runtime = agyDesktopRuntimeID
 	rt.hello.Agent = agyDesktopRuntimeID
-	rt.hello.Name = agyStandIn
+	rt.hello.Name = panebind.StandInTitle
 
 	n.runtimes.setSessions(rt, normalizeRuntimeSessions(rt, []proto.Session{
 		{
 			SessionID:     agyDesktopPrefix + rootID,
 			Agent:         agyDesktopRuntimeID,
-			AgentLabel:    agyStandIn,
-			Title:         agyStandIn,
+			AgentLabel:    panebind.StandInTitle,
+			Title:         panebind.StandInTitle,
 			Cwd:           "",
 			Model:         "gemini-4-neon-xhigh",
 			ContextTokens: 1200,

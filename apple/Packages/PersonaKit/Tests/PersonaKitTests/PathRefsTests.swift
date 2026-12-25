@@ -260,4 +260,198 @@ struct ProtectedRangesTests {
         }
         #expect(ContinuousClock.now - started < .milliseconds(300))
     }
+
+    // MARK: A linked file's name and icon (#40074)
+
+    @Test func aLinkedFileReadsAsItsName() {
+        let md = "报告在 `/work/a/报告 终稿.md`，数据 /work/a/data.csv:12 和 /work/b/data.csv，目录 /work/a"
+        let p = PathMarkdown(md)
+        let names = PathMarkdown.names(of: ["/work/a/报告 终稿.md", "/work/a/data.csv", "/work/b/data.csv"])
+        #expect(names == ["/work/a/报告 终稿.md": "报告 终稿.md", "/work/a/data.csv": "a/data.csv", "/work/b/data.csv": "b/data.csv"])
+        let m = PathMarkdown.mark
+        let out = p.linked(plainCode: true, names: names, marks: { _ in true }) { _ in true }.markdown
+        #expect(out.contains("[\(m)报告 终稿.md](persona-path:"))
+        #expect(out.contains("[\(m)a/data.csv:12](persona-path:/work/a/data.csv?line=12)"))
+        #expect(out.contains("[\(m)b/data.csv](persona-path:"))
+        #expect(out.contains("[\(m)/work/a](persona-path:/work/a)")) // a folder keeps its whole path
+        #expect(p.linked(plainCode: true) { _ in true }.markdown.contains("[/work/a/data.csv:12](")) // as before without names
+    }
+
+    /// An icon at the end of a line and its name on the next would read as two things.
+    @Test func noLineBreaksAfterAnIconsPlace() {
+        #expect(PathMarkdown.mark.unicodeScalars.allSatisfy { $0.value == 0x2007 }) // figure space: UAX #14 class GL
+    }
+
+    @Test func namesTakeFoldersOnlyWhereTheyEndAlike() {
+        #expect(PathMarkdown.names(of: ["a.md", "/x/a.md", "/y/z/a.md"]) == ["a.md": "a.md", "/x/a.md": "x/a.md", "/y/z/a.md": "z/a.md"])
+        #expect(PathMarkdown.names(of: [#"C:\\Work\\notes.md"#])[#"C:\\Work\\notes.md"#] == "notes.md")
+    }
+
+    @Test func anOptionsValueStaysAsWritten() {
+        let names = ["/work/a.log": "a.log"]
+        for (line, whole) in [("run --out /work/a.log", true), ("run -o=/work/a.log", true), ("see /work/a.log", false), ("a - /work/a.log", false), ("x--y /work/a.log", false)] {
+            let out = PathMarkdown(line).linked(names: names) { _ in true }.markdown
+            #expect(out.contains("[/work/a.log](") == whole, "\(line): \(out)")
+        }
+    }
+
+    @Test func aWrittenLinkToAFileTakesTheMarkToo() {
+        let md = "看 [讲义](/work/%E8%AE%B2%E4%B9%89.pdf) 和 [空格](</work/my notes.md>)、[网页](https://example.com/a.pdf)、![图](/work/a.png)、`[x](/work/c.md)`"
+        let p = PathMarkdown(md)
+        #expect(p.writtenPaths == ["/work/讲义.pdf", "/work/my notes.md"])
+        let out = p.linked(marks: { _ in true }) { $0 == "/work/讲义.pdf" }.markdown
+        #expect(out.hasPrefix("看 [\(PathMarkdown.mark)讲义](/work/%E8%AE%B2%E4%B9%89.pdf) 和"))
+        #expect(p.linked(marks: { _ in true }) { _ in false }.markdown == md)
+        #expect(p.linked { _ in true }.markdown.contains("[讲义](")) // no mark unless asked
+    }
+
+    /// The words that are bold, italic or struck through, as Markdown reads them.
+    private func emphasized(_ markdown: String) throws -> String {
+        let words = try AttributedString(markdown: SingleTildeEscape.apply(markdown), options: .init(interpretedSyntax: .full))
+        return words.runs.filter { $0.inlinePresentationIntent.map { !$0.isDisjoint(with: [.stronglyEmphasized, .emphasized, .strikethrough]) } ?? false }
+            .map { String(words[$0.range].characters) }.joined(separator: "|")
+    }
+
+    /// Bold that ends (or starts) in a path right beside a letter would show its asterisks with a link there: the path stays words.
+    @Test func linkingChangesNoEmphasis() throws {
+        for marks in ["**", "*", "***", "~~"] {
+            for (beside, links) in [("里", false), ("x", false), ("3", false), ("🎉", false), ("€", false), ("，", true), ("）", true), (" ", true), ("", true), ("(", true), ("+", true)] {
+                let closing = ["\(marks)见 /work/a.md\(marks)\(beside)", "\(marks)见 /work/a.md:12\(marks)\(beside)"]
+                for text in marks == "~~" ? closing : closing + ["\(beside)\(marks)src/a.ts 见\(marks)"] { // after a `~` it is no path
+                    let p = PathMarkdown(text), out = p.linked { _ in true }.markdown
+                    #expect(p.paths.isEmpty != links && out.contains("](persona-path:") == links, "\(text)")
+                    #expect(try emphasized(out).replacing("|", with: "") == emphasized(text).replacing("|", with: "") && !emphasized(text).isEmpty, "\(text)")
+                }
+            }
+        }
+        // An emoji's selector is what stands beside the marks after it, the emoji's sign beside the ones before it.
+        #expect(PathMarkdown("‼️**src/a.ts** 改了").paths.isEmpty && PathMarkdown("**看 src/a.ts**‼️").paths == ["src/a.ts"])
+        // The path is a link wherever else it stands.
+        #expect(PathMarkdown("- **src/f1.ts**说明\n- **src/f2.ts**：说明").paths == ["src/f2.ts"])
+        #expect(PathMarkdown("**见 /work/a.md**里，再看 /work/a.md。").linked { _ in true }.markdown == "**见 /work/a.md**里，再看 [/work/a.md](persona-path:/work/a.md)。")
+    }
+
+    /// Where a link changes no emphasis, a mark beside the path is no reason to leave it out.
+    @Test(arguments: ["**修改**src/a.ts 的入口", "在**前端**src/app.ts 里", "src/a.ts**已删除**", "看 /work/a.md~谢谢", "**见 /work/a.md 吧**里",
+                      "**`/work/a.md`**里", "**看 src/a.ts，再看 src/b.ts**。", "**标题：\nsrc/a.ts**\n后面", "\\**src/a.ts 见"])
+    func aMarkBesideAPathDoesNotCostItsLink(_ text: String) throws {
+        let p = PathMarkdown(text), out = p.linked { _ in true }.markdown
+        #expect(p.spots.count == PathRefs.textRefs(in: text).count && !p.spots.isEmpty, "\(text)")
+        #expect(try emphasized(out).replacing("|", with: "") == emphasized(text).replacing("|", with: ""), "\(text)")
+    }
+
+    /// A code block above, a long list, a file that is not there: the paragraph is read as it stands, whichever paths are links.
+    @Test func aParagraphIsReadAsItStands() throws {
+        #expect(PathMarkdown("```sh\nmake\n\nmake test\n```\n**src/a.ts** 是入口").paths == ["src/a.ts"])
+        #expect(PathMarkdown("$$\nx\n\ny\n$$\n**src/a.ts** 是入口").paths == ["src/a.ts"])
+        let list = (1...160).map { "\($0). **src/feature/part\($0)/index.ts**：这一部分的入口，改了读取的顺序，别的没有动过，测试也一起补上了。" }.joined(separator: "\n")
+        #expect(list.utf16.count > 8000 && PathMarkdown(list).spots.count == 40) // as many as an answer has links
+        for text in ["**src/a.ts**src/b.ts", "见**src/a.ts 的\n    - 说明** 里"] {
+            let p = PathMarkdown(text)
+            for there in [["src/a.ts"], ["src/b.ts"], ["src/a.ts", "src/b.ts"]] {
+                #expect(try emphasized(p.linked { there.contains($0) }.markdown).replacing("|", with: "") == emphasized(text).replacing("|", with: ""), "\(text) \(there)")
+            }
+        }
+    }
+
+    /// Every item of a list has its links by the same rule, the last as the first.
+    @Test func aListIsLinkedAllTheWayDown() {
+        for (item, links) in [("- **修改**src/f$.ts 的入口", 1), ("* **修改**src/f$.ts 的入口", 1), ("*   **修改**src/f$.ts 的入口", 1), ("- **src/f$.ts**说明", 0), ("- **src/f$.ts**：说明", 1), ("$. 跑 `make x`，**看 src/f$.ts**，再停", 1)] {
+            let list = (1...30).map { item.replacing("$", with: "\($0)") }.joined(separator: "\n")
+            #expect(PathMarkdown(list).spots.count == 30 * links, "\(item)")
+        }
+    }
+
+    /// However long the paragraph, the same words have the same links every time: what is read is counted, not timed.
+    @Test(arguments: [300, 1190, 2400, 7900]) func theSameWordsAlwaysHaveTheSameLinks(size: Int) {
+        for (beyond, links) in [("里面。", 0), ("，里面。", 5)] {
+            let text = (0..<5).map { "先看顺序，**入口在 src/feature/app\($0).ts**\(beyond)" + String(repeating: "补充说明的文字，没有路径也没有标记。", count: max(0, size / 5 - 40) / 18) }.joined()
+            #expect((0..<20).allSatisfy { _ in PathMarkdown(text).spots.count == links }, "\(size) \(beyond)")
+        }
+    }
+
+    /// Whatever stands around the paths, the words that are emphasized are the same with links as without.
+    @Test func linkingChangesNoEmphasisInRandomText() throws {
+        var state: UInt64 = 7
+        func next(_ n: Int) -> Int { state = state &* 6364136223846793005 &+ 1442695040888963407; return Int(state >> 33) % n }
+        let pieces = ["**", "**", "*", "***", "~~", "_", "\\*", "src/a.ts", "src/b.ts", "/work/c.md", "/work/d_e.md:3", "里", "见", "word", " ", " ", "，", "（", "）", "`x`", "`/work/a.md`", "\n", "\n- ", "🎉", "3", "[w](https://example.com)"]
+        var linked = 0
+        for _ in 0..<1500 {
+            let text = (0..<(4 + next(9))).map { _ in pieces[next(pieces.count)] }.joined()
+            let p = PathMarkdown(text), out = p.linked { _ in true }.markdown
+            linked += p.spots.count
+            #expect(try emphasized(out).replacing("|", with: "") == emphasized(text).replacing("|", with: ""), "\(text.debugDescription) → \(out.debugDescription)")
+        }
+        #expect(linked > 800)
+    }
+
+    @Test func aReferenceLinkToAFileTakesTheMarkToo() throws {
+        let md = "看 [讲义][n] 和 [笔记][]，[网页][w]、`[x][n]`\n\n[n]: </work/讲义 1.pdf> \"标题\"\n[笔记]: /work/a.md:3\n[w]: https://example.com/a.pdf"
+        let p = PathMarkdown(md)
+        #expect(p.writtenPaths == ["/work/讲义 1.pdf"] && p.paths.isEmpty)
+        let out = p.linked(marks: { _ in true }) { _ in true }.markdown
+        #expect(out == md.replacing("看 [讲义][n]", with: "看 [\(PathMarkdown.mark)讲义][n]"))
+        func links(_ text: String) throws -> [URL] {
+            try AttributedString(markdown: text, options: .init(interpretedSyntax: .full)).runs.compactMap { $0.link }
+        }
+        #expect(try links(out) == links(md) && links(md).count == 3) // all still links, the one whose words are its name too
+    }
+
+    @Test func aReferenceIsReadAsMarkdownDoes() throws {
+        func paths(_ text: String) -> [String] { PathMarkdown(text).writtenPaths }
+        #expect(paths("[a][N  x]\n\n[n X]: /work/a.md") == ["/work/a.md"]) // any case, spaces as one
+        #expect(paths("[a][n]\n\n[n]: /work/a.md\n[n]: /work/b.md") == ["/work/a.md"]) // the first counts
+        #expect(paths("[n]: /work/a.md 'T'\n[m]: /work/b.md\n\n[a][n] [b][m]") == ["/work/a.md", "/work/b.md"])
+        // No definition: words go before it in the paragraph, more after it, a code block, not defined at all.
+        for text in ["[a][n] 看\n[n]: /work/a.md", "[a][n]\n\n[n]: /work/a.md 和别的", "[a][n]\n\n```\n[n]: /work/a.md\n```", "[a][n]\n\n#标签\n[n]: /work/a.md", "[a][n]\n\n[n]: /work/a.md \"没写完", "[a][]\n\n[ ]: /work/a.md", "[a][ ]\n\n[ ]: /work/a.md", "[a][n]\n\n    [n]: /work/a.md", "[a][n]"] {
+            #expect(paths(text).isEmpty, "\(text)")
+            let parsed = try AttributedString(markdown: text, options: .init(interpretedSyntax: .full))
+            #expect(!parsed.runs.contains { $0.link != nil }, "\(text)")
+        }
+    }
+
+    /// `!` right before a link makes it a picture: a path or a code span there stays as it was written.
+    @Test func nothingAfterAnExclamationMarkBecomesALink() {
+        for text in ["注意!src/a.ts 改了", "注意!/work/a.md", "注意!`/work/a.md`", "**注意!**`make` !`x`"] {
+            #expect(!PathMarkdown(text).linked { _ in true }.markdown.contains("!["), "\(text)")
+            #expect(!CodeCopyMarkdown.linked(text).contains("!["), "\(text)")
+        }
+        #expect(PathMarkdown("注意！src/a.ts，! src/b.ts").paths == ["src/a.ts", "src/b.ts"]) // a full-width one is no mark, nor one apart
+        #expect(CodeCopyMarkdown.linked("**注意!**`make`").contains("[`make`](persona-copy:make)"))
+    }
+
+    @Test func aWrittenLinksPathIsReadAsMarkdownDoes() {
+        func paths(_ line: String) -> [String] { PathMarkdown(line).writtenPaths }
+        #expect(paths("[a](/work/a.ts:12) [b](/work/b.ts:3-9) [c](/work/c.ts#L4)") == ["/work/a.ts", "/work/b.ts", "/work/c.ts"])
+        #expect(paths(#"[a](/work/a.md "Title") [b](</work/my (1).md>) [c](/work/x(2).md)"#) == ["/work/a.md", "/work/my (1).md", "/work/x(2).md"])
+        // Not links: a space outside angle brackets, an escaped bracket, code, a picture.
+        #expect(paths(#"[a](/work/my notes.md) \[b](/work/b.md) `[c](/work/c.md)` ![d](/work/d.png)"#).isEmpty)
+        #expect(paths(#"\\[a](/work/a.md)"#) == ["/work/a.md"]) // an escaped backslash, then a link
+    }
+
+    @Test func anOptionsValueNamesNothing() {
+        let p = PathMarkdown("run --out /work/x/a.log then see /work/y/a.log")
+        #expect(p.paths == ["/work/x/a.log", "/work/y/a.log"] && p.nameable == ["/work/y/a.log"])
+        let ns = "--out\u{3000}/work/a.log" as NSString
+        #expect(PathMarkdown.isOptionValue(ns, before: 6))
+    }
+
+    @Test func aWrittenLinkOpensAtItsLine() throws {
+        func local(_ s: String) throws -> String {
+            let url = try #require(URL(string: s))
+            let (path, line) = try #require(PathLinkURL.local(url))
+            return path + " \(line ?? 0)"
+        }
+        #expect(try local("/work/a.ts:12") == "/work/a.ts 12")
+        #expect(try local("/work/a.ts:12:5") == "/work/a.ts 12")
+        #expect(try local("src/a.ts#L7-L9") == "src/a.ts 7")
+        #expect(try local("/work/a.ts") == "/work/a.ts 0")
+        #expect(PathLinkURL.local(try #require(URL(string: "https://example.com/a:12"))) == nil)
+    }
+
+    @Test func aPathWhoseNameWaitsKeepsItsCode() {
+        let out = PathMarkdown("看 `/work/a.md` 和 `/work/b.md`").linked(plainCode: true, names: ["/work/b.md": "b.md"], marks: { $0 == "/work/b.md" },
+                                                                    asCode: { $0 == "/work/a.md" }) { _ in true }.markdown
+        #expect(out == "看 [`/work/a.md`](persona-path:/work/a.md) 和 [\(PathMarkdown.mark)b.md](persona-path:/work/b.md)")
+    }
 }

@@ -1,6 +1,7 @@
 import CoreGraphics
 import ImageIO
 import os
+import MarkdownUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -218,14 +219,23 @@ extension EnvironmentValues {
 
 extension View {
     /// Its text drawn with inline formulas on the baseline (`InlineFormulaBaselines`), in a message that sets
-    /// `drawsFormulas`; otherwise as it was.
-    func formulaBaselines() -> some View { modifier(FormulaBaselines()) }
+    /// `drawsFormulas`, and with the icons of the files `content` links (`InlineFileIconRenderer`), in one that sets
+    /// `fileIconFolders`; otherwise as it was.
+    func formulaBaselines(_ content: MarkdownContent? = nil) -> some View { modifier(FormulaBaselines(content: content)) }
 }
 
 private struct FormulaBaselines: ViewModifier {
-    @Environment(\.drawsFormulas) private var on
+    @Environment(\.drawsFormulas) private var formulas
+    @Environment(\.fileIconFolders) private var folders
+    let content: MarkdownContent?
 
-    func body(content: Content) -> some View {
-        if on { content.textRenderer(InlineFormulaBaselines()) } else { content }
+    func body(content label: Content) -> some View {
+        let words = folders != nil ? content.map { DrawnWords.of($0) } : nil
+        let icons = words.map { InlineFileIcons.icons(in: $0, folders: folders ?? []) } ?? [:]
+        if formulas || !icons.isEmpty { // one renderer for both: another would draw the block anew, its formulas gone for a moment
+            label.textRenderer(InlineFileIconRenderer(icons: icons, words: words ?? DrawnWords(text: "", links: []), formulas: formulas))
+        } else {
+            label
+        }
     }
 }

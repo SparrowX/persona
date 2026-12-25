@@ -110,8 +110,12 @@ type app struct {
 	fastCancel             context.CancelFunc // cancels the scheduled or running fast path
 	fastWG                 sync.WaitGroup     // tracks delayed and running async fast-path goroutines
 	firstTickDone          bool               // startup daily-priority yield applies to the first active tick only
-	fastStartupDelay       time.Duration      // test override; zero uses the production startup yield
-	fastRunTimeout         time.Duration      // test override; zero uses five minutes
+	checkpointWarnMu       sync.Mutex         // throttles recursive unfinished-checkpoint size scans
+	checkpointWarnAt       time.Time
+	checkpointWarnCount    int
+	checkpointWarnKnown    bool
+	fastStartupDelay       time.Duration // test override; zero uses the production startup yield
+	fastRunTimeout         time.Duration // test override; zero uses five minutes
 	fastRun                func(context.Context) error
 	startPassForTest       func(ctx context.Context, kind, period string) bool
 	deltaHooksOnce         sync.Once           // binds LiveDelta callbacks onto a.c once
@@ -226,6 +230,17 @@ type app struct {
 	wirePlaces wirePlacesState
 	// tensionBrief holds lock-free lazy read-only snapshots and concurrency bounds for memory.tension_brief.
 	tensionBrief tensionBriefState
+	// recallIndex is the bounded value-free hot projection backing memory.recall.
+	// It is rebuilt after Publish and swapped atomically; nil before the first build.
+	recallIndex atomic.Pointer[memsrc.RecallIndex]
+	// recallSessMu guards recallSess (per-session anti-repeat / tool-error budget).
+	recallSessMu sync.Mutex
+	recallSess   map[string]*recallSessionState
+	// recallMaxSessions overrides the default registry cap in tests; 0 uses const.
+	recallMaxSessions int
+	// recallFB is the best-effort append-only miss-recall feedback sink.
+	recallFBmu sync.Mutex
+	recallFB   *recallFeedbackSink
 	// claimsLogMu protects the latest content-free applicability-corrections log
 	// readability status surfaced in enkeep_rerun_status when claims_read=on.
 	claimsLogMu     sync.Mutex
@@ -1272,6 +1287,10 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	})
 	if dailyAtChanged || (wasPaused && !cfg.PauseBackground) {
 		clear(a.dailyBackoff)
+		// A manual pause can stop an older unfinished day after midnight. Its
+		// process-local attempt marker must not survive the resume.
+		// a.mu is already held here until the model-route update below.
+		a.tried = slices.DeleteFunc(a.tried, isDailyTriedKey)
 	}
 	// Model route hot-apply: rebuild an immutable *model.Route sharing persistent routeStats and
 	// swap it atomically via routeRef so in-flight calls finish on their snapshotted route while
@@ -1445,6 +1464,76 @@ func (a *app) committedDailyCheckpointDays() []string {
 	return curate.CommittedDailyCheckpointDays(a.c.St.Dir)
 }
 
+// pendingUnfinishedDailyDays reads the durable unfinished set. Unlike the
+// committed-only view this includes a pass stopped before its commit, so a
+// restart or midnight does not forget it.
+func (a *app) pendingUnfinishedDailyDays(now time.Time) []string {
+	if a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
+		return nil
+	}
+	return curate.PendingUnfinishedDailyCheckpointDaysAt(a.c.St.Dir, curate.DefaultUnfinishedDailyMaxAgeDays, now)
+}
+
+// unfinishedCheckpointReport is computed on demand for the status page and the
+// read-only rerun tool; it never takes the store lock.
+func (a *app) unfinishedCheckpointReport() curate.UnfinishedCheckpointReport {
+	if a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
+		return curate.UnfinishedCheckpointReport{Level: curate.UnfinishedCheckpointLevelOK}
+	}
+	now := time.Now()
+	if a.c.Now != nil {
+		now = a.c.Now()
+	}
+	if a.c.Loc != nil {
+		now = now.In(a.c.Loc)
+	}
+	return curate.AssessUnfinishedDailyCheckpointsAt(a.c.St.Dir, now,
+		curate.DefaultUnfinishedCheckpointCountLimit, curate.DefaultUnfinishedCheckpointBytesLimit)
+}
+
+// maybeLogUnfinishedCheckpointWarning emits threshold reports when the pending
+// count changes immediately, and otherwise rechecks byte growth every five
+// minutes. UI and tool reads compute a fresh report on demand.
+func (a *app) maybeLogUnfinishedCheckpointWarning(now time.Time) {
+	if a.c == nil || a.c.St == nil {
+		return
+	}
+	pendingCount := len(a.pendingUnfinishedDailyDays(now))
+	a.checkpointWarnMu.Lock()
+	countChanged := !a.checkpointWarnKnown || pendingCount != a.checkpointWarnCount
+	due := a.checkpointWarnAt.IsZero() || now.Sub(a.checkpointWarnAt) >= 5*time.Minute
+	if !countChanged && !due {
+		a.checkpointWarnMu.Unlock()
+		return
+	}
+	a.checkpointWarnAt = now
+	a.checkpointWarnCount = pendingCount
+	a.checkpointWarnKnown = true
+	a.checkpointWarnMu.Unlock()
+	report := a.unfinishedCheckpointReport()
+	if report.Level == curate.UnfinishedCheckpointLevelOK {
+		return
+	}
+	log.Printf("enkeep-memory: unfinished daily checkpoint alert level=%s count=%d/%d bytes=%d/%d days=%s reasons=%s",
+		report.Level, report.Count, report.CountLimit, report.Bytes, report.BytesLimit,
+		strings.Join(report.Days, ","), strings.Join(report.Reasons, ","))
+}
+
+// historyYieldsForDailyResume reports whether a daily pass is running or an
+// unfinished day is currently eligible to run. A day in failure backoff does not
+// block the history lane; it yields again when the backoff expires.
+func (a *app) historyYieldsForDailyResume(now time.Time) bool {
+	if a.runningNow() != "" {
+		return true
+	}
+	for _, day := range a.pendingUnfinishedDailyDays(now) {
+		if !a.dailyInBackoff(day, now) {
+			return true
+		}
+	}
+	return false
+}
+
 // DrainBackground is the graceful drain helper shared by tests and legacy callers: no new
 // background pass starts, active long-running passes are cancelled, and it waits until all
 // managed workers and in-flight disk critical sections settle, or until ctx ends first.
@@ -1542,6 +1631,7 @@ func (a *app) tick(ctx context.Context) {
 	}
 	now := nowFn().In(c.Loc)
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
+	a.maybeLogUnfinishedCheckpointWarning(now)
 	// The model was unavailable to the last pass: nothing that needs it starts before the next try (State.ModelPause).
 	// Read non-blockingly (TryLock else published snapshot) so schedule() never stalls RunFast during Daily/Weekly.
 	if _, wait := a.modelWaitNonBlocking(nowFn()); wait {
@@ -1609,27 +1699,39 @@ func (a *app) tick(ctx context.Context) {
 		return
 	}
 	dailyAtStr, weeklyAtStr := a.scheduleTimes()
-	// A day whose checkpoint is not complete is not done either: a pass stopped after its commit still owes its stance
-	// pass, which the next start runs alone (daily_checkpoint.go).
-	if dailyAt, dailyEnabled := curate.ParseScheduleTime(dailyAtStr, now, c.Loc); dailyEnabled && !now.Before(dailyAt) &&
-		(!a.ran("daily", yesterday) || a.hasPendingDailyCheckpoint(yesterday)) {
-		if !a.dailyInBackoff(yesterday, nowFn()) && !a.pressureHeld(tickCtx, yesterday, nowFn()) {
-			a.startPass(ctx, "daily", yesterday)
+	// One ordered daily queue: durable unfinished checkpoints, pressure-owed
+	// days, and a newly due yesterday. Dedup and sort oldest first; each tick
+	// starts at most one pass and start()/runMu keep execution single-flight.
+	dailyAt, dailyEnabled := curate.ParseScheduleTime(dailyAtStr, now, c.Loc)
+	yesterdayDue := dailyEnabled && !now.Before(dailyAt) &&
+		(!a.ran("daily", yesterday) || a.hasPendingDailyCheckpoint(yesterday))
+	dailySet := map[string]bool{}
+	for _, day := range a.pendingUnfinishedDailyDays(now) {
+		dailySet[day] = true
+	}
+	for _, day := range a.owedDays() {
+		dailySet[day] = true
+	}
+	if yesterdayDue {
+		dailySet[yesterday] = true
+	}
+	dailyDays := make([]string, 0, len(dailySet))
+	for day := range dailySet {
+		dailyDays = append(dailyDays, day)
+	}
+	slices.Sort(dailyDays)
+	for _, day := range dailyDays {
+		// A day that is temporarily waiting never blocks another date. The
+		// queue is revisited on the next tick, and yesterday's due slot keeps
+		// its old priority for weekly work only while it remains runnable.
+		if a.dailyInBackoff(day, nowFn()) || a.pressureHeld(tickCtx, day, nowFn()) {
+			continue
 		}
+		a.startPass(ctx, "daily", day)
 		return
 	}
-	for _, day := range a.committedDailyCheckpointDays() {
-		if day != yesterday && !a.attempted(day) && !a.pressureHeld(tickCtx, day, nowFn()) {
-			a.startPass(ctx, "daily", day)
-			return
-		}
-	}
-	// A scheduled daily pass suspended on host pressure is still owed after midnight.
-	for _, day := range a.owedDays() {
-		if day != yesterday && !a.attempted(day) && !a.pressureHeld(tickCtx, day, nowFn()) {
-			a.startPass(ctx, "daily", day)
-			return
-		}
+	if yesterdayDue {
+		return
 	}
 	// The weekly pass, once due, goes before the reruns (reruns are the low-priority queue; a long
 	// backfill must not hold the week's consolidation back). If weekly-checkpoint.json still exists for lastWeek
@@ -1693,20 +1795,21 @@ func (a *app) tick(ctx context.Context) {
 	}
 	// Days queued with force (enkeep_rerun force) run first, although they carry the current prompt's marker.
 	for _, day := range forced {
-		if day < today && !a.attempted(day) {
-			if !a.pressureHeld(tickCtx, day, nowFn()) {
-				a.startPass(ctx, "daily", day)
-			}
-			return
+		if day >= today || a.attempted(day) || a.dailyInBackoff(day, nowFn()) || a.pressureHeld(tickCtx, day, nowFn()) {
+			continue
 		}
+		a.startPass(ctx, "daily", day)
+		return
 	}
 	for _, day := range days {
-		if !a.reran(day) && !a.attempted(day) {
-			if !a.pressureHeld(tickCtx, day, nowFn()) {
-				a.startPass(ctx, "daily", day)
-			}
-			return
+		if a.reran(day) || a.attempted(day) || a.dailyInBackoff(day, nowFn()) {
+			continue
 		}
+		if a.pressureHeld(tickCtx, day, nowFn()) {
+			continue
+		}
+		a.startPass(ctx, "daily", day)
+		return
 	}
 	// After the days of rerun_range are digested with the current prompt, their judgements are filed once.
 	if len(days) > 0 && a.reran(days[len(days)-1]) && !a.synthAfterDaily(days[len(days)-1]) && !a.attempted("synth@"+days[len(days)-1]) {
@@ -1956,8 +2059,10 @@ func (a *app) recordDailyFailureLocked(day string, now time.Time, refusalRetry b
 	if a.dailyBackoff == nil {
 		a.dailyBackoff = map[string]dailyBackoffState{}
 	}
-	for k, v := range a.dailyBackoff {
-		if k != day && !now.Before(v.nextTry) {
+	now = now.In(a.c.Loc)
+	cutoff := now.AddDate(0, 0, -curate.DefaultUnfinishedDailyMaxAgeDays).Format("2006-01-02")
+	for k := range a.dailyBackoff {
+		if k < cutoff {
 			delete(a.dailyBackoff, k)
 		}
 	}
@@ -1975,6 +2080,19 @@ func (a *app) recordDailyFailureLocked(day string, now time.Time, refusalRetry b
 // clearDailyBackoffLocked resets daily failure backoff for day under a.mu.
 func (a *app) clearDailyBackoffLocked(day string) {
 	delete(a.dailyBackoff, day)
+}
+
+// holdDailyBackoffLocked waits the first tier without counting a failure. It
+// is used when a pass made progress but left its checkpoint unfinished, such as
+// a graceful Stage 6 yield. Existing failure counts are preserved.
+func (a *app) holdDailyBackoffLocked(day string, now time.Time) time.Time {
+	if a.dailyBackoff == nil {
+		a.dailyBackoff = map[string]dailyBackoffState{}
+	}
+	st := a.dailyBackoff[day]
+	st.nextTry = now.Add(dailyBackoffSchedule[0])
+	a.dailyBackoff[day] = st
+	return st.nextTry
 }
 
 func (a *app) dailyBackoffStatus(now time.Time) string {
@@ -2031,6 +2149,27 @@ func (a *app) attempted(day string) bool {
 	return slices.Contains(a.tried, day)
 }
 
+// isDailyTriedKey reports whether k is a bare day key used by a daily attempt;
+// other kinds use a "kind@period" prefix.
+func isDailyTriedKey(k string) bool {
+	_, err := time.Parse("2006-01-02", k)
+	return err == nil
+}
+
+// forcedDailyReruns returns the days explicitly queued for a forced reread.
+func (a *app) forcedDailyReruns() map[string]bool {
+	out := map[string]bool{}
+	if a == nil || a.c == nil || a.c.St == nil {
+		return out
+	}
+	a.withStateNonBlocking(func(s *store.State) {
+		for _, day := range s.ForceReruns {
+			out[day] = true
+		}
+	})
+	return out
+}
+
 func (a *app) ran(kind, period string) bool {
 	done := false
 	a.withStateNonBlocking(func(s *store.State) {
@@ -2066,6 +2205,13 @@ func (a *app) ran(kind, period string) bool {
 // startupDailyShouldYield reports whether this process's first tick has a daily pass to catch up or resume. The
 // first fast-path run then waits briefly so it does not compete with Stage 1 for hub connections and memory.
 func (a *app) startupDailyShouldYield(now time.Time, yesterday string) bool {
+	if days := a.pendingUnfinishedDailyDays(now); len(days) > 0 {
+		for _, day := range days {
+			if !a.dailyInBackoff(day, now) {
+				return true
+			}
+		}
+	}
 	dailyAtStr, _ := a.scheduleTimes()
 	dailyAt, enabled := curate.ParseScheduleTime(dailyAtStr, now, a.c.Loc)
 	if !enabled || now.Before(dailyAt) {
@@ -2126,8 +2272,10 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 		loc = time.UTC
 	}
 	yesterday := nowFn().In(loc).AddDate(0, 0, -1).Format("2006-01-02")
-	scheduledDaily := kind == "daily" && period == yesterday && !a.ran("daily", period)
-	rerun := kind == "backfill" || kind == "synth" || kind == "daily" && period != yesterday
+	forced := a.forcedDailyReruns()[period]
+	unfinished := slices.Contains(a.pendingUnfinishedDailyDays(nowFn().In(loc)), period) || slices.Contains(a.owedDays(), period)
+	scheduledDaily := kind == "daily" && !a.ran("daily", period) && !forced && (period == yesterday || unfinished)
+	rerun := kind == "backfill" || kind == "synth" || kind == "daily" && !scheduledDaily
 	if rerun {
 		runCtx = model.WithPriority(model.WithClass(runCtx, model.ClassRerun), model.PriorityLow)
 	}
@@ -2198,11 +2346,15 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 			_, err = a.c.RunWeekly(runCtx, period, false)
 		}
 		rawErr := err
+		checkpointPending := kind == "daily" && a.hasPendingDailyCheckpoint(period)
+		finishNow := nowFn().In(loc)
 		a.finishRun(func() {
 			a.lastErr = ""
-			if errors.Is(rawErr, context.Canceled) {
-				// A pass stopped by a drain was not a try: once the drain is over the tick starts it again, from its
-				// checkpoint, without waiting for the next start of the process.
+			if errors.Is(rawErr, context.Canceled) || errors.Is(rawErr, curate.ErrBackgroundPaused) ||
+				errors.Is(rawErr, model.ErrPaused) || errors.Is(rawErr, pressure.ErrSuspended) {
+				// A drain, a user pause, a model hold or host pressure did not consume
+				// this day's attempt. This matters after midnight too: an older unfinished
+				// formal day must not remain permanently blocked by its process-local key.
 				key := triedKey(kind, period)
 				a.tried = slices.DeleteFunc(a.tried, func(k string) bool { return k == key })
 			}
@@ -2226,15 +2378,31 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 				log.Printf("enkeep-memory %s %s: waits for the hub's hold: %v", kind, period, err)
 				err = nil
 			}
-			if scheduledDaily {
+			if kind == "daily" {
+				interrupted := errors.Is(rawErr, context.Canceled) ||
+					errors.Is(rawErr, curate.ErrBackgroundPaused) ||
+					errors.Is(rawErr, model.ErrPaused) ||
+					errors.Is(rawErr, curate.ErrModelDown) ||
+					errors.Is(rawErr, model.ErrUnavailable) ||
+					errors.Is(rawErr, convsrc.ErrAway) ||
+					errors.Is(rawErr, pressure.ErrSuspended)
 				switch {
-				case rawErr == nil:
-					a.clearDailyBackoffLocked(period)
-				case err != nil && !errors.Is(rawErr, curate.ErrModelDown) && !errors.Is(rawErr, context.Canceled):
-					attempts, wait, nextTry := a.recordDailyFailureLocked(period, nowFn(), errors.Is(rawErr, curate.ErrDailyReadRefusedRetry))
+				case interrupted:
+					// Interruption, pause, model unavailability and host pressure
+					// keep their existing retry handling and never add a failure.
+				case rawErr != nil && (scheduledDaily || checkpointPending):
+					attempts, wait, nextTry := a.recordDailyFailureLocked(period, finishNow, errors.Is(rawErr, curate.ErrDailyReadRefusedRetry))
 					a.lastErr = fmt.Sprintf("%s %s：%v（第 %d 次失败，%s 后重试）", kind, period, err, attempts, wait)
 					log.Printf("enkeep-memory %s %s: %v (backoff %s, failure #%d, next try %s)", kind, period, err, wait, attempts, nextTry.In(loc).Format("15:04:05"))
 					return
+				case rawErr == nil && checkpointPending:
+					// A graceful stop (for example the Stage 6 yield) left work
+					// pending. Wait the first tier without counting a failure.
+					nextTry := a.holdDailyBackoffLocked(period, finishNow)
+					log.Printf("enkeep-memory %s %s: checkpoint unfinished after a clean stop; retry at %s without increasing failures",
+						kind, period, nextTry.In(loc).Format("15:04:05"))
+				case rawErr == nil:
+					a.clearDailyBackoffLocked(period)
 				}
 			}
 			if err != nil {
@@ -4321,6 +4489,28 @@ func buildServeGraphHotIndex(st *store.State) *store.GraphHotIndex {
 
 const readWithLedgersMaxWait = 250 * time.Millisecond
 
+func domainsContain(domains []store.LedgerDomain, want store.LedgerDomain) bool {
+	for _, d := range domains {
+		if d == want {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeDegradedProposalFallback strips slimmed proposal summaries when a
+// caller explicitly requested LedgerDomainProposals but ledger hydration failed,
+// so stripped proposals (Change == nil) are never fed to proposalDirection or
+// batchConfirmSections.
+func sanitizeDegradedProposalFallback(st *store.State, domains []store.LedgerDomain) *store.State {
+	if st == nil || !domainsContain(domains, store.LedgerDomainProposals) || !st.ProposalsSlimmed() {
+		return st
+	}
+	cp := *st
+	cp.Proposals = nil
+	return &cp
+}
+
 // readWithLedgersChecked acquires a read projection populated with domains, waiting briefly
 // for Store.mu so short lock contention never silently returns empty ledgers. When Store.mu
 // stays busy past the bounded deadline, it reports busy=true (and for read-only callers still
@@ -4340,12 +4530,12 @@ func (a *app) readWithLedgersChecked(domains ...store.LedgerDomain) (*store.Stat
 		st, done := a.read()
 		hydrated, err := store.LoadReadOnlyLedgers(a.c.St.Dir, st, domains...)
 		if err == nil && hydrated != nil {
-			return hydrated, done, true
+			return sanitizeDegradedProposalFallback(hydrated, domains), done, true
 		}
 		if err != nil {
 			a.logf("enkeep-memory: readWithLedgers(%v): disk fallback failed after lock timeout: %v", domains, err)
 		}
-		return st, done, true
+		return sanitizeDegradedProposalFallback(st, domains), done, true
 	}
 	rel, err := a.c.St.AcquireLedger(domains...)
 	if err != nil {
@@ -4353,14 +4543,14 @@ func (a *app) readWithLedgersChecked(domains ...store.LedgerDomain) (*store.Stat
 		st, done := a.read()
 		hydrated, rerr := store.LoadReadOnlyLedgers(a.c.St.Dir, st, domains...)
 		if rerr == nil && hydrated != nil {
-			return hydrated, done, true
+			return sanitizeDegradedProposalFallback(hydrated, domains), done, true
 		}
 		if rerr != nil {
 			a.logf("enkeep-memory: readWithLedgers(%v): acquire failed (%v) and disk fallback failed: %v", domains, err, rerr)
 		} else {
 			a.logf("enkeep-memory: readWithLedgers(%v): acquire failed: %v", domains, err)
 		}
-		return st, done, true
+		return sanitizeDegradedProposalFallback(st, domains), done, true
 	}
 	st := a.c.St.ReadProjection(time.Now())
 	rel()
@@ -4371,4 +4561,41 @@ func (a *app) readWithLedgersChecked(domains ...store.LedgerDomain) (*store.Stat
 func (a *app) readWithLedgers(domains ...store.LedgerDomain) (*store.State, func()) {
 	st, done, _ := a.readWithLedgersChecked(domains...)
 	return st, done
+}
+
+// readWithItems acquires a read projection populated with legacy v3 Items on
+// demand when lazy ledgers or the items sidecar omit Items from the published
+// serving snapshot. When items-v3.json exists, it reads the committed sidecar
+// directly via LoadReadOnlyItems without acquiring Store.mu or rewriting disk,
+// logging and returning any load error so callers render a load failure rather
+// than a misleading empty list.
+func (a *app) readWithItems() (*store.State, func(), error) {
+	if a.c == nil || a.c.St == nil || (!a.c.St.LazyLedgersActive() && !a.c.St.HasItemsSidecar()) {
+		st, done := a.read()
+		return st, done, nil
+	}
+	if a.c.St.HasItemsSidecar() {
+		st, done := a.read()
+		items, err := store.LoadReadOnlyItems(a.c.St.Dir)
+		if err != nil {
+			log.Printf("enkeep-memory: read-only items load failed: %v", err)
+			return st, done, err
+		}
+		cp := *st
+		cp.Items = items
+		return &cp, done, nil
+	}
+	deadline := time.Now().Add(readWithLedgersMaxWait)
+	locked := a.c.St.TryLock()
+	for !locked && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+		locked = a.c.St.TryLock()
+	}
+	if !locked {
+		st, done := a.read()
+		return st, done, nil
+	}
+	st := a.c.St.ReadProjection(time.Now())
+	a.c.St.Unlock()
+	return st, func() {}, nil
 }

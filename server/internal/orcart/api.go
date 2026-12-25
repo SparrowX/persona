@@ -194,6 +194,10 @@ type Worktree struct {
 	Unread        *bool  `json:"unread"`
 	SidebarStatus string `json:"sidebarStatus"`
 	WorkspaceKind string `json:"workspaceKind"`
+	// Bot is the name of the bot whose workspace this is, "" for anyone else's: its home folder, where its Home Chat runs
+	// (BotHome), or one it made for its work. Orca 1.4.272 and later.
+	Bot     string `json:"bot"`
+	BotHome bool   `json:"botHome"`
 	// IsPinned: pinned in Orca's sidebar (Orca's Pin, worktree.set {isPinned}). Orca keeps no pin time: worktree.ps lists
 	// its pinned worktrees first, in its own order. Absent from an older Orca: unpinned.
 	IsPinned bool `json:"isPinned"`

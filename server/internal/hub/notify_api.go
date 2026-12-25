@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/push"
 	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/scriptnotify"
@@ -32,7 +33,7 @@ const (
 	notifyRefMost      = extwire.NotifyRefMost
 	// notifyPayloadMost keeps the whole push under APNs' 4 KB with room for hub_id; the relay shortens alerts
 	// itself (sealFor), a direct push would be refused.
-	notifyPayloadMost = 3500
+	notifyPayloadMost = push.NotifyPayloadMost
 	// notifyCollapse keeps a caller's ids apart from the hub's own (interaction ids).
 	notifyCollapse = "notify:"
 	// extensionCollapse keeps an extension's (extensionNotifyIDs) apart from every other caller's.
@@ -165,96 +166,42 @@ type notifyOccurrenceStore interface {
 	AcceptNotifyOccurrence(context.Context, string, string, wire.NotifyOccurrenceKey) (bool, error)
 }
 
-func (h *Hub) notifyRoutes(api *http.ServeMux) {
-	api.HandleFunc("POST /api/v1/notify", func(w http.ResponseWriter, r *http.Request) {
-		p := principalOf(r.Context())
-		var in notifyRequest
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
-		if p.Role == roleExtension {
-			decoder.DisallowUnknownFields()
-		}
-		if err := decoder.Decode(&in); err != nil {
-			writeBodyErr(w, err, err)
-			return
-		}
-		if (in.Destination != nil || in.OccurrenceKey != "" || extwire.HasQuickActions(in.Actions)) && (p.Role != roleExtension || p.notifyInstallation == "") {
-			writeErr(w, http.StatusForbidden, errors.New("requires an installed extension with explicit notify permission"))
-			return
-		}
-		if p.Role == bus.RoleComponent {
-			// Only the component alert fields contribute to the notification. In particular a component
-			// cannot target a session or replace an alert sent by another credential.
-			in = notifyRequest{Title: in.Title, Body: in.Body, Route: in.Route}
-		}
-		// Whether the caller named push_level before validate() fills its P1 default: a category's priority is the
-		// default only when the request did not name a level (#13402 design 6.4 case 6).
-		explicitLevel := in.PushLevel != ""
-		if p.Role != roleExtension && in.Category != "" {
-			writeErr(w, http.StatusBadRequest, errors.New("category is only accepted for extension callers"))
-			return
-		}
-		if p.Role != roleExtension && (len(in.Actions) > 0 || in.UI != "" || in.State != "") {
-			writeErr(w, http.StatusBadRequest, errors.New("actions, ui and state are only accepted for extension callers"))
-			return
-		}
-		if err := in.Validate(); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		if p.Role == roleExtension {
-			// Resolve the category against this extension's own manager report (the token pins p.Manager): the two
-			// 400 codes, the muted flag and the category's default priority (notify_categories.go).
-			priority, off, code := h.alertCategory(p.Manager, p.Extension, in.Category)
-			if code != "" {
-				writeErrCode(w, http.StatusBadRequest, code, errors.New(categoryCodeMessage(code)))
-				return
+// notifyDeps binds the moved POST /api/v1/notify handler to the Hub root's delivery, category and ownership
+// adapters. Registration, decoding, validation, typed request/response shapes and error mapping live in hub/push.
+func (h *Hub) notifyDeps() push.NotifyDeps {
+	return push.NotifyDeps{
+		Principal: func(r *http.Request) push.NotifyPrincipal {
+			p := principalOf(r.Context())
+			return push.NotifyPrincipal{
+				Extension:    p.Role == roleExtension,
+				Component:    p.Role == bus.RoleComponent,
+				ExtensionID:  extensionOf(p),
+				Manager:      p.Manager,
+				Installation: p.notifyInstallation,
 			}
-			in.CategoryOff = off
-			if !explicitLevel && priority != "" {
-				in.PushLevel = priority
-			}
-		}
-		// An extension's notification names only its own manager's machine and session (ownership.go ownsRef).
-		if p.Role == roleExtension && p.Manager != "" && !h.ownsRef(p.Manager, in.MachineID.String(), in.SessionID.String()) {
+		},
+		AlertCategory:   h.alertCategory,
+		CategoryMessage: categoryCodeMessage,
+		OwnsRef:         h.ownsRef,
+		RejectOtherManager: func(w http.ResponseWriter) {
 			writeErrCode(w, http.StatusForbidden, codeOtherManager, errOtherManager)
-			return
-		}
-		// Whose it is, for the devices that muted a manager: an extension's is its manager's; any other credential's that
-		// names a computer of this hub is that computer's manager's, as `personad notify` there (scriptNotify); else
-		// (no machine, or an id this hub has no computer for) the hub's own, as before.
-		manager := ""
-		switch {
-		case p.Role == roleExtension:
-			manager = p.Manager
-		case h.machineByID(in.MachineID.String()) != nil:
-			manager = h.machineOwner(in.MachineID.String())
-		}
-		machine := h.machineNameFor(in)
-		if in.OccurrenceKey != "" {
-			if raw, _ := json.Marshal(notifyPayload(in, machine, p.Extension)); len(raw) > notifyPayloadMost {
-				writeErr(w, http.StatusBadRequest, errors.New("notification is too large"))
-				return
-			}
-			store, ok := h.store.(notifyOccurrenceStore)
-			if !ok {
-				writeErr(w, http.StatusServiceUnavailable, errors.New("notification receipts unavailable"))
-				return
-			}
-			accepted, err := store.AcceptNotifyOccurrence(r.Context(), manager, p.notifyInstallation, in.OccurrenceKey)
-			if err != nil {
-				writeErr(w, http.StatusServiceUnavailable, errors.New("notification acceptance failed"))
-				return
-			}
-			if !accepted {
-				writeJSON(w, wire.NotifyResult{Duplicate: true, Reason: "already_accepted"})
-				return
-			}
-		}
-		res, err := h.deliverNotify(in, machine, extensionOf(p), manager)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		writeJSON(w, res)
-	})
+		},
+		MachineExists: func(id string) bool { return h.machineByID(id) != nil },
+		MachineOwner:  h.machineOwner,
+		MachineName:   h.machineNameFor,
+		OccurrenceStoreAvailable: func() bool {
+			_, ok := h.store.(notifyOccurrenceStore)
+			return ok
+		},
+		AcceptOccurrence: func(ctx context.Context, manager, installation string, key wire.NotifyOccurrenceKey) (bool, error) {
+			store, _ := h.store.(notifyOccurrenceStore)
+			return store.AcceptNotifyOccurrence(ctx, manager, installation, key)
+		},
+		Deliver: h.deliverNotify,
+	}
+}
+
+// notifyRoutes is the thin root bridge used by production registration and the root's white-box tests.
+func (h *Hub) notifyRoutes(api *http.ServeMux) {
+	push.RegisterNotifyRoutes(api, h.notifyDeps())
 }

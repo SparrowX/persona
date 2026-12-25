@@ -41,5 +41,8 @@ export function useFlowRowHeights(scroller: HTMLElement | null, heights: Map<str
       w.ro.observe(row);
     }
   });
-  useEffect(() => () => watch.current?.ro.disconnect(), []);
+  useEffect(() => () => {
+    watch.current?.ro.disconnect();
+    watch.current = null;
+  }, []);
 }

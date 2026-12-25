@@ -86,6 +86,13 @@ _TEST_FILE = re.compile(r"(_test\.go|\.test\.[cm]?[jt]sx?|\.spec\.[^./]+|(Tests?
 _TEST_DIR = re.compile(r"(^|/)(testdata|__tests__)/")
 # An Android source set of tests: src/test, src/androidTest, src/testFixtures, src/integrationTest, src/*Test...
 _ANDROID_TEST_SET = re.compile(r"(test|testFixtures|[A-Za-z]*Tests?|[A-Za-z]*TestFixtures)\Z")
+# Rust under native/app-core only: Cargo integration tests/helpers in the real integration-test directories
+# (`native/app-core/tests/` or `native/app-core/crates/<crate>/tests/`), or a `tests.rs` module under that crate's `src/`
+# (declared `#[cfg(test)] mod tests;`; test_core_paths.py proves every tracked one is). Anchored to those exact
+# locations: `src/**/tests/*.rs`, `scripts/tests/`, `examples/tests/` and `benches/tests/` are not test-only. Cargo.toml,
+# Cargo.lock, build.rs, production .rs files, non-Rust files (the C ABI smoke test, scripts/test_*.py) are not matched.
+_RUST_APP_CORE_TEST_DIR = re.compile(r"^native/app-core/(?:crates/[^/]+/)?tests/.+\.rs\Z")
+_RUST_APP_CORE_TESTS_RS = re.compile(r"^native/app-core/(?:crates/[^/]+/)?src/(?:.+/)?tests\.rs\Z")
 
 
 def is_test_only(path):
@@ -95,7 +102,11 @@ def is_test_only(path):
         return True
     if parts[0] == "android" and any(_ANDROID_TEST_SET.fullmatch(d) for d in parts[1:-1]):
         return True  # a source set of tests, wherever the project keeps its source sets (not only under src/)
-    return parts[0] == "apple" and any(re.search(r"Tests?\Z", d) for d in parts[:-1])
+    if parts[0] == "apple" and any(re.search(r"Tests?\Z", d) for d in parts[:-1]):
+        return True
+    if parts[:2] == ["native", "app-core"]:
+        return bool(_RUST_APP_CORE_TEST_DIR.match(path) or _RUST_APP_CORE_TESTS_RS.match(path))
+    return False
 
 
 class Core:

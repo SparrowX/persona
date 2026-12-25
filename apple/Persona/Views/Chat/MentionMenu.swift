@@ -1352,7 +1352,7 @@ struct MentionMenu: View {
             if let state = row.state {
                 TaskMark(state: state).scaledFrame(width: Theme.Size.iconS)
             } else {
-                ThemedIcon(symbol(row)).font(Theme.Font.secondary).foregroundStyle(.secondary).scaledFrame(width: Theme.Size.iconS)
+                ThemedIcon(symbol(row)).font(Theme.Font.secondary).foregroundStyle(tint(row) ?? Color.secondary).scaledFrame(width: Theme.Size.iconS)
             }
             Text(row.name).font(Theme.Font.secondaryStrong).foregroundStyle(.primary)
                 .truncationMode(row.isTask ? .tail : .middle)
@@ -1390,10 +1390,16 @@ struct MentionMenu: View {
         case .role: Theme.Icon.mention
         case .session, .direction: Theme.Icon.agentChat
         case .workspace: Theme.Icon.folder
-        case .file(_, let folder): folder ? Theme.Icon.folder : Theme.Icon.document
+        case .file(_, let folder): folder ? Theme.Icon.folder : FileViewer.symbol(for: row.name)
         case .task: Theme.Icon.routeToTask
         case .skill: Theme.Icon.skills
         }
+    }
+
+    /// A file's kind has its color here too (`FileGlyph`).
+    private func tint(_ row: MentionRow) -> Color? {
+        guard case .file(_, folder: false) = row.kind else { return nil }
+        return FileGlyph(row.name).tint
     }
 
     private var emptyRow: some View {

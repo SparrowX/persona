@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 )
 
 // RetryFileName is the companion's bounded list of automatic retry markers.
@@ -17,15 +18,14 @@ const (
 	maxRetries       = 64
 	maxRetryInput    = 1_000_000
 	maxRetryTimeMs   = 8.64e15
-	transient401RE   = `(?i)\b401\b.*\bUNAUTHENTICATED\b|\bUNAUTHENTICATED\b.*\b401\b`
 	missingCredsRE   = `(?i)missing (?:the )?(?:required )?(?:authentication |auth )?credentials?\b`
 	signInRequiredRE = `(?i)\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant)\b`
 )
 
 var (
-	transient401Code = lazyre.New(transient401RE)
-	missingCreds     = lazyre.New(missingCredsRE)
-	signInRequired   = lazyre.New(signInRequiredRE)
+	unauthenticated = lazyre.New(`(?i)\bUNAUTHENTICATED\b`)
+	missingCreds    = lazyre.New(missingCredsRE)
+	signInRequired  = lazyre.New(signInRequiredRE)
 )
 
 type retryMarkerJSON struct {
@@ -156,5 +156,10 @@ func Transient401(errorText, content string) bool {
 	if text == "" || signInRequired.MatchString(text) {
 		return false
 	}
-	return transient401Code.MatchString(text) && missingCreds.MatchString(text)
+	for line := range strings.Lines(text) {
+		if httpstatus.Has(line, "401") && unauthenticated.MatchString(line) {
+			return missingCreds.MatchString(text)
+		}
+	}
+	return false
 }

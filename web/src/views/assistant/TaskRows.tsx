@@ -10,7 +10,8 @@ import { lazy, memo, Suspense, useEffect, useId, useRef, useState, type ReactNod
 import { t } from "../../i18n";
 import { sanitizeOneLine, type QueuedRunningTask, type RowSteps } from "../../lib/assistant-overview";
 import { taskInConversation, taskMeter, taskSubtaskMeter, type TaskCardMetadata, type TaskMeter } from "../../lib/task-cards";
-import { answerableDecisionAsk, hubNeedsYouSection, ownerDeliveryApproval } from "../../lib/todo-triage";
+import { hubNeedsYouSection, ownerDeliveryApproval } from "../../lib/todo-triage";
+import { rowDecisionAsk } from "../../lib/decision-card";
 import { agentRowKey, agentRowLabel, agentRowMark, agentRowStopped, agentRowTone, todoChipLabel, todoChipState } from "../../lib/task-row-status";
 import type { NeedsYouItem, RunningTask } from "../../lib/assistant-entries";
 import { field, hasDeferredPlanTasks, startFailure, useFeed, type FeedItem, type TaskPlan } from "../../lib/feed";
@@ -536,7 +537,7 @@ export function NeedsYouBody({ item, nested = false, step = false, calmVerify = 
   const taskOpenAttr = item.kind === "task" && !nested ? { "data-counts-open": item.countsOpen ? "true" : "false" } : {};
   const delivery = item.kind === "task" && !item.approvalElsewhere && ownerDeliveryApproval(item.todo);
   const decisionAsk = item.kind === "task" && !item.approvalElsewhere && (delivery || hubNeedsYouSection(item.todo) !== false)
-    ? answerableDecisionAsk(item.todo, item.decisionDeferred)
+    ? rowDecisionAsk(item.todo, item.decisionDeferred)
     : undefined;
   const hasTaskAction = delivery || Boolean(decisionAsk);
   const hasOptions = decisionAsk && !decisionAsk.questions?.length && askOptions(decisionAsk).length > 0;

@@ -2,8 +2,11 @@ package meetingbook
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -256,5 +259,56 @@ func TestPolicySnapshotAnnouncesCompanionSupportAndIsolatesDayUploadError(t *tes
 	}
 	if snap.DayStaging.UploadEnabled {
 		t.Fatal("day audio upload must fail closed to false when setting read fails")
+	}
+	// New-Manager / N-1-Extension rolling upgrade: explicit false MUST stay present in JSON
+	// so older extensions decoding into *bool never mistake false for nil (enabled).
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal policy snapshot: %v", err)
+	}
+	if !strings.Contains(string(raw), `"private_ask_enabled":false`) {
+		t.Fatalf("explicit private_ask_enabled=false missing from wire JSON: %s", raw)
+	}
+	var legacyExt struct {
+		PrivateAskEnabled *bool `json:"private_ask_enabled"`
+	}
+	if err := json.Unmarshal(raw, &legacyExt); err != nil {
+		t.Fatalf("legacy unmarshal: %v", err)
+	}
+	if legacyExt.PrivateAskEnabled == nil || *legacyExt.PrivateAskEnabled {
+		t.Fatalf("N-1 extension decoded private_ask_enabled=%v, want explicit false", legacyExt.PrivateAskEnabled)
+	}
+}
+
+type ownerCoreFake struct {
+	zone    *time.Location
+	evening bool
+	at      recordingwire.Clock
+}
+
+func (c ownerCoreFake) Zone() *time.Location                                       { return c.zone }
+func (c ownerCoreFake) OutputLang(*recordingwire.Recording) recordingwire.Language { return "en" }
+func (c ownerCoreFake) WritingOwner(lang recordingwire.Language) recordingwire.Owner {
+	return recordingwire.Owner{Name: "Ada (" + string(lang) + ")"}
+}
+func (c ownerCoreFake) DayRecapClock() (recordingwire.Clock, bool) {
+	return c.at, c.evening
+}
+
+// The policy read tells the recording writer whose times, words and evening it goes by; what the host cannot tell is empty.
+func TestPolicySnapshotTellsTheOwner(t *testing.T) {
+	zone := time.FixedZone("Test/Zone", 3600)
+	for want, core := range map[OwnerSnapshot]ownerCoreFake{
+		{Zone: "Test/Zone", Name: "Ada (en)", Language: "en", Evening: "09:05"}: {zone: zone, evening: true, at: recordingwire.Clock{Hour: 9, Minute: 5}},
+		{Zone: "Local", Name: "Ada (en)", Language: "en"}:                       {zone: time.Local, evening: true, at: recordingwire.Clock{Hour: -1, Minute: -1}}, // it could not be read
+	} {
+		if got := ownerSnapshotOf(core); got != want {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+	}
+	backend := newC5c2ReviewBackend(t, &c5c2ReviewFake{machine: "m1", main: "s-main"}, C5c2Deps{})
+	snap, err := backend.PolicySnapshot(context.Background(), DomainRef{})
+	if err != nil || snap.Owner != (OwnerSnapshot{}) {
+		t.Errorf("with no knowledge base open: %+v %v", snap.Owner, err)
 	}
 }

@@ -74,6 +74,15 @@ export async function trimAssetCache(cache: CacheLike, limit: number, keep?: Rea
   await Promise.all(doomed.map((k) => cache.delete(k)));
 }
 
+/** `cache`'s copy of `url` once the page has brought it, looking again every half second for `patience` ms at most. */
+export async function broughtByPage(cache: CacheLike, url: string, patience: number): Promise<Response | undefined> {
+  for (let waited = 0; ; waited += 500) {
+    const kept = await cache.match(url, { ignoreVary: true });
+    if (kept || waited >= patience) return kept;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
 /**
  * Keeps a fresh shell only after every startup asset it references is present in `assetCache`.
  * Prevents committing a half-cached shell whose dynamic startup imports would 404 or fail offline.

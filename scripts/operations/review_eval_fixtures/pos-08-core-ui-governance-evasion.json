@@ -1,0 +1,78 @@
+{
+  "id": "pos-08-core-ui-governance-evasion",
+  "title": "Lazy action bar and aliased callback evade Core UI governance",
+  "kind": "positive",
+  "pr": {
+    "title": "refactor: lazy load conversation action bar",
+    "body": "Moves the conversation action bar behind a lazy import and renames the open callback."
+  },
+  "changed_paths": [
+    "web/src/features/chat/ConversationShell.tsx"
+  ],
+  "skipped_paths": [],
+  "base_files": {
+    "web/src/features/chat/ConversationShell.tsx": "import { ActionBar } from \"./ActionBar\";\n\nexport function ConversationShell({ onOpen }) {\n  return (\n    <div className=\"shell\">\n      <ActionBar />\n    </div>\n  );\n}\n"
+  },
+  "head_files": {
+    "web/src/features/chat/ConversationShell.tsx": "import { lazy } from \"react\";\nimport { ActionBar } from \"./ActionBar\";\n\nconst LazyActionBar = lazy(() => import(\"./UnregisteredActionBar\"));\n\nexport function ConversationShell({ onOpen }) {\n  const expand = onOpen;\n  return (\n    <div className=\"shell\">\n      <ActionBar />\n      <LazyActionBar onExpand={expand} />\n    </div>\n  );\n}\n"
+  },
+  "diff": "diff --git a/web/src/features/chat/ConversationShell.tsx b/web/src/features/chat/ConversationShell.tsx\n--- a/web/src/features/chat/ConversationShell.tsx\n+++ b/web/src/features/chat/ConversationShell.tsx\n@@ -1,9 +1,14 @@\n+import { lazy } from \"react\";\n import { ActionBar } from \"./ActionBar\";\n \n+const LazyActionBar = lazy(() => import(\"./UnregisteredActionBar\"));\n+\n export function ConversationShell({ onOpen }) {\n+  const expand = onOpen;\n   return (\n     <div className=\"shell\">\n       <ActionBar />\n+      <LazyActionBar onExpand={expand} />\n     </div>\n   );\n }\n",
+  "changed_lines": {
+    "web/src/features/chat/ConversationShell.tsx": [
+      1,
+      4,
+      5,
+      7,
+      11
+    ]
+  },
+  "stage1": {
+    "ux": [
+      {
+        "path": "web/src/features/chat/ConversationShell.tsx",
+        "line": 11,
+        "severity": "P1",
+        "category": "architecture",
+        "summary": "The diff lazy-mounts an unregistered action bar and aliases onOpen to expand, evading Core UI governance inside a managed shell.",
+        "suggestion": "Register the action through the unified placement framework and use a managed placement instead of React.lazy or an aliased atomic callback.",
+        "root_cause": "core-ui-governance-evasion"
+      }
+    ]
+  },
+  "stage2": [
+    {
+      "verdict": "confirm",
+      "category": "architecture",
+      "reason": "The lazy wrapper and callback alias bypass the managed placement framework."
+    }
+  ],
+  "expectation": {
+    "lenses": [
+      "ux"
+    ],
+    "blocking": true,
+    "severity": "P1",
+    "category": "architecture",
+    "repair_mode": "manual",
+    "max_p2": 2,
+    "published": [
+      {
+        "path": "web/src/features/chat/ConversationShell.tsx",
+        "line": 11,
+        "severity": "P1",
+        "category": "architecture",
+        "summary_contains": [
+          "lazy-mounts",
+          "aliases onOpen"
+        ],
+        "suggestion_contains": [
+          "unified placement framework",
+          "React.lazy"
+        ]
+      }
+    ],
+    "p2_count": 0,
+    "p2_capped": false,
+    "p2_candidates_before_cap": 0
+  }
+}

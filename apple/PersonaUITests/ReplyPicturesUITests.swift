@@ -206,10 +206,15 @@ final class MarkdownLocalFilesUITests: XCTestCase {
         app.buttons["viewer-close"].tap()
     }
 
+    /// A link to a file: its words, after its icon's place when the file is there (#40074).
+    @MainActor private func fileLink(_ words: String) -> XCUIElement {
+        app.links.matching(NSPredicate(format: "label ENDSWITH %@", words)).firstMatch
+    }
+
     @MainActor func testLocalLinksOpenTheFileViewerAndWebLinksStayInApp() {
         _ = launch()
         for (label, body) in [("Absolute report", "Absolute report body."), ("Relative report", "Relative report body.")] {
-            reveal(app.links[label].firstMatch, label + " link").tap()
+            reveal(fileLink(label), label + " link").tap()
             XCTAssertTrue(app.descendants(matching: .any)["file-markdown"].waitForExistence(timeout: 20),
                           "\(label) did not open the file viewer:\n\(app.debugDescription)")
             XCTAssertTrue(app.staticTexts[body].waitForExistence(timeout: 10), "wrong file for \(label)")
@@ -218,7 +223,7 @@ final class MarkdownLocalFilesUITests: XCTestCase {
 
         for (label, words) in [("Missing report", missingReason), ("Denied report", deniedReason),
                                ("Unreadable report", unreadableReason)] {
-            reveal(app.links[label].firstMatch, label + " link").tap()
+            reveal(fileLink(label), label + " link").tap()
             XCTAssertTrue(reason(words).waitForExistence(timeout: 20), "\(label) silently did nothing:\n\(app.debugDescription)")
             XCTAssertTrue(app.buttons["file-close"].exists, "\(label) did not use the file viewer")
             app.buttons["file-close"].tap()

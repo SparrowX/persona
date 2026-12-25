@@ -23,6 +23,8 @@
     <string name="settings_card_html_fallback">このインタラクティブページは現在の端末または Hub では実行できません。カードの説明：</string>
     <string name="settings_card_html_stopped">ページを停止しました</string>
     <string name="settings_card_html_too_many">実行中のページが多いため、一時停止しています。</string>
+    <string name="settings_page_cannot_run">このページはこのデバイスでは表示できません。</string>
+    <string name="settings_page_whole">ページ全体を表示</string>
     <string name="settings_card_html_stop">停止</string>
     <string name="settings_card_html_retry">再試行</string>
     <string name="settings_card_html_reply_title">ページがあなたとして返信しようとしています</string>

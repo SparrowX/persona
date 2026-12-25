@@ -19,7 +19,7 @@ func composerNode(t *testing.T) *orcaWorktreeFixture {
 	w.o.Handle("repo.sparsePresets", func(p map[string]any) any {
 		return map[string]any{"presets": []any{map[string]any{"id": "frontend", "name": "Frontend", "directories": []string{"src"}}}}
 	})
-	w.o.SetStatus(map[string]any{"capabilities": composerTestCapabilities})
+	w.o.SetStatus(map[string]any{"capabilities": composerTestCapabilities()})
 	return w
 }
 

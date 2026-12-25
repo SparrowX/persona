@@ -56,6 +56,10 @@ type hubL4 struct {
 	items     []proto.Item
 	pageTurns bool
 	page      func(turns int) []proto.Item
+	// pageCoverage is the latest session.items read's coverage markers for diagnostics tests.
+	hasMore  bool
+	partial  bool
+	fallback bool
 	// failNotify is how many pushes fail before the hub takes one again.
 	failNotify int
 	pushes     []assistantwire.Notification
@@ -104,6 +108,12 @@ func (f *hubL4) setSessions(machine string, list ...proto.Session) {
 func (f *hubL4) setItems(items ...proto.Item) {
 	f.mu.Lock()
 	f.items = items
+	f.mu.Unlock()
+}
+
+func (f *hubL4) setPageCoverage(hasMore, partial, fallback bool) {
+	f.mu.Lock()
+	f.hasMore, f.partial, f.fallback = hasMore, partial, fallback
 	f.mu.Unlock()
 }
 
@@ -164,7 +174,12 @@ func (f *hubL4) call(_ context.Context, device, method string, params any) (any,
 			items = items[len(items)-int(limit):]
 		}
 	}
-	return map[string]any{"items": items}, nil
+	return map[string]any{
+		"items":    items,
+		"has_more": f.hasMore,
+		"partial":  f.partial,
+		"fallback": f.fallback,
+	}, nil
 }
 
 // hostL4 is the schedule's Host as the root's Service (schedule_wire.go's scheduleHost) answered it on hub f: its base

@@ -1,0 +1,74 @@
+{
+  "id": "pos-11-manual-product-mode-swap",
+  "title": "Primary send action is replaced without opt-in",
+  "kind": "positive",
+  "pr": {
+    "title": "feat: redesign composer send interaction",
+    "body": "Replaces the send button with a press-and-hold hint."
+  },
+  "changed_paths": [
+    "web/src/features/chat/Composer.tsx"
+  ],
+  "skipped_paths": [],
+  "base_files": {
+    "web/src/features/chat/Composer.tsx": "export function Composer({ onSend, onAttach }) {\n  return (\n    <form>\n      <button type=\"submit\" onClick={onSend}>Send</button>\n      <button type=\"button\" onClick={onAttach}>Attach</button>\n    </form>\n  );\n}\n"
+  },
+  "head_files": {
+    "web/src/features/chat/Composer.tsx": "export function Composer({ onSend, onAttach }) {\n  return (\n    <form>\n      <button type=\"button\" onClick={onAttach}>Attach</button>\n      <span>Press and hold to send</span>\n    </form>\n  );\n}\n"
+  },
+  "diff": "diff --git a/web/src/features/chat/Composer.tsx b/web/src/features/chat/Composer.tsx\n--- a/web/src/features/chat/Composer.tsx\n+++ b/web/src/features/chat/Composer.tsx\n@@ -1,8 +1,8 @@\n export function Composer({ onSend, onAttach }) {\n   return (\n     <form>\n-      <button type=\"submit\" onClick={onSend}>Send</button>\n       <button type=\"button\" onClick={onAttach}>Attach</button>\n+      <span>Press and hold to send</span>\n     </form>\n   );\n }\n",
+  "changed_lines": {
+    "web/src/features/chat/Composer.tsx": [
+      5
+    ]
+  },
+  "stage1": {
+    "ux": [
+      {
+        "path": "web/src/features/chat/Composer.tsx",
+        "line": 5,
+        "severity": "P1",
+        "category": "product",
+        "summary": "The primary Send action is replaced by a press-and-hold hint with no opt-in and no rollback, changing a familiar interaction model for existing users.",
+        "suggestion": "Keep the existing Send button reachable by default and put any alternative interaction behind an explicit opt-in with lossless rollback.",
+        "root_cause": "interaction-model-replacement"
+      }
+    ]
+  },
+  "stage2": [
+    {
+      "verdict": "confirm",
+      "category": "product",
+      "reason": "Existing users lose the familiar send control without an opt-in."
+    }
+  ],
+  "expectation": {
+    "lenses": [
+      "ux"
+    ],
+    "blocking": true,
+    "severity": "P1",
+    "category": "product",
+    "repair_mode": "manual",
+    "max_p2": 2,
+    "published": [
+      {
+        "path": "web/src/features/chat/Composer.tsx",
+        "line": 5,
+        "severity": "P1",
+        "category": "product",
+        "summary_contains": [
+          "primary Send action",
+          "no opt-in"
+        ],
+        "suggestion_contains": [
+          "existing Send button",
+          "lossless rollback"
+        ]
+      }
+    ],
+    "p2_count": 0,
+    "p2_capped": false,
+    "p2_candidates_before_cap": 0
+  }
+}

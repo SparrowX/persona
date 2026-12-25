@@ -27,6 +27,7 @@ const (
 	// DirName is the receipts' directory under the node's data directory.
 	DirName              = "start-requests"
 	startPrunedPrefix    = ".pruned-through-"
+	resumePrefix         = "resume-"
 	maxStartRequests     = 4096
 	maxStartReceiptBytes = 128 << 10
 )
@@ -36,12 +37,25 @@ const (
 // (the node's switchShare.starts). Its zero value is ready for use.
 type Store struct {
 	mu      sync.Mutex
-	running map[proto.StartIdempotencyKey]chan struct{}
+	running map[string]chan struct{}
 }
 
 type startRequestReceipt struct {
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  *rpc.Error      `json:"error,omitempty"`
+	ResumeTarget string          `json:"resume_target,omitempty"`
+	ResumePhase  string          `json:"resume_phase,omitempty"`
+	Result       json.RawMessage `json:"result,omitempty"`
+	Error        *rpc.Error      `json:"error,omitempty"`
+}
+
+type reservation struct {
+	path    string
+	target  string
+	release func()
+}
+
+func (r *reservation) finish(result any, startErr *error) error {
+	defer r.release()
+	return finishRequest(r.path, r.target, result, startErr)
 }
 
 // UnknownOutcome is the refusal of a start whose outcome the node cannot confirm.
@@ -64,6 +78,14 @@ func (s *Store) Begin(ctx context.Context, dataDir string, key proto.StartIdempo
 }
 
 func (s *Store) begin(ctx context.Context, dataDir string, key proto.StartIdempotencyKey) (*startRequestReceipt, func(any, *error) error, error) {
+	receipt, reserved, err := s.beginFor(ctx, dataDir, key, "")
+	if reserved == nil {
+		return receipt, nil, err
+	}
+	return nil, reserved.finish, nil
+}
+
+func (s *Store) beginFor(ctx context.Context, dataDir string, key proto.StartIdempotencyKey, target string) (*startRequestReceipt, *reservation, error) {
 	if dataDir == "" {
 		return nil, nil, errors.New("the node has no data directory for Agent start receipts")
 	}
@@ -72,7 +94,11 @@ func (s *Store) begin(ctx context.Context, dataDir string, key proto.StartIdempo
 		return nil, nil, &rpc.Error{Code: "invalid_params", Message: err.Error()}
 	}
 	dir := filepath.Join(dataDir, DirName)
-	path := filepath.Join(dir, string(key))
+	name := string(key)
+	if target != "" {
+		name = resumePrefix + name
+	}
+	path := filepath.Join(dir, name)
 	b := s
 	for {
 		if err := ctx.Err(); err != nil {
@@ -80,11 +106,11 @@ func (s *Store) begin(ctx context.Context, dataDir string, key proto.StartIdempo
 		}
 		b.mu.Lock()
 		now := time.Now()
-		if now.Sub(issued) >= proto.StartIdempotencyKeep || issued.After(now.Add(5*time.Minute)) {
+		if (target == "" && now.Sub(issued) >= proto.StartIdempotencyKeep) || issued.After(now.Add(5*time.Minute)) {
 			b.mu.Unlock()
 			return nil, nil, expiredStartKey()
 		}
-		if done := b.running[key]; done != nil {
+		if done := b.running[name]; done != nil {
 			b.mu.Unlock()
 			select {
 			case <-done:
@@ -94,7 +120,11 @@ func (s *Store) begin(ctx context.Context, dataDir string, key proto.StartIdempo
 			}
 		}
 		receipt, err := readStartReceipt(path)
-		if err == nil && busyRefusal(receipt) {
+		if err == nil && receipt.ResumeTarget != target {
+			b.mu.Unlock()
+			return nil, nil, &rpc.Error{Code: "invalid_params", Message: "The Agent start receipt belongs to a different session."}
+		}
+		if err == nil && target == "" && busyRefusal(receipt) {
 			// The start was refused for want of room and ran nothing; the hub starts it again with this key until there
 			// is room (#33341). Replaying the refusal would refuse every retry, so the key starts afresh.
 			if err = os.Remove(path); err == nil {
@@ -106,33 +136,37 @@ func (s *Store) begin(ctx context.Context, dataDir string, key proto.StartIdempo
 			}
 			err = os.ErrNotExist
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		prepared := err == nil && target != "" && receipt.ResumePhase == resumePrepared
+		if !prepared && !errors.Is(err, os.ErrNotExist) {
 			b.mu.Unlock()
 			return receipt, nil, err
 		}
-		if err := s.reserveStartRequest(dataDir, dir, path, now); err != nil {
+		if now.Sub(issued) >= proto.StartIdempotencyKeep {
 			b.mu.Unlock()
-			return nil, nil, err
+			return nil, nil, expiredStartKey()
+		}
+		if !prepared {
+			if err := s.reserveStartRequest(dataDir, dir, path, target, now); err != nil {
+				b.mu.Unlock()
+				return nil, nil, err
+			}
 		}
 		if time.Since(issued) >= proto.StartIdempotencyKeep {
 			b.mu.Unlock()
 			return nil, nil, expiredStartKey()
 		}
 		if b.running == nil {
-			b.running = make(map[proto.StartIdempotencyKey]chan struct{})
+			b.running = make(map[string]chan struct{})
 		}
 		done := make(chan struct{})
-		b.running[key] = done
+		b.running[name] = done
 		b.mu.Unlock()
-		return nil, func(result any, startErr *error) error {
-			defer func() {
-				b.mu.Lock()
-				delete(b.running, key)
-				close(done)
-				b.mu.Unlock()
-			}()
-			return finishStartRequest(path, result, startErr)
-		}, nil
+		return nil, &reservation{path: path, target: target, release: func() {
+			b.mu.Lock()
+			delete(b.running, name)
+			close(done)
+			b.mu.Unlock()
+		}}, nil
 	}
 }
 
@@ -179,7 +213,7 @@ func (s *Store) Status(ctx context.Context, dataDir string, key proto.StartIdemp
 	}
 	expired := time.Since(issued) >= proto.StartIdempotencyKeep
 	s.mu.Lock()
-	running := s.running[key] != nil
+	running := s.running[string(key)] != nil
 	s.mu.Unlock()
 	if running {
 		return proto.StartStatus{State: proto.StartStatusPending}, nil
@@ -246,15 +280,21 @@ func readStartReceipt(path string) (*startRequestReceipt, error) {
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, maxStartReceiptBytes+1))
 	var r startRequestReceipt
-	if err != nil || len(raw) > maxStartReceiptBytes || json.Unmarshal(raw, &r) != nil ||
-		(r.Error == nil && len(r.Result) == 0) {
-		// An empty reservation can be from a process that crashed after launch.
+	if err != nil || len(raw) > maxStartReceiptBytes || json.Unmarshal(raw, &r) != nil {
+		return nil, UnknownOutcome()
+	}
+	if r.ResumePhase == resumePrepared && r.ResumeTarget != "" && strings.HasPrefix(filepath.Base(path), resumePrefix) &&
+		r.Error == nil && len(r.Result) == 0 {
+		return &r, nil
+	}
+	if r.ResumePhase != "" || (r.Error == nil && len(r.Result) == 0) {
+		// A dispatch in progress, or a legacy empty reservation, may have launched.
 		return nil, UnknownOutcome()
 	}
 	return &r, nil
 }
 
-func (s *Store) reserveStartRequest(dataDir, dir, path string, now time.Time) error {
+func (s *Store) reserveStartRequest(dataDir, dir, path, target string, now time.Time) error {
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
@@ -271,6 +311,16 @@ func (s *Store) reserveStartRequest(dataDir, dir, path string, now time.Time) er
 	}
 	if kept >= maxStartRequests {
 		return &rpc.Error{Code: "start_idempotency_full", Message: "The computer has too many recent Agent start requests."}
+	}
+	if target != "" {
+		// Publish a complete reservation without overwriting a competing node's
+		// receipt or exposing an empty file to a node recovering from a crash.
+		prepared := startRequestReceipt{ResumeTarget: target, ResumePhase: resumePrepared}
+		err := writeReceipt(path, prepared, os.Link)
+		if errors.Is(err, os.ErrExist) {
+			return UnknownOutcome()
+		}
+		return err
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
@@ -291,6 +341,9 @@ func (s *Store) pruneStartRequests(dir string, entries []os.DirEntry, now time.T
 	kept := 0
 	for _, entry := range entries {
 		name := entry.Name()
+		if name == resumeDispatchLock {
+			continue
+		}
 		if stamp, ok := startPrunedThrough(name); ok {
 			boundary = max(boundary, stamp)
 			markers = append(markers, name)
@@ -304,8 +357,14 @@ func (s *Store) pruneStartRequests(dir string, entries []os.DirEntry, now time.T
 				key = proto.StartIdempotencyKey(base)
 			}
 		}
-		if issued, err := key.IssuedAt(); err == nil && now.Sub(issued) >= proto.StartIdempotencyKeep && s.running[key] == nil {
-			newestExpired = max(newestExpired, issued.Unix())
+		rawKey, resume := strings.CutPrefix(string(key), resumePrefix)
+		issued, err := proto.StartIdempotencyKey(rawKey).IssuedAt()
+		if err == nil && now.Sub(issued) >= proto.StartIdempotencyKeep && s.running[string(key)] == nil {
+			// Expired resume keys never start again. Their removal says nothing
+			// about the ordinary start receipts retained by start.status.
+			if !resume {
+				newestExpired = max(newestExpired, issued.Unix())
+			}
 			expired = append(expired, name)
 		} else {
 			kept++
@@ -343,26 +402,38 @@ func (s *Store) pruneStartRequests(dir string, entries []os.DirEntry, now time.T
 }
 
 func finishStartRequest(path string, result any, startErr *error) error {
-	r := startRequestReceipt{}
+	return finishRequest(path, "", result, startErr)
+}
+
+func finishRequest(path, target string, result any, startErr *error) error {
+	r := startRequestReceipt{ResumeTarget: target}
 	if *startErr != nil {
 		var coded *rpc.Error
 		if errors.As(*startErr, &coded) {
-			switch coded.Code {
-			case proto.CodeStartGoalUnsupported, proto.CodeCodexEffortTerminal, "ultracode_unsupported", proto.CodeStopLossBlocked:
-				// These refusals precede dispatch. The manager can adjust the
-				// unsupported option and send the same start again.
-				if err := os.Remove(path); err != nil {
-					return err
+			if target != "" && (proto.ResumeRetrySafe(coded.Code, coded.Data) || busyRefusal(&startRequestReceipt{Error: coded})) {
+				// Nothing ran. Reopen dispatch for this session without ever
+				// freeing the key for a different session.
+				r.ResumePhase = resumePrepared
+				return writeReceipt(path, r, os.Rename)
+			}
+			if target == "" {
+				switch coded.Code {
+				case proto.CodeStartGoalUnsupported, proto.CodeCodexEffortTerminal, "ultracode_unsupported", proto.CodeStopLossBlocked:
+					// These refusals precede dispatch. The manager can adjust the
+					// unsupported option and send the same start again.
+					if err := os.Remove(path); err != nil {
+						return err
+					}
+					return syncDir(filepath.Dir(path))
+				case proto.CodeAgyCompanionOffline:
+					// The explicit host=agy refusal happens before any tab is opened and deletes the receipt so the
+					// manager can adjust and resend. The post-dispatch registration timeout (#24107) uses its own
+					// agy_start_timeout code, which is not in this delete list and is therefore recorded for same-key replay.
+					if err := os.Remove(path); err != nil {
+						return err
+					}
+					return syncDir(filepath.Dir(path))
 				}
-				return syncDir(filepath.Dir(path))
-			case proto.CodeAgyCompanionOffline:
-				// The explicit host=agy refusal happens before any tab is opened and deletes the receipt so the
-				// manager can adjust and resend. The post-dispatch registration timeout (#24107) uses its own
-				// agy_start_timeout code, which is not in this delete list and is therefore recorded for same-key replay.
-				if err := os.Remove(path); err != nil {
-					return err
-				}
-				return syncDir(filepath.Dir(path))
 			}
 			copyError := *coded
 			r.Error = &copyError
@@ -391,6 +462,17 @@ func finishStartRequest(path string, result any, startErr *error) error {
 			r.Error.Data, _ = json.Marshal(data)
 		}
 	}
+	if err := writeReceipt(path, r, os.Rename); err != nil {
+		return err
+	}
+	if r.Error != nil {
+		// The first caller and a replay see the same definitive node reply.
+		*startErr = r.Error
+	}
+	return nil
+}
+
+func writeReceipt(path string, r startRequestReceipt, publish func(string, string) error) error {
 	body, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -408,15 +490,8 @@ func finishStartRequest(path string, result any, startErr *error) error {
 	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	if err := os.Rename(f.Name(), path); err != nil {
+	if err := publish(f.Name(), path); err != nil {
 		return err
 	}
-	if err := syncDir(dir); err != nil {
-		return err
-	}
-	if r.Error != nil {
-		// The first caller and a replay see the same definitive node reply.
-		*startErr = r.Error
-	}
-	return nil
+	return syncDir(dir)
 }

@@ -44,12 +44,14 @@ export class LaunchersTimeout extends Error {
   }
 }
 
-/** GET /launchers with a deadline: a machine that hangs must not leave the page loading forever. */
-export async function loadLaunchers<L>(timeoutMs = LAUNCHERS_TIMEOUT_MS): Promise<LaunchersResponse<L>> {
+/** GET /launchers with a deadline: a machine that hangs must not leave the page loading forever. `sameName` also asks
+ *  for a computer's own launcher whose name is registered as a local one for other computers; the hub leaves it out
+ *  otherwise, since an app that hides or deletes by name would reach the registration. */
+export async function loadLaunchers<L>(timeoutMs = LAUNCHERS_TIMEOUT_MS, sameName = false): Promise<LaunchersResponse<L>> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const r = await api<LaunchersResponse<L>>("/launchers", { signal: controller.signal });
+    const r = await api<LaunchersResponse<L>>(sameName ? "/launchers?same_name=1" : "/launchers", { signal: controller.signal });
     return { launchers: r.launchers ?? [], sync: r.sync };
   } catch (e) {
     if (controller.signal.aborted) throw new LaunchersTimeout();

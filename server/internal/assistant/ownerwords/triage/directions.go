@@ -84,7 +84,8 @@ func (d directionRecord) name() string {
 // not ended and have a name. led are those of them a standing instruction may name (#29466): a leader's, whose id is its
 // leader conversation's (assistant.leaders), ordered by name.
 // active and leaders keep the name-independent facts: active is every direction that has not ended, and leaders are
-// the current leader conversations among them.
+// the current leader conversations among them. assistants are the conversations the assistant settings name as the main
+// one or a leader's, whether or not the leader's direction has a record or has ended.
 type directionBook struct {
 	filed     map[[2]string]string // computer, session → direction id
 	bySession map[string]string    // session → direction id, when every filing of that session id agrees
@@ -93,6 +94,8 @@ type directionBook struct {
 	active    map[string]bool      // direction id → not ended, whether or not it has a display name
 	leaders   map[string]bool      // direction id → a current, active leader conversation
 	led       []string
+
+	assistants map[string]bool // conversation id → named by the assistant settings
 }
 
 // of is the direction the session is filed under, "" for none.
@@ -114,33 +117,25 @@ type assistantOwn struct {
 	Main    string   `json:"main"`
 }
 
-// isAssistantConversation reports whether id is an assistant conversation, using the origin book and, for the main and
-// leader conversations, the assistant settings themselves. The persona channel also carries owner-app messages to
-// ordinary coding Agents, which have neither record. An unreadable source proves no membership on its own.
-func isAssistantConversation(ctx context.Context, st settingReader, id string) bool {
-	if st == nil || id == "" {
+// inOriginBook says whether id is in the book of assistant conversations. A book that cannot be read has no one in it.
+func inOriginBook(ctx context.Context, st settingReader, id string) bool {
+	var origins map[string]json.RawMessage
+	if _, err := st.Setting(ctx, originsKey, &origins); err != nil {
 		return false
 	}
-	var origins map[string]json.RawMessage
-	if _, err := st.Setting(ctx, originsKey, &origins); err == nil {
-		if _, ok := origins[id]; ok {
-			return true
-		}
-	}
-	var own assistantOwn
-	if _, err := st.Setting(ctx, assistantKey, &own); err == nil {
-		return id == own.Main || slices.Contains(own.Leaders, id)
-	}
-	return false
+	_, ok := origins[id]
+	return ok
 }
 
-// readDirections reads the book and the directions from st.
+// readDirections reads the book and the directions from st. With an error the book holds what could be read: the
+// directions' names without the assistant settings, assistants without the directions.
 func readDirections(ctx context.Context, st settingReader) (directionBook, error) {
 	book := directionBook{filed: map[[2]string]string{}, bySession: map[string]string{}, names: map[string]string{},
-		projects: map[string]string{}, active: map[string]bool{}, leaders: map[string]bool{}}
+		projects: map[string]string{}, active: map[string]bool{}, leaders: map[string]bool{}, assistants: map[string]bool{}}
 	var dirs map[string]directionRecord
-	if _, err := st.Setting(ctx, directionsKey, &dirs); err != nil {
-		return book, err
+	_, dirsErr := st.Setting(ctx, directionsKey, &dirs)
+	if dirsErr != nil {
+		dirs = nil // possibly read in part
 	}
 	for id, d := range dirs {
 		if d.EndedAt != nil {
@@ -153,9 +148,14 @@ func readDirections(ctx context.Context, st settingReader) (directionBook, error
 	}
 	var own assistantOwn
 	if _, err := st.Setting(ctx, assistantKey, &own); err != nil {
+		if dirsErr != nil {
+			err = dirsErr
+		}
 		return book, err
 	}
+	book.assistants[own.Main] = true
 	for _, id := range own.Leaders {
+		book.assistants[id] = true
 		if id == own.Main || !book.active[id] {
 			continue
 		}
@@ -163,6 +163,9 @@ func readDirections(ctx context.Context, st settingReader) (directionBook, error
 		if book.names[id] != "" && !slices.Contains(book.led, id) {
 			book.led = append(book.led, id)
 		}
+	}
+	if dirsErr != nil {
+		return book, dirsErr
 	}
 	slices.SortFunc(book.led, func(a, b string) int { return cmp.Or(cmp.Compare(book.names[a], book.names[b]), cmp.Compare(a, b)) })
 	var filings map[string]directionFiling
@@ -191,17 +194,19 @@ func readDirections(ctx context.Context, st settingReader) (directionBook, error
 // and direction ID for an owner utterance from settings (assistant.directions,
 // assistant.leaders, and assistant.direction_sessions).
 // The origin membership check also reads assistant.origins.
-// Only a session recorded as an assistant conversation can be the origin: the persona channel also carries messages
-// sent to ordinary coding Agents.
+// Only an assistant conversation can be the origin: one in the origin book, or the main or a leader conversation the
+// assistant settings name. The persona channel also carries messages sent to ordinary coding Agents, which are in
+// neither. A setting that cannot be read proves no membership on its own.
 func LineOriginDirection(ctx context.Context, st settingReader, line db.OwnerUtteranceRow) (origin, directionID string) {
+	if st == nil || line.SessionID == "" {
+		return "", ""
+	}
 	persona := line.Channel == string(modapi.OwnerUtteranceChannelPersona)
-	if persona && isAssistantConversation(ctx, st, line.SessionID) {
+	recorded := persona && inOriginBook(ctx, st, line.SessionID)
+	book, err := readDirections(ctx, st)
+	if recorded || persona && book.assistants[line.SessionID] {
 		origin = line.SessionID
 	}
-	if st == nil || line.SessionID == "" {
-		return origin, ""
-	}
-	book, err := readDirections(ctx, st)
 	if err != nil {
 		return origin, ""
 	}

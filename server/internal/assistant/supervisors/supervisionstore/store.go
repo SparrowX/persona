@@ -369,6 +369,7 @@ func (d Directory) change(ctx context.Context, slug, id string, edit *db.Track, 
 
 // directionTerm is the authoritative part of a legacy leader view.
 type directionTerm struct {
+	SeatID                     string
 	ID, Name, Notes, MachineID string
 	Binding                    *db.OutsideDirection
 	CreatedAt                  time.Time
@@ -390,7 +391,7 @@ func (d Directory) Directions(ctx context.Context, legacy []string) (map[string]
 	}
 	terms := make(map[string]directionTerm)
 	err := d.repo.Transaction(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT conversation_id,name,notes,machine_id,outside_json,created_at,ended_at
+		rows, err := tx.Query(ctx, `SELECT seat_id::text,conversation_id,name,notes,machine_id,outside_json,created_at,ended_at
  FROM (SELECT DISTINCT ON (conversation_id) conversation_id,name,notes,machine_id,outside_json,created_at,ended_at,sort_order,seat_id
  FROM assistant_supervisors WHERE scope='direction'
  ORDER BY conversation_id,(ended_at IS NULL) DESC,seat_id DESC) latest ORDER BY sort_order,seat_id`)
@@ -400,7 +401,7 @@ func (d Directory) Directions(ctx context.Context, legacy []string) (map[string]
 		defer rows.Close()
 		for rows.Next() {
 			var v directionTerm
-			if err := rows.Scan(&v.ID, &v.Name, &v.Notes, &v.MachineID, &v.Binding, &v.CreatedAt, &v.EndedAt); err != nil {
+			if err := rows.Scan(&v.SeatID, &v.ID, &v.Name, &v.Notes, &v.MachineID, &v.Binding, &v.CreatedAt, &v.EndedAt); err != nil {
 				return err
 			}
 			terms[v.ID] = v

@@ -118,6 +118,31 @@ func (s *Store) readReceipts(id string) (messageReceipts, bool, error) {
 	return r, true, nil
 }
 
+// ingestStateView runs under chatMu and returns a read-only cached view of receipts without cloning or scanning
+// every historical receipt on disk. Callers validate cut-expired IDs lazily for the messages in the incoming batch.
+func (s *Store) ingestStateView(source string, sc SourceChat) (*Chat, bool, receiptView, error) {
+	id := ChatID(source, sc.ID)
+	if err := s.recoverIngest(id); err != nil {
+		return nil, false, receiptView{}, err
+	}
+	rv, err := s.receiptView(source, sc.ID, id)
+	if err != nil {
+		return nil, false, receiptView{}, err
+	}
+	var c Chat
+	exists, err := readJSON(s.entityPath(KindChat, id), &c)
+	if err != nil {
+		return nil, false, rv, err
+	}
+	if exists && (c.Source != source || c.SourceID != sc.ID) {
+		return nil, false, rv, fmt.Errorf("archive identity mismatch for %s", id)
+	}
+	if !exists {
+		c = Chat{ID: id, Source: source, SourceID: sc.ID, Kind: sc.Kind, Name: sc.Name, Created: time.Now().UTC()}
+	}
+	return &c, exists, rv, nil
+}
+
 // ingestState runs under chatMu. Live ingestion and alignment repairs also hold ingestMu;
 // cleanup may retire receipts while attachment downloads are in progress.
 func (s *Store) ingestState(source string, sc SourceChat, cut time.Time) (*Chat, bool, messageReceipts, error) {
@@ -327,6 +352,7 @@ func (s *Store) installIngestLocked(in *ingestIntent, c *Chat) error {
 }
 
 func (s *Store) replaceReceiptBaseline(id string, raw []byte) error {
+	defer s.receiptsCache.drop(id)
 	return replaceArchiveBaseline(s.path(KindChat, id, ingestReceipts), s.path(KindChat, id, ingestReceiptLog), raw, s.writeIngest)
 }
 
@@ -391,7 +417,7 @@ func (s *Store) commitIngest(c *Chat, lines []ingestLine, receipts archiveDelta[
 		if update := s.applyLedger(c.ID, usual, notes); update != nil {
 			in.RetentionDelta = &update.delta
 			if update.create {
-				in.RetentionRule = &update.ledger.Rule
+				in.RetentionRule = &update.rule
 			}
 		}
 	}

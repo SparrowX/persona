@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -95,6 +96,15 @@ func (c *Component) DirectionPinLauncher(ctx context.Context, dir string) (launc
 
 // writeDirectionPin sets (pin non-nil) or removes dir's pin with a revision check, retried once on a race.
 func (c *Component) writeDirectionPin(ctx context.Context, dir string, pin *assistantwire.ModelDirectionPin) (bool, error) {
+	return c.updateDirectionPin(ctx, dir, pin, nil)
+}
+
+// deleteDirectionPinIf removes dir's pin only while match holds for the current stored pin at write time.
+func (c *Component) deleteDirectionPinIf(ctx context.Context, dir string, match func(assistantwire.ModelDirectionPin) bool) (bool, error) {
+	return c.updateDirectionPin(ctx, dir, nil, match)
+}
+
+func (c *Component) updateDirectionPin(ctx context.Context, dir string, pin *assistantwire.ModelDirectionPin, match func(assistantwire.ModelDirectionPin) bool) (bool, error) {
 	store, ok := c.host.Store().(overrideStore)
 	if !ok {
 		return false, i18n.Err("assistant-models.err_no_database")
@@ -104,8 +114,8 @@ func (c *Component) writeDirectionPin(ctx context.Context, dir string, pin *assi
 		if err != nil {
 			return false, err
 		}
-		_, had := pins[dir]
-		if pin == nil && !had {
+		cur, had := pins[dir]
+		if pin == nil && (!had || match != nil && !match(cur)) {
 			return false, nil
 		}
 		next := maps.Clone(pins)
@@ -164,6 +174,49 @@ func (c *Component) MigrateDirectionPin(ctx context.Context, from, to string) er
 		}
 	}
 	return ErrModelConflict
+}
+
+// pruneDirectionPinsForLauncher drops direction model pins whose launcher still matches match at write time
+// (e.g. a deleted managed launcher or disabled discovered launcher), even when the lead had no separate conversation
+// pick in model_picks. Re-reads and revalidates inside a revision-checked CAS retry so a concurrent pin update to a
+// new valid launcher is never overwritten.
+func (c *Component) pruneDirectionPinsForLauncher(ctx context.Context, match func(machine, launcher string) bool) {
+	store, ok := c.host.Store().(overrideStore)
+	if !ok {
+		return
+	}
+	machine := c.host.Settings(ctx).machineID
+	for range 2 {
+		pins, revision, err := c.readDirectionPins(ctx)
+		if err != nil || len(pins) == 0 {
+			return
+		}
+		var next map[string]assistantwire.ModelDirectionPin
+		for dir, pin := range pins {
+			l, ok := strings.CutPrefix(pin.Provider, "launcher.")
+			if !ok || l == "" || proto.IsExternalLauncher(l) || !match(machine, l) {
+				continue
+			}
+			if next == nil {
+				next = maps.Clone(pins)
+			}
+			delete(next, dir)
+		}
+		if next == nil {
+			return
+		}
+		_, updated, err := store.CompareSettingsRevisions(ctx, map[string]int64{DirectionPinsKey: revision}, map[string]any{DirectionPinsKey: next})
+		if err != nil {
+			c.host.Logf("prune stale direction pins: %v", err)
+			return
+		}
+		if updated {
+			c.dropDirectionPinCache()
+			c.host.Publish(ctx)
+			return
+		}
+	}
+	c.host.Logf("prune stale direction pins: %v", ErrModelConflict)
 }
 
 func (c *Component) directionPinList(ctx context.Context) (assistantwire.ModelDirectionPins, error) {

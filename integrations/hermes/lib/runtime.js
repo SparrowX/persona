@@ -62,9 +62,9 @@ export function createHermesRuntime({
     socketPath, retryMs, log,
   })
 
-  function worker(cwd, s) {
+  function worker(cwd, s, before) {
     const acp = new HermesAcp({
-      bin: executable, cwd, env: s ? profileEnv : { ...profileEnv, HERMES_ACP_SKIP_CONFIGURED_MCP: '1' },
+      bin: executable, before, cwd, env: s ? profileEnv : { ...profileEnv, HERMES_ACP_SKIP_CONFIGURED_MCP: '1' },
       onUpdate: (params) => {
         if (s?.acp === acp && params?.sessionId === s.raw && params.update) onUpdate(s, params.update, params)
       },
@@ -73,6 +73,7 @@ export function createHermesRuntime({
         if (s?.acp === acp) {
           keepWorker(s)
           s.acp = undefined
+          tellWorker(s, 0)
           s.turn?.abort.abort()
           if (!s.turn && !s.persisted && sessions.has(s.id)) {
             s.status = 'offline'
@@ -84,7 +85,13 @@ export function createHermesRuntime({
       },
     })
     workers.add(acp)
+    if (s) tellWorker(s, acp.child?.pid)
     return acp
+  }
+
+  // Each session has a worker of its own, which the node tells its commands by (0: none any more).
+  function tellWorker(s, pid) {
+    if (s.id && Number.isSafeInteger(pid)) rt.sessionPid(s.id, pid)
   }
 
   function state(raw, cwd, info = {}) {
@@ -218,6 +225,7 @@ export function createHermesRuntime({
     if (s.acp === acp) {
       keepWorker(s)
       s.acp = undefined
+      tellWorker(s, 0)
     }
     void acp.stop().catch(() => log('Could not stop a retired Hermes worker'))
   }
@@ -229,11 +237,12 @@ export function createHermesRuntime({
     if (s.acp) discardWorker(s, s.acp)
     s.loading = (async () => {
       if (stopped) throw new Error('Hermes runtime has stopped')
+      const before = await rt.visitorRun(s.id)
       if (!s.persisted) await scan()
       if (stopped) throw new Error('Hermes runtime has stopped')
       if (!s.persisted) throw new RpcError('Hermes has no saved transcript for this session', 'not_found')
       const loadedUpdated = s.updated
-      const acp = worker(s.cwd, s)
+      const acp = worker(s.cwd, s, before)
       s.acp = acp
       s.replay = transcript()
       // The catalog's persisted updatedAt is the stable fallback stamp for replayed items whose
@@ -352,10 +361,11 @@ export function createHermesRuntime({
       throw new RpcError('An existing workspace directory is required', 'invalid_params')
     }
     const cwd = resolve(params.cwd)
+    const before = await rt.visitorRun(params.session_id)
     if (stopped) throw new Error('Hermes runtime has stopped')
     // Bind handlers when session/new gives us the worker's native session ID.
     const s = state('', cwd, { updatedAt: now() })
-    const acp = worker(cwd, s)
+    const acp = worker(cwd, s, before)
     s.acp = acp
     let identitySaved = false
     try {
@@ -382,6 +392,7 @@ export function createHermesRuntime({
       s.starting = true
       nativeSessions.set(s.raw, s)
       sessions.set(s.id, s)
+      tellWorker(s, acp.child?.pid)
       await saved.save(s.raw, s.id)
       identitySaved = true
       if (stopped || acp.closed) throw new Error('Hermes ACP disconnected during startup')
@@ -399,7 +410,10 @@ export function createHermesRuntime({
       return { session: row(s) }
     } catch (error) {
       keepWorker(s)
-      if (sessions.get(s.id) === s) sessions.delete(s.id)
+      if (sessions.get(s.id) === s) {
+        sessions.delete(s.id)
+        tellWorker(s, 0)
+      }
       if (nativeSessions.get(s.raw) === s) nativeSessions.delete(s.raw)
       if (identitySaved) await saved.remove(s.raw).catch(() => log('Could not remove a rolled-back Hermes session identity'))
       await acp.stop()

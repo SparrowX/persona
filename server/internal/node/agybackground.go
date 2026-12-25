@@ -2,7 +2,6 @@ package node
 
 import (
 	"encoding/json"
-	"os"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
@@ -13,20 +12,9 @@ import (
 // Antigravity background-task reconciliation. The pure step→task state machine
 // (reconcile, restart/inventory/status/subagent rules, timer parsing, log-path
 // validation) lives in node/agentexec/agy. This file keeps the Node-coupled companion
-// row decoding, runtime registry read and transcript-log projection, plus thin
-// aliases so the root call sites and white-box tests keep their names.
+// row decoding, runtime registry read and transcript-log projection.
 
-const (
-	agyBackgroundEndedLimit = agy.BackgroundEndedLimit
-	agyTaskPrefix           = agy.TaskPrefix
-)
-
-// agyBackgroundTasks is the reconciled background state owned by the leaf.
-type agyBackgroundTasks = agy.BackgroundTasks
-
-func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, now time.Time) agyBackgroundTasks {
-	return agy.BackgroundAt(steps, conversation, dir, brain, now)
-}
+const agyBackgroundEndedLimit = agy.BackgroundEndedLimit
 
 func agyStopped(status string) bool { return agy.BackgroundStopped(status) }
 
@@ -81,10 +69,4 @@ func (n *Node) agyRuntimeTaskLogs(s *proto.Session, conversation string, pass *c
 	}
 	agysubagent.AttachBackgroundMetadata(s, meta.background.Running(), meta.background.Ended())
 	n.setAgyBackgroundWait(s, conversation, meta.background, time.Now())
-}
-
-const agyTimerExpiryGrace = agy.TimerExpiryGrace
-
-func agyTaskLog(uri, dir, conversation, name string, brain *os.Root) string {
-	return agy.TaskLog(uri, dir, conversation, name, brain)
 }

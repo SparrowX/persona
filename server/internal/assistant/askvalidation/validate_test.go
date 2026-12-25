@@ -3,6 +3,7 @@ package askvalidation
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +98,14 @@ func TestParseDeadlineAndDefaultConflictsAggregate(t *testing.T) {
 	_, r := parseForTest(t, `{"decision_scope":"owner","owner_action":"login","deadline":"2h","reversible":true,`+
 		`"questions":[{"question":"Q?","recommend":"a","options":[{"label":"a"},{"label":"b"}]}]}`)
 	wantAll(t, r.Err(), "cannot take a default")
+
+	// Nor does a recommended option that grants execution; one beside it that grants nothing may.
+	grant := `{"why_owner":"priority","deadline":"2h","reversible":true,"prior_decision":"none","new_context":"new","questions":[{"question":"Q?","recommend":"%s","options":[{"label":"Run","grants_execute":true},{"label":"Read"}]}]}`
+	_, r = parseForTest(t, fmt.Sprintf(grant, "Run"))
+	wantAll(t, r.Err(), "never taken by default: reversible must be false")
+	if _, r = parseForTest(t, fmt.Sprintf(grant, "Read")); r.Err() != nil {
+		t.Fatalf("a default that grants nothing was refused: %v", r.Err())
+	}
 
 	// A legal deadline without reversibility is refused (ReadDeadline stops at the missing flag).
 	_, r = parseForTest(t, `{"decision_scope":"internal","deadline":"2h","questions":[{"question":"Q?"}]}`)

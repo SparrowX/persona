@@ -1,4 +1,5 @@
 {
+  "confirming": "Checking whether it was delivered",
   "failed": "Not sent: {error}",
   "clear_and_send": "Clear and send",
   "open_terminal": "Open terminal",
@@ -8,6 +9,7 @@
   "copied": "Message copied",
   "check": "Check",
   "checking": "Checking…",
+  "may_repeat": "sending again may repeat it",
   "delete": "Delete",
   "deleted": "Message deleted",
   "undo": "Undo",

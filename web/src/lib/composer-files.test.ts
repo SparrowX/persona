@@ -5,15 +5,38 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { ApiError } from "./api";
 import { clearConversationDeletions, rememberConversationDeleted } from "./conversation-deleted";
 import { parseUserText } from "./turns";
+import { VideoCompressError } from "./video-compress";
 
-type Upload = { name: string; dest?: string; resolve: (v: { path: string; name: string; size: number }) => void; reject: (e: unknown) => void };
+type Upload = { name: string; file: File; dest?: string; resolve: (v: { path: string; name: string; size: number }) => void; reject: (e: unknown) => void };
+type CompressJob = {
+  file: File;
+  signal?: AbortSignal;
+  onProgress?: (p: number) => void;
+  resolve: (v: { file: File; duration?: number; compressed: boolean; cleanup: () => Promise<void> }) => void;
+  reject: (e: unknown) => void;
+};
 const uploads: Upload[] = [];
+const compressions: CompressJob[] = [];
 const features: string[] = [];
 
 vi.mock("./file-ops", () => ({
   uploadAttachment: (_mid: string, file: File, opts: { dest?: string }) =>
-    new Promise((resolve, reject) => uploads.push({ name: file.name, dest: opts.dest, resolve, reject })),
+    new Promise((resolve, reject) => uploads.push({ name: file.name, file, dest: opts.dest, resolve, reject })),
 }));
+vi.mock("./video-compress", async (original) => {
+  const actual = await original<typeof import("./video-compress")>();
+  return {
+    ...actual,
+    compressVideoFile: (file: File, opts?: { signal?: AbortSignal; onProgress?: (p: number) => void }) =>
+      new Promise((resolve, reject) => {
+        if (opts?.signal?.aborted) {
+          reject(new DOMException("aborted", "AbortError"));
+          return;
+        }
+        compressions.push({ file, signal: opts?.signal, onProgress: opts?.onProgress, resolve, reject });
+      }),
+  };
+});
 vi.mock("./store", () => ({ getState: () => ({ features }) }));
 vi.mock("../ui/atoms", () => ({ toast: vi.fn() }));
 
@@ -22,7 +45,12 @@ const {
   splitFileTags, takeReadyFiles, TOGETHER, trimFailedFileJobs, withFiles,
 } = await import("./composer-files");
 
-const file = (name: string, size = 7) => new File([new Uint8Array(size)], name);
+const file = (name: string, size = 7, type = "") => new File([new Uint8Array(size)], name, type ? { type } : undefined);
+const sizedFile = (name: string, size: number, type = "") => {
+  const f = new File([new Uint8Array(8)], name, type ? { type } : undefined);
+  Object.defineProperty(f, "size", { value: size });
+  return f;
+};
 // a few turns of the event loop: the upload code is imported on first use, then each upload settles
 const settle = async () => {
   for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
@@ -38,6 +66,7 @@ beforeAll(async () => {
 beforeEach(() => {
   clearConversationDeletions();
   uploads.length = 0;
+  compressions.length = 0;
   features.length = 0;
   key = `m/s${++n}`;
 });
@@ -121,11 +150,10 @@ describe("composer files", () => {
     expect(readyFiles(key).map((f) => f.name)).toEqual(["a.pdf", "b.pdf"]);
   });
 
-  it("takes at most ten, refuses one over 200 MB, and puts back as many as fit", async () => {
-    const big = file("big.mov");
-    Object.defineProperty(big, "size", { value: 300 * 1024 * 1024 });
+  it("takes at most ten, refuses non-video files over 200 MB, and puts back as many as fit", async () => {
+    const big = sizedFile("big.zip", 300 * 1024 * 1024, "application/zip");
     const r = addFiles(key, "m", [big, ...Array.from({ length: 11 }, (_, i) => file(`${i}.txt`))]);
-    expect(r.tooBig).toEqual(["big.mov"]);
+    expect(r.tooBig).toEqual(["big.zip"]);
     expect(r.tooMany).toBe(2);
     expect(getComposerFiles(key)).toHaveLength(MAX_FILES - 1);
     await settle();
@@ -133,6 +161,107 @@ describe("composer files", () => {
     const left = restoreFiles(key, [{ kind: "file", path: "/u/x", name: "x" }, { kind: "file", path: "/u/y", name: "y" }]);
     expect(left.map((f) => f.name)).toEqual(["y"]);
     expect(getComposerFiles(key)).toHaveLength(MAX_FILES);
+  });
+
+  it("compresses oversized videos locally, reports progress, preserves originals, and cleans up after upload", async () => {
+    const original = sizedFile("demo.mov", 250 * 1024 * 1024, "video/quicktime");
+    const compressed = new File([new Uint8Array(4096)], "demo.mp4", { type: "video/mp4" });
+    const cleanup = vi.fn(async () => {});
+    const r = addFiles(key, "m", [original]);
+    expect(r).toEqual({ tooMany: 0, tooBig: [] });
+    expect(getComposerFiles(key)[0]).toMatchObject({ name: "demo.mov", state: "compressing", progress: 0 });
+    expect(filesBusy(key)).toBe(true);
+
+    await settle();
+    expect(compressions).toHaveLength(1);
+    expect(compressions[0].file).toBe(original);
+    expect(uploads).toHaveLength(0);
+
+    compressions[0].onProgress?.(0.5);
+    expect(getComposerFiles(key)[0]).toMatchObject({ state: "compressing", progress: 0.5 });
+
+    compressions[0].resolve({ file: compressed, duration: 12.4, compressed: true, cleanup });
+    await settle();
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0].file).toBe(compressed);
+    expect(uploads[0].name).toBe("demo.mp4");
+    expect(getComposerFiles(key)[0]).toMatchObject({ name: "demo.mp4", size: 4096, state: "uploading" });
+    expect(cleanup).not.toHaveBeenCalled();
+
+    uploads[0].resolve({ path: "/u/demo.mp4", name: "demo.mp4", size: 4096 });
+    await settle();
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(original.name).toBe("demo.mov");
+    expect(readyFiles(key)).toEqual([{ kind: "video", path: "/u/demo.mp4", name: "demo.mp4", size: 4096, duration: 12.4 }]);
+  });
+
+  it("passes through videos within 200 MB directly to upload without compression", async () => {
+    const small = file("short.mp4", 1024, "video/mp4");
+    addFiles(key, "m", [small]);
+    await settle();
+    expect(compressions).toHaveLength(0);
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0].file).toBe(small);
+    uploads[0].resolve({ path: "/u/short.mp4", name: "short.mp4", size: 1024 });
+    await settle();
+    expect(readyFiles(key)).toEqual([{ kind: "video", path: "/u/short.mp4", name: "short.mp4", size: 1024 }]);
+  });
+
+  it("serializes video compression, aborts and cleans up on cancel, and starts the next queued video", async () => {
+    const first = sizedFile("a.mov", 240 * 1024 * 1024, "video/quicktime");
+    const second = sizedFile("b.mp4", 260 * 1024 * 1024, "video/mp4");
+    addFiles(key, "m", [first, second]);
+    await settle();
+    expect(getComposerFiles(key).map((f) => f.state)).toEqual(["compressing", "waiting"]);
+    expect(compressions).toHaveLength(1);
+
+    const [firstTile] = getComposerFiles(key);
+    const lateCleanup = vi.fn(async () => {});
+    removeFile(key, firstTile.id);
+    expect(compressions[0].signal?.aborted).toBe(true);
+
+    // A late resolution after cancellation must immediately clean up and never upload.
+    compressions[0].resolve({ file: new File([new Uint8Array(64)], "a.mp4", { type: "video/mp4" }), compressed: true, cleanup: lateCleanup });
+    await settle();
+    expect(lateCleanup).toHaveBeenCalledTimes(1);
+    expect(uploads).toHaveLength(0);
+    expect(compressions).toHaveLength(2);
+    expect(compressions[1].file).toBe(second);
+    expect(getComposerFiles(key)).toMatchObject([{ name: "b.mp4", state: "compressing" }]);
+  });
+
+  it("surfaces compression failures cleanly without uploading and reuses prepared copies on upload retry", async () => {
+    const unsupported = sizedFile("ac3.mov", 230 * 1024 * 1024, "video/quicktime");
+    addFiles(key, "m", [unsupported]);
+    await settle();
+    compressions[0].reject(new VideoCompressError("audio_unsupported"));
+    await settle();
+    expect(uploads).toHaveLength(0);
+    expect(getComposerFiles(key)[0].state).toBe("failed");
+    expect(getComposerFiles(key)[0].error).toBeTruthy();
+
+    // Retry after upload failure skips re-compression and reuses the prepared file until upload succeeds or is evicted.
+    const ok = sizedFile("retry.mov", 230 * 1024 * 1024, "video/quicktime");
+    const prepared = new File([new Uint8Array(2048)], "retry.mp4", { type: "video/mp4" });
+    const cleanup = vi.fn(async () => {});
+    addFiles(key, "m", [ok]);
+    await settle();
+    compressions[1].resolve({ file: prepared, duration: 5, compressed: true, cleanup });
+    await settle();
+    uploads[0].reject(new ApiError(500, "temporary network error", {}));
+    await settle();
+    const retryTile = getComposerFiles(key).find((f) => f.name === "retry.mp4")!;
+    expect(retryTile.state).toBe("failed");
+    expect(cleanup).not.toHaveBeenCalled();
+
+    expect(retryFile(key, retryTile.id)).toBe(true);
+    await settle();
+    expect(compressions).toHaveLength(2); // not re-compressed
+    expect(uploads).toHaveLength(2);
+    expect(uploads[1].file).toBe(prepared);
+    uploads[1].resolve({ path: "/u/retry.mp4", name: "retry.mp4", size: 2048 });
+    await settle();
+    expect(cleanup).toHaveBeenCalledTimes(1);
   });
 
   it("releases failed upload blobs from the oldest unmounted draft when over the job bound", async () => {

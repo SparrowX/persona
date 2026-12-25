@@ -131,8 +131,8 @@ func TestSideConversationAgentStartOwnedAndSignalledThere(t *testing.T) {
 	}
 }
 
-// TestSideConversationSupervisionRoundPushesUserLevelOnly verifies that a side conversation's supervision round
-// pushes the owner (with task and conversation links) for user-level signals and holds pushes for info-level signals.
+// TestSideConversationSupervisionRoundPushesUserLevelOnly verifies unified quiet supervision on ordinary conversations:
+// both review and info-level supervision rounds hold finish pushes by default.
 func TestSideConversationSupervisionRoundPushesUserLevelOnly(t *testing.T) {
 	setupFleet := func(t *testing.T) (*fleetTest, Todo) {
 		t.Helper()
@@ -173,7 +173,7 @@ func TestSideConversationSupervisionRoundPushesUserLevelOnly(t *testing.T) {
 		ft.sessions("mac", main, done)
 	}
 
-	t.Run("user-level review pushes with task and conversation links", func(t *testing.T) {
+	t.Run("review supervision round holds pushes by default", func(t *testing.T) {
 		ft, todo := setupFleet(t)
 		ctx := context.Background()
 		v, _, err := ft.s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
@@ -188,8 +188,8 @@ func TestSideConversationSupervisionRoundPushesUserLevelOnly(t *testing.T) {
 		if err := ft.s.deliverRelay(ctx, "mac", "side1", msg); err != nil {
 			t.Fatal(err)
 		}
-		if ft.s.supervising("side1") {
-			t.Fatal("user-level supervision round in side1 held pushes")
+		if !ft.s.supervising("side1") {
+			t.Fatal("review supervision round in side1 did not hold pushes")
 		}
 		ft.f.mu.Lock()
 		if len(ft.f.sends) == 0 {
@@ -198,21 +198,12 @@ func TestSideConversationSupervisionRoundPushesUserLevelOnly(t *testing.T) {
 		}
 		lastSend := ft.f.sends[len(ft.f.sends)-1]
 		ft.f.mu.Unlock()
-		if lastSend[holdPushesParam] == true {
-			t.Fatalf("deliverRelay set hold_pushes=true for side1 user-level signal: %+v", lastSend)
+		if lastSend[holdPushesParam] != true {
+			t.Fatalf("deliverRelay did not set hold_pushes=true for side1 review signal: %+v", lastSend)
 		}
-		finishTurn(ft, "side1", "Billing timeout fix is ready for your approval.")
-		got := ft.pushesOf(assistantwire.NotifyDone, 1, 2*time.Second)
-		if len(got) != 1 || got[0].SessionID != "side1" {
-			t.Fatalf("side1 user-level push = %+v, want 1 NotifyDone for side1", got)
-		}
-		wantTaskLink := "https://hub.example.com/todos/" + todo.ID
-		wantConvLink := "https://hub.example.com/persona/side1"
-		if !strings.Contains(got[0].Body, wantTaskLink) || !strings.Contains(got[0].Body, wantConvLink) {
-			t.Fatalf("side1 push body lacks task/conversation links:\nbody=%q\nwant %q and %q", got[0].Body, wantTaskLink, wantConvLink)
-		}
-		if got[0].LongMS != 0 {
-			t.Fatalf("side1 user-level supervision push LongMS = %d, want 0 (push regardless of turn length)", got[0].LongMS)
+		finishTurn(ft, "side1", "Billing timeout fix reviewed silently.")
+		if got := ft.pushesOf(assistantwire.NotifyDone, 1, 300*time.Millisecond); len(got) != 0 {
+			t.Fatalf("quiet review supervision round pushed owner: %+v", got)
 		}
 	})
 

@@ -516,6 +516,7 @@ type fakeSnapshotDevices struct {
 	ports.Devices
 	canonical map[string]string
 	has       map[string]bool
+	listed    map[string]bool
 	complete  map[string]bool
 	rows      map[string][]proto.Session
 }
@@ -542,6 +543,10 @@ func (f fakeSnapshotDevices) AtomicSessionsSnapshot(dst []proto.Session, machine
 	r, ok := f.rows[machine]
 	return append(dst, r...), ok, f.complete[machine]
 }
+func (f fakeSnapshotDevices) AtomicSessionsSnapshotState(dst []proto.Session, machine string) ([]proto.Session, bool, bool, bool) {
+	r, ok := f.rows[machine]
+	return append(dst, r...), ok, f.listed[machine] || f.complete[machine], f.complete[machine]
+}
 
 type fakeProjectWritePort struct {
 	WritePort
@@ -561,6 +566,7 @@ func TestProjectSessionsCompletenessCrossMachineAndAlias(t *testing.T) {
 	devs := fakeSnapshotDevices{
 		canonical: map[string]string{"mac-alias": "mac-canon", "mac-canon": "mac-canon", "box-remote": "box-remote"},
 		has:       map[string]bool{"mac-alias": true, "mac-canon": true, "box-remote": true},
+		listed:    map[string]bool{},
 		complete:  map[string]bool{"mac-canon": true, "box-remote": false},
 		rows: map[string][]proto.Session{
 			"mac-canon":  {{MachineID: "mac-canon", SessionID: "s1", Status: proto.StatusIdle}},
@@ -612,5 +618,19 @@ func TestProjectSessionsCompletenessCrossMachineAndAlias(t *testing.T) {
 	devs.complete["mac-canon"] = true
 	if _, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil, nil); !known || !complete || !source {
 		t.Fatalf("all complete machines: known=%v complete=%v, want true, true", known, complete)
+	}
+
+	// When the physical source is live and listed but incomplete, sourceListed stays true while
+	// complete and sourceComplete stay false so Hub sync continues without pruning marks.
+	devs.listed["mac-canon"] = true
+	devs.complete["mac-canon"] = false
+	if _, known, complete, sourceListed, sourceComplete := ld.projectSessionsState(nil, "mac-canon", rows, nil, nil); !known || complete || !sourceListed || sourceComplete {
+		t.Fatalf("partial live physical source: known=%v complete=%v sourceListed=%v sourceComplete=%v, want true false true false",
+			known, complete, sourceListed, sourceComplete)
+	}
+	devs.listed["mac-canon"] = false
+	if _, known, complete, sourceListed, sourceComplete := ld.projectSessionsState(nil, "mac-canon", rows, nil, nil); !known || complete || sourceListed || sourceComplete {
+		t.Fatalf("unready physical source: known=%v complete=%v sourceListed=%v sourceComplete=%v, want true false false false",
+			known, complete, sourceListed, sourceComplete)
 	}
 }

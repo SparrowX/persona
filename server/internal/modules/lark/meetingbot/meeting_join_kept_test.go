@@ -333,10 +333,10 @@ func TestPickedEventMustBeTheNumbersMeeting(t *testing.T) {
 	}
 }
 
-// N1: a wait ends at once on Feishu's internal error or invalid parameters, gives up after maxJoinFailedTries failures
+// N1: a wait ends at once on Feishu's internal error, invalid parameters or a refusal it names, gives up after maxJoinFailedTries failures
 // Feishu does not name, and waits longer each time Feishu asks it to slow down.
 func TestWaitRetryRules(t *testing.T) {
-	for _, code := range []int{121001, 121002} {
+	for _, code := range []int{121001, 121002, 121027} {
 		feishu := newJoinFeishu(t)
 		feishu.joinErrFn = func(call int) int {
 			if call == 1 {

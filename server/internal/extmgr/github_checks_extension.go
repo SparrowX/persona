@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connector/serve"
 	"github.com/nwverse/persona/server/internal/githubwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/netproxy"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -112,8 +113,7 @@ func (h *Manager) PRChecks(ctx context.Context, repo string, number int) (github
 			}
 			return githubwire.PRCheckSnapshot{}, time.Now().Add(delay), true, nil
 		}
-		message := strings.ToLower(err.Error())
-		if strings.Contains(message, "rate limit") || strings.Contains(message, "429") {
+		if message := strings.ToLower(err.Error()); strings.Contains(message, "rate limit") || httpstatus.Has(message, "429") {
 			return githubwire.PRCheckSnapshot{}, time.Now().Add(time.Hour), true, nil
 		}
 		return githubwire.PRCheckSnapshot{}, time.Time{}, true, err

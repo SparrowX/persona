@@ -363,7 +363,7 @@ func TestFakeCodexAppServer(t *testing.T) {
 		return
 	}
 	serveFakeCodexAppServer(t, nil)
-	os.Exit(0)
+	exitNodeTest(0)
 }
 
 // A new Codex conversation, through the real spawnCodex: its process is started before the conversation has an id, so

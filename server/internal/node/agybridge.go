@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/modelhttp/sourceproxy"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/noderunner"
@@ -560,7 +560,7 @@ func (rh *RuntimeHost) superviseAgyCompanion(ctx context.Context, c *agyCompanio
 	c.supervise(dataDir, rh.dialPath())
 	proxySig := agyProxySignature(ctx)
 	bin := c.bin // the file the companion runs; a different one later restarts it once idle (agyChange)
-	rh.logger.Printf("agy runtime: running (pid %d, agy %s)", c.pid(), bin.path)
+	rh.logger.Printf("agy runtime: running (pid %d, agy %s)", c.pid(), bin.Path)
 	logged := make(chan struct{})
 	go func() {
 		defer close(logged)
@@ -626,21 +626,21 @@ func (rh *RuntimeHost) superviseAgyCompanion(ctx context.Context, c *agyCompanio
 		case <-wake:
 		case <-probe.C:
 			now := statAgy(findAgyExecutable())
-			if change.see(bin, now) {
+			if change.See(bin, now) {
 				builtin, _ := rh.agyPeers(instance)
 				if builtin != nil && builtin.agyBusy() {
-					if now.path != "" && builtin.supportsBinaryUpdate() {
+					if now.Path != "" && builtin.supportsBinaryUpdate() {
 						cutCtx, cutCancel := context.WithTimeout(ctx, 5*time.Second)
-						err := builtin.peer.Call(cutCtx, "runtime.binary_update", map[string]any{"path": now.path}, nil)
+						err := builtin.peer.Call(cutCtx, "runtime.binary_update", map[string]any{"path": now.Path}, nil)
 						cutCancel()
 						if err == nil {
-							rh.logger.Printf("agy runtime: %s; switched companion live to new binary while active sessions finish", change.describe(bin))
+							rh.logger.Printf("agy runtime: %s; switched companion live to new binary while active sessions finish", change.Describe(bin))
 							bin = now
 							change = agyChange{}
 							c.updateBin(now)
 							rh.agy().mu.Lock()
 							if rh.agy().instance == instance {
-								rh.agy().bin = now.path
+								rh.agy().bin = now.Path
 							}
 							rh.agy().mu.Unlock()
 							continue
@@ -649,22 +649,22 @@ func (rh *RuntimeHost) superviseAgyCompanion(ctx context.Context, c *agyCompanio
 					}
 				}
 				if !idleRestart(builtin) {
-					if change.drainSince.IsZero() {
-						change.drainSince = time.Now()
+					if change.DrainSince.IsZero() {
+						change.DrainSince = time.Now()
 					}
-					if agyBridgeDrainMax > 0 && time.Since(change.drainSince) >= agyBridgeDrainMax {
-						rh.logger.Printf("agy runtime: %s; drain limit (%s) reached while sessions remain active; restarting", change.describe(bin), agyBridgeDrainMax)
+					if agyBridgeDrainMax > 0 && time.Since(change.DrainSince) >= agyBridgeDrainMax {
+						rh.logger.Printf("agy runtime: %s; drain limit (%s) reached while sessions remain active; restarting", change.Describe(bin), agyBridgeDrainMax)
 						stopChild()
 						return true, nil
 					}
-					change.logWait(rh.logger, bin)
+					change.LogWait(rh.logger, bin)
 					continue
 				}
-				rh.logger.Printf("agy runtime: %s; restarting", change.describe(bin))
+				rh.logger.Printf("agy runtime: %s; restarting", change.Describe(bin))
 				stopChild()
 				return true, nil
 			}
-			if proxyChange.see(proxySig, agyProxySignature(ctx)) {
+			if proxyChange.See(proxySig, agyProxySignature(ctx)) {
 				builtin, _ := rh.agyPeers(instance)
 				if !idleRestart(builtin) {
 					continue
@@ -705,91 +705,17 @@ var agyProxySignature = func(ctx context.Context) string {
 }
 
 // agyProxyChange confirms a changed signature on two consecutive probes, including removal of a proxy.
-type agyProxyChange struct {
-	seen    string
-	pending bool
-}
+type agyProxyChange = agy.ProxyChange
 
-func (c *agyProxyChange) see(initial, now string) bool {
-	if now == initial {
-		*c = agyProxyChange{}
-		return false
-	}
-	if !c.pending || c.seen != now {
-		c.seen, c.pending = now, true
-		return false
-	}
-	return true
-}
+// agyBinary is an agy executable as a companion started on it. The stat/change
+// state machines live in node/agentexec/agy (bridgewatch.go); these aliases keep
+// the root call sites and white-box tests on their original names.
+type agyBinary = agy.Binary
 
-// agyBinary is an agy executable as a companion started on it: its path and the file there then (nil: none could be
-// read). The node resolves agy once per companion start, so one installed elsewhere later, or replaced in place by an
-// update, is noticed only by comparing (#14533).
-type agyBinary struct {
-	path string
-	info os.FileInfo
-}
+func statAgy(path string) agyBinary { return agy.StatBinary(path) }
 
-func statAgy(path string) agyBinary {
-	b := agyBinary{path: path}
-	if path != "" {
-		if info, err := os.Stat(path); err == nil {
-			b.info = info
-		}
-	}
-	return b
-}
-
-// same: o is the same path to the same file, unchanged (os.SameFile, size and modification time).
-func (b agyBinary) same(o agyBinary) bool {
-	if b.path != o.path || (b.info == nil) != (o.info == nil) {
-		return false
-	}
-	return b.info == nil || os.SameFile(b.info, o.info) && b.info.Size() == o.info.Size() && b.info.ModTime().Equal(o.info.ModTime())
-}
-
-// agyChange follows what the probes find in place of the companion's agy. A change counts once two probes in a row
-// see the same one, so an installer caught between removing the old file and writing the new one restarts nothing.
-type agyChange struct {
-	seen       *agyBinary
-	logged     bool
-	drainSince time.Time
-}
-
-// see records what a probe found, now, against the companion's own bin; true once the same change was seen twice.
-func (c *agyChange) see(bin, now agyBinary) bool {
-	if now.same(bin) {
-		c.seen, c.logged, c.drainSince = nil, false, time.Time{}
-		return false
-	}
-	if c.seen == nil || !c.seen.same(now) {
-		c.seen, c.logged, c.drainSince = &now, false, time.Time{}
-		return false
-	}
-	return true
-}
-
-func (c *agyChange) describe(bin agyBinary) string {
-	switch {
-	case c.seen == nil:
-		return "agy is unchanged"
-	case c.seen.path == "":
-		return fmt.Sprintf("agy at %s is gone", bin.path)
-	case c.seen.path != bin.path:
-		return fmt.Sprintf("agy moved from %s to %s", bin.path, c.seen.path)
-	}
-	return fmt.Sprintf("agy at %s was replaced", bin.path)
-}
-
-// logWait says once per change that the restart waits for the companion's work: an agy turn in flight, finite
-// background work a session left running, or a call the node is waiting on, would be cut by it. The old file keeps
-// running until then, with no deadline: a background command that never ends holds the restart until it is stopped.
-func (c *agyChange) logWait(logger *log.Logger, bin agyBinary) {
-	if !c.logged {
-		c.logged = true
-		logger.Printf("agy runtime: %s; restarting once no agy session is working or running background work", c.describe(bin))
-	}
-}
+// agyChange follows what the probes find in place of the companion's agy.
+type agyChange = agy.Change
 
 // builtinAgyPackageHash returns the hash of the node's built-in persona-antigravity-runtime package, or "" when none is loaded.
 func builtinAgyPackageHash() string {

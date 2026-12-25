@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { accountAvatar, accountGroup, agentPath, arrangeSessions, dateBucket, emptyPrefs, isDefaultView, normalizePrefs, pendingOutgoing, providerLabel, providerMarkAgent, removeSection, setupHints, togglePin, totalUnread, viewOf, type AgentMessage, type AgentSession, type AgentSourceStatus, type Outgoing } from "./agents";
-import { addSection, assignSection, attachmentName, blockView, isImageAttachmentKind, safeAttachmentURL, mergeMessages, resetView, setView, toggleProvider } from "./agent-more";
+import { addSection, assignSection, attachmentName, blockView, isImageAttachmentKind, pageRows, safeAttachmentURL, mergeMessages, resetView, setView, toggleProvider, type WorkStep } from "./agent-more";
 import { agentLetter, markId } from "./agent-kind";
 
 const s = (id: string, provider: string, rank: number, unread = 0, title = id): AgentSession => ({ id, source: "lark-bridge", sessionKey: id, provider, title, canSend: true, unreadCount: unread, rankTimeMs: rank });
@@ -23,14 +23,103 @@ describe("mergeMessages", () => {
 });
 
 describe("blockView", () => {
-  it("knows text and tool calls and shows anything else raw", () => {
+  const step = (over: Partial<WorkStep>): WorkStep => ({ kind: "step", of: "other", name: "", text: "", state: "", fields: [], ...over });
+
+  it("says words and reactions in the open", () => {
     expect(blockView({ type: "text", text: "hi" })).toEqual({ kind: "text", text: "hi" });
-    expect(blockView({ type: "tool-call", name: "Bash" })).toEqual({ kind: "tool", name: "Bash", detail: "" });
-    expect(blockView({ type: "tool-call", name: "Bash", input: { cmd: "ls" } }).kind).toBe("tool");
+    expect(blockView({ type: "text", text: "Conversation reset" }, "system")).toEqual({ kind: "text", text: "Conversation reset" });
     expect(blockView({ type: "reaction", from: "assistant", emoji: "👍" })).toEqual({ kind: "reaction", emoji: "👍" });
-    expect(blockView({ type: "reaction" }).kind).toBe("raw");
-    const raw = blockView({ type: "image", url: "u" });
-    expect(raw.kind === "raw" && JSON.parse(raw.json)).toEqual({ type: "image", url: "u" });
+  });
+
+  it("reads a tool call as its name, its summary and what it was given, in lines", () => {
+    expect(blockView({ type: "tool-call", name: "Bash" })).toEqual(step({ of: "tool", name: "Bash" }));
+    expect(blockView({ type: "tool_call", name: "Edit", status: "completed", toolCallId: "call_1", input: { file_path: "a.go", edits: [{ old: "x", new: "y" }], tags: ["fix", "go"], dry: false, note: "" } }))
+      .toEqual(step({ of: "tool", name: "Edit", fields: [{ name: "file_path", value: "a.go" }, { name: "edits.0.old", value: "x" }, { name: "edits.0.new", value: "y" }, { name: "tags", value: "fix, go" }, { name: "dry", value: "false" }] }));
+    expect(blockView({ type: "tool-use", name: "shell", state: "running", summary: "Run the tests", input: "{\"command\":\"go test ./...\"}" }))
+      .toEqual(step({ of: "tool", name: "shell", state: "running", text: "Run the tests", fields: [{ name: "command", value: "go test ./..." }] }));
+  });
+
+  it("reads a tool's answer, plain, as a list of texts or spelled as JSON", () => {
+    expect(blockView({ type: "tool-result", text: "ok  example/pkg", status: "failed" })).toEqual(step({ of: "result", text: "ok  example/pkg", state: "failed" }));
+    expect(blockView({ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "one" }, { type: "text", text: "two" }] })).toEqual(step({ of: "result", text: "one\ntwo" }));
+    expect(blockView({ type: "text", text: "{\"passed\": 3}" }, "tool")).toEqual(step({ of: "result", fields: [{ name: "passed", value: "3" }] }));
+  });
+
+  it("reads a thought, by its block or by its message's role alone, as its words", () => {
+    expect(blockView({ type: "thinking", thinking: "Look at the diff first.", signature: "c2lnbmF0dXJl" })).toEqual(step({ of: "thinking", text: "Look at the diff first." }));
+    expect(blockView({ type: "text", text: "Look at the diff first." }, "reasoning")).toEqual(step({ of: "thinking", text: "Look at the diff first." }));
+  });
+
+  it("reads background work, a subagent and a block it does not know in words, without ids and bare moments", () => {
+    expect(blockView({ type: "background-task", taskId: "b1", label: "Nightly build", kind: "shell", state: "running", summary: "Compiling", startedAt: 1766600000000 }, "system"))
+      .toEqual(step({ of: "background", name: "Nightly build", text: "Compiling", state: "running", fields: [{ name: "kind", value: "shell" }] }));
+    expect(blockView({ type: "subagent", id: "s1", label: "Reviewer", state: "completed", lastMessage: "Two findings." }, "system")).toEqual(step({ of: "subagent", name: "Reviewer", text: "Two findings." }));
+    expect(blockView({ type: "image", url: "u" })).toEqual(step({ name: "image", fields: [{ name: "url", value: "u" }] }));
+    expect(blockView({ type: "reaction" })).toEqual(step({ name: "reaction" }));
+    expect(blockView({ type: "usage_report", totals: { input: 12, output: 3 } })).toEqual(step({ name: "usage report", fields: [{ name: "totals.input", value: "12" }, { name: "totals.output", value: "3" }] }));
+  });
+
+  it("names a picture sent to an Orca chat, never its place on that computer", () => {
+    expect(blockView({ type: "image-ref", path: "/home/example/.cache/plan.png" }, "user")).toEqual({ kind: "attachment", name: "plan.png", image: true, url: null });
+    expect(blockView({ type: "image-ref" }, "user")).toEqual({ kind: "attachment", name: "", image: true, url: null });
+  });
+
+  it("shows a long call whole, and reads an endless one no further than it shows", () => {
+    const call = (n: number) => blockView({ type: "tool-call", name: "Batch", input: Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, i])) });
+    const whole = call(300), cut = call(600);
+    expect(whole.kind === "step" && [whole.fields.length, whole.fields.at(-1)]).toEqual([300, { name: "k299", value: "299" }]);
+    expect(cut.kind === "step" && [cut.fields.length, cut.fields.at(-1)]).toEqual([501, { name: "", value: "…" }]);
+    let read = 0;
+    const row = { get path() { read++; return "a.go"; } };
+    blockView({ type: "tool-call", name: "List", input: Array.from({ length: 5000 }, () => row) });
+    expect(read).toBeLessThan(1000);
+    const nested = (n: number) => blockView({ type: "tool-result", text: `${"[".repeat(n)}{"a":1}${"]".repeat(n)}` });
+    expect(nested(10)).toEqual(step({ of: "result", fields: [{ name: `${Array(10).fill("0").join(".")}.a`, value: "1" }] }));
+    expect(nested(50_000)).toEqual(step({ of: "result", fields: [{ name: Array(32).fill("0").join("."), value: "…" }] }));
+  });
+});
+
+describe("pageRows", () => {
+  const msg = (id: string, role: string, ...blocks: AgentMessage["blocks"]): AgentMessage => ({ externalId: id, role, blocks, createTimeMs: 1, position: 1 });
+  const text = (x: string) => ({ type: "text", text: x });
+  const tool = (name: string) => ({ type: "tool-call", name });
+  // a row as "message: its words | [its turn's steps]", in the order it draws them
+  const shape = (messages: AgentMessage[]) => pageRows(messages).map((r) => `${r.m.externalId}: ${r.parts.map((p) => (p.kind === "tool" ? `[${p.steps.map(({ step }) => step.name || step.of).join(" ")}]` : p.kind === "text" ? p.text : p.kind)).join(" | ")}`);
+
+  it("keeps a turn's steps together, where the first of them came, and every message's own words", () => {
+    expect(shape([
+      msg("u1", "user", text("Fix it")),
+      msg("r1", "reasoning", text("Look at the diff first.")),
+      msg("a1", "assistant", text("On it."), tool("shell")),
+      msg("a2", "assistant", { type: "tool-result", text: "ok" }, text("Fixed.")),
+      msg("s1", "system", { type: "background-task", state: "completed", summary: "Built" }),
+      msg("u2", "user", text("Thanks")),
+      msg("a3", "assistant", tool("notes"), text("Any time.")),
+    ])).toEqual(["u1: Fix it", "r1: [thinking shell result background]", "a1: On it.", "a2: Fixed.", "u2: Thanks", "a3: [notes] | Any time."]);
+  });
+
+  it("puts words said before the first step before it", () => {
+    expect(shape([msg("a1", "assistant", text("Let me look."), tool("shell")), msg("a2", "assistant", text("Done."))])).toEqual(["a1: Let me look. | [shell]", "a2: Done."]);
+  });
+
+  it("begins a turn where the user says something, not where a tool's answer comes under their name", () => {
+    const answer = { type: "tool_result", content: [{ type: "text", text: "ok" }] };
+    expect(shape([
+      msg("u1", "user", text("Fix it"), { type: "image-ref" }), msg("a1", "assistant", tool("shell")), msg("u2", "user", answer), msg("u3", "user", text(" "), answer),
+      msg("a2", "assistant", text("Fixed.")), msg("u4", "user", { type: "image-ref" }), msg("a3", "assistant", tool("look")),
+    ])).toEqual(["u1: Fix it | attachment", "a1: [shell result result]", "a2: Fixed.", "u4: attachment", "a3: [look]"]);
+  });
+
+  it("knows each step by its message and its place there, however its turn grows at either end", () => {
+    const keys = (messages: AgentMessage[]) => pageRows(messages).flatMap((r) => r.parts.flatMap((p) => (p.kind === "tool" ? p.steps.map((s) => `${s.key} ${s.step.name}`) : [])));
+    const tail = [msg("a2", "assistant", tool("read")), msg("a3", "assistant", text("Next."), tool("shell"), tool("shell"))];
+    expect(keys(tail)).toEqual(["a2/0 read", "a3/1 shell", "a3/2 shell"]);
+    expect(keys([msg("u1", "user", text("Fix it")), msg("a1", "assistant", tool("list")), ...tail, msg("a4", "assistant", tool("write"))])).toEqual(["a1/0 list", ...keys(tail), "a4/0 write"]);
+  });
+
+  it("draws no row for a message without words, and no step for a thought without any", () => {
+    expect(shape([msg("a1", "assistant"), msg("a2", "assistant", text(" ")), msg("a3", "assistant", { type: "redacted_thinking", data: "c2VjcmV0" })])).toEqual([]);
+    expect(pageRows([{ ...msg("a1", "assistant"), blocks: null as unknown as AgentMessage["blocks"] }])).toEqual([]);
   });
 });
 

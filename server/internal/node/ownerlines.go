@@ -171,9 +171,11 @@ type ownerTail struct {
 // before it: the reply ends where the reader stopped, so its text is in the last few KiB.
 const ownerReplySeedBytes = 64 << 10
 
-// noteItem notes what an item says of the reply: an Agent's text is part of it; a user line ends it.
+// noteItem notes what an item says of the reply: an Agent's text is part of it; a user line ends it. An end with
+// nothing to say (CodexHeartbeatQuiet) is no reply: the owner still answers the one before it.
 func (t *ownerTail) noteItem(it proto.Item) {
 	switch {
+	case it.CodexHeartbeatQuiet:
 	case it.Role == "assistant" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) != "":
 		t.noteReply(strings.TrimSpace(it.Text))
 	case ownerUserText(it):
@@ -190,7 +192,7 @@ func ownerUserText(it proto.Item) bool {
 // reply and the owner's answer to it (every upgrade restarts it) would otherwise send the answer with none. It reads
 // at most ownerReplySeedBytes before the position, from the first whole line in them.
 func (t *ownerTail) seedReply(fh *os.File) {
-	t.resumed = false
+	t.resumed, t.meta.OrcaRollout = false, transcript.OrcaRollout(fh)
 	start := max(0, t.off-ownerReplySeedBytes)
 	buf := make([]byte, t.off-start)
 	n, err := fh.ReadAt(buf, start)
@@ -205,7 +207,7 @@ func (t *ownerTail) seedReply(fh *os.File) {
 		}
 		buf = buf[i+1:]
 	}
-	var meta transcript.Meta
+	meta := transcript.Meta{OrcaRollout: t.meta.OrcaRollout}
 	for line := range bytes.SplitSeq(buf, []byte{'\n'}) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
@@ -740,6 +742,7 @@ func (t *ownerTail) readNew() (out []proto.Item, oneShot map[string]bool) {
 			return nil, nil
 		}
 		t.off, t.lines, t.head = at, lines, firstLineHash(fh)
+		t.meta.OrcaRollout = transcript.OrcaRollout(fh)
 	}
 	if size == t.off {
 		return nil, nil

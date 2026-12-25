@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_page_untitled">ページ</string>
+    <string name="chat_page_failed">このページを読み込めませんでした。</string>
+    <string name="chat_page_retry">再試行</string>
+    <string name="chat_page_full_screen">全画面</string>
+    <string name="chat_export_page">[ページ: %1$s]</string>
+</resources>

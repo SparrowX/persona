@@ -2,11 +2,11 @@ package node
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
@@ -31,7 +31,7 @@ type watch struct {
 	ticks int // the pump's ticks since the watch was armed; only the pump touches it
 	// reading: new lines are being read and pushed in a goroutine of their own; the pump skips the watch meanwhile.
 	reading atomic.Bool
-	live    liveWatch
+	live    claude.LiveTracker
 	tools   toolWatch
 	// A TRAE or Codex transcript that may need a fresh database projection on a follow tick.
 	dbHistory    bool
@@ -41,7 +41,7 @@ type watch struct {
 
 // watchEvery is how often the pump reads the watched transcripts; every followEvery ticks it also follows the copy
 // the session list reads (followCopy), and every liveTicks it checks the status line.
-var watchEvery = 250 * time.Millisecond
+const watchEvery = 250 * time.Millisecond
 
 const followEvery = 4
 
@@ -213,17 +213,6 @@ func (n *Node) catchUp(id string, f *transcript.File, since int) (int, error) {
 	}
 }
 
-// pushImageMax is the most image data (base64 bytes) one image of a push carries inline, and pushImagesMax the most
-// all the images of one batch of new lines carry together: the others go as placeholders the apps fetch on demand
-// (every app subscribes with lazy_images, and the hub strips the data for them anyway), so the screenshot of the line
-// just written goes whole and a burst of them does not hold the link. pushBytesMax is about the most one session.items
-// push carries; a longer batch goes in several, each with its own span (#13677). Variables for the tests.
-var (
-	pushImageMax  = 128 << 10
-	pushImagesMax = 256 << 10
-	pushBytesMax  = 256 << 10
-)
-
 func (n *Node) pushItems(id string, items []proto.Item, span transcript.Span) error {
 	if n.peer == nil {
 		return nil
@@ -244,8 +233,8 @@ func (n *Node) pushItems(id string, items []proto.Item, span transcript.Span) er
 	n.ttft.annotate(id, items, true)
 	// On the bulk lane with credit: a push of a page with images otherwise went to the transport at once, and the
 	// pong behind it waited for all of it (rpc.Peer.NotifyBulk). Never called from the hub connection's read loop.
-	for _, part := range pushParts(pushImages(items), span) {
-		_ = n.peer.NotifyBulk(context.Background(), "session.items", withSpan(map[string]any{"session_id": id, "items": nonNil(part.items)}, part.span, true))
+	for _, part := range sessionexec.PushParts(sessionexec.PushImages(items), span) {
+		_ = n.peer.NotifyBulk(context.Background(), "session.items", withSpan(map[string]any{"session_id": id, "items": nonNil(part.Items())}, part.Span(), true))
 	}
 	n.commitOutputCursor(id, span.To)
 	n.refreshWatchedBotmux(w)
@@ -253,72 +242,8 @@ func (n *Node) pushItems(id string, items []proto.Item, span transcript.Span) er
 	return nil
 }
 
-// pushImages returns items whose images carry at most pushImageMax bytes of data inline each and pushImagesMax
-// together, the newest first; the others become placeholders. items is not changed.
-func pushImages(items []proto.Item) []proto.Item {
-	var out []proto.Item
-	inline := 0
-	for i := len(items) - 1; i >= 0; i-- {
-		it := items[i]
-		if it.Image == nil || it.Image.Data == "" {
-			continue
-		}
-		if n := len(it.Image.Data); n <= pushImageMax && inline+n <= pushImagesMax {
-			inline += n
-			continue
-		}
-		if out == nil {
-			out = append([]proto.Item(nil), items...)
-		}
-		out[i].Image = it.Image.Placeholder()
-	}
-	if out == nil {
-		return items
-	}
-	return out
-}
-
-type pushPart struct {
-	items []proto.Item
-	span  transcript.Span
-}
-
-// pushParts cuts a batch into pushes of about pushBytesMax each, never between two items of one line (a line's items
-// share a seq, and a span ends on a whole line). Each part's span starts where the one before ended; the last ends
-// where the batch does. A batch that fits, or has no items, is one part.
-func pushParts(items []proto.Item, span transcript.Span) []pushPart {
-	var parts []pushPart
-	start, size := 0, 0
-	from := span.From
-	for i := range items {
-		size += itemSize(items[i])
-		lineEnds := i+1 == len(items) || items[i+1].Seq != items[i].Seq
-		if size >= pushBytesMax && lineEnds && i+1 < len(items) && items[i].Seq > from {
-			sp := span
-			sp.From, sp.To = from, items[i].Seq
-			parts = append(parts, pushPart{items: items[start : i+1], span: sp})
-			start, size, from = i+1, 0, items[i].Seq
-		}
-	}
-	sp := span
-	sp.From = from
-	return append(parts, pushPart{items: items[start:], span: sp})
-}
-
-// itemSize is about how many bytes an item takes on the wire: its text, its image's data and its tool input, which are
-// what make an item large, and a little for the rest.
-func itemSize(it proto.Item) int {
-	n := 256 + len(it.Text) + len(it.ToolInput)
-	if it.Image != nil {
-		n += len(it.Image.Data)
-	}
-	if len(it.ToolViews) > 0 {
-		if b, err := json.Marshal(it.ToolViews); err == nil {
-			n += len(b)
-		}
-	}
-	return n
-}
+// itemSize bridges out-of-slice root callers to sessionexec.ItemSize.
+func itemSize(it proto.Item) int { return sessionexec.ItemSize(it) }
 
 // pushLock is the sessionexec output order labelled with this Node's generation; never call while holding n.mu.
 func (n *Node) pushLock(id string) *sessionexec.Lock {

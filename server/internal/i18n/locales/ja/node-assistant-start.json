@@ -6,5 +6,8 @@
   "preparation_timeout": "起動準備が{wait}以内に完了しませんでした。",
   "attempts_exhausted": "アシスタントの起動に{attempts}回失敗しました（合計{wait}）。{reason}",
   "stopped_by_node": "設定を確認できなかったため、コンピューターがアシスタントを停止しました：{reason}",
-  "not_delivered": "メッセージは配信されていません"
+  "not_delivered": "メッセージは配信されていません",
+  "local_no_answer": "「{launcher}」は Claude Code として登録されていますが、応答がありません。メッセージは送信されていません。",
+  "local_config_dir": "「{launcher}」のスクリプトが CLAUDE_CONFIG_DIR を変更している可能性があります。選択したディレクトリ {dir} にこの会話の記録がありません。",
+  "local_model_pinned": "「{launcher}」は選択した {model} ではなく {actual} で応答しました。スクリプトが独自の --model を指定している可能性があります。"
 }

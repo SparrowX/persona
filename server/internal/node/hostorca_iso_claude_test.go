@@ -17,87 +17,18 @@ package node
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orcahost/orcaisotest"
 	"github.com/nwverse/persona/server/internal/screen"
 )
-
-// claudeStandIn is a stand-in Anthropic Messages API: each turn is answered with one sentence, Claude Code's
-// prompt-suggestion request (its last message starts "[SUGGESTION MODE") with suggestion. turns counts the turns.
-type claudeStandIn struct {
-	*httptest.Server
-	mu    sync.Mutex
-	turns int
-}
-
-func newClaudeStandIn(t *testing.T, suggestion string) *claudeStandIn {
-	t.Helper()
-	s := &claudeStandIn{}
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("content-type", "application/json")
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/count_tokens"):
-			_, _ = w.Write([]byte(`{"input_tokens":12}`))
-			return
-		case !strings.HasSuffix(r.URL.Path, "/v1/messages"):
-			_, _ = w.Write([]byte(`{}`))
-			return
-		}
-		var body struct {
-			Model    string `json:"model"`
-			Stream   bool   `json:"stream"`
-			Messages []struct {
-				Content json.RawMessage `json:"content"`
-			} `json:"messages"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		text := "Hello there, all done."
-		if n := len(body.Messages); n > 0 && bytes.Contains(body.Messages[n-1].Content, []byte("[SUGGESTION MODE")) {
-			text = suggestion
-		} else {
-			s.mu.Lock()
-			s.turns++
-			s.mu.Unlock()
-		}
-		usage := map[string]any{"input_tokens": 12, "output_tokens": 6, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
-		msg := map[string]any{"id": "msg_standin", "type": "message", "role": "assistant", "model": body.Model,
-			"stop_reason": nil, "stop_sequence": nil, "usage": usage, "content": []any{}}
-		if !body.Stream {
-			msg["content"], msg["stop_reason"] = []any{map[string]any{"type": "text", "text": text}}, "end_turn"
-			_ = json.NewEncoder(w).Encode(msg)
-			return
-		}
-		w.Header().Set("content-type", "text/event-stream")
-		event := func(name string, data any) {
-			b, _ := json.Marshal(data)
-			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
-		}
-		event("message_start", map[string]any{"type": "message_start", "message": msg})
-		event("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
-		event("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": text}})
-		event("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
-		event("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": map[string]any{"output_tokens": 6}})
-		event("message_stop", map[string]any{"type": "message_stop"})
-	}))
-	t.Cleanup(s.Close)
-	return s
-}
-
-func (s *claudeStandIn) turnCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.turns
-}
 
 // typedMessages are the messages typed into the Claude Code session in o's temporary HOME, as its transcript records
 // them (each user record whose content is plain text, Claude Code's own notes left out), in order.
@@ -134,7 +65,7 @@ func (o *orcaIso) typedMessages(t *testing.T) []string {
 type isoClaude struct {
 	o    *orcaIso
 	pane host.PaneRef
-	api  *claudeStandIn
+	api  *orcaisotest.ClaudeStandIn
 }
 
 // startIsoClaude starts Claude Code (PERSONA_ORCA_ISO_CLAUDE; the test is skipped without it) in a new terminal of a new
@@ -147,7 +78,7 @@ func startIsoClaude(t *testing.T, suggestion string) *isoClaude {
 	}
 	o := startOrcaIso(t)
 	ctx := isoCtx(t)
-	api := newClaudeStandIn(t, suggestion)
+	api := orcaisotest.NewClaudeStandIn(t, suggestion)
 
 	// Claude Code's own settings in the temporary HOME: onboarding done, the placeholder key approved, the repository
 	// trusted. Run as `claude` (a link), the name the process scan knows.
@@ -184,7 +115,7 @@ func (c *isoClaude) box(t *testing.T) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return tuiPromptText(s)
+	return modelpool.TuiPromptText(s)
 }
 
 func (c *isoClaude) waitBox(t *testing.T, what string, ok func(string) bool) {
@@ -199,14 +130,14 @@ func TestOrcaIsolatedClaudeBoxProbe(t *testing.T) {
 	box := func() (string, bool) { return c.box(t) }
 	waitBox := func(what string, ok func(string) bool) { t.Helper(); c.waitBox(t, what, ok) }
 	for _, msg := range []string{"say hello", "again"} {
-		before := api.turnCount()
+		before := api.TurnCount()
 		if err := o.h.Prompt(ctx, pane, msg); err != nil {
 			t.Fatalf("send %q: %v", msg, err)
 		}
-		waitWithin(t, 60*time.Second, "the answer to "+msg, func() bool { return api.turnCount() > before })
+		waitWithin(t, 60*time.Second, "the answer to "+msg, func() bool { return api.TurnCount() > before })
 	}
 	waitBox("Claude's suggestion in the box", func(text string) bool { return text == suggestion })
-	turns := api.turnCount()
+	turns := api.TurnCount()
 
 	probe := func(before string) boxVerdict {
 		t.Helper()
@@ -269,7 +200,7 @@ func TestOrcaIsolatedClaudeBoxProbe(t *testing.T) {
 	if err := o.h.SendKeys(ctx, pane, "esc"); err != nil {
 		t.Fatal(err)
 	}
-	if got := api.turnCount(); got != turns {
+	if got := api.TurnCount(); got != turns {
 		t.Fatalf("%d turns went to the model during the probes", got-turns)
 	}
 }
@@ -298,7 +229,7 @@ func TestOrcaIsolatedClaudeSend(t *testing.T) {
 	sent := 0
 	send := func(msg string, opts sendOpts) (checked, total time.Duration) {
 		t.Helper()
-		before := api.turnCount()
+		before := api.TurnCount()
 		checked, err := check(opts)
 		if err != nil {
 			t.Fatalf("send check before %q: %v", msg, err)
@@ -309,7 +240,7 @@ func TestOrcaIsolatedClaudeSend(t *testing.T) {
 		}
 		total = checked + time.Since(start)
 		sent++
-		waitWithin(t, 60*time.Second, "the turn for "+msg, func() bool { return api.turnCount() > before })
+		waitWithin(t, 60*time.Second, "the turn for "+msg, func() bool { return api.TurnCount() > before })
 		waitWithin(t, 20*time.Second, msg+" in the transcript", func() bool { return slices.Contains(o.typedMessages(t), msg) })
 		return checked, total
 	}
@@ -367,7 +298,7 @@ func TestOrcaIsolatedClaudeSend(t *testing.T) {
 	c.waitBox(t, "Claude's suggestion in the box", func(text string) bool { return text == suggestion })
 
 	// A draft: refused, left as it was (a Q typed after it lands right after its last letter), nothing to the model.
-	turns := api.turnCount()
+	turns := api.TurnCount()
 	const draft = "fix the flaky test"
 	typeDraft(draft, draft)
 	first := refused(sendOpts{}, draft, true)
@@ -383,7 +314,7 @@ func TestOrcaIsolatedClaudeSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.waitBox(t, "the draft as typed", func(text string) bool { return text == draft })
-	if got := api.turnCount(); got != turns {
+	if got := api.TurnCount(); got != turns {
 		t.Fatalf("%d turns went to the model while the draft was refused", got-turns)
 	}
 	// Clear and send: the model gets the message alone.

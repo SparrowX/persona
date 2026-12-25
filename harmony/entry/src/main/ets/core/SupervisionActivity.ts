@@ -26,12 +26,23 @@ function sourceFromContext(raw: string): JsonObject | null | undefined {
   return undefined;
 }
 
-export function supervisionBody(raw: string): string {
+function stripLeadingContext(raw: string): string {
   let body = raw;
   for (let match = leadingContext.exec(body); match; match = leadingContext.exec(body)) {
     body = body.slice(match[0].length);
   }
-  return body.trim();
+  return body;
+}
+
+const supervisionMarkerLine = /^<persona-supervision(?:-round)?(?:\s[^>\n]*)?\s*\/>$/;
+
+export function supervisionBody(raw: string): string {
+  return stripLeadingContext(raw)
+    .split(/\r?\n/u)
+    .filter((line: string): boolean => !supervisionMarkerLine.test(line.trim()))
+    .join('\n')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim();
 }
 
 export interface SupervisionInput {
@@ -66,6 +77,18 @@ export function supervisionInput(item: TranscriptItem, enabled: boolean): Superv
     conversation: text(source?.conversation_id) };
 }
 
+// The hub localizes the transcript interrupt notice; these are its canonical en, zh-Hans and ja forms.
+const INTERRUPT_NOTICE_TEXTS: ReadonlySet<string> = new Set<string>([
+  'Interrupted', '\u5df2\u4e2d\u65ad', '\u4e2d\u65ad\u3057\u307e\u3057\u305f',
+]); // i18n-ignore: transcript interrupt notices
+
+function isInterruptedNotice(item: TranscriptItem | undefined): boolean {
+  if (!item || item.kind !== 'notice' || item.task !== undefined || item.wake === true) return false;
+  if (item.model_refusal !== undefined && item.model_refusal !== null) return false;
+  const notice = typeof item.text === 'string' ? item.text.trim() : '';
+  return INTERRUPT_NOTICE_TEXTS.has(notice);
+}
+
 export function supervisionRun(items: readonly TranscriptItem[], running: boolean): SupervisionRun {
   let model = '';
   for (let index = items.length - 1; index >= 0; index--) {
@@ -75,8 +98,10 @@ export function supervisionRun(items: readonly TranscriptItem[], running: boolea
     if (model) break;
   }
   const last = items[items.length - 1];
-  return { status: running ? 'running' : last?.kind === 'provider_error' ||
-    last?.is_error === true && last.role === 'assistant' && last.kind === 'text' ? 'stopped' : 'done', model: model };
+  const stopped = last?.kind === 'provider_error' ||
+    last?.is_error === true && last.role === 'assistant' && last.kind === 'text' ||
+    isInterruptedNotice(last);
+  return { status: running ? 'running' : stopped ? 'stopped' : 'done', model: model };
 }
 
 function safeWebURL(raw: string | undefined): string | undefined {
@@ -220,7 +245,7 @@ function mergedPREvidence(reason: string): string {
 
 /** An incomplete or unfamiliar frame stays readable as its full original input. */
 export function parseSupervisionPrompt(raw: string): SupervisionTask[] | undefined {
-  const lines = supervisionBody(raw).split(/\r?\n/u);
+  const lines = stripLeadingContext(raw).trim().split(/\r?\n/u);
   const count = Number(HEADER.exec(lines[0])?.[1]);
   if (!count || !lines.slice(1, 4).some((line: string): boolean =>
     line.startsWith(INTRO) || line === LEGACY_INTRO)) return undefined;

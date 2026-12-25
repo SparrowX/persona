@@ -174,11 +174,35 @@ export function stepIndex(count: number, current: number, dir: 1 | -1): number {
   return (current + dir + count) % count;
 }
 
+// The row that opened the page in front. A chat can have two rows, both the open one (a bot's in Bots, and its session's
+// in the Agents list, #41197): a walk goes on from the one that was pressed, or it would turn back at the second forever.
+let pressed: { row: Element; at: number } | undefined;
+/** A row of the sidebar was pressed, by hand or by a step (views/SidebarParts.tsx useGo). */
+export function noteSidebarRow(row: Element, now = Date.now()) {
+  pressed = { row, at: now };
+}
+
+/** Under what key a bot's row also stands for the chat it opens, whose own row has `key` (lib/child-sessions.ts sessionRowKey). */
+export const botRowKey = (key: string) => `bot:${key}`;
+
+/** The chat row key behind a `botRowKey`, or `null` for any other sidebar key. */
+export const botChatKey = (key: string): string | null => (key.startsWith("bot:") ? key.slice(4) : null);
+
+/** The key of the row that is brought into view for the page that has just opened (views/SidebarParts.tsx useSidebarGlide).
+ *  A bot's chat has two: the bot's is the one, however the chat was opened, unless its own in the Agents list was pressed.
+ *  `from`: the page before. A bot's address has just become its chat, and the bots' rows may still be on their way. */
+export function openRowKey(rows: ReadonlyMap<string, HTMLElement>, key: string, from: string | null, now = Date.now()): string {
+  const own = rows.get(key), by = pressed && now - pressed.at < 2000 ? pressed.row : undefined;
+  if (own && by && (own.contains(by) || by.contains(own))) return key;
+  return rows.has(botRowKey(key)) || from?.startsWith("a:") ? botRowKey(key) : key;
+}
+
 /** Opens the previous / next row of the sidebar's list: the one you can see (not inside a folded group) and that is a page. */
 export function stepSidebarRow(dir: 1 | -1, root: ParentNode = document): boolean {
   const rows = [...root.querySelectorAll<HTMLAnchorElement>("[data-sidebar-rows] a[href]:not([aria-label])")].filter((a) => !a.closest("[inert]") && a.getClientRects().length > 0);
   if (!rows.length) return false;
-  const to = rows[stepIndex(rows.length, rows.findIndex((a) => a.getAttribute("aria-current") === "page"), dir)];
+  const open = rows.filter((a) => a.getAttribute("aria-current") === "page");
+  const to = rows[stepIndex(rows.length, rows.indexOf(open.find((a) => a === pressed?.row) ?? open[0]), dir)];
   if (!to) return false;
   // the row's own click opens it (and closes a drawer), as a tap would; the order holds still for the next step
   noteSidebarWalk();

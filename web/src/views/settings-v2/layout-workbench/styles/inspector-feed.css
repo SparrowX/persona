@@ -1038,11 +1038,22 @@
 
 .uil-entry-pres-group {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
   min-width: 0;
   max-width: 100%;
+}
+
+.uil-entry-pres-group .uil-seg {
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.uil-entry-pres-group .uil-seg::-webkit-scrollbar {
+  display: none;
 }
 
 .uil-entry-pres-label {
@@ -1050,17 +1061,200 @@
   font-weight: 500;
   color: var(--ink-3);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
-.uil-seg-wrap {
-  flex-wrap: wrap;
-  max-width: 100%;
+/* Composer slot groups & compact single-row expandable inspector items (#41611) */
+.uil-slot-groups {
+  display: flex;
+  flex-direction: column;
+}
+
+.uil-slot-group {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--line);
+  transition: background-color 120ms ease;
+}
+
+.uil-slot-group:last-child {
+  border-bottom: none;
+}
+
+.uil-slot-group[data-group-drop="true"] {
+  background: color-mix(in srgb, var(--accent-tint) 36%, transparent);
+}
+
+.uil-slot-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 26px;
+  padding: 0 12px;
+  background: var(--canvas);
+  border-bottom: 1px solid var(--line);
+}
+
+.uil-inspector-side .uil-slot-group-head {
+  padding: 0 10px;
+}
+
+.uil-slot-group-title {
+  font-size: var(--text-submeta);
+  font-weight: 600;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.uil-slot-group-count {
+  font-size: var(--text-submeta);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.uil-dest-select {
+  height: 24px;
+  min-width: 96px;
+  max-width: 136px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--field);
+  color: var(--ink);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.uil-dest-select:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
+
+.uil-dest-select:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.uil-dest-select:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.uil-inspector-side .uil-dest-select {
+  min-width: 92px;
+  max-width: 118px;
+}
+
+.uil-linear-row.uil-linear-row-compact,
+.uil-inspector-side .uil-linear-row.uil-linear-row-compact,
+.uil-feed-card .uil-linear-row.uil-linear-row-compact {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  min-height: 36px;
+  padding: 0;
+}
+
+.uil-linear-row-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 12px 4px 8px;
+  min-width: 0;
+}
+
+.uil-inspector-side .uil-linear-row-bar {
+  gap: 4px;
+  padding: 4px 8px 4px 5px;
+}
+
+.uil-row-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.uil-row-trigger:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: var(--radius-control);
+}
+
+.uil-row-trigger .uil-linear-icon {
+  margin-top: 0;
+}
+
+.uil-row-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 12px 9px 34px;
+  min-width: 0;
+}
+
+.uil-inspector-side .uil-row-details {
+  padding: 2px 10px 9px 25px;
+}
+
+.uil-row-detail-desc {
+  margin: 0;
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
+.uil-row-detail-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.uil-row-detail-actions .uil-setting-link {
+  margin-left: -4px;
+}
+
+.uil-row-detail-actions .uil-entry-reset-btn {
+  margin-left: auto;
 }
 
 @media (max-width: 40rem) {
   .uil-entry-pres-bar {
     padding-left: 20px;
     gap: 5px 10px;
+  }
+
+  .uil-linear-row-bar {
+    padding: 4px 10px 4px 6px;
+  }
+
+  .uil-row-details {
+    padding: 2px 10px 8px 26px;
+  }
+
+  .uil-dest-select {
+    max-width: 118px;
   }
 }
 

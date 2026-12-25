@@ -17,6 +17,7 @@ vi.mock("../shell/chat/message-action-model", () => ({
 }));
 
 import { resetOutlineAnchorsForTest } from "../../pages/direction-outline/AddToOutline";
+import { markOutlinePinned, outlinePin, resetOutlinePinForTest, setOutlineOpen } from "../../pages/direction-outline/outline-pin";
 import { MessageOutlineSlot } from "./MessageOutlineSlot";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -32,6 +33,7 @@ beforeEach(() => {
   root = createRoot(host);
   localStorage.clear();
   resetOutlineAnchorsForTest();
+  resetOutlinePinForTest();
   navigateMock.mockReset();
   footer.visibility = "pinned";
 });
@@ -103,6 +105,21 @@ describe("MessageOutlineSlot", () => {
     expect(host.querySelector("[data-outline-add]")).toBeNull();
     expect(navigateMock).toHaveBeenCalledWith({ name: "tasks", direction: "dir-1" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the conversation's pinned outline in place when it is on screen (the Labs switch), from the face or a menu", async () => {
+    setOutlineOpen("dir-1", false);
+    const unmark = markOutlinePinned("dir-1");
+    await render(<MessageOutlineSlot conversation="dir-1" anchor="item-2" text="Fresh question" client={known("item-2")}>{face}</MessageOutlineSlot>);
+    await press(button("In outline"));
+    expect(outlinePin("dir-1")).toBe("open");
+    setOutlineOpen("dir-1", false);
+    const onClose = vi.fn();
+    await render(<MessageOutlineSlot conversation="dir-1" anchor="item-2" text="Fresh question" opened onClose={onClose} client={known("item-2")} />);
+    expect(outlinePin("dir-1")).toBe("open");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(navigateMock).not.toHaveBeenCalled();
+    unmark();
   });
 
   it("opens the Overview for a main conversation's message already in the outline", async () => {

@@ -104,6 +104,11 @@ interface TaskWorkspaceApi {
     suspend fun submitDecisionBatch(batch: WorkspaceDecisionBatch, manager: String? = null): WorkspaceDecisionReceipt
     suspend fun getWriteConflicts(taskId: String? = null, manager: String? = null): WorkspaceWriteConflicts
     suspend fun getMergeTrain(manager: String? = null): WorkspaceMergeTrainSnapshot
+    suspend fun getDirectionOkrBoard(
+        directionId: String,
+        query: WorkspaceOkrBoardQuery = WorkspaceOkrBoardQuery(),
+        manager: String? = null,
+    ): OkrBoardWire
 }
 
 class HttpTaskWorkspaceApi(
@@ -317,6 +322,24 @@ class HttpTaskWorkspaceApi(
         val url = workspaceUrl("mergetrain").build()
         val body = execute(requestBuilder(url, manager).get().build())
         return decode { TaskWorkspaceJson.decodeFromString(WorkspaceMergeTrainSnapshot.serializer(), body) }
+    }
+
+    override suspend fun getDirectionOkrBoard(
+        directionId: String,
+        query: WorkspaceOkrBoardQuery,
+        manager: String?,
+    ): OkrBoardWire {
+        val cleanDirectionId = cleanSegment(directionId, "direction id")
+        val url = workspaceUrl("okr", "directions", cleanDirectionId).apply {
+            query.tenureId?.trim()?.takeIf { it.isNotEmpty() }?.let { addQueryParameter("tenure_id", it) }
+            if (query.presentation) {
+                addQueryParameter("presentation", "view")
+                query.page?.takeIf { it >= 1 }?.let { addQueryParameter("page", it.toString()) }
+                query.observationId?.trim()?.takeIf { it.isNotEmpty() }?.let { addQueryParameter("observation_id", it) }
+            }
+        }.build()
+        val body = execute(requestBuilder(url, manager).get().build())
+        return decode { decodeOkrBoard(body, fallbackDirectionId = cleanDirectionId) }
     }
 
     private companion object {

@@ -141,7 +141,7 @@ func (svc *service) compatWorkout(w http.ResponseWriter, r *http.Request) {
 		compatWriteError(w, http.StatusServiceUnavailable, "internal", compatMessage(lang, "compat.error.unavailable"))
 		return
 	}
-	_, err = d.WorkoutReceipts().CommitScheduled(r.Context(), devices.WorkoutReport{
+	result, err := d.WorkoutReceipts().CommitScheduled(r.Context(), devices.WorkoutReport{
 		ID: report.ID, Title: report.Title, Activity: report.Activity, Source: report.Source,
 		Start: report.Start, End: report.End, Duration: report.Duration, Distance: report.Distance,
 		Energy: report.Energy, ElevationGain: report.ElevationGain,
@@ -155,7 +155,36 @@ func (svc *service) compatWorkout(w http.ResponseWriter, r *http.Request) {
 		compatWriteError(w, http.StatusServiceUnavailable, "internal", compatMessage(lang, "compat.error.unavailable"))
 		return
 	}
+	if result.Duplicate {
+		// The Manager uses this only to roll back a task it created after losing a concurrent receipt race.
+		w.Header().Set("X-Health-Workout-Duplicate", "1")
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(`{"accepted":true}`))
+}
+
+// compatWorkoutReceipt reports whether the durable plugin receipt already exists. It never creates a task or receipt.
+func (svc *service) compatWorkoutReceipt(w http.ResponseWriter, r *http.Request) {
+	lang := svc.compatLanguage(r)
+	workoutID := r.PathValue("id")
+	if !compatUUIDPattern.MatchString(workoutID) {
+		compatWriteError(w, http.StatusBadRequest, "bad_request", compatMessage(lang, "compat.error.workout"))
+		return
+	}
+	d := svc.currentDevices()
+	if d == nil || d.WorkoutReceipts() == nil {
+		compatWriteError(w, http.StatusServiceUnavailable, "internal", compatMessage(lang, "compat.error.unavailable"))
+		return
+	}
+	_, found, err := d.WorkoutReceipts().Reconcile(r.Context(), workoutID)
+	if err != nil {
+		if errors.Is(err, devices.ErrInvalidQuery) {
+			compatWriteError(w, http.StatusBadRequest, "bad_request", compatMessage(lang, "compat.error.workout"))
+			return
+		}
+		compatWriteError(w, http.StatusServiceUnavailable, "internal", compatMessage(lang, "compat.error.unavailable"))
+		return
+	}
+	compatWriteJSON(w, http.StatusOK, map[string]bool{"found": found})
 }

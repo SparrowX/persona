@@ -124,6 +124,15 @@ final class ComposerAttachments {
         files.sent()
     }
 
+    /// Removes only the photos, videos, and files captured in a completed send snapshot, preserving concurrent additions.
+    func consumeSent(images sentImages: [UIImage], videoIDs: Set<UUID>, fileIDs: Set<UUID>) {
+        if !sentImages.isEmpty {
+            images.removeAll { pair in sentImages.contains { $0 === pair.0 } }
+        }
+        videos.sent(ids: videoIDs)
+        files.sent(ids: fileIDs)
+    }
+
     /// Why a send waits (`busy`), for the toast.
     var waitNote: String {
         files.busy ? String(localized: "The files are still uploading. Send once they're done.")

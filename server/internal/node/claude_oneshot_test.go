@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 )
 
 // writeRecords appends at least n bytes of the lines Claude Code 2.1.32x writes after a run's last message, none of which
@@ -22,13 +23,6 @@ func writeRecords(f *os.File, n int) {
 		written += k
 	}
 }
-
-// The last entrypoint is found wherever its key falls against the chunks read back from the end.
-
-// A first record can carry a long prompt or snapshot: the first entrypoint is found past the old 64 KiB head bound,
-// but still within the bound shared with the assistant launch detection.
-
-// The first search carries a key and its value over each 8 KiB read boundary.
 
 func listedIDs(n *Node) map[string]bool {
 	got := map[string]bool{}
@@ -92,7 +86,7 @@ func TestOfflineListLeavesOneShotRunsOut(t *testing.T) {
 	writeClaudeRun(t, dir, cliThenP, 13*time.Minute, "cli", "sdk-cli")
 	far := writeClaudeRun(t, dir, farTail, 16*time.Minute, "sdk-cli")
 	f, _ = os.OpenFile(far, os.O_APPEND|os.O_WRONLY, 0o600)
-	writeRecords(f, oneShotLastReach)
+	writeRecords(f, claude.OneShotLastReach)
 	f.Close()
 	_ = os.Chtimes(far, time.Now().Add(-16*time.Minute), time.Now().Add(-16*time.Minute))
 	writeClaudeRun(t, under(filepath.Join(home, compat.StateDir), "guest"), legacy, 14*time.Minute, "sdk-cli")

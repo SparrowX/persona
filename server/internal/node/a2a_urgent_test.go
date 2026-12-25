@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -28,7 +29,7 @@ func TestNodeAssistantWriteUrgentInputJumpsQueueWithoutLoss(t *testing.T) {
 		t.Fatalf("writeUrgentInput(urgent-1): %v", err)
 	}
 	p.mu.Lock()
-	got := queuedTexts(p.queuedLocked())
+	got := nodeassistant.W122QueueTexts(p.queuedLocked())
 	p.mu.Unlock()
 	if !slices.Equal(got, []string{"urgent-1", "normal-1", "normal-2"}) {
 		t.Fatalf("queue after urgent-1 = %v, want [urgent-1 normal-1 normal-2]", got)
@@ -39,7 +40,7 @@ func TestNodeAssistantWriteUrgentInputJumpsQueueWithoutLoss(t *testing.T) {
 		t.Fatalf("writeUrgentInput(urgent-2): %v", err)
 	}
 	p.mu.Lock()
-	got = queuedTexts(p.queuedLocked())
+	got = nodeassistant.W122QueueTexts(p.queuedLocked())
 	p.mu.Unlock()
 	if !slices.Equal(got, []string{"urgent-1", "urgent-2", "normal-1", "normal-2"}) {
 		t.Fatalf("queue after urgent-2 = %v, want [urgent-1 urgent-2 normal-1 normal-2]", got)
@@ -53,7 +54,7 @@ func TestNodeAssistantWriteUrgentInputJumpsQueueWithoutLoss(t *testing.T) {
 		t.Fatal("expected error when cancel_async_message is refused")
 	}
 	p.mu.Lock()
-	got = queuedTexts(p.queuedLocked())
+	got = nodeassistant.W122QueueTexts(p.queuedLocked())
 	p.mu.Unlock()
 	if !slices.Equal(got, []string{"urgent-1", "urgent-2", "normal-1", "normal-2"}) {
 		t.Fatalf("queue mutated on cancel failure = %v", got)

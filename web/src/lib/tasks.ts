@@ -4,7 +4,9 @@
 // are in lib/task-more.ts, which loads with them.
 
 import { formatDate, t } from "../i18n";
-import type { Item, LoopInfo, Subagent, TaskNote } from "./types";
+import { isCompleteSessionRow } from "./complete-session-rows";
+import { sessionTaskOutcomes } from "./session-task-outcomes";
+import type { BackgroundTask, Item, LoopInfo, Session, Subagent, TaskNote } from "./types";
 import type { Step } from "./turns";
 import type { AgentStatus } from "./work-groups";
 import { launchedBy } from "./task-association";
@@ -33,7 +35,30 @@ export function emptyTaskIndex(): TaskIndex {
   return { notes: new Map(), reports: new Map(), calls: new Map(), started: new Set(), descriptions: new Map(), startedAt: new Map() };
 }
 
-export function buildTaskIndex(items: Item[]): TaskIndex {
+/** Terminal outcomes the node retains per session. A stop can kill the Claude process before its task-notification
+ *  is projected as an item: the transcript keeps that notification only as a queue-operation line, so the full
+ *  session row's `background_ended` is the authoritative outcome the call badge must fall back to. */
+const RETAINED_OUTCOME_STATUSES = new Set(["completed", "failed", "killed", "stopped", "ended"]);
+
+/** The chat, its earlier stretches and the background transcript share confirmed outcomes across row updates. */
+export function buildSessionTaskIndex(items: Item[], mid: string, sid: string, session: Session | undefined): TaskIndex {
+  const row = session?.machine_id === mid && session.session_id === sid ? session : undefined;
+  return buildTaskIndex(items, row?.background_ended, isCompleteSessionRow(row) ? row : undefined, sessionTaskOutcomes(mid, sid));
+}
+
+/** Keep the first specific outcome in evidence order, falling back to a generic end. */
+function preferOutcome(first: TaskNote | undefined, next: TaskNote | undefined): TaskNote | undefined {
+  if (!first || (next && first.status === "ended" && next.status !== "ended")) return next;
+  return first;
+}
+
+function rememberOutcome(outcomes: Map<string, TaskNote> | undefined, id: string, note: TaskNote) {
+  if (outcomes && outcomes.get(id) !== note) {
+    outcomes.set(id, { kind: note.kind, status: note.status, task_id: id, exit_code: note.exit_code });
+  }
+}
+
+export function buildTaskIndex(items: Item[], ended: BackgroundTask[] = [], complete?: Pick<Session, "background" | "updated_at">, outcomes?: Map<string, TaskNote>): TaskIndex {
   const x = emptyTaskIndex();
   const byTask = new Map<string, string>();
   const uses = new Map<string, Item>();
@@ -70,6 +95,44 @@ export function buildTaskIndex(items: Item[]): TaskIndex {
     if (agent && !isLaunchReceipt(it) && (it.kind === "tool_result" ? it.text?.trim() : n?.detail?.trim())) {
       x.reports.set(call, [...(x.reports.get(call) ?? []), it]);
     }
+  }
+  if (!ended.length && !complete && !outcomes) return x;
+  const retained = new Map<string, TaskNote>();
+  for (const t of ended) {
+    if (!t.id || !t.status || !RETAINED_OUTCOME_STATUSES.has(t.status)) continue;
+    const note: TaskNote = {
+      kind: t.kind || "task",
+      status: t.status,
+      title: t.description || t.command?.split("\n")[0] || "",
+      task_id: t.id,
+      exit_code: t.exit_code,
+      output_file: t.output_file,
+    };
+    retained.set(t.id, note);
+    // Keep a retained outcome even if the launch first appears when an earlier transcript window loads.
+    if (outcomes && !byTask.has(t.id)) {
+      const previous = outcomes.get(t.id);
+      if (note.status !== "ended" || !previous) rememberOutcome(outcomes, t.id, note);
+    }
+  }
+  const updated = Date.parse(complete?.updated_at ?? "");
+  const running = complete && new Set((complete.background ?? []).map((t) => t.id));
+  for (const [id, call] of byTask) {
+    const notes = x.notes.get(call) ?? [];
+    const notice = notes.findLast((n) => RETAINED_OUTCOME_STATUSES.has(n.status));
+    let outcome = preferOutcome(preferOutcome(notice, retained.get(id)), outcomes?.get(id));
+    // The node's retained outcomes can age out. Only a complete, current running list can prove a task is absent.
+    if (!outcome && running && !running.has(id)) {
+      const launchedAt = Date.parse(x.startedAt.get(call) ?? "");
+      const tool = uses.get(call)?.tool_name;
+      if (launchedAt <= updated && (tool === "Bash" || tool === "Monitor")) {
+        outcome = { kind: tool === "Monitor" ? "monitor" : "shell", status: "ended", task_id: id };
+      }
+    }
+    if (!outcome) continue;
+    describe(call);
+    rememberOutcome(outcomes, id, outcome);
+    if (outcome !== notes.findLast((n) => n.status !== "event")) x.notes.set(call, [...notes, outcome]);
   }
   return x;
 }
@@ -110,26 +173,28 @@ export function took(s: number): string {
 
 export type Tone = "green" | "red" | "neutral" | "orange";
 
+function taskState(status: string | undefined) {
+  switch (status) {
+    case "completed": return "lib-tasks.state_done";
+    case "failed": return "lib-tasks.state_failed";
+    case "killed":
+    case "stopped": return "lib-tasks.state_stopped";
+    case "ended": return "lib-tasks.state_ended";
+    case "waiting": return "lib-tasks.state_waiting";
+  }
+}
+
 /** The outcome as a status pill (done green, failed red, stopped plain, waiting amber), with how long it ran. */
 export function taskPill(n: TaskNote, startedAt?: string, at?: string): { text: string; tone: Tone } | null {
   let ran = "";
   const s = Date.parse(startedAt ?? ""), e = Date.parse(at ?? "");
   if (n.status !== "event" && Number.isFinite(s) && Number.isFinite(e) && e > s) ran = took(Math.floor((e - s) / 1000));
   const withRan = (w: string) => (ran ? `${w} · ${ran}` : w);
-  switch (n.status) {
-    case "completed":
-    case "ended":
-      return { text: withRan(t("lib-tasks.state_done")), tone: "green" };
-    case "failed":
-      return { text: withRan(n.exit_code !== undefined ? t("lib-tasks.exit_code", { code: n.exit_code }) : t("lib-tasks.state_failed")), tone: "red" };
-    case "killed":
-    case "stopped":
-      return { text: withRan(t("lib-tasks.state_stopped")), tone: "neutral" };
-    case "waiting":
-      return { text: t("lib-tasks.state_waiting"), tone: "orange" };
-    case "event":
-      return { text: t("lib-tasks.state_event"), tone: "neutral" };
-  }
+  const state = taskState(n.status);
+  if (n.status === "event") return { text: t("lib-tasks.state_event"), tone: "neutral" };
+  if (n.status === "waiting") return { text: t("lib-tasks.state_waiting"), tone: "orange" };
+  if (n.status === "failed" && n.exit_code !== undefined) return { text: withRan(t("lib-tasks.exit_code", { code: n.exit_code })), tone: "red" };
+  if (state) return { text: withRan(t(state)), tone: n.status === "completed" ? "green" : n.status === "failed" ? "red" : "neutral" };
   if (n.exit_code !== undefined && n.exit_code !== 0) return { text: withRan(t("lib-tasks.exit_code", { code: n.exit_code })), tone: "red" };
   return null;
 }
@@ -137,9 +202,10 @@ export function taskPill(n: TaskNote, startedAt?: string, at?: string): { text: 
 /** The badge on the call that started background work: "Background · running" / "Background · done" / "Background · 3 events". */
 export function taskBadge(notes: TaskNote[]): { text: string; failed: boolean } {
   const events = notes.filter((n) => n.status === "event").length;
-  const last = [...notes].reverse().find((n) => n.status !== "event");
-  if (!last || last.status === "running" || last.kind === "agent" && !["completed", "failed", "killed", "stopped", "ended", "waiting"].includes(last.status ?? "")) return { text: events > 0 ? t("lib-tasks.badge_events", { count: events }) : t("lib-tasks.badge_running"), failed: false };
-  const state = last.status === "failed" ? t("lib-tasks.state_failed") : last.status === "killed" || last.status === "stopped" ? t("lib-tasks.state_stopped") : last.status === "waiting" ? t("lib-tasks.state_waiting") : last.status === "ended" ? t("lib-tasks.state_ended") : t("lib-tasks.state_done");
+  const last = notes.findLast((n) => n.status !== "event");
+  const key = taskState(last?.status);
+  if (!last || !key) return { text: events > 0 ? t("lib-tasks.badge_events", { count: events }) : t("lib-tasks.badge_running"), failed: false };
+  const state = t(key);
   return { text: events > 0 ? t("lib-tasks.badge_state_events", { state, count: events }) : t("lib-tasks.badge_state", { state }), failed: taskFailed(last) };
 }
 
@@ -207,11 +273,6 @@ export function loopNext(loop: LoopInfo, now: number): string {
         : t("lib-tasks.until_hours", { count: m / 60 });
   return t("lib-tasks.next_wake", { time: hhmm(next), until });
 }
-
-/** What tells the agent to end its /loop: nothing outside Claude can cancel a scheduled wakeup or its cron job. */
-export const STOP_LOOP_MESSAGE =
-  // i18n-ignore: an instruction to the agent, not interface text
-  "停止当前的 /loop：调用 ScheduleWakeup(stop: true) 结束循环（如果用 CronCreate 建过定时任务，用 CronDelete 删掉），不要再安排下一次唤醒，回复一句「循环已停止」即可。";
 
 /** "40s" / "5m 12s" / "1h 5m". */
 export function elapsed(fromIso: string | undefined, now: number): string {

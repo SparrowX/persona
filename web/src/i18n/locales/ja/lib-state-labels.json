@@ -6,6 +6,7 @@
   "offline": "停止中",
   "unknown": "不明",
   "waiting": "待機中",
+  "paused": "一時停止中",
   "bg_waiting": "バックグラウンドで待機中",
   "awaits_reply": "返信待ち",
   "just_finished": "完了したばかり",

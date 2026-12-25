@@ -23,8 +23,7 @@ const (
 	mirrorRetries = 3
 )
 
-// PushKeyed sends an ordinary push. A key keeps each piece idempotent. Only a failure worth retrying
-// is returned to the caller.
+// PushKeyed sends an ordinary push; a key keeps each piece idempotent and only retryable failures return.
 func (l *Layer) PushKeyed(ctx context.Context, to assistantwire.SessionRef, title, body, key string, receipt assistantwire.LarkPushCopy) error {
 	return l.chat().postPush(ctx, to, title, body, key, receipt, nil)
 }
@@ -36,8 +35,7 @@ type todoReminderSend struct {
 	botAttempted bool
 }
 
-// TodoReminder retries just the Feishu copy of a claimed occurrence within the mirror's retry bounds.
-// A delayed callback must not replay an ambiguous send after the provider's one-hour UUID retention.
+// TodoReminder retries a claimed occurrence's Feishu copy; delayed callbacks never replay ambiguous sends after the one-hour UUID retention.
 func (l *Layer) TodoReminder(to assistantwire.SessionRef, reminder assistantwire.LarkReminder) {
 	s := l.chat()
 	runCtx, ok := s.beginPush()
@@ -154,8 +152,7 @@ func (s core) postPush(ctx context.Context, to assistantwire.SessionRef, title, 
 		mid, err := s.botPostTo(ctx, feishuTarget{}, "", ac.card, ac.fallback, k)
 		if err != nil {
 			s.logf("bots: push: %v", err)
-			// This is the owner's own DM: only 311176 proves that recipient invalid. 230006/230013 are
-			// attributed only by the explicit todo-topic send path, not as evidence about an external contact here.
+			// Only 311176 proves recipient invalid here; 230006/230013 need the explicit todo-topic send path.
 			if reminder != nil && botcard.RecipientInvalidCode(err) == 311176 {
 				s.h.ReportTodoRecipientInvalid(ctx, reminder.todo, 311176)
 			}
@@ -254,8 +251,7 @@ func mirrorGroupAllowed(st FeishuStatus, to assistantwire.LarkMirror) bool {
 	return !to.Main && st.Ready && known && chat != "" && to.ThreadChatID != st.OwnerChatID && slices.Contains(st.Chats, chat)
 }
 
-// postMirror sends each card with a stable key. If the first fails temporarily, the same cards go again
-// within the retry budget. Later pieces that fail are named at the end.
+// postMirror sends each card with a stable key, retries the first within budget, and names later failures at the end.
 func (s core) postMirror(ctx context.Context, m mirrorSend, attempt int) {
 	kind := "task"
 	if m.to.Main {
@@ -333,8 +329,7 @@ func (s core) postMirror(ctx context.Context, m mirrorSend, attempt int) {
 	}
 }
 
-// beginPush binds a background push to the layer's lifetime and Wait barrier.
-// Registration comes first: Wait either tracks the push or a canceled push rolls back without invoking callbacks.
+// beginPush binds a background push to the layer lifetime; registration precedes Wait, so cancellation rolls back without callbacks.
 func (s core) beginPush() (context.Context, bool) {
 	ctx := s.runBaseCtx()
 	s.t.workers.Add(1)
@@ -405,8 +400,7 @@ func (s core) retryMirror(m mirrorSend, attempt int) {
 	}()
 }
 
-// AgentDone posts a background Agent's finished turn. Failures, blocks and questions go out with pushes;
-// ordinary completions require agent_done.
+// AgentDone posts a background Agent's finished turn: failures, blocks and questions push; ordinary completions require agent_done.
 func (l *Layer) AgentDone(to assistantwire.SessionRef, view func(context.Context) (assistantwire.LarkAgentDone, bool)) {
 	s := l.chat()
 	runCtx, ok := s.beginPush()
@@ -439,8 +433,7 @@ func (l *Layer) AgentDone(to assistantwire.SessionRef, view func(context.Context
 		l.postAgentDoneCard(ctx, to, v)
 		return
 	}
-	// Blocked repeats edit with the latest reason; only identical questions coalesce.
-	// First, changed-kind/question and expired states post immediately.
+	// Blocked repeats edit with the latest reason; changed-kind/question and expired states post immediately.
 	l.blocks.wait(ctx, to, v)
 }
 
@@ -476,9 +469,7 @@ func agentDoneState(v assistantwire.LarkAgentDone) (title, color, tag string) {
 	return v.Head, botcard.Green, "assistant-feishu_cards.agent_tag_done"
 }
 
-// leadAndRest cuts Markdown at the first paragraph break past n runes outside code: what shows open and what is folded
-// ("" when there is no such break). A fenced block closes only on a line with its opener's character, a run at least
-// as long and nothing but whitespace after it (CommonMark), so a shorter look-alike inside it stays code (#12498).
+// leadAndRest cuts at the first paragraph break past n runes outside code; fences close only on a CommonMark-matching run (#12498).
 func leadAndRest(md string, n int) (lead, rest string) {
 	lines := strings.Split(md, "\n")
 	runes, fence := 0, "" // fence: the open block's opening run, "" outside code
@@ -512,8 +503,7 @@ func fenceRun(t string) string {
 	return t[:end]
 }
 
-// sanitizeAgentDoneBody strips leading single-line heading, blockquote, and GitHub alert markers from
-// single-line LastText snippets so Feishu CardKit does not render a 200-char summary as an oversized heading.
+// sanitizeAgentDoneBody strips single-line heading/blockquote/GitHub alert markers so summaries never render as oversized headings.
 func sanitizeAgentDoneBody(text string) string {
 	if strings.Contains(text, "\n") {
 		return text
@@ -543,10 +533,13 @@ func sanitizeAgentDoneBody(text string) string {
 	return s
 }
 
-// agentDoneCard is a background agent's finished card and its plain-text fallback: the push's view,
-// and open (the conversation's button, nil without a web address) as its one button.
+// agentDoneCard renders a finished background turn with optional story/task link, plus its plain-text fallback.
 func agentDoneCard(l i18n.Lang, v assistantwire.LarkAgentDone, open botcard.Button) (*botcard.Card, string) {
 	clean := sanitizeAgentDoneBody(v.Text)
+	var taskScene botcard.Button
+	if isWebLink(v.TaskLink) {
+		taskScene = botcard.PageBtn(i18n.T(l, "assistant-feishu_cards.link_todo"), v.TaskLink)
+	}
 	title, color, tag := agentDoneState(v)
 	note := func(clipped bool) string {
 		n := i18n.T(l, "assistant-feishu_cards.agent_done_note", i18n.Args{"place": v.Place})
@@ -573,19 +566,22 @@ func agentDoneCard(l i18n.Lang, v assistantwire.LarkAgentDone, open botcard.Butt
 		clipped = len([]rune(clean)) > limit
 		lead, rest := leadAndRest(body, agentDoneLead)
 		card = botcard.NewCard(title, color, title).Subtitle(dotJoin(i18n.T(l, "assistant-feishu_cards.agent_done_note", i18n.Args{"place": v.Place}), v.Secondary)).
-			Tag(i18n.T(l, tag), color).Markdown(botcard.CardMarkdown(lead)).
+			Tag(i18n.T(l, tag), color).Markdown(botcard.EscapeMarkdown(v.StoryText)).Markdown(botcard.CardMarkdown(lead)).
 			Panel(i18n.T(l, "assistant-feishu_cards.agent_done_more"), false, botcard.CardMarkdown(rest))
 		meta := []string{botcard.EscapeMarkdown(hint)}
 		if clipped {
 			meta = append([]string{botcard.EscapeMarkdown(i18n.T(l, "assistant-feishu_cards.only_beginning"))}, meta...)
 		}
-		card.Meta(meta...).Buttons(open)
+		card.Meta(meta...).Buttons(open, taskScene)
 		if len(card.JSON()) <= assistantwire.AnswerCardMaxBytes || limit <= agentDoneClip/8 {
 			break
 		}
 		limit /= 2
 	}
-	fallback := fallbackText.Replace(v.Head) + "\n\n" + fallbackText.Replace(body) + "\n" + fallbackText.Replace(note(clipped)) +
-		"\n" + fallbackText.Replace(hint)
+	fallback := fallbackText.Replace(v.Head) + "\n\n"
+	if v.StoryText != "" {
+		fallback += fallbackText.Replace(v.StoryText) + "\n"
+	}
+	fallback += fallbackText.Replace(body) + "\n" + fallbackText.Replace(note(clipped)) + "\n" + fallbackText.Replace(hint)
 	return card, strings.TrimSpace(fallback)
 }

@@ -175,7 +175,7 @@
     <string name="assistant_settings_next_suggestions_caption">在你打开的对话里，每次回复后由小模型在空输入框上方建议你可能要发的下一句。终端里的 Claude Code 仍用它自己的建议。每次回复多一次模型调用；所用模型在「模型配置 › 下一句建议」里设置。</string>
     <string name="assistant_settings_supervise_header">任务跟进</string>
     <string name="assistant_settings_supervise_own">主对话自己督办它派出的任务</string>
-    <string name="assistant_settings_supervise_caption">关闭时，主对话派出的任务由后台督办跟进，主对话先回答你；打开后改由主对话自己跟进。</string>
+    <string name="assistant_settings_supervise_caption">关闭时，主对话派出的任务由后台督办跟进，主对话先回答你；打开后改由主对话自己跟进。独立后台模型仅用于该独立督办；主对话、方向主管及其他对话处理督办任务时，沿用自身的模型设置。</string>
     <string name="assistant_settings_terminals_header">终端</string>
     <string name="assistant_settings_close_ended_terminals">Agent 结束后关掉它的终端</string>
     <string name="assistant_settings_close_ended_terminals_caption">Persona 启动的 Agent 做完、被取消或自己退出后，顺手关掉它的终端标签页。正在忙的 Agent 和你自己开的终端不会被关；对话会保留，之后还能继续。</string>

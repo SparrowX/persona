@@ -11,5 +11,6 @@ func init() {
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module: "web-publishing", Subcommand: "web-publishing", Summary: "Run the web publishing extension",
 		Manifest: webpublishing.Manifest, Locales: webpublishing.Locales, Run: webpublishing.Run, EnabledByDefault: true,
+		AutoHandoff: true,
 	})
 }

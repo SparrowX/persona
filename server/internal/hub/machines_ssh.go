@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/machinecards"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -17,50 +18,10 @@ import (
 
 const kindSSH = "ssh"
 
+// machineSSHRoutes is the white-box registration seam; the HTTP mechanics (bearer/source gate, decoding, response)
+// live in hub/httpauth behind MachineDeps, while the probe/add core below stays in the root.
 func (h *Hub) machineSSHRoutes(api *http.ServeMux) {
-	api.HandleFunc("POST /api/v1/machines/ssh/test", func(w http.ResponseWriter, r *http.Request) {
-		who, ok := h.sshSetupDevice(w, r)
-		if ok {
-			h.testMachineSSH(w, r, trustActor(who))
-		}
-	})
-	api.HandleFunc("POST /api/v1/machines/ssh", func(w http.ResponseWriter, r *http.Request) {
-		who, ok := h.sshSetupDevice(w, r)
-		if !ok {
-			return
-		}
-		var in struct {
-			SSHHost string `json:"ssh_host"`
-			Name    string `json:"name"`
-			ID      string `json:"id"`
-		}
-		if err := decodeJSONBody(w, r, &in, 4<<10); err != nil {
-			writeBodyErr(w, err, err)
-			return
-		}
-		mc := MachineConfig{Kind: kindSSH, SSHHost: in.SSHHost, Name: in.Name, ID: in.ID}
-		if err := h.addSSHMachine(r.Context(), &mc, trustActor(who)); err != nil {
-			writeAddMachineErr(w, err)
-			return
-		}
-		writeJSON(w, map[string]string{"machine": mc.ID})
-	})
-}
-
-// Unlike Admin's cookie session, the app must present a bearer explicitly. Do not accept a URL credential
-// for this action, and reject cross-origin browser writes. The master token is usable only over loopback.
-func (h *Hub) sshSetupDevice(w http.ResponseWriter, r *http.Request) (principal, bool) {
-	who := principalOf(r.Context())
-	if !mayTrust(who) || who.ID == "" && h.sourceOf(r) != sourceLoopback ||
-		!strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || r.Header.Get("Authorization") == "Bearer " {
-		writeErrCode(w, http.StatusForbidden, "forbidden", i18n.Err("hub-machines_ssh.device_forbidden"))
-		return who, false
-	}
-	if code, err := adminWriteCheck(r); err != nil {
-		writeErrCode(w, http.StatusForbidden, code, err)
-		return who, false
-	}
-	return who, true
+	httpauth.RegisterMachineSSHRoutes(api, h.machineDeps())
 }
 
 func (h *Hub) testMachineSSH(w http.ResponseWriter, r *http.Request, actor string) {

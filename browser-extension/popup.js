@@ -516,8 +516,12 @@ confirmForm.addEventListener("submit", async (e) => {
   } catch (err) {
     if (seq !== flowSeq) return;
     if (err.upgradeMessageKey) return stopLoginForUpgrade(err.upgradeMessageKey);
-    confirmBtn.disabled = false;
-    confirmBtn.textContent = msg("popupQrConfirm");
+    // Terminal challenge states settle before the button is touched: never briefly
+    // re-enable confirm for a challenge the hub has already ended.
+    if (err instanceof HubRequestError && err.state === "denied") {
+      await endChallengeWithError("popupQrDenied");
+      return;
+    }
     if (err instanceof HubRequestError && err.state === "voided") {
       await endChallengeWithError("popupQrVoided");
       return;
@@ -526,6 +530,8 @@ confirmForm.addEventListener("submit", async (e) => {
       await endChallengeWithError("popupQrExpired");
       return;
     }
+    confirmBtn.disabled = false;
+    confirmBtn.textContent = msg("popupQrConfirm");
     showQrError(err?.message || "Confirmation failed");
   }
 });

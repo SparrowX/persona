@@ -145,7 +145,7 @@ struct NewAgentAttachmentRows: View {
             UploadRow(item: item, uploads: attachments.uploads, boxed: false)
         }
         ForEach(attachments.files) { file in
-            AttachmentRow(symbol: Theme.Icon.file, name: file.name, status: file.size > 0 ? file.size.storageText : "", progress: nil,
+            AttachmentRow(symbol: FileViewer.symbol(for: file.name), symbolTint: FileGlyph(file.name).tint, name: file.name, status: file.size > 0 ? file.size.storageText : "", progress: nil,
                           removeLabel: String(localized: "Remove \(file.name)"), boxed: false) { attachments.remove(file) }
         }
         if adds {

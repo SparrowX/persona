@@ -302,24 +302,24 @@ class MergeGateTests(unittest.TestCase):
         env = dict(os.environ, PERSONA_CI_SOURCE_ROOT=str(target), CI_BASE_SHA=self.base, WIRE_COUNTS_FILE="")
 
         def run(*args):
-            return subprocess.run([*command, *args], cwd=self.root, env=env, capture_output=True, text=True, timeout=60)
+            return subprocess.run([*command, *args], cwd=self.root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
 
         source = "server/internal/proto/a.go"
-        original = (target / source).read_text()
+        original = (target / source).read_text(encoding="utf-8")
         weak = "package proto\ntype Session struct { OwnerID string }\n"
-        (target / source).write_text(weak)
+        (target / source).write_text(weak, encoding="utf-8")
         with self.subTest(change="new field in target"):
             result = run()
             self.assertEqual(1, result.returncode, result.stderr)
             self.assertIn("Session.OwnerID (new)", result.stderr)
-        (target / source).write_text(original)
-        (target / w.BASELINE_REL).write_text(baseline({}))
+        (target / source).write_text(original, encoding="utf-8")
+        (target / w.BASELINE_REL).write_text(baseline({}), encoding="utf-8")
         with self.subTest(change="lower baseline in target"):
             result = run()
             self.assertEqual(1, result.returncode, result.stderr)
             self.assertIn("Session.MachineID (new)", result.stderr)
-        (target / w.BASELINE_REL).write_text((self.root / w.BASELINE_REL).read_text())
-        (self.root / source).write_text(weak)
+        (target / w.BASELINE_REL).write_text((self.root / w.BASELINE_REL).read_text(encoding="utf-8"), encoding="utf-8")
+        (self.root / source).write_text(weak, encoding="utf-8")
         with self.subTest(change="violation only in trusted checkout"):
             result = run()
             self.assertEqual(0, result.returncode, result.stderr)

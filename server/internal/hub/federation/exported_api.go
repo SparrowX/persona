@@ -132,6 +132,30 @@ func (p *peer) SavePeer(ctx context.Context, pr db.Peer, g Group) error {
 func (p *peer) PeerSaved(pr db.Peer)   { p.peerSaved(pr) }
 func (p *peer) PublishPeer(pr db.Peer) { p.publishPeer(pr) }
 
+func (p *peer) LoadGroup(ctx context.Context) { p.loadGroup(ctx) }
+func (p *peer) Group() Group                  { return p.group() }
+func (p *peer) GroupUnreadLocked() bool       { return p.groupUnreadLocked() }
+func (p *peer) CenterID() string              { return p.centerID() }
+func (p *peer) IsCenter() bool                { return p.isCenter() }
+func (p *peer) IsMember() bool                { return p.isMember() }
+func (p *peer) AdoptGroup(center string, term int64, why string) bool {
+	return p.adoptGroup(center, term, why)
+}
+func (p *peer) AdoptPeerGroup(from *Link, proposal Group, why string) bool {
+	return p.adoptPeerGroup(from, proposal, why)
+}
+func (p *peer) AdoptPeerGroupInstance(from *Link, proposal Group, proposalInstance, why string) bool {
+	return p.adoptPeerGroupInstance(from, proposal, proposalInstance, why)
+}
+func (p *peer) SetGroup(center string, atLeast int64, why string) (Group, error) {
+	return p.setGroup(center, atLeast, why)
+}
+func (p *peer) SetCenter(ctx context.Context, target string, confirm bool) (Group, error) {
+	return p.setCenter(ctx, target, confirm)
+}
+func (p *peer) LeftGroup()  { p.leftGroup() }
+func (p *peer) RetryGroup() { p.retryGroup() }
+
 func (p *peer) PeerClient(fp string, fpNext ...string) *http.Client {
 	return p.peerClient(fp, fpNext...)
 }

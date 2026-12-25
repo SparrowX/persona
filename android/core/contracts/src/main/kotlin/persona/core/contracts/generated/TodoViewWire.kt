@@ -451,6 +451,55 @@ object OwnerAskLockscreen {
 }
 
 /**
+ * Why a decision card's offer whose reason is unverified could not be verified, so the card can say what to do:
+ * agent_unknown, computer_offline and target_unresolved as on a plan's row (PlanUnverifiedCause); agent_settings, the
+ * agent's own settings decide its permission, so there is no mode Persona could grant; card_outdated, the task's
+ * conversation or folder is no longer the one the card was raised for. Closed: a client decodes a value a newer hub
+ * sends as unknown and shows its generic sentence. A value this app does not know decodes to Unknown with the raw
+ * value, and encodes back as it came.
+ */
+@Serializable(with = OfferUnverifiedCauseSerializer::class)
+sealed interface OfferUnverifiedCause {
+    val raw: String
+
+    data object AgentUnknown : OfferUnverifiedCause { override val raw: String = "agent_unknown" }
+    data object AgentSettings : OfferUnverifiedCause { override val raw: String = "agent_settings" }
+    data object ComputerOffline : OfferUnverifiedCause { override val raw: String = "computer_offline" }
+    data object TargetUnresolved : OfferUnverifiedCause { override val raw: String = "target_unresolved" }
+    data object CardOutdated : OfferUnverifiedCause { override val raw: String = "card_outdated" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : OfferUnverifiedCause
+
+    companion object {
+        val ALL: List<OfferUnverifiedCause> = listOf(OfferUnverifiedCause.AgentUnknown, OfferUnverifiedCause.AgentSettings, OfferUnverifiedCause.ComputerOffline, OfferUnverifiedCause.TargetUnresolved, OfferUnverifiedCause.CardOutdated)
+
+        fun of(raw: String): OfferUnverifiedCause = when (raw) {
+            "agent_unknown" -> OfferUnverifiedCause.AgentUnknown
+            "agent_settings" -> OfferUnverifiedCause.AgentSettings
+            "computer_offline" -> OfferUnverifiedCause.ComputerOffline
+            "target_unresolved" -> OfferUnverifiedCause.TargetUnresolved
+            "card_outdated" -> OfferUnverifiedCause.CardOutdated
+            else -> OfferUnverifiedCause.Unknown(raw)
+        }
+    }
+}
+
+object OfferUnverifiedCauseSerializer : KSerializer<OfferUnverifiedCause> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.OfferUnverifiedCause", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): OfferUnverifiedCause {
+        val raw = decoder.decodeString()
+        val value = OfferUnverifiedCause.of(raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: OfferUnverifiedCause) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
  * The manager's permission offer for a writable continuation of this specific read-only assignment. An empty
  * allowed_modes blocks execution. Only the owner's explicit selection can authorize a new mode.
  */
@@ -466,6 +515,10 @@ data class TodoExecutionPermission(
     val source: String = "",
     @SerialName("allowed_modes") val allowedModes: List<String> = emptyList(),
     val reason: String? = null,
+    /**
+     * Why an offer whose reason is unverified could not be verified; omitted for any other reason.
+     */
+    @SerialName("unverified_cause") val unverifiedCause: OfferUnverifiedCause? = null,
     val workspace: String? = null,
     @SerialName("role_label") val roleLabel: String? = null,
 )

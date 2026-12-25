@@ -19,17 +19,18 @@ import (
 type fakeHC struct {
 	sock string
 
-	mu     sync.Mutex
-	log    []herdrCall
-	terms  []map[string]any
-	doc    any
-	docVer float64
-	ran    int
-	screen map[string]string
-	on     map[string]func(p map[string]any) any
-	framed func(net.Conn, *bufio.Reader)
-	subs   []net.Conn
-	subbed chan struct{}
+	mu       sync.Mutex
+	log      []herdrCall
+	terms    []map[string]any
+	doc      any
+	docVer   float64
+	ran      int
+	screen   map[string]string
+	on       map[string]func(p map[string]any) any
+	framed   func(net.Conn, *bufio.Reader)
+	runReply func(net.Conn, json.RawMessage)
+	subs     []net.Conn
+	subbed   chan struct{}
 }
 
 type hcFail struct{ Kind string }
@@ -173,7 +174,13 @@ func (f *fakeHC) serveRequest(c net.Conn, r *bufio.Reader) bool {
 		f.terms = append(f.terms, t)
 		result = t
 	}
+	runReply := f.runReply
 	f.mu.Unlock()
+	if req.Method == "terminal.run" && runReply != nil {
+		runReply(c, req.ID)
+		c.Close()
+		return false
+	}
 	if h != nil {
 		result = h(req.Params)
 	}

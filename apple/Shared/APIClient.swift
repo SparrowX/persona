@@ -490,7 +490,7 @@ nonisolated struct APIClient: Sendable {
         guard path == base || path.hasPrefix(base + "/") || path.hasPrefix(base + "?"),
               query["space"]?.isEmpty != false, !path.contains("space=") else { return false }
         let parts = path.dropFirst(base.count).split(separator: "?", maxSplits: 1).first?.split(separator: "/") ?? []
-        if parts.count == 3 && parts[0] == "conversations" && parts[2] == "pin" { return true }
+        if parts.count == 3 && parts[0] == "conversations" && (parts[2] == "pin" || parts[2] == "project") { return true }
         return !(parts.count > 1 && parts[0] == "conversations")
     }
 
@@ -568,6 +568,10 @@ nonisolated struct APIClient: Sendable {
                 data = try await answer(LocalRequest(method: method, path: path, query: query.filter { !$0.value.isEmpty }, repeated: repeated,
                                                      body: try body.map { try JSON.encoder.encode(AnyEncodable($0)) }, headers: headers, timeout: timeout))
             } catch var error as APIError {
+                if let body = error.rawBody {
+                    error.fields.merge(APIError.fields(in: body)) { _, wire in wire }
+                    error.details = try? JSON.decoder.decode(JSONValue.self, from: body)
+                }
                 error.requestPath = path
                 notifyIfIncompatible(error)
                 throw error
@@ -2245,19 +2249,52 @@ nonisolated struct APIClient: Sendable {
                  startedAt = "started_at", lastActivity = "last_activity", usageUnknown = "usage_unknown"
         }
     }
-    func sessionInfo(_ k: SessionKey) async throws -> SessionInfo { try await get(sp(k) + "/info") }
+    private func infoPath(_ key: SessionKey) -> String {
+        "/api/v1/sessions/\(Self.pathPart(key.machineID))/\(Self.pathPart(key.sessionID))/info"
+    }
 
-    /// Older list endpoints omit archived rows. Some hubs can still serve the archived snapshot through /info.
-    func archivedSessionInfo(_ key: SessionKey) async throws -> Session? {
-        let path = "/api/v1/sessions/\(Self.pathPart(key.machineID))/\(Self.pathPart(key.sessionID))/info"
+    func sessionInfo(_ k: SessionKey) async throws -> SessionInfo {
+        let data = try await request("GET", infoPath(k))
+        return try await Task.detached(priority: .userInitiated) {
+            let body = try JSON.decoder.decode(JSONValue.self, from: data)
+            guard SessionInfoResolution.matches(body, machine: k.machineID, session: k.sessionID),
+                  body["deleted"] != .bool(true), body["status"] != .string("deleted") else {
+                throw URLError(.cannotParseResponse)
+            }
+            return try JSON.decoder.decode(SessionInfo.self, from: data)
+        }.value
+    }
+
+    /// This fallback belongs only to navigation. Delivery checks must use the list.
+    func sessionInfoDetail(_ key: SessionKey) async throws -> SessionDetailAnswer {
+        let data: Data
         do {
-            var row = try await getDecodedOffMain(path, as: Session.self)
-            guard row.isArchivedAgent, row.sessionID == key.sessionID, row.machineID.isEmpty || row.machineID == key.machineID else { return nil }
-            row.machineID = key.machineID
-            return stamp(row)
-        } catch let error as APIError where [404, 405, 501].contains(error.status) {
-            return nil
+            data = try await request("GET", infoPath(key))
+        } catch let error as APIError {
+            switch error.sessionFailure(for: key) {
+            case .notFound: return SessionDetailAnswer(confirmedMissing: true)
+            case .nonDetail:
+                return SessionDetailAnswer(hidden: error.status == 404 && error.code == "session_hidden",
+                                           unsupported: error.status == 405 || error.status == 501)
+            default: throw error
+            }
         }
+        let lookup = sessionLookup
+        let row = try await Task.detached(priority: .userInitiated) { () -> Session? in
+            let body = try JSON.decoder.decode(JSONValue.self, from: data)
+            let result = SessionInfoResolution.detail(body, machine: key.machineID, session: key.sessionID, lookup: lookup)
+            guard result == .archived || result == .unlisted else { return nil }
+            var row = try JSON.decoder.decode(Session.self, from: data)
+            row.machineID = key.machineID
+            if result == .unlisted {
+                row.unlisted = true
+                row.canFork = false
+                row.pendingSwitch = nil
+                row.capabilities = .history
+            }
+            return row
+        }.value
+        return SessionDetailAnswer(row: row.map { stamp($0) })
     }
 
     func archivedAgents(machine: String? = nil) async throws -> [Session] {
@@ -2276,7 +2313,7 @@ nonisolated struct APIClient: Sendable {
         var kind: String
         var from: String?
         var to: String?
-        /// For "set": "now", or "restart" for a restart into it that waits for the turn to end; empty from an older node.
+        /// For "set": "now", "restart" (waits for the turn to end), or "resume" (saved for next start); empty from an older node.
         var applied: String?
         /// Who asked: "device", "hub" (the hub's own token), "extension".
         var actorKind: String?
@@ -2316,16 +2353,45 @@ nonisolated struct APIClient: Sendable {
             case queueEffort = "queue_effort", cancelQueuedModel = "cancel_queued_model"
         }
     }
+    /// Decoded response from `POST …/modes` (`pending_effort` for queued live effort; `applied` such as `"resume"` or `"restart"`).
+    nonisolated struct ModesAnswer: Decodable, Equatable, Sendable {
+        var pendingEffort: String?
+        var applied: String?
+
+        init(pendingEffort: String? = nil, applied: String? = nil) {
+            self.pendingEffort = Self.trimmed(pendingEffort)
+            self.applied = Self.trimmed(applied)
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case pendingEffort = "pending_effort"
+            case applied
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            pendingEffort = Self.trimmed((try? c.decodeIfPresent(String.self, forKey: .pendingEffort)).flatMap { $0 })
+            applied = Self.trimmed((try? c.decodeIfPresent(String.self, forKey: .applied)).flatMap { $0 })
+        }
+
+        private static func trimmed(_ value: String?) -> String? {
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return trimmed
+        }
+    }
+
     /// Changes a session's permission mode, effort level and / or model (nil leaves it); a TUI agent takes a second or two.
     @discardableResult
-    func setModes(_ k: SessionKey, permissionMode: String? = nil, effort: String? = nil, model: String? = nil, queueEffort: Bool = false) async throws -> String? {
+    func setModes(_ k: SessionKey, permissionMode: String? = nil, effort: String? = nil, model: String? = nil, queueEffort: Bool = false) async throws -> ModesAnswer {
         let body = ModesBody(permissionMode: permissionMode, effort: effort, model: model, queueEffort: queueEffort ? true : nil)
         let data = try await post(sp(k) + "/modes", body: body, timeout: 30)
-        struct Answer: Decodable {
-            var pendingEffort: String?
-            enum CodingKeys: String, CodingKey { case pendingEffort = "pending_effort" }
-        }
-        return (try? JSON.decoder.decode(Answer.self, from: data))?.pendingEffort
+        return Self.modesAnswer(data)
+    }
+
+    nonisolated static func modesAnswer(_ data: Data) -> ModesAnswer {
+        (try? JSON.decoder.decode(ModesAnswer.self, from: data)) ?? ModesAnswer()
     }
 
     /// What the node did with a queued model or its cancellation (docs/protocol/protocol.md "Queuing a model change").
@@ -2642,6 +2708,16 @@ nonisolated struct APIClient: Sendable {
         /// conversation-backed direction leads can be pinned/unpinned independently without ending supervision.
         /// Missing or null decodes as `false`; clients gate the 2-section orthogonal UI strictly on `true`.
         @DefaultFalse var conversationPinsOrthogonal: Bool = false
+        /// The sidebar's groups of chats in the owner's order (#25940), each a tag and its color; `[]` is a saved choice of
+        /// none. Nil while none was ever saved and from an older hub: All chats' filter entries stand in
+        /// (`ConversationGroups.groups`).
+        @OddIsNil var conversationGroups: [ConversationGroup]?
+        /// Whether this hub and manager take group edits checked against the list acted on. Missing or null decodes as
+        /// `false`: the groups are drawn and not edited.
+        @DefaultFalse var conversationGroupsConditional: Bool = false
+        /// All chats' tag filter entries the owner chose, in order (#12018). Nil while they are automatic (every tag in
+        /// use) and from an older hub.
+        @OddIsNil var conversationTagFilters: [String]?
         var agentCardSupervision: String?
         var agentCardsToOwner: Bool?
         enum CodingKeys: String, CodingKey {
@@ -2694,14 +2770,19 @@ nonisolated struct APIClient: Sendable {
             case pinnedConversations = "pinned_conversations"
             case conversationPinsSupported = "conversation_pins_supported"
             case conversationPinsOrthogonal = "conversation_pins_orthogonal"
+            case conversationGroups = "conversation_groups"
+            case conversationGroupsConditional = "conversation_groups_conditional"
+            case conversationTagFilters = "conversation_tag_filters"
         }
 
-        /// Neither the live total nor the pin capabilities are confirmed by a disk snapshot after a restart or downgrade.
+        /// Neither the live total nor the pin and group capabilities are confirmed by a disk snapshot after a restart or
+        /// downgrade.
         func strippingLiveFields() -> AssistantState {
             var copy = self
             copy.sidebar = nil
             copy.conversationPinsSupported = false
             copy.conversationPinsOrthogonal = false
+            copy.conversationGroupsConditional = false
             return copy
         }
 
@@ -2753,15 +2834,19 @@ nonisolated struct APIClient: Sendable {
         var external: Bool?
         var machineID: String?
         var sessionID: String?
+        var notes: String?
+        var notesAt: String?
 
         init(id: String, name: String? = nil, ended: Bool? = nil, external: Bool? = nil,
-             machineID: String? = nil, sessionID: String? = nil) {
+             machineID: String? = nil, sessionID: String? = nil, notes: String? = nil, notesAt: String? = nil) {
             self.id = id
             self.name = name
             self.ended = ended
             self.external = external
             self.machineID = machineID
             self.sessionID = sessionID
+            self.notes = notes
+            self.notesAt = notesAt
         }
 
         init(from decoder: Decoder) throws {
@@ -2772,11 +2857,14 @@ nonisolated struct APIClient: Sendable {
             external = (try? c.decodeIfPresent(Bool.self, forKey: .external)) ?? nil
             machineID = (try? c.decodeIfPresent(String.self, forKey: .machineID)) ?? nil
             sessionID = (try? c.decodeIfPresent(String.self, forKey: .sessionID)) ?? nil
+            notes = (try? c.decodeIfPresent(String.self, forKey: .notes)) ?? nil
+            let rawNotesAt: String? = (try? c.decodeIfPresent(String.self, forKey: .notesAt)) ?? nil
+            notesAt = rawNotesAt?.isEmpty == false ? rawNotesAt : nil
         }
 
         private enum CodingKeys: String, CodingKey {
-            case id, name, ended, external
-            case machineID = "machine_id", sessionID = "session_id"
+            case id, name, ended, external, notes
+            case machineID = "machine_id", sessionID = "session_id", notesAt = "notes_at"
         }
     }
     /// Receipt returned by `POST` and `DELETE /api/v1/assistant/conversations/{id}/pin` (#31269).
@@ -3735,6 +3823,9 @@ nonisolated struct APIClient: Sendable {
                               body: ["answers": answers])
     }
 
+    /// `opState`, with a word for "no such op": a check that got no answer throws, and only that.
+    func opRecord(_ id: UUID) async throws -> String { try await opState(id) ?? "none" }
+
     /// What the hub recorded for an op (`GET /api/v1/ops/{id}`): pending / done / failed / unknown; nil when it has no
     /// such op (an older hub, or one past its 30 days).
     func opState(_ id: UUID) async throws -> String? {
@@ -4020,7 +4111,7 @@ extension APIClient {
         do {
             // The shipped hub reads the JSON body, including when mirroring the manager's acknowledgement.
             data = try await request("DELETE", path, query: target, body: target)
-        } catch let error as APIError where error.code == "conversation_deleted" {
+        } catch let error as APIError where error.sessionFailure(for: key) == .deleted {
             return
         }
         struct Response: Decodable { let ok: Bool; let deleted: Bool }
@@ -4038,6 +4129,7 @@ extension APIClient {
         var sortByActivity: Bool? = nil
         var showFilter: Bool? = nil
         var hideAgentIntroducedUnread: Bool? = nil
+        var hideDispatchedAgents: Bool? = nil
         /// The Agents list's order every device follows (#18750): `priority`, `updated` or `structural`, "" while nobody
         /// chose one; nil from an older hub, where the app keeps its own (`AgentsDisplayStore.sort`, #21953).
         var sort: String? = nil
@@ -4049,6 +4141,7 @@ extension APIClient {
             case sortByActivity = "sort_by_activity"
             case showFilter = "show_filter"
             case hideAgentIntroducedUnread = "hide_agent_introduced_unread"
+            case hideDispatchedAgents = "hide_dispatched_agents"
             case sort
         }
     }
@@ -4068,6 +4161,8 @@ extension APIClient {
     }
 
     func setAgentsHideAgentIntroducedUnread(_ enabled: Bool) async throws -> AgentsDisplaySettings { try await putAgentsDisplay(["hide_agent_introduced_unread": enabled]) }
+
+    func setAgentsHideDispatchedAgents(_ enabled: Bool) async throws -> AgentsDisplaySettings { try await putAgentsDisplay(["hide_dispatched_agents": enabled]) }
 
     /// Saves the Agents list's order on the hub (`PUT {"sort": word}`, #18750), returning the acknowledged values.
     func setAgentsSort(_ word: String) async throws -> AgentsDisplaySettings {
@@ -4239,6 +4334,52 @@ nonisolated struct DefaultEmptyPins: Codable, Equatable, Sendable {
     }
 }
 
+/// One of the sidebar's groups of Persona chats (`conversation_groups`, #25940): the tag its chats carry, and the hub's
+/// word for its color, kept as sent. An edit names the exact list it was made on, so a color this app does not know is
+/// not changed on the way. An entry without one of the two reads as empty there, and never drops the settings.
+nonisolated struct ConversationGroup: Codable, Hashable, Sendable {
+    var tag: String
+    var color: String
+
+    init(tag: String, color: String) {
+        self.tag = tag
+        self.color = color
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tag = (try? c.decode(String.self, forKey: .tag)) ?? ""
+        color = (try? c.decode(String.self, forKey: .color)) ?? ""
+    }
+
+    static func == (a: Self, b: Self) -> Bool { ExactText(a.tag) == ExactText(b.tag) && a.color == b.color }
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(ExactText(tag))
+        hasher.combine(color)
+    }
+}
+
+/// A name as the hub and the web compare it, byte by byte. Swift's own `==` takes "é" for "e" and an accent after it, so
+/// two tags the hub keeps apart would be one.
+nonisolated struct ExactText: Hashable, Sendable {
+    private let bytes: [UInt8]
+    init(_ text: String) { bytes = Array(text.utf8) }
+}
+
+/// A setting that reads as nil when it is missing, null or not what this app expects, so one odd value never drops every
+/// other setting with it. Nil is left out when written, so a snapshot tells a saved empty list from none.
+@propertyWrapper
+nonisolated struct OddIsNil<Value: Codable & Equatable & Sendable>: Codable, Equatable, Sendable {
+    var wrappedValue: Value?
+
+    init(wrappedValue: Value? = nil) { self.wrappedValue = wrappedValue }
+    init(from decoder: Decoder) throws { wrappedValue = try? decoder.singleValueContainer().decode(Value.self) }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(wrappedValue)
+    }
+}
+
 /// Decodes an optional/omitted/null `Bool` capability flag as `false` so legacy hubs and cached Codable snapshots
 /// decode without migration (#31269).
 @propertyWrapper
@@ -4269,8 +4410,18 @@ nonisolated extension KeyedDecodingContainer {
         try decodeIfPresent(type, forKey: key) ?? DefaultEmptyPins()
     }
 
+    func decode<Value>(_ type: OddIsNil<Value>.Type, forKey key: Key) throws -> OddIsNil<Value> {
+        try decodeIfPresent(type, forKey: key) ?? OddIsNil()
+    }
+
     func decode(_ type: DefaultFalse.Type, forKey key: Key) throws -> DefaultFalse {
         try decodeIfPresent(type, forKey: key) ?? DefaultFalse()
+    }
+}
+
+nonisolated extension KeyedEncodingContainer {
+    mutating func encode<Value>(_ value: OddIsNil<Value>, forKey key: Key) throws {
+        try encodeIfPresent(value.wrappedValue, forKey: key)
     }
 }
 

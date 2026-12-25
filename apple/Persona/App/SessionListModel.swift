@@ -340,6 +340,8 @@ import Observation
                 if !self.complete, counts == nil { counts = try await self.fetchCounts(self.query) }
                 try Task.checkCancellation()
                 guard self.generation == gen else { return }
+                let landing = SDKOperations.beginLanding("read", "sessions")
+                defer { SDKOperations.endLanding(landing, rows: upserts.count + removals.count) }
                 let window = Set(self.rows.map(self.id))
                 var rows = self.rows.compactMap { row -> Row? in
                     let key = self.id(row)

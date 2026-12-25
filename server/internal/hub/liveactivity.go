@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/push"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -1448,59 +1448,19 @@ func (la *liveActivities) resumeWrites() {
 	}()
 }
 
+// routes mounts the Live Activity report and fleet-state routes on the protected app api mux. Registration,
+// decoding, update rules and response framing live in hub/push behind the narrow ports below; this root keeps the
+// row store, replaced-token ending and the fleet snapshot with its stats.
 func (la *liveActivities) routes(api *http.ServeMux) {
-	// The app reports its activity's push token (it rotates), the push-to-start token, or that the activity ended.
-	api.HandleFunc("POST /api/v1/devices/{id}/live-activity", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			ActivityID       string `json:"activity_id"`
-			PushToken        string `json:"push_token"`
-			PushToStartToken string `json:"push_to_start_token"`
-			Ended            bool   `json:"ended"`
-		}
-		if err := decodeJSONBody(w, r, &body, 16<<10); err != nil {
-			writeBodyErr(w, err, err)
-			return
-		}
-		var replaced string // the token of the activity this report's activity takes over from (#12982)
-		err := la.updateContext(r.Context(), r.PathValue("id"), func(v *db.LiveActivity) {
-			if body.PushToStartToken != "" {
-				v.PushToStartToken = body.PushToStartToken
-			}
-			switch {
-			case body.Ended:
-				if body.ActivityID == "" || body.ActivityID == v.ActivityID {
-					v.ActivityID, v.PushToken = "", ""
-				}
-			case body.PushToken != "":
-				if body.ActivityID != v.ActivityID {
-					v.StartedAt = time.Now().UTC()
-					if v.ActivityID != "" && v.PushToken != "" && v.PushToken != body.PushToken {
-						replaced = v.PushToken
-					}
-				}
-				v.ActivityID, v.PushToken = body.ActivityID, body.PushToken
-			}
-		})
-		if errors.Is(err, db.ErrPushRegistrationConflict) {
-			writeErrCode(w, http.StatusConflict, pushRegistrationRequired, i18n.Err("push.registration_required"))
-			return
-		}
-		if err != nil {
-			writeErr(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
-			return
-		}
-		if replaced != "" {
-			// One card per phone: the hub updates only the newest activity, so the one before it would sit frozen
-			// beside it, "Waiting for hub update…", until iOS removed it hours later.
-			la.endToken(r.PathValue("id"), replaced, la.now())
-		}
-		writeJSON(w, map[string]any{"ok": true})
-	})
-	// The current state, for the app to start or refresh its activity while it is open.
-	api.HandleFunc("GET /api/v1/fleet", func(w http.ResponseWriter, r *http.Request) {
-		st := la.snapshot()
-		stats := la.h.fleetStats()
-		st.Stats = &stats
-		writeJSON(w, map[string]any{"fleet": st})
+	push.RegisterLiveActivityRoutes(api, push.LiveActivityDeps{
+		UpdateContext: la.updateContext,
+		EndToken:      la.endToken,
+		Now:           la.now,
+		FleetState: func() FleetState {
+			st := la.snapshot()
+			stats := la.h.fleetStats()
+			st.Stats = &stats
+			return st
+		},
 	})
 }

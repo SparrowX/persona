@@ -32,7 +32,7 @@ export function permissionLabel(mode: string, inherited = false): string {
     case "plan": return t("assistant-tasks.perm_plan");
     case "auto": return t("assistant-tasks.perm_auto");
     case "bypassPermissions": return t("assistant-tasks.perm_bypass");
-    case "default": return inherited ? t("assistant-tasks.perm_default") : agentApprovalModeTitle(mode);
+    case "default": return inherited ? t("assistant-tasks.perm_inherited") : agentApprovalModeTitle(mode);
     default: return mode;
   }
 }
@@ -181,7 +181,7 @@ export function PlanEditDialog({ plan, original, manager, coveredIndices, ultrac
             <div>
               <label htmlFor={`${id}-permission`} className={LABEL}>{t("assistant-taskeditor.plan_edit_permission")}</label>
               <select id={`${id}-permission`} value={task.permission} onChange={(e) => set(i, { permission: e.target.value })} className={FIELD}>
-                {(!origTask.permission ? ["", ...PLAN_PERMISSIONS] : PLAN_PERMISSIONS).map((p) => <option key={p} value={p}>{p === "" ? t("assistant-tasks.perm_default") : permissionLabel(p)}</option>)}
+                {(!origTask.permission ? ["", ...PLAN_PERMISSIONS] : PLAN_PERMISSIONS).map((p) => <option key={p} value={p}>{p === "" ? t("assistant-tasks.perm_inherited") : permissionLabel(p)}</option>)}
               </select>
               {permissionBlocked && <p className="mt-1 text-label text-ink-3">{t("assistant-tasks.plan_permission_edit_hint")}</p>}
             </div>

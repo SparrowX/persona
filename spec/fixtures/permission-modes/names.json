@@ -2,9 +2,9 @@
   "version": 1,
   "names": {
     "default": {
-      "en": "Default permissions",
-      "zh-Hans": "默认权限",
-      "ja": "デフォルト権限"
+      "en": "Ask per request",
+      "zh-Hans": "逐项确认",
+      "ja": "リクエストごとに確認"
     },
     "acceptEdits": {
       "en": "Auto accept edits",

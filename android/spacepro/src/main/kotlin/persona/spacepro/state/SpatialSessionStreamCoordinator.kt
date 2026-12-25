@@ -54,7 +54,9 @@ internal class SpatialSessionStreamCoordinator(
     private val onApplyTerminalControlEvent: (TerminalControlEvent, Long?) -> Unit = { _, _ -> },
     private val onEventStreamHello: (Hello, Long?) -> Unit = { _, _ -> },
     private val onEventStreamHelloDeliveredLocked: (Hello, Long, OkHttpHubConnection?) -> Unit = { _, _, _ -> },
-    private val onIsEventStreamHelloCurrentForSocketLocked: (Long, OkHttpHubConnection) -> Boolean = { _, _ -> true },
+    private val onValidatedEventStreamSocketGenLocked: (Long, OkHttpHubConnection) -> Long? = { _, conn ->
+        conn.currentHello.value?.generation
+    },
     private val onEventStreamPong: (String?, Long?) -> Unit = { _, _ -> },
     private val onRecordTerminalUnsubscribeBarrier: (SessionKey, Long?) -> Unit = { _, _ -> },
     private val onClearTerminalControlLocked: (SessionKey) -> Unit = {},
@@ -82,7 +84,9 @@ internal class SpatialSessionStreamCoordinator(
         hubGen: Long,
         current: SpatialUiState,
         machines: List<persona.core.contracts.Machine>,
-    ) -> ((SpatialUiState) -> SpatialUiState) = { _, _, _ -> { st -> st } },
+        eventSocketGen: Long?,
+        prebuiltIndex: SpatialMachineIndexHolder,
+    ) -> ((SpatialUiState) -> SpatialUiState) = { _, _, _, _, _ -> { st -> st } },
     private val onReconcileSessionsLocked: (incoming: List<Session>, complete: Boolean, machineId: String?) -> List<SessionKey> = { _, _, _ -> emptyList() },
     private val onReconcileModelsAfterSessionsMergedLocked: (incoming: List<Session>, removedKeys: List<SessionKey>) -> Unit = { _, _ -> },
     private val onVisibilityChanged: () -> Unit = {},
@@ -144,7 +148,7 @@ internal class SpatialSessionStreamCoordinator(
         onApplyTerminalControlEvent = onApplyTerminalControlEvent,
         onEventStreamHello = onEventStreamHello,
         onEventStreamHelloDeliveredLocked = onEventStreamHelloDeliveredLocked,
-        onIsEventStreamHelloCurrentForSocketLocked = onIsEventStreamHelloCurrentForSocketLocked,
+        onValidatedEventStreamSocketGenLocked = onValidatedEventStreamSocketGenLocked,
         onEventStreamPong = onEventStreamPong,
         onEnsureTerminalPreview = onEnsureTerminalPreview,
         onRefreshLiveSnapshot = onRefreshLiveSnapshot,
@@ -724,6 +728,8 @@ internal class SpatialSessionStreamCoordinator(
         tab: SubwindowTab = SubwindowTab.Chat,
         expectedHubGen: Long? = null,
         returnWebDestination: HubWebDestination? = null,
+        expectedNavigationToken: Long? = null,
+        canProceedLocked: (() -> Boolean)? = null,
     ) {
         val capturedHubGen: Long
         val transport: ChatTransport?
@@ -732,6 +738,8 @@ internal class SpatialSessionStreamCoordinator(
         var departedKey: SessionKey? = null
         val delta = synchronized(runtime.hubStorageLock) {
             if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            if (expectedNavigationToken != null && terminalNavigationToken != expectedNavigationToken) return
+            if (canProceedLocked != null && !canProceedLocked()) return
             terminalNavigationToken += 1L
             capturedHubGen = runtime.lifecycleGen
             transport = runtime.activeChatTransport
@@ -787,11 +795,13 @@ internal class SpatialSessionStreamCoordinator(
         expectedHubGen: Long? = null,
         onlyIfStillOnMachinesOrTerminal: Boolean = false,
         expectedNavigationToken: Long? = null,
+        canProceedLocked: (() -> Boolean)? = null,
     ) {
         val capturedHubGen: Long
         val delta = synchronized(runtime.hubStorageLock) {
             if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
             if (expectedNavigationToken != null && terminalNavigationToken != expectedNavigationToken) return
+            if (canProceedLocked != null && !canProceedLocked()) return
             if (onlyIfStillOnMachinesOrTerminal) {
                 val cur = state.value
                 val stillInTerminalFlow = !cur.settingsOpen && (

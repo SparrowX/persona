@@ -151,6 +151,7 @@ type KBRecentParams struct {
 	Limit      int      `json:"limit,omitempty"`       // default 50, at most 200
 	Offset     int      `json:"offset,omitempty"`      // default 0
 	ByModified bool     `json:"by_modified,omitempty"` // filter and sort by ModifiedAt (falling back to Updated)
+	ByObserved bool     `json:"by_observed,omitempty"` // filter and sort by max(Updated, Seen); conflicts with ByModified
 }
 
 type KBRecentResult struct {

@@ -12,6 +12,27 @@ import (
 
 // CheckRegistration verifies the checkout's Git layout and linked-worktree record.
 func CheckRegistration(ctx context.Context, path, commonDir string, selfContained bool) string {
+	return checkRegistration(ctx, path, commonDir, selfContained, SamePath)
+}
+
+// CheckFixedRegistration also accepts a Git listing written with another
+// spelling of the same physical directory. Fixed-path receipts already pin
+// the stored spelling and may contain Unicode aliases beyond EqualFold.
+func CheckFixedRegistration(ctx context.Context, path, commonDir string) string {
+	dest, err := os.Lstat(path)
+	if err != nil || !dest.IsDir() {
+		return "git_layout_mismatch"
+	}
+	return checkRegistration(ctx, path, commonDir, false, func(candidate, destination string) bool {
+		if candidate == destination {
+			return true
+		}
+		entry, err := os.Lstat(candidate)
+		return err == nil && os.SameFile(dest, entry) && NoLinks(candidate) == nil && CheckoutSpelling(candidate) == destination
+	})
+}
+
+func checkRegistration(ctx context.Context, path, commonDir string, selfContained bool, same func(string, string) bool) string {
 	for _, guarded := range []string{filepath.Join(path, ".git"), filepath.Join(commonDir, "config"), filepath.Join(commonDir, "objects"), filepath.Join(commonDir, "refs"), filepath.Join(commonDir, "worktrees")} {
 		if NoLinks(guarded) != nil {
 			return "git_layout_mismatch"
@@ -24,11 +45,11 @@ func CheckRegistration(ctx context.Context, path, commonDir string, selfContaine
 	// Git reports the top level with the spelling the file system stores, which
 	// differs from the planned one on a case-insensitive volume.
 	top, err := ReadGit(ctx, path, "rev-parse", "--show-toplevel")
-	if err != nil || !SamePath(filepath.Clean(top), path) {
+	if err != nil || !same(filepath.Clean(top), path) {
 		return "git_layout_mismatch"
 	}
 	registered, err := WorktreeList(ctx, commonDir)
-	if err != nil || !Listed(registered, path) {
+	if err != nil || !listed(registered, path, same) {
 		return "git_layout_mismatch"
 	}
 	if selfContained && !SelfContained(commonDir) {
@@ -82,16 +103,20 @@ func SelfContained(commonDir string) bool {
 // (in native form, GitPath); the actual checkout and metadata paths retain
 // their separate no-link checks.
 func Listed(fields []string, path string) bool {
+	return listed(fields, path, SamePath)
+}
+
+func listed(fields []string, path string, same func(string, string) bool) bool {
 	return slices.ContainsFunc(fields, func(field string) bool {
 		listed, ok := strings.CutPrefix(strings.TrimSpace(field), "worktree ")
 		if !ok {
 			return false
 		}
-		if SamePath(GitPath(listed), path) {
+		if same(GitPath(listed), path) {
 			return true
 		}
 		resolved, err := filepath.EvalSymlinks(listed)
-		return err == nil && SamePath(resolved, path)
+		return err == nil && same(resolved, path)
 	})
 }
 
@@ -164,4 +189,32 @@ func BranchInUse(ctx context.Context, common, ref string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// CheckoutSpelling uses the stored name of each existing directory. Keep
+// nonexistent components unchanged and never infer identity by folding text.
+func CheckoutSpelling(path string) string {
+	parent := filepath.Dir(path)
+	if parent == path {
+		return path
+	}
+	dir := CheckoutSpelling(parent)
+	name := filepath.Base(path)
+	target := filepath.Join(dir, name)
+	st, err := os.Lstat(target)
+	if err != nil || !st.IsDir() {
+		return target
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if entry.Name() == name {
+			return target
+		}
+	}
+	for _, entry := range entries {
+		if other, err := entry.Info(); err == nil && os.SameFile(st, other) {
+			return filepath.Join(dir, entry.Name())
+		}
+	}
+	return target
 }

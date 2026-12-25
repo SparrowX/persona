@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/writeboundary"
@@ -19,21 +20,22 @@ import (
 )
 
 func TestCodexWriteBoundaryNativeTrust(t *testing.T) {
+	// Full hook-metadata/attestation decision matrix lives in agentexec/codex/codexhooks/boundary_test.go.
+	// Keep *Node/codexConn startup wire traffic (off, missing startup guard, trusted thread/start config) here.
 	for _, tc := range []struct {
 		name, trust string
 		mode        proto.AssistantWriteMode
 		wantError   bool
 	}{
-		{"default off", "", proto.AssistantWriteOff, false}, {"missing", "", proto.AssistantWriteEnforce, true},
-		{"untrusted", "untrusted", proto.AssistantWriteEnforce, true}, {"untrusted digest", "changed", proto.AssistantWriteEnforce, true},
-		{"user config at startup", "user-start", proto.AssistantWriteEnforce, true}, {"user config in thread", "user-thread", proto.AssistantWriteEnforce, true},
-		{"conflicting input rewriter", "overlap", proto.AssistantWriteEnforce, true}, {"trusted", "trusted", proto.AssistantWriteEnforce, false},
+		{"default off", "", proto.AssistantWriteOff, false},
+		{"missing", "", proto.AssistantWriteEnforce, true},
+		{"trusted", "trusted", proto.AssistantWriteEnforce, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, _, cwd, _ := newMainWriteBoundaryNode(t, tc.mode)
 			p, c, f := newFakeCodex(t, n, cwd)
 			p.model.IsMain = true
-			hook := map[string]any{"key": "here", "eventName": "preToolUse", "matcher": codexBoundaryMatcher, "handlerType": "command", "command": n.codexBoundaryCommand(c.key), "currentHash": "sha256:sample", "enabled": true, "timeoutSec": nodeclient.CodexBoundaryTimeoutSeconds, "source": "sessionFlags"}
+			hook := map[string]any{"key": "here", "eventName": "preToolUse", "matcher": codexhooks.BoundaryMatcher, "handlerType": "command", "command": n.codexBoundaryCommand(c.key), "currentHash": "sha256:sample", "enabled": true, "timeoutSec": nodeclient.CodexBoundaryTimeoutSeconds, "source": "sessionFlags"}
 			f.onCall = func(method string, raw json.RawMessage) (any, *codexError, bool) {
 				switch method {
 				case "hooks/list":
@@ -44,19 +46,8 @@ func TestCodexWriteBoundaryNativeTrust(t *testing.T) {
 					meta["trustStatus"] = "untrusted"
 					if strings.Contains(string(raw), "threadId") {
 						meta["trustStatus"] = tc.trust
-						if tc.trust == "user-thread" {
-							meta["source"], meta["trustStatus"] = "user", "trusted"
-						} else if tc.trust == "changed" {
-							meta["trustStatus"], meta["currentHash"] = "trusted", "sha256:changed"
-						}
-					} else if tc.trust == "user-start" {
-						meta["source"] = "user"
 					}
 					addition := map[string]any{"command": "observer", "enabled": true, "eventName": "preToolUse", "matcher": "", "async": true, "trustStatus": "trusted"}
-					if tc.trust == "overlap" {
-						meta["trustStatus"] = "trusted"
-						addition = map[string]any{"command": "other", "enabled": true, "eventName": "preToolUse", "matcher": "^(Bash|Write)$", "trustStatus": "trusted"}
-					}
 					return map[string]any{"data": []any{map[string]any{"hooks": []any{meta, addition}}}}, nil, true
 				case "thread/start":
 					return map[string]any{"thread": map[string]any{"id": testThread}, "approvalPolicy": "on-request"}, nil, true
@@ -76,7 +67,7 @@ func TestCodexWriteBoundaryNativeTrust(t *testing.T) {
 				if tc.trust == "trusted" && (len(calls) != 2 || len(threads) != 1 || !strings.Contains(string(threads[0].Params), `"model_auto_compact_token_limit":400000`) || !strings.Contains(string(threads[0].Params), `"mcp_servers.persona.command"`) || !strings.Contains(string(threads[0].Params), `"hooks.state":{"here":{"trusted_hash":"sha256:sample"}}`)) {
 					t.Fatalf("trusted wrong startup traffic: %#v %#v", calls, threads)
 				}
-				if (tc.trust == "" || tc.trust == "user-start") && len(threads) != 0 {
+				if tc.trust == "" && len(threads) != 0 {
 					t.Fatal("started a thread without the write hook")
 				}
 			}

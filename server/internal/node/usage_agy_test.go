@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/usageledger"
 	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
@@ -30,10 +31,10 @@ func writeAgyTranscript(t *testing.T, root, conv, rel, body string) string {
 	return p
 }
 
-// Antigravity (agy) transcripts under ~/.gemini/antigravity-cli/brain/<id> are metered as agent "agy"
-// with input_tokens exclusive of cache_read_tokens, supporting transcript_full.jsonl fallback,
-// incremental append, truncation/rewind dedup, cross-file fork dedup, parallel same-second sessions,
-// launcher lookup, and startDir attribution.
+// Antigravity (agy) transcripts under ~/.gemini/antigravity-cli/brain/<id> are discovered through
+// (*Node).usageFiles with transcript.jsonl taking precedence over transcript_full.jsonl, hidden
+// directories skipped, launcher lookup, and startDir attribution; pure append/rewind/fork/parallel
+// metering mechanics are covered in agentexec/usageledger.
 func TestUsageMeterAgyEndToEnd(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
 	n, home := testNode(t)
@@ -76,12 +77,12 @@ func TestUsageMeterAgyEndToEnd(t *testing.T) {
 	writeAgyTranscript(t, root, ".hidden", agyTranscriptPath,
 		agyPlannerLine(1, "DONE", now, "gemini-4-neon-medium", 9999, 0, 999))
 
-	m := newUsageMeter()
+	m := usageledger.NewLiveMeter()
 	sessions := map[string]bool{}
 	m.LauncherOf = func(s string) string { sessions[s] = true; return "agy-launcher" }
 	cutoff := now.Add(-time.Hour)
 
-	var listed []usagePath
+	var listed []usageledger.Path
 	for _, f := range n.usageFiles(cutoff) {
 		if f.Source.Agent() == agyAgent {
 			listed = append(listed, f)
@@ -101,7 +102,7 @@ func TestUsageMeterAgyEndToEnd(t *testing.T) {
 	}
 
 	minute := now.Unix() / 60 * 60
-	b := m.Buckets[usageKey{Minute: minute, Model: "gemini-4-neon-medium", Launcher: "agy-launcher", Agent: agyAgent, Dir: ""}]
+	b := m.Buckets[usageledger.Key{Minute: minute, Model: "gemini-4-neon-medium", Launcher: "agy-launcher", Agent: agyAgent, Dir: ""}]
 	if b == nil {
 		t.Fatalf("missing agy bucket; buckets=%+v", m.Buckets)
 	}
@@ -112,46 +113,11 @@ func TestUsageMeterAgyEndToEnd(t *testing.T) {
 	if b.Requests != 5 || b.Input != wantIn || b.CacheRead != wantCacheRead || b.Output != wantOut {
 		t.Fatalf("bucket = %+v, want req=5 in=%d cache_read=%d out=%d", b, wantIn, wantCacheRead, wantOut)
 	}
-
-	// Incremental append: only the newly appended step is counted.
-	step3 := agyPlannerLine(12, "DONE", now.Add(10*time.Second), "gemini-4-neon-medium", 300, 900, 50)
-	fh, err := os.OpenFile(p1, os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fh.WriteString(step3); err != nil {
-		fh.Close()
-		t.Fatal(err)
-	}
-	fh.Close()
-	st, err := os.Stat(p1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.Scan(usagePath{Path: p1, Stat: st, Source: usagemeterlocal.Agy{}}, cutoff)
-	if b.Requests != 6 || b.Input != wantIn+300 || b.CacheRead != wantCacheRead+900 || b.Output != wantOut+50 {
-		t.Fatalf("after append: bucket = %+v", b)
-	}
-
-	// Truncation/rewind: rewrite p1 shorter with step1 (already counted) + a new replacement step.
-	stepRewound := agyPlannerLine(7, "DONE", now.Add(15*time.Second), "gemini-4-neon-medium", 400, 2000, 70)
-	if err := os.WriteFile(p1, []byte(step1+stepRewound), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	st, err = os.Stat(p1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.Scan(usagePath{Path: p1, Stat: st, Source: usagemeterlocal.Agy{}}, cutoff)
-	// step1 must NOT be double-counted; stepRewound MUST be counted.
-	if b.Requests != 7 || b.Input != wantIn+300+400 || b.CacheRead != wantCacheRead+900+2000 || b.Output != wantOut+50+70 {
-		t.Fatalf("after rewind: bucket = %+v", b)
-	}
 }
 
 // Custom ANTIGRAVITY_CLI_CONFIG_DIR, extra multi-account roots (with symlink dedup), empty/missing dir,
-// session-scope exclusion, and firstTime("created_at") are handled cleanly.
-func TestUsageAgyRootsScopeAndFirstTime(t *testing.T) {
+// and session-scope exclusion are handled cleanly.
+func TestUsageAgyRootsAndScope(t *testing.T) {
 	n, _ := testNode(t)
 	custom := filepath.Join(t.TempDir(), "custom-agy")
 	extra := filepath.Join(t.TempDir(), "extra-agy")
@@ -188,12 +154,6 @@ func TestUsageAgyRootsScopeAndFirstTime(t *testing.T) {
 	if got := testSource(scoped, agyAgent).Paths(now.Add(-time.Hour)); len(got) != 0 {
 		t.Fatalf("scoped paths = %v, want empty", got)
 	}
-
-	// firstTime recognizes agy's created_at field for large-file startOffset seeking.
-	ts := firstTime([]byte(`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-11-28T08:54:18Z","input_tokens":1}`))
-	if !ts.Equal(time.Date(2026, 11, 28, 8, 54, 18, 0, time.UTC)) {
-		t.Fatalf("firstTime(created_at) = %v", ts)
-	}
 }
 
 // t3AgyProfile makes a T3 Code Antigravity profile's data root, <T3 home>/userdata/providers/antigravity/<profile>/
@@ -208,9 +168,9 @@ func t3AgyProfile(t *testing.T, t3Home, profile string) string {
 }
 
 // meterAgy lists the node's agy usage files and scans them into a fresh meter, returning the files and the meter.
-func meterAgy(t *testing.T, n *Node, cutoff time.Time) ([]string, *usageMeter) {
+func meterAgy(t *testing.T, n *Node, cutoff time.Time) ([]string, *usageledger.Meter) {
 	t.Helper()
-	m := newUsageMeter()
+	m := usageledger.NewLiveMeter()
 	m.LauncherOf = func(string) string { return "" }
 	var listed []string
 	for _, f := range n.usageFiles(cutoff) {
@@ -254,7 +214,7 @@ func TestUsageAgyT3ManagedProfiles(t *testing.T) {
 	if got := (usagemeterlocal.Agy{}).Session(p); got != agyAgent+"-"+conv {
 		t.Fatalf("session(%s) = %q, want %q", p, got, agyAgent+"-"+conv)
 	}
-	b := m.Buckets[usageKey{Minute: now.Unix() / 60 * 60, Model: "gemini-4-neon-medium", Launcher: "", Agent: agyAgent, Dir: ""}]
+	b := m.Buckets[usageledger.Key{Minute: now.Unix() / 60 * 60, Model: "gemini-4-neon-medium", Launcher: "", Agent: agyAgent, Dir: ""}]
 	if b == nil || b.Requests != 1 || b.Input != 1200 || b.CacheRead != 3400 || b.Output != 56 {
 		t.Fatalf("bucket = %+v, want req=1 in=1200 cache_read=3400 out=56 (all buckets %+v)", b, m.Buckets)
 	}
@@ -294,7 +254,7 @@ func TestUsageAgyT3ProfileAlsoExtraRootCountsOnce(t *testing.T) {
 	if len(listed) != 2 || !slices.Contains(listed, pLearned) || !slices.Contains(listed, pOnly) {
 		t.Fatalf("agy usage files = %v, want [%s %s] once each", listed, pLearned, pOnly)
 	}
-	b := m.Buckets[usageKey{Minute: now.Unix() / 60 * 60, Model: "gemini-4-neon-medium", Launcher: "", Agent: agyAgent, Dir: ""}]
+	b := m.Buckets[usageledger.Key{Minute: now.Unix() / 60 * 60, Model: "gemini-4-neon-medium", Launcher: "", Agent: agyAgent, Dir: ""}]
 	if b == nil || b.Requests != 2 || b.Input != 1100 || b.CacheRead != 2200 || b.Output != 30 {
 		t.Fatalf("bucket = %+v, want req=2 in=1100 cache_read=2200 out=30 (all buckets %+v)", b, m.Buckets)
 	}
@@ -357,7 +317,7 @@ func TestUsageMeterAgySubagentAndSwarmInheritance(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := newUsageMeter()
+	m := usageledger.NewLiveMeter()
 	m.Sessions = true
 	m.LauncherOf = func(session string) string {
 		st, _ := n.state.get(session)
@@ -373,7 +333,7 @@ func TestUsageMeterAgySubagentAndSwarmInheritance(t *testing.T) {
 
 	wantDir := n.usageDirKey(projectDir, true)
 	minute := now.Unix() / 60 * 60
-	wantKey := usageKey{Minute: minute, Model: "gemini-4-neon-high", Launcher: "custom-agy", Agent: agyAgent, Dir: wantDir}
+	wantKey := usageledger.Key{Minute: minute, Model: "gemini-4-neon-high", Launcher: "custom-agy", Agent: agyAgent, Dir: wantDir}
 	if len(m.Buckets) != 1 {
 		t.Fatalf("got %d buckets, want 1 (%+v); buckets=%+v", len(m.Buckets), wantKey, m.Buckets)
 	}
@@ -413,7 +373,7 @@ func TestUsageMeterAgyZeroByteInitialScanDefersAttribution(t *testing.T) {
 	})
 	subPath := writeAgyTranscript(t, root, subID, agyTranscriptPath, "")
 
-	m := newUsageMeter()
+	m := usageledger.NewLiveMeter()
 	m.LauncherOf = func(session string) string {
 		st, _ := n.state.get(session)
 		return st.Launcher
@@ -443,7 +403,7 @@ func TestUsageMeterAgyZeroByteInitialScanDefersAttribution(t *testing.T) {
 		}
 	}
 
-	wantKey := usageKey{Minute: now.Unix() / 60 * 60, Model: "gemini-4-neon-high", Launcher: "custom-agy", Agent: agyAgent, Dir: n.usageDirKey(projectDir, true)}
+	wantKey := usageledger.Key{Minute: now.Unix() / 60 * 60, Model: "gemini-4-neon-high", Launcher: "custom-agy", Agent: agyAgent, Dir: n.usageDirKey(projectDir, true)}
 	b := m.Buckets[wantKey]
 	if b == nil || b.Requests != 1 || b.Input != 700 || b.CacheRead != 1300 || b.Output != 70 {
 		t.Fatalf("bucket = %+v, want %+v with req=1 in=700 cr=1300 out=70; all=%+v", b, wantKey, m.Buckets)

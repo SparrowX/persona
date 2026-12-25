@@ -1,6 +1,7 @@
 package summarywriter
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,58 +42,100 @@ func WithPushChannels(channels ...string) Option {
 	return func(s *Service) { s.pushChannels = channels }
 }
 
-// WriteDayRecaps generates recaps for due day recordings and advances any due
-// push retries. It returns the number of recaps written.
+// errDayChanged: the all-day recording a round read was deleted, trimmed or repaired since: its next round reads it again.
+var errDayChanged = errors.New("the all-day recording changed under its recap")
+
+// WriteDayRecaps is a round over the all-day recordings: it makes due what became due (recapsArmed), sends the notices
+// that are due, then reads the finished hours that have no notes yet and writes the recaps that are due, for at most
+// max recordings. It returns the number of recaps written. Text that keeps arriving costs one call an hour.
 func (s *Service) WriteDayRecaps(ctx context.Context, max int) (int, error) {
 	if max <= 0 {
 		max = 10
-	}
-	if _, err := s.PushDayRecaps(ctx, max); err != nil {
-		return 0, err
 	}
 	ids, err := s.listRecordingIDs(ctx)
 	if err != nil {
 		return 0, err
 	}
-	now := s.clock()
-	var todo []dueItem
+	var all []dueItem
 	for _, id := range ids {
 		m, _, exists, err := s.loadMeta(ctx, id)
 		if err != nil {
 			return 0, err
 		}
-		if !exists || m.Kind != KindDay || m.Trimmed() {
+		if exists {
+			all = append(all, dueItem{id, m})
+		}
+	}
+	s.keepOnly(all)
+	now, days := s.clock(), dayMetas(all)
+	for _, d := range days {
+		s.uploads.last(d.m) // before this round saves anything
+	}
+	var first error // the round goes on after one that failed, unless every other would fail alike
+	failed := func(err error) {
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	for i, d := range days {
+		others := dayPushOf(days, d.id, d.m.Day)
+		if probe := *d.m; !s.recapsArmed(&probe, now, others) {
 			continue
 		}
-		if m.RecapDue != nil && m.RecapDue.Base == m.Base &&
-			(recapTargetFailed(m.RecapDue) || recapWaiting(m.RecapDue, now)) {
+		var saved *Meta
+		if _, err := s.commitMeta(ctx, d.id, func(cur *Meta) {
+			if cur.Kind == KindDay && !cur.Trimmed() {
+				s.recapsArmed(cur, now, others)
+			}
+			saved = cur
+		}); err != nil {
+			failed(err)
 			continue
 		}
-		due := m.RecapDue != nil && !recapTargetFailed(m.RecapDue) && !recapWaiting(m.RecapDue, now)
-		if due || (m.Chars > 0 && m.RecapNotedText < m.TextRev) {
-			todo = append(todo, dueItem{id, m})
+		days[i].m = saved
+		s.later.drop(d.id) // something new is due: it does not sit out the waits of what was before
+	}
+	_, err = s.PushDayRecaps(ctx, 0)
+	failed(err)
+	var todo []dueItem
+	for _, d := range days {
+		if s.later.waiting(d.id, d.m, now) {
+			continue
+		}
+		if recapIsDue(d.m, now) || d.m.Chars > 0 && d.m.RecapNotedText < d.m.TextRev {
+			todo = append(todo, d)
 		}
 	}
 	sort.SliceStable(todo, func(i, j int) bool {
-		if (todo[i].m.RecapDue != nil) != (todo[j].m.RecapDue != nil) {
-			return todo[i].m.RecapDue != nil
+		if a, b := recapIsDue(todo[i].m, now), recapIsDue(todo[j].m, now); a != b {
+			return a
 		}
 		return todo[i].m.StartedAt.After(todo[j].m.StartedAt)
 	})
-	n := 0
+	n, worked := 0, 0
 	for _, d := range todo {
-		if n >= max || ctx.Err() != nil {
+		if worked >= max || ctx.Err() != nil {
 			break
 		}
-		if _, err := s.runDayRecap(ctx, d.id); err != nil {
-			if isModelOutage(err) {
-				return n, nil
-			}
-			return n, err
+		res, called, err := s.runDay(ctx, d.id)
+		if called {
+			worked++
 		}
-		n++
+		if res != nil {
+			n++
+		}
+		if isModelOutage(err) {
+			return n, nil
+		}
+		if !errors.Is(err, errDayChanged) {
+			failed(err)
+		}
 	}
-	return n, nil
+	return n, first
+}
+
+func recapIsDue(m *Meta, now time.Time) bool {
+	return m.RecapDue != nil && !recapTargetFailed(m.RecapDue) && !recapWaiting(m.RecapDue, now)
 }
 
 // AskDayRecap arms and immediately writes a day recap (manual ask). Silent
@@ -103,45 +146,14 @@ func (s *Service) AskDayRecap(ctx context.Context, id string, silent bool) (*Day
 	if err != nil {
 		return nil, err
 	}
-	now := s.clock()
-	if _, err := s.commit(ctx, "", func(attempt int) (kbdoc.Commit, error) {
-		cur, curRev, exists, rerr := s.loadMeta(ctx, did)
-		if rerr != nil {
-			return kbdoc.Commit{}, rerr
-		}
-		if !exists {
-			return kbdoc.Commit{}, ErrNotFound
-		}
-		if cur.Trimmed() {
-			return kbdoc.Commit{}, ErrTranscriptExpired
-		}
-		if cur.Kind != KindDay {
-			return kbdoc.Commit{}, errors.New("not an all-day recording")
-		}
-		if cur.Chars == 0 {
-			return kbdoc.Commit{}, ErrRecordingIncomplete
-		}
-		targetSilent := silent && (cur.RecapDue == nil || cur.RecapDue.Silent)
-		cur.RecapAsks++
-		cur.RecapTargets++
-		cur.RecapDue = &RecapTarget{
-			N: cur.RecapTargets, Reason: "asked", Base: cur.Base, Revision: cur.Revision,
-			To: coverageTo(cur), At: now, Silent: targetSilent,
-		}
-		planRecap(cur)
-		rawMeta, err := encodeMeta(cur)
-		if err != nil {
-			return kbdoc.Commit{}, err
-		}
-		return kbdoc.Commit{
-			DomainID:     did,
-			BaseRevision: curRev,
-			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: rawMeta}},
-		}, nil
-	}); err != nil {
+	if err := s.armDayRecap(ctx, id, silent); err != nil {
 		return nil, err
 	}
-	return s.runDayRecap(ctx, did)
+	res, _, err := s.runDay(ctx, did)
+	if err == nil && res == nil {
+		return nil, ErrRecordingIncomplete // an hour the model could not read yet: the round goes on with it
+	}
+	return res, err
 }
 
 // RecapTarget is the meta.json due marker (same fields as the wire mirror).
@@ -179,123 +191,283 @@ func planRecap(m *Meta) {
 	}
 }
 
-func (s *Service) runDayRecap(ctx context.Context, did kbdoc.DomainID) (*dayRecapResult, error) {
+// runDay reads the finished hours of an all-day recording that have no notes yet, and writes its recap when one is due:
+// one more call over the notes of the hours, the one in progress read as well then. called: the model was asked.
+func (s *Service) runDay(ctx context.Context, did kbdoc.DomainID) (res *dayRecapResult, called bool, err error) {
 	m, _, exists, err := s.loadMeta(ctx, did)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !exists {
-		return nil, ErrNotFound
+		return nil, false, ErrNotFound
 	}
 	if m.Kind != KindDay {
-		return nil, errors.New("not an all-day recording")
+		return nil, false, errors.New("not an all-day recording")
 	}
 	if m.Trimmed() {
-		return nil, ErrTranscriptExpired
+		return nil, false, ErrTranscriptExpired
 	}
 	segRaw, err := s.loadPart(ctx, did, kbdoc.DocSegments)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var segs []matwire.RecordingSegment
 	if len(segRaw) > 0 {
 		if err := json.Unmarshal(segRaw, &segs); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 
-	zone := s.zoneFor(m)
-	lang := langCode(m.Language)
+	now, zone := s.clock(), s.zoneFor(m)
+	lang := langCode(s.languageOf(m))
 	start := m.StartedAt
-	hasCoverage := m.Coverage != nil
-	baseTo := coverageTo(m)
-	lines, to := recapalgo.RecapLines(toRecapSegments(segs), baseTo, hasCoverage)
-	if len(lines) == 0 {
-		return nil, ErrRecordingIncomplete
-	}
+	target, due := m.RecapDue, recapIsDue(m, now)
+	lines, to := recapalgo.RecapLines(toRecapSegments(segs), coverageTo(m), m.Coverage != nil)
 	gaps := recapCoverageGaps(m)
-	chunks := recapalgo.DayChunks(lines, start, zone, to, gaps)
+	held := recapalgo.PendingGaps(gaps, m.Coverage != nil && !m.Complete && now.Before(s.dayCutoff(m)))
+	chunks := recapalgo.DayChunks(lines, start, zone, to, held)
 	selected, partial := recapalgo.SelectChunks(chunks)
+	notes, _, err := s.readDayNotes(ctx, did)
+	if err != nil {
+		return nil, false, err
+	}
+	if notes.Base != m.Base && len(notes.Chunks) > 0 { // one written while the owner changed the text may still quote it
+		if notes, err = s.changeDayNotes(ctx, did, m.Base, chunks, func(*recapalgo.Notes) {}); err != nil {
+			return nil, false, err
+		}
+	}
+	if len(lines) == 0 {
+		if due { // no text to recap: none
+			err = s.changeTarget(ctx, did, target, func(cur *Meta) { cur.RecapDue = nil })
+		}
+		return nil, false, err
+	}
 
-	owner := swprompt.Owner{Owner: s.ownerNameOrDefault(), Language: languagePromptName(m.Language)}
+	owner := swprompt.Owner{Owner: s.ownerNameOrDefault(), Language: languagePromptName(s.languageOf(m))}
 	day := swprompt.Day{
 		Pinned: m.Tagging.Pinned, Title: m.Title, Day: m.Day,
-		Weekday: weekdayZH[start.In(zone).Weekday()], Zone: m.TZ, Language: m.Language,
-		Part: m.Part,
+		Zone: zone.String(), Language: m.Language,
+	}
+	if d, err := time.Parse(time.DateOnly, m.Day); err == nil {
+		day.Weekday = weekdayZH[d.Weekday()]
+	}
+	if m.Part > 1 {
+		day.Part = m.Part
+	}
+	settled := true // every finished hour has its notes, or was given up
+	for _, c := range selected {
+		note := notes.Chunk(c.Hash)
+		switch {
+		case !c.Finished && !due: // the hour in progress: read only for a recap
+			continue
+		case note != nil && (note.Noted || note.GaveUp(m.Base, sUnusableTries, sTimeoutTries)):
+			continue
+		case note.Waiting(m.Base, now):
+			settled = false
+			continue
+		}
+		called = true
+		from, toClock := chunkClocks(c, start, zone)
+		var made recapalgo.ChunkNote
+		err := s.askPart(ctx, did, PurposeCompress, swprompt.DaySystem(owner), swprompt.DayUser(swprompt.DayInput{
+			Day: day, From: from, To: toClock, Transcript: recapalgo.RenderDayLines(c.Lines, start, zone),
+		}), recapNoteTokens, func(raw []byte) error {
+			ans, err := decodeRecapAnswer(raw)
+			made = recapalgo.ChunkNotes(ans, c)
+			return err
+		})
+		timedOut := false
+		switch {
+		case err == nil:
+		case isModelOutage(err) || errors.Is(err, context.Canceled) || errors.Is(err, ErrModelFailed):
+			s.waitForModel(did, m, notes, err)
+			return nil, called, err
+		default: // the model read this hour and failed on it: counted for the hour
+			settled = false
+			_, timedOut = classifyMinutesError(err)
+			made = recapalgo.ChunkNote{Hash: c.Hash, FromN: c.Lines[0].N, ToN: c.Lines[len(c.Lines)-1].N, Base: m.Base}
+			made.Fails, made.Timeouts = note.Tries(m.Base)
+			if note != nil && note.Base == m.Base {
+				made.RetryAt = note.RetryAt
+			}
+			if timedOut {
+				made.Timeouts++
+				made.RetryAt = now.Add(minutesRetryBackoff(made.Timeouts)).UTC()
+			} else {
+				made.Fails++
+			}
+		}
+		if notes, err = s.changeDayNotes(ctx, did, m.Base, chunks, func(n *recapalgo.Notes) {
+			if old := n.Chunk(c.Hash); old != nil {
+				*old = made
+				return
+			}
+			n.Chunks = append(n.Chunks, made)
+		}); errors.Is(err, errDayChanged) {
+			s.parts.drop(did)
+			return nil, called, err
+		} else if err != nil {
+			s.tryLater(did, m, "", nil, err) // the answer is kept: it is only stored again
+			return nil, called, err
+		}
+		s.parts.drop(did)    // they are stored
+		if timedOut && due { // slow, not wrong: the recap waits with the hour, and it counts against both
+			return nil, called, s.recapFailed(ctx, did, target, true, ErrModelTimeout)
+		}
+	}
+	if settled && m.RecapNotedText < m.TextRev {
+		if _, err := s.changeDayNotes(ctx, did, m.Base, chunks, func(*recapalgo.Notes) {}); err != nil { // those of the hours it has now
+			return nil, called, err
+		}
+		if err := s.changeTarget(ctx, did, nil, func(cur *Meta) {
+			if cur.Base == m.Base {
+				cur.RecapNotedText = max(cur.RecapNotedText, m.TextRev)
+			}
+		}); err != nil {
+			return nil, called, err
+		}
+	}
+	if !due {
+		return nil, called, nil
 	}
 
-	// Chunk notes, kept in memory for this run (the intermediate notes book is
-	// a host-owned runtime cache; the durable result is recap.json).
-	noteParts := make([]recapalgo.NotePart, 0, len(selected))
-	noted := map[int]bool{}
-	for i, ch := range selected {
-		from, toClock := chunkClocks(ch, start, zone)
-		user := swprompt.DayInput{
-			Day: day, From: from, To: toClock,
-			Transcript: recapalgo.RenderDayLines(ch.Lines, start, zone),
+	// The recap is made of every hour's notes: one that still waits holds it back, one given up is left out.
+	var read []recapalgo.Line
+	var kept []recapalgo.ChunkNote
+	for _, c := range selected {
+		note := notes.Chunk(c.Hash)
+		switch {
+		case note != nil && note.Noted:
+			read, kept = append(read, c.Lines...), append(kept, *note)
+		case note != nil && note.GaveUp(m.Base, sUnusableTries, sTimeoutTries):
+			partial = true
+		default:
+			return nil, called, nil
 		}
-		raw, err := s.completeJSON(ctx, PurposeCompress, swprompt.DaySystem(owner), swprompt.DayUser(user), recapNoteTokens)
-		if err != nil {
-			return s.recordRecapFailure(ctx, did, err)
-		}
-		ans, err := decodeRecapAnswer(raw)
-		if err != nil {
-			return s.recordRecapFailure(ctx, did, err)
-		}
-		cn := recapalgo.ChunkNotes(ans, ch)
-		noteParts = append(noteParts, recapalgo.NotesForDay(cn, recapNotePoints, recapNoteActions))
-		for _, l := range ch.Lines {
-			noted[l.N] = true
-		}
-		_ = i
 	}
-
+	if len(kept) == 0 {
+		return nil, called, s.recapFailed(ctx, did, target, false, ErrModelNoObject)
+	}
 	meetings := []recapalgo.Meeting{}
 	if s.meetings != nil {
 		if ms, err := s.meetings(ctx, m, zone); err == nil {
 			meetings = ms
 		}
 	}
-
-	mergeChunks := make([]swprompt.DayChunk, 0, len(noteParts))
-	for i, np := range noteParts {
-		c := selected[i]
-		from, toClock := chunkClocks(c, start, zone)
-		dc := swprompt.DayChunk{From: from, To: toClock, Summary: np.Summary}
-		for _, e := range np.Entries {
+	points, actions := max(3, recapMergePoints/len(kept)), max(2, recapMergeActions/len(kept))
+	noted, bounds := map[int]bool{}, map[int]bool{} // lines the notes' items cite, and their entries' spans
+	mergeIn := swprompt.DayMergeInput{Day: day, Meetings: promptMeetings(meetings), Partial: partial}
+	for _, note := range kept {
+		part := recapalgo.NotesForDay(note, points, actions)
+		from, toClock := chunkClocks(recapalgo.FindChunk(selected, note.Hash), start, zone)
+		dc := swprompt.DayChunk{From: from, To: toClock, Summary: part.Summary}
+		for _, e := range part.Entries {
+			bounds[e.FromLine], bounds[e.ToLine] = true, true
 			de := swprompt.DayEntry{FromLine: e.FromLine, ToLine: e.ToLine, Kind: string(e.Kind), Title: e.Title}
 			for _, p := range e.Points {
+				noted[p.Line] = true
 				de.Points = append(de.Points, swprompt.Note{Line: p.Line, Text: p.Text, Who: p.Who})
 			}
 			dc.Entries = append(dc.Entries, de)
 		}
-		for _, a := range np.Actions {
+		for _, a := range part.Actions {
+			noted[a.Line] = true
 			dc.Actions = append(dc.Actions, swprompt.Note{Line: a.Line, Text: a.Text, Who: a.Who, By: a.By, DueDate: a.DueDate})
 		}
-		mergeChunks = append(mergeChunks, dc)
+		mergeIn.Chunks = append(mergeIn.Chunks, dc)
 	}
-	mergeIn := swprompt.DayMergeInput{
-		Day: day, Meetings: promptMeetings(meetings), Chunks: mergeChunks, Partial: partial,
-	}
-	mergeRaw, err := s.completeJSON(ctx, PurposeCompress, swprompt.DayMergeSystem(owner), swprompt.DayMergeUser(mergeIn), recapMergeTokens)
-	if err != nil {
-		return s.recordRecapFailure(ctx, did, err)
-	}
-	mergeAns, err := decodeRecapAnswer(mergeRaw)
-	if err != nil {
-		return s.recordRecapFailure(ctx, did, err)
-	}
-
-	rc, err := recapalgo.BuildDayRecap(recapalgo.BuildInput{
-		Day: m.Day, StartedAt: start, CoverageGaps: gaps, CoverTo: to,
-		Answer: mergeAns, Read: lines, Noted: noted, Bounds: map[int]bool{}, Meetings: meetings,
-	})
-	if err != nil {
-		return s.recordRecapFailure(ctx, did, err)
+	called = true
+	var rc *recapalgo.Recap
+	if err := s.askPart(ctx, did, PurposeCompress, swprompt.DayMergeSystem(owner), swprompt.DayMergeUser(mergeIn), recapMergeTokens, func(raw []byte) error {
+		ans, err := decodeRecapAnswer(raw)
+		if err != nil {
+			return err
+		}
+		rc, err = recapalgo.BuildDayRecap(recapalgo.BuildInput{
+			Day: m.Day, StartedAt: start, CoverageGaps: gaps, CoverTo: recapalgo.FindChunk(selected, kept[len(kept)-1].Hash).End,
+			Answer: ans, Read: read, Noted: noted, Bounds: bounds, Meetings: meetings,
+		})
+		return err
+	}); err != nil {
+		if isModelOutage(err) || errors.Is(err, context.Canceled) || errors.Is(err, ErrModelFailed) {
+			s.waitForModel(did, m, notes, err)
+			return nil, called, err
+		}
+		_, timedOut := classifyMinutesError(err)
+		return nil, called, s.recapFailed(ctx, did, target, timedOut, err)
 	}
 	rc.Partial = partial
-	final := m.Complete
-	rc.Final = final
+	finalReason := ""
+	switch {
+	case m.Complete:
+		finalReason = dueComplete
+	case target.Reason == dueCutoff || !now.Before(s.dayCutoff(m)):
+		finalReason = dueCutoff
+	}
+	rc.Final = finalReason != ""
+	if _, err := s.changeDayNotes(ctx, did, m.Base, chunks, func(*recapalgo.Notes) {}); err != nil {
+		s.tryLater(did, m, "", nil, err)
+		return nil, called, err
+	}
+	res, err = s.storeDayRecap(ctx, did, m, target, rc, finalReason, lang, now)
+	return res, called, err
+}
+
+// waitForModel has recording id wait longer each time after a call that failed without a reason; hours that got their
+// notes since the last one start the waits over.
+func (s *Service) waitForModel(id kbdoc.DomainID, m *Meta, notes recapalgo.Notes, err error) {
+	if !errors.Is(err, ErrModelFailed) {
+		return
+	}
+	noted := 0
+	for _, c := range notes.Chunks {
+		if c.Noted {
+			noted++
+		}
+	}
+	s.later.put(id, m, "", nil, err, s.clock(), noted)
+}
+
+// changeTarget changes recording id's meta with fn, for target only while that is still the one due (nil: always).
+func (s *Service) changeTarget(ctx context.Context, id kbdoc.DomainID, target *RecapTarget, fn func(*Meta)) error {
+	_, err := s.commitMeta(ctx, id, func(cur *Meta) {
+		if target == nil || cur.RecapDue != nil && cur.RecapDue.N == target.N {
+			fn(cur)
+			planRecap(cur)
+		}
+	})
+	return err
+}
+
+// recapFailed counts a try of target that the model failed on, and returns cause. After three answers nothing could be
+// read from, or four that did not come in time, the recap has failed; the page says so, no notice does.
+func (s *Service) recapFailed(ctx context.Context, id kbdoc.DomainID, target *RecapTarget, timedOut bool, cause error) error {
+	now := s.clock()
+	if err := s.changeTarget(ctx, id, target, func(cur *Meta) {
+		due := *cur.RecapDue
+		if timedOut {
+			due.Timeouts++
+			due.RetryAt = now.Add(minutesRetryBackoff(due.Timeouts)).UTC()
+		} else {
+			due.Fails++
+		}
+		cur.RecapDue = &due
+	}); err != nil {
+		if m, _, exists, lerr := s.loadMeta(ctx, id); lerr == nil && exists {
+			s.tryLater(id, m, "", nil, err) // it could not be counted, so it waits: the call was paid for
+		}
+		return err
+	}
+	return cause
+}
+
+// storeDayRecap stores rc, made from m for target, with the day's notice when it is due with it, and sends that.
+func (s *Service) storeDayRecap(ctx context.Context, did kbdoc.DomainID, m *Meta, target *RecapTarget, rc *recapalgo.Recap, finalReason, lang string, now time.Time) (*dayRecapResult, error) {
+	start, zone, final := m.StartedAt, s.zoneFor(m), rc.Final
+	others, err := s.otherPushes(ctx, did, m.Day)
+	if err != nil {
+		return nil, err
+	}
 
 	clock := func(sec float64) string {
 		return start.Add(time.Duration(sec * float64(time.Second))).In(zone).Format("15:04")
@@ -305,6 +477,7 @@ func (s *Service) runDayRecap(ctx context.Context, did kbdoc.DomainID) (*dayReca
 	// Version carry-forward.
 	var oldDoc *recapDoc
 	if raw, err := s.loadPart(ctx, did, kbdoc.DocRecap); err != nil {
+		s.tryLater(did, m, "", nil, err)
 		return nil, err
 	} else if len(raw) > 0 {
 		var old recapDoc
@@ -329,8 +502,6 @@ func (s *Service) runDayRecap(ctx context.Context, did kbdoc.DomainID) (*dayReca
 	}
 
 	var doc *recapDoc
-	var silent bool
-	var waitPush bool
 	_, err = s.commit(ctx, "", func(attempt int) (kbdoc.Commit, error) {
 		cur, curRev, exists, rerr := s.loadMeta(ctx, did)
 		if rerr != nil {
@@ -342,27 +513,28 @@ func (s *Service) runDayRecap(ctx context.Context, did kbdoc.DomainID) (*dayReca
 		if cur.Trimmed() {
 			return kbdoc.Commit{}, ErrTranscriptExpired
 		}
-		silent = cur.RecapDue != nil && cur.RecapDue.Silent
-		waitPush = cur.RecapWait
+		if cur.Base != m.Base {
+			return kbdoc.Commit{}, errDayChanged
+		}
 		nextVersion := max(version, cur.RecapVersion+1)
 		rcCopy := *rc
 		rcCopy.Actions = append([]recapalgo.Action(nil), rc.Actions...)
 		keepRecapTodos(&rcCopy, cur)
-		attemptDoc := toRecapDoc(&rcCopy, markdown, nextVersion, cur.Revision, generatedAt, lang, final)
+		attemptDoc := toRecapDoc(&rcCopy, markdown, nextVersion, m.Revision, generatedAt, lang, finalReason)
 		docRaw, err := encodeDoc(attemptDoc)
 		if err != nil {
 			return kbdoc.Commit{}, err
 		}
 		doc = attemptDoc
+		s.pushWithRecap(cur, target, final, now, others) // before the version says that the day has a recap
 		cur.RecapVersion = nextVersion
-		cur.RecapRev = cur.Revision
+		cur.RecapRev = m.Revision
 		cur.RecapText = m.TextRev
-		if cur.RecapNotedText < m.TextRev {
-			cur.RecapNotedText = m.TextRev
-		}
 		cur.RecapFinal = final
-		cur.RecapState = stateReady
-		cur.RecapDue = nil
+		if cur.RecapDue != nil && cur.RecapDue.N == target.N {
+			cur.RecapDue = nil // else another became due meanwhile
+		}
+		planRecap(cur)
 		if final && cur.RecapFinalAt.IsZero() {
 			cur.RecapFinalAt = generatedAt
 		}
@@ -387,20 +559,13 @@ func (s *Service) runDayRecap(ctx context.Context, did kbdoc.DomainID) (*dayReca
 		}, nil
 	})
 	if err != nil {
+		s.tryLater(did, m, "", nil, err)
 		return nil, err
 	}
+	s.later.drop(did)
+	s.parts.drop(did)
 
-	// Arm delivery to channels not yet receipted unless this run served a silent
-	// historical refresh without an already-waiting evening push.
-	if (!silent || waitPush) && len(s.pushChannels) > 0 {
-		if err := s.armRecapPush(ctx, did); err != nil {
-			return nil, err
-		}
-		if _, err := s.PushDayRecaps(ctx, 1); err != nil {
-			// Push failures are retried by the next round; generation itself succeeded.
-			return &dayRecapResult{ID: did, Version: doc.Version, Final: final, Recap: doc}, nil
-		}
-	}
+	_, _ = s.PushDayRecaps(ctx, 0) // one that fails is sent again by a later round
 	return &dayRecapResult{ID: did, Version: doc.Version, Final: final, Recap: doc}, nil
 }
 
@@ -409,6 +574,9 @@ const (
 	recapMergeTokens = 8000
 	recapNotePoints  = 20
 	recapNoteActions = 12
+
+	recapMergePoints  = 300 // what the last call reads of all the hours' notes
+	recapMergeActions = 100
 )
 
 func recapCoverageGaps(m *Meta) []recapalgo.Gap {
@@ -431,9 +599,7 @@ func toRecapSegments(in []matwire.RecordingSegment) []recapalgo.Segment {
 }
 
 func chunkClocks(c recapalgo.Chunk, start time.Time, zone *time.Location) (string, string) {
-	from := c.Hour.In(zone).Format("15:04")
-	to := start.Add(time.Duration(c.End * float64(time.Second))).In(zone).Format("15:04")
-	return from, to
+	return recapalgo.RecapClock(start, c.Lines[0].At, zone), recapalgo.RecapClock(start, c.Lines[len(c.Lines)-1].At, zone)
 }
 
 func promptMeetings(in []recapalgo.Meeting) []swprompt.DayMeeting {
@@ -446,16 +612,11 @@ func promptMeetings(in []recapalgo.Meeting) []swprompt.DayMeeting {
 	return out
 }
 
-func toRecapDoc(rc *recapalgo.Recap, markdown string, version int, revision int64, at time.Time, lang string, final bool) *recapDoc {
+func toRecapDoc(rc *recapalgo.Recap, markdown string, version int, revision int64, at time.Time, lang, finalReason string) *recapDoc {
 	d := &recapDoc{
 		Version: version, Revision: revision, GeneratedAt: at, Day: rc.Day,
-		Covers: recapSpan{From: rc.Covers.From, To: rc.Covers.To}, Final: final,
+		Covers: recapSpan{From: rc.Covers.From, To: rc.Covers.To}, Final: finalReason != "", FinalReason: finalReason,
 		Summary: rc.Summary, Partial: rc.Partial, Language: lang, Markdown: markdown,
-	}
-	if final {
-		d.FinalReason = "complete"
-	} else {
-		d.FinalReason = "cutoff"
 	}
 	for _, g := range rc.Gaps {
 		d.Gaps = append(d.Gaps, recapGap{From: g.From, To: g.To, Reason: string(g.Reason)})
@@ -495,71 +656,25 @@ func containsString(list []string, want string) bool {
 	return false
 }
 
-func (s *Service) ownerNameOrDefault() string {
-	if s.ownerName != "" {
-		return s.ownerName
-	}
-	return "档案主人"
-}
+func (s *Service) ownerNameOrDefault() string { return s.owner().Name }
 
-func (s *Service) recordRecapFailure(ctx context.Context, did kbdoc.DomainID, err error) (*dayRecapResult, error) {
-	if isModelOutage(err) || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-		return nil, err
+// otherPushes is what the other recordings of day say of its notice.
+func (s *Service) otherPushes(ctx context.Context, id kbdoc.DomainID, day string) (dayPush, error) {
+	ids, err := s.listRecordingIDs(ctx)
+	if err != nil {
+		return dayPush{}, err
 	}
-	now := s.clock()
-	reason, timeout := classifyMinutesError(err)
-	becameFailed := false
-	_, commitErr := s.commitMeta(ctx, did, func(cur *Meta) {
-		if cur.RecapDue == nil || cur.RecapDue.Base != cur.Base {
-			silent := cur.RecapDue != nil && cur.RecapDue.Silent
-			cur.RecapTargets++
-			cur.RecapDue = &RecapTarget{
-				N: cur.RecapTargets, Reason: "asked", Base: cur.Base,
-				Revision: cur.Revision, To: coverageTo(cur), At: now, Silent: silent,
-			}
-		} else if cur.RecapDue.Revision < cur.Revision {
-			cur.RecapDue.Revision = cur.Revision
-			cur.RecapDue.To = coverageTo(cur)
+	var days []dueItem
+	for _, other := range ids {
+		m, _, exists, err := s.loadMeta(ctx, other)
+		if err != nil {
+			return dayPush{}, err
 		}
-		prev := cur.RecapState
-		cur.RecapDue.RetryAt = time.Time{}
-		if timeout {
-			cur.RecapDue.Timeouts++
-			cur.RecapDue.RetryAt = now.Add(minutesRetryBackoff(cur.RecapDue.Timeouts))
-		} else {
-			cur.RecapDue.Fails++
-		}
-		planRecap(cur)
-		becameFailed = prev != stateFailed && cur.RecapState == stateFailed
-	})
-	if commitErr != nil {
-		return nil, commitErr
-	}
-	if becameFailed && s.notify.OnMinutesFailed != nil {
-		if m, _, _, lerr := s.loadMeta(ctx, did); lerr == nil {
-			s.notify.OnMinutesFailed(ctx, MinutesFailedEvent{ID: did, Revision: m.Revision, Reason: reason})
+		if exists && m.Kind == KindDay {
+			days = append(days, dueItem{other, m})
 		}
 	}
-	return nil, err
-}
-
-// armRecapPush marks the recap due for delivery if channels remain.
-func (s *Service) armRecapPush(ctx context.Context, did kbdoc.DomainID) error {
-	_, err := s.commitMeta(ctx, did, func(m *Meta) {
-		pending := s.pendingChannels(m)
-		if len(pending) == 0 {
-			m.RecapPush = false
-			m.RecapPushed = true
-			return
-		}
-		m.RecapPush = true
-		m.RecapWait = false
-		if m.RecapPushSince.IsZero() {
-			m.RecapPushSince = s.clock().UTC()
-		}
-		m.RecapPushAt = s.clock().UTC()
-	})
-	return err
+	return dayPushOf(days, id, day), nil
 }
 
 // pendingChannels returns configured channels not yet in the persistent receipt.
@@ -573,8 +688,9 @@ func (s *Service) pendingChannels(m *Meta) []string {
 	return out
 }
 
-// PushDayRecaps delivers due recaps to the notifier, advancing the persistent
-// RecapPushTook receipt incrementally and keeping failed channels for retry.
+// PushDayRecaps tells the notices that are due, the one waiting longest first, at most max of them (0: all) and
+// starting no more once a minute went by. The channels that took one are kept with it, so a later try goes only to the
+// others; one still not taken by all a day after it became due is given up.
 func (s *Service) PushDayRecaps(ctx context.Context, max int) (int, error) {
 	if s.notify.OnDayRecapWritten == nil || len(s.pushChannels) == 0 {
 		return 0, nil
@@ -583,70 +699,66 @@ func (s *Service) PushDayRecaps(ctx context.Context, max int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	now := s.clock()
-	n := 0
+	start := s.clock()
+	var todo []dueItem
 	for _, id := range ids {
-		if n >= max {
-			break
-		}
 		m, _, exists, err := s.loadMeta(ctx, id)
 		if err != nil {
-			return n, err
+			return 0, err
 		}
-		if !exists || m.Kind != KindDay || !m.RecapPush {
-			continue
-		}
-		if !m.RecapPushAt.IsZero() && m.RecapPushAt.After(now) {
-			continue
-		}
-		raw, err := s.loadPart(ctx, id, kbdoc.DocRecap)
-		if err != nil {
-			return n, err
-		}
-		if len(raw) == 0 {
-			continue
-		}
-		var rc recapDoc
-		if err := json.Unmarshal(raw, &rc); err != nil {
-			return n, err
-		}
-		pending := s.pendingChannels(m)
-		took, pushErr := s.notify.OnDayRecapWritten(ctx, DayRecapWrittenEvent{
-			ID: id, Revision: m.Revision, Version: rc.Version, PendingChannels: pending,
-		})
-		// Merge the channels that accepted even when the call returned an
-		// error: successful destinations are never pushed twice.
-		merged := recapalgo.TookPush(m.RecapPushTook, took)
-		_, commitErr := s.commitMeta(ctx, id, func(cur *Meta) {
-			cur.RecapPushTook = merged
-			if pushErr != nil {
-				cur.RecapPushTries++
-				wait := time.Minute << min(cur.RecapPushTries-1, 4)
-				cur.RecapPushAt = s.clock().Add(wait).UTC()
-				return
-			}
-			if len(s.pendingChannels(cur)) == 0 {
-				cur.RecapPush = false
-				cur.RecapPushed = true
-				cur.RecapPushTries = 0
-				cur.RecapPushAt = time.Time{}
-				cur.RecapPushSince = time.Time{}
-			} else {
-				// The callback reported success but not all channels took it;
-				// retry the remainder shortly.
-				cur.RecapPushTries++
-				cur.RecapPushAt = s.clock().Add(time.Minute).UTC()
-			}
-		})
-		if commitErr != nil {
-			return n, commitErr
-		}
-		n++
-		if pushErr != nil {
-			// Partial delivery is durable; continue with other records but
-			// the failed channels retry on a later round.
-			continue
+		if exists && m.Kind == KindDay && m.RecapPush && !m.RecapPushAt.After(start) {
+			todo = append(todo, dueItem{id, m})
 		}
 	}
-	return n, nil
+	sort.SliceStable(todo, func(i, j int) bool { return todo[i].m.RecapPushAt.Before(todo[j].m.RecapPushAt) })
+	n := 0
+	var first error
+	for _, d := range todo {
+		if max > 0 && n >= max || ctx.Err() != nil || s.clock().Sub(start) >= dayPushBudget {
+			break
+		}
+		if err := s.pushDayRecap(ctx, d.id, d.m); err != nil {
+			first = cmp.Or(first, err)
+			continue
+		}
+		n++
+	}
+	return n, first
+}
+
+func (s *Service) pushDayRecap(ctx context.Context, id kbdoc.DomainID, m *Meta) error {
+	raw, err := s.loadPart(ctx, id, kbdoc.DocRecap)
+	if err != nil {
+		return err
+	}
+	var rc recapDoc
+	readable := len(raw) > 0 && json.Unmarshal(raw, &rc) == nil
+	var took []string
+	var pushErr error
+	if readable {
+		took, pushErr = s.notify.OnDayRecapWritten(ctx, DayRecapWrittenEvent{
+			ID: id, Revision: m.Revision, Version: rc.Version, PendingChannels: s.pendingChannels(m),
+		})
+	}
+	now := s.clock() // the wait is from the end of the call
+	_, err = s.commitMeta(ctx, id, func(cur *Meta) {
+		cur.RecapPushTook = recapalgo.TookPush(cur.RecapPushTook, took)
+		if cur.RecapPushSince.IsZero() {
+			cur.RecapPushSince = now.UTC()
+		}
+		switch {
+		case !readable: // the recap is gone meanwhile: another part of the day may be told
+			cur.RecapPush = false
+		case pushErr == nil && len(s.pendingChannels(cur)) == 0:
+			cur.RecapPush, cur.RecapPushed = false, true
+		case now.Sub(cur.RecapPushSince) >= dayPushGiveUp:
+			cur.RecapPush, cur.RecapPushed, cur.RecapPushFailed = false, true, true
+		default:
+			cur.RecapPushTries++
+			cur.RecapPushAt = now.Add(time.Minute << min(cur.RecapPushTries-1, 4)).UTC()
+			return
+		}
+		cur.RecapPushTries, cur.RecapPushAt, cur.RecapPushSince = 0, time.Time{}, time.Time{}
+	})
+	return err
 }

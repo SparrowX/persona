@@ -15,13 +15,14 @@ import { Button, copyText, cx, EASE, IconButton } from "../../ui/atoms";
 import { dataSaverEnabled } from "../../lib/lazy-page";
 import { loadSideQuestionTabs } from "../../lib/side-chat";
 import { preloadSideQuestionPanels } from "../../lib/panel";
-import { copySelection } from "../../lib/selection-snapshot";
+import { copySelection as copySelectionText } from "../../lib/selection-snapshot";
 import { AttachmentTray } from "../../ui/AttachmentTray";
 import { Icon } from "../../ui/icons";
 import { NumberDot } from "./CommentNumber";
 import { resolveSelectionToolbarPlacements, SELECTION_SAVE_ENTRY, selectionMenuEntries, type SelectionMenuEntryID, type SelectionToolbarEntryID } from "./selection-toolbar-placements";
 import { SelectionMenu, type SelectionMenuRow } from "../shell/chat/SelectionMenu";
 import { t } from "../../i18n";
+import { countUse } from "../../lib/ui-placement-activation";
 
 export interface CommentBarAnchor {
   /** Preferred left/right x coordinate in viewport pixels. */
@@ -269,8 +270,8 @@ export function CommentBar({
   shortcutHint,
   selectionText,
   selectionRange,
-  onSideQuestion,
-  onShareImage,
+  onSideQuestion: rawOnSideQuestion,
+  onShareImage: rawOnShareImage,
   onTranslateSelection,
   portal,
   menuAt,
@@ -350,6 +351,7 @@ export function CommentBar({
   const preview = showSelectionActions ? translation : undefined;
   const startTranslation = async () => {
     if (!onTranslateSelection) return;
+    countUse("core/message.selection-translate", menuOpenRef.current);
     const request = Symbol();
     translationRequest.current = request;
     const isCurrent = () => translationRequest.current === request;
@@ -373,6 +375,18 @@ export function CommentBar({
   const viewportHeight = useSyncExternalStore(subscribeResize, getViewportHeight, () => 800);
   const narrow = isPhone || isTouch || viewportWidth <= 639;
   const selectionPlacements = useMessageActions(resolveSelectionToolbarPlacements, isPhone || viewportWidth <= 639);
+  const copySelection = (text: string, range?: Range | null) => {
+    countUse("core/message.selection-copy", menuOpenRef.current);
+    return copySelectionText(text, range ?? undefined);
+  };
+  const onShareImage = rawOnShareImage && (() => {
+    countUse("core/message.selection-share", menuOpenRef.current);
+    rawOnShareImage();
+  });
+  const onSideQuestion = rawOnSideQuestion && (() => {
+    countUse("core/message.selection-ask-on-side", menuOpenRef.current);
+    rawOnSideQuestion();
+  });
   const mobileDocked = narrow;
   const paneDocked = !narrow && !anchor;
   const docked = mobileDocked || paneDocked;
@@ -565,7 +579,7 @@ export function CommentBar({
       case "core/message.selection-ask-on-side":
         return { id, label: t("side-question.action"), icon: "sideSessions", hint: window.personaDesktop ? `${mod}E` : undefined, onSelect: () => onSideQuestion?.() };
       case "core/message.selection-add-image":
-        return { id, label: t("chat-comments.add_images"), icon: "image", onSelect: () => fileInput.current?.click() };
+        return { id, label: t("chat-comments.add_images"), icon: "image", onSelect: () => { if (fileInput.current) countUse(id, true); fileInput.current?.click(); } };
       case SELECTION_SAVE_ENTRY:
         // after the menu has given the focus back to what had it
         return { id, label: t("chat-comments.add_comment"), icon: "chat", accel: "c", onSelect: () => requestAnimationFrame(() => field.current?.focus({ preventScroll: true })) };
@@ -817,7 +831,7 @@ export function CommentBar({
                         icon="image"
                         label={t("chat-comments.add_images")}
                         className={cx(selectionText && selectionButtonClass)}
-                        onClick={() => fileInput.current?.click()}
+                        onClick={() => { if (fileInput.current) countUse(id); fileInput.current?.click(); }}
                       />
                     </span>
                   );

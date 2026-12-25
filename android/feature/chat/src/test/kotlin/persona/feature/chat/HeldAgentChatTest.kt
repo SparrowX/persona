@@ -312,8 +312,13 @@ class HeldAgentChatTest {
         rule.onNodeWithText("Studio Mac is offline. Sends when it’s back.").assertDoesNotExist()
         action(expired, "Retry").assertDoesNotExist()
         rule.runOnIdle {
-            sessions.machines.value = sessions.machines.value.map { it.copy(online = true) }
+            sessions.machines.value = sessions.machines.value.map { it.copy(online = true, engineHosts = listOf("herdr")) }
             list.value = list.value.map { it.copy(sourceKind = null, status = "offline", capabilities = SessionCapabilities(read = true, terminal = true)) }
+        }
+        rule.onNodeWithTag("chat-stopped-auto-resume-hint").assertExists()
+        action(expired, "Retry").assertDoesNotExist()
+        rule.runOnIdle {
+            sessions.machines.value = sessions.machines.value.map { it.copy(online = true, engineHosts = emptyList()) }
         }
         rule.onNodeWithTag("chat-stopped").assertExists()
         action(expired, "Retry").assertDoesNotExist()

@@ -100,6 +100,7 @@ class LarkMeetingJoinWireTest {
             "failed_no_permission",
             "failed_not_found",
             "failed_agents_not_allowed",
+            "failed_ai_summary_off",
             "cancelled",
             "upcoming",
             "upcoming_needs_grant",

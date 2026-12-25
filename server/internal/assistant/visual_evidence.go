@@ -434,7 +434,8 @@ func (s *Service) maybeRedirectTaskAcceptanceAsk(ctx context.Context, self strin
 // on Feishu decision cards, and listing tasks on Feishu batch decision cards). It fails closed on
 // track/space isolation (Health/Redact/ConfirmOutbound), store lookup errors (via todoPolicyBlocked),
 // private "Just me" turns across the ask and all bound agents/conversations, and content-level
-// exitPolicy matches (including text inside a.VisualEvidence).
+// exitPolicy matches (including the story and text inside a.VisualEvidence). The structural checks come
+// first and run live on every redraw: only infotag's successful content tags are ever reused.
 func (s *Service) askPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bool {
 	hintMachine := ""
 	if a != nil && strings.TrimSpace(a.MachineID) != "" {
@@ -482,8 +483,7 @@ func (s *Service) askPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bo
 			return true
 		}
 	}
-
-	var visualText string
+	var visualText, storyText string
 	var parts []string
 	if title := strings.TrimSpace(t.Title); title != "" {
 		parts = append(parts, title)
@@ -501,6 +501,7 @@ func (s *Service) askPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bo
 		if c := fullCostOfWaiting(a); c != "" {
 			parts = append(parts, c)
 		}
+		storyText = a.Story.PolicyText()
 		for _, o := range a.Options {
 			parts = append(parts, o.Label, o.LeadsTo)
 		}
@@ -510,7 +511,7 @@ func (s *Service) askPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bo
 		}
 	}
 	combinedText := strings.Join(parts, "\n")
-	if combinedText == "" {
+	if combinedText == "" && storyText == "" && visualText == "" {
 		return false
 	}
 
@@ -519,14 +520,15 @@ func (s *Service) askPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bo
 		sessionID = t.Supervision.Supervisor
 	}
 	checkExit := func(sid, space string) bool {
-		// Inspect visual evidence text directly first so long task notes cannot clip it past infoTagTurnText.
-		if visualText != "" {
-			if pol := s.exitPolicy(ctx, visualText, sid, space); pol.Redact || pol.ConfirmOutbound {
-				return true
+		// Inspect story and visual evidence directly so long task notes cannot clip either past infoTagTurnText.
+		// infotag.Tag already keys successful model-backed tags by text, focus, category version and model;
+		// failures are deliberately retried. No second policy cache can therefore go stale here.
+		for _, text := range []string{storyText, visualText, combinedText} {
+			if text != "" {
+				if pol := s.exitPolicy(ctx, text, sid, space); pol.Redact || pol.ConfirmOutbound {
+					return true
+				}
 			}
-		}
-		if pol := s.exitPolicy(ctx, combinedText, sid, space); pol.Redact || pol.ConfirmOutbound {
-			return true
 		}
 		return false
 	}

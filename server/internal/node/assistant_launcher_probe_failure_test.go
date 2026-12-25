@@ -18,17 +18,17 @@ import (
 
 func TestAssistantLauncherProbeFailureClosesStart(t *testing.T) {
 	t.Setenv("SHELL", "/bin/zsh")
-	for _, tc := range []struct{ name, rc, cause string }{
-		{"exit", "function probe_failure { return 23; }", "exit status 23"},
-		{"exit 127", "function probe_failure { return 127; }", "exit status 127"},
-		{"timeout", "function probe_failure { sleep 30; }", "context deadline exceeded"},
-		{"unseen", "function probe_failure { return 0; }", ""},
-		{"undefined", "", ""},
+	for _, tc := range []struct{ name, rc, cause, listed string }{
+		{"exit", "function probe_failure { return 23; }", "exit status 23", ""},
+		{"exit 127", "function probe_failure { return 127; }", "exit status 127", ""},
+		{"timeout", "function probe_failure { sleep 30; }", "context deadline exceeded", ""},
+		{"unseen", "function probe_failure { return 0; }", "", ""}, // the manager has not sent its launchers yet: this may be one
+		{"undefined", "", "", "listed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := cliTest(t)
 			n := f.n
-			n.home = os.Getenv("HOME")
+			n.home, n.managed.byID = os.Getenv("HOME"), map[string]map[string]proto.ManagedLauncher{"listed": {}}[tc.listed]
 			old := launcherProbeTimeout
 			if tc.name == "timeout" {
 				launcherProbeTimeout = 100 * time.Millisecond
@@ -41,8 +41,8 @@ func TestAssistantLauncherProbeFailureClosesStart(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "probe did not answer") || !strings.Contains(err.Error(), "probe_failure") || !strings.Contains(err.Error(), tc.cause) {
 					t.Fatalf("probe failure lost its launcher or cause: %v", err)
 				}
-				if start && tc.name == "timeout" && (refusalCode(err) != "deadline" || !strings.Contains(refusalJSON(err), `"delivered":"none","retryable":true`)) {
-					t.Fatalf("a start's probe that ran out of time is not a coded, retryable refusal: %v (%s)", err, refusalJSON(err))
+				if again := strings.Contains(refusalJSON(err), `"delivered":"none","retryable":true`); start && (again != (tc.name == "timeout" || tc.name == "unseen") || tc.name == "timeout" && refusalCode(err) != "deadline") {
+					t.Fatalf("a start's refusal says retryable=%v: %v (%s)", again, err, refusalJSON(err))
 				}
 			}
 			for _, resume := range []bool{false, true} {

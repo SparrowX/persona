@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -715,5 +717,59 @@ func TestPinValidation(t *testing.T) {
 	}
 	if _, err := New(Config{BaseURL: "https://panel.example.com", Credentials: keyMain + ":" + passMain, PinSHA256: "abcd", HTTP: http.DefaultClient}); err != nil {
 		t.Errorf("a pin with a client of one's own: %v", err)
+	}
+}
+
+type vzSpyRoundTripper struct {
+	base    http.RoundTripper
+	lastErr error
+	lastCtx context.Context
+}
+
+func (s *vzSpyRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.lastCtx = r.Context()
+	resp, err := s.base.RoundTrip(r)
+	s.lastErr = err
+	return resp, err
+}
+
+func TestVirtualizorCanceledContextAbortsWithoutWaiting(t *testing.T) {
+	var hits atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	spy := &vzSpyRoundTripper{base: srv.Client().Transport}
+	a, err := New(Config{
+		BaseURL:     srv.URL,
+		Credentials: "main=" + keyMain + ":" + passMain,
+		HTTP:        &http.Client{Transport: spy},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = a.Instance(ctx, wire.CloudInstanceRef{Account: "main", ID: "101"})
+	if err == nil {
+		t.Fatal("expected error for canceled context")
+	}
+	if !errors.Is(spy.lastErr, context.Canceled) {
+		t.Fatalf("transport err = %v, want context.Canceled", spy.lastErr)
+	}
+	if spy.lastCtx == nil || !errors.Is(spy.lastCtx.Err(), context.Canceled) {
+		t.Fatalf("request context err = %v, want context.Canceled", spy.lastCtx)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("blocking server received %d request(s), want 0", hits.Load())
 	}
 }

@@ -19,6 +19,7 @@ import {
   uIPlacementScope,
   type UIPlacementBucket,
 } from "../../../lib/ui-placements-wire";
+import { plainHTTPClipboard } from "../../../test/plain-http-clipboard";
 import { layoutHistoryStore } from "../interface-layout-history";
 import {
   LAYOUT_TRANSFER_MAX_BYTES,
@@ -268,6 +269,16 @@ describe("WorkbenchToolbar Layout Tools menu & LayoutTransferDialog", () => {
     expect(copied).not.toContain("mgr-private-99");
     expect(copied).not.toContain("internal-secret-hub");
     expect(copied).not.toContain("privateSavedPrompts");
+
+    const plain = plainHTTPClipboard();
+    try {
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="uil-export-copy-btn"]')!.click();
+      });
+      expect(plain.copied.map((text) => JSON.parse(text).schema)).toEqual([LAYOUT_TRANSFER_SCHEMA]);
+    } finally {
+      plain.restore();
+    }
 
     act(() => {
       document.querySelector<HTMLButtonElement>('[data-testid="uil-export-download-btn"]')!.click();

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -244,7 +245,7 @@ func TestAssistantEmptyRuntimeStartWaitsForFirstMessage(t *testing.T) {
 			const remainder = "The generic runtime must retain this split instruction section.\n"
 			// The remainder in both loaders' rule files, as assistant.prepare writes it: a non-Claude runtime such as dsh
 			// reads the .agents copy (#24135).
-			for runtimeDir, header := range map[string]string{".claude": "", ".agents": antigravityInstructionHeader} {
+			for runtimeDir, header := range map[string]string{".claude": "", ".agents": nodeassistant.AntigravityInstructionHeader} {
 				rules := filepath.Join(cwd, runtimeDir, "rules")
 				if err := os.MkdirAll(rules, 0o700); err != nil {
 					t.Fatal(err)

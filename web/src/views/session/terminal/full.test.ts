@@ -28,7 +28,17 @@ vi.mock("./cjk", () => ({
 }));
 
 // A stand-in for xterm: only what FullFeed touches on the way to a live view and while typing.
-const terms = vi.hoisted(() => [] as { typed: (d: string) => void; resets: number; options: Record<string, unknown> }[]);
+const terms = vi.hoisted(
+  () =>
+    [] as {
+      typed: (d: string) => void;
+      resets: number;
+      options: Record<string, unknown>;
+      writeCalls: unknown[];
+      deferCallbacks: boolean;
+      flushCallbacks: () => void;
+    }[],
+);
 
 vi.mock("./xterm", () => {
   const disposable = () => ({ dispose: () => {} });
@@ -41,6 +51,9 @@ vi.mock("./xterm", () => {
     parser = { registerCsiHandler: disposable };
     resets = 0;
     typed: (d: string) => void = () => {};
+    writeCalls: unknown[] = [];
+    deferCallbacks = false;
+    private pendingCallbacks: Array<() => void> = [];
     constructor(options: Record<string, unknown>) {
       this.options = options;
       terms.push(this);
@@ -66,8 +79,17 @@ vi.mock("./xterm", () => {
       this.rows = rows;
     }
     refresh() {}
-    write(_data: unknown, cb?: () => void) {
+    write(data: unknown, cb?: () => void) {
+      this.writeCalls.push(data);
+      if (this.deferCallbacks) {
+        if (cb) this.pendingCallbacks.push(cb);
+        return;
+      }
       cb?.();
+    }
+    flushCallbacks() {
+      const callbacks = this.pendingCallbacks.splice(0);
+      for (const cb of callbacks) cb();
     }
     paste() {}
     dispose() {}
@@ -163,6 +185,90 @@ describe("FullFeed and the hub link", () => {
     vi.advanceTimersByTime(2000);
     expect(feed.snapshot().status).toBe("connecting");
     expect(feed.snapshot().control).toBe("off");
+    feed.dispose();
+  });
+
+  it("flushes queued tail output before the end line and acknowledges nothing after herdr_end", async () => {
+    const { feed, id, term } = await liveFeed();
+    term.deferCallbacks = true;
+    const data = (text: string) => ({ id, data: btoa(text) });
+
+    deliver("herdr_data", data("tail-one")); // first batch starts parsing
+    deliver("herdr_data", data("tail-two")); // second block waits behind it
+    expect(term.writeCalls).toHaveLength(1);
+
+    deliver("herdr_end", { id });
+
+    const written = term.writeCalls.map((d) =>
+      typeof d === "string" ? d : new TextDecoder().decode(d as Uint8Array),
+    );
+    expect(written[0]).toContain("tail-one");
+    expect(written[1]).toContain("tail-two"); // queued block flushed, not dropped
+    expect(written[2]?.startsWith("\r\n\x1b[2m")).toBe(true); // end line written after the tail
+    expect(hub.sent.filter((m) => m.type === "herdr_ack")).toHaveLength(0);
+
+    // Parse callbacks that arrive after the end (in flight and flushed) must not acknowledge.
+    term.flushCallbacks();
+    vi.advanceTimersByTime(300);
+    expect(hub.sent.filter((m) => m.type === "herdr_ack")).toHaveLength(0);
+
+    // Disposing right after the end resolves leftover callbacks safely, still with no ack.
+    feed.dispose();
+    term.flushCallbacks();
+    expect(hub.sent.filter((m) => m.type === "herdr_ack")).toHaveLength(0);
+  });
+
+  it("drops queued output on reconnect cleanup and starts acknowledging the new view again", async () => {
+    const { feed, id, term } = await liveFeed();
+    term.deferCallbacks = true;
+    deliver("herdr_data", { id, data: btoa("drop-me") });
+    expect(term.writeCalls).toHaveLength(1);
+
+    // The hub link drops: checkLink resets the writer and discards the buffer.
+    hub.open = false;
+    vi.advanceTimersByTime(2000);
+    expect(feed.snapshot().status).toBe("connecting");
+    term.flushCallbacks();
+
+    // hello reopens a fresh view; data on the new epoch is acknowledged normally.
+    hub.open = true;
+    hub.sent.length = 0;
+    deliver("hello", {});
+    const next = opens()[0]!.id;
+    deliver("herdr_state", { id: next, cols: 80, rows: 24 });
+    deliver("herdr_data", { id: next, data: btoa("new") });
+    term.flushCallbacks();
+    vi.advanceTimersByTime(300);
+    const acks = hub.sent.filter((m) => m.type === "herdr_ack");
+    expect(acks.length).toBeGreaterThan(0);
+    expect(acks.at(-1)?.bytes).toBe(3);
+
+    feed.dispose();
+  });
+
+  it("reopens after herdr_end on hub hello and acknowledges the new output", async () => {
+    const { feed, id, term } = await liveFeed();
+    term.deferCallbacks = true;
+    deliver("herdr_data", { id, data: btoa("tail") });
+    deliver("herdr_end", { id });
+    term.flushCallbacks();
+    vi.advanceTimersByTime(300);
+    expect(hub.sent.filter((m) => m.type === "herdr_ack")).toHaveLength(0);
+
+    // After end the id is empty and the status is not live, so hello's reset branch is skipped;
+    // begin() opens a replacement view and the writer must accept its output.
+    hub.sent.length = 0;
+    deliver("hello", {});
+    const next = opens()[0]!.id;
+    expect(next).not.toBe(id);
+    deliver("herdr_state", { id: next, cols: 80, rows: 24 });
+    deliver("herdr_data", { id: next, data: btoa("fresh") });
+    term.flushCallbacks();
+    vi.advanceTimersByTime(300);
+    const acks = hub.sent.filter((m) => m.type === "herdr_ack");
+    expect(acks.length).toBeGreaterThan(0);
+    expect(acks.at(-1)?.bytes).toBe(5);
+
     feed.dispose();
   });
 

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -904,7 +905,7 @@ func TestSupervisorChoiceBeingSettledEndsWhateverTheOutcome(t *testing.T) {
 		s, f, todo := decisionAgentReplyService(t)
 		want := askOf(s, todo.ID).Options[1].Label
 		spokeOnBus(t, s, supervisorRef(), want, "msg-restarting")
-		failSends(f, &rpc.Error{Code: "internal", Message: "the node is restarting"})
+		failSends(f, &rpc.Error{Code: nodeproto.CodeRestarting, Message: nodeproto.CodeRestarting})
 		sent := len(workerSends(f))
 		sentNotice(s, supervisorRef(), "msg-restarting", assistantwire.ConversationDelivered)
 		failSends(f, nil)

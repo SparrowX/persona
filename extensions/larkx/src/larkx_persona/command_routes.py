@@ -1,4 +1,6 @@
 """Configuration and routing keys for custom slash commands."""
+from __future__ import annotations
+
 import json
 import re
 from dataclasses import dataclass
@@ -19,6 +21,9 @@ class CommandRoute:
     ttl_hours: int = DEFAULT_TTL_HOURS
     reset_flag: str = ""
     ack_text: str = ""
+    # Per-command override of the global agent_reply_in_thread setting. None keeps the global default;
+    # True/False force a thread/main-stream quote for this command's acknowledgement and final answer.
+    reply_in_thread: bool | None = None
 
     def request(self, text):
         if not self.reset_flag:
@@ -47,7 +52,8 @@ def _rule_fields(pairs):
 
 def _parse_route(item):
     rule = json.loads(item, object_pairs_hook=_rule_fields)
-    if not isinstance(rule, dict) or rule.keys() - {"command", "mode", "group", "ttl_hours", "reset_flag", "ack_text"}:
+    if not isinstance(rule, dict) or rule.keys() - {"command", "mode", "group", "ttl_hours", "reset_flag", "ack_text",
+                                                     "reply_in_thread"}:
         raise ValueError("expected an object with recognized rule fields")
     command = rule.get("command")
     if not isinstance(command, str) or not COMMAND_RE.fullmatch(command):
@@ -69,7 +75,11 @@ def _parse_route(item):
     if (not isinstance(ack, str) or len(ack) > 80 or len(ack.splitlines()) > 1
             or ack.strip().startswith("/") or any(ord(char) < 32 for char in ack)):
         raise ValueError("ack_text must be a single line of up to 80 characters without a slash command")
-    return CommandRoute(command.lower(), mode, rule.get("group", "").lower(), ttl, rule.get("reset_flag", ""), ack.strip())
+    reply_in_thread = rule.get("reply_in_thread")
+    if "reply_in_thread" in rule and type(reply_in_thread) is not bool:
+        raise ValueError("reply_in_thread must be a boolean")
+    return CommandRoute(command.lower(), mode, rule.get("group", "").lower(), ttl, rule.get("reset_flag", ""),
+                        ack.strip(), reply_in_thread)
 
 
 def normalize_command_threads(values, agent_prefix):

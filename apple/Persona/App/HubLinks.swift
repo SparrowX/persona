@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 import PersonaModuleAPI
-#if os(iOS)
+#if canImport(UIKit)
 import UIKit
 #endif
 import PersonaWire
@@ -167,6 +167,8 @@ final class HubLink: Identifiable {
     @ObservationIgnored var countsHello: (generation: Int, key: String)?
     @ObservationIgnored var routePreferences = HubRoute.Preferences()
     @ObservationIgnored var routeRechecks: Task<Void, Never>?
+    /// Addresses that failed a recheck, waiting before the next (#41143).
+    @ObservationIgnored var routeBackoff = HubRoute.Backoff()
     @ObservationIgnored var routePromotion: (sample: HubRoute.Tried, generation: Int, path: Int)?
     @ObservationIgnored var routeDial: (generation: Int, path: Int)?
 
@@ -202,6 +204,7 @@ final class HubLink: Identifiable {
 
     /// A new socket must supply its own grants, even when it reuses the same credential.
     private var awaitingHello = true
+    var isAwaitingHello: Bool { awaitingHello }
     var currentFeatures: Set<String> { !awaitingHello && surfaceCapabilitiesConfig == config ? features : [] }
 
     func awaitModuleHello() -> Bool {
@@ -471,11 +474,14 @@ extension AppModel {
 
     /// Back in the app: every group's socket opens again.
     func resumeLinks() {
+        backgroundWakeLeases.removeAll()
         routesInForeground = true
         addressBoard.cameToFront(at: .now) // probes from now on say what they came to (#11390)
+        TodoStore.shared.cameToFront() // the first conversation opening reads the task list (#41256)
         reportGroups() // a period in front begins for Developing Persona's connection tally
         for link in links {
             link.live.suspended = false
+            link.routeBackoff.clear() // back in the app: every address may answer again (#41143)
             link.live.ensureConnected()
             watchRoutes(link)
         }
@@ -499,6 +505,35 @@ extension AppModel {
     /// A silent push in the background: the group that sent it connects for its call (nil: every group).
     func wakeLinks(_ group: String?) {
         for link in links where group == nil || link.group == group { link.live.wake() }
+    }
+
+    /// Acquires a reference-counted background wake lease and opens the target group's socket(s).
+    /// Pair with `endBackgroundWake(_:)` so concurrent background wakes (silent push, HealthKit
+    /// workout wake) do not tear down each other's live connections mid-flight.
+    @discardableResult
+    func beginBackgroundWake(group: String?) -> UUID {
+        let lease = UUID()
+        backgroundWakeLeases.insert(lease)
+        wakeLinks(group)
+        return lease
+    }
+
+    /// Releases a background wake lease; suspends links only when the last active lease completes
+    /// while the app is still in the background.
+    func endBackgroundWake(
+        _ lease: UUID,
+        isBackground: () -> Bool = {
+            #if canImport(UIKit)
+            UIApplication.shared.applicationState == .background
+            #else
+            false
+            #endif
+        }
+    ) {
+        guard backgroundWakeLeases.remove(lease) != nil else { return }
+        if backgroundWakeLeases.isEmpty, isBackground() {
+            suspendLinks()
+        }
     }
 
     /// The group's name as lists label it: the user's name for it, else its first hub's (`hub_name`), else what the
@@ -724,11 +759,13 @@ extension AppModel {
         pushWatchConfigs()
     }
 
-    /// A new network invalidates any in-flight samples and starts a fresh streak on the new transport.
+    /// A new network invalidates any in-flight samples and starts a fresh streak on the new transport; every address is
+    /// asked again (a wait from the old network does not hold on this one, #41143).
     func recheckRoutes() {
         for link in links where !link.isDemo {
             link.stopRouteRechecks()
             link.routePromotion = nil
+            link.routeBackoff.clear()
             watchRoutes(link, immediately: true)
         }
     }
@@ -769,18 +806,35 @@ extension AppModel {
                 && candidates == HubRoute.candidates(registry, group: group)
         }
 
+        // An address that failed a recheck on this path waits (#41143); the route in use is asked only beside an
+        // address that may take its place, as the comparison needs it: none left to ask, nothing is probed.
+        let now = ContinuousClock.now
+        let waiting = Set(candidates.filter { $0 != active && link.routeBackoff.waiting($0, at: now) }.map { HubRoute.key($0.url) })
+        func free(_ c: HubRoute.Candidate) -> Bool { !waiting.contains(HubRoute.key(c.url)) }
         if HubRoute.usesManualOrder(candidates) {
             link.routePreferences.resetRecheck()
             let preferred = candidates.filter { candidate in
                 active.map { candidate.rank < $0.rank } ?? candidate.center
+            }.filter(free)
+            var asked = 0
+            let answered = await askPreferred(group, preferred, check: routeCheck) { [weak link] sample in
+                asked += 1
+                link?.routeBackoff.record([sample], at: .now)
             }
-            if await askPreferred(group, preferred, check: routeCheck), isCurrent() { link.live.reroute() }
+            SDKLink.routeRechecked(probes: asked, waited: waiting.count)
+            if answered, isCurrent() { link.live.reroute() }
             return
         }
         guard let active else { link.routePreferences.resetRecheck(); return }
+        let ordered = link.routePreferences.order(candidates.filter(free), on: transport)
+        guard ordered.contains(where: { $0 != active }) else {
+            SDKLink.routeRechecked(probes: 0, waited: waiting.count)
+            return
+        }
+        SDKLink.routeRechecked(probes: ordered.count, waited: waiting.count)
         let start = Date()
-        let ordered = link.routePreferences.order(candidates, on: transport)
         let measured = await HubRoute.measure(ordered, clock: clock, check: routeCheck)
+        link.routeBackoff.record(measured, at: .now)
         tried(group, measured, since: start)
         guard isCurrent(),
               let challenger = link.routePreferences.challenger(measured, active: active, on: transport),
@@ -792,13 +846,16 @@ extension AppModel {
     /// Asks `candidates` in turn until one answers, each try onto the group's lines and the tally. One attempt: a probe
     /// under way at the background notice, or asked while the app was away, was cut short; one asked after the app came
     /// back says what it came to.
-    func askPreferred(_ group: String, _ candidates: [HubRoute.Candidate], check: HubRoute.Check = HubRoute.healthCheck) async -> Bool {
+    func askPreferred(_ group: String, _ candidates: [HubRoute.Candidate], check: HubRoute.Check = HubRoute.healthCheck,
+                      each: ((HubRoute.Tried) -> Void)? = nil) async -> Bool {
         let all = HubRoute.candidates(registry, group: group)
         let start = Date()
         for c in candidates {
             let asked = Date()
             let outcome = await check(c)
-            tried(group, HubRoute.settled([.init(candidate: c, outcome: outcome, at: Date())], among: all), since: start, asked: asked)
+            let sample = HubRoute.Tried(candidate: c, outcome: outcome, at: Date())
+            each?(sample)
+            tried(group, HubRoute.settled([sample], among: all), since: start, asked: asked)
             if outcome == .answers { return true }
         }
         return false
@@ -895,10 +952,8 @@ extension AppModel {
             ModuleState.shared.follow(group, features: [])
             // Do not discard an in-progress capture on a transient reconnect.
             RecordingModule.tellSurfaces(awaitingHello: true)
-            #if os(iOS)
-            HealthSampleWatcher.shared.start()
-            workoutReports.handleHello(model: self)
-            #endif
+            // Keep HealthKit background observers registered across background link suspension;
+            // they are revoked only on an explicit hello without Health, unpair, or local toggle off.
         }
         if expired, !link.features.isDisjoint(with: ["module.health", "module.recording"]) {
             syncExtensionSurfaces()
@@ -971,6 +1026,10 @@ extension AppModel {
         guard let hub = registry.hubs.first(where: { $0.id == id }) else { return }
         guard registry.members(hub.group).count > 1 else { removeGroup(hub.group); return }
         #if os(iOS)
+        HealthBackgroundEligibility.shared.forgetGroups([hub.group], removingHubID: hub.hubID)
+        HealthOfflineCacheSync.shared.forgetGroups([hub.group], removingHubID: hub.hubID)
+        HealthSummaryObserver.shared.sync()
+        HealthSampleWatcher.shared.start()
         workoutReports.forgetGroups([hub.group], model: self, removing: hub)
         #endif
         closeTunnels(id)

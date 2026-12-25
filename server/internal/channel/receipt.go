@@ -16,6 +16,9 @@ import (
 func ReadReceipt(ctx context.Context, src ItemSource, run Run, look Look, step Step) (*Result, error) {
 	run.Probe, run.FollowContinuations, run.ReceiptPending = "", false, true
 	rd, err := ReadTurn(ctx, src, &run)
+	if err == nil && rd.Found {
+		err = OpenedElsewhere(ctx, src, &run, &rd)
+	}
 	if err == nil && rd.Found && len(run.MsgIDs) > 0 {
 		words := rd.Words && strings.TrimSpace(rd.Answer) != "" && !Placeholder(rd.Answer)
 		// Check applies the deadline before inspecting session activity.
@@ -26,6 +29,9 @@ func ReadReceipt(ctx context.Context, src ItemSource, run Run, look Look, step S
 			look.Failed, look.Background = false, 0
 			if result := run.Decide(rd, look); result != nil {
 				result.ReceiptOnly = !rd.receiptTail
+				if result.Mixed && strings.TrimSpace(result.Answer) != "" {
+					result.WithholdMixed(look.Lang) // a watch never asks for another turn
+				}
 				return result, nil
 			}
 		}

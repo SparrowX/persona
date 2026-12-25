@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,6 +73,92 @@ func TestBackgroundPlaceholderStopsAtTheNextUserInput(t *testing.T) {
 	page := f.FoldBackgroundPlaceholders(items)
 	if page[1].Kind != proto.KindThinking || page[3].Kind != proto.KindText || BackgroundReplyMissing(page) {
 		t.Fatal("the background source reached past a new direct input")
+	}
+}
+
+func TestSyntheticPlaceholderAfterLaterInputProjectsInterruptedNotice(t *testing.T) {
+	answerAgain := prompts.RenderAssistantAnswerAgain(prompts.AssistantAnswerAgain{Language: "en"})
+	for _, tc := range []struct {
+		name       string
+		build      func(l *tline)
+		wantNotice bool
+	}{
+		{
+			name: "later owner message supersedes the interrupted turn",
+			build: func(l *tline) {
+				l.user("u1", "", "Hello.", 1)
+				l.syntheticReply("a1", "u1", "No response requested.", 2)
+				l.user("u2", "a1", "What happened?", 3)
+				l.reply("a2", "u2", "Here is the answer.", 4)
+			},
+			wantNotice: true,
+		},
+		{
+			name: "later input found after a watch batch ended",
+			build: func(l *tline) {
+				l.user("u1", "", "Hello.", 1)
+				l.syntheticReply("a1", "u1", "No response requested.", 2)
+				l.user("u2", "a1", "What happened?", 3)
+				l.reply("a2", "u2", "Here is the answer.", 4)
+			},
+			wantNotice: true,
+		},
+		{
+			name: "real model sentence stays text",
+			build: func(l *tline) {
+				l.user("u1", "", "Hello.", 1)
+				l.reply("a1", "u1", "No response requested.", 2)
+				l.user("u2", "a1", "What happened?", 3)
+				l.reply("a2", "u2", "Here is the answer.", 4)
+			},
+			wantNotice: false,
+		},
+		{
+			name: "answer-again injection belongs to the same recovery turn",
+			build: func(l *tline) {
+				l.user("u1", "", "Hello.", 1)
+				l.syntheticReply("a1", "u1", "No response requested.", 2)
+				l.user("u2", "a1", answerAgain, 3)
+			},
+			wantNotice: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := &tline{}
+			tc.build(lines)
+			f := NewFile(writeLines(t, lines))
+			items, err := f.Refresh()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The watch path can send only the placeholder; the reader then scans the file after it.
+			supplied := items
+			if tc.name == "later input found after a watch batch ended" {
+				supplied = items[1:2]
+			}
+			original := slices.Clone(items)
+			got := f.FoldBackgroundPlaceholdersWith(supplied, nil)
+			var projected *proto.Item
+			for i := range got {
+				if got[i].ID == original[1].ID {
+					projected = &got[i]
+					break
+				}
+			}
+			if projected == nil {
+				t.Fatalf("placeholder %q was dropped: %+v", original[1].ID, got)
+			}
+			if projected.Kind != proto.KindNotice || projected.Text != InterruptedNotice {
+				if tc.wantNotice {
+					t.Fatalf("projected kind=%q text=%q, want notice %q", projected.Kind, projected.Text, InterruptedNotice)
+				}
+			} else if !tc.wantNotice {
+				t.Fatalf("a recoverable placeholder was turned into %q", InterruptedNotice)
+			}
+			if original[1].Kind != proto.KindText || original[1].Text != "No response requested." {
+				t.Fatalf("source item mutated: %+v", original[1])
+			}
+		})
 	}
 }
 

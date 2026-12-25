@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
@@ -47,13 +48,21 @@ func (rules hubPolicyWire) verifyCompiled(source []byte, registry Registry) erro
 
 func compiledHubPolicy(source []byte, registry Registry) (json.RawMessage, error) {
 	var rules hubPolicyWire
-	if err := decodeDeclaration(source, &rules.hubRequirements); err != nil {
+	if err := decodeDeclaration(source, &rules); err != nil {
 		return nil, err
 	}
 	if rules.Format != preflightFormat {
 		return nil, errors.New("missing or unsupported compiled Hub preflight declaration")
 	}
-	rules.Client = clientRule{MinAppBuild: proto.MinAppBuild, MinClientProtocol: proto.MinClientProtocol}
+	// The release-owned integer minima come from proto and are projected over any declaration
+	// values, but the per-unit table is release-declared and must survive compilation so
+	// verifyCompiled can compare it byte for byte.
+	declaredFloors := rules.Client.BuildFloors
+	rules.Client = clientRule{
+		MinAppBuild:       proto.MinAppBuild,
+		MinClientProtocol: proto.MinClientProtocol,
+		BuildFloors:       declaredFloors,
+	}
 	policy, err := rules.validate()
 	if err != nil {
 		return nil, err
@@ -89,6 +98,11 @@ type clientRule struct {
 	MinAppBuild       int  `json:"min_app_build,omitempty"`
 	MinClientProtocol int  `json:"min_client_protocol,omitempty"`
 	CheckClientFloor  bool `json:"check_client_hub_floor,omitempty"`
+	// BuildFloors declares independent int64 build floors keyed by "platform"
+	// or "platform/channel". It complements the legacy single MinAppBuild
+	// projection, which stays zero and is still the fallback for units that
+	// declare no floor.
+	BuildFloors map[string]int64 `json:"build_floors,omitempty"`
 }
 
 type retiredRule struct {
@@ -153,6 +167,14 @@ func (rules hubPolicyWire) validate() (HubPolicy, error) {
 			return HubPolicy{}, errors.New("invalid configuration requirement")
 		}
 	}
+	for key, floor := range rules.Client.BuildFloors {
+		platform, channel, _ := strings.Cut(key, "/")
+		// Keys must already be canonical. "ios/stable" and "ios/release" normalize to the default
+		// "ios" unit, so accepting them would silently create a floor that lookup never reaches.
+		if floor < 0 || !validBuildFloorKey(key) || BuildUnitKey(platform, channel) != key {
+			return HubPolicy{}, errors.New("invalid per-unit build floor")
+		}
+	}
 	for id, capabilities := range rules.RequiredCapability {
 		if !extension.ValidID(id) || len(capabilities) == 0 {
 			return HubPolicy{}, errors.New("invalid extension capability requirement")
@@ -192,7 +214,24 @@ func (p HubPolicy) checkMigrations(registry Registry) error {
 	return nil
 }
 
-func (p HubPolicy) ReadsClients() bool { return p.rules.Client != (clientRule{}) }
+func (p HubPolicy) ReadsClients() bool {
+	c := p.rules.Client
+	return c.MinAppBuild != 0 || c.MinClientProtocol != 0 || c.CheckClientFloor || len(c.BuildFloors) != 0
+}
+
+// WithBuildFloors returns a policy carrying the given per-(platform,channel)
+// int64 floors, merged over any existing table. Keys are normalized through
+// BuildUnitKey so callers may pass "Android"/"Beta" and canonical forms.
+func (p HubPolicy) WithBuildFloors(floors map[string]int64) HubPolicy {
+	if p.rules.Client.BuildFloors == nil {
+		p.rules.Client.BuildFloors = make(map[string]int64, len(floors))
+	}
+	for key, floor := range floors {
+		platform, channel, _ := strings.Cut(key, "/")
+		p.rules.Client.BuildFloors[BuildUnitKey(platform, channel)] = floor
+	}
+	return p
+}
 
 func (p HubPolicy) ReadsExtensions() bool {
 	if p.rules.Extensions || len(p.rules.RequiredCapability) != 0 {

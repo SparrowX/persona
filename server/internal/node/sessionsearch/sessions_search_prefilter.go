@@ -1,4 +1,4 @@
-// Package sessionsearch prefilters transcript lines and prepares redacted session search hits.
+// Package sessionsearch prefilters transcript lines and caches search candidate metadata.
 //
 //persona:layer application
 package sessionsearch
@@ -119,11 +119,11 @@ func FileMayMatch(ctx context.Context, path string, pf *Prefilter) bool {
 	}
 }
 
-// PrefilterLineHolds reports whether raw, one line of a transcript file as written on disk (still JSON: the whole
+// prefilterLineHolds reports whether raw, one line of a transcript file as written on disk (still JSON: the whole
 // line is one JSON object, and a message's text is a JSON string inside it, backslash escapes and all), might hold
 // every word in words after the same reduction a real match uses. A nil or empty words always holds (nothing to
 // rule out).
-func PrefilterLineHolds(raw string, words []string) bool {
+func prefilterLineHolds(raw string, words []string) bool {
 	return NewPrefilter(words).LineHolds(raw)
 }
 

@@ -455,6 +455,14 @@ func TestDeleteCleanupAndRetry(t *testing.T) {
 	seed(t, store, assistant.Settings{})
 	service, _ := manager(store)
 	edit(t, service, "POST", pin, true)
+	// A pinned conversation is protected from accidental deletion until unpinned.
+	new(g.Trace).Do(t, service, "DELETE", chat, `{"machine_id":"mac"}`, 400)
+	wantPins(t, profile(t, store), g.Other)
+	// Simulate a pre-existing tombstone with a stale pin still in the profile (e.g. partial delete retry).
+	g.Put(t, store, db.ConversationDeletionsKey, map[string]any{
+		`["mac","` + g.Other + `"]`: map[string]any{"machine_id": "mac", "session_id": g.Other, "at": time.Now().UTC()},
+	})
+	service, _ = manager(store)
 	trace := new(g.Trace)
 	trace.BeforeCAS = func() {
 		if g.ReadRow(t, store, db.ConversationDeletionsKey).Rev == 0 {
@@ -521,9 +529,7 @@ func TestDirectionLimit100AndLocalizedHTTPResponses(t *testing.T) {
 	seed(t, store, assistant.Settings{Leaders: leaders})
 	service, host := manager(store)
 	// Confirm 100 leaders are active (above the old 20-leader cap) and the 101st fails with localized 409.
-	if got := profile(t, store).Leaders; len(got) != limit {
-		t.Fatalf("seeded leaders = %d, want %d", len(got), limit)
-	}
+	wantStoredDirectionIDs(t, store, leaders...)
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		req := httptest.NewRequest("POST", direction+"/make", nil)
 		req.Header.Set(w.RoleHeader, "full")

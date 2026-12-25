@@ -113,10 +113,14 @@ func (c *Component) buildTodoCausalTrace(ctx context.Context, todo TraceTask) (a
 	return assistantwire.TodoCausalTraceResponse{TodoID: wireids.TodoID(todo.ID()), Title: todo.Title(), Events: events, Count: len(events)}, nil
 }
 
-func (c *Component) buildTodoJourney(ctx context.Context, todo TraceTask, full, extension bool) (assistantwire.TodoJourney, error) {
+func (c *Component) buildTodoJourney(ctx context.Context, todo TraceTask, full, extension bool, current ...*assistantwire.TodoStoryPendingDecision) (assistantwire.TodoJourney, error) {
 	in, err := c.JourneyInput(ctx, todo, true, extension, full)
 	if err != nil {
 		return assistantwire.TodoJourney{}, err
+	}
+	if len(current) > 0 && current[0] != nil {
+		in.PendingDecision, in.PendingDecisionKnown = current[0], true
+		in.AskWaiting, in.AskAskedAt = true, current[0].AskedAt
 	}
 	in.Now = c.host.TodoViewNow().UTC()
 	if !full {
@@ -124,6 +128,21 @@ func (c *Component) buildTodoJourney(ctx context.Context, todo TraceTask, full, 
 	}
 	in.AdaptiveVisual, in.FreshnessSignals = todovisual.ReadAuxiliary(ctx, c.host.Store(), in.Todo, full, c.host.Logf), freshness.ReadAuxiliary(ctx, c.host.Store(), todo.ID(), full, c.host.Logf)
 	return journey.Build(in), nil
+}
+
+// TodoStory is the full owner-only story from the same builder as the Web Journey route. Current
+// supplies a just-prepared ask before the acceptance ledger's in-flight claim becomes readable;
+// after that write the route obtains the identical pending round from the ledger itself.
+func (c *Component) TodoStory(ctx context.Context, id string, current ...*assistantwire.TodoStoryPendingDecision) (*assistantwire.TodoStory, error) {
+	todo, ok, err := c.host.TaskNow(ctx, id, true)
+	if !ok || err != nil {
+		return nil, err
+	}
+	projected, err := c.buildTodoJourney(ctx, todo, true, false, current...)
+	if err != nil {
+		return nil, err
+	}
+	return projected.Story, nil
 }
 
 // JourneyInput is the manager's only I/O adapter. In particular lifecycle observation is not present on Todo:
@@ -166,10 +185,10 @@ func (c *Component) JourneyInput(ctx context.Context, todo TraceTask, lifecycleA
 	}
 	todoruntime.ObserveJourneyRuns(ctx, &in, c.host.RunSessions)
 	fullDetails := len(full) == 0 || full[0]
-	waiting, askedAt, pending, known := c.host.AskWaiting(ctx, todo, fullDetails)
+	waiting, askedAt, pending, known, cannot := c.host.AskWaiting(ctx, todo, fullDetails)
 	in.PendingDecisionKnown = known
 	if waiting {
-		in.AskWaiting, in.AskAskedAt, in.PendingDecision = true, askedAt, pending
+		in.AskWaiting, in.AskAskedAt, in.AskWaitingCannot, in.PendingDecision = true, askedAt, cannot, pending
 	}
 	if st, ok := c.host.Store().(interface {
 		GetTodo(context.Context, string) (*db.TodoRow, error)

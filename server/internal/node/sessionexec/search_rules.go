@@ -25,18 +25,18 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// sessions.search's own bounds. SearchDefaultLimit and SearchMaxLimit bound how
-// many sessions a scan returns; SearchDefaultBudget and SearchMaxBudget bound
+// sessions.search's own bounds. SearchDefaultLimit and searchMaxLimit bound how
+// many sessions a scan returns; searchDefaultBudget and SearchMaxBudget bound
 // how long one scan runs before answering partial; SearchMaxHitsPerSession and
-// SearchResultCap bound the answer's size.
+// searchResultCap bound the answer's size.
 const (
 	SearchDefaultLimit      = 20
-	SearchMaxLimit          = 50
-	SearchDefaultBudget     = 2500 * time.Millisecond
+	searchMaxLimit          = 50
+	searchDefaultBudget     = 2500 * time.Millisecond
 	SearchMaxBudget         = 5000 * time.Millisecond
 	SearchMaxHitsPerSession = 3
-	SearchResultCap         = 64 << 10 // 64 KiB of snippet text, across every session
-	SearchMaxQueryRunes     = 200
+	searchResultCap         = 64 << 10 // 64 KiB of snippet text, across every session
+	searchMaxQueryRunes     = 200
 )
 
 // CodeSearchSuperseded is sessions.search's refusal when a newer search on the
@@ -63,7 +63,7 @@ func PrepareSearch(query, harness string, limit int, budgetMS int) (PreparedSear
 	if query == "" {
 		return PreparedSearch{}, errors.New("sessions.search: query is required")
 	}
-	if len([]rune(query)) > SearchMaxQueryRunes {
+	if len([]rune(query)) > searchMaxQueryRunes {
 		return PreparedSearch{}, errors.New("sessions.search: query is too long")
 	}
 	if !searchHarnesses[harness] {
@@ -75,12 +75,12 @@ func PrepareSearch(query, harness string, limit int, budgetMS int) (PreparedSear
 	}
 	if limit <= 0 {
 		limit = SearchDefaultLimit
-	} else if limit > SearchMaxLimit {
-		limit = SearchMaxLimit
+	} else if limit > searchMaxLimit {
+		limit = searchMaxLimit
 	}
 	budget := time.Duration(budgetMS) * time.Millisecond
 	if budget <= 0 {
-		budget = SearchDefaultBudget
+		budget = searchDefaultBudget
 	} else if budget > SearchMaxBudget {
 		budget = SearchMaxBudget
 	}
@@ -128,9 +128,9 @@ type searchCandidate struct {
 // rollouts of the same logical Codex thread, searched only for their own hits.
 type SearchCandidate = searchCandidate
 
-// CandidateMatchesFilters reports whether c passes the project, harness and
+// candidateMatchesFilters reports whether c passes the project, harness and
 // since filters. Project matches as a case-folded substring of the cwd.
-func CandidateMatchesFilters(c SearchCandidate, project, harness string, since time.Time) bool {
+func candidateMatchesFilters(c SearchCandidate, project, harness string, since time.Time) bool {
 	if harness != "" && c.Harness != harness {
 		return false
 	}
@@ -143,9 +143,9 @@ func CandidateMatchesFilters(c SearchCandidate, project, harness string, since t
 	return true
 }
 
-// SortCandidatesNewestFirst orders candidates by mtime descending, stable for
+// sortCandidatesNewestFirst orders candidates by mtime descending, stable for
 // equal mtimes (the original discovery order).
-func SortCandidatesNewestFirst(cs []SearchCandidate) {
+func sortCandidatesNewestFirst(cs []SearchCandidate) {
 	slices.SortStableFunc(cs, func(a, b SearchCandidate) int {
 		if a.Mtime.Equal(b.Mtime) {
 			return 0
@@ -157,9 +157,9 @@ func SortCandidatesNewestFirst(cs []SearchCandidate) {
 	})
 }
 
-// AddUncovered records one source that could not be searched and returns the
+// addUncovered records one source that could not be searched and returns the
 // map (initialized when nil).
-func AddUncovered(m map[string]int, program string) map[string]int {
+func addUncovered(m map[string]int, program string) map[string]int {
 	if m == nil {
 		m = map[string]int{}
 	}
@@ -189,7 +189,7 @@ type SearchSource interface {
 func Scan(ctx context.Context, src SearchSource, words []string, p devicewire.SessionsSearchParams, limit int) devicewire.SessionsSearchReply {
 	reply := devicewire.SessionsSearchReply{Backend: "scan"}
 	candidates := src.Candidates(ctx)
-	SortCandidatesNewestFirst(candidates)
+	sortCandidatesNewestFirst(candidates)
 	if ctx.Err() != nil {
 		reply.Partial = true // discovery ran out of budget before any candidate was searched
 	}
@@ -200,7 +200,7 @@ func Scan(ctx context.Context, src SearchSource, words []string, p devicewire.Se
 			reply.Partial = true
 			break
 		}
-		if !CandidateMatchesFilters(c, p.Project, p.Harness, p.Since) {
+		if !candidateMatchesFilters(c, p.Project, p.Harness, p.Since) {
 			continue
 		}
 		if c.Harness == "codex_app" {
@@ -209,7 +209,7 @@ func Scan(ctx context.Context, src SearchSource, words []string, p devicewire.Se
 				continue
 			}
 			if !ok || ctx.Err() != nil {
-				reply.Uncovered = AddUncovered(reply.Uncovered, "codex_app")
+				reply.Uncovered = addUncovered(reply.Uncovered, "codex_app")
 				continue
 			}
 			c.Path = path
@@ -220,7 +220,7 @@ func Scan(ctx context.Context, src SearchSource, words []string, p devicewire.Se
 		if !ok {
 			continue
 		}
-		if usedBytes+hitBytes > SearchResultCap {
+		if usedBytes+hitBytes > searchResultCap {
 			reply.More = true
 			break
 		}

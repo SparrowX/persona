@@ -2,13 +2,13 @@ package scheduledrun
 
 import (
 	"math/rand/v2"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelretry"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -112,24 +112,6 @@ var (
 	}
 )
 
-func hasBoundedHTTPStatus(text string, codes []string) bool {
-	isWord := func(b byte) bool {
-		return b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_'
-	}
-	for i := 0; i+3 <= len(text); i++ {
-		if text[i] < '4' || text[i] > '5' {
-			continue
-		}
-		if (i > 0 && isWord(text[i-1])) || (i+3 < len(text) && isWord(text[i+3])) {
-			continue
-		}
-		if slices.Contains(codes, text[i:i+3]) {
-			return true
-		}
-	}
-	return false
-}
-
 // ContainsAnyFold reports whether text contains any marker (case-insensitively).
 func ContainsAnyFold(text string, markers []string) bool {
 	low := strings.ToLower(text)
@@ -143,7 +125,7 @@ func ContainsAnyFold(text string, markers []string) bool {
 
 // HasPermanentTransientMarker reports whether text carries a permanent HTTP status code or failure marker.
 func HasPermanentTransientMarker(text string) bool {
-	return safetyrefusal.Text(text) || hasBoundedHTTPStatus(text, transientPermanentStatusCodes) || ContainsAnyFold(text, transientPermanentMarkers)
+	return safetyrefusal.Text(text) || httpstatus.Has(text, transientPermanentStatusCodes...) || ContainsAnyFold(text, transientPermanentMarkers)
 }
 
 // IsLauncherFallbackDeniedText reports whether text carries a content, context, media, safeguard, tool-loop,
@@ -159,7 +141,7 @@ func IsLauncherFallbackDeniedText(text string) bool {
 		assistantwire.ImageLimitErrorText(t) ||
 		assistantwire.ContextTooLongErrorText(t) ||
 		assistantwire.ToolSearchRefused(t) ||
-		hasBoundedHTTPStatus(t, launcherFallbackDeniedStatusCodes) ||
+		httpstatus.Has(t, launcherFallbackDeniedStatusCodes...) ||
 		ContainsAnyFold(t, launcherFallbackDeniedMarkers)
 }
 
@@ -189,19 +171,19 @@ func ClassifyTransientErrorText(text string) string {
 		modelretry.LocalNetworkFailure(t) {
 		return ""
 	}
-	if hasBoundedHTTPStatus(t, transientPermanentStatusCodes) || ContainsAnyFold(t, transientPermanentMarkers) {
+	if httpstatus.Has(t, transientPermanentStatusCodes...) || ContainsAnyFold(t, transientPermanentMarkers) {
 		return ""
 	}
-	if hasBoundedHTTPStatus(t, transient401StatusCodes) {
+	if httpstatus.Has(t, transient401StatusCodes...) {
 		return "401"
 	}
-	if hasBoundedHTTPStatus(t, transient429StatusCodes) || ContainsAnyFold(t, transientRateLimitMarkers) {
+	if httpstatus.Has(t, transient429StatusCodes...) || ContainsAnyFold(t, transientRateLimitMarkers) {
 		return "429"
 	}
-	if hasBoundedHTTPStatus(t, transient5xxStatusCodes) || ContainsAnyFold(t, transientUpstreamMarkers) {
+	if httpstatus.Has(t, transient5xxStatusCodes...) || ContainsAnyFold(t, transientUpstreamMarkers) {
 		return "5xx"
 	}
-	if hasBoundedHTTPStatus(t, transient408StatusCodes) || ContainsAnyFold(t, transientNetworkMarkers) {
+	if httpstatus.Has(t, transient408StatusCodes...) || ContainsAnyFold(t, transientNetworkMarkers) {
 		return "network"
 	}
 	return ""

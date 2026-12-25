@@ -501,6 +501,11 @@ func TestSeatWritesRefuseTerminalPipeline(t *testing.T) {
 func TestPendingSeatTimeoutWithoutStartedAtUsesLastUpdate(t *testing.T) {
 	now := time.Now()
 	p := parallelPipeline(t, 2, "@review", "@qa")
+	// A legacy assignment has no durable reservation or transport keys.
+	p.Stages[1].VerifySeats = InitialSeats(p.Stages[1].ParallelRoles)
+	for i := range p.Stages[1].VerifySeats {
+		p.Stages[1].VerifySeats[i].MachineID = "box"
+	}
 	if _, ok := NextSeatDeadline(p, 1, SeatTimeout); !ok {
 		t.Fatal("pending seats without StartedAt have no timeout deadline")
 	}

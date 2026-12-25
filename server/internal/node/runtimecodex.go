@@ -48,7 +48,8 @@ func (n *Node) runtimeCodexChecklist(row *proto.Session, sourceID string, src co
 	var rolloutAt time.Time
 	if path != "" {
 		if stat, err := pass.stat(path); err == nil {
-			meta := n.meta(path, stat)
+			meta := n.metaOfRow(path, stat, row)
+			meta.putQuietEnd(row)
 			rolloutAt = meta.codexPlanAt
 			if !rolloutAt.IsZero() && (row.Plan == nil || !row.Plan.At.After(rolloutAt)) {
 				row.Plan = meta.plan

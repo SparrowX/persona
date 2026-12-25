@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -467,4 +468,20 @@ func (j *Judging) Wait() {
 	idle := j.idle
 	j.mu.Unlock()
 	<-idle
+}
+
+type acceptJudgeKey struct{}
+
+// WithAcceptJudge shares one judge request across primary and read-only
+// reconciliation. A later accept or background sweep has its own retry policy.
+func WithAcceptJudge(ctx context.Context) context.Context {
+	return context.WithValue(ctx, acceptJudgeKey{}, new(atomic.Bool))
+}
+
+// TakeJudgeAttempt preserves normal inline retries outside an explicit accept.
+func TakeJudgeAttempt(ctx context.Context, retry bool) (allowed, immediateRetry bool) {
+	if used, ok := ctx.Value(acceptJudgeKey{}).(*atomic.Bool); ok {
+		return used.CompareAndSwap(false, true), false
+	}
+	return true, retry
 }

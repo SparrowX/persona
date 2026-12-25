@@ -56,6 +56,7 @@ type window struct {
 	// plan: lines calling a plan tool (planSeed); none in a Codex rollout, whose plan is read another way.
 	plan  []int
 	codex bool
+	orca  bool            // a Codex rollout of a chat Orca runs, as its first line says (Meta.OrcaRollout)
 	start int             // the first window's first line: the File's meta parses from there
 	ids   map[string]bool // tasks whose earlier notifications the File's meta has seen
 }
@@ -134,7 +135,7 @@ func (f *File) openWindow(fh *os.File, st os.FileInfo, strict bool) (fresh []pro
 		f.firstHash = crc32.ChecksumIEEE(first)
 		return nil, true, nil
 	}
-	w := &window{starts: starts, end: lastNL, notif: notif, bash: bash, ultracode: ultracode, background: background, plan: plan, codex: isCodexLine(first)}
+	w := &window{starts: starts, end: lastNL, notif: notif, bash: bash, ultracode: ultracode, background: background, plan: plan, codex: isCodexLine(first), orca: orcaRolloutLine(first)}
 	// The window starts at the line windowBytes before the end (Codex: the turn starting there or before).
 	from := sort.Search(n, func(i int) bool { return starts[i] >= size-windowBytes })
 	b := max(from, 1)
@@ -179,6 +180,7 @@ func (f *File) openWindow(fh *os.File, st os.FileInfo, strict bool) (fresh []pro
 			return nil, false, err
 		}
 	}
+	branches, known := f.loadBranches(fh, st, starts, lastNL, strict)
 	w.start, w.starts, w.degraded = b, starts[:b], degraded
 	parseAt := int64(0)
 	if b <= n {
@@ -193,6 +195,9 @@ func (f *File) openWindow(fh *os.File, st os.FileInfo, strict bool) (fresh []pro
 	f.refs = nil
 	f.tree = f.freshTree()
 	f.parseLines(data, parseAt, b, &meta, f.tree, &kept, &fresh)
+	if gone := setOf(f.tree.settleCuts()); len(gone) > 0 { // the window starts inside a cut (rewind_point.go)
+		kept, fresh = withoutLines(kept, gone), withoutLines(fresh, gone)
+	}
 	tail := make([]byte, size-lastNL)
 	nr, err := fh.ReadAt(tail, lastNL)
 	if err != nil && err != io.EOF {
@@ -208,6 +213,14 @@ func (f *File) openWindow(fh *os.File, st os.FileInfo, strict bool) (fresh []pro
 	}
 	f.firstHash = crc32.ChecksumIEEE(first)
 	f.partialMeta = true
+	f.treeWhole, f.branchesEnd = false, 0
+	if known && f.restoreBranches(branches) {
+		fresh = withoutLines(fresh, f.tree.hidden)
+	}
+	if f.treeWhole {
+		f.tree.syncWithdrawn(fresh)
+	}
+	f.noteParsed()
 	f.persistItemIndex(fh, st)
 	return fresh, true, nil
 }
@@ -417,7 +430,7 @@ func (f *File) seeded(fh *os.File, w *window, b int, end int64, ids map[string]b
 			sawUser = probe.sawUser
 		}
 	}
-	return Meta{Sidechain: f.meta.Sidechain, Codex: w.codex, notified: scratch.notified, taskCalls: scratch.taskCalls,
+	return Meta{Sidechain: f.meta.Sidechain, Codex: w.codex, OrcaRollout: w.orca, notified: scratch.notified, taskCalls: scratch.taskCalls,
 		handbacks: scratch.handbacks, agentCalls: scratch.agentCalls, bashInput: bash,
 		Ultracode: ultra.Ultracode, UltracodeAt: ultra.UltracodeAt, UltracodeSince: ultra.UltracodeSince, ultracodeCommand: ultra.ultracodeCommand,
 		usage: usage, codexTotal: tokenuse.CodexTotalFrom(codexTotal), sawUser: sawUser,
@@ -681,7 +694,7 @@ func (f *File) readOlderBlock(hi int, limit int64, commit bool) (block olderBloc
 		if f.tree == nil {
 			f.tree = &branchTree{}
 		}
-		if f.coldInputs != nil || f.coldHighlights != nil {
+		if f.treeWhole || f.coldInputs != nil || f.coldHighlights != nil {
 			older = withoutLines(older, f.tree.hidden)
 			f.tree.syncWithdrawn(older)
 		} else {
@@ -725,6 +738,8 @@ func (f *File) readOlderBlock(hi int, limit int64, commit bool) (block olderBloc
 			f.win = nil
 		}
 		w.degraded = w.degraded || degraded
+		f.noteParsed()
+		f.saveBranches(fh, st)
 		f.persistItemIndex(fh, st)
 	}
 	block.items, block.firstLine, block.bytes = older, b, int64(len(data))
@@ -1025,7 +1040,7 @@ type itemIndex struct {
 	dirty  bool
 }
 
-const itemIndexRecordVersion = 2
+const itemIndexRecordVersion = 3 // 3: an Orca chat's items read without what Orca puts around them.
 
 func (f *File) itemIdx() *itemIndex {
 	if f.idx == nil {
@@ -1445,7 +1460,7 @@ func (f *File) openIndexFile() (*os.File, os.FileInfo, *itemIndex, bool) {
 }
 
 func (f *File) scratchMeta() Meta {
-	return Meta{Sidechain: f.meta.Sidechain, Codex: f.meta.Codex,
+	return Meta{Sidechain: f.meta.Sidechain, Codex: f.meta.Codex, OrcaRollout: f.meta.OrcaRollout,
 		agentCalls: maps.Clone(f.meta.agentCalls), taskCalls: maps.Clone(f.meta.taskCalls)}
 }
 

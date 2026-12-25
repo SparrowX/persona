@@ -292,6 +292,7 @@ private class RoutedAssistantManagement(
     override suspend fun taskTrust() = api().taskTrust()
     override suspend fun revokeTaskTrust(key: String) = api().revokeTaskTrust(key)
     override suspend fun leaders() = api().leaders()
+    override suspend fun directionNotes(id: String) = api().directionNotes(id)
     override suspend fun updateDirectionNotes(id: String, notes: String, notesAt: String?) = api().updateDirectionNotes(id, notes, notesAt)
     override suspend fun repositories() = api().repositories()
     override suspend fun repositoryProviders() = api().repositoryProviders()

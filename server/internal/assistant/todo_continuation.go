@@ -12,10 +12,10 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/task/gates"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type ownerTodoHandoffPlan struct {
@@ -52,7 +52,7 @@ func (s *Service) prepareOwnerTodoHandoff(ctx context.Context, todo Todo, req to
 		return ownerTodoHandoffPlan{}, http.StatusConflict, "machine_offline", machineOffline(m.Name)
 	}
 	if err := s.models().LauncherScopeErr(ctx, m.ID, req.Launcher); err != nil {
-		return ownerTodoHandoffPlan{}, http.StatusConflict, "launcher_out_of_scope", err
+		return ownerTodoHandoffPlan{}, http.StatusConflict, models.ScopeRefusalCode(err), err
 	}
 
 	// Unresolved approval, unknown-agent-state, and permission-escalation checks run before anything touches the predecessor.
@@ -102,13 +102,8 @@ func (s *Service) prepareOwnerTodoHandoff(ctx context.Context, todo Todo, req to
 		Caller:        assistantwire.LaunchCallerInput{Ceiling: effectivePerm, Outbound: "allowed"},
 	}.WithPlacementHealth())
 	if err != nil {
-		if re, ok := errors.AsType[*rpc.Error](err); ok && re.Code == "readonly_unsupported" {
-			return ownerTodoHandoffPlan{}, http.StatusConflict, "readonly_unsupported", err
-		}
-		if lr, ok := errors.AsType[*assistantwire.LaunchRefusalError](err); ok && (lr.Code == assistantwire.LaunchFailEffortUnsupported || lr.Code == assistantwire.LaunchFailSpeedUnsupported || lr.Code == assistantwire.LaunchFailInvalid) {
-			return ownerTodoHandoffPlan{}, http.StatusBadRequest, "unsupported_launch_modes", err
-		}
-		return ownerTodoHandoffPlan{}, http.StatusConflict, "launcher_unavailable", err
+		status, code := gates.ClassifyHandoffLaunchError(err)
+		return ownerTodoHandoffPlan{}, status, code, err
 	}
 	launcher := cmp.Or(resolved.LegacyLauncher, resolved.Runtime, req.Launcher)
 	targetAgent := cmp.Or(resolved.Runtime, s.models().LauncherAgent(ctx, m.ID, launcher))
@@ -140,14 +135,19 @@ func (s *Service) prepareOwnerTodoHandoff(ctx context.Context, todo Todo, req to
 		// not an explicit override of the role's first candidate.
 		taskLauncher, taskModel = req.Launcher, req.Model
 	}
+	bc := proto.MergeBoundaryConstraints(s.sessionBoundaryConstraints(ctx, pred.agent.MachineID, pred.agent.SessionID), s.todoBoundaryConstraints(todo.ID, nil))
+	if err := s.requireNodeBoundary(m, bc); err != nil {
+		return ownerTodoHandoffPlan{}, http.StatusConflict, proto.CodeNodeOutdated, err
+	}
 	resolvedCopy := resolved
+	resolvedCopy.BoundaryConstraints = bc.Clone()
 	return ownerTodoHandoffPlan{
 		pred: pred, targetLauncher: launcher, targetAgent: targetAgent,
 		task: PlanTask{
 			Title: todo.Title, Prompt: prompt, Machine: m.ID, MachinePolicy: machineFixed, Cwd: targetCwd,
 			Launcher: taskLauncher, Runtime: resolved.Runtime, Channel: resolved.Channel, Tier: resolved.Preset,
 			Model: taskModel, Effort: resolved.Effort, Speed: resolved.Speed, Permission: effectivePerm, Dispatch: dispatch,
-			Readonly: effectivePerm == "plan", Continues: todo.ID, ReuseTodo: todo.ID, TodoID: todo.ID,
+			Readonly: effectivePerm == "plan", BoundaryConstraints: bc.Clone(), Continues: todo.ID, ReuseTodo: todo.ID, TodoID: todo.ID,
 			OwnerStarted: true, HandoffOperationID: opID, preservePermission: true, Resolved: &resolvedCopy,
 		},
 	}, 0, "", nil
@@ -162,14 +162,8 @@ func (s *Service) executeOwnerTodoHandoff(ctx context.Context, todoID string, re
 	req.Model, req.Effort = strings.TrimSpace(req.Model), strings.TrimSpace(req.Effort)
 	req.Tier, req.Speed = strings.TrimSpace(req.Tier), strings.TrimSpace(req.Speed)
 	req.Prompt, req.Permission = strings.TrimSpace(req.Prompt), strings.TrimSpace(req.Permission)
-	if req.Rerun && (req.Tier == "" || req.Launcher != "" || req.Prompt != "" || req.Regenerate || req.DeferOnMissingSources) {
-		return nil, http.StatusBadRequest, "invalid_rerun", i18n.Err("assistant-machine_handoff.rerun_options")
-	}
-	if req.Launcher == "" && req.Tier == "" && req.expectedSource.SessionID == "" {
-		return nil, http.StatusBadRequest, "invalid_request", errors.New("launcher or tier is required")
-	}
-	if len(req.OperationID) > 128 {
-		return nil, http.StatusBadRequest, "invalid_operation_id", errors.New("operation_id must be at most 128 characters")
+	if st, code, err := gates.ValidateOwnerHandoffRequest(req.Rerun, req.Regenerate, req.DeferOnMissingSources, req.Tier, req.Launcher, req.Prompt, req.expectedSource.SessionID, req.OperationID); err != nil {
+		return nil, st, code, err
 	}
 	if !req.Preview {
 		claimErr := s.claimTodoTakeover(todoID)
@@ -238,6 +232,10 @@ func (s *Service) executeOwnerTodoHandoff(ctx context.Context, todoID string, re
 	}
 	if task.Brief != nil {
 		task.DoneWhen = task.Brief.Criteria
+		task.BoundaryConstraints = proto.MergeBoundaryConstraints(task.BoundaryConstraints, task.Brief.BoundaryConstraints)
+		if task.Resolved != nil {
+			task.Resolved.BoundaryConstraints = task.BoundaryConstraints.Clone()
+		}
 	}
 	snapshot := s.continuationSnapshot(ctx, todo, plan.pred, *task, plan.targetLauncher, plan.targetAgent, task.HandoffOperationID, false)
 	if req.Preview {
@@ -342,13 +340,7 @@ func (s *Service) launchOwnerContinuation(ctx context.Context, task *PlanTask, t
 }
 
 func (s *Service) finishOwnerHandoff(ctx context.Context, saved TodoContextHandoff, result handoffLaunchResult) (*TodoContextHandoff, int, string, error) {
-	status, detail := handoffDeliveryAccepted, ""
-	if result.err != nil {
-		status, detail = handoffDeliveryRejected, result.err.Error()
-		if result.status == http.StatusAccepted || result.session != "" {
-			status = handoffDeliveryUnknown
-		}
-	}
+	status, detail := gates.ClassifyHandoffDelivery(result.err, result.status, result.session, handoffDeliveryAccepted, handoffDeliveryRejected, handoffDeliveryUnknown)
 	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
 	defer cancel()
 	updated, err := s.recordTodoHandoffDelivery(write, string(saved.ID), result.machine, result.session, result.agent, status, detail)

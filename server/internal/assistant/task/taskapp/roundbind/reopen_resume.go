@@ -295,20 +295,25 @@ func CheckCoversAt(resumedAt *time.Time, hasCheck bool, checkVerdict string, che
 	return false, time.Time{}
 }
 
+func unresolvedSend(resumedAt, lastSendAt, turnEndedAt time.Time) bool {
+	return !lastSendAt.IsZero() && lastSendAt.After(resumedAt) && !turnEndedAt.After(lastSendAt)
+}
+
 // CanReconcileStoppedResumed reports whether task_review(accepted) may reconcile a stopped task's
 // resumed_at marker instead of refusing immediately. A delivered send after resumedAt keeps
-// refusal active until a subsequent turn ends after that send.
-func CanReconcileStoppedResumed(resumedAt *time.Time, turnStartHeard bool, progressKind string, progressAt, lastSendAt, turnEndedAt time.Time, checkCoversResumed bool) bool {
+// refusal active until a subsequent turn ends after that send. An observed start
+// without a done report or check needs confirmed absence before transcript recovery.
+func CanReconcileStoppedResumed(resumedAt *time.Time, turnStartHeard bool, progressKind string, progressAt, lastSendAt, turnEndedAt time.Time, checkCoversResumed, confirmedUnlisted bool) bool {
 	if resumedAt == nil {
 		return false
 	}
-	if !lastSendAt.IsZero() && lastSendAt.After(*resumedAt) && !turnEndedAt.After(lastSendAt) {
+	if unresolvedSend(*resumedAt, lastSendAt, turnEndedAt) {
 		return false
 	}
 	if checkCoversResumed || progressKind == "done" && !progressAt.Before(*resumedAt) {
 		return true
 	}
-	return !turnStartHeard
+	return !turnStartHeard || confirmedUnlisted
 }
 
 // ShouldFinishOpenForAccept reports whether recoverUnjudgedResumedIn (in forAccept mode) may clear
@@ -790,6 +795,22 @@ func SetTimeFlag(m *map[string]time.Time, key string, at time.Time) bool {
 	return true
 }
 
+// AcceptWriteRefusal rechecks the marker read under completionMu. A list-only
+// start can appear after precheck without changing resumed_at or a stop proof.
+func AcceptWriteRefusal(id string, open, pending bool, at *time.Time, stillStopped func() bool,
+	ledgerRefusal func() error) error {
+	if !open {
+		return nil
+	}
+	if pending {
+		return taskapp.ResumedWorkErrorWithDetail(id, UnconfirmedAcceptWaitDetail(nil))
+	}
+	if at == nil || stillStopped != nil && stillStopped() {
+		return nil
+	}
+	return ledgerRefusal()
+}
+
 // CheckStaleAcceptWithFallback runs the active-work and unconfirmed-start guards first, checks
 // whether session evidence already proves no new work ran in the resumed round (avoiding redundant
 // reconciliation or re-judging of pre-resumed turns), then falls back to stopped-round
@@ -1269,8 +1290,8 @@ func InterruptedSinceResumed(known, interrupted bool, turnAt, resumedAt time.Tim
 
 // ReconcileStoppedResumed evaluates all stop/send/interrupt guards for task_review(accepted) and
 // runs finish when no active unsuperseded agents remain or recover when stopped agents exist.
-// reachAgents is evaluated lazily only after every guard passes.
-func ReconcileStoppedResumed(resumedAt time.Time, progKind string, progAt time.Time, known, turnDone, turnInterrupted bool, turnAt time.Time, heard, settling, timer, queued, startOnWay, checkCoversResumed bool, checkAt time.Time, followedUpAt *time.Time, lastRev time.Time, extraSends []time.Time, reachAgents func() (hasActive, reached bool), finish, recover func()) {
+// Probe presence only after local interrupt, activity and send guards pass.
+func ReconcileStoppedResumed(resumedAt time.Time, progKind string, progAt time.Time, known, turnDone, turnInterrupted bool, turnAt time.Time, heard, settling, timer, queued, startOnWay, checkCoversResumed bool, checkAt time.Time, followedUpAt *time.Time, lastRev time.Time, extraSends []time.Time, reachAgents func() (hasActive, reached, unlisted bool), finish, recover func()) {
 	if InterruptedSinceResumed(known, turnInterrupted, turnAt, resumedAt, progKind, progAt) || settling || timer || queued || startOnWay {
 		return
 	}
@@ -1281,11 +1302,12 @@ func ReconcileStoppedResumed(resumedAt time.Time, progKind string, progAt time.T
 	if checkCoversResumed && checkAt.After(turnEndedAt) {
 		turnEndedAt = checkAt
 	}
-	if !CanReconcileStoppedResumed(&resumedAt, heard, progKind, progAt, LastSendAfterReview(followedUpAt, lastRev, extraSends...), turnEndedAt, checkCoversResumed) {
+	lastSend := LastSendAfterReview(followedUpAt, lastRev, extraSends...)
+	if unresolvedSend(resumedAt, lastSend, turnEndedAt) {
 		return
 	}
-	hasActive, reached := reachAgents()
-	if !reached {
+	hasActive, reached, unlisted := reachAgents()
+	if !reached || !CanReconcileStoppedResumed(&resumedAt, heard, progKind, progAt, lastSend, turnEndedAt, checkCoversResumed, unlisted) {
 		return
 	}
 	if !hasActive {

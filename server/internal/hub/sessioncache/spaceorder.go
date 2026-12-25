@@ -59,12 +59,32 @@ type toldSpace struct {
 // ToldSpace is the exported alias.
 type ToldSpace = toldSpace
 
+// CollectSpaces flattens the hub's per-machine space map into a slice of
+// ToldSpace values for OrderSpaces.
+func CollectSpaces(byMachine map[string][]assistantwire.FleetSpace) []ToldSpace {
+	var all []ToldSpace
+	for mid, spaces := range byMachine {
+		for _, sp := range spaces {
+			all = append(all, ToldSpace{Machine: mid, Space: sp})
+		}
+	}
+	return all
+}
+
 // OrderSpaces merges the managers' reported spaces across the computers a page covers and orders them by the keys
 // their managers told: byte by byte key, then machine, then group. The hub decides nothing of the order. A computer
-// outside cover is dropped; cover reports whether a machine belongs to the page's machine/manager/extension scope
-// (and still exists). Never nil.
+// outside cover is dropped; cover is evaluated at most once per machine and reports whether a machine belongs to the
+// page's machine/manager/extension scope (and still exists). Never nil.
 func OrderSpaces(all []ToldSpace, cover func(mid string) bool) []SpaceRef {
-	all = slices.DeleteFunc(all, func(t ToldSpace) bool { return !cover(t.Machine) })
+	covered := make(map[string]bool)
+	all = slices.DeleteFunc(all, func(t ToldSpace) bool {
+		c, ok := covered[t.Machine]
+		if !ok {
+			c = cover(t.Machine)
+			covered[t.Machine] = c
+		}
+		return !c
+	})
 	slices.SortFunc(all, func(a, b ToldSpace) int {
 		return cmp.Or(strings.Compare(a.Space.Key, b.Space.Key), strings.Compare(a.Machine, b.Machine),
 			strings.Compare(a.Space.Group, b.Space.Group))

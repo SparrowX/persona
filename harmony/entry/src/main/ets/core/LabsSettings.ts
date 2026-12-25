@@ -901,42 +901,6 @@ export function resetSidebarDerivedNavForTests(): void {
   sidebarDerivedNavListeners.clear();
 }
 
-export interface SidebarDerivedNavFieldDescriptor {
-  readonly id: string;
-  readonly kind: 'toggle';
-  readonly defaultValue: boolean;
-  readonly titleKey: string;
-  readonly descriptionKey: string;
-}
-
-export interface SidebarDerivedNavDocument {
-  readonly schema_version: string;
-  readonly id: string;
-  readonly field: string;
-  readonly defaultValue: boolean;
-  readonly value: boolean;
-  readonly titleKey: string;
-  readonly descriptionKey: string;
-  readonly scopeKey: string;
-  readonly activationKey: string;
-  readonly rollbackKey: string;
-}
-
-export function buildSidebarDerivedNavDocument(enabled: boolean): SidebarDerivedNavDocument {
-  return {
-    schema_version: 'configuration/v1',
-    id: LAB_ID_SIDEBAR_DERIVED_NAV,
-    field: 'derived_nav',
-    defaultValue: false,
-    value: enabled === true,
-    titleKey: 'labs_sidebar_derived_nav_title',
-    descriptionKey: 'labs_sidebar_derived_nav_hint',
-    scopeKey: 'labs_scope_this_device',
-    activationKey: 'labs_sidebar_derived_nav_activation',
-    rollbackKey: 'labs_sidebar_derived_nav_rollback'
-  };
-}
-
 export interface WorkspaceNamingManagerInfo {
   readonly manager?: string;
   readonly workspace_naming_version?: string;

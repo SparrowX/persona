@@ -8,6 +8,7 @@ import type { Todo } from "../../lib/todos";
 import { collaborationRoleSlug, rolePipelineStageID, type RolePipelineSummary } from "../../lib/task-core-wire";
 
 vi.mock("../../lib/api", async (orig) => ({ ...(await orig<typeof import("../../lib/api")>()), api: vi.fn() }));
+import { getFeedState } from "../../lib/feed";
 import { getState } from "../../lib/store";
 import DirectionPipelineStrip from "./DirectionPipelineStrip";
 
@@ -20,7 +21,11 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); });
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  Object.assign(getFeedState(), { feeds: {}, plans: {}, taskCards: {} });
+});
 
 const summary = (state: RolePipelineSummary["state"], role: string): RolePipelineSummary => ({
   state, current: 1, total: 2, rework_rounds: state === "rework" ? 1 : 0, max_rework_rounds: 2,
@@ -168,4 +173,98 @@ it("keeps a real startup failure visible after done_at and marks the ready stage
   expect(glyph?.className).toContain("text-red");
   const role = [...(card?.querySelectorAll("span") ?? [])].find((el) => el.textContent === collaborationRoleSlug("@dev"));
   expect(role?.className).toContain("font-medium");
+});
+
+
+it("uses server visible_in_dock and attention_state and offers suggested recovery actions", () => {
+  const auto: Todo = {
+    ...todo("t_auto", "dir_a", "running"),
+    role_pipeline: {
+      state: "running", effective_state: "receipt_missing", current: 0, total: 2, rework_rounds: 0, max_rework_rounds: 2,
+      visible_in_dock: true, attention_state: "auto_processing", owner_action_required: false, revision: 4,
+      handler: { kind: "stage_agent", role: collaborationRoleSlug("@dev"), retry_count: 1, max_retries: 2 },
+      suggested_actions: ["nudge_receipt"],
+      human_reason: "Stage 1 stopped without sending its result.",
+      stages: [
+        { id: rolePipelineStageID("a"), kind: "implement", role: collaborationRoleSlug("@dev"), current: true },
+        { id: rolePipelineStageID("b"), kind: "review", role: collaborationRoleSlug("@review") },
+      ],
+      updated_at: "2026-12-14T01:00:00Z",
+    },
+  };
+  const owner: Todo = {
+    ...todo("t_owner", "dir_a", "needs_user"),
+    role_pipeline: {
+      state: "needs_user", effective_state: "blocked", current: 1, total: 2, rework_rounds: 0, max_rework_rounds: 2,
+      visible_in_dock: true, attention_state: "owner_action_required", owner_action_required: true, revision: 5,
+      handler: { kind: "owner" }, suggested_actions: ["unblock", "retry_stage"],
+      human_reason: "Stage 2 is blocked and needs your decision.",
+      stages: [
+        { id: rolePipelineStageID("a"), kind: "implement", role: collaborationRoleSlug("@dev"), done: true },
+        { id: rolePipelineStageID("b"), kind: "review", role: collaborationRoleSlug("@review"), current: true },
+      ],
+      updated_at: "2026-12-14T01:00:00Z",
+    },
+  };
+  const hidden: Todo = {
+    ...todo("t_hidden", "dir_a", "running"),
+    role_pipeline: { ...owner.role_pipeline!, visible_in_dock: false, attention_state: "terminal" },
+  };
+  Object.assign(getState(), {
+    assistant: { manager: "assistant", collaboration_roles: true, conversations: [] },
+    todos: [auto, owner, hidden],
+  });
+  act(() => root.render(<DirectionPipelineStrip sid="dir_a" name="Release" manager="assistant" />));
+  expect(host.querySelector("[data-direction-pipeline-strip]")?.getAttribute("data-direction-pipeline-count")).toBe("2");
+  const autoCard = host.querySelector<HTMLElement>('[data-direction-pipeline-card="t_auto"]')!;
+  expect(autoCard.getAttribute("data-direction-pipeline-attention")).toBe("auto_processing");
+  expect(autoCard.textContent).toContain("自动处理中");
+  expect(autoCard.querySelector("[data-pipeline-handler-label]")?.textContent).toContain("@dev");
+  expect(autoCard.querySelector('[data-recovery-action="nudge_receipt"]')).not.toBeNull();
+  const ownerCard = host.querySelector<HTMLElement>('[data-direction-pipeline-card="t_owner"]')!;
+  expect(ownerCard.getAttribute("data-direction-pipeline-attention")).toBe("owner_action_required");
+  expect(ownerCard.textContent).toContain("需你手动处理");
+  expect(ownerCard.querySelector('[data-recovery-action="unblock"]')).not.toBeNull();
+  expect(host.querySelector('[data-direction-pipeline-card="t_hidden"]')).toBeNull();
+});
+
+
+it("matches the dock and tray attribution: drops other-supervisor tasks and keeps ones named by this conversation's cards, feeds or plans", () => {
+  const handedElsewhere = (id: string): Todo => ({
+    ...todo(id, "dir_a", "running"),
+    manager: "assistant",
+    supervision: { supervisor: "dir_other", state: "working" },
+  } as unknown as Todo);
+  Object.assign(getState(), {
+    assistant: { manager: "assistant", collaboration_roles: true, conversations: [] },
+    todos: [handedElsewhere("t_dropped"), handedElsewhere("t_card"), handedElsewhere("t_feed"), handedElsewhere("t_plan")],
+  });
+  // Not named by this direction's own records: the other supervisor owns it.
+  act(() => root.render(<DirectionPipelineStrip sid="dir_a" name="Release" manager="assistant" />));
+  expect(host.querySelector("[data-direction-pipeline-strip]")).toBeNull();
+
+  Object.assign(getFeedState(), {
+    taskCards: { dir_a: [{ id: "card_1", todo_id: "t_card", at: "2026-12-14T01:00:00Z", updated_at: "2026-12-14T01:00:00Z", state: "running" }] },
+    feeds: { dir_a: [{ id: "feed_1", conversation: "dir_a", at: "2026-12-14T01:00:00Z", kind: "task", ref: "t_feed" }] },
+    plans: { plan_1: { id: "plan_1", conversation: "dir_a", state: "open", created_at: "2026-12-14T01:00:00Z",
+      tasks: [{ todo_id: "t_plan" }] } as never },
+  });
+  act(() => root.render(<DirectionPipelineStrip sid="dir_a" name="Release" manager="assistant" />));
+  const ids = [...host.querySelectorAll<HTMLElement>("[data-direction-pipeline-card]")].map((el) => el.dataset.directionPipelineCard);
+  expect(ids).toEqual(expect.arrayContaining(["t_card", "t_feed", "t_plan"]));
+  expect(ids).not.toContain("t_dropped");
+});
+
+it("filters out tasks owned by another manager", () => {
+  Object.assign(getState(), {
+    assistant: { manager: "assistant", collaboration_roles: true, conversations: [] },
+    todos: [
+      { ...todo("t_mine", "dir_a", "running"), manager: "assistant" } as unknown as Todo,
+      { ...todo("t_other_manager", "dir_a", "running"), manager: "m-other" } as unknown as Todo,
+    ],
+  });
+  act(() => root.render(<DirectionPipelineStrip sid="dir_a" name="Release" manager="assistant" />));
+  expect(host.querySelector("[data-direction-pipeline-strip]")?.getAttribute("data-direction-pipeline-count")).toBe("1");
+  expect(host.querySelector('[data-direction-pipeline-card="t_mine"]')).not.toBeNull();
+  expect(host.querySelector('[data-direction-pipeline-card="t_other_manager"]')).toBeNull();
 });

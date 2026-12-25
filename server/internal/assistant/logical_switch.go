@@ -1291,7 +1291,7 @@ func (s *Service) isZeroTurnEmptyTail(ctx context.Context, c *db.LogicalConversa
 	return (emptyPage || missingTranscript) && s.logicalHistory().IsZeroTurnPreparedSegment(ctx, c, source)
 }
 
-func (s *Service) beginZeroTurnRecoverySwitch(ctx context.Context, st logicalhistory.LogicalConversationStore, c *db.LogicalConversation, active logwire.Segment) (*db.LogicalConversation, error) {
+func (s *Service) beginZeroTurnRecoverySwitch(ctx context.Context, st logicalhistory.LogicalConversationStore, c *db.LogicalConversation, active logwire.Segment, wrote ...*bool) (*db.LogicalConversation, error) {
 	launcher := active.Launcher
 	if launcher == "" {
 		launcher = proto.AssistantEngineKind(active.Engine)
@@ -1328,13 +1328,17 @@ func (s *Service) beginZeroTurnRecoverySwitch(ctx context.Context, st logicalhis
 	if err != nil {
 		return nil, err
 	}
-	if err := st.BeginConversationSwitch(ctx, c.MachineID, c.SessionID, db.ConversationSwitch{
-		OperationID:   p.OperationID,
-		ExpectedEpoch: c.Epoch,
-		SourceSegment: active.ID,
-		Request:       request,
-	}); err != nil && !errors.Is(err, db.ErrConversationSwitchBusy) && !errors.Is(err, db.ErrConversationEpoch) {
-		return nil, err
+	beginErr := st.BeginConversationSwitch(ctx, c.MachineID, c.SessionID, db.ConversationSwitch{
+		OperationID: p.OperationID, ExpectedEpoch: c.Epoch, SourceSegment: active.ID, Request: request,
+	})
+	if beginErr != nil && !errors.Is(beginErr, db.ErrConversationSwitchBusy) && !errors.Is(beginErr, db.ErrConversationEpoch) {
+		if len(wrote) > 0 && wrote[0] != nil {
+			*wrote[0] = true
+		}
+		return nil, beginErr
+	}
+	if beginErr == nil && len(wrote) > 0 && wrote[0] != nil {
+		*wrote[0] = true
 	}
 	s.logicalHistory().LogicalChanged()
 	next, err := st.LogicalConversation(ctx, c.MachineID, c.SessionID)
@@ -1445,7 +1449,6 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalhistory.Logic
 			delete(queued.Params, key)
 		}
 		queued.Params["launcher"], queued.Params["model"], queued.Params["effort"], queued.Params["permission_mode"] = a.Launcher, a.Model, a.Effort, a.PermissionMode
-		s.putSegmentProcessPolicies(ctx, c, queued.Params, h.Clear)
 		route := c.Route(a.ID)
 		s.withSwitchExec(ctx, queued.Params, logicalSwitchRequest{Runtime: route.Runtime, Channel: route.Channel, Model: a.Model, Effort: a.Effort})
 		// Fingerprinted like the preparation and a direct send: a choice that no longer checks goes on as before
@@ -1462,6 +1465,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalhistory.Logic
 		} else if err := s.fingerprintSegmentTurn(ctx, queued.Params); err != nil {
 			s.logf("[%s] %s: queued input's segment model: %v", c.MachineID, short(c.SessionID), err)
 		}
+		s.putSegmentProcessPolicies(ctx, c, queued.Params, h.Clear)
 		// The active segment's mode is inherited state, not the queued caller's explicit choice. A Claude segment uses
 		// the current default; non-Claude and external segments keep their legacy generic mode without a resume default.
 		delete(queued.Params, assistantwire.PermissionModeExplicitParam)
@@ -1617,7 +1621,7 @@ func (s *Service) putSegmentProcessPolicies(ctx context.Context, c *db.LogicalCo
 		p["model_source"] = s.conversationModelSource(ctx, c.MachineID, c.SessionID)
 	}
 	settings.PutSessionProcessPolicies(cfg.ClaudeInteractive != nil && *cfg.ClaudeInteractive, settings.SubmitConfirmOn(cfg.TUISubmitConfirm), leader || s.isBackground(ctx, c.SessionID), p)
-	putMainCompactWindow(cfg, p, leader || clear)
+	putMainCompactWindow(ctx, s, cfg, c.MachineID, c.SessionID, p, leader || clear || s.compactRole(ctx, cfg, c.MachineID, c.SessionID) != "")
 	s.putCacheKeepalive(ctx, c.MachineID, c.SessionID, main, p)
 }
 
@@ -1653,10 +1657,6 @@ func renderLogicalHandoff(language string, h mainHandoff, text string) string {
 		Older:    h.Older,
 		Summary:  h.Summary, Recent: turns, OpenTodos: h.OpenTodos, WorkflowProtocols: h.WorkflowProtocols, Partial: h.Partial, Text: text,
 	})
-}
-
-func logicalHandoffExecution(row proto.Session, c *db.LogicalConversation, items []proto.Item) (string, string) {
-	return logicalhistory.HandoffExecution(row, c, items)
 }
 
 // appendTrailingToolTurns appends bounded text-only completed tool outputs from the tail of items
@@ -1769,7 +1769,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.Lo
 		h = mainHandoff{Partial: true}
 	}
 	row, _ := s.session(ctx, c.MachineID, c.SessionID)
-	h.FromLauncher, h.FromModel = logicalHandoffExecution(row, c, nil)
+	h.FromLauncher, h.FromModel = logicalhistory.HandoffExecution(row, c, nil)
 	previousSummary := segmentrotate.SanitizeText(h.Summary)
 	if len(previousSummary) > segmentrotate.SummaryMaxBytes {
 		previousSummary = segmentrotate.ClipSummaryUTF8Bytes(previousSummary, segmentrotate.SummaryMaxBytes)
@@ -1777,9 +1777,12 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.Lo
 	}
 	h.Summary = ""
 	addTailTools := func() {
-		if segmentrotate.NeedsTrailingToolHandoff(row) {
-			if tailPage, err := s.logicalHistory().Page(ctx, st, c, historyParams{Limit: 40, LazyImages: true}); err == nil {
-				appendTrailingToolTurns(&h, tailPage.Items)
+		if limit := logicalhistory.EarlyHandoffTailLimit(row, c); limit > 0 {
+			if tailPage, err := s.logicalHistory().Page(ctx, st, c, historyParams{Limit: limit, LazyImages: true}); err == nil {
+				if segmentrotate.NeedsTrailingToolHandoff(row) {
+					appendTrailingToolTurns(&h, tailPage.Items)
+				}
+				h.FromLauncher, h.FromModel = logicalhistory.HandoffExecution(row, c, tailPage.Items)
 			}
 		}
 	}
@@ -1825,9 +1828,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.Lo
 		return h, err
 	}
 	appendTrailingToolTurns(&h, page.Items)
-	if h.FromLauncher == "" || h.FromModel == "" {
-		h.FromLauncher, h.FromModel = logicalHandoffExecution(row, c, page.Items)
-	}
+	h.FromLauncher, h.FromModel = logicalhistory.HandoffExecution(row, c, page.Items)
 	summaryTurns, summaryPartial := segmentrotate.SummaryTurns(page.Items, 120000)
 	h.Partial = h.Partial || summaryPartial || page.Partial || (page.HasMore != nil && *page.HasMore)
 	payload := map[string]any{"previous_summary": previousSummary, "history": summaryTurns}

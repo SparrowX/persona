@@ -232,7 +232,7 @@ internal fun buildLineRows(items: List<LineItem>): List<ChatRow> {
                 flushRun()
                 val type = when (it.kind) {
                     "text" -> if (it.item.role == "user") "user" else "reply"
-                    "notice", "recap", "image" -> it.kind
+                    "notice", "recap", "image", "visualization" -> it.kind
                     else -> continue
                 }
                 rows += ChatRow(type, it)
@@ -581,8 +581,12 @@ internal class LineBuilder(val liveId: String?, val waitingId: String? = null, v
             }
             // Between the work and the answer: what the work looked at.
             ViewedImages.of(ordinary).takeIf { it.isNotEmpty() }?.let { add(ChatLine.Viewed("vi-" + id.removePrefix("w-"), it)) }
+            // An HTML page a reply shows is part of the answer, never folded into the work: one shown on the way stands
+            // before the last words, one of the last words after them.
+            seg.rows.forEachIndexed { i, row -> if (i < last && row.type == "visualization") add(ChatLine.Row(row)) }
             // Final text and the collapsed preview share the same slot.
             seg.rows.getOrNull(tail)?.let { add(ChatLine.Row(it, contentKey = "$id/latest-text")) }
+            seg.rows.forEachIndexed { i, row -> if (i > last && row.type == "visualization") add(ChatLine.Row(row)) }
             // Then what it sent to Lark (a BotMux session), after the turn's last words (web SegmentView).
             val botmux = botmuxReplies(steps)
             if (botmux.isNotEmpty()) add(ChatLine.BotmuxReplies("bm-" + id.removePrefix("w-"), botmux))

@@ -441,7 +441,7 @@
   "cap_inspect_skill_source_extension": "拡張機能",
   "cap_inspect_skill_source_user": "ユーザー",
   "cap_inspect_skill_source_cli": "ローカル CLI",
-  "cap_inspect_files_total": "{count} ファイル · {size}",
+  "cap_inspect_files_total_other": "{count} ファイル · {size}",
   "cap_inspect_files_label": "スキルファイル一覧",
   "cap_inspect_view_mode_label": "表示モード",
   "cap_inspect_view_rendered": "レンダリング",
@@ -453,5 +453,13 @@
   "cap_inspect_status_not_found": "未検出",
   "cap_inspect_skill_status_offline": "このスキルをホストしているコンピュータは現在オフラインです。",
   "cap_inspect_skill_status_unavailable": "現在このスキルのファイルを読み込めません。",
-  "cap_inspect_skill_status_not_found": "このスキルまたはファイルが見つかりませんでした。"
+  "cap_inspect_skill_status_not_found": "このスキルまたはファイルが見つかりませんでした。",
+  "usage_shared": "共通の操作項目の使用回数を数える",
+  "usage_private": "このアシスタントの保存済みプロンプトの使用回数を数える",
+  "usage_hint": "日ごとの回数をハブに 90 日間保存します。エージェントは依頼されたときだけ確認できます。オフにすると集計が止まり、以前の回数は残ります。",
+  "usage_clear": "回数を消去",
+  "usage_confirm": "すべて消去",
+  "usage_cleared": "消去しました",
+  "usage_failed": "更新できませんでした。現在の設定を確認してください。",
+  "usage_retry": "再試行"
 }

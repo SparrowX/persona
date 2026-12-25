@@ -377,7 +377,7 @@ func (n *Node) runtimeWorktreePrepare(ctx context.Context, h *runtimeConn, works
 		return proto.WorktreePrepare{}, err
 	}
 	return proto.WorktreePrepare{Root: src.repo.Root(), RepoName: src.repo.Name(), Branch: src.repo.Branch(), Path: checkouts,
-		AutomaticName: true}, nil
+		AutomaticName: true, WorkspaceReceipts: true}, nil
 }
 
 // runtimeWorktreeCreate is worktree.create on a runtime engine: the checks a terminal host's worktree gets

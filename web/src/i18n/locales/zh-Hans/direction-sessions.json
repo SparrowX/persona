@@ -29,6 +29,7 @@
   "show_all": "展开全部 {count} 条",
   "show_first": "只看前 {count} 条",
   "assign_title": "方向归属",
+  "assign_unified_hint": "所有对话均已自带任务跟进、项目关联与专属说明能力。只需置顶即可常驻顶部并受防误删保护，取消置顶后可删除。",
   "assign_role_group": "对话方向归属方式",
   "assign_standalone": "独立对话",
   "assign_standalone_desc": "保持普通独立对话，不作为方向，也不归入任何方向。",

@@ -6,44 +6,24 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/nwverse/persona/server/internal/assistant/maincompact"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// The manager supplies the same cap for the main conversation, direction
-// leads and registered public spaces. Other conversations keep their launcher window.
-const (
-	defaultMainCompactWindow = 400_000
-	// minMainCompactWindow: the main conversation's fixed part (instructions, tools, the snapshot) is tens of thousands of
-	// tokens and Claude Code compacts about 33K short of the window, so a smaller window would compact every few turns.
-	minMainCompactWindow = 100_000
-	// maxMainCompactWindow only catches a mistyped number: a window at or above the model's changes nothing.
-	maxMainCompactWindow = 10_000_000
-)
+const defaultMainCompactWindow = maincompact.DefaultWindow
 
-func validMainCompactWindow(w int) bool {
-	return w == 0 || w >= minMainCompactWindow && w <= maxMainCompactWindow
-}
+func validMainCompactWindow(w int) bool { return maincompact.ValidWindow(w) }
 
-// mainCompactWindowOf is the window in effect: the saved one, else defaultMainCompactWindow; 0 follows the launcher.
-func mainCompactWindowOf(v Settings) int {
-	if w := v.MainCompactWindow; w != nil && validMainCompactWindow(*w) {
-		return *w
-	}
-	return defaultMainCompactWindow
-}
+func mainCompactWindowOf(v Settings) int { return maincompact.GlobalWindow(v.MainCompactWindow) }
 
-func putMainCompactWindow(cfg Settings, p map[string]any, tracked bool) {
-	if main, _ := p["is_main"].(bool); main || tracked {
-		p["main_compact_window"] = mainCompactWindowOf(cfg)
-	} else {
-		delete(p, "main_compact_window")
-	}
+func putMainCompactWindow(ctx context.Context, s *Service, cfg Settings, machine, sid string, p map[string]any, tracked bool) {
+	s.models().PutMainCompactWindow(ctx, mainCompactWindowOf(cfg), machine, sid, p, tracked)
 }
 
 func (s *Service) setMainCompactWindow(ctx context.Context, v json.RawMessage) (*ownChange, error) {
 	var n *int // null is refused, not read as 0: that would turn the cap off
 	if err := json.Unmarshal(v, &n); err != nil || n == nil || !validMainCompactWindow(*n) {
-		return nil, errors.New("value must be 0 (follow the launcher) or a whole number of tokens, 100000–10000000")
+		return nil, maincompact.ErrInvalidWindow
 	}
 	w := *n
 	before := mainCompactWindowOf(s.settings(ctx))

@@ -14,6 +14,7 @@ import { accountTitle, larkAccounts, useLarkAccounts, type LarkAccountsState } f
 import { useLarkDisplayState } from "../../lib/lark-display";
 import { entryOf, type LarkEntry } from "../../lib/lark-history";
 import { lazyPage } from "../../lib/lazy-page";
+import { firstCharacter } from "../../lib/first-character";
 import { machineWithHub } from "../../lib/mesh";
 import {
   messagingAvatarUrl,
@@ -671,7 +672,7 @@ function SourceAvatar({ sourceId, name, row, account, size }: {
       style={{ width: size, height: size }}
       className="flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-field text-submeta font-semibold text-ink-2"
     >
-      {src ? <SignedImg src={src} alt={name} className="size-full object-cover" /> : (name.trim().slice(0, 1).toUpperCase() || "?")}
+      {src ? <SignedImg src={src} alt={name} className="size-full object-cover" /> : (firstCharacter(name).toUpperCase() || "?")}
     </span>
   );
 }

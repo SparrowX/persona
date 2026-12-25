@@ -57,6 +57,7 @@
   "hub_update": "Persona サーバーの新しいバージョンがあります",
   "by_computer": "コンピューター別",
   "by_model": "モデル別",
+  "kb_counting": "エントリ数を集計中…",
   "kb_total_other": "全 {count} 件",
   "kb_indexed": "{time}にインデックス更新",
   "hub_started": "Persona サーバーは{ago}に起動",

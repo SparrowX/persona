@@ -8,6 +8,8 @@
   "compacting": "Queued — will send after context compaction finishes",
   "behind": "Queued behind earlier messages",
   "may_have_gone_in": "It may already have gone in. Check the conversation before you retry",
+  "after_rewind": "It was waiting when you rewound and could not be sent again: {reason}",
+  "after_rewind_too_big": "It was waiting when you rewound and could not be sent again: {reason} It is too big to keep whole: its pictures, and any words past the limit, are not shown here.",
   "not_saved": "This could not be saved. Try again in a moment.",
   "awaiting_receipt": "Sent; waiting for the conversation to confirm it got it. If no confirmation comes in time it stops waiting and nothing is sent twice",
   "behind_unconfirmed": "Waits behind a message whose delivery is not confirmed yet; goes in once that one is confirmed or times out",

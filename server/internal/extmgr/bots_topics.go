@@ -3,6 +3,7 @@ package extmgr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -409,7 +411,11 @@ func (h *Manager) botGroupMessage(api botport.Client, set FeishuBotSettings, ev 
 	}
 	// Apply the group's current policy before settings commands or any topic side effect.
 	if i := slices.IndexFunc(set.TopicChats, func(c BotChat) bool { return c.ChatID == msg.ChatID }); i >= 0 && set.TopicChats[i].RequireOwnerMention {
-		if !mentionsBot(msg.Mentions, h.botOpenID(api)) {
+		botID := h.botOpenID(api)
+		if !mentionsBot(msg.Mentions, botID) {
+			if botID != "" && topicAnswerOnlyCandidate(ev) {
+				h.handTopicAnswerOnly(api, ev, raw, since, pass)
+			}
 			return
 		}
 	}
@@ -442,7 +448,7 @@ func (h *Manager) botGroupMessage(api botport.Client, set FeishuBotSettings, ev 
 		h.botAIElsewhere(api, set, ev, raw, since, pass)
 		return
 	}
-	from := ""
+	from, action := "", ""
 	if msg.ThreadID == "" {
 		// In an ordinary (non-topic) opted-in group, top-level messages carry no thread_id.
 		// Accept them only when the owner explicitly @-mentions the bot; replying with reply_in_thread
@@ -451,9 +457,113 @@ func (h *Manager) botGroupMessage(api botport.Client, set FeishuBotSettings, ev 
 			return
 		}
 		from = assistantwire.FeishuFromGroupMention
+	} else {
+		// Issue a question-only owner action so a typed reply in a topic can settle a waiting single-question card
+		// without broadening permissions to plans, tool permissions, or terminal dialogs.
+		action = h.issueMessageAction(channel.Feishu, proto.IxQuestion)
 	}
-	// No action: a message in a topic answers no card (the assistant does not look for one), so none is issued.
-	h.handToAssistant(api, ev, raw, "", from, since, pass, true)
+	h.handToAssistant(api, ev, raw, action, from, since, pass, true)
+}
+
+// topicAnswerOnlyCandidate reports whether an unmentioned owner message in a require_owner_mention group may be
+// forwarded solely to settle a waiting single-question card in its topic: it must be a plain text or rich-text reply
+// inside an existing topic (not a top-level message or new topic root), non-forward, without attachments, without
+// mentions of others, and not a slash command.
+func topicAnswerOnlyCandidate(ev botcard.MessageEvent) bool {
+	msg := ev.Message
+	if msg.ThreadID == "" {
+		return false
+	}
+	hasReplyAnchor := (msg.RootID != "" && msg.RootID != msg.MessageID) || (msg.ParentID != "" && msg.ParentID != msg.MessageID)
+	if !hasReplyAnchor {
+		return false
+	}
+	if msg.MessageType != "text" && msg.MessageType != "post" {
+		return false
+	}
+	if len(msg.Mentions) > 0 {
+		return false
+	}
+	if msg.MessageType == "post" && postHasDisallowedAnswerTag(msg.Content) {
+		return false
+	}
+	content := botcard.ParseContent(msg.MessageType, msg.Content, msg.Mentions)
+	if content.Forward || len(content.Media) > 0 {
+		return false
+	}
+	text := strings.TrimSpace(content.Text)
+	if text == "" {
+		return false
+	}
+	if strings.HasPrefix(text, "/") || strings.HasPrefix(text, "／") { // i18n-ignore: command slash
+		return false
+	}
+	return true
+}
+
+// postHasDisallowedAnswerTag checks whether a rich-text post contains @-mentions or embedded attachments even when
+// structured mentions are absent or keys are empty.
+func postHasDisallowedAnswerTag(raw string) bool {
+	type node struct {
+		Tag      string `json:"tag"`
+		Elements []node `json:"elements"`
+	}
+	type body struct {
+		Content [][]node `json:"content"`
+	}
+	var walk func([]node) bool
+	walk = func(nodes []node) bool {
+		for _, n := range nodes {
+			switch n.Tag {
+			case "at", "img", "media", "file":
+				return true
+			}
+			if walk(n.Elements) {
+				return true
+			}
+		}
+		return false
+	}
+	check := func(b body) bool {
+		for _, para := range b.Content {
+			if walk(para) {
+				return true
+			}
+		}
+		return false
+	}
+	var flat body
+	if json.Unmarshal([]byte(raw), &flat) == nil && flat.Content != nil {
+		return check(flat)
+	}
+	var byLang map[string]body
+	if json.Unmarshal([]byte(raw), &byLang) == nil {
+		for _, b := range byLang {
+			if check(b) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// handTopicAnswerOnly forwards a narrow unmentioned topic reply to the assistant with a question-only owner action and
+// FeishuFromTopicAnswer. Unlike handToAssistant, it never posts an offline/error note back into a require_owner_mention
+// group when delivery fails.
+func (h *Manager) handTopicAnswerOnly(api botport.Client, ev botcard.MessageEvent, raw json.RawMessage, since time.Time, pass func()) {
+	if !h.beginBotHandoff(api, ev, true) {
+		return
+	}
+	action := h.issueMessageAction(channel.Feishu, proto.IxQuestion)
+	err := h.toAssistantSince(assistantwire.MethodFeishuMessage, assistantwire.FeishuMessage{
+		Event:  raw,
+		Action: action,
+		From:   assistantwire.FeishuFromTopicAnswer,
+	}, since)
+	pass()
+	if err != nil && !errors.Is(err, errAssistantOffline) {
+		h.logf("bots: hand topic answer to the assistant: %v", err)
+	}
 }
 
 // botAIElsewhere takes the owner's "@bot /ai …" from a group chat that is not on the list (#6146, docs/extensions/bots.md "Asking

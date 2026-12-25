@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
+	claudepeer "github.com/nwverse/persona/server/internal/node/agentexec/claude/peer"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -20,11 +21,6 @@ import (
 var (
 	desktopOpenWait   = 30 * time.Second
 	desktopInboxGrace = 3 * time.Second
-)
-
-const (
-	desktopOpenFailed     = desktop.DesktopOpenFailedCode
-	desktopOpenTimeoutMsg = desktop.DesktopOpenTimeoutMessage
 )
 
 // sendThroughDesktopApp sends text to session id through the desktop app when its index or persisted launcher owns it
@@ -117,7 +113,7 @@ func (d *desktopOpenDeps) PeerCommandRefusal() error {
 	return refusal(peerCommand, peerCommandMsg, nil)
 }
 func (d *desktopOpenDeps) OpenTimeoutRefusal() error {
-	return refusal(desktopOpenFailed, desktopOpenTimeoutMsg, nil)
+	return refusal(desktop.DesktopOpenFailedCode, desktop.DesktopOpenTimeoutMessage, nil)
 }
 func (d *desktopOpenDeps) PeerUnreachableRefusal() error {
 	return refusal(peerUnreachable, peerUnreachMsg, nil)
@@ -134,7 +130,7 @@ func (d *desktopOpenDeps) ProbeOutside(cur string) desktop.DesktopOpenProbe {
 	peer, hasPeer := peerOf(c)
 	reachable, inbox := false, false
 	if hasPeer {
-		reachable, inbox = peerReachable(peer), peerInboxExists(peer.Socket())
+		reachable, inbox = peerReachable(peer), claudepeer.InboxExists(peer.Socket())
 	}
 	return desktop.NewDesktopOpenProbe(true, d.n.ccPluginInput(cur, c.pid), hasPeer, reachable, inbox)
 }

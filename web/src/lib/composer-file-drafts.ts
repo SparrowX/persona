@@ -6,6 +6,8 @@ import { conversationDeletionScope, conversationKeyDeleted, onConversationDelete
 import { FILE_RE } from "./compatibility";
 import type { AttachedFile } from "./turns";
 import { MountReferences } from "./mount-references";
+import { registerSignInPreserver } from "./sign-in-preservation";
+import { credentialChangeTracker } from "./credential-change";
 
 /** How many files one message takes. */
 export const MAX_FILES = 10;
@@ -15,7 +17,9 @@ export interface ComposerFile {
   name: string;
   size: number;
   sent: number;
-  state: "waiting" | "uploading" | "ready" | "failed";
+  state: "waiting" | "compressing" | "uploading" | "ready" | "failed";
+  /** Local video compression progress (0..1) while `state === "compressing"`. */
+  progress?: number;
   /** Why it did not get there (failed). */
   error?: string;
   /** The retained error tile has no Blob; the retry action must ask the user to choose the file again. */
@@ -29,6 +33,12 @@ interface Job {
   owner: string;
   mid: string;
   blob?: File;
+  /** Compressed local copy held until upload succeeds, cancels, or is evicted; original `blob` stays intact. */
+  prepared?: File;
+  /** Duration in seconds for a prepared video, if known. */
+  duration?: number;
+  /** Cleans up any temporary OPFS copy produced during local compression. */
+  cleanup?: () => Promise<void> | void;
   dest?: string;
   ctl?: AbortController;
   /** Only a queued file can release an upload slot. Ready or restored tiles need no uploader. */
@@ -38,6 +48,8 @@ interface Job {
 const lists = new Map<string, ComposerFile[]>();
 const jobs = new Map<string, Job>();
 const owners = new Map<string, string>();
+const loaded = new Set<string>();
+const STORAGE_PREFIX = "composer-files:";
 const currentOwner = () => {
   let owner = "";
   try { owner = typeof localStorage === "undefined" ? "" : credentialOwner(); } catch { owner = ""; }
@@ -53,11 +65,40 @@ function emit() {
   listeners.forEach((l) => l());
 }
 
+function persist(key: string, list: readonly ComposerFile[]) {
+  try {
+    const ready = list.filter((file) => file.file).map((file) => ({ ...file, state: "ready" as const }));
+    const storageKey = STORAGE_PREFIX + key;
+    if (ready.length) localStorage.setItem(storageKey, JSON.stringify(ready));
+    else localStorage.removeItem(storageKey);
+  } catch {
+    // Storage may be unavailable or full; the current page's tiles and the sign-in work check still protect them.
+  }
+}
+
 function set(key: string, list: ComposerFile[]) {
   if (conversationKeyDeleted(key)) list = [];
+  loaded.add(key);
   if (list.length) { lists.set(key, list); owners.set(key, currentOwner()); }
   else { lists.delete(key); owners.delete(key); }
+  persist(key, list);
   emit();
+}
+
+function load(key: string) {
+  if (loaded.has(key)) return;
+  loaded.add(key);
+  try {
+    const raw = localStorage.getItem(STORAGE_PREFIX + key);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    const ready = parsed.filter((file): file is ComposerFile => Boolean(file && typeof file === "object" && file.file && typeof file.id === "string"))
+      .map((file) => ({ ...file, state: "ready" as const }));
+    if (ready.length) { lists.set(key, ready); owners.set(key, currentOwner()); }
+  } catch {
+    // Ignore an unreadable draft index; file sending continues to work with the live store.
+  }
 }
 
 function update(key: string, id: string, change: Partial<ComposerFile>) {
@@ -70,9 +111,12 @@ function update(key: string, id: string, change: Partial<ComposerFile>) {
 export const uploadState = {
   jobs, currentOwner, mounted, nextId, set, update,
   isFailed: (key: string, id: string) => lists.get(key)?.some((file) => file.id === id && file.state === "failed"),
+  hasCompressing: () => [...lists.values()].some((list) => list.some((file) => file.state === "compressing")),
+  waitingKeys: () => [...lists.entries()].filter(([, list]) => list.some((file) => file.state === "waiting")).map(([key]) => key),
 };
 
 export function getComposerFiles(key: string): ComposerFile[] {
+  load(key);
   return !conversationKeyDeleted(key) && owners.get(key) === currentOwner() ? lists.get(key) ?? EMPTY : EMPTY;
 }
 
@@ -96,16 +140,27 @@ export function readyFiles(key: string): AttachedFile[] {
   return getComposerFiles(key).flatMap((f) => (f.file ? [f.file] : []));
 }
 
+/** True while a file tile is queued, compressing locally, or uploading. */
+export function isComposerFileBusy(file: Pick<ComposerFile, "state">): boolean {
+  return file.state === "waiting" || file.state === "compressing" || file.state === "uploading";
+}
+
 /** One still on its way: the message waits for it. */
 export function filesBusy(key: string): boolean {
-  return getComposerFiles(key).some((f) => f.state === "waiting" || f.state === "uploading");
+  return getComposerFiles(key).some(isComposerFileBusy);
 }
 
 /** Cancels one on its way, or takes it off the message. */
 export function removeFile(key: string, id: string) {
   const job = jobs.get(id);
   job?.ctl?.abort();
+  const cleanup = job?.cleanup;
+  if (job) {
+    job.cleanup = undefined;
+    job.prepared = undefined;
+  }
   jobs.delete(id);
+  void cleanup?.();
   set(key, getComposerFiles(key).filter((f) => f.id !== id));
   job?.pump(key);
 }
@@ -165,10 +220,55 @@ export function withFiles(text: string, files: AttachedFile[]): string {
 // Retire the picked blobs as well as their tiles; an ignored abort must not restore the old conversation.
 onConversationDeleted((mid, sid) => {
   const key = `${mid}/${sid}`;
-  for (const [id, job] of jobs) if (job.key === key) { job.ctl?.abort(); jobs.delete(id); }
+  for (const [id, job] of jobs) {
+    if (job.key === key) {
+      job.ctl?.abort();
+      const cleanup = job.cleanup;
+      job.cleanup = undefined;
+      job.prepared = undefined;
+      jobs.delete(id);
+      void cleanup?.();
+    }
+  }
   set(key, []);
 });
+const noteCredentialPublication = credentialChangeTracker();
 onCredentialChange(() => {
-  for (const job of jobs.values()) job.ctl?.abort();
-  jobs.clear(); lists.clear(); owners.clear(); emit();
+  const changed = noteCredentialPublication();
+  // Restoring the saved credential on a non-main route does not change the token/epoch; stored tiles must survive.
+  if (!changed) return;
+  for (const job of jobs.values()) {
+    job.ctl?.abort();
+    const cleanup = job.cleanup;
+    job.cleanup = undefined;
+    job.prepared = undefined;
+    void cleanup?.();
+  }
+  jobs.clear(); lists.clear(); owners.clear(); loaded.clear(); emit();
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(STORAGE_PREFIX)) localStorage.removeItem(key);
+    }
+  } catch {
+    // Storage may be unavailable; the in-memory private tiles are already cleared.
+  }
+});
+
+registerSignInPreserver({
+  flush() {
+    for (const [key, list] of lists) persist(key, list);
+  },
+  hasWork() {
+    if (lists.size) return true;
+    if (typeof localStorage === "undefined") return false;
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        if (localStorage.key(i)?.startsWith(STORAGE_PREFIX)) return true;
+      }
+    } catch {
+      return true;
+    }
+    return false;
+  },
 });

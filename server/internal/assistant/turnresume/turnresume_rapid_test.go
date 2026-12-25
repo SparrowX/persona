@@ -182,9 +182,8 @@ func (l *rapidFenceLedger) ClaimTurnResume(ctx context.Context, f db.TurnResumeF
 	if r == nil {
 		return &db.TurnResumeClaim{Reason: db.TurnClaimNotReady}, nil
 	}
-	if r.State == db.TurnResuming || r.AutoResumeCount >= 1 {
-		r.State = db.TurnNeedsManual
-		return &db.TurnResumeClaim{Turn: r, Reason: db.TurnClaimBudget, Permanent: true}, nil
+	if r.State == db.TurnResuming || r.ResumeSpent() {
+		return &db.TurnResumeClaim{Turn: r, Reason: db.TurnClaimBudget}, nil
 	}
 	if r.State == db.TurnCancelled || r.State == db.TurnDone || r.State == db.TurnNeedsManual {
 		return &db.TurnResumeClaim{Turn: r, Reason: r.Reason, Permanent: true}, nil
@@ -198,9 +197,7 @@ func (l *rapidFenceLedger) ClaimTurnResume(ctx context.Context, f db.TurnResumeF
 	if r.State != db.TurnRecoverable {
 		return &db.TurnResumeClaim{Turn: r, Reason: db.TurnClaimNotReady}, nil
 	}
-	r.State = db.TurnResuming
-	r.AutoResumeCount++
-	r.ClaimToken = token
+	claimRow(r, token)
 	return &db.TurnResumeClaim{Turn: r}, nil
 }
 
@@ -251,6 +248,7 @@ func newResumeHarness() *resumeHarness {
 	host := &rapidFenceHost{fakeTurnHost: fh, led: led}
 	h := &resumeHarness{conv: conv, fs: fs, fh: fh, led: led, host: host, comp: New(host)}
 	h.comp.RecordOwner(context.Background(), "m1", "s1", rapidOwnerID, "check logs", nil)
+	h.fs.rows[rapidOwnerID].CreatedAt = time.Now().Add(-time.Minute)
 	return h
 }
 
@@ -498,7 +496,7 @@ func TestRapidSweepTimeFences(t *testing.T) {
 		updatedOld := rapid.Bool().Draw(t, "updatedOld")
 		row := h.fs.rows[rapidOwnerID]
 		if createdBeforeStart {
-			row.CreatedAt = started.Add(-time.Hour)
+			row.CreatedAt = started.Add(-time.Minute)
 		} else {
 			row.CreatedAt = started.Add(time.Minute)
 		}

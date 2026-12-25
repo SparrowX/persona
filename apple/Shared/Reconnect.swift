@@ -68,6 +68,12 @@ nonisolated struct EventCursor: Equatable, Sendable {
         return [URLQueryItem(name: "event_stream", value: stream), URLQueryItem(name: "event_seq", value: String(seq))]
     }
 
+    /// Whether a hello resumes this cursor: a resumed hello on the same non-empty stream only. An empty stream is
+    /// the same as no stream (the hub numbers nothing), so it never resumes and leaves no cursor to replay from.
+    nonisolated func resumes(stream: String?, resumed: Bool) -> Bool {
+        resumed && !(stream ?? "").isEmpty && stream == self.stream
+    }
+
     /// The cursor after a hello. Another stream (or a hub that numbers nothing) starts over at the hello's number. On
     /// the same stream a resumed hello leaves it where it was: the replay that follows moves it, so a drop in the
     /// middle of the replay resumes from the last one that arrived. A full refresh covers everything up to the hello's.

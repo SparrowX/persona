@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 )
 
 // APIError is Feishu's {code, msg} for a failed call.
@@ -44,7 +45,15 @@ func RateLimited(err error) bool {
 	case 230020, 230429, 99991400, http.StatusTooManyRequests:
 		return true
 	}
-	return err != nil && strings.Contains(err.Error(), "HTTP 429")
+	if err != nil {
+		text := err.Error()
+		for i, code := range httpstatus.Codes(text) {
+			if code == "429" && strings.HasSuffix(text[:i], "HTTP ") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // MessageGone: the message to update was withdrawn (230011) or deleted (230110).

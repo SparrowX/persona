@@ -181,6 +181,23 @@ export function ChoiceRows({ label, options, at, onPick }: { label: string; opti
   );
 }
 
+/** Computers to tick, one a row. */
+export function MachineChecks({ ids, label, checked, name, onToggle }: { ids: string[]; label: string; checked: string[]; name: (id: string) => string; onToggle: (id: string) => void }) {
+  return (
+    <ul aria-label={label} className="overflow-hidden rounded-card bg-surface shadow-btn">
+      {ids.map((id) => (
+        <li key={id} className="border-b border-line last:border-b-0">
+          <button type="button" role="checkbox" aria-checked={checked.includes(id)} onClick={() => onToggle(id)}
+            className="touch-hit flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-hover">
+            <CheckMark on={checked.includes(id)} />
+            <span className="min-w-0 flex-1 truncate text-meta text-ink">{name(id)}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** A check running: a spinner and what it is doing. */
 export function BusyLine({ children }: { children: React.ReactNode }) {
   return (

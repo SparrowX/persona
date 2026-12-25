@@ -17,10 +17,9 @@ import (
 
 // ---- the turn, as it looks in Feishu ----
 
-// feishuSink is the Feishu bot as the pipeline's sink: a progress card replying to the message after a few seconds,
-// rewritten every few, the answer written into it (or cards of their own when long), and the message's reaction going
-// from OnIt to DONE. With cot_answer on, a turn whose agent message is allowed writes its answer into that message and
-// sends no card, falling back to these cards when the message cannot carry it (#16847).
+// feishuSink renders a turn in Feishu: progress card (suppressed while native CoT carries the process, falling back
+// past cot_unified_grace, on refusal/failure, or on checking), full Card 2.0 final answer (or in-CoT with cot_answer),
+// and OnIt->DONE reactions (#16847, #39071).
 type feishuSink struct{ s core }
 
 // progressIdle: the card's elapsed time moves every few seconds, new steps or not: a long turn must not look stuck.
@@ -52,23 +51,18 @@ func (f feishuSink) cotWorked(ctx context.Context, r *channel.Run, scope int) bo
 	return false
 }
 
-// holdsCard is unified mode holding the progress card back: none has been posted, the agent message is not off,
-// and it is open already or the turn is still inside the grace. w is nil before the first snapshot. Past the grace a
-// turn with no process gets its card.
-func (f feishuSink) holdsCard(r *channel.Run, w *cotWorker, took time.Duration) bool {
-	if r.Ext["card"] != "" {
+// holdsCard holds the progress card back while native CoT carries (or is opening for) the turn (#16847, #39071).
+func (f feishuSink) holdsCard(ctx context.Context, r *channel.Run, scope int, w *cotWorker, took time.Duration) bool {
+	if f.s.runExt(r, "card") != "" {
 		return false
 	}
+	var open, off bool
 	if w != nil {
-		open, off := w.state()
-		if off {
-			return false
-		}
-		if open {
-			return true
-		}
+		open, off = w.state()
+	} else {
+		open, off = f.s.runExt(r, "cot") != "", f.s.runExt(r, "cot_off") != ""
 	}
-	return took < f.s.timing("cot_unified_grace")
+	return !off && (open || f.cotAllowed(ctx, scope) && took < f.s.timing("cot_unified_grace"))
 }
 
 // When Feishu says the card is updated too often, updates stop for 5 s, then 10, 20, at most 30; the answer is not
@@ -98,8 +92,8 @@ func (f feishuSink) progress(ctx context.Context, r *channel.Run, took time.Dura
 		// progress tick holds across this call, so queuing first would keep that tick, and the next one's card,
 		// waiting on the native API. The queue itself only replaces a snapshot.
 		defer func() { f.cotQueue(r, nil) }()
-		if f.cotUnified(ctx, scope) && f.holdsCard(r, f.nativeWorker(r), took) {
-			return // unified mode: no progress card while the agent message carries the turn
+		if f.holdsCard(ctx, r, scope, f.nativeWorker(r), took) {
+			return // no redundant progress card while the agent message carries (or is opening for) the turn
 		}
 	case f.cotProgressNow(ctx, r):
 		return

@@ -10,6 +10,16 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.api.AgentArchives
 
 class AgentArchivesStateTest {
+    @Test fun historyDoesNotOfferOrStartAnArchiveWrite() = runTest {
+        val api = ArchiveFake()
+        val state = AgentArchivesState(api, this) { _, _ -> error("unexpected archive") }
+        val history = api.source.first().copy(unlisted = true)
+        assertFalse(history.canArchiveAgent)
+        state.archive(history)
+        advanceUntilIdle()
+        assertEquals(0, api.writes)
+    }
+
     @Test fun bothSourcesArchiveAndRestoreWithoutChangingTheirIdentity() = runTest {
         val api = ArchiveFake()
         val changed = mutableListOf<Pair<SessionKey, Boolean>>()
@@ -92,6 +102,15 @@ class AgentArchivesStateTest {
                 session.copy(subagents = listOf(persona.core.contracts.Subagent("child", running = true))))
                 .forEach { assertFalse(it.canArchiveAgent) }
         }
+        val externalCli = Session("computer", "cli-1", title = "External CLI", agent = "claude",
+            sourceKind = "claude_cli", status = "blocked", state = "needs_you", pendingInteractions = 0,
+            capabilities = persona.core.contracts.SessionCapabilities(read = true, terminal = false, approve = false, close = true))
+        assertTrue(externalCli.canArchiveAgent)
+        assertTrue(externalCli.copy(sourceKind = "claude_bg", capabilities = persona.core.contracts.SessionCapabilities(read = true)).canArchiveAgent)
+        assertFalse(externalCli.copy(capabilities = persona.core.contracts.SessionCapabilities(read = true, approve = true)).canArchiveAgent)
+        assertFalse(externalCli.copy(capabilities = persona.core.contracts.SessionCapabilities(read = true, terminal = true)).canArchiveAgent)
+        assertFalse(externalCli.copy(pendingInteractions = 1).canArchiveAgent)
+        assertFalse(externalCli.copy(sourceKind = null).canArchiveAgent)
     }
 }
 

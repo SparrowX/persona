@@ -528,8 +528,11 @@ class SpaceProWave45MachineManagementTest {
         assertFalse(redactedUrl.contains(syntheticPrivateHost))
         assertFalse(redactedUrl.contains("sk-secret12345678"))
         assertFalse(redactedUrl.contains("\n"))
-        assertTrue(redactedUrl.contains("[private-host]"))
+        assertTrue(redactedUrl.contains("[redacted-url]"))
         assertTrue(redactedUrl.contains("[redacted]"))
+        val redactedBareIp = SpatialMachineManagementModel.redactErrorText("Timeout reaching $syntheticPrivateHost")!!
+        assertFalse(redactedBareIp.contains(syntheticPrivateHost))
+        assertTrue(redactedBareIp.contains("[private-host]"))
     }
 
     @Test

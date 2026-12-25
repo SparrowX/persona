@@ -19,6 +19,9 @@
 
 | Item | Priority | Kind | Server | Web | iOS | Android | Harmony |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| [orca-bot-rows](#orca-bot-rows) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `gap` |
+| [reply-visualizations](#reply-visualizations) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `gap` |
+| [rewind-any-point](#rewind-any-point) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
 | [selective-background-unread](#selective-background-unread) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
 | [extension-page-uploads](#extension-page-uploads) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
 | [extension-side-panel](#extension-side-panel) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
@@ -92,6 +95,69 @@
 | [queued-model-change](#queued-model-change) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 
 ## Item profiles
+
+### orca-bot-rows
+
+**Title:** Say on a bot's row what it is doing and needs, and open its own chat · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Read `bot` of a personal Agent's row as the server sends it (docs/protocol/protocol.md, "An Orca bot's row"). Never work out a status or a count.
+   - Say on the row what matters now, the newest question first.
+   - Open `machineId` and `sessionId` as that computer's ordinary Agent chat. Without a `sessionId`, open the row's own messages as before.
+2. **Impact**: People see which of their bots works, waits for them or cannot be reached, and answer it in its own chat, with its approvals, questions, stop, model and images.
+3. **Rollout**: Rows of an older server have no `bot` and read as before. Clients without the change ignore it.
+4. **Client status**:
+   - **Server** (`shipped`): Rows are made from the roster the manager read last, so a list asks no computer.
+   - **Web** (`shipped`): The sidebar and the page `/a` (#41197). An old link to a bot turns into its chat.
+   - **iOS** (`gap`): In work: #41199.
+   - **Android** (`shipped`): A Bots section on top of the Agents list (#41195). It starts hidden (Settings › Appearance › Interface layout).
+   - **Harmony** (`gap`): No Bots list yet; lists personal Agent rows in the Personal Agents sheet and opens their own messages without reading `bot`.
+5. **Exit bar**: Every client says the status, shows the newest question and opens the bot's own chat.
+6. **Evidence**:
+   - Issues: [#41188](https://github.com/nwverse/persona/issues/41188)
+   - Paths: `server/internal/agents/bot_row.go`, `server/internal/extmgr/orcabots_rows.go`, `server/internal/node/agentexec/termhost/orcahost/roster.go`, `spec/fixtures/agent-bots/rows.json`
+
+### reply-visualizations
+
+**Title:** Draw HTML visualization pages in a reply · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Declare `visualizations` in the hello and item reads (docs/protocol/protocol.md, "Pages in a reply (`visualizations`)").
+   - Render `visualization` items inline (and full screen) by loading HTML from `session.visualization` in a sandbox with the app's theme tokens.
+   - Keep the page's title with a retry state when unavailable, and name pages in copied, forwarded or exported text.
+2. **Impact**: People see interactive charts, diagrams and tables from Codex, `::persona-visual` and Orca chats directly in the reply instead of a worded fallback.
+3. **Rollout**: Clients that do not declare `visualizations` receive a worded sentence naming each page at the end of the reply.
+4. **Client status**:
+   - **Server** (`shipped`): Parses Codex visualize, `::persona-visual` and Orca `::orca-visual` (#41194, #41414, #41558), serves sandboxed pages with theme tokens and names pages in words for clients without `visualizations`.
+   - **Web** (`shipped`): Draws `VisualizationCard` inline with theme tokens and chart colors (#10321, #41414).
+   - **iOS** (`gap`): Tracked in #41217; receives the worded fallback until the client declares `visualizations`.
+   - **Android** (`shipped`): Renders `ReplyPageCard` and `ReplyHtmlPage` inline and full screen on phones and tablets (#41216, #41501, #41556, #41602); Space Pro declares nothing and receives the worded fallback.
+   - **Harmony** (`gap`): Draws no pages of replies yet; `AgentEvents.ts` shows a labelled receipt only, without fetching or rendering HTML.
+5. **Exit bar**: Every client declares `visualizations` and renders reply HTML pages inline and full screen in a sandbox with app theme tokens.
+6. **Evidence**:
+   - Issues: [#41194](https://github.com/nwverse/persona/issues/41194), [#41216](https://github.com/nwverse/persona/issues/41216), [#41217](https://github.com/nwverse/persona/issues/41217)
+   - Paths: `server/internal/transcript/orca_visual.go`, `server/internal/node/agentexec/termhost/orcahost/visual.go`, `server/internal/hub/transcripttext/draws.go`, `web/src/views/chat/VisualizationCard.tsx`, `android/feature/chat/src/main/kotlin/persona/feature/chat/ReplyPageCard.kt`, `android/feature/settings/src/main/kotlin/persona/feature/settings/ReplyHtmlPage.kt`, `harmony/entry/src/main/ets/core/AgentEvents.ts`
+
+### rewind-any-point
+
+**Title:** Rewind a Persona conversation to any turn or reply · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Read capabilities.rewind_any_point and replay spec/fixtures/rewind-edit/rewind_points.json beside eligibility.json.
+   - Offer rewind on every turn and reply, with a preview before confirming, a new check when the conversation moves on meanwhile, and Stop and rewind on a running turn. (The server also takes a single tool step; no client offers one.)
+   - Add the list of turns, and Rewind to before this turn under a refused turn, whose confirmation leads to the list.
+2. **Impact**: A conversation whose turns are refused can be brought back from any point, not only from a message the owner typed.
+3. **Rollout**: Clients without the change keep rewinding the owner's own messages of an idle conversation.
+4. **Client status**:
+   - **Server** (`shipped`): Claude Code conversations. Codex and Antigravity do not advertise the capability yet.
+   - **Web** (`shipped`): List, confirmation, message menus and the refusal's action. The list's menu entry and the button on messages nobody typed start hidden (Interface Layout).
+   - **iOS** (`gap`): Keeps the eligibility.json rule.
+   - **Android** (`gap`): Keeps the eligibility.json rule.
+   - **Harmony** (`gap`): Keeps the eligibility.json rule.
+5. **Exit bar**: Every client replays rewind_points.json.
+6. **Evidence**:
+   - Issues: [#40310](https://github.com/nwverse/persona/issues/40310)
+   - Paths: `server/internal/transcript/rewind_point.go`, `server/internal/node/assistant_rewind.go`, `web/src/lib/rewind-points.ts`, `web/src/pages/rewind/RewindPicker.tsx`, `spec/fixtures/rewind-edit/rewind_points.json`
 
 ### selective-background-unread
 

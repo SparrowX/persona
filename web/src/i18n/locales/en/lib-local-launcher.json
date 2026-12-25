@@ -1,0 +1,5 @@
+{
+  "name_required": "Enter a name",
+  "program_invalid": "Enter one file: a command name, a full path or a ~/ path",
+  "pick_scope": "First choose the computers that have this program. You can save once they are chosen."
+}

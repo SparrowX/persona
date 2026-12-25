@@ -82,7 +82,7 @@ func TestRapidDesktopOpenReadiness(t *testing.T) {
 		}
 		probe := NewDesktopOpenProbe(live, plugin, peerKnown, reachable, inbox)
 
-		gotReady, gotAnchor := DesktopOpenReadiness(probe, owner, slash, anchor, now, grace)
+		gotReady, gotAnchor := desktopOpenReadiness(probe, owner, slash, anchor, now, grace)
 
 		// Independent oracle.
 		wantReady := false
@@ -131,7 +131,7 @@ func TestRapidDesktopAwaitIndex(t *testing.T) {
 			checks++
 			return checks >= flipAt
 		}
-		got := DesktopNewAwaitIndex(context.Background(), timeout, interval, clock, has)
+		got := desktopNewAwaitIndex(context.Background(), timeout, interval, clock, has)
 
 		// Oracle replicating the exact check -> deadline -> sleep order.
 		want := oracleAwaitIndex(timeout, interval, flipAt)
@@ -165,7 +165,7 @@ func TestDesktopAwaitIndexContextCanceled(t *testing.T) {
 	clock := &scriptClock{now: time.Unix(1_700_000_000, 0).UTC()}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if DesktopNewAwaitIndex(ctx, time.Hour, time.Second, clock, func() bool { return false }) {
+	if desktopNewAwaitIndex(ctx, time.Hour, time.Second, clock, func() bool { return false }) {
 		t.Fatal("canceled context must not report import")
 	}
 }

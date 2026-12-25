@@ -123,22 +123,24 @@ export class ClientResourceController {
     const pending = read.then((rows: ResourceRow[]): void => {
       if (!this.owns(generation, scope, repo) || state.change !== change) return;
       if (kind === 'todo') {
-        this.model.todos = rows;
-        this.syncSelectedFromResourceRows('todo', rows);
+        const reconciledTodos = ResourceRow.reconcile(this.model.todos, rows);
+        if (reconciledTodos !== this.model.todos) this.model.todos = reconciledTodos;
+        this.syncSelectedFromResourceRows('todo', reconciledTodos);
         if (this.activeResourceListKind === 'todo') {
-          this.commitResourceRows(rows, 'todo', false);
+          this.commitResourceRows(reconciledTodos, 'todo', false);
         } else {
-          this.reconcileCommittedResourceRows('todo', rows);
+          this.reconcileCommittedResourceRows('todo', reconciledTodos);
         }
         this.model.pendingSignalsRev++;
         this.host.refreshMainBackgroundProjection();
       } else {
-        this.model.inbox = rows;
-        this.syncSelectedFromResourceRows('inbox', rows);
+        const reconciledInbox = ResourceRow.reconcile(this.model.inbox, rows);
+        if (reconciledInbox !== this.model.inbox) this.model.inbox = reconciledInbox;
+        this.syncSelectedFromResourceRows('inbox', reconciledInbox);
         if (this.activeResourceListKind === 'inbox') {
-          this.commitResourceRows(rows, 'inbox', false);
+          this.commitResourceRows(reconciledInbox, 'inbox', false);
         } else {
-          this.reconcileCommittedResourceRows('inbox', rows);
+          this.reconcileCommittedResourceRows('inbox', reconciledInbox);
         }
       }
       state.snapshot = key;

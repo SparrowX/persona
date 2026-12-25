@@ -34,6 +34,7 @@ const onboardingBackBar = document.querySelector("#onboarding-back-bar");
 const backToHubButton = document.querySelector("#back-to-hub");
 const toggleHelpButton = document.querySelector("#toggle-help");
 const onboardingHelp = document.querySelector("#onboarding-help");
+const onboardingNoHub = document.querySelector("#onboarding-no-hub");
 const openLinkViewButton = document.querySelector("#open-link-view");
 
 const state = document.querySelector("#link-state");
@@ -533,6 +534,12 @@ toggleHelpButton.addEventListener("click", () => {
   const open = onboardingHelp.hidden;
   onboardingHelp.hidden = !open;
   toggleHelpButton.setAttribute("aria-expanded", String(open));
+  if (open) onboardingHelp.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  else if (onboardingNoHub) onboardingNoHub.open = false;
+});
+
+onboardingNoHub?.addEventListener("toggle", () => {
+  if (onboardingNoHub.open) onboardingNoHub.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
 });
 
 openLinkViewButton.addEventListener("click", () => {

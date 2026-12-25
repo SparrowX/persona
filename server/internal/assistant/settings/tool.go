@@ -48,6 +48,33 @@ func CheckSettingLocation(action, key, machineID, sessionID, mainSession, mainMa
 	return nil
 }
 
+// ToolInput is the shared persona_settings call shape. It is an alias of the contract type so the
+// settings component does not declare an exported-field application record.
+type ToolInput = assistantwire.PersonaSettingsInput
+
+// RunTool decodes the single item or batch before routing to its registered owner.
+func RunTool(ctx context.Context, h toolHost, call assistantwire.ToolCall, args json.RawMessage,
+	batch func(context.Context, assistantwire.ToolCall, BatchRequest) proto.ToolResult,
+	managed func(context.Context, assistantwire.ToolCall, ToolInput) (proto.ToolResult, bool)) proto.ToolResult {
+	if batchReq, isBatch, err := ParseBatchRequest(args); err != nil {
+		return proto.TextResult(fmt.Sprintf("invalid arguments: %v", err), true)
+	} else if isBatch {
+		call.Arguments = args
+		return batch(ctx, call, batchReq)
+	}
+	var a ToolInput
+	if err := json.Unmarshal(args, &a); err != nil {
+		return proto.TextResult(fmt.Sprintf("invalid arguments: %v", err), true)
+	}
+	if a.Action == "remove" && len(a.Value) == 0 && a.ID != "" {
+		a.Value, _ = json.Marshal(a.ID)
+	}
+	call.Arguments = args
+	return Tool(ctx, h, call, a.Action, func() (proto.ToolResult, bool) {
+		return managed(ctx, call, a)
+	})
+}
+
 // Tool lists the owner catalogs or gives an action to its owner. The manager applies its own actions, including
 // exact-grant handling, before the remaining actions are handed to the hub's original tool route.
 func Tool(ctx context.Context, h toolHost, call assistantwire.ToolCall, action string, runManaged func() (proto.ToolResult, bool)) proto.ToolResult {

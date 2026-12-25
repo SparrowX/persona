@@ -38,6 +38,33 @@ class AnsweredTextTest {
         assertEquals("Handled", AnsweredText.summary(res, dialog, Resolution()))
     }
 
+    /** The card drew these questions without their marks, so the line that names them beside their answers has none (#41426). */
+    @Config(qualifiers = "en")
+    @Test fun aMarkdownQuestionIsNamedInPlainWords() {
+        val notes = "**Publish the 2.4 notes**\n\nThe <b>notes</b> are [drafted](https://example.com/notes)."
+        val day = "Which `day`?\n---"
+        val card = Interaction("m", kind = "question", format = "markdown", questions = listOf(Question(notes), Question(day)))
+        val picked = Resolution(answers = mapOf(notes to "Wait", day to "Monday"))
+        val words = "Publish the 2.4 notes The notes are drafted.: Wait, Which day?: Monday"
+        assertEquals(words, AnsweredText.summary(res, card, picked))
+        assertEquals("Answered: $words", InteractionReply(InteractionSubmission.Answered).notice(res, card, picked))
+        assertEquals("Answered already: $words", InteractionReply(InteractionSubmission.AlreadyAnswered, effective = picked).notice(res, card))
+        // The card shows no words of a question that is only a picture, so its answer stands alone.
+        val picture = "![](https://example.com/plan.png)"
+        assertEquals("Yes, Which day?: Monday", AnsweredText.summary(res, card.copy(questions = listOf(Question(picture), Question(day))),
+            Resolution(answers = mapOf(picture to "Yes", day to "Monday"))))
+    }
+
+    @Config(qualifiers = "en")
+    @Test fun aQuestionThatIsNotMarkdownStaysAsWritten() {
+        val files = "Delete **/*.log and `tmp`?"
+        val picked = Resolution(answers = mapOf(files to "Yes", "When?" to "Now"))
+        for (format in listOf(null, "text")) {
+            val card = Interaction("t", kind = "question", format = format, questions = listOf(Question(files), Question("When?")))
+            assertEquals("Delete **/*.log and `tmp`?: Yes, When?: Now", AnsweredText.summary(res, card, picked))
+        }
+    }
+
     @Config(qualifiers = "en")
     @Test fun theNoticeNamesHowACardEnded() {
         fun notice(reply: InteractionReply) = reply.notice(res, permission)
@@ -51,7 +78,7 @@ class AnsweredTextTest {
 
     @Config(qualifiers = "zh")
     @Test fun chineseReadsAsChinese() {
-        assertEquals("已经回答过了：批准，默认权限", InteractionReply(InteractionSubmission.AlreadyAnswered,
+        assertEquals("已经回答过了：批准，逐项确认", InteractionReply(InteractionSubmission.AlreadyAnswered,
             effective = Resolution(approve = true, mode = "default")).notice(res, plan))
         assertEquals("该请求已过期，回复未能送达", InteractionReply(InteractionSubmission.ResolvedElsewhere, endedStatus = "expired").notice(res, plan))
     }

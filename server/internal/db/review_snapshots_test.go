@@ -351,6 +351,12 @@ func TestReviewSnapshotsRoundTripWithLiveDB(t *testing.T) {
 	if c2.ParentID == nil || *c2.ParentID != c1.ID {
 		t.Fatalf("unexpected reply parent: %+v", c2)
 	}
+	again, err := d.CreateReviewComment(t.Context(), ReviewComment{
+		ID: "c2", SnapshotID: created.ID, ReviewerID: reviewer.ID, SectionKey: "sec-1", AuthorName: "Bob", Body: "Reply, again",
+	})
+	if !errors.Is(err, ErrReviewCommentExists) || again.Body != "Reply" || !again.IsMine {
+		t.Fatalf("a repeated ID = %+v, %v; want the stored comment", again, err)
+	}
 
 	_, _, loadedComments, err := d.ReviewSnapshotByID(t.Context(), created.ID)
 	if err != nil || len(loadedComments) != 2 || loadedComments[0].QuoteText != "Title" {

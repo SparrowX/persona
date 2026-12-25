@@ -205,6 +205,31 @@ export type OwnerAskLockscreen = string;
 export const OWNER_ASK_LOCKSCREENS: readonly string[] = ["answer", "open_only"];
 
 /**
+ * Why a decision card's offer whose reason is unverified could not be verified, so the card can say what to do:
+ * agent_unknown, computer_offline and target_unresolved as on a plan's row (PlanUnverifiedCause); agent_settings, the
+ * agent's own settings decide its permission, so there is no mode Persona could grant; card_outdated, the task's
+ * conversation or folder is no longer the one the card was raised for. Closed: a client decodes a value a newer hub
+ * sends as unknown and shows its generic sentence.
+ */
+export type OfferUnverifiedCause = "agent_unknown" | "agent_settings" | "computer_offline" | "target_unresolved" | "card_outdated";
+export const OFFER_UNVERIFIED_CAUSES: readonly OfferUnverifiedCause[] = ["agent_unknown", "agent_settings", "computer_offline", "target_unresolved", "card_outdated"];
+
+/** A OfferUnverifiedCause this app does not know, kept as it came. */
+export interface UnknownOfferUnverifiedCause {
+  unknown: string;
+}
+
+/** A raw OfferUnverifiedCause: one this app knows, or UnknownOfferUnverifiedCause with the raw value. */
+export function parseOfferUnverifiedCause(raw: string): OfferUnverifiedCause | UnknownOfferUnverifiedCause {
+  const known = OFFER_UNVERIFIED_CAUSES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownOfferUnverifiedCause = { unknown: raw };
+  return unknown;
+}
+
+/**
  * The manager's permission offer for a writable continuation of this specific read-only assignment. An empty
  * allowed_modes blocks execution. Only the owner's explicit selection can authorize a new mode.
  */
@@ -219,6 +244,8 @@ export interface TodoExecutionPermission {
   source: string;
   allowed_modes: string[];
   reason?: string;
+  /** Why an offer whose reason is unverified could not be verified; omitted for any other reason. */
+  unverified_cause?: OfferUnverifiedCause;
   workspace?: string;
   role_label?: string;
 }

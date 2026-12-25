@@ -51,6 +51,7 @@ import {
   applyOptimisticPlacementEdits,
   buildScopeResetPlan,
   COMPOSER_TRAILING_ACTIONS_REGION,
+  groupComposerWorkbenchItems,
   resolveWorkbenchRegion,
 } from "../interface-layout-model";
 import { isWorkbenchEntryAvailable } from "./module-gating";
@@ -206,6 +207,11 @@ function mockRect(el: Element, left: number, top: number, width: number, height:
   } as DOMRect);
 }
 
+function selectDest(select: HTMLSelectElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, value);
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
 async function flush(turns = 3) {
   for (let i = 0; i < turns; i++) {
     await act(async () => {
@@ -299,21 +305,37 @@ describe("Composer left/right free arrangement & dynamic module/extension gating
     await act(async () => { await vi.dynamicImportSettled(); });
     await flush();
 
-    // Voice call renders in right composer slot and in the Composer editor list with 5 destinations.
+    // Voice call renders in right composer slot and in the Composer editor's bottom-right group with a 5-option select.
     expect(
       host.querySelector('[data-composer-slot="in-composer-right"] [data-ui-placement="module/voice/call"]'),
     ).not.toBeNull();
+    const rightGroup = host.querySelector<HTMLElement>('[data-composer-slot-group="in-composer-right"]')!;
+    expect(rightGroup).not.toBeNull();
+    const rightRowIds = [...rightGroup.querySelectorAll<HTMLElement>("[data-deck-row]")].map((el) => el.dataset.deckRow);
+    expect(rightRowIds).toEqual([
+      "core/composer.model",
+      "module/voice/call",
+      "module/voice/dictation",
+      "protected/composer.send",
+    ]);
+
     const callRow = host.querySelector<HTMLElement>('[data-deck-row="module/voice/call"]')!;
     expect(callRow).not.toBeNull();
-    expect(callRow.querySelector('[data-dest-btn="module/voice/call:in-composer-left"]')?.textContent).toBe("输入框左下");
-    expect(callRow.querySelector('[data-dest-btn="module/voice/call:in-composer-right"]')?.textContent).toBe("输入框右下");
-    expect(callRow.querySelector('[data-dest-btn="module/voice/call:bottom-bar"]')?.textContent).toBe("最底部状态栏");
-    expect(callRow.querySelector('[data-dest-btn="module/voice/call:more"]')).not.toBeNull();
-    expect(callRow.querySelector('[data-dest-btn="module/voice/call:hidden"]')).not.toBeNull();
+    expect(callRow.querySelector("[data-dest-btn]")).toBeNull();
+    const callSelect = callRow.querySelector<HTMLSelectElement>('[data-dest-select="module/voice/call"]')!;
+    expect(callSelect).not.toBeNull();
+    expect(callSelect.value).toBe("in-composer-right");
+    expect([...callSelect.options].map((o) => [o.value, o.textContent])).toEqual([
+      ["in-composer-left", "输入框左下"],
+      ["in-composer-right", "输入框右下"],
+      ["bottom-bar", "最底部状态栏"],
+      ["more", "收进 + 菜单"],
+      ["hidden", "隐藏"],
+    ]);
 
-    // Click "输入框左下" -> PATCHes core/composer.trailing-actions with slot: in-composer-left and moves on canvas.
+    // Change select to "输入框左下" -> PATCHes core/composer.trailing-actions with slot: in-composer-left and moves on canvas & inspector group.
     await act(async () => {
-      callRow.querySelector<HTMLButtonElement>('[data-dest-btn="module/voice/call:in-composer-left"]')!.click();
+      selectDest(callSelect, "in-composer-left");
     });
     await flush();
     expect(patchSpy).toHaveBeenCalledTimes(1);
@@ -326,6 +348,9 @@ describe("Composer left/right free arrangement & dynamic module/extension gating
     ]);
     expect(
       host.querySelector('[data-composer-slot="in-composer-left"] [data-ui-placement="module/voice/call"]'),
+    ).not.toBeNull();
+    expect(
+      host.querySelector('[data-composer-slot-group="in-composer-left"] [data-deck-row="module/voice/call"]'),
     ).not.toBeNull();
 
     // Drag core/composer.model across from in-composer-right -> in-composer-left on the canvas.
@@ -423,7 +448,138 @@ describe("Composer left/right free arrangement & dynamic module/extension gating
     expect(composerFeedCard.querySelector(".uil-modified-dot")).not.toBeNull();
     // Saved override (hidden + in-composer-left) is still intact on module/voice/call!
     expect(
-      host.querySelector('[data-dest-btn="module/voice/call:hidden"]')?.getAttribute("aria-pressed"),
-    ).toBe("true");
+      host.querySelector<HTMLSelectElement>('[data-dest-select="module/voice/call"]')?.value,
+    ).toBe("hidden");
+    expect(
+      host.querySelector('[data-composer-slot-group="hidden"] [data-deck-row="module/voice/call"]'),
+    ).not.toBeNull();
+  });
+
+  it("aligns composer inspector slot groups 1:1 with resolveComposerLayout and supports compact single-row expand/collapse + intra-slot reorder (#41611)", async () => {
+    registerModule(makeFakeModule("voice"));
+    let snap = makeThreeSlotSnapshot();
+    // Add variants & an explicit override on core/composer.model so we can verify expanded details (desc, variants, jump link, reset).
+    snap.recommendation.entry_choices = snap.recommendation.entry_choices?.map((choice) =>
+      choice.id === uIPlacementID("core/composer.model")
+        ? { ...choice, variants: ["full" as never, "model" as never, "compact" as never] }
+        : choice,
+    );
+    // Reorder live entries so voice dictation stays after model even when status entries are adopted first in actions bucket.
+    const actionsBucket = snap.effective![0]!;
+    actionsBucket.entries = [
+      webEntry("core/composer.status-source", "pinned", "bottom-bar"),
+      webEntry("core/composer.status-workspace", "pinned", "bottom-bar"),
+      webEntry("core/composer.status-quota", "pinned", "bottom-bar"),
+      webEntry("core/composer.open-attachments", "pinned", "in-composer-left"),
+      webEntry("core/composer.permission-mode", "pinned", "in-composer-left"),
+      webEntry("core/composer.model", "pinned", "in-composer-right"),
+      webEntry("module/voice/dictation", "pinned", "in-composer-right"),
+      webEntry("core/composer.context-meter", "pinned", "bottom-bar"),
+    ];
+    snap.layout.baseline[0]!.entries = [...actionsBucket.entries];
+    snap.recommendation.baseline[0]!.entries = [...actionsBucket.entries];
+
+    vi.spyOn(client, "usePublicUIPlacements").mockImplementation(() => snap);
+    const patchSpy = vi.spyOn(client, "patchPublicUIPlacements").mockImplementation(async ({ operations }) => {
+      snap = {
+        ...applyOptimisticPlacementEdits(snap, WEB_REGULAR, operations),
+        layout: {
+          ...applyOptimisticPlacementEdits(snap, WEB_REGULAR, operations).layout,
+          revision: uIPlacementRevision(`rev-align-${patchSpy.mock.calls.length + 1}`),
+        },
+      };
+      return { status: "saved", revision: snap.layout.revision };
+    });
+
+    // Pure model check: groupComposerWorkbenchItems matches resolveComposerLayout 1:1.
+    const actionsDef = WORKBENCH_REGIONS.find((r) => r.id === ACTIONS_REGION)!;
+    const resolved = resolveWorkbenchRegion(actionsDef, snap, WEB_REGULAR, "regular", undefined, () => true);
+    const groups = groupComposerWorkbenchItems(resolved);
+    expect(groups.map((g) => g.id)).toEqual([
+      "in-composer-left",
+      "in-composer-right",
+      "bottom-bar",
+      "more",
+      "hidden",
+    ]);
+    expect(groups[0]!.items.map((e) => e.item.id)).toEqual(resolved.composerLayout!.inComposerLeft.map((e) => e.id));
+    expect(groups[1]!.items.map((e) => e.item.id)).toEqual([
+      ...resolved.composerLayout!.inComposerRight.map((e) => e.id),
+      "protected/composer.send",
+    ]);
+    expect(groups[2]!.items.map((e) => e.item.id)).toEqual(resolved.composerLayout!.bottomBar.map((e) => e.id));
+
+    await act(async () => root.render(<InterfaceLayoutPage />));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flush();
+
+    // Open fullscreen workbench and focus Composer & Status Bar in the right-hand Inspector.
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-fullscreen-toggle"]')!.click();
+    });
+    await flush();
+    const composerZone = document.body.querySelector<HTMLElement>('[data-uil-fullscreen="true"] [data-uil-slot="core/composer.actions"]')!;
+    await act(async () => composerZone.click());
+    await flush();
+
+    const inspector = document.body.querySelector<HTMLElement>('[data-testid="uil-control-deck"]')!;
+    expect(inspector.querySelector('[data-testid="uil-composer-slot-groups"]')).not.toBeNull();
+
+    // 1. Verify 1:1 order between Inspector slot groups and Canvas preview slots.
+    const canvasLeft = [...document.body.querySelectorAll<HTMLElement>('[data-uil-fullscreen="true"] [data-composer-slot="in-composer-left"] [data-ui-placement]')].map((el) => el.dataset.uiPlacement);
+    const inspectorLeft = [...inspector.querySelectorAll<HTMLElement>('[data-composer-slot-group="in-composer-left"] [data-deck-row]')].map((el) => el.dataset.deckRow);
+    expect(inspectorLeft).toEqual(canvasLeft);
+
+    const canvasRight = [...document.body.querySelectorAll<HTMLElement>('[data-uil-fullscreen="true"] [data-composer-slot="in-composer-right"] [data-ui-placement]')].map((el) => el.dataset.uiPlacement);
+    const inspectorRight = [...inspector.querySelectorAll<HTMLElement>('[data-composer-slot-group="in-composer-right"] [data-deck-row]')].map((el) => el.dataset.deckRow);
+    expect(inspectorRight).toEqual([...canvasRight, "protected/composer.send"]);
+
+    const canvasBottom = [...document.body.querySelectorAll<HTMLElement>('[data-uil-fullscreen="true"] [data-composer-slot="bottom-bar"] [data-ui-placement]')].map((el) => el.dataset.uiPlacement);
+    const inspectorBottom = [...inspector.querySelectorAll<HTMLElement>('[data-composer-slot-group="bottom-bar"] [data-deck-row]')].map((el) => el.dataset.deckRow);
+    expect(inspectorBottom).toEqual(canvasBottom);
+
+    // 2. Unselected rows are compact single-row (zero expanded details, zero wrapping destination pills).
+    expect(inspector.querySelector("[data-deck-details]")).toBeNull();
+    expect(inspector.querySelector("[data-dest-btn]")).toBeNull();
+
+    // 3. Click row toggle for core/composer.model -> expands inline with description, variant picker, and management link.
+    const modelToggle = inspector.querySelector<HTMLButtonElement>('[data-deck-row-toggle="core/composer.model"]')!;
+    expect(modelToggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => modelToggle.click());
+    await flush();
+    expect(modelToggle.getAttribute("aria-expanded")).toBe("true");
+    const modelDetails = inspector.querySelector<HTMLElement>('[data-deck-details="core/composer.model"]')!;
+    expect(modelDetails).not.toBeNull();
+    expect(modelDetails.querySelector('[data-deck-desc="core/composer.model"]')).not.toBeNull();
+    expect(modelDetails.querySelector('[data-entry-variant-btn="core/composer.model:compact"]')).not.toBeNull();
+    expect(modelDetails.querySelector('[data-jump-setting="models"]')).not.toBeNull();
+
+    // Clicking the same row toggle again collapses it cleanly.
+    await act(async () => modelToggle.click());
+    await flush();
+    expect(inspector.querySelector('[data-deck-details="core/composer.model"]')).toBeNull();
+
+    // 4. Clicking module/voice/dictation on the preview canvas automatically selects and expands its inspector row!
+    const canvasDictation = document.body.querySelector<HTMLElement>(
+      '[data-uil-fullscreen="true"] [data-composer-slot="in-composer-right"] [data-ui-placement="module/voice/dictation"]',
+    )!;
+    await act(async () => canvasDictation.click());
+    await flush();
+    expect(inspector.querySelector('[data-deck-details="module/voice/dictation"]')).not.toBeNull();
+
+    // 5. Intra-slot keyboard reorder (ArrowUp on module/voice/dictation drag handle) moves dictation before model in BOTH inspector and canvas!
+    const dictHandle = inspector.querySelector<HTMLButtonElement>(
+      '[data-deck-row="module/voice/dictation"] .uil-drag-handle',
+    )!;
+    await act(async () => {
+      dictHandle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    });
+    await flush();
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+    expect(patchSpy.mock.calls[0]![0].operations[0]?.op).toBe("move_before");
+    const rightAfterReorder = [...inspector.querySelectorAll<HTMLElement>('[data-composer-slot-group="in-composer-right"] [data-deck-row]')].map((el) => el.dataset.deckRow);
+    const canvasRightAfterReorder = [...document.body.querySelectorAll<HTMLElement>('[data-uil-fullscreen="true"] [data-composer-slot="in-composer-right"] [data-ui-placement]')].map((el) => el.dataset.uiPlacement);
+    expect(rightAfterReorder).toEqual([...canvasRightAfterReorder, "protected/composer.send"]);
+    expect(rightAfterReorder.indexOf("module/voice/dictation")).toBeLessThan(rightAfterReorder.indexOf("core/composer.model"));
   });
 });

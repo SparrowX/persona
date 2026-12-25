@@ -159,7 +159,10 @@ func (c *Curator) Publish() {
 	}
 	now := c.now()
 	s := &Snapshot{At: now}
-	st := c.St.ReadProjection(now)
+	// Publish the serving projection: heavy ledger objects (full graph, items,
+	// proposals) are never pinned into Live.snap; graphHot and sidecar reads
+	// remain available.
+	st := c.St.ReadServeProjection(now)
 	s.State = st
 	s.RetiredSources = c.buildRetiredSourcesLocked()
 	s.Stances, s.StancesGen = c.buildStancesSnapshotLocked()

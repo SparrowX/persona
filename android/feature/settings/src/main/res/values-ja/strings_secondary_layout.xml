@@ -107,6 +107,7 @@
     <string name="settings_layout_page_delivery">メッセージ送信のショートカット</string>
     <string name="settings_layout_action_task_workspace">タスクのワークスペースを開く</string>
     <string name="settings_layout_action_include_hidden">非表示のセッションを含める</string>
+    <string name="settings_layout_action_bots">ボット</string>
     <string name="settings_layout_action_device_events">スマートフォンの予定を表示</string>
     <string name="settings_layout_action_page_data">ページデータを管理</string>
     <string name="settings_layout_action_page_delete">ページを完全に削除</string>

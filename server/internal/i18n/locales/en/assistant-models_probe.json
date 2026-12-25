@@ -1,5 +1,6 @@
 {
   "err_no_provider": "No provider named {name}",
+  "err_local": "{name} runs the computer's own program, so it cannot be connected to directly or asked for its models. Use Test instead.",
   "err_open_key": "Couldn’t read the saved API key",
   "err_open_headers": "Couldn’t read the saved headers",
   "err_bad_request": "Malformed request",

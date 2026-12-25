@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Machine } from "../lib/types";
 import { AUTO_MACHINE } from "../lib/plan-edits";
+import { MANAGER_HEADER, chooseManager, resetManagerChoice, setRosterDefault } from "../lib/manager-choice";
 import { t } from "../i18n";
 
 const state = vi.hoisted(() => ({ loaded: true, features: [] as string[], machines: [] as Machine[] }));
@@ -50,8 +51,16 @@ const flush = async () => {
 
 const chip = (id: string) => host.querySelector<HTMLButtonElement>(`[data-machine-chip="${id}"]`);
 const allChips = () => [...host.querySelectorAll<HTMLButtonElement>("[data-machine-chip]")];
+const folderInput = () => [...host.querySelectorAll<HTMLInputElement>("input")].find((input) =>
+  input.placeholder === t("newagent.folder_placeholder") || input.placeholder === t("newagent.folder_placeholder_windows"))!;
+const openAdvanced = async () => {
+  const header = host.querySelector<HTMLButtonElement>('[data-testid="new-agent-advanced"] > button[aria-expanded]');
+  if (header?.getAttribute("aria-expanded") === "false") await act(async () => header.click());
+};
 
 beforeEach(() => {
+  resetManagerChoice();
+  setRosterDefault("assistant");
   state.machines = MACHINES;
   launchSpy.mockReset();
   localStorage.clear();
@@ -64,6 +73,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  resetManagerChoice();
   vi.unstubAllGlobals();
 });
 
@@ -207,7 +217,11 @@ describe("NewAgent automatic machine recommendation (for_dispatch=1)", () => {
       return json({});
     }));
 
-    for (const [index, nextPayload] of [{}, { machines: [] }].entries()) {
+    for (const [index, nextPayload] of [
+      {},
+      { machines: [] },
+      { machines: [], recommendations: [{ machine_id: "m1", name: "First", eligible: true, rank: 1, summary: "First headroom" }] },
+    ].entries()) {
       payload = nextPayload;
       await act(async () => root.render(<NewAgent open key={`invalid-${index}`} onClose={() => {}} />));
       await flush();
@@ -355,5 +369,186 @@ describe("NewAgent automatic machine recommendation (for_dispatch=1)", () => {
     await act(async () => start?.click());
     expect(launchSpy).toHaveBeenCalledOnce();
     expect(launchSpy).toHaveBeenCalledWith(expect.objectContaining({ machineId: "m2" }));
+  });
+
+  it("restores manual and Auto choices across openings, with Auto as the unset default", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/assistant/machine-resources?for_dispatch=1")) {
+        return json({
+          complete: true,
+          excluded_count: 0,
+          machines: [],
+          auto_machine_id: "m3",
+          hub_fallback: false,
+          recommendations: [{ machine_id: "m3", name: "Third", eligible: true, rank: 1, summary: "Third headroom" }],
+        });
+      }
+      if (url.includes("/dirs?")) return json({ path: "/a", parent: "/", entries: [] });
+      return json({});
+    }));
+
+    await act(async () => root.render(<NewAgent key="saved" open onClose={() => {}} />));
+    await flush();
+    expect(chip(AUTO_MACHINE)?.getAttribute("aria-pressed")).toBe("true");
+
+    await act(async () => chip("m2")!.click());
+    await flush();
+    await act(async () => root.render(<NewAgent key="saved" open={false} onClose={() => {}} />));
+    await act(async () => root.render(<NewAgent key="saved" open onClose={() => {}} />));
+    await flush();
+    expect(chip(AUTO_MACHINE)?.getAttribute("aria-pressed")).toBe("false");
+    expect(chip("m2")?.getAttribute("aria-pressed")).toBe("true");
+
+    // A fresh mount restores the same explicit choice, not merely the component's state.
+    await act(async () => root.render(<NewAgent key="remounted" open onClose={() => {}} />));
+    await flush();
+    expect(chip(AUTO_MACHINE)?.getAttribute("aria-pressed")).toBe("false");
+    expect(chip("m2")?.getAttribute("aria-pressed")).toBe("true");
+
+    await act(async () => chip(AUTO_MACHINE)!.click());
+    await flush();
+    await act(async () => root.render(<NewAgent key="remounted" open={false} onClose={() => {}} />));
+    await act(async () => root.render(<NewAgent key="remounted" open onClose={() => {}} />));
+    await flush();
+    expect(chip(AUTO_MACHINE)?.getAttribute("aria-pressed")).toBe("true");
+    expect(chip(AUTO_MACHINE)?.textContent).toContain("Third");
+  });
+
+  it("does not save an offline fallback over the manual computer choice", async () => {
+    localStorage.setItem("new.machine", "m2");
+    localStorage.setItem("new.machine.mode", "manual");
+    state.machines = MACHINES.map((machine) => machine.id === "m2" ? { ...machine, online: false } : machine);
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/assistant/machine-resources?for_dispatch=1")) {
+        return json({
+          complete: true,
+          excluded_count: 0,
+          machines: [],
+          auto_machine_id: "m3",
+          hub_fallback: false,
+          recommendations: [{ machine_id: "m3", name: "Third", eligible: true, rank: 1, summary: "Third headroom" }],
+        });
+      }
+      if (url.includes("/dirs?")) return json({ path: "/a", parent: "/", entries: [] });
+      return json({});
+    }));
+
+    await act(async () => root.render(<NewAgent key="offline" open onClose={() => {}} />));
+    await flush();
+    expect(chip("m1")?.getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem("new.machine")).toBe("m2");
+
+    await act(async () => root.render(<NewAgent key="offline" open={false} onClose={() => {}} />));
+    state.machines = MACHINES;
+    await act(async () => root.render(<NewAgent key="offline" open onClose={() => {}} />));
+    await flush();
+    expect(chip("m2")?.getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem("new.machine")).toBe("m2");
+  });
+
+  it("does not overwrite the saved manual choice for an explicit preset", async () => {
+    localStorage.setItem("new.machine", "m2");
+    localStorage.setItem("new.machine.mode", "manual");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/assistant/machine-resources?for_dispatch=1")) {
+        return json({
+          complete: true,
+          excluded_count: 0,
+          machines: [],
+          auto_machine_id: "m3",
+          hub_fallback: false,
+          recommendations: [{ machine_id: "m3", name: "Third", eligible: true, rank: 1, summary: "Third headroom" }],
+        });
+      }
+      if (url.includes("/dirs?")) return json({ path: "/a", parent: "/", entries: [] });
+      return json({});
+    }));
+    const preset = { machineId: "m1", cwd: "/a" };
+
+    await act(async () => root.render(<NewAgent key="preset" open preset={preset} onClose={() => {}} />));
+    await flush();
+    expect(chip("m1")?.getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem("new.machine")).toBe("m2");
+    expect(localStorage.getItem("new.machine.mode")).toBe("manual");
+
+    await act(async () => root.render(<NewAgent key="preset" open={false} preset={preset} onClose={() => {}} />));
+    await act(async () => root.render(<NewAgent key="preset" open onClose={() => {}} />));
+    await flush();
+    expect(chip("m2")?.getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem("new.machine")).toBe("m2");
+  });
+
+  it.each(["typed", "browsed"] as const)("keeps a %s folder when a delayed recommendation names another computer", async (kind) => {
+    const pending: ((response: Response) => void)[] = [];
+    localStorage.setItem("new.cwd.m1", "/a");
+    localStorage.setItem("new.cwd.m2", "/a");
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/assistant/machine-resources?for_dispatch=1")) {
+        return new Promise<Response>((resolve) => pending.push(resolve));
+      }
+      if (url.includes("/dirs?")) {
+        const path = url.includes("path=%2Fb") ? "/b" : "/a";
+        return Promise.resolve(json({ path, parent: "/", entries: path === "/a" ? [{ name: "b", path: "/b" }] : [] }));
+      }
+      return Promise.resolve(json({}));
+    }));
+
+    await act(async () => root.render(<NewAgent open onClose={() => {}} />));
+    await flush();
+    await openAdvanced();
+    expect(folderInput().value).toBe("/a");
+    if (kind === "typed") {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(folderInput(), "/b");
+        folderInput().dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    } else {
+      await act(async () => host.querySelector<HTMLButtonElement>('button[data-dir-row][title="/b"]')!.click());
+    }
+    expect(folderInput().value).toBe("/b");
+
+    await act(async () => pending[0]!(json({
+      complete: true,
+      excluded_count: 0,
+      machines: [],
+      auto_machine_id: "m2",
+      hub_fallback: false,
+      recommendations: [{ machine_id: "m2", name: "Second", eligible: true, rank: 1, summary: "Second headroom" }],
+    })));
+    await flush();
+    expect(folderInput().value).toBe("/b");
+    expect(chip("m1")?.getAttribute("aria-pressed")).toBe("true");
+    expect(chip(AUTO_MACHINE)?.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("scopes dispatch reads to an explicit continuation computer's manager", async () => {
+    state.machines = MACHINES.map((machine) => ({ ...machine, manager: machine.id === "m2" ? "m2" : "assistant" }));
+    chooseManager("m2");
+    let dispatchHeader: string | null | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/assistant/machine-resources?for_dispatch=1")) {
+        dispatchHeader = new Headers(init?.headers).get(MANAGER_HEADER);
+        return json({
+          complete: true,
+          excluded_count: 0,
+          machines: [],
+          auto_machine_id: "m1",
+          hub_fallback: false,
+          recommendations: [{ machine_id: "m1", name: "First", eligible: true, rank: 1, summary: "First headroom" }],
+        });
+      }
+      if (url.includes("/dirs?")) return json({ path: "/a", parent: "/", entries: [] });
+      return json({});
+    }));
+
+    await act(async () => root.render(<NewAgent open preset={{ machineId: "m1", cwd: "/a", continuation: {} }} onClose={() => {}} />));
+    await flush();
+    expect(dispatchHeader).toBe("assistant");
+    expect(chip("m1")?.getAttribute("aria-pressed")).toBe("true");
   });
 });

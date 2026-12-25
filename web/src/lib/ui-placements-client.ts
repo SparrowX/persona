@@ -312,8 +312,13 @@ const publicStore = createPlacementStore({
 let hubConnected = false;
 let hubScope: string | undefined;
 let hubReadable = false;
+let usageOwner: UIPlacementOwnerRef | undefined;
+let usageSync: (() => void) | undefined;
 let assistantGeneration = 0;
 let lastManager = shownManager();
+
+export function publicUsageOwner() { return usageOwner; }
+export function onUsageOwnerChange(fn: (() => void) | undefined) { usageSync = fn; }
 
 const privateStore = createPlacementStore({
   label: "private",
@@ -368,6 +373,8 @@ onUIPlacementMessage((message) => {
     hubConnected = true;
     hubScope = owner?.hub_scope;
     hubReadable = readable;
+    usageOwner = readable && Array.isArray(message.features) && message.features.includes("ui_placements_usage_v1") ? owner : undefined;
+    usageSync?.();
     syncPrivateConnection(true);
     return;
   }
@@ -391,6 +398,8 @@ const resetHub = () => {
   hubConnected = false;
   hubScope = undefined;
   hubReadable = false;
+  usageOwner = undefined;
+  usageSync?.();
 };
 
 onAppSocket((connected) => {

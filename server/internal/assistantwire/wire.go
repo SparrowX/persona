@@ -22,7 +22,9 @@ import (
 type Hello struct {
 	// UIPlacementsOwner is present only on the manager serving the hub's shared Interface Layout.
 	UIPlacementsOwner UIPlacementOwnerRef `json:"ui_placements_owner,omitzero"`
-	Owner             string              `json:"owner"`
+	// UIPlacementHubScope binds private usage reads to this Manager connection.
+	UIPlacementHubScope string `json:"ui_placement_hub_scope,omitempty"`
+	Owner               string `json:"owner"`
 	// OwnerNotes is manager.json's assistant.notes: what the assistant knows about the user until "About me" is edited.
 	OwnerNotes string `json:"owner_notes"`
 	// AssistantName is what the owner calls this assistant (a custom name, else the chosen look's), which its prompts
@@ -84,6 +86,11 @@ type Hello struct {
 	// SessionsPatch: the hub takes incremental machine lists (EventFleetSessionsPatch, #24003). An older hub
 	// omits it, and the manager tells whole lists as before.
 	SessionsPatch bool `json:"sessions_patch,omitempty"`
+	// IncompleteSessions: the hub merges incomplete machine lists (FleetSessions.Incomplete and
+	// FleetArchived.Incomplete) without evicting previously known sessions or dropping muted and space
+	// metadata for retained rows. An older hub omits it, and the manager rejects partial replacement
+	// snapshots and omits Incomplete as before.
+	IncompleteSessions bool `json:"incomplete_sessions,omitempty"`
 	// TodosTold: the hub leaves out of what an extension reads the to-dos a list does not name in TodosTold, and takes a patch of
 	// that field alone without touching the rows. An older hub never sends it; a manager then does not say which may be named.
 	TodosTold bool `json:"todos_told,omitempty"`
@@ -302,6 +309,8 @@ type Device struct {
 	TodoCreationID bool `json:"todo_creation_id,omitempty"`
 	// SessionUsage: this node can read usage for explicitly linked sessions.
 	SessionUsage bool `json:"session_usage,omitempty"`
+	// BoundaryConstraints: this node enforces structured session boundary_constraints locally.
+	BoundaryConstraints bool `json:"boundary_constraints,omitempty"`
 	// ScratchWorkspace: this node supports managed isolated scratch directories (workspace.scratch.prepare).
 	ScratchWorkspace bool `json:"scratch_workspace,omitempty"`
 	// SpaceWorkspace: this node supports managed sibling-isolated Space task directories
@@ -698,6 +707,8 @@ type SessionView struct {
 	ModelPick *proto.ModelPick `json:"model_pick,omitempty"`
 	// ListedInAgents: an eligible Lark-originated assistant conversation placed in the Agents sidebar section (#37843).
 	ListedInAgents bool `json:"listed_in_agents,omitempty"`
+	// UpdatesPausedCount is how many messages wait since a safety refusal paused automatic updates there.
+	UpdatesPausedCount int `json:"updates_paused_count,omitempty"`
 }
 
 // ErrStaleSnapshot is manager.snapshot's stale_snapshot: a newer one came in first (two changes reported at once).

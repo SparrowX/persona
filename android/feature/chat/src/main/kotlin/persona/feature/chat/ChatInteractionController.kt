@@ -37,6 +37,7 @@ import persona.core.domain.answer.hasEditableText
 import persona.core.domain.answer.hasSenderOptions
 import persona.core.domain.answer.hasVoiceGateMetadata
 import persona.core.domain.answer.hasVoiceLintHardBlocks
+import persona.core.domain.sort.StoppedAgentResumeException
 
 /** The page's own message-delivery and request-answer operations, sharing its existing state objects. */
 @Stable
@@ -69,16 +70,45 @@ internal class ChatInteractionController(
     private val submittedContexts: MutableState<List<ChatLinkContext>>,
     private val onUserSendStarted: ((clientMessageId: String, draft: ChatComposerDraft, contexts: List<ChatLinkContext>, wireText: String) -> Unit)? = null,
     private val onUserSendCancelled: ((clientMessageId: String) -> Unit)? = null,
+    private val stoppedResumeSession: State<Session?> = mutableStateOf(null),
+    private val resumeStoppedAgent: (suspend (Session) -> Session)? = null,
+    private val onResumedSessionMoved: ((SessionKey) -> Unit)? = null,
 ) {
     val notice = mutableStateOf<String?>(null)
     val commandInputErrors = androidx.compose.runtime.mutableStateMapOf<String, String>()
     val sending = mutableStateOf(false)
     val sendingId = mutableStateOf<String?>(null)
+    val resumingStopped = mutableStateOf(false)
+    val stoppedResumeError = mutableStateOf<String?>(null)
     val submittedDraft = mutableStateOf<Pair<String, ChatComposerDraft>?>(null)
     val routeAttachmentPrompt = mutableStateOf<TaskRouteAttachmentPrompt?>(null)
 
     private fun notify(message: String) {
         notice.value = message
+    }
+
+    private fun reportStoppedResumeFailure(error: Exception) {
+        val message = when (error) {
+            is StoppedAgentResumeException -> stoppedResumeErrorMessage(error, resources)
+            else -> operationFeedback(error).text.resolve(resources)
+        }
+        stoppedResumeError.value = message
+        notice.value = null
+        when (error) {
+            is StoppedAgentResumeException -> feedback?.notice(message, FeedbackStyle.Error)
+            else -> feedback?.failure(error)
+        }
+    }
+
+    private suspend fun resumeIfStopped(target: Session): Session {
+        val resumer = resumeStoppedAgent
+            ?: throw StoppedAgentResumeException(persona.core.domain.sort.StoppedResumeFailureKind.Unavailable)
+        resumingStopped.value = true
+        return try {
+            resumer(target)
+        } finally {
+            resumingStopped.value = false
+        }
     }
 
     fun removed(message: OutboxMessage) {
@@ -92,11 +122,22 @@ internal class ChatInteractionController(
         if (!message.state.allows(action, canSend.value)) return
         scope.launch {
             try {
+                if (action == DeliveryAction.Retry) {
+                    val stoppedTarget = stoppedResumeSession.value
+                    if (stoppedTarget != null) {
+                        stoppedResumeError.value = null
+                        val resumed = resumeIfStopped(stoppedTarget)
+                        val movedKey = resumed.key.takeIf { it.machineId.isNotBlank() && it.sessionId.isNotBlank() }
+                        if (movedKey != null && movedKey != key) onResumedSessionMoved?.invoke(movedKey)
+                    }
+                }
                 if (!delivery.perform(message.clientMessageId, action, composer::restoreMessage, ::removed))
                     notify(resources.getString(R.string.chat_screen_delivery_changed))
                 else if (action == DeliveryAction.Discard) statusSheet.value = false
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (error: StoppedAgentResumeException) {
+                reportStoppedResumeFailure(error)
             } catch (_: Exception) {
                 notify(resources.getString(R.string.chat_screen_delivery_failed))
             }
@@ -258,22 +299,49 @@ internal class ChatInteractionController(
         }
         val refs = if (command == null) contexts else emptyList()
         val id = java.util.UUID.randomUUID().toString()
+        val stoppedTarget = stoppedResumeSession.value
+        stoppedResumeError.value = null
+        var sendStarted = false
         if (command == null) {
             submittedDraft.value = id to draft
             submittedContexts.value = refs
-            onUserSendStarted?.invoke(id, draft, refs, wireText)
+            if (stoppedTarget == null) {
+                onUserSendStarted?.invoke(id, draft, refs, wireText)
+                sendStarted = true
+            }
         }
         if (command == SlashCommand.CLEAR) clearingPane.value = paneId
         sendingId.value = id
         sending.value = true
         timelineFollow.value?.invoke()
         scope.launch {
+            var resumeFailed = false
             try {
+                var targetKey = key
+                if (stoppedTarget != null) {
+                    val resumed = try {
+                        resumeIfStopped(stoppedTarget)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        resumeFailed = true
+                        throw error
+                    }
+                    val resolvedKey = resumed.key.takeIf { it.machineId.isNotBlank() && it.sessionId.isNotBlank() }
+                    if (resolvedKey != null) {
+                        targetKey = resolvedKey
+                        if (resolvedKey != key) onResumedSessionMoved?.invoke(resolvedKey)
+                    }
+                    if (command == null && !sendStarted) {
+                        onUserSendStarted?.invoke(id, draft, refs, wireText)
+                        sendStarted = true
+                    }
+                }
                 // A task route is consumed by its accepted response; otherwise the draft clears as an ordinary send.
                 var recordedRefusal = false
                 val routed = if (command == null && tasks != null && refs.isEmpty() && draft.attachments.isEmpty()) {
                     try {
-                        tasks.sendRouted(key.sessionId, draft.text.trim())
+                        tasks.sendRouted(targetKey.sessionId, draft.text.trim())
                     } catch (error: Exception) {
                         if (isRecordedDeliveryRefusal(error)) {
                             recordedRefusal = true
@@ -284,7 +352,7 @@ internal class ChatInteractionController(
                     }
                 } else false
                 if (routed) {
-                    onUserSendCancelled?.invoke(id)
+                    if (sendStarted) onUserSendCancelled?.invoke(id)
                     if (recordedRefusal) {
                         val notice = resources.getString(persona.core.designsystem.R.string.designsystem_recorded_answer_refused)
                         if (feedback?.notice(notice, FeedbackStyle.Info) != true) notify(notice)
@@ -292,10 +360,10 @@ internal class ChatInteractionController(
                 } else {
                     // The user's own message carries any waiting launcher or engine switch across every style.
                     if (applyingSwitch) {
-                        sender.sendApplyingSwitch(key, wireText, id)
+                        sender.sendApplyingSwitch(targetKey, wireText, id)
                         drawerSwitch.value = null
                     } else {
-                        sender.send(key, wireText, id, null, conversationLauncher, conversationModel, null, emptyList(), steer)
+                        sender.send(targetKey, wireText, id, null, conversationLauncher, conversationModel, null, emptyList(), steer)
                     }
                 }
                 if (command == null) {
@@ -305,14 +373,22 @@ internal class ChatInteractionController(
                     submittedContexts.value = emptyList()
                 }
             } catch (cancelled: CancellationException) {
+                if (sendStarted) onUserSendCancelled?.invoke(id)
+                submittedDraft.value = null
+                submittedContexts.value = emptyList()
+                if (command == SlashCommand.CLEAR) clearingPane.value = null
                 throw cancelled
             } catch (error: Exception) {
-                if (command == null) onUserSendCancelled?.invoke(id)
+                if (sendStarted) onUserSendCancelled?.invoke(id)
                 submittedDraft.value = null
                 submittedContexts.value = emptyList()
                 if (command == SlashCommand.CLEAR) clearingPane.value = null
                 onFailed()
-                if (feedback?.failure(error) != true) notify(operationFeedback(error).text.resolve(resources))
+                if (resumeFailed || error is StoppedAgentResumeException) {
+                    reportStoppedResumeFailure(error)
+                } else if (feedback?.failure(error) != true) {
+                    notify(operationFeedback(error).text.resolve(resources))
+                }
             } finally {
                 sending.value = false
                 sendingId.value = null
@@ -365,17 +441,24 @@ internal fun rememberChatInteractionController(
     submittedContexts: MutableState<List<ChatLinkContext>>,
     onUserSendStarted: ((clientMessageId: String, draft: ChatComposerDraft, contexts: List<ChatLinkContext>, wireText: String) -> Unit)? = null,
     onUserSendCancelled: ((clientMessageId: String) -> Unit)? = null,
+    stoppedResumeSession: State<Session?> = remember { mutableStateOf(null) },
+    resumeStoppedAgent: (suspend (Session) -> Session)? = null,
+    onResumedSessionMoved: ((SessionKey) -> Unit)? = null,
 ): ChatInteractionController {
     val controller = remember(key, sender, interactions, sessions, composer, service, scope, resources, feedback, haptics,
         requests.taps, requests.interactionFeedback, requests.answeredHere, requests.offerNext,
         trays.trayApproving, trays.traySending, canSend, readOnly, statusSheet, deliveryActions,
         clearingPane, drawerSwitch, switchSession, tasks, timelineFollow, submittedContexts,
-        onUserSendStarted, onUserSendCancelled) {
+        onUserSendStarted, onUserSendCancelled, stoppedResumeSession, resumeStoppedAgent, onResumedSessionMoved) {
         ChatInteractionController(key, sender, interactions, sessions, composer, service, scope, resources, feedback, haptics,
             requests.taps, requests.interactionFeedback, requests.answeredHere, requests.offerNext,
             trays.trayApproving, trays.traySending,
             canSend, readOnly, statusSheet, deliveryActions, clearingPane, drawerSwitch, switchSession, tasks, timelineFollow,
-            submittedContexts, onUserSendStarted, onUserSendCancelled)
+            submittedContexts, onUserSendStarted, onUserSendCancelled, stoppedResumeSession, resumeStoppedAgent,
+            onResumedSessionMoved)
+    }
+    LaunchedEffect(stoppedResumeSession.value == null) {
+        if (stoppedResumeSession.value == null) controller.stoppedResumeError.value = null
     }
     LaunchedEffect(controller.notice.value) {
         controller.notice.value?.let { if (feedback?.notice(it) == true) controller.notice.value = null }

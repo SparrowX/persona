@@ -548,6 +548,11 @@ func (h *HealthTell) deliverOne(ctx context.Context, id string) (Tell, bool, err
 		UserTimezone:   h.userZone,
 	}
 	result, err := h.delivery.DeliverTell(ctx, cmd)
+	if errors.Is(err, ErrDeliveryDisabled) {
+		// The host disabled Health delivery. Leave the row received with no
+		// attempt recorded so re-enablement resumes it in order.
+		return tell, false, ErrDeliveryDisabled
+	}
 	unknown := errors.Is(err, ErrDeliveryUnknown) || (err == nil && result.Unknown)
 	if err != nil && !unknown {
 		tell = h.recordTellAttempt(ctx, tell, failureCode(err))

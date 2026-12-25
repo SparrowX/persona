@@ -91,6 +91,23 @@ func (h *laneTestHarness) callAsync(ctx context.Context, method, params string) 
 	return ch
 }
 
+// Exported test-only adapters so external devices_test can exercise agentdelivery without an import cycle.
+func StartLaneTestHarness(t *testing.T) *laneTestHarness { return startLaneTestHarness(t) }
+func (h *laneTestHarness) Devices() *Devices             { return h.d }
+func (h *laneTestHarness) PushSessions(t *testing.T, ss ...proto.Session) {
+	pushSessions(t, h.m, ss...)
+}
+func (h *laneTestHarness) On(method string, fn func(context.Context, json.RawMessage) (any, error)) {
+	h.on(method, fn)
+}
+func (h *laneTestHarness) CallAsync(ctx context.Context, method, params string) <-chan error {
+	return h.callAsync(ctx, method, params)
+}
+func (h *laneTestHarness) WaitLifecycleQueue(t *testing.T, sid string, want int) {
+	h.waitQueue(t, sid, sessionLaneLifecycle, want)
+}
+func NewPreflightTestDevices() *Devices { return New(Options{Hub: &fakeHost{}, Store: newMemStore()}) }
+
 func (h *laneTestHarness) waitQueue(t *testing.T, sid string, lane uint8, want int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)

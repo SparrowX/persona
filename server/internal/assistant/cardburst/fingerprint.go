@@ -7,10 +7,12 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
@@ -151,9 +153,11 @@ func outwardContentKey(k string) bool {
 }
 
 // outwardRecipient is a short hash of where an outward-send permission card goes, so sends to different chats or
-// people never coalesce into one "similar request" (#23404); "" for any other card. The text stays out, so repeated
-// sends to one place still coalesce. The manager's own message card names its recipient (channel, chat, sender, reply,
-// mentions) in its summary around the editable text; any other card in its tool input's fields but its content.
+// people never coalesce into one "similar request" (#23404); "" for any other card. The text and per-send advisory
+// hint lines (pre-send warnings, coordination notes, voice-lint banners, stale-doc/review/dialect hints) stay out so
+// repeated sends to one place still coalesce, while privacy_review and all recipient/scope/reply/mention metadata
+// lines stay in. The manager's own message card names its recipient (channel, chat, sender, reply, mentions) in its
+// summary around the editable text; any other card in its tool input's fields but its content.
 func outwardRecipient(ix proto.Interaction) string {
 	if !ix.OutwardWrite && ix.DecisionClass != proto.DecisionOutward && ownercard.PermissionClass(ix) != proto.DecisionOutward {
 		return ""
@@ -163,6 +167,7 @@ func outwardRecipient(ix proto.Interaction) string {
 		if i := strings.LastIndex(where, ix.EditableText); i >= 0 {
 			where = where[:i] + where[i+len(ix.EditableText):]
 		}
+		where = stripOutwardSummaryHints(where)
 	} else {
 		var in map[string]json.RawMessage
 		if json.Unmarshal(ix.ToolInput, &in) != nil || len(in) == 0 {
@@ -181,6 +186,181 @@ func outwardRecipient(ix proto.Interaction) string {
 	}
 	sum := sha256.Sum256([]byte(where))
 	return hex.EncodeToString(sum[:8])
+}
+
+type outwardHintMatcher struct {
+	prefixes      []string
+	exactLines    map[string]struct{}
+	countPatterns []countHintPattern
+}
+
+type countHintPattern struct {
+	prefix string
+	mid    string
+	suffix string
+}
+
+func (p countHintPattern) matches(line string) bool {
+	if !strings.HasPrefix(line, p.prefix) {
+		return false
+	}
+	rest := line[len(p.prefix):]
+	if p.suffix != "" {
+		if !strings.HasSuffix(rest, p.suffix) {
+			return false
+		}
+		rest = rest[:len(rest)-len(p.suffix)]
+	}
+	digits := 0
+	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+		digits++
+	}
+	if digits == 0 {
+		return false
+	}
+	afterDigits := rest[digits:]
+	if strings.HasPrefix(afterDigits, p.mid) {
+		return true
+	}
+	trimmedMid := strings.TrimRightFunc(p.mid, unicode.IsSpace)
+	return p.suffix == "" && (trimmedMid != "" || p.prefix != "") && afterDigits == trimmedMid
+}
+
+func (m outwardHintMatcher) matches(line string) bool {
+	if _, ok := m.exactLines[line]; ok {
+		return true
+	}
+	for _, pre := range m.prefixes {
+		if strings.HasPrefix(line, pre) || line == strings.TrimRightFunc(pre, unicode.IsSpace) {
+			return true
+		}
+	}
+	for _, pat := range m.countPatterns {
+		if pat.matches(line) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	outwardHintsOnce sync.Once
+	outwardHints     outwardHintMatcher
+)
+
+// loadOutwardHintMatcher derives localized non-recipient summary hint patterns across all i18n.Langs
+// on first outward-card fingerprint without hardcoding locale strings or eagerly loading catalogs at init.
+func loadOutwardHintMatcher() outwardHintMatcher {
+	outwardHintsOnce.Do(func() {
+		const (
+			valSentinel   = "\x00CB_VAL\x00"
+			countSentinel = 987654321
+			countStr      = "987654321"
+		)
+		m := outwardHintMatcher{
+			exactLines: make(map[string]struct{}),
+		}
+		seenPrefix := make(map[string]struct{})
+		addPrefix := func(p string) {
+			p = strings.TrimLeftFunc(p, unicode.IsSpace)
+			if p == "" {
+				return
+			}
+			if _, ok := seenPrefix[p]; ok {
+				return
+			}
+			seenPrefix[p] = struct{}{}
+			m.prefixes = append(m.prefixes, p)
+		}
+		seenPattern := make(map[countHintPattern]struct{})
+		addCountPattern := func(pat countHintPattern) {
+			if pat.prefix == "" && pat.mid == "" {
+				return
+			}
+			if _, ok := seenPattern[pat]; ok {
+				return
+			}
+			seenPattern[pat] = struct{}{}
+			m.countPatterns = append(m.countPatterns, pat)
+		}
+
+		parseCountSummary := func(rendered, countTok string) {
+			if beforeSum, afterSum, hasSum := strings.Cut(rendered, valSentinel); hasSum {
+				if pre, mid, hasCount := strings.Cut(beforeSum, countTok); hasCount {
+					addCountPattern(countHintPattern{
+						prefix: strings.TrimLeftFunc(pre, unicode.IsSpace),
+						mid:    mid,
+						suffix: strings.TrimRightFunc(afterSum, unicode.IsSpace),
+					})
+					return
+				}
+				addPrefix(beforeSum)
+				return
+			}
+			if pre, _, hasCount := strings.Cut(rendered, countTok); hasCount {
+				addPrefix(pre)
+			}
+		}
+
+		for _, lang := range i18n.Langs {
+			for _, spec := range []struct {
+				key  string
+				args i18n.Args
+			}{
+				{key: "assistant-outbound.compose_pre_send_warnings", args: i18n.Args{"warnings": valSentinel}},
+				{key: "assistant-outbound.coord_card_prefix", args: i18n.Args{"details": valSentinel}},
+				{key: "assistant-outbound.coord_live_send_notice", args: i18n.Args{"time": valSentinel, "actor": valSentinel}},
+				{key: "assistant-outbound.coord_live_send_notice_notime", args: i18n.Args{"actor": valSentinel}},
+			} {
+				rendered := i18n.T(lang, spec.key, spec.args)
+				if pre, _, ok := strings.Cut(rendered, valSentinel); ok {
+					addPrefix(pre)
+				}
+			}
+
+			renderedMany := i18n.T(lang, "assistant-outbound.voice_lint_hard_block_warning", i18n.Args{
+				"count":   countSentinel,
+				"summary": valSentinel,
+			})
+			parseCountSummary(renderedMany, countStr)
+
+			renderedOne := i18n.T(lang, "assistant-outbound.voice_lint_hard_block_warning", i18n.Args{
+				"count":   1,
+				"summary": valSentinel,
+			})
+			parseCountSummary(renderedOne, "1")
+
+			for _, key := range []string{
+				"assistant-outbound.doc_stale_local_hint",
+				"assistant-outbound.group_review_missing_decision",
+				"assistant-outbound.compose_dialect_residual",
+			} {
+				if exact := strings.TrimSpace(i18n.T(lang, key)); exact != "" {
+					m.exactLines[exact] = struct{}{}
+				}
+			}
+		}
+		outwardHints = m
+	})
+	return outwardHints
+}
+
+// stripOutwardSummaryHints drops localized per-send advisory hint lines and blank-line separators
+// while preserving privacy_review and every recipient/scope/reply/mention/body metadata line.
+func stripOutwardSummaryHints(where string) string {
+	where = strings.ReplaceAll(where, "\r\n", "\n")
+	where = strings.ReplaceAll(where, "\r", "\n")
+	matcher := loadOutwardHintMatcher()
+	rawLines := strings.Split(where, "\n")
+	kept := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || matcher.matches(trimmed) {
+			continue
+		}
+		kept = append(kept, trimmed)
+	}
+	return strings.Join(kept, "\n")
 }
 
 func isShellTool(name string) bool {

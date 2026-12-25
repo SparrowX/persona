@@ -50,10 +50,8 @@ func TestCCPluginLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, _ := testNode(t)
-	n.home = home // the machine's Claude Code directory: the claude's sessions/<pid>.json and its transcript
-	oldServes := ccPluginServes
-	ccPluginServes = func(*Node, claudeProc) bool { return true } // a stream-json claude names an SDK's entrypoint
-	t.Cleanup(func() { ccPluginServes = oldServes })
+	n.home = home                                                     // the machine's Claude Code directory: the claude's sessions/<pid>.json and its transcript
+	n.ccPlugins.serveOverride = func(claudeProc) bool { return true } // a stream-json claude names an SDK's entrypoint
 
 	scratch, err := os.MkdirTemp("", "ccl") // short: a socket path stays under ~100 bytes
 	if err != nil {

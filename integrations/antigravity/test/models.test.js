@@ -54,6 +54,40 @@ test('a settings.json label maps to the catalog ID its words spell, never to a g
   assert.deepEqual(marked(''), [])
 })
 
+// Deterministic clock for the catalog refresh scheduler: virtual time only
+// advances when the test drives it, so backoff gaps do not depend on how busy
+// the runner is. Each fired timer still runs the real discovery subprocess.
+function createCatalogClock() {
+  let now = 0
+  let nextId = 0
+  const timers = new Map()
+  const fired = []
+  const nowFn = () => now
+  const setTimer = (fn, ms = 0) => {
+    const id = ++nextId
+    const at = now + Math.max(0, Math.floor(ms))
+    timers.set(id, { fn, at })
+    return id
+  }
+  const clearTimer = (id) => timers.delete(id)
+  const due = (upTo) => [...timers.entries()]
+    .filter(([, timer]) => timer.at <= upTo)
+    .sort((a, b) => a[1].at - b[1].at || a[0] - b[0])
+  // Fire the earliest due timer and wait for the attempt to settle and re-arm.
+  async function advanceNext() {
+    const next = due(Infinity)[0]
+    if (!next) return false
+    const [id, timer] = next
+    now = timer.at
+    fired.push(now)
+    timers.delete(id)
+    timer.fn()
+    if (timers.size === 0) await until('catalog timer re-armed', () => timers.size > 0, 5_000)
+    return true
+  }
+  return { now: nowFn, setTimer, clearTimer, advanceNext, fired }
+}
+
 async function fixture(t, options = {}) {
   const home = mkdtempSync(join(tmpdir(), 'agy-models-'))
   const catalog = (value) => {
@@ -73,9 +107,15 @@ async function fixture(t, options = {}) {
   chmodSync(bin, 0o755)
   if (options.modelsTimeoutMs) execFileSync(bin, ['--warm'])
   const n = await startFakeNode(t)
+  const catalogClock = options.catalogClock ? createCatalogClock() : undefined
   const runtime = createAgyRuntime({ home, agyDir, agyBin: bin, checkTimeoutMs: options.checkTimeoutMs, personadBin: '/missing', socketPath: n.path, log: options.log ?? (() => {}),
     modelsTimeoutMs: options.modelsTimeoutMs, catalogEveryMs: options.catalogEveryMs, catalogTtlMs: options.catalogTtlMs, catalogMaxMs: options.catalogMaxMs,
-    catalogIdleMs: options.catalogIdleMs })
+    catalogIdleMs: options.catalogIdleMs,
+    workClock: catalogClock ? () => catalogClock.now() : undefined,
+    watchTimer: catalogClock ? {
+      set: (fn, ms) => catalogClock.setTimer(fn, ms),
+      clear: (id) => catalogClock.clearTimer(id),
+    } : undefined })
   t.after(async () => { await runtime.stop(); rmSync(home, { recursive: true, force: true }) })
   runtime.start()
   await n.ready
@@ -89,7 +129,7 @@ async function fixture(t, options = {}) {
       return []
     }
   }
-  if (options.noStart) return { n, home, catalog, calls, settings, modelsCalls, runtime }
+  if (options.noStart) return { n, home, catalog, calls, settings, modelsCalls, runtime, catalogClock }
   const { session } = await n.peer.call('session.start', { cwd: home })
   const sessionId = session.session_id
   const row = () => n.last('runtime.sessions')?.sessions.find((entry) => entry.session_id === sessionId)
@@ -715,20 +755,26 @@ test('a discovery that times out reports an expired sign-in', async (t) => {
 
 // #11106: discoveries that keep timing out back off, doubling the wait; one that answers brings the usual pace back.
 test('periodic discovery backs off while it keeps timing out', { timeout: 30_000 }, async (t) => {
-  const { n, catalog, modelsCalls } = await fixture(t, { noStart: true, modelsTimeoutMs: 250, catalogEveryMs: 1000, catalogMaxMs: 10_000 })
+  const base = 100
+  const { n, catalog, modelsCalls, catalogClock } = await fixture(t, {
+    noStart: true, catalogClock: true, modelsTimeoutMs: 500, catalogEveryMs: base, catalogMaxMs: 10_000,
+  })
   await until('startup discovery finishes', () => modelsCalls().length === 1 && n.last('runtime.launchers')?.launchers[0].models.length === entries.length)
   catalog({ hang: true })
+  // Drive the virtual scheduler through the four timed-out periodic attempts.
+  // Each failure doubles the next wait: 200, 400 and 800 ms gaps between calls.
+  for (let attempt = 0; attempt < 4; attempt++) await catalogClock.advanceNext()
   await until('four periodic discoveries', () => modelsCalls().length >= 5, 20_000)
-  const at = modelsCalls()
-  // at[0] is the start's own discovery; each periodic one that times out doubles the next wait (1s, 2s, 4s, 8s).
-  const gaps = [at[2] - at[1], at[3] - at[2], at[4] - at[3]]
+  const gaps = catalogClock.fired.slice(1).map((at, index) => at - catalogClock.fired[index])
   assert.ok(gaps[1] > gaps[0] * 1.4 && gaps[2] > gaps[1] * 1.4, `gaps grow: ${gaps.join(', ')}`)
   catalog({ models: entries })
   const before = modelsCalls().length
-  await until('a discovery answers', () => modelsCalls().length > before, 20_000)
+  // The next attempt at the backoff deadline answers; the interval then resets to the base pace.
+  await catalogClock.advanceNext()
+  await catalogClock.advanceNext()
   await until('the usual pace again', () => modelsCalls().length >= before + 2, 20_000)
-  const after = modelsCalls()
-  assert.ok(after.at(-1) - after.at(-2) < 1500, `back to every 1000 ms: ${after.at(-1) - after.at(-2)} ms`)
+  const lastTwo = catalogClock.fired.slice(-2)
+  assert.equal(lastTwo[1] - lastTwo[0], base, `back to every ${base} ms: ${lastTwo.join(' -> ')}`)
 })
 
 test('default runtime discovers models once at startup and refreshes on demand without periodic background polling', async (t) => {

@@ -34,7 +34,7 @@ func larkxDMTestWorld(t *testing.T, mode string) *channelWorld {
 	manifest := &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: "larkx", Name: "larkx", Version: "1.0.0",
 		Engines: extension.Engines{ExtensionProtocol: extension.Protocol}, ActivationEvents: []string{extension.OnStartup},
 		Configuration: json.RawMessage(`{"type":"object","properties":{
-			"guest_dm_enabled":{"type":"boolean"},"guest_dm_mode":{"type":"string"},
+			"guest_dm_plain":{"type":"boolean"},"guest_dm_enabled":{"type":"boolean"},"guest_dm_mode":{"type":"string"},
 			"guest_dm_allowed_senders":{"type":"array","items":{"type":"string"}}}}`)}
 	if err := reg.AddBuiltin(manifest, t.TempDir(), true); err != nil {
 		t.Fatal(err)
@@ -208,4 +208,32 @@ func TestLarkxDMGuestRetriesUndeliveredErrors(t *testing.T) {
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("larkx.guest attempts = %d, want 2", got)
 	}
+}
+
+func TestGuestTopicMissStaysLocal(t *testing.T) {
+	w := larkxDMTestWorld(t, "auto")
+	cfg := json.RawMessage(`{"guest_dm_enabled":true,"guest_dm_mode":"auto","guest_dm_plain":true,"guest_dm_allowed_senders":["u_guest"]}`)
+	if err := w.h.extensions.reg.SetConfig(t.Context(), "larkx", cfg, "test"); err != nil {
+		t.Fatal(err)
+	}
+	w.a.on(assistantwire.MethodGuardedGuest, func(json.RawMessage) (any, error) {
+		return nil, &rpc.Error{Code: assistantwire.CodeGuestIgnored, Message: "topic_miss"}
+	})
+	raw := json.RawMessage(strings.Replace(string(larkxDMTestMessage("om_request", "u_guest", "plain")), `"version":1`, `"version":2`, 1))
+	for range 2 {
+		_, err := w.h.receiveLarkxDM(t.Context(), raw)
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != assistantwire.CodeGuestIgnored {
+			t.Fatalf("unexpected response: %v", err)
+		}
+	}
+	if len(w.a.got(assistantwire.MethodGuardedGuest)) != 1 || len(w.a.got(assistantwire.MethodChannelReceive))+len(w.a.got(assistantwire.MethodLarkxDMGuest)) != 0 {
+		t.Fatal("unguarded or repeated call")
+	}
+	for _, row := range w.st.takeAudit() {
+		if row.Action == "larkx_dm_ignored" && row.Detail["reason"] == "topic_miss" {
+			return
+		}
+	}
+	t.Fatal("missing local audit")
 }

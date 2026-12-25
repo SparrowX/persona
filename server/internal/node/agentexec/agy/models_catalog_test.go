@@ -47,8 +47,8 @@ func TestModelsSignOutClassifier(t *testing.T) {
 		"\x1b[31m401 UNAUTHENTICATED\x1b[0m",
 	}
 	for _, msg := range signOutCases {
-		if !TextIndicatesModelsSignOut(msg) {
-			t.Errorf("TextIndicatesModelsSignOut(%q) = false, want true", msg)
+		if !textIndicatesModelsSignOut(msg) {
+			t.Errorf("textIndicatesModelsSignOut(%q) = false, want true", msg)
 		}
 		err := errors.New(msg)
 		if !IsModelsSignOutError(err) || !IsModelsNoFallbackError(err) {
@@ -61,7 +61,7 @@ func TestModelsSignOutClassifier(t *testing.T) {
 		errors.New("signin_timeout"),
 		context.DeadlineExceeded,
 		context.Canceled,
-		WrapModelsTimeoutError(errors.New("agy models failed: exit status 1")),
+		wrapModelsTimeoutError(errors.New("agy models failed: exit status 1")),
 	}
 	for _, err := range timeoutCases {
 		if IsModelsSignOutError(err) {
@@ -83,7 +83,7 @@ func TestModelsSignOutClassifier(t *testing.T) {
 		"gpt-401-preview\tGPT 401 Preview",
 	}
 	for _, msg := range allowFallbackCases {
-		if TextIndicatesModelsSignOut(msg) || TextIndicatesModelsSignInTimeout(msg) {
+		if textIndicatesModelsSignOut(msg) || textIndicatesModelsSignInTimeout(msg) {
 			t.Errorf("non-auth error %q falsely matched sign-out/timeout", msg)
 		}
 		err := errors.New(msg)
@@ -101,7 +101,7 @@ func TestModelsAuthScannerPastBufferAndSummaryLimits(t *testing.T) {
 		joined = strings.ReplaceAll(joined, "sk-ant-verysecretvalue1234567890", "•••")
 		return clipRunes(joined, maxScannerSummaryRunes)
 	}
-	scanner := NewModelsAuthScanner(func(line string) string {
+	scanner := newModelsAuthScanner(func(line string) string {
 		if strings.HasPrefix(line, "[startup-noise]") {
 			return ""
 		}
@@ -150,7 +150,7 @@ func TestModelsAuthScannerPastBufferAndSummaryLimits(t *testing.T) {
 	}
 
 	// Trailing partial line without newline must be detected on Flush().
-	noNL := NewModelsAuthScanner(nil, nil)
+	noNL := newModelsAuthScanner(nil, nil)
 	if _, err := noNL.Write([]byte("Please sign in")); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestModelsAuthScannerPastBufferAndSummaryLimits(t *testing.T) {
 
 	// Overlong single line (>4096 bytes) splitting a JSON secret across the boundary must detect sign-out
 	// and substitute a fixed safe diagnostic without leaking any partial credential prefix.
-	split := NewModelsAuthScanner(nil, sanitizer)
+	split := newModelsAuthScanner(nil, sanitizer)
 	const splitSecret = "rt-splitsecret-prefix-9999999999"
 	overlong := `401: Unauthorized ` + strings.Repeat("z", 4065) + ` {"refresh_token":"` + splitSecret + `"}`
 	if _, err := split.Write([]byte(overlong)); err != nil {
@@ -173,7 +173,7 @@ func TestModelsAuthScannerPastBufferAndSummaryLimits(t *testing.T) {
 	}
 
 	// Framed scanner ignores all bytes until 0x1e arrives.
-	framed := NewFramedModelsAuthScanner(nil, nil)
+	framed := newFramedModelsAuthScanner(nil, nil)
 	if _, err := framed.Write([]byte("gh: not logged in\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestModelsAuthScannerPastBufferAndSummaryLimits(t *testing.T) {
 	}
 
 	// Timeout marker does not set DetectedSignOut.
-	to := NewModelsAuthScanner(nil, nil)
+	to := newModelsAuthScanner(nil, nil)
 	if _, err := to.Write([]byte("agy_signin_timeout\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestModelsAuthScannerPastBufferAndSummaryLimits(t *testing.T) {
 }
 
 func TestNativeSignOutLatch(t *testing.T) {
-	var latch NativeSignOutLatch
+	var latch nativeSignOutLatch
 	rootA := filepath.Join(t.TempDir(), "root-a")
 	rootB := filepath.Join(t.TempDir(), "root-b")
 
@@ -312,12 +312,12 @@ func TestPathScriptOverridesAccount(t *testing.T) {
 	}
 	// Compiled binary (non-#! ELF/Mach-O/PE magic) -> allowed.
 	nativeBin := write("agy-bin", []byte{0xcf, 0xfa, 0xed, 0xfe, 0x00, 0x01})
-	if PathScriptOverridesAccount(nativeBin) {
+	if pathScriptOverridesAccount(nativeBin) {
 		t.Fatal("compiled native binary must not be flagged as account override")
 	}
 	// Transparent transport-only shim reading $HOME without assigning it (and comments mentioning AGY_ACCOUNT) -> allowed.
 	shim := write("agy-shim", []byte("#!/usr/bin/env bash\n# Comment: AGY_ACCOUNT=ignored\nREAL_AGY=\"$HOME/.local/bin/agy\"\nexport CLOUD_CODE_URL=\"http://127.0.0.1:18121\"\nexec \"$REAL_AGY\" \"$@\"\n"))
-	if PathScriptOverridesAccount(shim) {
+	if pathScriptOverridesAccount(shim) {
 		t.Fatal("transparent transport-only shim must not be flagged as account override")
 	}
 	// Account / config / API-key / storage / data-dir / remote-agent / shebang-free / quoted / PowerShell overrides -> rejected.
@@ -343,27 +343,27 @@ func TestPathScriptOverridesAccount(t *testing.T) {
 		"agy.ps1":          "$env:AGY_ACCOUNT = 'work'\n& agy @args\n",
 	} {
 		p := write(name, []byte(body))
-		if !PathScriptOverridesAccount(p) {
-			t.Errorf("%s: expected PathScriptOverridesAccount=true", name)
+		if !pathScriptOverridesAccount(p) {
+			t.Errorf("%s: expected pathScriptOverridesAccount=true", name)
 		}
 	}
 	// Valid ELF and valid PE headers are treated as compiled binaries.
-	if PathScriptOverridesAccount(write("agy-elf", []byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0})) {
+	if pathScriptOverridesAccount(write("agy-elf", []byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0})) {
 		t.Fatal("ELF binary must not be flagged as script override")
 	}
 	pe := make([]byte, 128)
 	pe[0], pe[1], pe[60] = 'M', 'Z', 64
 	copy(pe[64:68], []byte{'P', 'E', 0, 0})
-	if PathScriptOverridesAccount(write("agy.exe", pe)) {
+	if pathScriptOverridesAccount(write("agy.exe", pe)) {
 		t.Fatal("PE binary must not be flagged as script override")
 	}
 	// Oversized non-compiled script (>64 KiB) fails closed.
 	oversized := append([]byte("#!/bin/sh\n"), bytes.Repeat([]byte("echo ok\n"), 9000)...)
-	if !PathScriptOverridesAccount(write("agy-huge", oversized)) {
+	if !pathScriptOverridesAccount(write("agy-huge", oversized)) {
 		t.Fatal("non-compiled script >64 KiB must fail closed")
 	}
 	// Missing or empty path fails closed.
-	if !PathScriptOverridesAccount("") || !PathScriptOverridesAccount(filepath.Join(dir, "missing")) {
+	if !pathScriptOverridesAccount("") || !pathScriptOverridesAccount(filepath.Join(dir, "missing")) {
 		t.Fatal("missing/empty path must fail closed")
 	}
 }

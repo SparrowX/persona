@@ -23,7 +23,7 @@ const threadHintsKeep = 200
 // allowTopLevel is true only when the hub explicitly verified a structured @bot mention on a
 // top-level message (empty thread_id) in an opted-in ordinary group; replying with in_thread
 // turns that message into a Feishu thread whose follow-up replies carry a real thread_id.
-func (s core) threadMessage(ctx context.Context, ev botcard.MessageEvent, st FeishuStatus, content botcard.Content, allowTopLevel bool) {
+func (s core) threadMessage(ctx context.Context, ev botcard.MessageEvent, st FeishuStatus, content botcard.Content, action string, allowTopLevel, answerOnly bool) {
 	msg := ev.Message
 	// The hub checks the sender before handoff. A topic may reach an Agent, so check again here.
 	if ev.Sender.SenderType != "user" || st.Owner == "" || ev.Sender.SenderID.OpenID != st.Owner {
@@ -35,8 +35,26 @@ func (s core) threadMessage(ctx context.Context, ev botcard.MessageEvent, st Fei
 		return // nowhere to answer in, and not a topic of a to-do
 	}
 	threadKey := cmp.Or(msg.ThreadID, msg.RootID, msg.MessageID)
-	// Where the bot's own lines into this topic reply to (a todo's posts, the lark module's thread_posts.go): any message of it will do.
-	s.rememberTopicMessage(ctx, msg.ChatID, threadKey, msg.MessageID)
+	if !answerOnly {
+		s.rememberTopicMessage(ctx, msg.ChatID, threadKey, msg.MessageID)
+	}
+	if msg.ThreadID != "" && !content.Forward && len(content.Media) == 0 && (msg.MessageType == "text" || msg.MessageType == "post") {
+		text := strings.TrimSpace(content.Text)
+		if !answerOnly {
+			text = strings.TrimSpace(content.StripLeadingMentions(msg.Mentions, nil))
+		}
+		if text != "" && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "／") && // i18n-ignore: command slash
+			(answerOnly || !s.h.NoReplyCommand(openingCommandWords(ev, content))) &&
+			s.botAnswerQuestionIn(ctx, topicAnswerScope{
+				chatID: msg.ChatID, threadID: msg.ThreadID, root: msg.RootID, parent: msg.ParentID,
+				messageID: msg.MessageID, text: text, action: action, answerOnly: answerOnly,
+			}) {
+			return
+		}
+	}
+	if answerOnly {
+		return
+	}
 	l := s.botLang(ctx)
 	topic := &feishuTopic{Chat: msg.ChatID, Thread: threadKey}
 	to := topic.target()
@@ -164,29 +182,30 @@ func (s core) threadMessage(ctx context.Context, ev botcard.MessageEvent, st Fei
 func (s core) unboundTopicMessage(ctx context.Context, ev botcard.MessageEvent, st FeishuStatus, content botcard.Content, topic *feishuTopic, mode assistantwire.TopicTodoMode, allowTopLevel bool) {
 	l := s.botLang(ctx)
 	note := func(text string) { s.botNoteTo(ctx, topic.target(), ev.Message.MessageID, text) }
+	deliver := func(target botTarget, space, label string) {
+		if err := s.botAllowed(l, st.Features, target); err != nil {
+			note(err.Error())
+			return
+		}
+		if s.handleModel(ctx, ev, content, target, topic, st.Features) {
+			return
+		}
+		if err := s.botSendIn(ctx, &ev, content, target, topic); err != nil {
+			s.logf("bots: %s: %v", label, err)
+			s.notifyInboundFailure(ctx, topic.target(), ev.Message.ChatID, topic.Thread, ev.Message.MessageID, space, false, err)
+		}
+	}
 	// Explicit /todo, /ai, or "create a to-do" requests always open a to-do, even in a bound session topic.
 	if text, explicit := topicOpening(ev, content, assistantwire.TopicAnswerOnly); explicit {
 		s.openTopicTodo(ctx, ev, st, content, text, topic)
 		return
 	}
-	// A topic already bound to a conversation (space-bound topic group or scheduled-task thread delivery)
-	// routes follow-up replies back to that conversation without creating a to-do or disturbing main chat.
 	if boundTarget, ok := s.topicSession(ctx, topic.Chat, topic.Thread, ev.Message.RootID, ev.Message.ParentID); ok {
 		if content.Forward {
 			note(i18n.T(l, "assistant-feishu.cannot_read"))
 			return
 		}
-		if err := s.botAllowed(l, st.Features, boundTarget); err != nil {
-			note(err.Error())
-			return
-		}
-		if s.handleModel(ctx, ev, content, boundTarget, topic, st.Features) {
-			return
-		}
-		if err := s.botSendIn(ctx, &ev, content, boundTarget, topic); err != nil {
-			s.logf("bots: answer in bound topic session: %v", err)
-			s.notifyInboundFailure(ctx, topic.target(), ev.Message.ChatID, topic.Thread, ev.Message.MessageID, boundTarget.Space, false, err)
-		}
+		deliver(boundTarget, boundTarget.Space, "answer in bound topic session")
 		return
 	}
 	if text, open := topicOpening(ev, content, mode); open {
@@ -207,37 +226,12 @@ func (s core) unboundTopicMessage(ctx context.Context, ev botcard.MessageEvent, 
 		note(i18n.T(l, "assistant-feishu.cannot_read"))
 		return
 	}
-	// A topic group bound to a domain space starts an isolated conversation in that space per topic,
-	// inheriting the space's directory, SPACE.md and context without disturbing the main conversation.
 	if space := strings.TrimSpace(st.TopicSpaces[topic.Chat]); space != "" {
-		target := botTarget{Kind: targetPersona, Space: space}
-		if err := s.botAllowed(l, st.Features, target); err != nil {
-			note(err.Error())
-			return
-		}
-		if s.handleModel(ctx, ev, content, target, topic, st.Features) {
-			return
-		}
-		if err := s.botSendIn(ctx, &ev, content, target, topic); err != nil {
-			s.logf("bots: answer in space topic: %v", err)
-			s.notifyInboundFailure(ctx, topic.target(), ev.Message.ChatID, topic.Thread, ev.Message.MessageID, space, false, err)
-		}
+		deliver(botTarget{Kind: targetPersona, Space: space}, space, "answer in space topic")
 		return
 	}
-	target := botTarget{Kind: targetMain}
-	if err := s.botAllowed(l, st.Features, target); err != nil {
-		note(err.Error())
-		return
-	}
-	topic.UnboundMode = mode
-	topic.Pairing = pairingKey(st)
-	if s.handleModel(ctx, ev, content, target, topic, st.Features) {
-		return
-	}
-	if err := s.botSendIn(ctx, &ev, content, target, topic); err != nil {
-		s.logf("bots: answer in unbound topic: %v", err)
-		s.notifyInboundFailure(ctx, topic.target(), ev.Message.ChatID, topic.Thread, ev.Message.MessageID, "", false, err)
-	}
+	topic.UnboundMode, topic.Pairing = mode, pairingKey(st)
+	deliver(botTarget{Kind: targetMain}, "", "answer in unbound topic")
 }
 
 // threadHintDue says whether the topic key is to be told it has no open to-do now: once in threadHintEvery.

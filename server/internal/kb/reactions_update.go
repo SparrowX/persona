@@ -220,11 +220,11 @@ func appendFallbackReactions(text string, m SourceMessage) string {
 
 // updateMessageReactions refreshes the indented reaction continuation line ("  [Reactions] ..." or
 // legacy "  [表情回复] ...") in place for already-archived messages that arrive with updated emoji
-// reactions. It preserves the original message body and attachment links untouched, updates the
-// receipt body hash and retention ledger key atomically via ingestIntent (Version 1), and reopens
-// chat compression coverage so summary.md picks up the new reaction confirmation.
+// reactions. It preserves the original message body and attachment links untouched, appends receipt
+// and retention ledger deltas atomically via ingestIntent (Version 2), and reopens chat compression
+// coverage so summary.md picks up the new reaction confirmation.
 //
-// Idempotent: replaying the same reaction state produces no writes and no pending-count bump.
+// Idempotent: replaying the same reaction state produces no writes, no ledger reads, and no pending-count bump.
 // Caller holds e.Store.ingestMu.
 // pruneChatReactionRefsLocked removes any Chat.ReactionRefs whose archived day file no longer exists
 // or whose receipt/message line has been pruned from the day file, persisting meta.json if changed.
@@ -243,7 +243,7 @@ func (s *Store) pruneChatReactionRefsLocked(id string, fallbackZone *time.Locati
 	if zone == nil {
 		zone = time.UTC
 	}
-	r, hasReceipts, _ := s.readReceipts(id)
+	rv, hasReceipts, _ := s.readReceiptView(id)
 	dayCache := map[string][]dayLine{}
 	dayExists := map[string]bool{}
 	loadLines := func(day string) ([]dayLine, bool) {
@@ -273,7 +273,7 @@ func (s *Store) pruneChatReactionRefsLocked(id string, fallbackZone *time.Locati
 		}
 		hhmm := localAt.Format("15:04")
 		if hasReceipts {
-			if lr, hasLine := r.Lines[string(ref.MessageID)]; hasLine && lr.Hash != "" {
+			if lr, hasLine := rv.lookupLine(string(ref.MessageID)); hasLine && lr.Hash != "" {
 				matched := false
 				for _, dl := range lines {
 					ms := messages(dl.text)
@@ -344,6 +344,39 @@ func dayLinesContainReactionRef(lines []dayLine, hhmm string, ref ReactionRef) b
 	return false
 }
 
+type reactionDayBlock struct {
+	first, last int
+	hhmm        string
+}
+
+func parseReactionDay(text string) (rows []string, endsNL bool, blocks []reactionDayBlock, byClock map[string][]int) {
+	if text != "" {
+		rows = strings.Split(text, "\n")
+	}
+	endsNL = strings.HasSuffix(text, "\n")
+	if endsNL {
+		rows = rows[:len(rows)-1]
+	}
+	byClock = map[string][]int{}
+	for i := 0; i < len(rows); i++ {
+		r := rows[i]
+		if r == "" || strings.HasPrefix(r, "# ") {
+			continue
+		}
+		if hhmm := clockOf(r); hhmm != "" {
+			j := i
+			for j+1 < len(rows) && strings.HasPrefix(rows[j+1], "  ") {
+				j++
+			}
+			idx := len(blocks)
+			blocks = append(blocks, reactionDayBlock{first: i, last: j, hhmm: hhmm})
+			byClock[hhmm] = append(byClock[hhmm], idx)
+			i = j
+		}
+	}
+	return rows, endsNL, blocks, byClock
+}
+
 func (e *Engine) updateMessageReactions(src Source, sc SourceChat, cut time.Time, updates []SourceMessage, allowRefAdd bool) (bool, error) {
 	if len(updates) == 0 {
 		return false, nil
@@ -384,7 +417,7 @@ func (e *Engine) updateMessageReactions(src Source, sc SourceChat, cut time.Time
 		if _, err := s.settleChatLocked(id); err != nil {
 			return err
 		}
-		r, err := s.receipts(src.Name(), sc.ID, id)
+		rv, err := s.receiptView(src.Name(), sc.ID, id)
 		if err != nil {
 			return err
 		}
@@ -396,26 +429,19 @@ func (e *Engine) updateMessageReactions(src Source, sc SourceChat, cut time.Time
 		if chat.Source != src.Name() || chat.SourceID != sc.ID {
 			return fmt.Errorf("archive identity mismatch for %s", id)
 		}
+		if chat.ID == "" {
+			chat.ID = id
+		}
 		c := &chat
 		if err := attributeChat(c, src); err != nil {
 			return err
 		}
 		zone := s.zoneLocked()
-		for key, at := range r.IDs {
-			if at.Before(cut) {
-				_, serr := os.Stat(s.path(KindChat, id, "messages", at.In(zone).Format("2006-01-02")+".md"))
-				if os.IsNotExist(serr) {
-					delete(r.IDs, key)
-					delete(r.Lines, key)
-				}
-			}
-		}
 		if rawZone, zerr := os.ReadFile(s.path(KindChat, id, "messages", zoneFile)); zerr == nil {
 			if loaded, lerr := loadZone(strings.TrimSpace(string(rawZone))); lerr == nil {
 				zone = loaded
 			}
 		}
-		ledger, hasLedger, lerr := s.readLedger(id)
 
 		type blockReplacement struct {
 			last int
@@ -424,7 +450,8 @@ func (e *Engine) updateMessageReactions(src Source, sc SourceChat, cut time.Time
 		type dayState struct {
 			rows         []string
 			endsNL       bool
-			lines        []dayLine
+			blocks       []reactionDayBlock
+			byClock      map[string][]int
 			handled      map[int]bool
 			replacements map[int]blockReplacement
 			modified     bool
@@ -442,11 +469,12 @@ func (e *Engine) updateMessageReactions(src Source, sc SourceChat, cut time.Time
 				}
 				return nil, rerr
 			}
-			rows, endsNL, lines := dayLines(string(raw))
+			rows, endsNL, blocks, byClock := parseReactionDay(string(raw))
 			ds := &dayState{
 				rows:         rows,
 				endsNL:       endsNL,
-				lines:        lines,
+				blocks:       blocks,
+				byClock:      byClock,
 				handled:      map[int]bool{},
 				replacements: map[int]blockReplacement{},
 			}
@@ -454,16 +482,23 @@ func (e *Engine) updateMessageReactions(src Source, sc SourceChat, cut time.Time
 			return ds, nil
 		}
 
-		ledgerChanged := false
-		var earliestAt time.Time
+		var (
+			ledgerLoaded          bool
+			ledger                ledgerView
+			hasLedger             bool
+			lerr                  error
+			updatedReceiptLines   map[string]messageReceiptLine
+			retentionDeltaEntries map[string]map[string]string
+			earliestAt            time.Time
+		)
 
 		for _, mid := range order {
 			m := byID[mid]
-			at, ok := r.IDs[mid]
+			at, ok := rv.lookupID(mid)
 			if !ok {
 				continue
 			}
-			lr, hasLine := r.Lines[mid]
+			lr, hasLine := rv.lookupLine(mid)
 			if !hasLine || lr.Hash == "" {
 				continue
 			}
@@ -481,21 +516,22 @@ func (e *Engine) updateMessageReactions(src Source, sc SourceChat, cut time.Time
 			if ds == nil {
 				continue
 			}
-			for i := range ds.lines {
-				dl := &ds.lines[i]
-				if dl.key == "" || ds.handled[dl.first] {
+			for _, idx := range ds.byClock[hhmm] {
+				blk := ds.blocks[idx]
+				if ds.handled[blk.first] {
 					continue
 				}
-				ms := messages(dl.text)
+				origRows := ds.rows[blk.first : blk.last+1]
+				origText := strings.Join(origRows, "\n")
+				ms := messages(origText)
 				if len(ms) != 1 || len(ms[0].text) < 6 || ms[0].text[5] != ' ' {
 					continue
 				}
 				if ms[0].text[:5] != hhmm || receiptBodyHash(ms[0].text[6:]) != lr.Hash {
 					continue
 				}
-				origRows := ds.rows[dl.first : dl.last+1]
 				newBlockRows, blockChanged := upsertReactionBlockRows(origRows, wantRxLine)
-				ds.handled[dl.first] = true
+				ds.handled[blk.first] = true
 				if len(ownerKeys) > 0 {
 					if allowRefAdd {
 						ref := reactionRefFromBlockRows(mid, at, origRows, ownerKeys)
@@ -518,17 +554,41 @@ func (e *Engine) updateMessageReactions(src Source, sc SourceChat, cut time.Time
 				if len(newMS) != 1 || len(newMS[0].text) < 6 {
 					break
 				}
-				ds.replacements[dl.first] = blockReplacement{last: dl.last, rows: newBlockRows}
+				ds.replacements[blk.first] = blockReplacement{last: blk.last, rows: newBlockRows}
 				ds.modified = true
-				r.Lines[mid] = messageReceiptLine{Hash: receiptBodyHash(newMS[0].text[6:]), Mine: lr.Mine}
+				if updatedReceiptLines == nil {
+					updatedReceiptLines = make(map[string]messageReceiptLine)
+				}
+				updatedReceiptLines[mid] = messageReceiptLine{Hash: receiptBodyHash(newMS[0].text[6:]), Mine: lr.Mine}
+				if !ledgerLoaded {
+					ledger, hasLedger, lerr = s.readLedgerView(id)
+					ledgerLoaded = true
+				}
 				if hasLedger && lerr == nil {
-					if rule, ok := ledger.Lines[day][dl.key]; ok {
-						delete(ledger.Lines[day], dl.key)
-						if ledger.Lines[day] == nil {
-							ledger.Lines[day] = map[string]string{}
+					oldKey := lineKey(origText)
+					rule, hasRule := retentionDeltaEntries[day][oldKey]
+					if !hasRule {
+						rule, hasRule = ledger.lookup(day, oldKey)
+					}
+					if hasRule {
+						newKey := lineKey(newBlockText)
+						cur, hasNew := retentionDeltaEntries[day][newKey]
+						if !hasNew {
+							cur, hasNew = ledger.lookup(day, newKey)
 						}
-						ledger.Lines[day][lineKey(newBlockText)] = rule
-						ledgerChanged = true
+						nextRule := rule
+						if hasNew {
+							nextRule = unionRules(cur, rule)
+						}
+						if !hasNew || nextRule != cur {
+							if retentionDeltaEntries == nil {
+								retentionDeltaEntries = map[string]map[string]string{}
+							}
+							if retentionDeltaEntries[day] == nil {
+								retentionDeltaEntries[day] = map[string]string{}
+							}
+							retentionDeltaEntries[day][newKey] = nextRule
+						}
 					}
 				}
 				modifiedCount++
@@ -583,11 +643,15 @@ func (e *Engine) updateMessageReactions(src Source, sc SourceChat, cut time.Time
 		if err != nil {
 			return err
 		}
-		in := ingestIntent{Version: 1, ChatID: id, Days: updatedDays, Receipts: &r, Meta: metaRaw}
-		if hasLedger && lerr == nil && ledgerChanged {
-			if lraw, err := marshalLedgerBaseline(ledger); err == nil {
-				in.Retention = lraw
-			}
+		in := ingestIntent{
+			Version:      2,
+			ChatID:       id,
+			Days:         updatedDays,
+			ReceiptDelta: &archiveDelta[messageReceiptEntries]{Gen: rv.gen, Entries: messageReceiptEntries{Lines: updatedReceiptLines}},
+			Meta:         metaRaw,
+		}
+		if len(retentionDeltaEntries) > 0 {
+			in.RetentionDelta = &archiveDelta[map[string]map[string]string]{Gen: ledger.gen, Entries: retentionDeltaEntries}
 		}
 		if err := s.installIngestLocked(&in, c); err != nil {
 			return err

@@ -210,10 +210,7 @@ func (c *Component) PrepareDiscoveredOptInSetting(ctx context.Context, raw json.
 		return nil, err
 	}
 
-	managed := map[string]bool{}
-	for _, m := range c.StoredLaunchers(ctx) {
-		managed[m.Name] = true
-	}
+	managed := c.storedOn(ctx)
 
 	type matchedCandidate struct {
 		launcher proto.Launcher
@@ -222,13 +219,13 @@ func (c *Component) PrepareDiscoveredOptInSetting(ctx context.Context, raw json.
 	}
 	var allDiscoveredForName []matchedCandidate
 	var matched []matchedCandidate
-	sawCoreOrManaged := managed[launcherName]
+	sawCoreOrManaged := managed(resolvedMachine, launcherName)
 	dedupe := map[string]bool{}
 	for _, l := range seenMap[resolvedMachine] {
 		if l.Name != launcherName || isExternalAdapterLauncher(l) {
 			continue
 		}
-		if managed[l.Name] || classifyDiscoveredEntry(l) == entryClassCore {
+		if managed(resolvedMachine, l.Name) || classifyDiscoveredEntry(l) == entryClassCore {
 			sawCoreOrManaged = true
 			continue
 		}

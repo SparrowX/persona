@@ -78,28 +78,6 @@ func TestUsageWindowsRestoresRuntimeSampleAlongsideLocalFiles(t *testing.T) {
 	}
 }
 
-func TestUsageWindowsRestoreFiltersSampleTimes(t *testing.T) {
-	n, home := testNode(t)
-	n.dir = filepath.Join(home, "node")
-	now := time.Now().UTC()
-	accounts := map[string]proto.UsageNodeAccount{}
-	for source, at := range map[string]time.Time{
-		"fresh": now.Add(-time.Minute),
-		"old":   now.Add(-usageWindowsMaxAge - time.Second),
-		"ahead": now.Add(5*time.Minute + time.Second),
-		"zero":  {},
-	} {
-		accounts[source] = proto.UsageNodeAccount{UsageAccount: proto.UsageAccount{SampledAt: at}, SourceKey: source}
-	}
-	if err := n.writeUsageWindowsFile(accounts); err != nil {
-		t.Fatal(err)
-	}
-	n.restoreUsageWindows(now)
-	if got := n.usageWin.accounts; len(got) != 1 || got["fresh"].SourceKey != "fresh" {
-		t.Fatalf("want only the fresh sample, got %+v", got)
-	}
-}
-
 func TestUsageWindowsRestoreStartsEmptyWithUnreadableCache(t *testing.T) {
 	for _, tc := range []struct {
 		name, data string
@@ -112,7 +90,7 @@ func TestUsageWindowsRestoreStartsEmptyWithUnreadableCache(t *testing.T) {
 			n, home := testNode(t)
 			n.dir = filepath.Join(home, "node")
 			if tc.name != "missing" {
-				path := n.usageWindowsPath()
+				path := n.usageWindowsStore().Path
 				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -132,7 +110,7 @@ func TestUsageWindowsDisableRemovesPersistedSamples(t *testing.T) {
 	n.dir = filepath.Join(home, "node")
 	now := time.Now().UTC()
 	reportAgyUsageForPersistence(t, n, now)
-	if _, err := os.Stat(n.usageWindowsPath()); err != nil {
+	if _, err := os.Stat(n.usageWindowsStore().Path); err != nil {
 		t.Fatal(err)
 	}
 	n.setUsageWindows(false)
@@ -140,7 +118,7 @@ func TestUsageWindowsDisableRemovesPersistedSamples(t *testing.T) {
 	if snap := n.usageSnapshot(); snap.Enabled || len(snap.Accounts) != 0 {
 		t.Fatalf("want a disabled and empty snapshot, got %+v", snap)
 	}
-	if _, err := os.Stat(n.usageWindowsPath()); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(n.usageWindowsStore().Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("want the cache file removed, stat returned %v", err)
 	}
 

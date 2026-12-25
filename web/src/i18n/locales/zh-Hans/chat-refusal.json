@@ -25,5 +25,10 @@
   "label_now": "现在回复的",
   "label_effect": "会怎样",
   "dismiss": "关闭提示",
-  "plain_refused": "这条请求被拒绝了"
+  "plain_refused": "这条请求被拒绝了",
+  "updates_paused": "拒答后已暂停自动推送",
+  "updates_waiting": "{count} 条等待中",
+  "resume_updates": "继续接收",
+  "updates_resumed": "正在恢复推送",
+  "updates_resume_failed": "暂时无法恢复推送"
 }

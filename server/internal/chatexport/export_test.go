@@ -58,6 +58,10 @@ func newFixtureHub(t *testing.T, features []string, handler http.HandlerFunc) fi
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		// Without these the hub rewrites reports and pages for a reader that does not know them (transcripttext.Draws).
+		if got := r.Header.Get("X-Persona-Features"); got != "closeout.markdown.v1,visualizations" {
+			t.Errorf("features %q", got)
+		}
 		if r.URL.Path == "/mount/api/v1/ws" {
 			conn, err := websocket.Accept(w, r, nil)
 			if err != nil {

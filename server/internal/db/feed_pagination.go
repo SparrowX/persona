@@ -3,14 +3,16 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
-// FeedPage keeps the initial change window while advancing through original
-// conversation positions. Updating an older card does not restart pagination.
-func (d *DB) FeedPage(ctx context.Context, conversation string, since, until, afterAt time.Time, afterID string, limit int) ([]FeedRow, error) {
-	q := `(SELECT id, conversation, at, kind, ref, body FROM assistant_feed
+const (
+	feedPageInitialSQL = `SELECT id, conversation, at, kind, ref, body FROM assistant_feed
 		WHERE conversation = $1 AND at > $2 AND at <= $3
-		AND (at, id) > ($4, $5) ORDER BY at, id LIMIT $6)
+		AND (at, id) > ($4, $5) ORDER BY at, id LIMIT $6`
+
+	feedPageSinceSQL = `(` + feedPageInitialSQL + `)
 		UNION ALL
 		(SELECT id, conversation, at, kind, ref, body FROM assistant_feed
 		WHERE conversation = $1 AND kind = 'message' AND at <= $2
@@ -34,7 +36,24 @@ func (d *DB) FeedPage(ctx context.Context, conversation string, since, until, af
 		AND updated_at > $2 AND updated_at <= $3 AND (at, id) > ($4, $5)
 		ORDER BY at, id LIMIT $6)
 		ORDER BY at, id LIMIT $6`
-	rows, err := d.pool.Query(ctx, q, conversation, since, until, afterAt, afterID, limit)
+)
+
+func feedPageQuery(since time.Time) string {
+	if since.IsZero() {
+		return feedPageInitialSQL
+	}
+	return feedPageSinceSQL
+}
+
+// FeedPage keeps the initial change window while advancing through original
+// conversation positions. Updating an older card does not restart pagination.
+//
+// Each call runs as the unnamed statement of QueryExecModeExec so PostgreSQL
+// plans with the concrete conversation, window, and cursor bounds rather than
+// switching to a generic plan after five executions. When since is zero there
+// are no rows with at <= since, so only the first branch runs (matching Feed).
+func (d *DB) FeedPage(ctx context.Context, conversation string, since, until, afterAt time.Time, afterID string, limit int) ([]FeedRow, error) {
+	rows, err := d.pool.Query(ctx, feedPageQuery(since), pgx.QueryExecModeExec, conversation, since, until, afterAt, afterID, limit)
 	if err != nil {
 		return nil, err
 	}

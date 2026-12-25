@@ -276,7 +276,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 			if len(section.Items) >= maxViewTasks {
 				break
 			}
-			row := wire.Component{Type: wire.ComponentRow, Key: boundedKey("task-", item.ID), Title: clipText(item.Name, 1800), Subtitle: clipText(item.Status.Status+" · "+item.List.Name+" · "+item.DueDate, 1800)}
+			row := wire.Component{Type: wire.ComponentRow, Key: boundedKey("task-", item.ID), Title: clipText(item.Name, 1800), Subtitle: clipText(joinParts(item.Status.Status, item.List.Name, dayIn(item.DueDate, r.TZ)), 1800)}
 			if validID(item.ID) == nil {
 				row.Action = &wire.Action{ID: "detail", Values: map[string]string{"id": item.ID}}
 			}
@@ -361,7 +361,11 @@ func (a *app) editorView(r *ext.UIRequest, st pageState) (*wire.View, error) {
 
 func detailView(r *ext.UIRequest, st pageState, item task) *wire.View {
 	t := textsFor(r.Locale)
-	items := []wire.Component{{Type: wire.ComponentText, Text: clipText(t.status+": "+item.Status.Status+" · "+t.list+": "+item.List.Name, 1800)}}
+	head := t.status + ": " + item.Status.Status + " · " + t.list + ": " + item.List.Name
+	if day := dayIn(item.DueDate, r.TZ); day != "" {
+		head += " · " + t.due + ": " + day
+	}
+	items := []wire.Component{{Type: wire.ComponentText, Text: clipText(head, 1800)}}
 	if link := safeTaskLink(item.URL); link != "" {
 		items = append(items, wire.Component{Type: wire.ComponentLink, Title: t.open, URL: link})
 	}

@@ -3,6 +3,7 @@
 // so default layouts attach zero listeners and read zero extra copy on first paint.
 import { useEffect, useState } from "react";
 import { t } from "../i18n";
+import { countUse } from "../lib/ui-placement-activation";
 import { cx } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import type { SidebarHeaderVariant } from "./sidebar-placements";
@@ -40,6 +41,7 @@ export function SidebarFullscreenButton({ placementId, variant = "icon" }: { pla
 
   const label = t(full ? "sidebar.exit_fullscreen" : "sidebar.enter_fullscreen");
   const toggle = () => {
+    countUse(placementId);
     try {
       const result = current()
         ? doc.fullscreenElement ? doc.exitFullscreen() : doc.webkitExitFullscreen?.()
@@ -71,6 +73,7 @@ export function SidebarFullscreenButton({ placementId, variant = "icon" }: { pla
 }
 
 function toggleThemeMod(cur: ReturnType<typeof useTheme>) {
+  countUse("core/navigation.theme");
   setTheme(cur === "light" ? "dark" : cur === "dark" ? "light" : document.documentElement.classList.contains("dark") ? "light" : "dark");
 }
 

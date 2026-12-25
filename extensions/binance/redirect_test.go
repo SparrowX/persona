@@ -96,6 +96,14 @@ func newRedirectPair(t *testing.T, status int) *redirectPair {
 	return p
 }
 
+// sourceHeaders returns the credential headers the source server recorded.
+// The handler writes them under mu, so every read goes through the same lock.
+func (p *redirectPair) sourceHeaders() (apiKey, auth string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sourceAPIKey, p.sourceAuth
+}
+
 // assertTargetUntouched fails unless the redirect target was never visited and
 // never saw a credential header.
 func (p *redirectPair) assertTargetUntouched(t *testing.T) {
@@ -143,8 +151,9 @@ func TestAuthenticatedClientsDoNotFollowRedirects(t *testing.T) {
 				if strings.Contains(err.Error(), apiKey) {
 					t.Fatalf("error leaks the API key: %v", err)
 				}
-				if pair.sourceAPIKey != apiKey {
-					t.Fatalf("source received X-MBX-APIKEY %q, want %q (test must carry the credential)", pair.sourceAPIKey, apiKey)
+				sourceAPIKey, _ := pair.sourceHeaders()
+				if sourceAPIKey != apiKey {
+					t.Fatalf("source received X-MBX-APIKEY %q, want %q (test must carry the credential)", sourceAPIKey, apiKey)
 				}
 				pair.assertTargetUntouched(t)
 				if !bodyClosed.Load() {
@@ -167,8 +176,9 @@ func TestAuthenticatedClientsDoNotFollowRedirects(t *testing.T) {
 				if strings.Contains(err.Error(), token) {
 					t.Fatalf("error leaks the Hub token: %v", err)
 				}
-				if want := "Bearer " + token; pair.sourceAuth != want {
-					t.Fatalf("source received Authorization %q, want %q (test must carry the credential)", pair.sourceAuth, want)
+				_, sourceAuth := pair.sourceHeaders()
+				if want := "Bearer " + token; sourceAuth != want {
+					t.Fatalf("source received Authorization %q, want %q (test must carry the credential)", sourceAuth, want)
 				}
 				pair.assertTargetUntouched(t)
 				if !bodyClosed.Load() {

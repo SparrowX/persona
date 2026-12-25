@@ -2739,9 +2739,6 @@ func stoppedTaskOnGate(t *testing.T) (*Service, *successorGateHub, Todo) {
 	old := quietNoticeDelay
 	quietNoticeDelay = 30 * time.Millisecond
 	t.Cleanup(func() { quietNoticeDelay = old })
-	reachA, reachB, reachM := agentReachAttempts, agentReachBackoff, agentReachMax
-	agentReachAttempts, agentReachBackoff, agentReachMax = 2, time.Millisecond, 200*time.Millisecond
-	t.Cleanup(func() { agentReachAttempts, agentReachBackoff, agentReachMax = reachA, reachB, reachM })
 	f := newFakeHub()
 	f.sessions["box"] = nil
 	f.settings = &Settings{Timezone: "Asia/Shanghai"}
@@ -2750,6 +2747,7 @@ func stoppedTaskOnGate(t *testing.T) (*Service, *successorGateHub, Todo) {
 	f.ownModels = true
 	h := &successorGateHub{Hub: f, arrived: make(chan struct{}, 4), gate: make(chan struct{})}
 	s := withSettings(t, f, New(Options{Hub: h, Logf: testLogf(t)}))
+	shortAgentReach(s)
 	t.Cleanup(s.stopQuietTimers)
 	shortSupervise(t, s)
 	f.hello.Assistant.MachineID = "server"

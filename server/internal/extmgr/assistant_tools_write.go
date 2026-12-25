@@ -322,7 +322,7 @@ func (h *Manager) recheckMCPWriteOffer(ctx context.Context, captured offeredTool
 	if !ok {
 		return nil, fmt.Errorf("%w: tool %s is no longer offered to the assistant", approval.ErrStale, name)
 	}
-	if !callScope.allows(fresh, true) {
+	if !h.scopeAllows(ctx, callScope, fresh, true) {
 		return nil, fmt.Errorf("%w: %s's space binding is no longer authorized", approval.ErrStale, name)
 	}
 	curRec, oldRec := fresh.ext.Record, captured.ext.Record

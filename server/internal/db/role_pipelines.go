@@ -20,6 +20,53 @@ type TodoRolePipelineRow struct {
 
 var ErrTodoRolePipelineNotFound = errors.New("to-do role pipeline not found")
 var ErrTodoRolePipelineConflict = errors.New("to-do role pipeline changed")
+var ErrTodoAgentNotLinked = errors.New("target Agent session is no longer linked to this task")
+
+// PutTodoRolePipelineIfAgentLinked atomically verifies under lockTodoAgentMembership that todoID is open and
+// actively linked to (machineID, sessionID) (matching expectedLinkedAt when non-zero), then commits the pipeline
+// compare-and-set in the same database transaction.
+func (d *DB) PutTodoRolePipelineIfAgentLinked(ctx context.Context, todoID, machineID, sessionID string, expectedLinkedAt time.Time,
+	pipeline json.RawMessage, expectedRevision int64, at time.Time) (*TodoRolePipelineRow, error) {
+	var row *TodoRolePipelineRow
+	err := d.TransactionContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		targetDoneAt, err := lockTodoAgentMembership(ctx, tx, todoID, machineID, sessionID)
+		if err != nil {
+			return err
+		}
+		if targetDoneAt != nil {
+			return ErrTodoAgentNotLinked
+		}
+		var linkedAt time.Time
+		err = tx.QueryRow(ctx,
+			`SELECT linked_at FROM todo_agents
+			 WHERE todo_id = $1 AND machine_id = $2 AND session_id = $3 AND released_at IS NULL AND dismissed_at IS NULL`,
+			todoID, machineID, sessionID).Scan(&linkedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTodoAgentNotLinked
+		}
+		if err != nil {
+			return err
+		}
+		if !expectedLinkedAt.IsZero() && !linkedAt.Truncate(time.Microsecond).Equal(expectedLinkedAt.Truncate(time.Microsecond)) {
+			return ErrTodoAgentNotLinked
+		}
+		var revision int64
+		var storedAt time.Time
+		err = tx.QueryRow(ctx,
+			`UPDATE todo_role_pipelines SET pipeline = $2, revision = revision + 1, updated_at = $3
+			 WHERE todo_id = $1 AND revision = $4
+			 RETURNING revision, updated_at`, todoID, []byte(pipeline), at, expectedRevision).Scan(&revision, &storedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTodoRolePipelineConflict
+		}
+		if err != nil {
+			return err
+		}
+		row = &TodoRolePipelineRow{TodoID: todoID, Pipeline: pipeline, Revision: revision, UpdatedAt: storedAt}
+		return nil
+	})
+	return row, err
+}
 
 // TodoRolePipeline reads one to-do's pipeline; ErrTodoRolePipelineNotFound when it has none.
 func (d *DB) TodoRolePipeline(ctx context.Context, todoID string) (*TodoRolePipelineRow, error) {

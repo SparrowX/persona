@@ -80,6 +80,7 @@ function withLegacyView(session: Session, view: AgentView): Session {
 
 /** Apply the old-manager fallback before excluding hidden rows or folding children. */
 export function listedAgents(rows: Session[], cards: readonly Interaction[] = [], mutes?: AgentMutes): Session[] {
+  rows = rows.filter((s) => !s.unlisted);
   let sessions = rows;
   if (rows.some((s) => !s.view)) {
     const fallback = defaultManager();
@@ -97,8 +98,8 @@ export function listedAgents(rows: Session[], cards: readonly Interaction[] = []
     }
     sessions = rows.map((s) => resolved.get(s) ?? s);
   }
-  const ordinary = foldRows(directoryVisible(sessions)).filter((s) => !s.assistant && !s.archived);
-  const moved = sessions.filter((s) => Boolean(s.assistant && s.listed_in_agents && !s.archived && !s.hidden_by_directory));
+  const ordinary = foldRows(directoryVisible(sessions)).filter((s) => !s.assistant && !s.archived).filter((s) => !s.hidden_in_agents);
+  const moved = sessions.filter((s) => Boolean(s.assistant && s.listed_in_agents && !s.archived && !s.hidden_by_directory)).filter((s) => !s.hidden_in_agents);
   return moved.length ? [...ordinary, ...moved] : ordinary;
 }
 
@@ -346,7 +347,7 @@ const completeRows = shareRecent((on: boolean, bounded: boolean, loaded: boolean
   const current = new Map(Object.values(by).flat().map((s) => [key(s), s]));
   const sessions = heldLaunchRows(full.sessions.filter((s) => !before.has(key(s)) || current.has(key(s))).map((s) => {
     const next = current.get(key(s));
-    return next && next !== before.get(key(s)) ? next : s;
+    return next && !next.unlisted && next !== before.get(key(s)) ? next : s;
   }), launches, Date.now());
   return { sessions, loaded: full.loaded, error: full.error };
 });
@@ -361,7 +362,7 @@ export function stateCounts(all: Session[], interactions: readonly Interaction[]
   // it is counted Working, as the overview lists it, in neither the number nor the badge (the hub's `supervisor_held`)
   const held = supervisorHeldOnly(interactions);
   for (const s of all) {
-    if (s.hidden_by_directory) continue;
+    if (s.hidden_by_directory || s.hidden_in_agents) continue;
     const st = stateOf(s);
     if (s.view?.counted) { c.needs++; c.badge++; }
     if (s.view && st === "needs_you") continue;
@@ -397,7 +398,7 @@ export function boundedCounts(counts: Pick<ListCounts, "state" | "background_wai
 /** `badge` without `open`, the agent on screen: it says it is waiting itself, so a count of only it would tell nothing.
  *  `quietCounted`: `badge` is the hub's own count, which has quiet agents in it. `held`: open agent was excluded for grading. */
 export function othersWaiting(badge: number, open: Session | undefined, quietCounted = false, held = false): number {
-  return Math.max(0, badge - (open && (!open.assistant || open.listed_in_agents) && !open.hidden_by_directory && (open.view ? open.view.counted : (quietCounted || !open.quiet) && !held && foldedState(open) === "needs_you") ? 1 : 0));
+  return Math.max(0, badge - (open && (!open.assistant || open.listed_in_agents) && !open.hidden_by_directory && !open.hidden_in_agents && (open.view ? open.view.counted : (quietCounted || !open.quiet) && !held && foldedState(open) === "needs_you") ? 1 : 0));
 }
 
 const scopedAgentCounts = () => runtimeAgents.getSnapshot().counts;

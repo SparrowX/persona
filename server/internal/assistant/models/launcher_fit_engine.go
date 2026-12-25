@@ -62,7 +62,7 @@ func RanLauncher(asked string, in *proto.StartInstead, ran proto.Session) string
 // kept in Persona's agent, hub.json's word for it there, the machine's last list's, else what its name says (codex,
 // traex and omp by name, else Claude Code).
 func (c *Component) launcherKindOn(ctx context.Context, machine, name string) string {
-	if m, ok := c.ManagedNamed(ctx, name); ok {
+	if m, ok := c.ManagedOn(ctx, machine, name); ok {
 		return m.AgentType()
 	}
 	if l, ok := c.ConfiguredLauncher(ctx, machine, name); ok && l.AgentType != "" {

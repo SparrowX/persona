@@ -259,8 +259,9 @@ private fun WeeklyReviewRhythm(days: List<WeeklyReviewDay>, locale: Locale) {
             val a11yLine = if (busiestHour == null) {
                 stringResource(R.string.weekly_review_rhythm_day_empty, dayLabel)
             } else {
-                stringResource(
-                    R.string.weekly_review_rhythm_day_busy,
+                pluralStringResource(
+                    R.plurals.weekly_review_rhythm_day_busy,
+                    total,
                     dayLabel,
                     total,
                     WeeklyReviewText.hourLabel(busiestHour),

@@ -173,7 +173,7 @@ private struct WorkspaceItemView: View {
         if let diff = fields.diff { WorkspaceDiffCounts(diff: diff) }
         ForEach(item.files ?? []) { file in
             HStack(spacing: Theme.Space.s) {
-                ThemedIcon(Theme.Icon.file).accessibilityHidden(true)
+                ThemedIcon(FileViewer.symbol(for: file.path)).foregroundStyle(FileGlyph(file.path).tint ?? Color.primary).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     Text(file.path).font(Theme.Font.code).textSelection(.enabled)
                     if !file.displayStatus.isEmpty {

@@ -20,6 +20,13 @@ func WorkState(state string, w *proto.WorkState) string {
 	return state
 }
 
+// WorkStands reports whether the work w found done in an earlier turn of sess still is: every turn since ended with
+// nothing to say (Session.QuietEnd), which does not make it unread again.
+func WorkStands(sess *proto.Session, w *proto.WorkState) bool {
+	said := sess.SaidAt()
+	return sess.QuietEnd() && w.Phase == proto.WorkDone && !said.IsZero() && !w.TurnAt.Before(said.Add(-2*time.Second))
+}
+
 // ManagerWaits reports whether w is a wait that ends without the user — the
 // manager wakes it (wake_at), or it wakes itself (a background task, a /loop: on
 // external with nothing named to wait for).

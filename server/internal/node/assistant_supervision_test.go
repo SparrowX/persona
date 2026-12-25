@@ -21,6 +21,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -254,7 +255,7 @@ func TestCodexSupervisionDeveloperInstructionsStartResume(t *testing.T) {
 				p.model.SupervisionInstructions = tc.policy
 				if tc.name == "guided" {
 					n.assistantPrepared = map[string]assistantPrepareState{assistantPrepareDir(cwd): {guidedReference: full}}
-					if err := writeIfChanged(filepath.Join(cwd, prompts.SupervisionReferenceFile), []byte(full)); err != nil {
+					if err := nodeassistant.WriteIfChanged(filepath.Join(cwd, prompts.SupervisionReferenceFile), []byte(full)); err != nil {
 						t.Fatal(err)
 					}
 					p.model.IsMain, p.model.SupervisionRole = true, assistantwire.SupervisionRoleMain
@@ -668,7 +669,7 @@ func TestFakeSupervisionCodexServer(t *testing.T) {
 		}
 	}
 	_ = log.Close()
-	os.Exit(0)
+	exitNodeTest(0)
 }
 
 func TestAssistantSupervisionNativeCodexStartupResume(t *testing.T) {

@@ -424,7 +424,7 @@ func (s *RecordStore) CreateExercise(ctx context.Context, input ExerciseInput, a
 	return Exercise{}, ErrUnavailable
 }
 
-func (s *RecordStore) UpdateExercise(ctx context.Context, id ExerciseID, input ExerciseInput, at time.Time) (Exercise, error) {
+func (s *RecordStore) UpdateExercise(ctx context.Context, id ExerciseID, patch func(Exercise) ExerciseInput, at time.Time) (Exercise, error) {
 	if err := s.ready(); err != nil {
 		return Exercise{}, err
 	}
@@ -435,6 +435,13 @@ func (s *RecordStore) UpdateExercise(ctx context.Context, id ExerciseID, input E
 		}
 		if !found || current.DeletedAt != nil {
 			return Exercise{}, ErrNotFound
+		}
+		// Re-apply the patch to this attempt's latest row and validate the merged
+		// result before computing the name index or writing, so a CAS retry never
+		// replays a snapshot that predates a concurrent partial update.
+		input, err := normalizeExerciseInput(patch(current))
+		if err != nil {
+			return Exercise{}, err
 		}
 		oldNameKey := exerciseNameKey(current.Name)
 		newNameKey := exerciseNameKey(input.Name)

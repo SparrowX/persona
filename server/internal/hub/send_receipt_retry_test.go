@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -65,27 +67,17 @@ func TestMessageRetryAfterRefusalWithOpIDIsSent(t *testing.T) {
 	})
 }
 
-// Only a recorded failure that reached no session is reopened by its retry; one that may have typed something, a
-// delivered message, and a receipt a restart left without an answer are answered from their receipt.
-func TestMessageReceiptReopensOnlyWhatTypedNothing(t *testing.T) {
-	for _, tc := range []struct {
-		status int
-		body   string
-		want   bool
-	}{
-		{http.StatusOK, `{}`, false},
-		{http.StatusAccepted, `{"delivered":"later"}`, false},
-		{http.StatusConflict, `{"code":"runtime_error","error":"x"}`, true},
-		{http.StatusConflict, `{"code":"input_draft","delivered":"none"}`, true},
-		{http.StatusServiceUnavailable, `{"code":"node_unreachable"}`, true},
-		{http.StatusBadGateway, `{"code":"timeout","delivered":"unknown"}`, false},
-		{http.StatusConflict, `{"delivered":"yes"}`, false},
-	} {
-		if got := messageTypedNothing(tc.status, []byte(tc.body)); got != tc.want {
-			t.Errorf("typed nothing(%d, %s) = %v, want %v", tc.status, tc.body, got, tc.want)
-		}
-	}
-	// A receipt a restart left without an answer is not reopened: its outcome stays unknown.
+func TestMessageReceiptDoesNotReopenUnknownOrDelivered(t *testing.T) {
+	hub, node := quietRelayHub(t)
+	clientoptest.CheckOwnerInputMark(t, func(device, extension, body string) map[string]any {
+		who := principal{ID: device, Role: roleFull, Extension: extension}
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/server/main-0001/messages", strings.NewReader(body))
+		r.SetPathValue("sid", "main-0001")
+		hub.sendMessage(httptest.NewRecorder(), r.WithContext(context.WithValue(r.Context(), principalKey{}, who)), node.m)
+		node.mu.Lock()
+		defer node.mu.Unlock()
+		return node.sends[len(node.sends)-1]
+	})
 	store := newReceiptSentStore()
 	h := &Hub{store: store}
 	store.ops.ops["x"] = db.ClientOp{ID: "x", Kind: "message", State: "unknown"}
@@ -96,3 +88,6 @@ func TestMessageReceiptReopensOnlyWhatTypedNothing(t *testing.T) {
 		t.Fatal("reopened a delivered message")
 	}
 }
+
+// Only a recorded failure that reached no session is reopened by its retry; one that may have typed something, a
+// delivered message, and a receipt a restart left without an answer are answered from their receipt.

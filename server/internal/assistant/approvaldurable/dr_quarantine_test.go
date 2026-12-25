@@ -51,14 +51,30 @@ type drQuarantineResolvePort struct {
 	card    *drQuarantineCard
 }
 
+type drQuarantineFleetTx struct {
+	FleetTx
+	card *drQuarantineCard
+}
+
+func (tx drQuarantineFleetTx) CardByID(id string) ClarifyCard {
+	if tx.card == nil || tx.card.ix.ID != id {
+		return nil
+	}
+	return tx.card
+}
+
+func (tx drQuarantineFleetTx) CardCurrent(card ClarifyCard) bool {
+	c, ok := card.(*drQuarantineCard)
+	return ok && c == tx.card
+}
+
 func (p *drQuarantineResolvePort) Hello(ctx context.Context) assistantwire.Hello {
 	return p.base.Hello(ctx)
 }
-func (p *drQuarantineResolvePort) FleetLock()   { p.mu.Lock() }
-func (p *drQuarantineResolvePort) FleetUnlock() { p.mu.Unlock() }
-func (p *drQuarantineResolvePort) CardCurrent(card ClarifyCard) bool {
-	c, ok := card.(*drQuarantineCard)
-	return ok && c == p.card
+func (p *drQuarantineResolvePort) WithFleet(fn func(FleetTx)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fn(drQuarantineFleetTx{card: p.card})
 }
 func (p *drQuarantineResolvePort) PersistentOwnerProposal(proto.Interaction) bool        { return false }
 func (p *drQuarantineResolvePort) ClearCardNotice(string, time.Time)                     {}

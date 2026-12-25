@@ -17,9 +17,27 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// Catalog projects wire device entries into the physical device summaries expected by Execute.
+func Catalog(raw []assistantwire.Device) []devices.Summary {
+	out := make([]devices.Summary, len(raw))
+	for i, m := range raw {
+		out[i] = devices.Summary{ID: m.ID, Name: m.Name, SSHHost: m.SSHHost, Home: m.Home, Online: m.Online}
+	}
+	return out
+}
+
+// ToolResult wraps an Execute outcome as a proto.ToolResult.
+func ToolResult(text string, err error) proto.ToolResult {
+	if err != nil {
+		return proto.TextResult(err.Error(), true)
+	}
+	return proto.TextResult(text, false)
+}
 
 // Wait bounds one transfer call: the largest transfer over a slow link, including folder pack/unpack.
 const Wait = 90 * time.Minute
@@ -35,15 +53,17 @@ type Physical interface {
 
 // call carries the resolved caller context and collaborators for one file_transfer invocation.
 type call struct {
-	Enabled     bool
-	Physical    Physical
-	Catalog     []devices.Summary
-	Here        string
-	Session     string
-	Assistant   bool
-	Args        json.RawMessage
-	SameMachine func(a, b string) bool
-	TrustErr    func(ctx context.Context, id string) error
+	Enabled             bool
+	Physical            Physical
+	Catalog             []devices.Summary
+	Here                string
+	Session             string
+	Assistant           bool
+	BoundaryConstraints *proto.BoundaryConstraints
+	SessionCwd          string
+	Args                json.RawMessage
+	SameMachine         func(a, b string) bool
+	TrustErr            func(ctx context.Context, id string) error
 }
 
 // PathValid reports whether p is an absolute or home-relative (~/...) path.
@@ -165,6 +185,14 @@ func Execute(ctx context.Context, enabled bool, phys Physical, catalog []devices
 		Args: args, SameMachine: sameMachine, TrustErr: trustErr})
 }
 
+// ExecuteWithBoundary runs Execute while propagating the caller session's BoundaryConstraints
+// and session working directory to the receiving node for symlink-aware transfer enforcement.
+func ExecuteWithBoundary(ctx context.Context, enabled bool, phys Physical, catalog []devices.Summary, here, session string, assistant bool,
+	bc *proto.BoundaryConstraints, sessionCwd string, args json.RawMessage, sameMachine func(a, b string) bool, trustErr func(ctx context.Context, id string) error) (string, error) {
+	return execute(ctx, call{Enabled: enabled, Physical: phys, Catalog: catalog, Here: here, Session: session, Assistant: assistant,
+		BoundaryConstraints: bc, SessionCwd: sessionCwd, Args: args, SameMachine: sameMachine, TrustErr: trustErr})
+}
+
 func execute(ctx context.Context, c call) (string, error) {
 	if !c.Enabled {
 		return "", errors.New("moving files between computers is switched off (agents.file_transfer.enabled in manager.json); nothing was copied")
@@ -216,6 +244,7 @@ func execute(ctx context.Context, c call) (string, error) {
 	t := devices.AgentTransfer{
 		From: here, To: otherID, Path: a.Path, Dest: a.Dest, Overwrite: a.Overwrite,
 		CallerMachine: here, CallerSession: c.Session, Assistant: c.Assistant, Direction: a.Direction,
+		BoundaryConstraints: c.BoundaryConstraints, SessionCwd: c.SessionCwd,
 	}
 	if a.Direction == "fetch" {
 		t.From, t.To = otherID, here

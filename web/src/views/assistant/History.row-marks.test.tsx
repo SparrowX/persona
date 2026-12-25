@@ -75,6 +75,20 @@ afterEach(() => {
 });
 
 describe("All Persona chats rows", () => {
+  it("keeps a row's More button visible where the device cannot hover (#40784)", async () => {
+    hub.fetched = [conv("main"), conv("plain")];
+    hub.state = { assistant: { machine_id: "server", main: "main", conversations: hub.fetched }, sessions: { server: hub.fetched } };
+    await mount();
+
+    const more = row("plain")?.parentElement?.querySelector(`button[aria-label='${t("assistant-history.more")}']`);
+    expect(more).not.toBeNull();
+    const classes = (more as HTMLElement).className.split(/\s+/);
+    // with a mouse: hidden until the row is hovered or the button is focused
+    expect(classes).toEqual(expect.arrayContaining(["sm:opacity-0", "sm:group-hover:opacity-100", "sm:focus-visible:opacity-100"]));
+    // on a touch screen group-hover never matches, so the button has to show by itself
+    expect(classes).toContain("[@media(hover:none)]:opacity-100");
+  });
+
   it("distinguishes direction badges from ordinary pinned badges and to-do marks", async () => {
     hub.fetched = [conv("main"), conv("lead"), conv("pinned"), conv("with-todo", { todo: { id: "t1", title: "给物业的报修邮件" } }), conv("plain")];
     hub.state = {

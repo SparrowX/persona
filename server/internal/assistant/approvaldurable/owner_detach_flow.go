@@ -20,27 +20,26 @@ type OwnerDetachCandidate = ownerDetachCandidate
 // owner's new message. The card stays pending in the UI and is never cancelled;
 // non-detachable cards and scheduled conversations are untouched. Runs
 // asynchronously so owner sends never block or fail on storage.
-//
-// Verbatim move of the root detachPendingApprovalsOnOwnerMessage behind the
-// SessionCardsLocked/SameMachine seams.
 func (f ClarifyFlow) DetachPendingOnOwnerMessage(p ClarifyPort, machine, session string) {
 	if machine == "" || session == "" {
 		return
 	}
 	var candidates []OwnerDetachCandidate
-	p.SessionCardsLocked(session, func(card ClarifyCard) {
-		a := card.Prepared()
-		if a == nil {
-			return
-		}
-		ix := card.IxPtr()
-		if !ix.Detachable {
-			return
-		}
-		if a.Terminal || card.Claimed() || a.Clarified || a.Paused || card.Orphaned() || a.Caller.Err() != nil {
-			return
-		}
-		candidates = append(candidates, OwnerDetachCandidate{card: card, machineID: ix.MachineID, gen: a.DecisionGen})
+	p.WithFleet(func(tx FleetTx) {
+		tx.SessionCards(session, func(card ClarifyCard) {
+			a := card.Prepared()
+			if a == nil {
+				return
+			}
+			ix := card.IxPtr()
+			if !ix.Detachable {
+				return
+			}
+			if a.Terminal || card.Claimed() || a.Clarified || a.Paused || card.Orphaned() || a.Caller.Err() != nil {
+				return
+			}
+			candidates = append(candidates, OwnerDetachCandidate{card: card, machineID: ix.MachineID, gen: a.DecisionGen})
+		})
 	})
 	if len(candidates) == 0 {
 		return
@@ -53,19 +52,19 @@ func (f ClarifyFlow) DetachPendingOnOwnerMessage(p ClarifyPort, machine, session
 		if c.gen == 0 {
 			// Registration (record/announce) has not reached startPreparedTimer yet.
 			// Re-check under fleet.mu so startPreparedTimer detaches once recorded.
-			p.FleetLock()
-			a := c.card.Prepared()
-			live := a != nil && p.CardCurrent(c.card) && !a.Terminal && !c.card.Claimed() &&
-				!a.Clarified && !a.Paused && !c.card.Orphaned() && a.Caller.Err() == nil
-			if live {
-				if a.DecisionGen == 0 {
-					a.OwnerSpoke = true
-				} else {
-					c.gen = a.DecisionGen
-					ready = append(ready, c)
+			p.WithFleet(func(tx FleetTx) {
+				a := c.card.Prepared()
+				live := a != nil && tx.CardCurrent(c.card) && !a.Terminal && !c.card.Claimed() &&
+					!a.Clarified && !a.Paused && !c.card.Orphaned() && a.Caller.Err() == nil
+				if live {
+					if a.DecisionGen == 0 {
+						a.OwnerSpoke = true
+					} else {
+						c.gen = a.DecisionGen
+						ready = append(ready, c)
+					}
 				}
-			}
-			p.FleetUnlock()
+			})
 			continue
 		}
 		ready = append(ready, c)

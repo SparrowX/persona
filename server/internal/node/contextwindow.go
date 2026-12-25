@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -232,10 +233,7 @@ func setContext(s *proto.Session, m quickMeta) {
 
 // Claude Desktop's meter uses the effective budget when its process sets an earlier compaction threshold.
 func setClaudeProcessWindow(s *proto.Session, env map[string]string) {
-	limit := smallerCapacity(contextLimit(env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]), contextLimit(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]))
-	if limit > 0 {
-		s.ContextWindow = proto.Tokens32(smallerCapacity(int(s.ContextWindow), limit))
-	}
+	claude.SetClaudeProcessWindow(s, env)
 }
 
 // setRuntimeContext is setContext for a runtime's session whose conversation is a transcript here (Paseo). The model

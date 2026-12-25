@@ -22,6 +22,8 @@ func startRefusalKey(code string) string {
 	case codeVisitorUnsupported, proto.CodeLauncherIncompatible, proto.CodeLauncherKindMissing,
 		proto.CodeLauncherOutOfScope, proto.CodeLauncherOwnService:
 		return "assistant-feishu.larkx_dm_start_refused_launcher"
+	case codeVisitorSystem:
+		return "assistant-feishu.larkx_dm_start_refused_system"
 	case ErrOwnershipUnavailable.Code:
 		return "assistant-feishu.larkx_dm_start_refused_records"
 	case codeVisitorUnconfirmed, "visitor_session_mismatch":

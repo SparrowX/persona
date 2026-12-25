@@ -106,15 +106,16 @@ func TestJustFinished(t *testing.T) {
 	ended := func(id string, at time.Time) proto.Session {
 		c := stopped(id, "合好了")
 		c.UpdatedAt = at
+		c.SetQuietEnd(id == "quiet", recent) // a turn with nothing to say came after the one that did the work
 		return c
 	}
 	done := func(at time.Time) proto.WorkState {
 		return proto.WorkState{Phase: proto.WorkDone, Line: "已合并", TurnAt: at}
 	}
-	ft.d.setSessions("mac", []proto.Session{ended("fresh", recent), ended("old", old), ended("seen", recent), ended("asks", recent)})
+	ft.d.setSessions("mac", []proto.Session{ended("fresh", recent), ended("old", old), ended("seen", recent), ended("asks", recent), ended("quiet", now)})
 	s.markSeen(context.Background(), "mac", "seen")
 	s.fleetTakeSnapshot(Snapshot{Work: workReport(true, map[string]proto.WorkState{"fresh": done(recent), "old": done(old),
-		"seen": done(recent), "asks": {Phase: proto.WorkBlocked, On: proto.WaitUser, Line: "选哪个", TurnAt: recent}})})
+		"seen": done(recent), "quiet": done(recent), "asks": {Phase: proto.WorkBlocked, On: proto.WaitUser, Line: "选哪个", TurnAt: recent}})})
 	for _, c := range []struct {
 		sid   string
 		state string
@@ -123,6 +124,7 @@ func TestJustFinished(t *testing.T) {
 		{"fresh", proto.StateIdle, true},
 		{"old", proto.StateIdle, false},
 		{"seen", proto.StateIdle, false},
+		{"quiet", proto.StateIdle, true},
 		{"asks", proto.StateUnread, false},
 	} {
 		sess := listed(t, s, "mac", c.sid)

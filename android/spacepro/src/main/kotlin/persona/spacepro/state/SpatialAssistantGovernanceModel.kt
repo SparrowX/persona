@@ -1774,7 +1774,7 @@ object SpatialAssistantGovernanceModel {
                     StandingAuthorization(
                         id = "sa-spacepro-repo",
                         machineId = machineId,
-                        directory = "~/Projects/nwverse/repos/persona",
+                        directory = "~/Projects/nwverse/persona",
                         actions = listOf("read", "test"),
                         conditions = listOf("branch=feat/*"),
                         quote = copy.standing1Quote,

@@ -34,7 +34,7 @@ func ReviewWorktree(p *assistantwire.TaskPermissionPreview, source string, ws *a
 	if snapshot == "" {
 		id := read(source)
 		if !verifiedRepository(id) {
-			p.Reason, p.UnverifiedCause, p.AllowedModes = "unverified", CauseTargetUnresolved, []string{}
+			p.Reason, p.UnverifiedCause, p.AllowedModes = "unverified", assistantwire.PlanUnverifiedCauseTargetUnresolved, []string{}
 			return nil
 		}
 		w.state.Repository = sourceKey(id)

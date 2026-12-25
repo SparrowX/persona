@@ -297,7 +297,7 @@ func TestWorkspaceBaseDirOccupancyWarningAndSupervisionDetail(t *testing.T) {
 		Hub:     hub,
 		Store:   func() assistant.Store { return store },
 		Modules: []modapi.Module{},
-		Logf:    t.Logf,
+		Logf:    safeTestLogf(t),
 	})
 	defer s.Close()
 
@@ -383,8 +383,9 @@ func TestWorkspaceBaseDirOccupancyWarningAndSupervisionDetail(t *testing.T) {
 		Hub:     hub,
 		Store:   func() assistant.Store { return store },
 		Modules: []modapi.Module{},
-		Logf:    t.Logf,
+		Logf:    safeTestLogf(t),
 	})
+	defer s2.Close()
 
 	if _, err := runToolJSON(t, s2, "conv1", "task_plan", map[string]any{
 		"tasks": []map[string]any{{

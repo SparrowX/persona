@@ -20,7 +20,7 @@
 #
 # Environment:
 #   TLA2TOOLS_JAR   path to tla2tools.jar (otherwise build/tla2tools.jar, then
-#                   /tmp/tla-tools/tla2tools.jar; a pinned v1.8.0 jar is
+#                   /tmp/tla-tools/tla2tools.jar; a pinned v1.7.4 jar is
 #                   downloaded and SHA-256 verified when none is present).
 #   RUN_PG_TRACES=1 additionally regenerates the Postgres reference-drill
 #                   traces. Requires PERSONA_TEST_DATABASE_URL and a matching
@@ -39,10 +39,11 @@ LOGD="$BUILD/logs"
 PROBE_LOGD="$BUILD/probe-logs"
 mkdir -p "$BUILD" "$LOGD" "$PROBE_LOGD"
 
-# tla2tools 1.8.0 official release jar, pinned by SHA-256.
-JAR_VERSION="1.8.0"
+# tla2tools 1.7.4 official release jar, pinned by SHA-256. Not v1.8.0: upstream
+# publishes that release again with other contents under the same tag.
+JAR_VERSION="1.7.4"
 JAR_URL="https://github.com/tlaplus/tlaplus/releases/download/v${JAR_VERSION}/tla2tools.jar"
-JAR_SHA256="146093074e502bcb04763af8c32bb70d29f7ce7bc1a0f1107b139725385dcf89"
+JAR_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 
 START_EPOCH="$(date +%s)"
 FAILURES=()

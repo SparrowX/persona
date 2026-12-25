@@ -52,7 +52,7 @@ func (s *Service) Rename(ctx context.Context, req RenameRequest) (*WriteOutcome,
 		if err != nil {
 			return kbdoc.Commit{}, err
 		}
-		out.Revision = baseRev
+		out.Revision, out.MetaRevision = baseRev, m.Revision
 		out.Stopped = m.Stopped()
 		return kbdoc.Commit{
 			DomainID:     did,

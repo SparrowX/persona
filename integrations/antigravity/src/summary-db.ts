@@ -304,12 +304,6 @@ export function summaryMetaOf(rawSummary: unknown): SummaryRawMeta {
   };
 }
 
-// interactionModeOf is the interaction mode agy recorded in a conversation's raw_summary, or undefined when there is
-// none (an older agy, a summary written before the conversation's metadata, a value that does not parse).
-export function interactionModeOf(rawSummary: unknown): number | undefined {
-  return summaryMetaOf(rawSummary).mode;
-}
-
 interface SummaryDbStat {
   id: string;
   stamp: string;
@@ -336,7 +330,7 @@ function regularFileStat(target: string, ignoreEmpty = false): SummaryDbStat {
   }
 }
 
-export function summaryFileSignature(target: string): string {
+function summaryFileSignature(target: string): string {
   return fileStat(target).stamp;
 }
 

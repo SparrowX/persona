@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/steerrest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -121,6 +122,6 @@ func (n *Node) steerOutside(ctx context.Context, id string) error {
 		return false, err
 	}, func(context.Context) bool {
 		cur, ok := n.outsideClaude(id)
-		return ok && claudeBgStatus[cur.Status] == proto.StatusIdle
+		return ok && claude.MapBgStatus(cur.Status) == proto.StatusIdle
 	})
 }

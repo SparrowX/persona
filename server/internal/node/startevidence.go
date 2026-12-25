@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
@@ -61,7 +62,7 @@ func (p *startProbe) claudeCame(shown string) bool {
 
 // claudeShown: shown is Claude Code's own: its banner, its input box, or one of its dialogs at the bottom.
 func claudeShown(shown string) bool {
-	return inputBoxVisible(shown) || strings.Contains(shown, "Claude Code v") ||
+	return claude.InputBoxVisible(shown) || strings.Contains(shown, "Claude Code v") ||
 		strings.Contains(shown, "Welcome to Claude Code") || screen.Choosing(shown)
 }
 

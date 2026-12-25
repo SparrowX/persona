@@ -277,9 +277,7 @@ private fun Interaction.cardTitle(): String = when {
     isCommandInputPermission -> stringResource(R.string.chat_command_input_waiting)
     dialog?.commandAsk != null -> stringResource(R.string.chat_command_ask_title, agentDisplayName ?: "Claude")
     kind == "permission" && !isSecretRun && !isSecretHandoff -> semanticPermissionTitle(this)
-    kind == "question" && format == "markdown" -> headline.text().let { title ->
-        remember(title) { plainMarkdown(questionDisplayMarkdown(title).replace(QUESTION_MARKUP_BOUNDARY, "")) }
-    }
+    kind == "question" && format == "markdown" -> headline.text().let { title -> remember(title) { plainQuestion(title) } }
     else -> headline.text()
 }
 
@@ -854,6 +852,10 @@ internal fun questionDisplayMarkdown(markdown: String): String {
     compact(if (stripped == text) root else parser.buildMarkdownTreeFromString(stripped as CharSequence))
     return display.toString()
 }
+
+/** The words of a [markdown] question on one line, as the card draws them: its title, and what its answer is named by ([AnsweredText]). */
+internal fun plainQuestion(markdown: String): String =
+    plainMarkdown(questionDisplayMarkdown(markdown).replace(QUESTION_MARKUP_BOUNDARY, ""))
 
 // Keep stripped inline markup from promoting text to a block opener without displaying a placeholder.
 private const val QUESTION_MARKUP_BOUNDARY = "\u2060"

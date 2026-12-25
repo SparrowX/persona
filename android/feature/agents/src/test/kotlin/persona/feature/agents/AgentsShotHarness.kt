@@ -88,9 +88,9 @@ internal fun agentsDependencies(
 
 /** A view model over the same fixed data ([agentsDependencies]) for the screenshots that draw the whole Agents screen. */
 internal fun agentsModel(
-    sessions: List<Session>, machines: List<Machine>, pins: List<String> = emptyList(), mutes: List<String> = emptyList(),
+    sessions: List<Session>, machines: List<Machine>, pins: List<String> = emptyList(), mutes: List<String> = emptyList(), bots: AgentBots? = null,
 ): AgentsViewModel = agentsDependencies(sessions, machines, pins, mutes).let {
-    AgentsViewModel(it.sessions(), it.interactions(), it.connection(), it.sender(), it.preferences())
+    AgentsViewModel(it.sessions(), it.interactions(), it.connection(), it.sender(), it.preferences(), botService = bots)
 }
 
 /** A navigator that goes nowhere: the screens under test open nothing. */

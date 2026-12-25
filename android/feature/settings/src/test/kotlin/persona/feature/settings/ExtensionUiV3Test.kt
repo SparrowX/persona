@@ -185,6 +185,9 @@ class ExtensionUiV3Test {
         assertEquals("https://example.com/a.png", ExtensionViewText.picture("https://example.com/a.png"))
         assertEquals("周", ExtensionViewText.initials(ExtensionViewItem("row", title = "周报", avatar = ExtensionViewAvatar())))
         assertEquals("AB", ExtensionViewText.initials(ExtensionViewItem("row", title = "周报", avatar = ExtensionViewAvatar(text = "ABC"))))
+        // Whole characters, never half an emoji (#40541).
+        assertEquals("🦊", ExtensionViewText.initials(ExtensionViewItem("row", title = "🦊 Fox den", avatar = ExtensionViewAvatar())))
+        assertEquals("🇯🇵A", ExtensionViewText.initials(ExtensionViewItem("row", title = "周报", avatar = ExtensionViewAvatar(text = "🇯🇵AB"))))
         // Markdown: pictures become their words, links other than https too.
         assertEquals("看 图 和 [官网](https://example.com) 和 本地",
             ExtensionViewText.safeMarkdown("看 ![图](https://example.com/a.png) 和 [官网](https://example.com) 和 [本地](file:///etc/passwd)"))

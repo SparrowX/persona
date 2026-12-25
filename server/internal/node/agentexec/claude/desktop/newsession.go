@@ -35,9 +35,9 @@ func StartMode(mode string) string {
 // the desktop/Codex app sidebar.
 const TitleMax = 40
 
-// PlaceholderTitle names a new session before the manager names it from the
+// placeholderTitle names a new session before the manager names it from the
 // first message: its folder's base name.
-func PlaceholderTitle(dir string) string { return filepath.Base(dir) }
+func placeholderTitle(dir string) string { return filepath.Base(dir) }
 
 // PromptTitle names a new chat from the first non-empty line of prompt, spaces
 // folded and cut at TitleMax; with no usable line it falls back to the
@@ -51,7 +51,7 @@ func PromptTitle(prompt, dir string) string {
 		}
 	}
 	if line == "" {
-		return PlaceholderTitle(dir)
+		return placeholderTitle(dir)
 	}
 	if utf8.RuneCountInString(line) > TitleMax {
 		line = strings.TrimSpace(string([]rune(line)[:TitleMax])) + "…"
@@ -91,7 +91,7 @@ func StampMode(path, mode string, writeAtomic func(string, []byte) error) error 
 	if err != nil {
 		return err
 	}
-	out, stamped, lastMode, err := StampModeBytes(b, mode)
+	out, stamped, lastMode, err := stampModeBytes(b, mode)
 	if err != nil {
 		return err
 	}
@@ -104,11 +104,11 @@ func StampMode(path, mode string, writeAtomic func(string, []byte) error) error 
 	return writeAtomic(path, out)
 }
 
-// StampModeBytes applies the permission-mode stamp to one transcript body. It
+// stampModeBytes applies the permission-mode stamp to one transcript body. It
 // reports whether at least one line was stamped and the mode of the last user
 // line that already named one. The plan-mode rule rejects a body whose last
 // named mode is not plan, matching the node behavior.
-func StampModeBytes(b []byte, mode string) (out []byte, stamped bool, lastMode string, err error) {
+func stampModeBytes(b []byte, mode string) (out []byte, stamped bool, lastMode string, err error) {
 	field := []byte(`{"permissionMode":` + strconv.Quote(mode) + `,`)
 	lines := bytes.SplitAfter(b, []byte("\n"))
 	for i, line := range lines {

@@ -16,7 +16,7 @@ const watchSelectColumns = `
 	id, title, external_ref, pre_filter, on_match, one_shot, status,
 	instruction, machine_id, session_id, new_conversation, space,
 	trigger_count, last_triggered_at, created_at, updated_at, ack_text,
-	creator_visitor, creator_dm_visitor`
+	creator_visitor, creator_dm_visitor, run_if, delay_seconds`
 
 func scanWatch(row pgx.Row) (assistantwire.ExternalWatch, error) {
 	var out assistantwire.ExternalWatch
@@ -25,7 +25,7 @@ func scanWatch(row pgx.Row) (assistantwire.ExternalWatch, error) {
 		&out.ID, &out.Title, &out.ExternalRef, &out.PreFilter, &out.OnMatch, &out.OneShot, &out.Status,
 		&out.Instruction, &out.MachineID, &out.SessionID, &out.NewConversation, &out.Space,
 		&out.TriggerCount, &lastAt, &out.CreatedAt, &out.UpdatedAt, &out.AckText,
-		&out.CreatorVisitor, &out.CreatorDMVisitor,
+		&out.CreatorVisitor, &out.CreatorDMVisitor, &out.RunIf, &out.DelaySeconds,
 	)
 	if lastAt != nil {
 		out.LastTriggeredAt = lastAt.UTC()
@@ -51,12 +51,12 @@ func (s *Store) CreateExternalWatch(ctx context.Context, id assistantwire.Extern
 			INSERT INTO assistant_external_watches (
 				id, title, external_ref, pre_filter, on_match, one_shot, status,
 				instruction, machine_id, session_id, new_conversation, space, created_at, updated_at, ack_text,
-				creator_visitor, creator_dm_visitor
-			) VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $11, $12, $12, $13, $14, $15)
+				creator_visitor, creator_dm_visitor, run_if, delay_seconds
+			) VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $11, $12, $12, $13, $14, $15, $16, $17)
 			RETURNING `+watchSelectColumns,
 			id, in.Title, in.ExternalRef, in.PreFilter, in.OnMatch, in.OneShot,
 			in.Instruction, in.MachineID, in.SessionID, in.NewConversation, in.Space, now, in.AckText,
-			in.CreatorVisitor, in.CreatorDMVisitor))
+			in.CreatorVisitor, in.CreatorDMVisitor, in.RunIf, in.DelaySeconds))
 		if err != nil {
 			return err
 		}
@@ -177,6 +177,19 @@ func (s *Store) DeleteExternalWatch(ctx context.Context, id assistantwire.Extern
 		return ErrWatchNotFound
 	}
 	return err
+}
+
+// HasExternalWatchHit reports whether (watch_id, event_key) already has a persisted hit receipt.
+func (s *Store) HasExternalWatchHit(ctx context.Context, id assistantwire.ExternalWatchID, eventKey string) (bool, error) {
+	var claimed bool
+	err := db.ReadSnapshot(ctx, s.database, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM assistant_external_watch_hits
+				WHERE watch_id = $1 AND event_key = $2
+			)`, id, eventKey).Scan(&claimed)
+	})
+	return claimed, err
 }
 
 // ClaimExternalWatchHit durably claims a single trigger of (watch_id, event_key) while the watch is active.

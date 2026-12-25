@@ -20,9 +20,11 @@ import type { MenuItem } from "../../ui/menu-model";
 import { Icon } from "../../ui/icons";
 import { catalogSnapshot, subscribeCatalogs, t } from "../../i18n";
 
-export const PERMISSION_CHIP_BASE = "touch-hit flex h-[30px] min-w-0 max-w-full shrink items-center gap-1 rounded-full border border-transparent px-2.5 text-[13px] leading-none whitespace-nowrap transition-colors duration-150 hover:border-line-strong hover:bg-hover aria-expanded:border-line-strong aria-expanded:bg-hover focus-visible:rounded-full! @max-[300px]/composer:px-2";
+export const PERMISSION_CHIP_BASE = "touch-hit flex h-[30px] min-w-0 max-w-full shrink items-center gap-1 rounded-full border border-transparent px-2 text-[13px] leading-none whitespace-nowrap transition-colors duration-150 hover:border-line-strong hover:bg-hover aria-expanded:border-line-strong aria-expanded:bg-hover focus-visible:rounded-full!";
+import { ICON_CHIP, ICON_CHIP_600 } from "./ChatControlAtoms";
 import { applyModes, preloadModeWrites, useModeSet } from "./SessionDialogs";
 import { whenIdle } from "../../ui/stream/idle";
+import { countUse } from "../../lib/ui-placement-activation";
 import { whenFirstMessages } from "../../lib/first-screen-gate";
 
 const PLAN = "plan";
@@ -127,8 +129,11 @@ export const PermissionPicker = memo(function PermissionPicker({ session, assist
   const inTurn = ["working", "needs_you"].includes(activityOf(session));
   const nextTurn = olderCodexNode(session) && inTurn ? t("chat-sessiondialogs.permission_next_turn") : undefined;
   const tip = session.bypass_pending ? bypassNote(session, assistant) : own && mode !== BYPASS_MODE ? own.detail : modeTip(mode);
-  const variant = useContext(ComposerLayout)?.variants["core/composer.permission-mode"];
-  const quiet = !needsAction && !bypass && variant === "compact";
+  const composerLayout = useContext(ComposerLayout);
+  const variant = composerLayout?.variants["core/composer.permission-mode"];
+  const detail = session.bypass_pending ? tip : status || tip;
+  const chipTitle = unavailable || (!mode ? undefined : detail ? (detail.startsWith(label) ? detail : `${label} · ${detail}`) : label);
+  const compact = variant === "compact";
   // the chip and the checked menu row read the same mapping: a listed session's own approval is the shield, Full access
   // the warning triangle (never the shield); only the pending wait turns the chip red.
   const look = permissionModeLook(mode, { listedDefault: Boolean(own && mode === "default"), pending: needsAction });
@@ -140,12 +145,13 @@ export const PermissionPicker = memo(function PermissionPicker({ session, assist
         data-testid="permission-picker"
         data-ui-placement="core/composer.permission-mode"
         data-mode={mode || undefined}
+        data-variant={compact ? "compact" : "label"}
         aria-haspopup="menu"
         aria-expanded={Boolean(menu.anchor)}
         aria-label={mode ? t("chat-sessiondialogs.header_mode", { mode: label }) : label}
         disabled={Boolean(unavailable)}
-        aria-description={unavailable}
-        title={unavailable || (session.bypass_pending ? tip : status || tip || undefined)}
+        aria-description={unavailable || (bypass ? bypassWarning() : undefined)}
+        title={chipTitle}
         // the caret stays in the message box (Tab still reaches the chip)
         onMouseDown={(e) => e.preventDefault()}
         ref={button}
@@ -156,23 +162,24 @@ export const PermissionPicker = memo(function PermissionPicker({ session, assist
         }}
         className={cx(
           PERMISSION_CHIP_BASE,
-          "@max-md/composer:px-1.5 @max-md/composer:shrink-0 @max-md/composer:text-xs @max-md/composer:max-w-28",
-          quiet && "px-2",
+          compact ? ICON_CHIP : ICON_CHIP_600,
           look.tone === "danger"
-            ? "text-red"
+            ? cx("text-red", compact && "bg-danger-wash")
             : bypass
-              ? "border-line/60 bg-field text-ink-2 hover:text-ink"
+              ? compact
+                ? "border-orange/40 bg-orange-tint text-orange"
+                : "border-line/60 bg-field text-ink-2 hover:text-ink @max-[600px]/composer:bg-orange-tint @max-[600px]/composer:text-orange"
               : look.tone === "accent"
                 ? "text-mode-acts"
                 : "text-ink",
         )}
       >
-        {needsAction && !(bypass && session.permission_change_failed) && <Icon name={session.permission_change_failed ? "warning" : "clock"} className="size-3 shrink-0 @max-md/composer:hidden" />}
+        {needsAction && !(bypass && session.permission_change_failed) && <Icon name={session.permission_change_failed ? "warning" : "clock"} className={cx("size-3 shrink-0", compact ? "hidden" : "@max-[600px]/composer:hidden")} />}
         <Icon name={chipIcon} size={14} stroke={2} className="shrink-0" />
-        {!quiet && <span className={cx("min-w-0 truncate", !bypass && !needsAction && "@max-[300px]/composer:hidden")}>{label}</span>}
-        {!quiet && !unavailable && <Icon name="chevron" size={14} stroke={2} className="shrink-0 @max-[300px]/composer:hidden" />}
+        {!compact && <span className="min-w-0 truncate @max-[600px]/composer:hidden">{label}</span>}
+        {!compact && !unavailable && <Icon name="chevron" size={14} stroke={2} className="shrink-0 @max-[600px]/composer:hidden" />}
       </button>
-      {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} side="top" width={300} header={status || nextTurn} headerAsWritten items={pickerItems(session, (m) => void set({ permission_mode: m }), assistant, all)} />}
+      {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} side="top" width={300} header={status || nextTurn} headerAsWritten items={pickerItems(session, (m) => { countUse("core/composer.permission-mode", composerLayout?.visibility["core/composer.permission-mode"] === "more"); void set({ permission_mode: m }); }, assistant, all)} />}
     </>
   );
 });

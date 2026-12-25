@@ -172,8 +172,65 @@ func Within(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, dir+string(filepath.Separator))
 }
 
+// CreateFixedWorktree leaves native host creation intact. When the node is
+// responsible for Git and opening a terminal, persist the checkout first.
+func (n *Service) CreateFixedWorktree(ctx context.Context, h host.Host, workspace string, repo Repo, in WorktreeCreateParams) (proto.WorktreeCreateResult, error) {
+	create := func() (proto.WorktreeCreateResult, error) {
+		return n.worktreeCreate(ctx, h, workspace, repo, in.Branch, in.Path, in.ParentWorkspaceID.String(), in.OpenWorkspace)
+	}
+	// Orca can add the Git checkout before it registers a folder project.
+	// A local Git receipt cannot prove that independent registration.
+	if h.Kind() == host.Orca && in.WorkspaceKey != "" {
+		return proto.WorktreeCreateResult{}, workspacePending(errors.New("Orca registration needs confirmation"))
+	}
+	if in.WorkspaceKey == "" {
+		result, err := n.CreateWorktreeOnce(ctx, in, false, create)
+		if err != nil && h.Kind() == host.Orca && in.ForAgent {
+			if _, statErr := os.Lstat(filepath.Join(in.Path, ".git")); statErr == nil {
+				return proto.WorktreeCreateResult{}, workspacePending(err)
+			}
+		}
+		return result, err
+	}
+	checkoutOnly := in.OpenWorkspace != nil && !*in.OpenWorkspace
+	w, native := h.(host.Worktreer)
+	if checkoutOnly || native && w.CanWorktree() && nativeWorktreeSource(h, workspace, repo) {
+		return n.CreateWorktreeOnce(ctx, in, checkoutOnly, create)
+	}
+	l, ok := h.(host.Launcher)
+	if !ok {
+		return proto.WorktreeCreateResult{}, n.host.Unsupported(h)
+	}
+	return n.createWorktreeOnce(ctx, in, true, func() (proto.WorktreeCreateResult, error) {
+		if err := RequireCommit(ctx, repo); err != nil {
+			return proto.WorktreeCreateResult{}, err
+		}
+		_, err := n.worktreeByGit(ctx, h, repo, in.Branch, in.Path, false)
+		return proto.WorktreeCreateResult{Path: in.Path, Branch: in.Branch}, err
+	}, func() (proto.WorktreeCreateResult, error) {
+		created, err := l.CreateSpace(ctx, in.Path, repo.name)
+		if err != nil {
+			return proto.WorktreeCreateResult{}, err
+		}
+		if created == nil || created.SpaceID == "" {
+			return proto.WorktreeCreateResult{}, errors.New("worktree terminal was not confirmed")
+		}
+		return n.openedWorktree(ctx, h, repo, created, in.Path, in.Branch, workspace, false), nil
+	})
+}
+
+func nativeWorktreeSource(h host.Host, workspace string, repo Repo) bool {
+	_, main := h.(interface {
+		CreateWorktreeFromMain(context.Context, string, string, string, string, string) (*host.Created, error)
+	})
+	_, fromCwd := h.(interface {
+		CreateWorktreeFromCwd(context.Context, string, string, string) (*host.Created, error)
+	})
+	return workspace != "" || fromCwd || main && repo.mainRoot != ""
+}
+
 // worktreeCreate makes the checkout and, unless a grouped task requests checkout only, opens it as a workspace of the host.
-func (n *Service) WorktreeCreate(ctx context.Context, h host.Host, workspace string, repo Repo, branch, path, parentWorkspace string, openWorkspace *bool) (proto.WorktreeCreateResult, error) {
+func (n *Service) worktreeCreate(ctx context.Context, h host.Host, workspace string, repo Repo, branch, path, parentWorkspace string, openWorkspace *bool) (proto.WorktreeCreateResult, error) {
 	var res proto.WorktreeCreateResult
 	var err error
 	if err = RequireCommit(ctx, repo); err != nil {
@@ -239,6 +296,10 @@ func (n *Service) WorktreeCreate(ctx context.Context, h host.Host, workspace str
 	if err != nil {
 		return res, errors.New(GitFailure(err)) // the dialog says "Couldn't create the worktree" before it
 	}
+	return n.openedWorktree(ctx, h, repo, created, dest, branch, parent, checkoutOnly), nil
+}
+
+func (n *Service) openedWorktree(ctx context.Context, h host.Host, repo Repo, created *host.Created, dest, branch, parent string, checkoutOnly bool) proto.WorktreeCreateResult {
 	// A host that ran git on this computer wrote the links under the home's real path; nothing to do when the host's
 	// git (herdr's, in its own environment) or worktreeByGit already wrote the home's spelling (worktree_links.go).
 	n.PortableWorktreeLinks(cmp.Or(created.Path, dest))
@@ -247,7 +308,7 @@ func (n *Service) WorktreeCreate(ctx context.Context, h host.Host, workspace str
 		n.host.WorktreeOpened(ctx, h, created) // an Agent's worktree: its first shell is Persona's (finished_close.go)
 		// the new workspace is in the layout the terminal page lists
 	}
-	res = proto.WorktreeCreateResult{WorkspaceID: proto.PaneWorkspaceID(created.SpaceID), TabID: proto.PaneTabID(created.SlotID), Path: dest, Branch: branch}
+	res := proto.WorktreeCreateResult{WorkspaceID: proto.PaneWorkspaceID(created.SpaceID), TabID: proto.PaneTabID(created.SlotID), Path: dest, Branch: branch}
 	if h.Kind() == host.Orca && !checkoutOnly {
 		res.ParentWorkspaceID = proto.PaneWorkspaceID(parent)
 	}
@@ -261,7 +322,7 @@ func (n *Service) WorktreeCreate(ctx context.Context, h host.Host, workspace str
 		res.Pane = created.Pane.String()
 		res.Terminal = n.host.PaneID(res.Pane)
 	}
-	return res, nil
+	return res
 }
 
 // worktreeCreateAutomatic delegates name, branch prefix, collision handling and checkout location to the owning host.
@@ -287,7 +348,7 @@ func (n *Service) WorktreeCreateAutomatic(ctx context.Context, h host.Host, work
 			if BranchExists(ctx, repo.root, branch) || PathTaken(path) {
 				continue
 			}
-			return n.WorktreeCreate(ctx, h, workspace, repo, branch, path, parent, nil)
+			return n.worktreeCreate(ctx, h, workspace, repo, branch, path, parent, nil)
 		}
 		return res, errors.New("Could not find an unused worktree name")
 	}
@@ -374,17 +435,17 @@ func gitCause(lines []string) string {
 
 // clip keeps the end of long output (where git says why it stopped).
 func ClipGitOutput(s string) string {
-	if len(s) <= MaxGitOutput {
+	if len(s) <= maxGitOutput {
 		return s
 	}
-	s = s[len(s)-MaxGitOutput:]
+	s = s[len(s)-maxGitOutput:]
 	for !utf8.ValidString(s) && len(s) > 0 {
 		s = s[1:]
 	}
 	return "…" + s
 }
 
-const MaxGitOutput = 2 << 10
+const maxGitOutput = 2 << 10
 
 func ComposerError(ctx context.Context, key string, args ...i18n.Args) error {
 	return errors.New(i18n.T(i18n.From(ctx), "worktree-composer."+key, args...))

@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistant/instprep"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
+	"github.com/nwverse/persona/server/internal/assistant/missingreply"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
@@ -51,16 +52,8 @@ import (
 // or an audited reversible change. The hub's settings app handles its own approvals.
 
 // personaSettingsInput is the complete built-in call, shared by direct and exact-batch execution.
-type personaSettingsInput struct {
-	Action string          `json:"action"`
-	Key    string          `json:"key"`
-	Value  json.RawMessage `json:"value"`
-	ID     string          `json:"id"` // remove's, as the hub's own settings take it
-	// Reason and UserQuote are what the approval card shows besides the change (settingcard): why the
-	// assistant asks, and the owner's own words that asked for it. Optional; never the setting's value.
-	Reason    string `json:"reason,omitempty"`
-	UserQuote string `json:"user_quote,omitempty"`
-}
+// It is the contract wire shape aliased so existing call sites keep their field literals.
+type personaSettingsInput = settings.ToolInput
 
 // ownSetting is one of the assistant's own settings persona_settings offers.
 type ownSetting struct {
@@ -314,6 +307,7 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 			set: s.setOutboundDocBriefMode},
 		s.hiddenDirSetting(),
 		s.blockedHerdrSessionsSetting(),
+		{Setting: settings.ManagerEntry(settings.HideDispatchedAgentsKey, getSet), get: settings.HideDispatchedAgentsGet(s.agentPrefs), set: settings.HideDispatchedAgentsSet(s.agentPrefs, adaptSettingsChange)},
 		{Setting: settings.ManagerEntry(modulesKey, getSet),
 			get: func(ctx context.Context) (string, error) { return s.moduleChanges.JSON(ctx, s.store()) }, set: s.setModuleSwitch},
 		{Setting: settings.ManagerEntry(standingAuthorizationsKey, getSet),
@@ -324,6 +318,7 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 		s.offByDefaultBoolSetting("assistant.switch_reference_handoff", "assistant-settings_tool.change_switch_reference_handoff", getSet, func(v *Settings) **bool { return &v.SwitchReferenceHandoff }),
 		s.offByDefaultBoolSetting("assistant.wait_until", "assistant-settings_tool.change_wait_until", getSet,
 			func(v *Settings) **bool { return &v.WaitUntil }),
+		s.offByDefaultBoolSetting(settings.LarkxGuestFullSessionUnrestrictedKey, settings.LarkxGuestFullSessionUnrestrictedChangeKey, getSet, func(v *Settings) **bool { return &v.LarkxGuestFullSessionUnrestricted }),
 		s.offByDefaultBoolSetting(dispatchcatalog.UsageTaskOutcomesKey, "assistant-settings_tool.change_usage_task_outcomes", getSet, func(v *Settings) **bool { return &v.UsageTaskOutcomes }),
 		s.offByDefaultBoolSetting(settings.AgentNotesDispatchKey, "assistant-settings_tool.change_agent_notes_dispatch", getSet,
 			func(v *Settings) **bool { return &v.AgentNotesDispatch }),
@@ -419,6 +414,9 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 		{Setting: settings.ManagerEntry(readonlyModeKey, getSet),
 			get: func(ctx context.Context) (string, error) { return readonlyModeOf(s.settings(ctx)), nil },
 			set: s.setReadonlyMode},
+		{Setting: settings.ManagerEntry(settings.PermissionTierKey, getSet),
+			get: func(ctx context.Context) (string, error) { return permissionTierOf(s.settings(ctx)), nil },
+			set: s.setPermissionTier},
 		{Setting: settings.ManagerEntry(orchestrationPolicyKey, getSet),
 			get: func(ctx context.Context) (string, error) { return orchestrationPolicyOf(s.settings(ctx)), nil },
 			set: s.setOrchestrationPolicy},
@@ -730,20 +728,19 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 		own = append(own, bindModuleSetting(s, key))
 	}
 	own = append(own, ownSetting{Setting: settings.ManagerEntry(settings.RecordingDayAudioUploadKey, getSet), get: settings.RecordingDayAudioUploadGet(s.Store), set: settings.RecordingDayAudioUploadSet(s.Store, adaptSettingsChange, s.settingsChanged)}, ownSetting{Setting: settings.ManagerEntry(settings.MemoryDreamLeadersKey, getSet), get: settings.MemoryDreamLeadersGet(s.Store), set: settings.MemoryDreamLeadersSet(s.Store, adaptSettingsChange, s.settingsChanged)})
-	readCompanion := func(ctx context.Context) settings.MeetingCompanionSettings {
-		return s.settings(ctx).MeetingCompanionSettings
-	}
-	saveCompanion := func(ctx context.Context, mutate func(*settings.MeetingCompanionSettings)) error {
-		if _, err := s.updateSettings(ctx, func(v *Settings) error { mutate(&v.MeetingCompanionSettings); return nil }); err != nil {
-			return err
-		}
-		s.settingsChanged(ctx)
-		return nil
-	}
 	for _, key := range settings.MeetingCompanionSettingKeys() {
-		own = append(own, ownSetting{Setting: settings.ManagerEntry(key, getSet), get: settings.MeetingCompanionSettingGet(key, readCompanion), set: settings.MeetingCompanionSettingSet(key, readCompanion, func() bool { return s.store() != nil }, saveCompanion, adaptSettingsChange)})
+		own = append(own, ownSetting{Setting: settings.ManagerEntry(key, getSet), get: settings.MeetingCompanionSettingGetOf(key, s.settings, func(v Settings) settings.MeetingCompanionSettings { return v.MeetingCompanionSettings }), set: settings.MeetingCompanionSettingSetBatch(key, s.settings, func(v Settings) settings.MeetingCompanionSettings { return v.MeetingCompanionSettings }, func(v *Settings) *settings.MeetingCompanionSettings { return &v.MeetingCompanionSettings }, func() bool { return s.store() != nil }, s.updateSettings, s.settingsChanged, func(ctx context.Context, sum string, card func(i18n.Lang) string, apply func(context.Context) (string, error), before, after any, cur func(Settings) any, assign func(*Settings) error, applied string, err error) (*ownChange, error) {
+			ch, err := adaptSettingsChange(sum, card, apply, err)
+			if err == nil && ch != nil && assign != nil {
+				ch.reversible = s.settingsReversible(ctx, before, after, cur, assign, applied, nil)
+			}
+			return ch, err
+		})})
 	}
 	own = append(own, s.inboxRunSettings()...)
+	if layout := s.layoutSetting(); layout.UsageAvailable(ctx) {
+		own = append(own, ownSetting{Setting: settings.ManagerEntry(settings.UIPlacementsUsageKey, []string{"get"})})
+	}
 	if layout := s.layoutSetting(); layout.Available(ctx) {
 		own = append(own, ownSetting{Setting: settings.ManagerEntry(settings.UIPlacementsKey, []string{"get", "set", "reset"}), get: layout.Get,
 			change: func(ctx context.Context, action string, v json.RawMessage) (*ownChange, error) {
@@ -771,6 +768,7 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 	own = append(own, s.staleTodoOwnSettings()...)
 	own = append(own, s.idleAutoRotateSettings(getSet)...)
 	own = append(own, s.watchStallSettings(getSet)...)
+	own = append(own, append([]ownSetting{boolSettingWith(s, settings.EmptyTurnNudgeKey, "assistant-settings_tool.change_empty_turn_nudge", getSet, func(ctx context.Context) bool { return missingreply.EmptyOn(s.settings(ctx).EmptyTurnNudge) }, func(v *Settings) **bool { return &v.EmptyTurnNudge })}, intOwnSettings(s, getSet, missingreply.IntNames, missingreply.CatalogKey, missingreply.Bounds, missingreply.Messages, func(v Settings, _ string) int { return missingreply.EmptyMax(v.EmptyTurnNudgeMaxAttempts) }, func(v *Settings, _ string) **int { return &v.EmptyTurnNudgeMaxAttempts })...)...)
 	own = append(own, intOwnSettings(s, getSet, []string{"done_close_minutes"}, doneclose.CatalogKey, doneclose.Bounds, doneclose.Messages,
 		func(v Settings, _ string) int { return doneclose.Value(v.DoneCloseMinutes) },
 		func(v *Settings, _ string) **int { return &v.DoneCloseMinutes })...)
@@ -921,23 +919,7 @@ func (s *Service) checkPersonaSettingLocation(ctx context.Context, call ToolCall
 }
 
 func (s *Service) toolPersonaSettings(ctx context.Context, call ToolCall, args json.RawMessage) proto.ToolResult {
-	if batchReq, isBatch, err := settings.ParseBatchRequest(args); err != nil {
-		return proto.TextResult(fmt.Sprintf("invalid arguments: %v", err), true)
-	} else if isBatch {
-		call.Arguments = args
-		return s.runBatchPersonaSettings(ctx, call, batchReq)
-	}
-	var a personaSettingsInput
-	if err := json.Unmarshal(args, &a); err != nil {
-		return proto.TextResult(fmt.Sprintf("invalid arguments: %v", err), true)
-	}
-	if a.Action == "remove" && len(a.Value) == 0 && a.ID != "" {
-		a.Value, _ = json.Marshal(a.ID)
-	}
-	call.Arguments = args
-	return settings.Tool(ctx, settingsHost{s, s}, call, a.Action, func() (proto.ToolResult, bool) {
-		return s.managedSettingTool(ctx, call, a)
-	})
+	return settings.RunTool(ctx, settingsHost{s, s}, call, args, s.runBatchPersonaSettings, s.managedSettingTool)
 }
 
 func settingCardTitle(o ownSetting, l i18n.Lang) string {
@@ -1004,6 +986,9 @@ func (s *Service) guardBatchWrite(values map[string]any, write func() error) err
 }
 
 func missingManagedSettingErr(key string) error {
+	if key == settings.UIPlacementsUsageKey {
+		return uiplacementshttp.ErrUnavailable
+	}
 	return settings.MissingManagedSettingError(key, uiplacementshttp.ErrUnavailable, errNoDirection)
 }
 
@@ -1142,6 +1127,9 @@ func (s *Service) ownSettingAction(ctx context.Context, call ToolCall, o ownSett
 // Without a grant the ordinary approval path is byte-for-byte unchanged.
 func (s *Service) ownSettingActionExact(ctx context.Context, call ToolCall, o ownSetting, action string, value json.RawMessage, execution *ownerActionExecution) (string, error) {
 	if action == "get" {
+		if o.Key == settings.UIPlacementsUsageKey {
+			return s.layoutSetting().GetUsage(ctx, value)
+		}
 		return o.get(ctx)
 	}
 	change, err := s.prepareOwnSettingAction(ctx, o, action, value)
@@ -1554,7 +1542,7 @@ func (s *Service) setNotes(ctx context.Context, v json.RawMessage) (*ownChange, 
 }
 
 func sidebarDerivedNavSetting(s *Service, actions []string) ownSetting {
-	base := boolSettingWith(s, "assistant.sidebar_derived_nav", "assistant-settings_tool.change_sidebar_derived_nav", actions, func(ctx context.Context) bool { return s.settings(ctx).on(featurechannel.FeatureSidebarDerivedNav()) }, func(v *Settings) **bool { return &v.SidebarDerivedNav })
+	base := boolSettingWith(s, "assistant.sidebar_derived_nav", "assistant-settings_tool.change_sidebar_derived_nav", actions, func(ctx context.Context) bool { return settings.BoolOn(s.settings(ctx).SidebarDerivedNav) }, func(v *Settings) **bool { return &v.SidebarDerivedNav })
 	origSet := base.set
 	base.set = func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
 		ch, err := origSet(ctx, raw)
@@ -2243,6 +2231,7 @@ func (s *Service) setOutboundChoice(ctx context.Context, v json.RawMessage, key,
 			}
 			s.settingsChanged(ctx)
 			if invalidateLark {
+				s.mcpChanges.Notify()
 				_, _ = s.invalidateAssistantLark(ctx)
 			}
 			return fmt.Sprintf("%s is %s from the next outbound message on.", key, after), nil
@@ -2268,7 +2257,7 @@ func (s *Service) setOutboundDocBriefMode(ctx context.Context, v json.RawMessage
 	return s.setOutboundChoice(ctx, v, outboundDocBriefModeKey, "assistant-settings_tool.change_outbound_doc_brief_mode",
 		"value must be off, shadow or enforce", outboundDocBriefMode(s, ctx).String(),
 		func(r string) (string, bool) { m, ok := outboundcompose.ParseMode(r); return m.String(), ok },
-		func(st *Settings, val string) { st.OutboundDocBriefMode = &val }, false)
+		func(st *Settings, val string) { st.OutboundDocBriefMode = &val }, true)
 }
 
 // setMemoryEntityNonMain opens entity-mentioned memory outside the main chat.

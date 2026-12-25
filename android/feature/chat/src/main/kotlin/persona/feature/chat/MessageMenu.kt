@@ -273,6 +273,7 @@ internal fun MessageMenuSheet(
     val separateCode = layout.separatesCodeRewind()
     val dontSend = PersonaTheme.style == AppStyle.Glass
 
+    fun withPages(words: String, at: MessageTarget) = rowActions?.withPages(words, at, resources) ?: words
     fun actionRows(at: MessageTarget): List<Pair<MessageAction, JAction>> {
         val eligibility = eligibilityOf?.invoke(at)
         val replyUsage = usage[at.id]
@@ -309,7 +310,7 @@ internal fun MessageMenuSheet(
             when (action) {
                 MessageAction.Copy -> {
                     val copyText = if (translationState?.visible == true) translationState.copiedText() else at.text
-                    copy(sanitizeMessageCopyOrShareText(copyText), null)
+                    copy(sanitizeMessageCopyOrShareText(withPages(copyText, at)), null)
                 }
                 MessageAction.Translate -> if (starItem != null) {
                     translationHost?.toggle(starItem, at, rowActions?.fullText)
@@ -318,13 +319,14 @@ internal fun MessageMenuSheet(
                 MessageAction.SelectMessages -> onSelectMessages?.invoke(at)
                 MessageAction.Quote -> onQuote(at)
                 MessageAction.Share -> {
-                    if (pictures != null) { sharing = messagePicture(at, pictures) }
-                    else if (!shareText(context, at.text)) { onNotice(resources.getString(R.string.chat_menu_no_share)) }
+                    val words = withPages(at.text, at)
+                    if (pictures != null) { sharing = messagePicture(at, pictures, sharedText = words) }
+                    else if (!shareText(context, words)) { onNotice(resources.getString(R.string.chat_menu_no_share)) }
                 }
                 MessageAction.Star -> onStar?.invoke(at, false)
                 MessageAction.Unstar -> onStar?.invoke(at, true)
                 MessageAction.Forward -> onForward?.invoke(at)
-                MessageAction.Context -> onContext(at.text)
+                MessageAction.Context -> onContext(withPages(at.text, at))
                 MessageAction.Edit -> if (at.pending != null && onEditPending != null) onEditPending(at)
                     else onEditTarget?.invoke(at) ?: onEdit(at.editText)
                 MessageAction.EditAsNew -> onEdit(at.editText)
@@ -388,9 +390,9 @@ internal fun MessageMenuSheet(
     sharing?.let { MessageSharePage(it, onDismiss = { sharing = null }) }
 }
 
-/** The message [target] as its picture says it, from [source]'s conversation. */
-internal fun messagePicture(target: MessageTarget, source: ShareCardSource): MessagePicture =
-    MessagePicture(target.text, target.user, source.source, persona.core.contracts.parseTime(target.time), source.agent, source.mark)
+/** The message [target] as its picture says it, from [source]'s conversation; [sharedText] is what Share Text sends. */
+internal fun messagePicture(target: MessageTarget, source: ShareCardSource, sharedText: String = target.text): MessagePicture =
+    MessagePicture(target.text, target.user, source.source, persona.core.contracts.parseTime(target.time), source.agent, source.mark, sharedText)
 
 internal enum class MessageAction(@StringRes val label: Int, val placement: PlacementAction) {
     Copy(R.string.chat_menu_copy, MessageFooterAction.Copy),
@@ -552,7 +554,8 @@ private fun messageActionRows(target: MessageTarget, writes: Boolean, forward: B
  * history). Session capabilities (a source that cannot send) also turn it off once the session carries them.
  */
 // A session that takes no messages (a source without send, docs/protocol/protocol.md "Codex sources and capabilities") offers no quote, edit or context.
-internal fun messageMenuWrites(readOnly: Boolean, session: Session?): Boolean = !readOnly && session?.canSend != false
+internal fun messageMenuWrites(readOnly: Boolean, session: Session?, canCompose: Boolean = session?.canSend != false): Boolean =
+    !readOnly && canCompose
 
 /** "Edit": the message back in the composer (after a draft already there), its photos as attachments again. */
 internal fun ChatComposerState.edit(message: String) {

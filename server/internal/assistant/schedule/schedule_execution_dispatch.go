@@ -323,7 +323,7 @@ func (c *Component) failTaskRun(ctx context.Context, t Task, run ScheduleRun, er
 			c.SettleFailureNoticeFailure(ctx, t, run, run.Error, streak)
 		}
 		c.oneOffNotStarted(ctx, t, run, err)
-		if reran, escalated := c.fallBackOrEscalate(ctx, t, run, run.MachineID, run.Error, true); !reran && !escalated {
+		if reran, escalated := c.fallBackOrEscalate(ctx, t, run, run.MachineID, run.Error, !models.LocalNodeRefused(err)); !reran && !escalated {
 			c.relayConclusion(ctx, t, run, run.MachineID, proto.Session{}, run.Error)
 		}
 	}

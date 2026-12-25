@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 )
 
 // An interactive Claude Code that finds ANTHROPIC_API_KEY set and has not seen that key before stops at "Detected a
@@ -28,34 +30,9 @@ func claudeKeySuffix(key string) string {
 	return key
 }
 
-// claudeGlobalConfig is the global config file Claude Code reads for an environment, by its own rule: the legacy
-// .config.json in its config directory when that is in use (not empty, or writable while the new file does not exist
-// yet), else .claude.json in CLAUDE_CONFIG_DIR or the home directory (.claude-custom-oauth.json with
-// CLAUDE_CODE_CUSTOM_OAUTH_URL).
-func claudeGlobalConfig(env []string) string {
-	get := func(k string) string { return envValue(env, k) }
-	home := get("HOME")
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	cfgDir, base := get("CLAUDE_CONFIG_DIR"), get("CLAUDE_CONFIG_DIR")
-	if cfgDir == "" {
-		cfgDir, base = filepath.Join(home, ".claude"), home
-	}
-	name := ".claude.json"
-	if get("CLAUDE_CODE_CUSTOM_OAUTH_URL") != "" {
-		name = ".claude-custom-oauth.json"
-	}
-	main := filepath.Join(base, name)
-	legacy := filepath.Join(cfgDir, ".config.json")
-	if st, err := os.Stat(legacy); err == nil && st.Mode().IsRegular() {
-		_, err := os.Stat(main)
-		if st.Size() > 0 || (st.Mode().Perm()&0o222 != 0 && os.IsNotExist(err)) {
-			return legacy
-		}
-	}
-	return main
-}
+// claudeGlobalConfig is the global config file Claude Code reads for an environment (delegated to
+// claude.GlobalConfigPath).
+func claudeGlobalConfig(env []string) string { return claude.GlobalConfigPath(env) }
 
 // envValue is k's value in env as claude will see it: syscall.Exec passes env as it is, and getenv takes the first.
 func envValue(env []string, k string) string {

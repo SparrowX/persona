@@ -1297,7 +1297,7 @@ func TestDevelopmentBackupSettingsRefusedWhileActiveOrFolderChanged(t *testing.T
 				case "checking":
 					u.checking = true
 				case "unconfirmed":
-					u.confirmed = false
+					u.confirmed.Store(false)
 				}
 				candidate := filepath.Join(t.TempDir(), "should-not-be-created")
 				if w := nodePolicyRequest(t, u, http.MethodPut, fmt.Sprintf(`{"development_backup_directory":%q}`, candidate)); w.Code != http.StatusConflict {

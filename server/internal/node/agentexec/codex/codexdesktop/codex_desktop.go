@@ -987,26 +987,32 @@ func AppThreadOrigin(t AppThread) Origin {
 	return appThreadCodexOrigin(t)
 }
 
+// AppThreadOriginParts classifies a row from its raw thread_source, source and
+// originator columns, for callers that do not hold the AppThread DTO.
+func AppThreadOriginParts(threadSource, source, originator string) Origin {
+	ts := strings.TrimSpace(threadSource)
+	src := strings.TrimSpace(source)
+	o := codexOrigin{
+		desktop:      true,
+		agentCreated: ts == "agent_created_thread",
+		exec:         src == "exec" || originator == "codex_exec" || strings.HasPrefix(originator, "codex_sdk"),
+		sub:          ts == "subagent",
+	}
+	if !strings.HasPrefix(src, "{") {
+		o.sub = o.sub || src == "subagent"
+		return o
+	}
+	var sub bool
+	o.parent, o.guardian, sub = CodexSourceObject(json.RawMessage(src))
+	o.sub = o.sub || sub
+	return o
+}
+
 // origin keeps the moved bodies' lowercase codexOrigin surface for an App row.
 func (t AppThread) origin() codexOrigin { return appThreadCodexOrigin(t) }
 
 func appThreadCodexOrigin(t AppThread) codexOrigin {
-	threadSource := strings.TrimSpace(t.threadSource)
-	source := strings.TrimSpace(t.source)
-	o := codexOrigin{
-		desktop:      true,
-		agentCreated: threadSource == "agent_created_thread",
-		exec:         source == "exec" || t.originator == "codex_exec" || strings.HasPrefix(t.originator, "codex_sdk"),
-		sub:          threadSource == "subagent",
-	}
-	if !strings.HasPrefix(source, "{") {
-		o.sub = o.sub || source == "subagent"
-		return o
-	}
-	var sub bool
-	o.parent, o.guardian, sub = CodexSourceObject(json.RawMessage(source))
-	o.sub = o.sub || sub
-	return o
+	return AppThreadOriginParts(t.threadSource, t.source, t.originator)
 }
 
 // The model and effort a chat of the Codex App runs its next turn with, changed from the phone (#5575) as with the

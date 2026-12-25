@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory/contextbudget"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistant/turnresume"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -38,6 +40,9 @@ func (b *BusHub) localDeviceCall(ctx context.Context, p DeviceCall) (json.RawMes
 		ctx = devicewire.WithShareDelegation(ctx, *p.ShareDelegation)
 	}
 	out, err := d.CallNode(ctx, p.Device, p.Method, p.Params)
+	if errors.Is(err, devices.ErrNoMachine) {
+		err = beforeNodeWrite(devicewire.SessionPolicyMethod(p.Method), err)
+	}
 	return out, true, err
 }
 

@@ -80,6 +80,8 @@ func localizedItem(l i18n.Lang, it proto.Item) (proto.Item, bool) {
 	case it.Kind == proto.KindText && it.Role == "user" && it.From != "":
 		set(&it.From, fromName(l, it.From))
 		set(&it.Text, teammateText(l, it.Text))
+	case it.Kind == proto.KindText && it.Role == "assistant" && it.CodexHeartbeatQuiet && it.Text == transcript.OrcaQuietText:
+		set(&it.Text, T(l, "quiet_end"))
 	case it.Kind == proto.KindText && it.Role == "assistant" && it.CodexHeartbeatQuiet:
 		set(&it.Text, T(l, "codex_heartbeat_quiet"))
 	case it.Kind == proto.KindText && it.Role == "assistant" && strings.Contains(it.Text, codexNewChatLink):
@@ -146,8 +148,11 @@ func noticeText(l i18n.Lang, s string) string {
 	case s == i18n.T(i18n.Default, "node-engine.agy_pane_integration"), s == legacyAgyPaneNotice:
 		return i18n.T(l, "node-engine.agy_pane_integration")
 	}
-	return s
+	return orcaNotices.Text(l, s)
 }
+
+// orcaNotices are what the node says of Orca's own notes in a chat's journal (orcahost/journal_notes.go).
+var orcaNotices = i18n.NewCatalogMatcher(func(key string) bool { return strings.HasPrefix(key, "node-orca.") })
 
 // legacyAgyPaneNotice is the pane notice an older node writes (before #13763 it pointed only at herdr's integration):
 // shown in the reader's language as the current one.
@@ -240,7 +245,7 @@ func taskNoteText(l i18n.Lang, n *proto.TaskNote, text string) string {
 		if text == transcript.BackgroundTaskUpdate {
 			return T(l, "task_updated")
 		}
-		return text
+		return orcaNotices.Text(l, text) // a scheduled task's run, else the title alone
 	}
 	zh := T(i18n.ZhHans, key, args)
 	switch {

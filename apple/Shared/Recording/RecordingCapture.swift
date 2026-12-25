@@ -1666,6 +1666,8 @@ nonisolated enum RecordingDayHalt: String, Sendable {
     case writeFailed
     /// The app ended while recording (found at the next launch).
     case crashed
+    /// The hub explicitly turned off the recording module while recording.
+    case moduleOff
 }
 
 /// Who stopped a recording: the user (an all-day recording pauses for the rest of today), or the system (it stays on,

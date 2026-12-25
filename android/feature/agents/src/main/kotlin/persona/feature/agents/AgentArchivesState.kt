@@ -46,6 +46,7 @@ internal class AgentArchivesState(
     fun restore(session: Session) = change(session, archived = false)
 
     private fun change(session: Session, archived: Boolean) {
+        if (session.unlisted) return
         if (mutable.value.loading || mutable.value.busy != null || !api.supports(session.key)) return
         mutable.value = mutable.value.copy(busy = session.key, error = null)
         scope.launch {
@@ -65,13 +66,26 @@ internal class AgentArchivesState(
 }
 
 /**
+ * A blocked external Claude session (`claude_bg` or `claude_cli`) with zero pending interactions and neither
+ * terminal nor approval capability, mirroring server `IsUnanswerableExternalClaude` (#40517).
+ */
+internal val Session.isUnanswerableExternalClaude: Boolean
+    get() = (sourceKind == "claude_bg" || sourceKind == "claude_cli") &&
+        status == "blocked" && pendingInteractions == 0 &&
+        capabilities?.terminal != true && capabilities?.approve != true
+
+/**
  * Source control capabilities do not govern archive visibility; active work must remain visible. Any agent archives,
  * whatever runs it (a Paseo provider's too, #8143), as the manager takes them all (agent_archives.go) and the web offers
  * it; only an assistant conversation archives in its own place.
  */
 internal val Session.canArchiveAgent: Boolean
-    get() = !assistant && !archived && !starting &&
-        status !in setOf("working", "blocked") && state !in setOf("working", "needs_you") &&
-        !awaitsReply && pendingInteractions == 0 && backgroundWorking != true &&
-        backgroundCount == 0 && (runningWorkflowsCount ?: 0) == 0 &&
-        (runningSubagents ?: 0) == 0 && subagents.orEmpty().none { it.running }
+    get() {
+        val unanswerable = isUnanswerableExternalClaude
+        return !unlisted && !assistant && !archived && !starting &&
+            status != "working" && state != "working" &&
+            (unanswerable || (status != "blocked" && state != "needs_you")) &&
+            !awaitsReply && pendingInteractions == 0 && backgroundWorking != true &&
+            backgroundCount == 0 && (runningWorkflowsCount ?: 0) == 0 &&
+            (runningSubagents ?: 0) == 0 && subagents.orEmpty().none { it.running }
+    }

@@ -39,7 +39,7 @@ func committedHubPending(t *testing.T, h *Hub, online []string) update.Pending {
 	if err := update.Save(path, pending); err != nil {
 		t.Fatal(err)
 	}
-	h.upd.confirmed = false
+	h.upd.confirmed.Store(false)
 	return pending
 }
 

@@ -110,6 +110,7 @@ const SHARED_INDEX: SearchGroup[] = [
   // their group, always there
   { tab: "general", group: t("settings.agent_preferences"), hint: words(t("terminal-full.mode_group"), t("settings.sidebar_terminals"), t("settings.sidebar_shell"), t("settings.sidebar_shell_hint"), t("settings.put_in_terminal"), t("settings.put_in_terminal_hint")), anchor: "agent-preferences" },
   { tab: "general", group: t("settings-agentopen.label"), hint: words(t("settings-agentopen.panel"), t("settings-agentopen.page")), anchor: "agent-open" },
+  { tab: "general", group: t("settings-agentview.label"), hint: words(t("settings-agentview.chat"), t("settings-agentview.term")), anchor: "agent-default-view" },
   { tab: "general", group: t("context.details"), anchor: "agent-details" },
   // Legacy General bookmarks for linked hubs and browser settings resolve to Hub and Devices.
   { tab: "general", group: t("hubs.group_title"), hint: t("hubs.add_hub"), anchor: "hubs" },
@@ -398,7 +399,6 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "labs", group: path(t("settings-labs.area_knowledge"), t("settings-labs.kb_topic_tree_title")), hint: t("settings-labs.kb_topic_tree_hint"), anchor: "configuration-kb-topic-tree-topic_tree" },
   { tab: "labs", group: path(t("settings-labs.health_workspace_area"), t("settings-labs.health_strength_atlas_title")), hint: t("settings-labs.health_strength_atlas_hint"), anchor: "configuration-assistant-health-strength-atlas-health_strength_atlas" },
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.terminal_local_output_title")), hint: t("settings-labs.terminal_local_output_hint"), anchor: "configuration-terminal-local-output-local_output" },
-  { tab: "labs", group: path(t("settings-labs.area_sidebar"), t("settings-labs.sidebar_derived_nav_title")), hint: t("settings-labs.sidebar_derived_nav_hint"), anchor: "configuration-sidebar-derived-nav-derived_nav" },
   { tab: "labs", group: path(t("settings-labs.meeting_auto_join_area"), t("settings-labs.meeting_auto_join_title")), hint: t("settings-labs.meeting_auto_join_hint"), anchor: "meeting-auto-join-lab" },
   { tab: "labs", group: path(t("settings-labs.online_meetings_area"), t("settings-labs.online_meetings_title")), hint: t("settings-labs.online_meetings_hint"), anchor: "online-meetings-lab" },
   // This hub
@@ -406,6 +406,7 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "hub", group: t("settings-recovery.title"), hint: t("settings-recovery.entry_hint"), anchor: "hub-recovery" },
   { tab: "hub", group: t("settings-hubsettings.version"), hint: t("settings-hubsettings.last_check"), anchor: "hub-version" },
   { tab: "hub", group: t("settings-hubsettings.channel"), hint: words(t("settings-hubsettings.source"), t("settings-hubsettings.web_dev"), t("settings-hubsettings.branch"), t("settings-hubsettings.current_commit"), t("settings-hubsettings.latest_commit")), anchor: "hub-channel" },
+  { tab: "hub", group: t("settings-hubsettings.check_interval"), hint: t("settings-hubsettings.source"), anchor: "hub-check-interval" },
   { tab: "hub", group: t("settings-hubsettings.update"), hint: words(t("settings-hubsettings.update_version"), t("settings-hubsettings.target_commit"), t("settings-hubsettings.backup_created_at")), anchor: "hub-update" },
   { tab: "hub", group: t("settings-hubsettings.auto_update"), hint: t("settings-hubsettings.computer_auto"), anchor: "hub-auto-update" },
   { tab: "hub", group: t("settings-hubsettings.hide_update_notice"), anchor: "hub-hide-update-notice" },
@@ -416,6 +417,7 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "agents", group: t("settings.sort_by_activity"), hint: t("settings.sort_by_activity_hint"), anchor: "agents-sort-by-activity" },
   { tab: "agents", group: t("settings.use_herdr_tab_name"), hint: t("settings.use_herdr_tab_name_hint"), anchor: "herdr-tab-session-name" },
   { tab: "agents", group: t("settings.keep_seen_unread"), hint: t("settings.keep_seen_unread_hint"), anchor: "agents-keep-seen-unread" },
+  { tab: "agents", group: t("settings.hide_dispatched_agents"), hint: t("settings.hide_dispatched_agents_hint"), anchor: "hide-dispatched-agents" },
   { tab: "agents", group: t("settings.hide_agent_introduced_unread"), hint: t("settings.hide_agent_introduced_unread_hint"), anchor: "quiet-agent-introduced-unread" },
   { tab: "agents", group: t("settings-agents.hide_background_unread"), hint: t("settings-agents.hide_background_unread_hint"), anchor: "quiet-background-unread" },
   { tab: "agents", group: t("settings-agents.hide_routine_task_unread"), hint: t("settings-agents.hide_routine_task_unread_hint"), anchor: "quiet-routine-task-unread" },

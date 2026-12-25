@@ -40,6 +40,7 @@ and use a separate Hermes profile if another ACP client needs to work concurrent
   or loss of the card cancels the permission request. Hermes applies the profile's permission settings.
 - Interrupt an active turn. Persona waits for the ACP prompt to settle before confirming. Each working
   conversation has its own ACP process. An idle saved conversation releases its process and can be loaded again.
+  The node is told which process each conversation runs in, so a command in it is that conversation's.
 - Model selection and approval policy come from the Hermes profile. This companion provides text Agent sessions
   and tool permission cards. Image input, mode changes, Assistant dispatch, native questions and plans, and terminal
   controls are outside its supported contract.

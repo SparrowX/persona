@@ -3,13 +3,16 @@ package lark
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // pvactPressAction builds a signed pvact CardAction for a card bound to target.
@@ -249,5 +252,306 @@ func TestPVactInFlightKeyReadsActionValue(t *testing.T) {
 	}
 	if got := botcard.PVactInFlightKey(nil); got != "" {
 		t.Fatalf("nil key = %q", got)
+	}
+}
+
+func pvactRichCardJSON(t *testing.T, target botTarget) (cardJSON string, action *botcard.CardAction) {
+	t.Helper()
+	scope := botcard.NewPVactScope(testPVactKey, target)
+	v := &wire.View{
+		Title:    "Scenario View",
+		Fallback: "Fallback prose",
+		Sections: []wire.Section{{
+			Title: "Metrics",
+			Items: []wire.Component{
+				{Type: wire.ComponentText, Text: "Important summary paragraph."},
+				{Type: wire.ComponentChart, Kind: wire.ChartKindLine, Series: []wire.ChartSeries{
+					{Name: "Trend", Points: []wire.ChartPoint{{Label: "Q1", Value: 10}, {Label: "Q2", Value: 25}}},
+				}},
+				{Type: wire.ComponentTable, Columns: []wire.TableColumn{{Title: "Col"}}, Rows: [][]string{{"Row1"}}},
+				{Type: wire.ComponentButton, Title: "Detail 3M", Action: &wire.Action{ID: "scenario-3m", Reply: "Explain 3M scenario"}},
+			},
+		}},
+	}
+	c := botcard.NewCard(v.Title, botcard.Blue, v.Fallback)
+	c.Body.Elements = append(c.Body.Elements, botcard.ViewFeishuElementsLang(v, i18n.En, scope)...)
+	c.Link("Reference", "https://example.com/ref")
+	c.Note("Done · 1s")
+
+	val, err := botcard.EncodeViewAction(scope, "scenario-3m", "Explain 3M scenario")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &botcard.CardAction{}
+	a.Context.MessageID = "om_pvact_freeze"
+	a.Context.ChatID = "oc_owner_dm"
+	a.Action.Value = val
+	return c.JSON(), a
+}
+
+// TestPVactCardActionFreezesOriginalCardPreservingContent verifies that a successful pvact send reads the
+// Card JSON 2.0 payload with user_card_content=true and patches the card so the pressed button becomes read-only
+// while charts, tables, prose, and non-pvact link buttons remain intact.
+func TestPVactCardActionFreezesOriginalCardPreservingContent(t *testing.T) {
+	f, _ := feishuHub("ou_a", time.Unix(100, 0))
+	setPVactFeatures(f, assistantwire.FeishuFeatures{Main: true, Agents: true, Cards: true})
+	s := newTestService(t, f)
+	s.lang = string(i18n.En)
+
+	target := botTarget{Kind: targetPersona, SessionID: "s1"}
+	cardJSON, a := pvactRichCardJSON(t, target)
+	s.chat().rememberBotThread(a.Context.MessageID, target, "scenario card")
+
+	var gotUserCardContent bool
+	f.answerApp(AppFeishu, FeishuMessages, func(raw json.RawMessage) (any, error) {
+		var req struct {
+			MessageID       string `json:"message_id"`
+			UserCardContent bool   `json:"user_card_content"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		gotUserCardContent = req.UserCardContent
+		return map[string]any{
+			"items": []botcard.Item{{
+				MessageID: req.MessageID,
+				ChatID:    "oc_owner_dm",
+				MsgType:   botcard.TypeInteractive,
+				Body: struct {
+					Content string `json:"content"`
+				}{Content: cardJSON},
+			}},
+		}, nil
+	})
+	var patched []string
+	f.answerApp(AppFeishu, FeishuUpdateCard, func(raw json.RawMessage) (any, error) {
+		var req struct {
+			MessageID string `json:"message_id"`
+			Card      string `json:"card"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		patched = append(patched, req.Card)
+		return map[string]any{}, nil
+	})
+
+	resp := s.chat().botCardAction(pvactProofCtx(), a, "")
+	if resp == nil || resp.Toast == nil || resp.Toast.Type != "success" {
+		t.Fatalf("response = %+v, want success toast", resp)
+	}
+	if err := s.layer.Wait(context.Background()); err != nil {
+		t.Fatalf("layer wait: %v", err)
+	}
+	if !gotUserCardContent {
+		t.Fatal("FeishuMessages was not called with user_card_content=true")
+	}
+	if len(patched) != 1 {
+		t.Fatalf("FeishuUpdateCard calls = %d, want 1", len(patched))
+	}
+	frozen := patched[0]
+	for _, want := range []string{
+		`"tag":"chart"`,
+		`"tag":"table"`,
+		`Important summary paragraph.`,
+		`https://example.com/ref`,
+		`Done · 1s`,
+		`✓ Sent: Detail 3M`,
+	} {
+		if !strings.Contains(frozen, want) {
+			t.Fatalf("frozen card missing %q:\n%s", want, frozen)
+		}
+	}
+	if strings.Contains(frozen, `"a":"pvact"`) || strings.Contains(frozen, `"columns":[]`) {
+		t.Fatalf("frozen card still contains pvact callback or empty column_set:\n%s", frozen)
+	}
+}
+
+// TestPVactCardActionPreDeliveryFailureAllowsRetry proves a confirmed pre-delivery StartRun failure releases the
+// durable claim so a second click succeeds and freezes the card.
+func TestPVactCardActionPreDeliveryFailureAllowsRetry(t *testing.T) {
+	f, _ := feishuHub("ou_a", time.Unix(100, 0))
+	setPVactFeatures(f, assistantwire.FeishuFeatures{Main: true, Agents: true})
+	s := newTestService(t, f)
+	s.lang = string(i18n.En)
+
+	target := botTarget{Kind: targetPersona, SessionID: "s1"}
+	cardJSON, a := pvactRichCardJSON(t, target)
+	s.chat().rememberBotThread(a.Context.MessageID, target, "scenario card")
+
+	f.answerApp(AppFeishu, FeishuMessages, func(raw json.RawMessage) (any, error) {
+		return map[string]any{
+			"items": []botcard.Item{{
+				MessageID: a.Context.MessageID,
+				ChatID:    "oc_owner_dm",
+				MsgType:   botcard.TypeInteractive,
+				Body: struct {
+					Content string `json:"content"`
+				}{Content: cardJSON},
+			}},
+		}, nil
+	})
+	var patchCount int
+	f.answerApp(AppFeishu, FeishuUpdateCard, func(json.RawMessage) (any, error) {
+		patchCount++
+		return map[string]any{}, nil
+	})
+
+	// First press hits a confirmed pre-delivery error: claim is rolled back and card is NOT frozen.
+	s.ch().startErr = rpc.ErrNotSent
+	first := s.chat().botCardAction(pvactProofCtx(), a, "")
+	if first == nil || first.Toast == nil || first.Toast.Type != "error" {
+		t.Fatalf("first press = %+v, want error toast", first)
+	}
+	if err := s.layer.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if patchCount != 0 {
+		t.Fatalf("card was patched after failed delivery: count=%d", patchCount)
+	}
+
+	// Second press succeeds and freezes the card.
+	s.ch().startErr = nil
+	second := s.chat().botCardAction(pvactProofCtx(), a, "")
+	if second == nil || second.Toast == nil || second.Toast.Type != "success" {
+		t.Fatalf("retry press = %+v, want success toast", second)
+	}
+	if err := s.layer.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if runs := s.ch().started; len(runs) != 2 {
+		t.Fatalf("StartRun attempts = %d, want 2", len(runs))
+	}
+	if patchCount != 1 {
+		t.Fatalf("patchCount after retry success = %d, want 1", patchCount)
+	}
+}
+
+// TestPVactCardActionAmbiguousFailureBlocksReplay proves an ambiguous/timeout StartRun failure keeps the durable
+// claim sticky so a second click returns already_handled without replaying the run.
+func TestPVactCardActionAmbiguousFailureBlocksReplay(t *testing.T) {
+	f, _ := feishuHub("ou_a", time.Unix(100, 0))
+	setPVactFeatures(f, assistantwire.FeishuFeatures{Main: true, Agents: true})
+	s := newTestService(t, f)
+	s.lang = string(i18n.En)
+
+	target := botTarget{Kind: targetPersona, SessionID: "s1"}
+	_, a := pvactRichCardJSON(t, target)
+	s.chat().rememberBotThread(a.Context.MessageID, target, "scenario card")
+
+	s.ch().startErr = context.DeadlineExceeded
+	first := s.chat().botCardAction(pvactProofCtx(), a, "")
+	if first == nil || first.Toast == nil || first.Toast.Type != "error" {
+		t.Fatalf("first press = %+v, want error toast", first)
+	}
+	s.ch().startErr = nil
+	second := s.chat().botCardAction(pvactProofCtx(), a, "")
+	if second == nil || second.Toast == nil || second.Toast.Type != "info" || !strings.Contains(second.Toast.Content, "Already handled") {
+		t.Fatalf("second press after ambiguous failure = %+v, want info/Already handled", second)
+	}
+	if err := s.layer.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if runs := s.ch().started; len(runs) != 1 {
+		t.Fatalf("StartRun attempts = %d, want 1 (no replay)", len(runs))
+	}
+}
+
+// TestPVactCardActionPatchFailureKeepsClaimAndDoesNotReplay proves a failed card PATCH never reverts the durable
+// claim or replays the delivered run.
+func TestPVactCardActionPatchFailureKeepsClaimAndDoesNotReplay(t *testing.T) {
+	f, _ := feishuHub("ou_a", time.Unix(100, 0))
+	setPVactFeatures(f, assistantwire.FeishuFeatures{Main: true, Agents: true})
+	s := newTestService(t, f)
+	s.lang = string(i18n.En)
+
+	target := botTarget{Kind: targetPersona, SessionID: "s1"}
+	cardJSON, a := pvactRichCardJSON(t, target)
+	s.chat().rememberBotThread(a.Context.MessageID, target, "scenario card")
+
+	f.answerApp(AppFeishu, FeishuMessages, func(json.RawMessage) (any, error) {
+		return map[string]any{
+			"items": []botcard.Item{{
+				MessageID: a.Context.MessageID,
+				ChatID:    "oc_owner_dm",
+				MsgType:   botcard.TypeInteractive,
+				Body: struct {
+					Content string `json:"content"`
+				}{Content: cardJSON},
+			}},
+		}, nil
+	})
+	var patchAttempts int
+	f.answerApp(AppFeishu, FeishuUpdateCard, func(json.RawMessage) (any, error) {
+		patchAttempts++
+		return nil, errors.New("feishu patch rate limited")
+	})
+
+	first := s.chat().botCardAction(pvactProofCtx(), a, "")
+	if first == nil || first.Toast == nil || first.Toast.Type != "success" {
+		t.Fatalf("first press = %+v, want success toast even when PATCH fails", first)
+	}
+	if err := s.layer.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if patchAttempts != 1 {
+		t.Fatalf("patchAttempts = %d, want 1", patchAttempts)
+	}
+
+	// Second press must see already_handled and never replay StartRun.
+	second := s.chat().botCardAction(pvactProofCtx(), a, "")
+	if second == nil || second.Toast == nil || second.Toast.Type != "info" || !strings.Contains(second.Toast.Content, "Already handled") {
+		t.Fatalf("replay after PATCH failure = %+v, want info/Already handled", second)
+	}
+	if err := s.layer.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if runs := s.ch().started; len(runs) != 1 {
+		t.Fatalf("StartRun attempts = %d, want 1 (no replay)", len(runs))
+	}
+}
+
+// TestPVactCardActionSlowPatchDoesNotBlockCallbackBudget ensures card freeze PATCH runs asynchronously outside
+// Feishu's 3-second callback budget so the callback returns success immediately even while PATCH is blocked.
+func TestPVactCardActionSlowPatchDoesNotBlockCallbackBudget(t *testing.T) {
+	f, _ := feishuHub("ou_a", time.Unix(100, 0))
+	setPVactFeatures(f, assistantwire.FeishuFeatures{Main: true, Agents: true})
+	s := newTestService(t, f)
+	s.lang = string(i18n.En)
+
+	target := botTarget{Kind: targetPersona, SessionID: "s1"}
+	cardJSON, a := pvactRichCardJSON(t, target)
+	s.chat().rememberBotThread(a.Context.MessageID, target, "scenario card")
+
+	f.answerApp(AppFeishu, FeishuMessages, func(json.RawMessage) (any, error) {
+		return map[string]any{
+			"items": []botcard.Item{{
+				MessageID: a.Context.MessageID,
+				ChatID:    "oc_owner_dm",
+				MsgType:   botcard.TypeInteractive,
+				Body: struct {
+					Content string `json:"content"`
+				}{Content: cardJSON},
+			}},
+		}, nil
+	})
+	patchStarted := make(chan struct{})
+	releasePatch := make(chan struct{})
+	f.answerAppBlocking(AppFeishu, FeishuUpdateCard, func(json.RawMessage) (any, error) {
+		close(patchStarted)
+		<-releasePatch
+		return map[string]any{}, nil
+	})
+
+	resp := s.chat().botCardAction(pvactProofCtx(), a, "")
+	if resp == nil || resp.Toast == nil || resp.Toast.Type != "success" {
+		close(releasePatch)
+		t.Fatalf("response = %+v, want immediate success toast before PATCH completes", resp)
+	}
+	select {
+	case <-patchStarted:
+	case <-time.After(5 * time.Second):
+		close(releasePatch)
+		t.Fatal("background freeze PATCH did not start")
+	}
+	close(releasePatch)
+	if err := s.layer.Wait(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }

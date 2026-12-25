@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -78,6 +78,44 @@ test('discovery only marks a saved identity claimed by that session as started b
   const items = async (session_id) => (await call('session.items', { session_id })).items
   assert.equal((await items('persona-start'))[0].text, 'native-a')
   assert.equal((await items('kiro-native-b'))[0].text, 'native-b')
+})
+
+test('a worker runs behind what the node puts in front of its session, whenever it starts', async (t) => {
+  const { node, cwd, storage, call } = await setup(t, { features: ['input', 'visitor_run'] })
+  const runner = join(storage, 'runner.mjs')
+  const ran = join(storage, 'ran')
+  await writeFile(runner, `import { appendFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+const [log, id, command, ...args] = process.argv.slice(2)
+appendFileSync(log, id + '\\n')
+spawn(command, args, { stdio: 'inherit' }).on('exit', (code) => process.exit(code ?? 1))
+`)
+  await writeFile(ran, '')
+  const asked = []
+  node.visitorRun = (id) => {
+    asked.push(id)
+    return id === 'kiro-visitor' ? [process.execPath, runner, ran, id] : []
+  }
+  const workers = async () => (await readFile(ran, 'utf8')).split('\n').filter(Boolean)
+  const say = async (session_id, text) => {
+    await call('session.send', { session_id, text, client_msg_id: text })
+    await until(text, async () => (await call('session.items', { session_id })).items.some((i) => i.text === `echo: ${text}`))
+  }
+  await call('session.start', { cwd, session_id: 'kiro-visitor' })
+  await say('kiro-visitor', 'one')
+  assert.deepEqual(await workers(), ['kiro-visitor'])
+  await call('session.start', { cwd, session_id: 'kiro-owners' })
+  await say('kiro-owners', 'two')
+  assert.deepEqual(await workers(), ['kiro-visitor'])
+  assert.deepEqual(asked.slice(0, 2), ['kiro-visitor', 'kiro-owners'])
+  // Its worker is stopped once it is idle: the next one starts the same way.
+  await until('another worker', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    await say('kiro-visitor', `again ${Date.now()}`)
+    return (await workers()).length > 1
+  }, 10_000)
+  node.visitorRun = () => { throw new Error('not told') }
+  await assert.rejects(call('session.start', { cwd, session_id: 'kiro-unknown' }), /not told/)
 })
 
 test('launch, stream, page, deduplicate and recover across node reconnect and companion restart', async (t) => {

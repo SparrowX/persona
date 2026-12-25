@@ -40,6 +40,9 @@ func (c *Conn) Collect(ctx context.Context) ([]connector.InboxThing, error) {
 		if ch.Kind != "dm" && ch.Kind != "group" {
 			continue
 		}
+		if c.cfg.Agent && c.isSelfChat(ch.JID) {
+			continue
+		}
 
 		ctxText := c.buildInboxContext(ch)
 		tags := []connector.Tag{{Key: connector.TagChat, Value: ch.JID, Name: ch.Name}}

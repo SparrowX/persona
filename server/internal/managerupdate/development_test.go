@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/upgrade"
@@ -69,6 +70,94 @@ fi
 	if err := good.check(dir); err != nil {
 		t.Fatal("previous binary changed", err)
 	}
+}
+
+func TestDevelopmentManagerFailedTrialRevertsReusedToolsToLegacy(t *testing.T) {
+	seedMigrated := func(t *testing.T, extDir, hostBin string) {
+		t.Helper()
+		legacyBin := filepath.Join(extDir, "tools", "demo", "machine-fakenode", "bin")
+		if err := os.MkdirAll(legacyBin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(hostBin, filepath.Join(legacyBin, "fakenode")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(extDir, "tools", "demo", "versions"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal([]extension.ResolvedTool{{Name: "fakenode", Version: "1.0.0", Reused: true, Bin: legacyBin, Path: hostBin}})
+		if err := os.WriteFile(filepath.Join(extDir, "tools", "demo", "versions", "1.0.0.json"), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		extension.MigrateReusedToolsInDir(extDir)
+	}
+	hostBin := filepath.Join(t.TempDir(), "fakenode")
+	if err := os.WriteFile(hostBin, []byte("#!/bin/sh\necho v1.0.0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hostBin, _ = filepath.EvalSymlinks(hostBin)
+
+	t.Run("standalone manager", func(t *testing.T) {
+		dir := t.TempDir()
+		extDir := filepath.Join(dir, "extensions")
+		seedMigrated(t, extDir, hostBin)
+
+		envSeen := filepath.Join(dir, "rollback-env")
+		bad := stageFixtureManager(t, dir, "b", `printf '%s' "${PERSONA_MANAGER_UPDATE_REUSED_TOOL_ROLLBACK:-}" > `+envSeen+"\nexit 23\n")
+		calls := 0
+		var revertedBeforeFallback bool
+		err := RunDevelopment(t.Context(), dir, update.Build{Version: "stable", Number: 1}, io.Discard, func(context.Context) error {
+			calls++
+			if calls == 1 {
+				return bad
+			}
+			reg := extension.NewRegistry(extDir, nil, nil, 0)
+			tools := reg.Tools("demo", "1.0.0")
+			_, mErr := os.Stat(filepath.Join(extDir, "machine-tools"))
+			revertedBeforeFallback = len(tools) == 1 && strings.HasPrefix(tools[0].Bin, reg.ToolsDir("demo")+string(filepath.Separator)) && os.IsNotExist(mErr) && reg.CheckReusedTools("demo", "1.0.0", nil) == nil
+			return nil
+		})
+		if err != nil || calls != 2 {
+			t.Fatalf("RunDevelopment: calls=%d err=%v", calls, err)
+		}
+		if got, err := os.ReadFile(envSeen); err != nil || string(got) != "1" {
+			t.Fatalf("worker did not receive %s=1: got %q (%v)", reusedToolRollbackEnv, string(got), err)
+		}
+		if !revertedBeforeFallback {
+			t.Fatal("failed development trial did not revert machine-tools/ to legacy before falling back")
+		}
+	})
+
+	t.Run("built-in assistant service reverts runtime root extensions", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, "managers", "assistant")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		extDir := filepath.Join(home, "extensions")
+		seedMigrated(t, extDir, hostBin)
+
+		bad := stageFixtureManager(t, dir, "b", "exit 23\n")
+		calls := 0
+		var revertedHome bool
+		err := RunDevelopment(t.Context(), dir, update.Build{Version: "stable", Number: 1}, io.Discard, func(context.Context) error {
+			calls++
+			if calls == 1 {
+				return bad
+			}
+			reg := extension.NewRegistry(extDir, nil, nil, 0)
+			tools := reg.Tools("demo", "1.0.0")
+			_, mErr := os.Stat(filepath.Join(extDir, "machine-tools"))
+			revertedHome = len(tools) == 1 && strings.HasPrefix(tools[0].Bin, reg.ToolsDir("demo")+string(filepath.Separator)) && os.IsNotExist(mErr) && reg.CheckReusedTools("demo", "1.0.0", nil) == nil
+			return nil
+		}, "assistant")
+		if err != nil || calls != 2 {
+			t.Fatalf("built-in RunDevelopment: calls=%d err=%v", calls, err)
+		}
+		if !revertedHome {
+			t.Fatal("failed built-in assistant trial did not revert runtime root extensions/machine-tools/")
+		}
+	})
 }
 
 func TestDevelopmentManagerDoesNotBlacklistBeforeRunningATrial(t *testing.T) {

@@ -49,6 +49,7 @@ func TestARefusedStartIsToldInTheVisitorsLanguage(t *testing.T) {
 		{rpc.NotSent(&rpc.Error{Code: proto.CodeLauncherOutOfScope, Message: private}), "_launcher"},
 		{&rpc.Error{Code: proto.CodeLauncherOwnService, Message: private}, "_launcher"},
 		{apierr.OnMachine(&rpc.Error{Code: proto.CodeLauncherKindMissing, Message: private}, "studio-mac"), "_launcher"},
+		{refusedAs(codeVisitorSystem, private), "_system"},
 		{refusedAs(ErrOwnershipUnavailable.Code, private), "_records"},
 		{rpc.NotSent(ErrOwnershipUnavailable), "_records"},
 		{RecordsUnavailable(errors.New(private)), "_records"},

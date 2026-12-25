@@ -1,18 +1,13 @@
 package archguard
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"go/ast"
-	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
-	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,9 +23,8 @@ import (
 // every package that reaches one through its production imports, directly or through others (an adapter hands a core's
 // value to code that never imports the core), and every non-adapter/non-testkit/non-core package whose production
 // source (or a package it reaches) declares a strict core's *Visitor method name (so a helper that reaches no core and
-// converts a visitor at run time inside generic code cannot slip past typed-visitor-impl), type-checked from source
-// against the gc export data of what they import (go list -export -deps; go/types and go/importer, the standard library
-// only).
+// converts a visitor at run time inside generic code cannot slip past typed-visitor-impl), type-checked from source,
+// as is what they import (source_types_test.go).
 
 // typedRule is what a typed finding says besides what was found, as domainrules' rules do.
 type typedRule struct{ why, fix, good string }
@@ -139,7 +133,7 @@ func TestDomainTyped(t *testing.T) {
 			inTargets[p.Path] = true
 		}
 	}
-	listed, err := goListExport(serverDir, targets)
+	listed, err := listPackages(serverDir, targets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +148,7 @@ func TestDomainTyped(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(extraTargets) > 0 {
-		extraListed, err := goListExport(serverDir, extraTargets)
+		extraListed, err := listPackages(serverDir, extraTargets)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -231,7 +225,7 @@ func TestDomainTypedPlanted(t *testing.T) {
 	for _, u := range units {
 		layers[u.path] = u.layer
 	}
-	listed, err := goListExport(serverDir, []string{
+	listed, err := listPackages(serverDir, []string{
 		serverModule + "/internal/assistant/fleetcount/fleetcountadapt",
 		serverModule + "/internal/agentref/agentrefadapt",
 		serverModule + "/internal/assistant/kernel/seam",
@@ -439,44 +433,17 @@ func TestDomainTypedVisitorCandidates(t *testing.T) {
 	}
 }
 
-// listedPkg is what go list says of a package.
-type listedPkg struct {
-	ImportPath, Dir, Export string
-	GoFiles, Deps           []string
-}
-
-// goListExport is go list -export -deps over pkgs, from dir: every package they reach, with its export data file.
-func goListExport(dir string, pkgs []string) (map[string]listedPkg, error) {
-	cmd := exec.Command("go", append([]string{"list", "-export", "-deps", "-json=ImportPath,Dir,Export,GoFiles,Deps"}, pkgs...)...)
-	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("go list -export: %v: %s", err, stderr.String())
-	}
-	listed := map[string]listedPkg{}
-	dec := json.NewDecoder(bytes.NewReader(out))
-	for {
-		var p listedPkg
-		if err := dec.Decode(&p); err == io.EOF {
-			break
-		} else if err != nil {
-			return nil, err
-		}
-		listed[p.ImportPath] = p
-	}
-	return listed, nil
-}
-
-// typedCheck type-checks each unit from source, against the export data listed of what it imports, and runs the
+// typedCheck type-checks each unit from source, against the types of the listed packages it imports, and runs the
 // rules over it; layers is the layer each package of the tree declares, and contracts is the set of contract package
 // import paths from contracts.txt. It returns the findings and the number of files checked.
 func typedCheck(units []typedUnit, strict map[string]bool, layers map[string]string, contracts map[string]bool,
 	listed map[string]listedPkg) ([]typedFinding, int, error) {
 	fset := token.NewFileSet()
-	imp := unitImporter{listed: listed, checked: map[string]*types.Package{},
-		gc: gcExportImporter(fset, listed)}
+	loaded, err := sourceTypes.load(listed)
+	if err != nil {
+		return nil, 0, err
+	}
+	imp := unitImporter{listed: listed, checked: map[string]*types.Package{}, loaded: loaded}
 	type checkedUnit struct {
 		unit   typedUnit
 		parsed []*ast.File
@@ -543,16 +510,6 @@ func typedCheck(units []typedUnit, strict map[string]bool, layers map[string]str
 	return findings, files, nil
 }
 
-func gcExportImporter(fset *token.FileSet, listed map[string]listedPkg) types.Importer {
-	return importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-		p, ok := listed[path]
-		if !ok || p.Export == "" {
-			return nil, fmt.Errorf("no export data for %s", path)
-		}
-		return os.Open(p.Export)
-	})
-}
-
 // strictVisitors returns every exported *Visitor interface (with at least one method) declared in any strict core.
 func strictVisitors(strict map[string]bool, imp types.Importer) ([]*types.TypeName, error) {
 	var ifaces []*types.TypeName
@@ -576,7 +533,11 @@ func strictVisitors(strict map[string]bool, imp types.Importer) ([]*types.TypeNa
 
 // strictVisitorMethodNames returns the set of method names across every exported *Visitor interface of every strict core.
 func strictVisitorMethodNames(strict map[string]bool, listed map[string]listedPkg) (map[string]bool, error) {
-	ifaces, err := strictVisitors(strict, gcExportImporter(token.NewFileSet(), listed))
+	loaded, err := sourceTypes.load(listed)
+	if err != nil {
+		return nil, err
+	}
+	ifaces, err := strictVisitors(strict, loaded)
 	if err != nil {
 		return nil, err
 	}
@@ -654,10 +615,10 @@ func containsAnyIdent(src []byte, names map[string]bool) bool {
 	return false
 }
 
-// unitImporter imports a package from its gc export data, or, when go list knows no such package (a planted one), as
+// unitImporter imports a package as it was loaded, or, when go list knows no such package (a planted one), as
 // typedCheck type-checked it from source before: the planted units import one another that way.
 type unitImporter struct {
-	gc      types.Importer
+	loaded  types.Importer
 	listed  map[string]listedPkg
 	checked map[string]*types.Package
 }
@@ -666,7 +627,7 @@ func (u unitImporter) Import(path string) (*types.Package, error) {
 	if _, known := u.listed[path]; !known && u.checked[path] != nil {
 		return u.checked[path], nil
 	}
-	return u.gc.Import(path)
+	return u.loaded.Import(path)
 }
 
 // typedChecks is the rules over one type-checked unit.

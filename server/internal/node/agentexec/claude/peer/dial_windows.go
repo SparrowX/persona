@@ -15,14 +15,14 @@ import (
 // Windows), so no key file means no send.
 const AuthRequired = true
 
-// PathUsable reports whether socket is a named pipe (\\.\pipe\LOCAL\cc-msg-<hex>);
+// pathUsable reports whether socket is a named pipe (\\.\pipe\LOCAL\cc-msg-<hex>);
 // a unix socket path from another platform's claude (a shared config directory) is not dialed.
-func PathUsable(socket string) bool { return PipeRe.MatchString(socket) }
+func pathUsable(socket string) bool { return pipeRe.MatchString(socket) }
 
 // InboxExists lists the named pipe without opening a connection or consuming an
 // inbox instance (os.Stat uses CreateFile).
 func InboxExists(socket string) bool {
-	if !PathUsable(socket) {
+	if !pathUsable(socket) {
 		return false
 	}
 	p, err := windows.UTF16PtrFromString(`\\.\pipe\*`)

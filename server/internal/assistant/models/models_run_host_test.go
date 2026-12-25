@@ -1041,3 +1041,127 @@ func TestModelRunTimeoutTripsSharedRunGate(t *testing.T) {
 		t.Fatalf("node RPC count = %d; want 2 (third call put off by gate)", got)
 	}
 }
+
+func TestModelRunNativeSignInStatus(t *testing.T) {
+	s, host, _ := modelServiceL3(t)
+	ctx := t.Context()
+	host.devices = []assistantwire.Device{{ID: "server", Name: "Desk", Online: true}}
+	host.zshrc = map[string][]proto.Launcher{"server": {{Name: "codex", Agent: "codex", Source: "zshrc"}}}
+	devs := &runDevsL3{}
+	host.devs = devs
+	cfg := ai.Config{ViaMachine: "server", RunLauncher: "codex"}
+	devs.err = &rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "private diagnostic"}
+	_, err := s.modelRun(ctx, cfg, ai.Request{})
+	h, ok := s.LauncherHealth(ctx, "server", "codex")
+	if err == nil || !ok || !h.SignedOut(time.Now()) || h.Fails != 0 || h.Repair != nil || strings.Contains(h.Error, "private") {
+		t.Fatalf("coded refusal: %v, health %+v", err, h)
+	}
+	want := Mc(i18n.Default, "err_run_logged_out", i18n.Args{"launcher": "codex", "name": "Desk"})
+	body := fmt.Sprintf(`{"revision":%d,"provider":"launcher.codex"}`, purposeOf(t, s, "kb").Revision)
+	r := modelRequest(s, http.MethodPatch, "kb", body)
+	var saved struct {
+		Purpose ModelPurpose `json:"purpose"`
+	}
+	if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &saved) != nil || saved.Purpose.Status != want {
+		t.Fatalf("PATCH status %d: %q want %q", r.Code, saved.Purpose.Status, want)
+	}
+	check := func(want string) {
+		t.Helper()
+		if got := purposeOf(t, s, "kb").Status; got != want {
+			t.Fatalf("GET status %q want %q", got, want)
+		}
+	}
+	check(want)
+	host.devices[0].Online = false
+	check(Mc(i18n.Default, "status_machine_offline"))
+	host.devices[0].Online = true
+	editHealth(s, "server", "codex", func(h *LauncherHealth) { h.SignedOutAt = time.Now().Add(-HealthSignedOutTrust) })
+	check(ModelUnverified)
+	s.RecordHealth(ctx, "other", "codex", HealthResult{NotLoggedIn: true, Source: HealthSourceCheck})
+	devs.err = nil
+	if _, err := s.modelRun(ctx, cfg, ai.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := s.LauncherHealth(ctx, "server", "codex"); h.State != HealthOK || !h.SignedOutAt.IsZero() {
+		t.Fatal(h)
+	}
+	if h, _ := s.LauncherHealth(ctx, "other", "codex"); !h.SignedOut(time.Now()) {
+		t.Fatal(h)
+	}
+	check(ModelUnverified)
+}
+
+func TestModelRunSignInRequiresNativeCodedRefusal(t *testing.T) {
+	s, host, _ := modelServiceL3(t)
+	ctx := t.Context()
+	devs := &runDevsL3{}
+	host.devs = devs
+	putLaunchers(t, s, StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "claude", Agent: "claude"}})
+	for _, launcher := range []string{"claude", "wrapper", "codex"} {
+		devs.err = &rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "not logged in"}
+		if launcher == "codex" {
+			devs.err = errors.New("not logged in")
+		}
+		if _, err := s.modelRun(ctx, ai.Config{ViaMachine: "server", RunLauncher: launcher}, ai.Request{}); err == nil {
+			t.Fatal("expected error")
+		}
+		if h, ok := s.LauncherHealth(ctx, "server", launcher); ok {
+			t.Fatal(h)
+		}
+	}
+	devs.err = nil
+	devs.text = "⚠ UNAUTHENTICATED (code 401): Please sign in."
+	cfg := ai.Config{ViaMachine: "server", RunLauncher: "codex"}
+	if _, err := s.modelRun(ctx, cfg, ai.Request{}); err == nil {
+		t.Fatal("expected a CLI error")
+	}
+	if h, ok := s.LauncherHealth(ctx, "server", "codex"); ok {
+		t.Fatalf("answer text changed health: %+v", h)
+	}
+	broken := s.RecordHealth(ctx, "server", "codex", HealthResult{Source: HealthSourceCheck, Err: "unavailable", Kind: ErrKindOther})
+	devs.text = "ok"
+	if _, err := s.modelRun(ctx, cfg, ai.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	if h, ok := s.LauncherHealth(ctx, "server", "codex"); !ok || h.Rev != broken.Rev {
+		t.Fatalf("success changed unrelated health: %+v", h)
+	}
+}
+
+type signInRunDevices struct {
+	runDevsL3
+	started, resume chan struct{}
+}
+
+func (d *signInRunDevices) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
+	close(d.started)
+	<-d.resume
+	return d.runDevsL3.CallNode(ctx, id, method, params)
+}
+
+func TestModelRunDoesNotClearNewerSignInCheck(t *testing.T) {
+	s, host, _ := modelServiceL3(t)
+	ctx := t.Context()
+	devs := &signInRunDevices{started: make(chan struct{}), resume: make(chan struct{})}
+	host.devs = devs
+	signedOut := HealthResult{NotLoggedIn: true, Source: HealthSourceCheck}
+	s.RecordHealth(ctx, "server", "codex", signedOut)
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.modelRun(ctx, ai.Config{ViaMachine: "server", RunLauncher: "codex"}, ai.Request{})
+		done <- err
+	}()
+	select {
+	case <-devs.started:
+	case err := <-done:
+		t.Fatalf("no RPC: %v", err)
+	}
+	newer := s.RecordHealth(ctx, "server", "codex", signedOut)
+	close(devs.resume)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := s.LauncherHealth(ctx, "server", "codex"); !h.SignedOut(time.Now()) || h.Rev != newer.Rev {
+		t.Fatal(h)
+	}
+}

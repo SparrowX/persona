@@ -180,6 +180,32 @@ class SubsetTests(unittest.TestCase):
         self.assertIn("g.n", err)
         self.assertIn("connection, channel, inbox or advanced", err)
 
+    def test_model_and_effort_sibling_links(self):
+        good = {"type": "object", "properties": {
+            "routes": {
+                "type": "array",
+                "maxItems": 32,
+                "default": [],
+                "items": {
+                    "type": "object",
+                    "required": ["prefix"],
+                    "properties": {
+                        "prefix": {"type": "string"},
+                        "launcher": {"type": "string", "format": "launcher"},
+                        "machine": {"type": "string", "format": "machine"},
+                        "model": {"type": "string", "format": "model", "x-launcher-field": "launcher", "x-machine-field": "machine"},
+                        "effort": {"type": "string", "format": "effort", "x-model-field": "model"},
+                    },
+                },
+            }
+        }}
+        self.assertEqual(refused(good), "")
+        self.assertNotEqual(refused({"type": "object", "properties": {"model": {"type": "string", "format": "model"}}}), "")
+        self.assertNotEqual(refused({"type": "object", "properties": {
+            "launcher": {"type": "string", "format": "launcher"},
+            "effort": {"type": "string", "format": "effort", "x-model-field": "launcher"},
+        }}), "")
+
 
 class ConfiguredTests(unittest.TestCase):
     def schema(self, **field):

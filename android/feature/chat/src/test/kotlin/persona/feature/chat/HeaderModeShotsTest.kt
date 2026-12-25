@@ -146,7 +146,7 @@ class HeaderModeShotsTest {
                         for (s in list) Moded(s, chrome)
                     }
                 }
-                for (w in listOf("默认权限", "计划模式", "允许编辑", "自动审批", "完全访问", "未知")) assertTrue("modes: $w", described("权限模式：$w"))
+                for (w in listOf("逐项确认", "计划模式", "允许编辑", "自动审批", "完全访问", "未知")) assertTrue("modes: $w", described("权限模式：$w"))
                 assertEquals(6, rule.onAllNodesWithContentDescription("权限模式：", substring = true).fetchSemanticsNodes().size)
                 save("modes", style, dark)
             }
@@ -156,7 +156,7 @@ class HeaderModeShotsTest {
                 show(style, dark, 640) { chrome -> Column { Moded(s, chrome) } }
                 rule.onNodeWithTag("chat-mode").performClick()
                 rule.waitForIdle()
-                assertTrue(has("权限模式：默认权限") && has("计划模式") && has("完全访问"))
+                assertTrue(has("权限模式：逐项确认") && has("计划模式") && has("完全访问"))
                 // without bypass_available it is there, greyed, saying it is a start's choice
                 assertEquals(scene == "menu", has("只能在新开时选"))
                 save(scene, style, dark, withPopup())

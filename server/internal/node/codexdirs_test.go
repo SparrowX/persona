@@ -205,8 +205,6 @@ func TestNodeConfigureCodexDirsBlockedAndListRPC(t *testing.T) {
 	if m, ok := res.(map[string]any); !ok || m["dirs"] == nil {
 		t.Fatalf("unexpected codex.dirs.list result: %#v", res)
 	}
-	// Ensure no stale background hook timer interferes.
-	_ = time.Second
 }
 
 // Blocking a home sends the pruned inventory to the hub at once: the copy the hub keeps (hub/codex_inventory.go) loses
@@ -265,17 +263,11 @@ func newPruneTestNode(t *testing.T) *Node {
 func TestCodexTemporaryHomeScopeAndConfigure(t *testing.T) {
 	n := newPruneTestNode(t)
 	home := filepath.Join(os.TempDir(), "fixture", ".codex")
-	if !n.codexTemporaryHome(home) {
-		t.Fatal("temporary home was not filtered")
-	}
+	testhome.RequireTrue(t, n.codexTemporaryHome(home), "temporary home was not filtered")
 	n.sessionScope = &nodeSessionScope{codex: home}
-	if n.codexTemporaryHome(home) {
-		t.Fatal("a scoped session home must be exempt")
-	}
+	testhome.RequireFalse(t, n.codexTemporaryHome(home), "a scoped session home must be exempt")
 	n.sessionScope, n.allowTempCodexHomes = nil, true
-	if n.codexTemporaryHome(home) {
-		t.Fatal("the per-node fixture switch did not allow the home")
-	}
+	testhome.RequireFalse(t, n.codexTemporaryHome(home), "the per-node fixture switch did not allow the home")
 	n.allowTempCodexHomes = false
 	n.configureCodex(proto.CodexConfig{Homes: []string{home}})
 	testhome.RequireNotContains(t, n.codexInventory().Homes, canonicalCodexHome(home, n.home))
@@ -305,6 +297,35 @@ func TestConfigureCodexPromotesDiscoveredHomesAtTheRightTime(t *testing.T) {
 	})
 	testhome.RequireMapKey(t, r.autoHomes, echoed)
 	testhome.RequireMapKey(t, r.autoHomes, discoveredServer)
+}
+
+// Each connection starts an empty registry and gets the inventory back from the hub. A home discovery added is still
+// retired there once idle; one the user configured, or whose origin the hub does not say, is not.
+func TestReconnectedNodeRetiresOnlyDiscoveredHomes(t *testing.T) {
+	root, old, kept, first := t.TempDir(), time.Now().Add(-30*time.Hour), []byte(nil), newPruneTestNode(t)
+	auto, explicit := testhome.OldDir(t, root, "auto", old), testhome.OldDir(t, root, "explicit", old)
+	first.allowTempCodexHomes = true
+	first.codices.checked = func() ([]codexProcess, bool) { return []codexProcess{{home: auto}, {home: explicit}}, true }
+	first.codices.report = func(c proto.CodexConfig) { kept, _ = json.Marshal(c) }
+	first.configureCodex(proto.CodexConfig{Homes: []string{explicit}})
+	first.discoverCodex()
+	for _, unmarked := range []bool{false, true} {
+		var handed proto.CodexConfig
+		if err := json.Unmarshal(kept, &handed); err != nil || !slices.Contains(handed.Homes, auto) {
+			t.Fatalf("reported inventory %s: %v", kept, err)
+		}
+		if unmarked { // through a hub from before the field
+			handed = proto.CodexConfig{Homes: handed.Homes, LegacyHome: handed.LegacyHome}
+		}
+		n := newPruneTestNode(t)
+		n.allowTempCodexHomes, n.codices.handed = true, false
+		n.configureCodex(handed)
+		n.codexHanded()
+		n.pruneStaleCodexHomes(time.Now(), true)
+		if homes := n.codexInventory().Homes; slices.Contains(homes, auto) != unmarked || !slices.Contains(homes, explicit) {
+			t.Fatalf("unmarked %t: homes after the prune = %v", unmarked, homes)
+		}
+	}
 }
 
 func TestPruneStaleCodexHomesProtectsDefaultLegacyEnvAndServers(t *testing.T) {
@@ -341,9 +362,7 @@ func TestPruneStaleCodexHomesRequiresCompleteHandedScan(t *testing.T) {
 	testhome.RequireFalse(t, n.pruneStaleCodexHomes(time.Now(), true), "prune ran before the hub inventory was handed over")
 	r.handed = true
 	testhome.RequireFalse(t, n.pruneStaleCodexHomes(time.Now(), false), "prune ran on an incomplete process scan")
-	if !n.pruneStaleCodexHomes(time.Now(), true) || slices.Contains(r.config.Homes, missing) {
-		t.Fatal("a complete handed scan did not retire a missing discovered home")
-	}
+	testhome.RequireFalse(t, !n.pruneStaleCodexHomes(time.Now(), true) || slices.Contains(r.config.Homes, missing), "a complete handed scan did not retire a missing discovered home")
 }
 
 func TestPruneStaleCodexHomesRechecksLiveBeforeRemoval(t *testing.T) {
@@ -357,9 +376,7 @@ func TestPruneStaleCodexHomesRechecksLiveBeforeRemoval(t *testing.T) {
 		r.liveHomeProcs[missing] = 1
 		r.mu.Unlock()
 	}
-	if n.pruneStaleCodexHomes(time.Now(), true) || !slices.Contains(r.config.Homes, missing) {
-		t.Fatal("a home that became live during the scan was removed")
-	}
+	testhome.RequireFalse(t, n.pruneStaleCodexHomes(time.Now(), true) || !slices.Contains(r.config.Homes, missing), "a home that became live during the scan was removed")
 }
 
 func TestPruneStaleCodexHomesClosesRemoteAndClearsState(t *testing.T) {

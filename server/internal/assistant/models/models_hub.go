@@ -125,8 +125,11 @@ func (c *Component) gatewayLaunchers(ctx context.Context, _ buswire.None) (assis
 // ~/.zshrc one (machine when it has it, else pickMachine's), so that key stays on that machine.
 func (c *Component) LauncherHTTP(ctx context.Context, name, machine string, r *quota.Request) (any, error) {
 	var view *LauncherView
+	stored, registered := c.ManagedNamed(ctx, name)
+	registered = !registered || machine == "" || c.RegisteredOn(stored, machine)
 	for _, v := range c.LauncherViews(ctx) {
-		if v.Name == name {
+		// A computer a local launcher is not registered for is asked about its own launcher of that name.
+		if v.Name == name && (registered || compat.Source(v.Source) != "persona") {
 			view = &v
 			break
 		}

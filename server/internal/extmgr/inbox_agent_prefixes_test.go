@@ -230,3 +230,88 @@ func TestInboxAgentPrefixesFailClosedOnLoadFailureAndCorruptConfig(t *testing.T)
 		}
 	})
 }
+
+func genericConnectorPrefixManifest(t *testing.T, id string, withAgentSchema bool) json.RawMessage {
+	t.Helper()
+	props := map[string]any{
+		"quiet_presence": map[string]any{"type": "boolean", "title": "Quiet", "default": true},
+	}
+	if withAgentSchema {
+		props["agent"] = map[string]any{"type": "boolean", "title": "Agent", "default": false}
+		props["agent_prefix"] = map[string]any{"type": "string", "title": "Prefix", "default": "/agent"}
+		props["agent_prefix_aliases"] = map[string]any{
+			"type": "array", "title": "Aliases", "default": []string{},
+			"items": map[string]any{"type": "string"},
+		}
+		props["agent_model_aliases"] = map[string]any{
+			"type": "array", "title": "Model aliases", "default": []string{},
+			"items": map[string]any{"type": "string"},
+		}
+	}
+	m := map[string]any{
+		"manifest_version": 1,
+		"id":               id,
+		"name":             "Example " + id,
+		"version":          "1.0.0",
+		"engines":          map[string]any{"plugin_protocol": 1},
+		"runtime":          map[string]any{"command": map[string]string{runtime.GOOS + "-" + runtime.GOARCH: "bin/" + id}},
+		"contributes": map[string]any{
+			"connectors": []map[string]any{{"id": id, "name": id, "capabilities": []string{"status", "inbox"}}},
+		},
+		"configuration": map[string]any{"type": "object", "properties": props},
+	}
+	raw, _ := json.Marshal(m)
+	if _, err := extension.Parse(raw); err != nil {
+		t.Fatalf("genericConnectorPrefixManifest invalid: %v", err)
+	}
+	return raw
+}
+
+func TestInboxAgentPrefixesGenericConnectorDiscovery(t *testing.T) {
+	h := newTestManager(t)
+	store := newExtensionStore()
+	h.store = store
+
+	// Non-Lark connector declaring agent + agent_prefix is discovered generically.
+	seedInstalledExtension(t, h, store, extension.Record{
+		ID:       "examplewa",
+		Source:   extension.SourceInstalled,
+		Version:  "0.2.1",
+		Manifest: genericConnectorPrefixManifest(t, "examplewa", true),
+		Enabled:  true,
+		Config: json.RawMessage(`{
+			"agent": true,
+			"agent_prefix": "/wa",
+			"agent_prefix_aliases": [">>"],
+			"agent_model_aliases": ["/fast=launcher=cli"]
+		}`),
+	})
+	// Unrelated connector without agent schema is ignored (even if config holds stray fields).
+	seedInstalledExtension(t, h, store, extension.Record{
+		ID:       "exampleplain",
+		Source:   extension.SourceInstalled,
+		Version:  "1.0.0",
+		Manifest: genericConnectorPrefixManifest(t, "exampleplain", false),
+		Enabled:  true,
+		Config:   json.RawMessage(`{"quiet_presence": true}`),
+	})
+	// Combine with an enabled Lark extension to verify deduplicated union.
+	seedInstalledExtension(t, h, store, extension.Record{
+		ID:       "example-lark",
+		Source:   extension.SourceInstalled,
+		Version:  "1.0.0",
+		Manifest: larkPrefixTestManifest(t, true),
+		Enabled:  true,
+		Config:   json.RawMessage(`{"agent": true, "agent_prefix": "/ask", "agent_prefix_aliases": [">>"]}`),
+	})
+
+	startTestExtensions(t, h)
+	want := []string{"/fast", "/ask", "/wa", ">>"}
+	if r := h.report(); !r.InboxAgentPrefixesDeclared || r.InboxAgentPrefixesUnreadable || !slices.Equal(r.InboxAgentPrefixes, want) {
+		t.Fatalf("report = declared:%v unreadable:%v prefixes:%v, want %v",
+			r.InboxAgentPrefixesDeclared, r.InboxAgentPrefixesUnreadable, r.InboxAgentPrefixes, want)
+	}
+	if cfg, err := h.inboxConfigView(context.Background()); err != nil || cfg.AgentPrefixesUnreadable || !slices.Equal(cfg.AgentPrefixes, want) {
+		t.Fatalf("config view = err:%v unreadable:%v prefixes:%v, want %v", err, cfg.AgentPrefixesUnreadable, cfg.AgentPrefixes, want)
+	}
+}

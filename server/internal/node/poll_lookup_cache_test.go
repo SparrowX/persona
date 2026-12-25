@@ -573,7 +573,7 @@ func BenchmarkListAssistantChecks(b *testing.B) {
 		rows := fixture
 		for b.Loop() {
 			rows = fixture
-			for _, s := range n.boundQuietAgyAssistants(rows[:runtimeCount], now) {
+			for _, s := range n.boundQuietAgyAssistantsIn(rows[:runtimeCount], now, nil) {
 				n.runtimeAssistant(s.SessionID)
 			}
 			for i := runtimeCount; i < len(rows); i++ {

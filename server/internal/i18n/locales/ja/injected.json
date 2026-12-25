@@ -22,6 +22,8 @@
   "extension_event": "拡張機能イベント：{title}",
   "extension_event_generic": "拡張機能イベント",
   "answer_again_failed": "アシスタントから回答がありませんでした。メッセージをもう一度送ってください。",
+  "restart_continued": "再起動後に自動で回答を続けました",
+  "restart_interrupted": "このターンは再起動で中断されました。メッセージをもう一度送ってください。",
   "approval_approved": "ツールの再試行を承認",
   "approval_applied": "承認した操作を適用済み",
   "approval_covered": "この操作は許可済み",

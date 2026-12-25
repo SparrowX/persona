@@ -8,7 +8,7 @@ import (
 )
 
 func TestOwnProcess(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		t.Skip("no parent lookup here")
 	}
 	if p, err := Parent(os.Getpid()); err != nil || p != os.Getppid() {

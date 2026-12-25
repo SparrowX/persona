@@ -4,11 +4,11 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -21,11 +21,29 @@ type relayWait struct{ until time.Time }
 func (relayWait) Error() string { return "waiting for the supervision model" }
 func (relayWait) Unwrap() error { return rpc.ErrNotSent }
 
+// DirectionPinPickHost supplies a direction lead's compatibility-checked pin when its
+// conversation has no saved pick. It is optional so lightweight model-component hosts can
+// keep their existing narrow surface.
+type DirectionPinPickHost interface {
+	DirectionPinPick(ctx context.Context, machine, sid string) (ModelPick, bool)
+}
+
 func RelayWaitUntil(err error) time.Time {
 	if wait, ok := errors.AsType[relayWait](err); ok {
 		return wait.until
 	}
 	return time.Time{}
+}
+
+// sendRelayPick applies a conversation-owned pick to a cloned relay request. A
+// refused pick leaves the caller's params untouched and is reported as unsent.
+func (c *Component) sendRelayPick(ctx context.Context, machine, sid string, params map[string]any, pick ModelPick) error {
+	next := maps.Clone(params)
+	if err := c.host.SendOnPick(ctx, machine, sid, next, pick, c.host.Lang(ctx)); err != nil {
+		return rpc.NotSent(err)
+	}
+	maps.Copy(params, next)
+	return nil
 }
 
 func waitForModel(until, now time.Time) error {
@@ -127,42 +145,67 @@ func (c *Component) checkSupervisionQuota(ctx context.Context, machine, sid stri
 	return nil
 }
 
-// ApplyRelay resolves the turn without changing the recipient's saved pick. Only an
-// explicit supervision binding takes precedence over that pick. An inherited default
-// or a role's custom prompt alone does not give permission to switch models.
-func (c *Component) ApplyRelay(ctx context.Context, machine, sid, purpose string, supervision bool, params map[string]any) error {
+// ApplyRelay resolves the turn without changing the recipient's saved pick. A
+// conversation's own pick is authoritative for both user and supervision turns.
+// Only the dedicated background supervisor identity may resolve PurposeSupervise;
+// an independent binding is strict, while an empty record inherits the generic
+// default. An inherited default or a role's custom prompt alone does not give
+// permission to switch another conversation's execution.
+func (c *Component) ApplyRelay(ctx context.Context, machine, sid, purpose string, supervision, followsDefault bool, params map[string]any) error {
 	pick, kept, err := c.ReadModelPick(ctx, machine, sid)
 	if err != nil {
 		return err
 	}
-	if !kept && proto.IsExternalLauncher(pick.Launcher) {
-		return i18n.Err("external-adapter.scope_required")
-	}
+	_, leadPinned := c.DirectionModelPin(ctx, sid)
+	follows := !leadPinned && (purpose == PurposeMain || purpose == PurposeSupervise || (purpose != "" && (followsDefault || c.FollowsDefaults(ctx, machine, sid))))
 	if !supervision {
 		if kept {
 			return c.RelayOnPick(ctx, machine, sid, params, pick)
 		}
-		if purpose == PurposeMain || purpose == PurposeSupervise {
+		if follows {
 			c.relayDefaultModel(ctx, machine, sid, purpose, params)
 		}
 		return nil
 	}
 	ctx = WithPoolMachine(ctx, machine)
-	record, err := c.ModelRecord(ctx, PurposeSupervise)
-	if err != nil {
-		return rpc.NotSent(err)
+	if kept {
+		if err := c.sendRelayPick(ctx, machine, sid, params, pick); err != nil {
+			return err
+		}
+		return c.checkSupervisionQuota(ctx, machine, sid, params)
 	}
-	dedicated := record.Binding.Provider != "" || record.Binding.Model != "" || record.Pool != "" ||
-		len(record.FallbackList()) > 0 || record.Role != nil && len(record.Role.Fallbacks) > 0
+	if leadPinned {
+		if pinHost, ok := c.host.(DirectionPinPickHost); ok {
+			if pin, ok := pinHost.DirectionPinPick(ctx, machine, sid); ok {
+				if err := c.sendRelayPick(ctx, machine, sid, params, pin); err != nil {
+					return err
+				}
+				return c.checkSupervisionQuota(ctx, machine, sid, params)
+			}
+		}
+	}
+
+	background := purpose == PurposeSupervise
+	dedicated := false
 	var def *Default
 	switch {
-	case dedicated && proto.IsExternalLauncher(pick.Launcher):
-		return i18n.Err("external-adapter.scope_required")
-	case dedicated:
-		def = c.DefaultOf(PurposeSupervise)
-	case kept:
-		err = c.host.SendOnPick(ctx, machine, sid, params, pick, c.host.Lang(ctx))
-	case purpose == PurposeMain || purpose == PurposeSupervise:
+	case background:
+		// Identity decides which purpose may be used. The record's shape decides
+		// whether an independent supervisor binding is strict; a background session
+		// still inherits the generic/Main default when its own purpose is empty.
+		record, err := c.ModelRecord(ctx, PurposeSupervise)
+		if err != nil {
+			return rpc.NotSent(err)
+		}
+		dedicated = record.Binding.Provider != "" || record.Binding.Model != "" || record.Pool != "" ||
+			len(record.FallbackList()) > 0 || record.Role != nil && len(record.Role.Fallbacks) > 0
+		switch {
+		case dedicated:
+			def = c.DefaultOf(PurposeSupervise)
+		case follows:
+			def = c.DefaultOf(purpose)
+		}
+	case follows:
 		def = c.DefaultOf(purpose)
 	}
 	if def != nil {

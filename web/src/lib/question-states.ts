@@ -67,7 +67,7 @@ export function followOf(msg: UserMessage, earlier: readonly Asked[]): string | 
 
 /** Each question's mark, by its line id, in the order asked. `busy` is the line id of the exchange at work (ChatView's
  *  busySegment), absent while the chat is idle.
- *  - pending: the message waits in the queue (or comes after the one at work);
+ *  - pending: the message waits in the queue, unanswered (or comes after the one at work);
  *  - running: the exchange at work;
  *  - unread: it ended after `reads.since` and its answer has not been opened;
  *  - read: opened, or ended before marks began. */
@@ -84,7 +84,8 @@ export function questionMarks(lines: readonly ChatLine[], busy: string | undefin
     if (msg && asked.has(line.id)) {
       const key = entry(msg.id);
       const ended = endedAt(seg);
-      const state: QuestionState = msg.queued || pastBusy ? "pending"
+      // `queued` stays on a message taken in while the assistant worked: once its answer is there it is not waiting.
+      const state: QuestionState = pastBusy || (msg.queued && (atWork || !seg.answer)) ? "pending"
         : atWork ? "running"
         : reads.ids.has(key) || (ended > 0 && ended < reads.since) ? "read" : "unread";
       const follows = followOf(msg, earlier);

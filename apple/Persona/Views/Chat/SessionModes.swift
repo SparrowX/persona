@@ -66,14 +66,21 @@ nonisolated enum SessionModes {
         o.id == "bypassPermissions" ? Option(id: o.id, title: o.title, detail: String(localized: "Edits files and runs commands without asking"), symbol: o.symbol) : o
     }
 
-    /// The modes a running session can switch to: every one for an assistant conversation, for Antigravity (`agy`, which
+    /// The modes a session can switch to: every one for an assistant conversation, for Antigravity (`agy`, which
     /// switches directly via ACP, matching the web's `switchableModes`), for an agent that can take Allow Everything while
-    /// it runs (`bypass_available`, as the web offers it, #1379) and for one the node restarts in it (`bypassRestarts`,
-    /// #6513), `switchableModes` otherwise. Allow Everything says under its name when it does not take effect at once
-    /// (`bypassNote`).
+    /// it runs (`bypass_available`, as the web offers it, #1379), for one the node restarts in it (`bypassRestarts`,
+    /// #6513), and for a stopped Claude Code terminal session (`canEditStoppedClaudeModes`, #28681), `switchableModes`
+    /// otherwise. Allow Everything (and every mode on a stopped session) says under its name when it does not take
+    /// effect at once (`bypassNote`).
     static func switchableModes(_ session: Session?) -> [Option] {
-        guard let s = session, s.assistant || s.isAgy || s.bypassAvailable || bypassRestarts(s) else { return switchableModes }
+        guard let s = session,
+              s.assistant || s.isAgy || s.bypassAvailable || bypassRestarts(s) || s.canEditStoppedClaudeModes else {
+            return switchableModes
+        }
         guard let note = bypassNote(s) else { return assistantModes }
+        if s.canEditStoppedClaudeModes {
+            return assistantModes.map { o in Option(id: o.id, title: o.title, detail: note, symbol: o.symbol) }
+        }
         return assistantModes.map { o in o.id == ModeID.bypass ? Option(id: o.id, title: o.title, detail: note, symbol: o.symbol) : o }
     }
 
@@ -94,15 +101,20 @@ nonisolated enum SessionModes {
 
     /// Allow Everything for a terminal Claude Code that cannot reach it with shift+tab (started without a bypass flag):
     /// the node restarts the session in it once its turn is over, resuming the same conversation (node/mode_restart.go;
-    /// the web's `bypassRestarts`).
+    /// the web's `bypassRestarts`). Stopped Claude sessions persist their choice for next start instead of restarting.
     static func bypassRestarts(_ s: Session) -> Bool {
-        !s.assistant && !s.isAgy && s.canChangeModes && paneClaude(s)
+        !s.assistant && !s.isAgy && !s.stoppedClaudeModes && s.canChangeModes && paneClaude(s)
             && !s.bypassAvailable && s.permissionMode != ModeID.bypass
     }
 
-    /// What Allow Everything says under its name where picking it does not take effect at once, nil where it does: the
-    /// restart it waits for, or the one it will make; an assistant conversation's next message (the web's `bypassNote`).
+    /// Copy shown on stopped Claude Code terminal session pickers and confirmations (#28681).
+    static var nextStartNote: String { String(localized: "Takes effect on next start") }
+
+    /// What Allow Everything says under its name where picking it does not take effect at once, nil where it does: a
+    /// stopped Claude session's next start, the restart it waits for, the restart it will make, or an assistant
+    /// conversation's next message (the web's `bypassNote`).
     static func bypassNote(_ s: Session) -> String? {
+        if s.canEditStoppedClaudeModes { return nextStartNote }
         if s.bypassPending { return pendingNote }
         if bypassRestarts(s) { return String(localized: "Restarts the session to apply it once this turn ends; the conversation carries on") }
         if s.assistant, s.permissionMode != ModeID.bypass { return String(localized: "Takes effect from the next message") }
@@ -110,9 +122,12 @@ nonisolated enum SessionModes {
     }
 
     /// A restart into Allow Everything waits for the turn to end (`bypass_pending`): the mode buttons keep the mode the
-    /// agent still runs in and say this beside it.
+    /// agent still runs in and say this beside it. Omitted on stopped Claude sessions (no running process to restart).
     static var pendingNote: String { String(localized: "The session restarts in Allow Everything once this turn ends") }
-    static func pending(_ s: Session?) -> String? { s?.bypassPending == true ? pendingNote : nil }
+    static func pending(_ s: Session?) -> String? {
+        guard s?.canEditStoppedClaudeModes != true else { return nil }
+        return s?.bypassPending == true ? pendingNote : nil
+    }
 
     /// `/permissions` in the composer's "/" list (the web's, #6476): where a session's mode can be switched from here,
     /// Persona's own conversations included (all five modes, Allow Everything from the next message), as on the web and
@@ -279,15 +294,18 @@ nonisolated enum SessionModes {
 
     /// Allow Everything as a disabled row of the header's menu, saying why, where the agent cannot take it while it runs.
     static func bypassUnavailable(_ s: Session) -> Option? {
-        guard !s.assistant, !s.isAgy, s.canChangeModes, !s.bypassAvailable, s.permissionMode != ModeID.bypass, !bypassRestarts(s) else { return nil }
+        guard !s.assistant, !s.isAgy, s.canChangeModes, !s.bypassAvailable, s.permissionMode != ModeID.bypass,
+              !bypassRestarts(s), !s.canEditStoppedClaudeModes else { return nil }
         return mode(ModeID.bypass)
     }
 
     /// The modes a session lists (#8261) are a switch both ways: only going into Allow Everything asks.
+    /// Stopped Claude sessions also switch freely for next start (still confirming Allow Everything, #28681).
     /// Assistant conversations and Antigravity (`agy`) switch directly without asking, as on the web.
     static func confirmation(_ s: Session?, to mode: String) -> Confirmation? {
         guard let s, !s.assistant, !s.isAgy, mode != current(s) else { return nil }
         if mode == ModeID.bypass { return .allowEverything }
+        if s.canEditStoppedClaudeModes { return nil }
         if s.listedModes != nil { return nil }
         if s.permissionMode == ModeID.bypass, !s.bypassAvailable { return .leaveAllowEverything }
         return nil
@@ -302,14 +320,39 @@ nonisolated enum SessionModes {
 
     /// Mirrors the web's `applyModes` optimistic update after `POST …/modes` succeeds: a restart into Allow Everything
     /// sets `bypassPending` while keeping the running mode; any other permission pick updates `permissionMode` and
-    /// clears `bypassPending` (#7996 review).
+    /// clears `bypassPending` and `pendingPermissionMode` (#7996 review).
     static func applyOptimistic(_ s: inout Session, permissionMode: String) {
         if permissionMode == ModeID.bypass, bypassRestarts(s) {
             s.bypassPending = true
         } else {
             s.permissionMode = permissionMode
+            s.pendingPermissionMode = nil
             s.bypassPending = false
         }
+    }
+
+    /// Reconciles local session state when `POST …/modes` answers `applied == "resume"` (#28681): updates saved
+    /// permission mode, model / `requestedModel` (`"default"` clears both to `""`), and effort, and clears stale
+    /// pending flags (`bypassPending`, `pendingPermissionMode`, `pendingModel`, `pendingEffort`, `effortChangeFailed`).
+    static func reconcileResume(_ s: inout Session, permissionMode: String? = nil, effort: String? = nil, model: String? = nil) {
+        if let permissionMode {
+            s.permissionMode = permissionMode
+            s.pendingPermissionMode = nil
+        }
+        if let model {
+            let isDefault = model.trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare("default") == .orderedSame
+            let normalized = isDefault ? "" : model
+            s.model = normalized
+            s.requestedModel = normalized
+            s.pendingModel = nil
+        }
+        if let effort {
+            s.effort = effort
+            s.pendingEffort = nil
+            s.effortChangeFailed = nil
+        }
+        s.bypassPending = false
     }
 
     static func mode(_ id: String?) -> Option? { permissionModes.first { $0.id == id } }
@@ -377,9 +420,10 @@ nonisolated enum SessionModes {
     }
 
     /// Why the model cannot be switched right now (nil when it can): the node refuses the same cases. A session that
-    /// keeps a model picked while it works takes the pick for after its turn (`queuesModelNow`).
+    /// keeps a model picked while it works takes the pick for after its turn (`queuesModelNow`); a stopped Claude
+    /// terminal session saves its pick for next start (`canEditStoppedClaudeModel`).
     static func modelBusy(_ s: Session?) -> String? {
-        if queuesModelNow(s) { return nil }
+        if queuesModelNow(s) || s?.canEditStoppedClaudeModel == true { return nil }
         return switch s?.state {
         case .working?: String(localized: "Working. Switch models after it stops.")
         case .needsYou?: String(localized: "Waiting for your answer. Switch models after you reply.")
@@ -533,6 +577,21 @@ nonisolated enum SessionModes {
         return EffortChange(label: label, failed: session?.effortChangeFailed == true)
     }
 
+    /// The one status row under the Thinking Effort choices in the input-box mode menu (#28681 follow-up): a pending or
+    /// failed effort change speaks first, and a stopped Claude session without one explains that its choice applies on
+    /// the next start. Nil where no note belongs. Returning a single value keeps the menu from drawing the same change
+    /// row twice when both conditions apply.
+    enum EffortStatus: Equatable, Sendable {
+        case change(EffortChange)
+        case nextStartNote
+    }
+
+    static func effortStatus(_ session: Session?) -> EffortStatus? {
+        if let change = effortChange(session) { return .change(change) }
+        if session?.canEditStoppedClaudeModes == true { return .nextStartNote }
+        return nil
+    }
+
     /// The shell composer's model button's two words (#1091, #1117), ChatGPT's "6.1 Sol Medium": the model, drawn in the text's
     /// ink, and the effort, in the quieter ink after it.
     struct ComposerTitle: Equatable, Sendable {
@@ -621,8 +680,9 @@ struct SessionModeBar: View {
         let mode = SessionModes.current(session)
         let effort = session?.effort
         let effortChange = SessionModes.effortChange(session)
+        let canEditEffort = session?.stoppedClaudeModes != true || session?.canEditStoppedClaudeModes == true
         HStack(spacing: Theme.Space.s) {
-            if session?.setsEffortOnly != true || session?.canSwitchListedModes == true {
+            if (session?.setsEffortOnly != true && canEditEffort) || session?.canSwitchListedModes == true {
                 Menu {
                     // A restart into Allow Everything waits for the turn to end (#6513): said over the modes, the chip keeps
                     // the mode it runs in.
@@ -640,23 +700,28 @@ struct SessionModeBar: View {
                 .accessibilityLabel(session.map { SessionModes.modeHeading(session: $0) } ?? SessionModes.modeHeading(mode))
             }
             Menu {
-                // Claude Code's ultracode (#1307): its own switch under the effort, not a level of it (declared before it where
-                // the menu lists its items the other way round, `UltracodeMenuSection.leadsEffort`).
-                if UltracodeMenuSection.leadsEffort { UltracodeMenuSection(key: key, session: session) }
-                Picker("Thinking Effort", selection: Binding(get: { effort ?? "" }, set: { new in change(effort: new) })) {
-                    let waitingEffort = SessionModes.waitingEffort(session)
-                    ForEach(SessionModes.effortOptions(session)) { o in
-                        Label { Text(o.title); Text(o.id == waitingEffort ? String(localized: "Waiting to switch") : o.detail) } icon: { ThemedIcon(o.symbol) }.tag(o.id)
+                if canEditEffort {
+                    // Claude Code's ultracode (#1307): its own switch under the effort, not a level of it (declared before it where
+                    // the menu lists its items the other way round, `UltracodeMenuSection.leadsEffort`).
+                    if UltracodeMenuSection.leadsEffort { UltracodeMenuSection(key: key, session: session) }
+                    Picker("Thinking Effort", selection: Binding(get: { effort ?? "" }, set: { new in change(effort: new) })) {
+                        let waitingEffort = SessionModes.waitingEffort(session)
+                        ForEach(SessionModes.effortOptions(session)) { o in
+                            Label { Text(o.title); Text(o.id == waitingEffort ? String(localized: "Waiting to switch") : o.detail) } icon: { ThemedIcon(o.symbol) }.tag(o.id)
+                        }
                     }
+                    .pickerStyle(.inline)
+                    if session?.canEditStoppedClaudeModes == true {
+                        Text(SessionModes.nextStartNote)
+                    }
+                    if let effortChange {
+                        Label(effortChange.spoken, systemImage: effortChange.symbol)
+                    }
+                    if let effort, effortChange != nil || model.canKeepOutboxEffort(key, effort: effort) {
+                        Button("Keep Current Effort") { Task { await model.keepCurrentEffort(key, effort: effort) } }
+                    }
+                    if !UltracodeMenuSection.leadsEffort { UltracodeMenuSection(key: key, session: session) }
                 }
-                .pickerStyle(.inline)
-                if let effortChange {
-                    Label(effortChange.spoken, systemImage: effortChange.symbol)
-                }
-                if let effort, effortChange != nil || model.canKeepOutboxEffort(key, effort: effort) {
-                    Button("Keep Current Effort") { Task { await model.keepCurrentEffort(key, effort: effort) } }
-                }
-                if !UltracodeMenuSection.leadsEffort { UltracodeMenuSection(key: key, session: session) }
                 // The model in the same chip (#3119, the web's #2434): Claude Code takes `/model`, typed by the node.
                 // A session whose node takes the model (#6294) offers its launcher's list once read (`offersModels`).
                 let list = RunningModelLists.shared.models(key, session)
@@ -679,7 +744,10 @@ struct SessionModeBar: View {
                             .disabled(busy != nil)
                             .accessibilityIdentifier("sessionModes.otherModel")
                         // A menu draws no section footers: the note is a row of its own (not tappable).
-                        Text(busy ?? SessionModes.queuedNote(session, list: list) ?? String(localized: "The model you pick also becomes the default for new sessions"))
+                        Text(busy ?? SessionModes.queuedNote(session, list: list)
+                            ?? (session?.canEditStoppedClaudeModel == true
+                                ? SessionModes.nextStartNote
+                                : String(localized: "The model you pick also becomes the default for new sessions")))
                         QueuedModelKeep(key: key, session: session)
                     }
                 }
@@ -705,9 +773,14 @@ struct SessionModeBar: View {
                 }
                 #endif
             } label: {
-                ModeChip(symbol: SessionModes.effort(effort)?.symbol ?? Theme.Icon.effort,
-                         text: effort.map { String(localized: "Thinking \(SessionModes.effortLabel($0) ?? $0) [Session Modes e77236]") } ?? String(localized: "Thinking Effort"), tint: .secondary, known: effort != nil,
-                         mark: Ultracode.chipMark(session), effortChange: effortChange)
+                let chipSymbol = canEditEffort ? (SessionModes.effort(effort)?.symbol ?? Theme.Icon.effort) : Theme.Icon.agentChat
+                let chipText = canEditEffort
+                    ? (effort.map { String(localized: "Thinking \(SessionModes.effortLabel($0) ?? $0) [Session Modes e77236]") } ?? String(localized: "Thinking Effort"))
+                    : (SessionModes.modelName(session?.shownModel) ?? String(localized: "Model [Assistant View c98e11]"))
+                let chipKnown = canEditEffort ? (effort != nil) : (session?.shownModel != nil)
+                ModeChip(symbol: chipSymbol, text: chipText, tint: .secondary, known: chipKnown,
+                         mark: canEditEffort ? Ultracode.chipMark(session) : nil,
+                         effortChange: canEditEffort ? effortChange : nil)
             }
             .labelOnlyMenu()
             .accessibilityLabel(effortSpoken)
@@ -765,9 +838,13 @@ struct SessionModeBar: View {
                 _ = await model.cancelAgentSwitch(key)
             }
             #endif
-            let applied = await model.setModes(key, permissionMode: mode, effort: effort, model: newModel)
-            if applied, let keptEffort {
-                await model.setModes(key, effort: keptEffort)
+            if session?.canEditStoppedClaudeModel == true, newModel != nil, effort == nil {
+                _ = await model.setModes(key, permissionMode: mode, effort: keptEffort, model: newModel)
+            } else {
+                let applied = await model.setModes(key, permissionMode: mode, effort: effort, model: newModel)
+                if applied, let keptEffort {
+                    await model.setModes(key, effort: keptEffort)
+                }
             }
             changing = false
         }
@@ -869,7 +946,6 @@ struct SessionModesMenu: View, Equatable {
         s.activityOriginal = nil
         s.contextTokens = nil
         s.contextWindow = nil
-        s.promptCache = nil
         s.checklist = nil
         s.work = nil
         s.compaction = nil
@@ -960,11 +1036,15 @@ struct SessionModesMenu: View, Equatable {
                                 _ = await model.cancelAgentSwitch(key)
                             }
                             #endif
-                            // A session whose node takes the model (#6294) gets it through POST …/modes, never as a message.
-                            if session?.picksModelByModes == true {
-                                let applied = await model.setModes(key, model: id)
-                                if applied, let keptEffort {
-                                    await model.setModes(key, effort: keptEffort)
+                            // A session whose node takes the model (#6294) or a stopped Claude session (#28681) goes through POST …/modes, never as a message.
+                            if session?.sendsModelViaModes == true {
+                                if session?.canEditStoppedClaudeModel == true {
+                                    _ = await model.setModes(key, effort: keptEffort, model: id)
+                                } else {
+                                    let applied = await model.setModes(key, model: id)
+                                    if applied, let keptEffort {
+                                        await model.setModes(key, effort: keptEffort)
+                                    }
                                 }
                             } else {
                                 model.sendNow(key, text: text, images: []) // photos and quotes stay for the message
@@ -980,7 +1060,8 @@ struct SessionModesMenu: View, Equatable {
                 }
                 // A pick that waits for the turn to end, or failed (#38346): a row of its own, as menus draw no footers.
                 // This menu lists its items from the button up, so Keep Current Model comes first to sit under the note.
-                if let note = SessionModes.queuedNote(session, list: list) {
+                if let note = SessionModes.queuedNote(session, list: list)
+                    ?? (session?.canEditStoppedClaudeModel == true ? SessionModes.nextStartNote : nil) {
                     QueuedModelKeep(key: key, session: session)
                     Text(note)
                 }
@@ -1051,8 +1132,13 @@ struct SessionModesMenu: View, Equatable {
             if UltracodeMenuSection.leadsEffort, let u = shown.ultracode { UltracodeMenuItems(key: key, shown: u) }
             Section("Thinking Effort") { // switches, so the title is drawn (#4322, `MenuChoice`)
                 let effortChange = SessionModes.effortChange(session)
-                if let effortChange {
-                    Label(effortChange.spoken, systemImage: effortChange.symbol)
+                if let status = SessionModes.effortStatus(session) {
+                    switch status {
+                    case .change(let effortChange):
+                        Label(effortChange.spoken, systemImage: effortChange.symbol)
+                    case .nextStartNote:
+                        Text(SessionModes.nextStartNote)
+                    }
                 }
                 if let effort, effortChange != nil || shown.keepsEffort {
                     Button("Keep Current Effort") { Task { await model.keepCurrentEffort(key, effort: effort) } }
@@ -1149,7 +1235,9 @@ struct SessionTypedModelSheet: View {
         let list = RunningModelLists.shared.models(key, session)
         TypedModelSheet(machine: key.machineRef, launcher: SessionModes.launcher(session),
                         initial: PromptItems.unlistedModel(session?.shownModel, list: list) ?? "",
-                        note: String(localized: "The model you pick also becomes the default for new sessions")) { id in
+                        note: session?.canEditStoppedClaudeModel == true
+                            ? SessionModes.nextStartNote
+                            : String(localized: "The model you pick also becomes the default for new sessions")) { id in
             let keptEffort = SessionModes.keptEffort(current: session?.effort, targetID: id, list: list)
             // While it works, on a node that keeps the pick for after the turn (#38346).
             if let queued = SessionModes.queuedPick(model.session(key), model: id, effort: keptEffort, list: list) {
@@ -1157,9 +1245,13 @@ struct SessionTypedModelSheet: View {
                 return
             }
             Task {
-                let applied = await model.setModes(key, model: id)
-                if applied, let keptEffort {
-                    await model.setModes(key, effort: keptEffort)
+                if session?.canEditStoppedClaudeModel == true {
+                    _ = await model.setModes(key, effort: keptEffort, model: id)
+                } else {
+                    let applied = await model.setModes(key, model: id)
+                    if applied, let keptEffort {
+                        await model.setModes(key, effort: keptEffort)
+                    }
                 }
             }
         }
@@ -1209,14 +1301,17 @@ struct MenuChoice<Content: View>: View {
 struct HeaderModeButton: View, Equatable {
     var session: Session
     var changing = false
+    /// Optional page-level override (for stopped sessions whose host computer or manager is offline).
+    var allowSwitch: Bool? = nil
     var pick: (String) -> Void
 
     /// The header re-evaluates on every hub push for its session (its rev, activity, tokens…); the button only when what
     /// it draws or offers changes. `pick` is the page's `requestMode`, which reads the session when it runs.
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.changing == b.changing && a.session.agent == b.session.agent
+        a.changing == b.changing && a.allowSwitch == b.allowSwitch && a.session.agent == b.session.agent
             && a.session.permissionMode == b.session.permissionMode
             && a.session.canChangeModes == b.session.canChangeModes && a.session.bypassAvailable == b.session.bypassAvailable
+            && a.session.canEditStoppedClaudeModes == b.session.canEditStoppedClaudeModes
             && a.session.assistant == b.session.assistant && a.session.status.isLive == b.session.status.isLive
             && a.session.bypassPending == b.session.bypassPending
             && SessionModes.bypassRestarts(a.session) == SessionModes.bypassRestarts(b.session)
@@ -1226,47 +1321,85 @@ struct HeaderModeButton: View, Equatable {
     /// The capsule is as tall as the row's tabs; its 44 pt target overhangs the row by this much above and below.
     static let overhang = (Theme.Size.tapTarget - Theme.Size.wellS) / 2
 
-    var body: some View {
-        #if DEBUG || PERF_SIGNPOST
-        let _ = PerfTrace.body("HeaderModeButton")
-        #endif
+    private struct Presentation {
+        var mode: String?
+        var words: String
+        var switchable: Bool
+        var header: String
+        var hint: String
+        var tooltip: String
+    }
+
+    private func presentation() -> Presentation {
         // A session that lists its own modes (#8261) has those two rows alone, one of them always on: no mode reported is
         // its own approval, drawn as a mode not known (`headerLook(session:)`).
         let mode = SessionModes.current(session)
         let words = SessionModes.modeHeading(session: session)
-        let switchable = SessionModes.switchable(session)
+        let switchable = allowSwitch ?? SessionModes.switchable(session)
         // A restart into Allow Everything waits for the turn to end (#6513): the capsule keeps the mode it runs in, and
         // the menu's title, VoiceOver and the pointer's tooltip say the restart is coming.
         let pending = SessionModes.pending(session)
-        Menu {
-            // "Permission Mode: …" heads the list, as on the web and Android. The modes are switches, the current one on:
-            // an iOS menu draws no section header over an inline picker's options, whether the section is around the
-            // picker or inside it (docs/lessons/ios.md), and does over switches (the composer's ultracode section).
-            Section {
-                ForEach(SessionModes.menuOptions(session)) { o in
-                    MenuChoice(id: o.id, selected: mode, reselect: session.bypassPending, pick: pick) {
-                        Label { Text(o.title); Text(o.detail) } icon: { ThemedIcon(o.symbol) }
-                    }
-                }
-                .disabled(!switchable)
-                // Allow Everything where this agent cannot take it while it runs: there, and why under it (a menu draws
-                // no footers; it keeps an item's second `Text`, not a `Label`'s).
-                if let o = SessionModes.bypassUnavailable(session) {
-                    Button {} label: { Text(o.title); Text(o.detail); Theme.Icon.image(o.symbol) }.disabled(true)
-                }
-            } header: {
-                // Why nothing can be picked goes under the title: words, not a grayed item.
-                Text([words, !switchable && !session.status.isLive ? StateName.notRunning.text : nil, pending].compactMap { $0 }.joined(separator: "\n"))
+        let nextStart: String? = switchable && session.canEditStoppedClaudeModes ? SessionModes.nextStartNote : nil
+        let detailNote = pending ?? nextStart
+        var headerLines = [words]
+        if !switchable && !session.status.isLive { headerLines.append(StateName.notRunning.text) }
+        if let nextStart { headerLines.append(nextStart) }
+        if let pending { headerLines.append(pending) }
+        let tooltip = detailNote.map { words + "\n" + $0 } ?? words
+        return Presentation(
+            mode: mode,
+            words: words,
+            switchable: switchable,
+            header: headerLines.joined(separator: "\n"),
+            hint: detailNote ?? "",
+            tooltip: tooltip
+        )
+    }
+
+    @ViewBuilder
+    private func modeMenuChoices(mode: String?, switchable: Bool) -> some View {
+        ForEach(SessionModes.menuOptions(session)) { o in
+            MenuChoice(id: o.id, selected: mode, reselect: session.bypassPending, pick: pick) {
+                Label { Text(o.title); Text(o.detail) } icon: { ThemedIcon(o.symbol) }
             }
+        }
+        .disabled(!switchable)
+    }
+
+    @ViewBuilder
+    private func modeMenuContent(mode: String?, switchable: Bool, header: String) -> some View {
+        // "Permission Mode: …" heads the list, as on the web and Android. The modes are switches, the current one on:
+        // an iOS menu draws no section header over an inline picker's options, whether the section is around the
+        // picker or inside it (docs/lessons/ios.md), and does over switches (the composer's ultracode section).
+        Section {
+            modeMenuChoices(mode: mode, switchable: switchable)
+            // Allow Everything where this agent cannot take it while it runs: there, and why under it (a menu draws
+            // no footers; it keeps an item's second `Text`, not a `Label`'s).
+            if let o = SessionModes.bypassUnavailable(session) {
+                Button {} label: { Text(o.title); Text(o.detail); Theme.Icon.image(o.symbol) }.disabled(true)
+            }
+        } header: {
+            // Why nothing can be picked goes under the title: words, not a grayed item.
+            Text(header)
+        }
+    }
+
+    var body: some View {
+        #if DEBUG || PERF_SIGNPOST
+        let _ = PerfTrace.body("HeaderModeButton")
+        #endif
+        let ui = presentation()
+        Menu {
+            modeMenuContent(mode: ui.mode, switchable: ui.switchable, header: ui.header)
         } label: {
             HeaderModeCapsule(look: SessionModes.headerLook(session: session), changing: changing)
         }
         .labelOnlyMenu()
         .disabled(changing)
-        .accessibilityLabel(words)
-        .accessibilityHint(pending ?? "")
+        .accessibilityLabel(ui.words)
+        .accessibilityHint(ui.hint)
         .accessibilityIdentifier("chat.permissionMode")
-        .help(pending.map { words + "\n" + $0 } ?? words)
+        .help(ui.tooltip)
         .padding(.vertical, -Self.overhang)
     }
 }

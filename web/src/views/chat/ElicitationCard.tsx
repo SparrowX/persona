@@ -139,7 +139,7 @@ function ElicitationField({ field: f, value, error, onChange }: { field: Field; 
   const label = f.required ? t("chat-interactions.field_required", { title: f.title }) : t("chat-interactions.field_optional", { title: f.title });
   return (
     <div role={text ? undefined : "group"} aria-labelledby={text ? undefined : `${id}-label`} className="flex flex-col gap-1">
-      <label id={`${id}-label`} htmlFor={text ? id : undefined} className="text-tree-row font-medium text-ink">{label}</label>
+      <label id={`${id}-label`} htmlFor={text ? id : undefined} className="text-tree-row font-medium [overflow-wrap:anywhere] text-ink">{label}</label>
       {f.description && <span className="text-label leading-snug [overflow-wrap:anywhere] text-ink-3">{cardLinkWords(f.description)}</span>}
       {f.type === "boolean" ? (
         <div className="flex gap-3">

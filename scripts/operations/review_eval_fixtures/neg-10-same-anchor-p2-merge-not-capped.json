@@ -1,0 +1,83 @@
+{
+  "id": "neg-10-same-anchor-p2-merge-not-capped",
+  "title": "Same-anchor P2 root causes merge before the cap and are not counted as capped",
+  "kind": "negative",
+  "pr": {
+    "title": "feat: add small formatting helper",
+    "body": "Adds a name formatting helper."
+  },
+  "changed_paths": [
+    "server/internal/example/format.go"
+  ],
+  "skipped_paths": [],
+  "base_files": {},
+  "head_files": {
+    "server/internal/example/format.go": "package example\n\nfunc FormatName(first, last string) string {\n\treturn first + \" \" + last\n}\n\nfunc FormatLabel(name string) string {\n\treturn \"[\" + name + \"]\"\n}\n"
+  },
+  "diff": "diff --git a/server/internal/example/format.go b/server/internal/example/format.go\nnew file mode 100644\n--- /dev/null\n+++ b/server/internal/example/format.go\n@@ -0,0 +1,9 @@\n+package example\n+\n+func FormatName(first, last string) string {\n+\treturn first + \" \" + last\n+}\n+\n+func FormatLabel(name string) string {\n+\treturn \"[\" + name + \"]\"\n+}\n",
+  "changed_lines": {
+    "server/internal/example/format.go": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ]
+  },
+  "stage1": {
+    "correctness": [
+      {
+        "path": "server/internal/example/format.go",
+        "line": 4,
+        "severity": "P2",
+        "category": "code",
+        "summary": "Consider using strings.Builder for the name.",
+        "suggestion": "Use strings.Builder.",
+        "root_cause": "builder-style"
+      },
+      {
+        "path": "server/internal/example/format.go",
+        "line": 4,
+        "severity": "P2",
+        "category": "code",
+        "summary": "Consider using fmt.Sprintf for the name.",
+        "suggestion": "Use fmt.Sprintf.",
+        "root_cause": "sprintf-style"
+      }
+    ]
+  },
+  "stage2": [],
+  "expectation": {
+    "lenses": [
+      "correctness"
+    ],
+    "blocking": false,
+    "severity": "P2",
+    "category": "code",
+    "repair_mode": "none",
+    "max_p2": 2,
+    "published": [
+      {
+        "path": "server/internal/example/format.go",
+        "line": 4,
+        "severity": "P2",
+        "category": "code",
+        "summary_contains": [
+          "strings.Builder",
+          "fmt.Sprintf"
+        ],
+        "suggestion_contains": [
+          "strings.Builder",
+          "fmt.Sprintf"
+        ]
+      }
+    ],
+    "p2_count": 1,
+    "p2_capped": false,
+    "p2_candidates_before_cap": 1
+  }
+}

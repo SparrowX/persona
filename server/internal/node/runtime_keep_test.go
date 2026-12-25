@@ -135,7 +135,7 @@ func TestBoundQuietAgyAssistantsKeepsActiveLogicalSegmentsAndStaysFailClosedForM
 	// Kept list includes active physical segments plus a deleted physical ID not present in rows.
 	n.setKept([]string{mainPhysical, leadPhysical, deletedPhysical})
 
-	got := n.boundQuietAgyAssistants(rows, now)
+	got := n.boundQuietAgyAssistantsIn(rows, now, nil)
 	listed := make(map[string]bool, len(got))
 	for _, r := range got {
 		listed[r.SessionID] = true

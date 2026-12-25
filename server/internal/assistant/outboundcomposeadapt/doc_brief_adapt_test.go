@@ -1,9 +1,12 @@
 package outboundcomposeadapt
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundreceipt"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
 	"github.com/nwverse/persona/server/internal/outboundhookwire"
@@ -475,4 +480,384 @@ func TestPass1HardeningDocLedgerPollutionPrivacyAndConcurrency(t *testing.T) {
 			t.Fatalf("reloaded latest write = (%v, rev=%q, ts=%v), want rev-7 at +800ns", ok, recDisk.Revision(), recDisk.LastWrittenAt())
 		}
 	})
+}
+
+func TestAudienceRegisterPropagationCoreAdaptAndPrepareControlledDoc(t *testing.T) {
+	// 1. core_adapt.buildEffectiveCoreIntent: non-engineer registers on env or intent are never
+	//    swallowed by default pack=RegisterEngineer, while RegisterExecutive always wins.
+	packEng := outboundcompose.BuildContextPack(
+		"draft", visiblewrite.PrivacyExternalShared, "", nil, nil, nil,
+		outboundcompose.WithContextAudienceRegister(visiblewrite.RegisterEngineer),
+	)
+	packExec := outboundcompose.BuildContextPack(
+		"draft", visiblewrite.PrivacyExternalShared, "", nil, nil, nil,
+		outboundcompose.WithContextAudienceRegister(visiblewrite.RegisterExecutive),
+	)
+	pol, _ := visiblewrite.LookupBuiltin("message_send")
+	for _, reg := range []visiblewrite.AudienceRegister{
+		visiblewrite.RegisterCrossTeam,
+		visiblewrite.RegisterGeneral,
+		visiblewrite.RegisterExternal,
+	} {
+		envReg := visiblewrite.NewEnvelope(pol, "Latency fell to 42ms under EXP_9.", visiblewrite.WithAudienceRegister(reg))
+		// Synthesized-draft path (no explicit req.intent).
+		builtNoIntent := buildEffectiveCoreIntent(AsyncPublishRequest{}, envReg, packEng)
+		if builtNoIntent.Recipient().Register() != reg {
+			t.Fatalf("buildEffectiveCoreIntent(no intent, env=%s, pack=engineer) = %s, want %s", reg, builtNoIntent.Recipient().Register(), reg)
+		}
+		// Explicit intent with unset register inherits env's non-engineer register over pack=engineer.
+		unsetIntent := outboundcompose.NewOutboundIntent(
+			outboundcompose.NewRecipientProfile(outboundcompose.AudienceIMDM, true, 1, visiblewrite.AudienceRegister{}, visiblewrite.PrivacyExternalShared, ""),
+			visiblewrite.PurposeInform,
+			outboundcompose.WithDisclosableFacts([]outboundcompose.DisclosableFact{
+				outboundcompose.NewDisclosableFact("Latency fell to 42ms.", visiblewrite.EpistemicObserved, "m"),
+			}),
+		)
+		builtUnset := buildEffectiveCoreIntent(AsyncPublishRequest{intent: &unsetIntent}, envReg, packEng)
+		if builtUnset.Recipient().Register() != reg {
+			t.Fatalf("buildEffectiveCoreIntent(unset intent, env=%s, pack=engineer) = %s, want %s", reg, builtUnset.Recipient().Register(), reg)
+		}
+		// Explicit intent with explicit non-engineer register propagates over pack=engineer,
+		// and preserves rec > env > pack tie-breaking.
+		explicitIntent := outboundcompose.NewOutboundIntent(
+			outboundcompose.NewRecipientProfile(outboundcompose.AudienceIMDM, true, 1, reg, visiblewrite.PrivacyExternalShared, ""),
+			visiblewrite.PurposeInform,
+			outboundcompose.WithDisclosableFacts([]outboundcompose.DisclosableFact{
+				outboundcompose.NewDisclosableFact("Latency fell to 42ms.", visiblewrite.EpistemicObserved, "m"),
+			}),
+		)
+		envEng := visiblewrite.NewEnvelope(pol, "Latency fell to 42ms under EXP_9.", visiblewrite.WithAudienceRegister(visiblewrite.RegisterEngineer))
+		builtExplicit := buildEffectiveCoreIntent(AsyncPublishRequest{intent: &explicitIntent}, envEng, packEng)
+		if builtExplicit.Recipient().Register() != reg {
+			t.Fatalf("buildEffectiveCoreIntent(explicit intent=%s, env=engineer, pack=engineer) = %s, want %s", reg, builtExplicit.Recipient().Register(), reg)
+		}
+		// Pack RegisterExecutive still takes highest priority.
+		builtExec := buildEffectiveCoreIntent(AsyncPublishRequest{intent: &unsetIntent}, envReg, packExec)
+		if builtExec.Recipient().Register() != visiblewrite.RegisterExecutive {
+			t.Fatalf("buildEffectiveCoreIntent(env=%s, pack=executive) = %s, want executive", reg, builtExec.Recipient().Register())
+		}
+	}
+	// Tie-break (rec > env > pack) within rank-2 registers.
+	envTieCT := visiblewrite.NewEnvelope(pol, "Latency fell to 42ms.", visiblewrite.WithAudienceRegister(visiblewrite.RegisterCrossTeam))
+	packTieGen := outboundcompose.BuildContextPack("draft", visiblewrite.PrivacyExternalShared, "", nil, nil, nil,
+		outboundcompose.WithContextAudienceRegister(visiblewrite.RegisterGeneral))
+	intentTieExt := outboundcompose.NewOutboundIntent(
+		outboundcompose.NewRecipientProfile(outboundcompose.AudienceIMDM, true, 1, visiblewrite.RegisterExternal, visiblewrite.PrivacyExternalShared, ""),
+		visiblewrite.PurposeInform,
+		outboundcompose.WithDisclosableFacts([]outboundcompose.DisclosableFact{
+			outboundcompose.NewDisclosableFact("Latency fell to 42ms.", visiblewrite.EpistemicObserved, "m"),
+		}),
+	)
+	if got := buildEffectiveCoreIntent(AsyncPublishRequest{intent: &intentTieExt}, envTieCT, packTieGen).Recipient().Register(); got != visiblewrite.RegisterExternal {
+		t.Fatalf("buildEffectiveCoreIntent tie-break(rec=external, env=cross_team, pack=general) = %s, want external", got)
+	}
+
+	// Monotonic DocBriefRequest.AudienceRegister(): combining req + intent merges monotonically.
+	intentExec := outboundcompose.NewOutboundIntent(
+		outboundcompose.NewRecipientProfile(outboundcompose.AudienceDoc, true, 0, visiblewrite.RegisterExecutive, visiblewrite.PrivacyExternalShared, ""),
+		visiblewrite.PurposeReview,
+		outboundcompose.WithDisclosableFacts([]outboundcompose.DisclosableFact{
+			outboundcompose.NewDisclosableFact("Latency fell to 42ms.", visiblewrite.EpistemicObserved, "m"),
+		}),
+	)
+	if got := NewDocBriefRequest("m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, "",
+		WithDocBriefAudienceRegister(visiblewrite.RegisterEngineer), WithDocBriefIntent(intentExec)).AudienceRegister(); got != visiblewrite.RegisterExecutive {
+		t.Fatalf("DocBriefRequest.AudienceRegister(req=engineer, intent=executive) = %s, want executive", got)
+	}
+	intentCT := outboundcompose.NewOutboundIntent(
+		outboundcompose.NewRecipientProfile(outboundcompose.AudienceDoc, true, 0, visiblewrite.RegisterCrossTeam, visiblewrite.PrivacyExternalShared, ""),
+		visiblewrite.PurposeReview,
+		outboundcompose.WithDisclosableFacts([]outboundcompose.DisclosableFact{
+			outboundcompose.NewDisclosableFact("Latency fell to 42ms.", visiblewrite.EpistemicObserved, "m"),
+		}),
+	)
+	if got := NewDocBriefRequest("m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, "",
+		WithDocBriefAudienceRegister(visiblewrite.RegisterEngineer), WithDocBriefIntent(intentCT)).AudienceRegister(); got != visiblewrite.RegisterCrossTeam {
+		t.Fatalf("DocBriefRequest.AudienceRegister(req=engineer, intent=cross_team) = %s, want cross_team", got)
+	}
+	if got := NewDocBriefRequest("m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, "",
+		WithDocBriefAudienceRegister(visiblewrite.RegisterCrossTeam), WithDocBriefIntent(intentTieExt)).AudienceRegister(); got != visiblewrite.RegisterExternal {
+		t.Fatalf("DocBriefRequest.AudienceRegister(req=cross_team, intent=external) = %s, want external", got)
+	}
+
+	// 2. PrepareControlledDoc + HTTP HandleDocBriefPrepare + MCP CallDocPrepareTool propagate
+	//    cross_team / general / external into CoreCompose prompt JSON and Airlock.
+	for _, reg := range []visiblewrite.AudienceRegister{
+		visiblewrite.RegisterCrossTeam,
+		visiblewrite.RegisterGeneral,
+		visiblewrite.RegisterExternal,
+	} {
+		t.Run("doc_tier_"+reg.String(), func(t *testing.T) {
+			var capturedRegister string
+			comp := New(
+				&docBriefStubHost{stubHost: newStubHost(t), docBriefMode: outboundcompose.ModeEnforce},
+				WithCompleter(&funcCompleter{fn: func(_ context.Context, req outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+					var p struct {
+						Recipient struct {
+							Register string `json:"register"`
+						} `json:"recipient"`
+					}
+					if err := json.Unmarshal([]byte(req.UserPrompt()), &p); err != nil {
+						t.Errorf("unmarshal prompt: %v", err)
+					}
+					capturedRegister = p.Recipient.Register
+					return outboundcompose.NewCompletionResponse(
+						`{"text":"## Outcome\n\nLatency dropped to 42ms and reliability reached 99.2%.","pre_send_warnings":["Confirm denominator before launch"]}`,
+						false, "tier-m", 60, 25,
+					), nil
+				}}),
+			)
+
+			// (a) Direct Go caller via WithDocBriefIntent (without redundant WithDocBriefAudienceRegister).
+			intent := outboundcompose.NewOutboundIntent(
+				outboundcompose.NewRecipientProfile(outboundcompose.AudienceDoc, true, 0, reg, visiblewrite.PrivacyExternalShared, ""),
+				visiblewrite.PurposeReview,
+				outboundcompose.WithDisclosableFacts([]outboundcompose.DisclosableFact{
+					outboundcompose.NewDisclosableFact("Latency dropped to 42ms and reliability reached 99.2% under EXP_42_STEP_A.", visiblewrite.EpistemicObserved, "metrics"),
+				}),
+			)
+			goReq := NewDocBriefRequest("m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, "", WithDocBriefIntent(intent))
+			if goReq.AudienceRegister() != reg {
+				t.Fatalf("DocBriefRequest.AudienceRegister() = %s, want %s", goReq.AudienceRegister(), reg)
+			}
+			goRes := comp.PrepareControlledDoc(context.Background(), goReq)
+			if !goRes.Applied() || capturedRegister != reg.String() {
+				t.Fatalf("PrepareControlledDoc(%s): applied=%v capturedRegister=%q", reg, goRes.Applied(), capturedRegister)
+			}
+
+			// (b) HTTP POST /api/v1/assistant/outbound/doc-brief (explicit structured intent).
+			capturedRegister = ""
+			httpBody, _ := json.Marshal(assistantwire.OutboundDocBriefRequest{
+				Title:            "Q4 Plan",
+				Purpose:          "review",
+				Operation:        "new",
+				AudienceRegister: reg.String(),
+				Intent: &assistantwire.OutboundDocIntent{
+					Purpose:          assistantwire.OutboundDocIntentPurposeReview,
+					RequestedAction:  "Please review the rollout schedule.",
+					DisclosableFacts: []string{"Latency dropped to 42ms and reliability reached 99.2% under EXP_42_STEP_A."},
+				},
+			})
+			httpReq := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/outbound/doc-brief", bytes.NewReader(httpBody))
+			rec := httptest.NewRecorder()
+			comp.HandleDocBriefPrepare(rec, httpReq)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("HTTP %s status=%d body=%s", reg, rec.Code, rec.Body.String())
+			}
+			var httpResp assistantwire.OutboundDocBriefResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &httpResp); err != nil {
+				t.Fatalf("decode HTTP response: %v", err)
+			}
+			if !httpResp.Applied || httpResp.AudienceRegister != reg.String() || capturedRegister != reg.String() {
+				t.Fatalf("HTTP %s: applied=%v respReg=%q captured=%q", reg, httpResp.Applied, httpResp.AudienceRegister, capturedRegister)
+			}
+
+			// (c) HTTP raw-body proposal_review path without explicit Intent also propagates reg.
+			capturedRegister = ""
+			rawPropBody, _ := json.Marshal(assistantwire.OutboundDocBriefRequest{
+				Title:            "Q4 Proposal",
+				RawBody:          adaptProposalBody + "\r\n## Metrics\r\nLatency dropped to 42ms and reliability reached 99.2% under EXP_42_STEP_A.\r\n",
+				Purpose:          "proposal_review",
+				Operation:        "new",
+				AudienceRegister: reg.String(),
+			})
+			httpRawReq := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/outbound/doc-brief", bytes.NewReader(rawPropBody))
+			recRaw := httptest.NewRecorder()
+			comp.HandleDocBriefPrepare(recRaw, httpRawReq)
+			if recRaw.Code != http.StatusOK {
+				t.Fatalf("HTTP raw %s status=%d body=%s", reg, recRaw.Code, recRaw.Body.String())
+			}
+			var httpRawResp assistantwire.OutboundDocBriefResponse
+			if err := json.Unmarshal(recRaw.Body.Bytes(), &httpRawResp); err != nil {
+				t.Fatalf("decode HTTP raw response: %v", err)
+			}
+			if !httpRawResp.Applied || httpRawResp.AudienceRegister != reg.String() || capturedRegister != reg.String() {
+				t.Fatalf("HTTP raw %s: applied=%v respReg=%q captured=%q", reg, httpRawResp.Applied, httpRawResp.AudienceRegister, capturedRegister)
+			}
+
+			// (d) MCP outbound_doc_prepare tool.
+			capturedRegister = ""
+			mcpRes := comp.CallDocPrepareTool(context.Background(), "m1", "s1", httpBody)
+			if mcpRes.IsError || len(mcpRes.Content) == 0 {
+				t.Fatalf("MCP %s returned error/empty: %+v", reg, mcpRes)
+			}
+			var mcpResp struct {
+				Applied          bool   `json:"applied"`
+				AudienceRegister string `json:"audience_register"`
+			}
+			if err := json.Unmarshal([]byte(mcpRes.Content[0].Text), &mcpResp); err != nil {
+				t.Fatalf("decode MCP response: %v", err)
+			}
+			if !mcpResp.Applied || mcpResp.AudienceRegister != reg.String() || capturedRegister != reg.String() {
+				t.Fatalf("MCP %s: applied=%v respReg=%q captured=%q", reg, mcpResp.Applied, mcpResp.AudienceRegister, capturedRegister)
+			}
+		})
+	}
+
+	// 3. Explicit audience_register="engineer" fails closed when candidate omits EXP_42_STEP_A,
+	//    pack=executive (Leadership chatTitle) promotes cross_team -> executive, and invalid
+	//    audience_register="bogus" is rejected with HTTP 400 / MCP error.
+	t.Run("engineer_fail_closed_pack_exec_and_invalid_register", func(t *testing.T) {
+		var capturedRegister string
+		comp := New(
+			&docBriefStubHost{stubHost: newStubHost(t), docBriefMode: outboundcompose.ModeEnforce},
+			WithCompleter(&funcCompleter{fn: func(_ context.Context, req outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+				var p struct {
+					Recipient struct {
+						Register string `json:"register"`
+					} `json:"recipient"`
+				}
+				_ = json.Unmarshal([]byte(req.UserPrompt()), &p)
+				capturedRegister = p.Recipient.Register
+				return outboundcompose.NewCompletionResponse(
+					`{"text":"## Outcome\n\nLatency dropped to 42ms and reliability reached 99.2%."}`,
+					false, "tier-m", 60, 25,
+				), nil
+			}}),
+		)
+
+		// (a) Explicit engineer omits EXP_42_STEP_A -> Airlock rejects (applied=false).
+		engBody, _ := json.Marshal(assistantwire.OutboundDocBriefRequest{
+			Title:            "Engineering Postmortem",
+			Purpose:          "review",
+			Operation:        "new",
+			AudienceRegister: "engineer",
+			Intent: &assistantwire.OutboundDocIntent{
+				Purpose:          assistantwire.OutboundDocIntentPurposeReview,
+				RequestedAction:  "Verify patch.",
+				DisclosableFacts: []string{"Latency dropped to 42ms and reliability reached 99.2% under EXP_42_STEP_A."},
+			},
+		})
+		recEng := httptest.NewRecorder()
+		comp.HandleDocBriefPrepare(recEng, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/outbound/doc-brief", bytes.NewReader(engBody)))
+		if recEng.Code != http.StatusOK {
+			t.Fatalf("HTTP engineer status=%d body=%s", recEng.Code, recEng.Body.String())
+		}
+		var engResp assistantwire.OutboundDocBriefResponse
+		_ = json.Unmarshal(recEng.Body.Bytes(), &engResp)
+		if engResp.Applied || engResp.AudienceRegister != "engineer" || capturedRegister != "engineer" {
+			t.Fatalf("engineer omitting EXP_42_STEP_A must fail closed: applied=%v respReg=%q captured=%q", engResp.Applied, engResp.AudienceRegister, capturedRegister)
+		}
+
+		// (b) pack=executive (via Q2 Leadership Sync chatTitle) promotes cross_team -> executive in CoreCompose.
+		capturedRegister = ""
+		execPromoteBody, _ := json.Marshal(assistantwire.OutboundDocBriefRequest{
+			Title:            "Q4 Plan",
+			ChatTitle:        "Q2 Leadership Sync",
+			Purpose:          "review",
+			Operation:        "new",
+			AudienceRegister: "cross_team",
+			Intent: &assistantwire.OutboundDocIntent{
+				Purpose:          assistantwire.OutboundDocIntentPurposeReview,
+				RequestedAction:  "Approve schedule.",
+				DisclosableFacts: []string{"Latency dropped to 42ms and reliability reached 99.2% under EXP_42_STEP_A."},
+			},
+		})
+		recExec := httptest.NewRecorder()
+		comp.HandleDocBriefPrepare(recExec, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/outbound/doc-brief", bytes.NewReader(execPromoteBody)))
+		if recExec.Code != http.StatusOK {
+			t.Fatalf("HTTP exec-promote status=%d body=%s", recExec.Code, recExec.Body.String())
+		}
+		var execResp assistantwire.OutboundDocBriefResponse
+		_ = json.Unmarshal(recExec.Body.Bytes(), &execResp)
+		if !execResp.Applied || capturedRegister != "executive" {
+			t.Fatalf("pack=executive promotion failed: applied=%v captured=%q", execResp.Applied, capturedRegister)
+		}
+
+		// (c) Invalid audience_register="bogus" rejected by BOTH HTTP (400) and MCP (IsError).
+		bogusBody, _ := json.Marshal(assistantwire.OutboundDocBriefRequest{
+			Title:            "Bad Register",
+			RawBody:          "Body text.",
+			AudienceRegister: "bogus",
+		})
+		recBogus := httptest.NewRecorder()
+		comp.HandleDocBriefPrepare(recBogus, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/outbound/doc-brief", bytes.NewReader(bogusBody)))
+		if recBogus.Code != http.StatusBadRequest {
+			t.Fatalf("HTTP bogus audience_register status=%d, want 400", recBogus.Code)
+		}
+		if mcpBogus := comp.CallDocPrepareTool(context.Background(), "m1", "s1", bogusBody); !mcpBogus.IsError {
+			t.Fatalf("MCP bogus audience_register must return IsError, got %+v", mcpBogus)
+		}
+	})
+}
+
+func TestHookEnforceAudienceFailClosedAndMergedAlignment(t *testing.T) {
+	// Zero/invalid register and RegisterEngineer MUST fail closed to AudienceEngineer.
+	if got := hookEnforceAudience(visiblewrite.AudienceRegister{}); got != outboundhookwire.AudienceEngineer {
+		t.Fatalf("hookEnforceAudience(zero) = %q, want engineer", got)
+	}
+	if got := hookEnforceAudience(visiblewrite.RegisterEngineer); got != outboundhookwire.AudienceEngineer {
+		t.Fatalf("hookEnforceAudience(engineer) = %q, want engineer", got)
+	}
+	for _, reg := range []visiblewrite.AudienceRegister{
+		visiblewrite.RegisterExecutive,
+		visiblewrite.RegisterCrossTeam,
+		visiblewrite.RegisterGeneral,
+		visiblewrite.RegisterExternal,
+	} {
+		if got := hookEnforceAudience(reg); got != outboundhookwire.AudienceExecutive {
+			t.Fatalf("hookEnforceAudience(%s) = %q, want executive", reg, got)
+		}
+	}
+
+	// buildMessageEnforceRequest aligns Audience with MergeAudienceRegister(env, pack).
+	pol, _ := visiblewrite.LookupBuiltin("message_send")
+	envCT := visiblewrite.NewEnvelope(pol, "Latency fell to 42ms.", visiblewrite.WithAudienceRegister(visiblewrite.RegisterCrossTeam))
+	envEng := visiblewrite.NewEnvelope(pol, "Latency fell to 42ms.", visiblewrite.WithAudienceRegister(visiblewrite.RegisterEngineer))
+	packEng := outboundcompose.BuildContextPack("draft", visiblewrite.PrivacyExternalShared, "", nil, nil, nil,
+		outboundcompose.WithContextAudienceRegister(visiblewrite.RegisterEngineer))
+	packCT := outboundcompose.BuildContextPack("draft", visiblewrite.PrivacyExternalShared, "", nil, nil, nil,
+		outboundcompose.WithContextAudienceRegister(visiblewrite.RegisterCrossTeam))
+
+	if got := buildMessageEnforceRequest(envCT, visiblewrite.PrepareEnvelope(envCT), packEng).Audience; got != outboundhookwire.AudienceExecutive {
+		t.Fatalf("buildMessageEnforceRequest(env=cross_team, pack=engineer) = %q, want executive", got)
+	}
+	if got := buildMessageEnforceRequest(envEng, visiblewrite.PrepareEnvelope(envEng), packCT).Audience; got != outboundhookwire.AudienceExecutive {
+		t.Fatalf("buildMessageEnforceRequest(env=engineer, pack=cross_team) = %q, want executive", got)
+	}
+	if got := buildMessageEnforceRequest(envEng, visiblewrite.PrepareEnvelope(envEng), packEng).Audience; got != outboundhookwire.AudienceEngineer {
+		t.Fatalf("buildMessageEnforceRequest(env=engineer, pack=engineer) = %q, want engineer", got)
+	}
+	if got := buildMessageEnforceRequest(visiblewrite.Envelope{}, visiblewrite.PreparedWrite{}, outboundcompose.ContextPack{}).Audience; got != outboundhookwire.AudienceEngineer {
+		t.Fatalf("buildMessageEnforceRequest(zero, zero) = %q, want engineer", got)
+	}
+
+	// composeDocBriefViaHook aligns Audience with MergeAudienceRegister(env, pack):
+	// engineer env + executive pack (Leadership chatTitle) sends AudienceExecutive to provider.
+	hook := &docBriefHookFixture{text: adaptValidBrief}
+	src := &hookShadowSource{}
+	src.set(hook.provider())
+	comp := New(&docBriefStubHost{stubHost: newStubHost(t), docBriefMode: outboundcompose.ModeEnforce},
+		WithHookProviders(src), WithLegacyHookFallbackForTest())
+	docReq := NewDocBriefRequest("m1", "s1", visiblewrite.PurposeProposalReview, outboundcompose.DocOpNew, adaptProposalBody,
+		WithDocBriefAudienceRegister(visiblewrite.RegisterEngineer),
+		WithDocBriefChatTarget("", "", "Q2 Leadership Sync"),
+		WithDocBriefAsk("Approve schedule"),
+	)
+	res := comp.RunProposalDecisionBrief(context.Background(), docReq)
+	if !res.Inserted() || hook.lastRequest().Audience != outboundhookwire.AudienceExecutive {
+		t.Fatalf("composeDocBriefViaHook(env=engineer, pack=executive): inserted=%v audience=%q", res.Inserted(), hook.lastRequest().Audience)
+	}
+}
+
+func TestAttachReadbackEmptyFinalDocNeverSettlesPlatformSent(t *testing.T) {
+	comp := New(&docBriefStubHost{stubHost: newStubHost(t), docBriefMode: outboundcompose.ModeEnforce})
+	actionID := comp.BeginMessageSendIngress()
+	comp.ActionLedger().UpdateEligibility(actionID, "doc", "main", outboundreceipt.AudienceExternalHuman, true, outboundreceipt.EligibilityEligible)
+
+	// Phase-2 pure readback with empty rawBody (finalDoc == "") and non-empty writtenContent
+	// MUST NOT settle PlatformSent onto ActionLedger with an empty approvedHash.
+	res := comp.PrepareControlledDoc(context.Background(), NewDocBriefRequest(
+		"m1", "s1", visiblewrite.PurposeInform, outboundcompose.DocOpNew, "",
+		WithDocBriefActionID(actionID),
+		WithDocBriefWrittenContent("## Remote Doc\nBody text.", "markdown"),
+	))
+	_ = res
+	rec, ok := comp.ActionLedger().Get(actionID)
+	if !ok {
+		t.Fatalf("expected ActionReceipt for %s", actionID)
+	}
+	if rec.PlatformOutcome() == outboundreceipt.PlatformSent {
+		t.Fatalf("empty finalDoc readback must not settle PlatformSent onto ActionLedger: rec=%+v", rec)
+	}
 }

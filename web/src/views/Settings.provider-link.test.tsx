@@ -35,7 +35,7 @@ const LIST = vi.hoisted(() => ({ launchers: [] as { name: string }[] }));
 vi.mock("../lib/api", async (original) => ({
   ...(await original<typeof import("../lib/api")>()),
   api: (path: string) => {
-    if (path === "/launchers") return Promise.resolve({ launchers: LIST.launchers });
+    if (path.split("?")[0] === "/launchers") return Promise.resolve({ launchers: LIST.launchers });
     const one = LIST.launchers.find((l) => path === `/launchers/${l.name}`);
     return Promise.resolve(one ? { launcher: one } : {});
   },

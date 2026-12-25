@@ -17,15 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// ---- a message to the bot ----
-
-// FeishuMessage is feishu.message: the owner's message in the bot's private chat (the hub checked who it is from),
-// taken once and handled in the background, one at a time in the order they came (feishuTurn).
-//
-// Handled each on its own, a message slower to get through (its reaction, a picture to download, a quote to read)
-// was overtaken by the next one. The later message went into the conversation first, and the one answer covering
-// both went under the earlier message. A message right after "/new …" could also read the target before the new
-// conversation was set, and start one more.
+// FeishuMessage handles feishu.message in arrival order (feishuTurn) so replies and commands stay ordered.
 func (s core) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 	var ev botcard.MessageEvent
 	if err := json.Unmarshal(p.Event, &ev); err != nil {
@@ -85,7 +77,7 @@ func (s core) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 			s.feishuRead(ev, st) // the owner's "@bot /read …" from a group (read.go)
 			return
 		}
-		s.feishuMessageWithTopLevel(ev, st, p.Action, p.From == FeishuFromGroupMention)
+		s.feishuMessageOpt(ev, st, p.Action, p.From == FeishuFromGroupMention, p.From == assistantwire.FeishuFromTopicAnswer)
 	})
 	return nil
 }
@@ -114,10 +106,10 @@ func (s core) handleInTurn(turn *feishuTurn, handle func()) {
 }
 
 func (s core) feishuMessage(ev botcard.MessageEvent, st FeishuStatus, action string) {
-	s.feishuMessageWithTopLevel(ev, st, action, false)
+	s.feishuMessageOpt(ev, st, action, false, false)
 }
 
-func (s core) feishuMessageWithTopLevel(ev botcard.MessageEvent, st FeishuStatus, action string, allowTopLevel bool) {
+func (s core) feishuMessageOpt(ev botcard.MessageEvent, st FeishuStatus, action string, allowTopLevel, answerOnly bool) {
 	ctx, cancel := s.inboundCtx(ev.Message.MessageID)
 	defer cancel()
 	msg := ev.Message
@@ -134,8 +126,11 @@ func (s core) feishuMessageWithTopLevel(ev botcard.MessageEvent, st FeishuStatus
 	}
 	if msg.ChatType != "p2p" {
 		// Group messages route by topic, independently of private chat commands, cards and the current target.
-		s.threadMessage(ctx, ev, st, content, allowTopLevel)
+		s.threadMessage(ctx, ev, st, content, action, allowTopLevel, answerOnly)
 		return
+	}
+	if answerOnly {
+		return // FeishuFromTopicAnswer is strictly for group topic replies
 	}
 	if content.Forward && !s.forwardAlone(msg.MessageID) {
 		return
@@ -193,17 +188,12 @@ func (s core) feishuMessageWithTopLevel(ev botcard.MessageEvent, st FeishuStatus
 	}
 }
 
-const (
-	botImagesMax = 4
-)
+const botImagesMax = 4
 
-// botSend passes a message on to its target and starts the run that answers it.
 func (s core) botSend(ctx context.Context, ev *botcard.MessageEvent, content botcard.Content, t botTarget) error {
 	return s.botSendIn(ctx, ev, content, t, nil)
 }
 
-// botSendIn is botSend for a message said in a topic. It imports no quotes or forwards from that group,
-// and the run's progress, answer and notes go back into that thread (runTo).
 func (s core) botSendIn(ctx context.Context, ev *botcard.MessageEvent, content botcard.Content, t botTarget, topic *feishuTopic) error {
 	rt, err := s.resolveBotTarget(ctx, t)
 	if err != nil {

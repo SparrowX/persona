@@ -2,6 +2,7 @@
 // every Agent it holds, folded or not. Only inside the block (SidebarOrderScope, which the block provides): the same
 // trees drawn elsewhere note nothing. No box: a hidden mark, as WindowedRows' parts have, so no gap or rule moves.
 import { createContext, useContext, useLayoutEffect, useMemo, useRef } from "react";
+import { sessionRowKey } from "../lib/child-sessions";
 import { dropMark, noteMark } from "../lib/sidebar-order";
 import type { Session } from "../lib/types";
 
@@ -16,7 +17,7 @@ export function SidebarOrderMark(props: { title?: string; sessions?: readonly Se
 
 function Mark({ title = "", sessions = NONE }: { title?: string; sessions?: readonly Session[] }) {
   const el = useRef<HTMLSpanElement>(null);
-  const keys = useMemo(() => sessions.map((s) => `${s.machine_id}/${s.session_id}`), [sessions]);
+  const keys = useMemo(() => sessions.map((s) => sessionRowKey(s.machine_id, s.session_id, "")), [sessions]);
   useLayoutEffect(() => {
     if (el.current) noteMark(el.current, title, keys);
   }, [title, keys]);

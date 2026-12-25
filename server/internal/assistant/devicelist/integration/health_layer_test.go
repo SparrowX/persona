@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/healthhost"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Health is opt-in since #38778, and the Health space refuses without the module's layer. These tests resolve Health
@@ -27,6 +28,10 @@ func (noopHealthLayer) StrengthAtlasChanged(context.Context)                    
 func (noopHealthLayer) Routes(func(pattern string, fn http.HandlerFunc))          {}
 func (noopHealthLayer) Tool(context.Context, healthhost.ToolCall) (string, error) { return "", nil }
 func (noopHealthLayer) ReminderLoop(context.Context)                              {}
+func (noopHealthLayer) OfflineCacheFallback(context.Context, assistantwire.HealthOfflineFallbackRequest) (proto.ToolResult, bool) {
+	return proto.ToolResult{}, false
+}
+func (noopHealthLayer) CredentialRevoked(context.Context, string) {}
 
 func init() {
 	healthhost.Provide(healthhost.ModuleID, func(healthhost.Host) healthhost.Layer { return noopHealthLayer{} })

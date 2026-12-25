@@ -142,12 +142,14 @@ func TestCodexGoalWakeRetriesTransientFailureAndStopsAtThree(t *testing.T) {
 }
 
 func TestTaskReviewParkPausesAndAgentWakeResumesGoal(t *testing.T) {
-	s, _, task := newSupervisedService(t)
+	d := &goalSyncDevices{}
+	s, _, task := newSupervisedServiceWithOpts(t, nil, Options{Devices: d})
 	a := task.Agents[0]
 	machine, session := a.MachineID, a.SessionID
 	row := proto.Session{SessionID: session, Agent: "codex", Status: proto.StatusIdle, Goal: &proto.GoalInfo{Status: proto.GoalActive}}
-	s.devs = &goalSyncDevices{sessions: map[string]proto.Session{session: row}}
-	d := s.devs.(*goalSyncDevices)
+	d.mu.Lock()
+	d.sessions = map[string]proto.Session{session: row}
+	d.mu.Unlock()
 	s.goalSyncReportFailure = func(Todo, SessionRef, string) {}
 	if _, err := reviewErr(s, task.ID, waitingPark()); err != nil {
 		t.Fatal(err)
@@ -340,10 +342,12 @@ func TestCodexGoalSyncPausesSharedSessionOnlyWhenEveryTaskWaits(t *testing.T) {
 // the live goal even when the cached row is active and no park is remembered, without a wait's terminal check (#33849).
 func TestGoalWakeBeforeSendPausedGoalNote(t *testing.T) {
 	for i, tc := range [][3]string{{proto.GoalPaused, "", "kept"}, {proto.GoalPaused, "", ""}, {proto.GoalActive, proto.GoalPaused, "kept"}, {proto.GoalActive, "", ""}} {
-		s, _, task := newSupervisedService(t)
+		d := &goalSyncDevices{Node: codexgoaltest.Node{Unchanged: tc[2] != "", LiveGoal: assistantwire.GoalSyncStatus(tc[1])}}
+		s, _, task := newSupervisedServiceWithOpts(t, nil, Options{Devices: d})
 		a := task.Agents[0]
-		d := &goalSyncDevices{Node: codexgoaltest.Node{Unchanged: tc[2] != "", LiveGoal: assistantwire.GoalSyncStatus(tc[1])}, sessions: map[string]proto.Session{a.SessionID: {SessionID: a.SessionID, Agent: "codex", Goal: &proto.GoalInfo{Status: tc[0]}}}}
-		s.devs = d
+		d.mu.Lock()
+		d.sessions = map[string]proto.Session{a.SessionID: {SessionID: a.SessionID, Agent: "codex", Goal: &proto.GoalInfo{Status: tc[0]}}}
+		d.mu.Unlock()
 		p := map[string]any{"session_id": a.SessionID, "text": "wake"}
 		err := s.goalWakeBeforeSend(context.Background(), a.MachineID, DeviceSessionSend, p)
 		noted, calls := strings.Contains(p["text"].(string), "paused goal does not pause the task"), d.Calls()

@@ -3,6 +3,8 @@ package claude
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -143,6 +145,261 @@ func writeRegistry(t *testing.T, dir, name string, rec map[string]any) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type outsideCloseTestHost struct {
+	BgHost
+	procs []BgProc
+}
+
+func (h outsideCloseTestHost) LiveClaudes() []BgProc                   { return h.procs }
+func (outsideCloseTestHost) PaneEnvOfPID(int) map[string]string        { return nil }
+func (outsideCloseTestHost) EnginePaneRefs(map[string]string) []string { return nil }
+
+// TestCanStopOutsideProcRapid verifies the full CanStopOutsideProc conjunction
+// over stop support, PID, entrypoint, spare/parked/kind, start mark matching,
+// and underlying TakeoverWriter.CanStop gates.
+func TestCanStopOutsideProcRapid(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	selfPID := os.Getpid()
+	rapid.Check(t, func(rt *rapid.T) {
+		port := newFakeWriterPort()
+		port.stopSupported = rapid.Bool().Draw(rt, "stopSupported")
+		pidKind := rapid.SampledFrom([]string{"invalid", "init", "self", "other"}).Draw(rt, "pidKind")
+		var pid int
+		switch pidKind {
+		case "invalid":
+			pid = rapid.IntRange(-5, 0).Draw(rt, "invalidPid")
+		case "init":
+			pid = 1
+		case "self":
+			pid = selfPID
+		default:
+			pid = rapid.IntRange(2, 1<<20).Filter(func(v int) bool { return v != selfPID }).Draw(rt, "otherPid")
+		}
+		entrypoint := rapid.SampledFrom([]string{"cli", "", "claude-desktop", "sdk"}).Draw(rt, "entrypoint")
+		spare := rapid.Bool().Draw(rt, "spare")
+		parkedJobID := rapid.SampledFrom([]string{"", "job-1"}).Draw(rt, "parkedJobID")
+		kind := rapid.SampledFrom([]string{"", "interactive", "bg", "other"}).Draw(rt, "kind")
+
+		markMode := rapid.SampledFrom([]string{"match", "mismatch", "darwin_ok", "darwin_future", "empty"}).Draw(rt, "markMode")
+		var kernelMark, fileMark string
+		var startedAt int64
+		switch markMode {
+		case "match":
+			kernelMark, fileMark, startedAt = "linux:100", "linux:100", 1000
+		case "mismatch":
+			kernelMark, fileMark, startedAt = "linux:100", "linux:200", 1000
+		case "darwin_ok":
+			kernelMark, fileMark, startedAt = "darwin:100.0", "", 100_000
+		case "darwin_future":
+			kernelMark, fileMark, startedAt = "darwin:200.0", "", 100_000
+		case "empty":
+			kernelMark, fileMark, startedAt = "", "", 0
+		}
+
+		port.marks[pid] = kernelMark
+		port.aliveMine[pid] = rapid.Bool().Draw(rt, "aliveMine")
+		port.claudeCmd[0] = rapid.Bool().Draw(rt, "claudeCmd")
+		port.same[pid] = rapid.Bool().Draw(rt, "same")
+
+		proc := NewBgProc(pid, id, entrypoint, "/w", "", "", kind, "waiting", 0, parkedJobID, "", spare, startedAt, fileMark, "", 0, "", "/profile/sessions")
+		got := CanStopOutsideProc(proc, port)
+		want := port.stopSupported &&
+			pid > 1 &&
+			pid != selfPID &&
+			entrypoint == "cli" &&
+			!spare &&
+			parkedJobID == "" &&
+			(kind == "" || kind == "interactive") &&
+			WriterStartMatches(kernelMark, fileMark, startedAt) &&
+			port.aliveMine[pid] &&
+			port.claudeCmd[0] &&
+			port.same[pid]
+		if got != want {
+			rt.Fatalf("CanStopOutsideProc = %v, want %v (pid=%d ep=%q spare=%v parked=%q kind=%q markMode=%s aliveMine=%v claude=%v same=%v)",
+				got, want, pid, entrypoint, spare, parkedJobID, kind, markMode, port.aliveMine[pid], port.claudeCmd[0], port.same[pid])
+		}
+	})
+}
+
+// TestCloseOutsideCLIGatesRapid verifies CloseOutsideCLI gate precedence and
+// error mapping across outside-session presence, source classification,
+// profile directory validity, registry writer count/identity, live-agent
+// takeover race, duplicate live host PIDs, and Stop entry (cancelled ctx).
+func TestCloseOutsideCLIGatesRapid(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	selfPID := os.Getpid()
+	rapid.Check(t, func(rt *rapid.T) {
+		profile := t.TempDir()
+		sessDir := filepath.Join(profile, "sessions")
+		if err := os.MkdirAll(sessDir, 0o755); err != nil {
+			rt.Fatal(err)
+		}
+
+		pid := rapid.IntRange(2, 1<<20).Filter(func(v int) bool { return v != selfPID }).Draw(rt, "pid")
+		secondPID := rapid.IntRange(2, 1<<20).Filter(func(v int) bool { return v != selfPID && v != pid }).Draw(rt, "secondPid")
+
+		sourceMode := rapid.SampledFrom([]string{"none", "claude_cli", "claude_bg", "claude_desktop", "spare"}).Draw(rt, "sourceMode")
+		dirMode := rapid.SampledFrom([]string{"valid", "empty", "dot"}).Draw(rt, "dirMode")
+		regMode := rapid.SampledFrom([]string{"missing", "verified", "unverified", "duplicate"}).Draw(rt, "regMode")
+		agentLive := rapid.Bool().Draw(rt, "agentLive")
+		duplicateHostPID := rapid.Bool().Draw(rt, "duplicateHostPID")
+		stopSupported := rapid.Bool().Draw(rt, "stopSupported")
+		aliveMine := rapid.Bool().Draw(rt, "aliveMine")
+		claudeCmd := rapid.Bool().Draw(rt, "claudeCmd")
+		same := rapid.Bool().Draw(rt, "same")
+
+		port := newFakeWriterPort()
+		port.stopSupported = stopSupported
+		port.alive[pid] = true
+		port.aliveMine[pid] = aliveMine
+		port.marks[pid] = "mark-1"
+		port.claudeCmd[0] = claudeCmd
+		port.same[pid] = same
+
+		dir := sessDir
+		switch dirMode {
+		case "empty":
+			dir = ""
+		case "dot":
+			dir = "sessions"
+		}
+
+		var procs []BgProc
+		switch sourceMode {
+		case "claude_cli":
+			procs = append(procs, NewBgProc(pid, id, "cli", "/w", "", "", "interactive", "waiting", 0, "", "", false, 7, "mark-1", "", 0, "", dir))
+		case "claude_bg":
+			procs = append(procs, NewBgProc(pid, id, "cli", "/w", "", "", "bg", "waiting", 0, "", "", false, 7, "mark-1", "", 0, "", dir))
+		case "claude_desktop":
+			procs = append(procs, NewBgProc(pid, id, "claude-desktop", "/w", "", "", "interactive", "waiting", 0, "", "", false, 7, "mark-1", "", 0, "", dir))
+		case "spare":
+			procs = append(procs, NewBgProc(pid, id, "cli", "/w", "", "", "interactive", "waiting", 0, "", "", true, 7, "mark-1", "", 0, "", dir))
+		}
+		if duplicateHostPID && sourceMode != "none" && sourceMode != "spare" {
+			procs = append(procs, NewBgProc(secondPID, id, "cli", "/w", "", "", "interactive", "waiting", 0, "", "", false, 7, "mark-2", "", 0, "", dir))
+		}
+
+		switch regMode {
+		case "verified":
+			writeRegistry(t, sessDir, fmt.Sprintf("%d.json", pid), map[string]any{
+				"sessionId": id, "entrypoint": "cli", "kind": "interactive", "procStart": "mark-1",
+			})
+		case "unverified":
+			writeRegistry(t, sessDir, fmt.Sprintf("%d.json", pid), map[string]any{
+				"sessionId": id, "entrypoint": "cli", "kind": "interactive",
+			})
+		case "duplicate":
+			port.alive[secondPID] = true
+			port.marks[secondPID] = "mark-2"
+			writeRegistry(t, sessDir, fmt.Sprintf("%d.json", pid), map[string]any{
+				"sessionId": id, "entrypoint": "cli", "kind": "interactive", "procStart": "mark-1",
+			})
+			writeRegistry(t, sessDir, fmt.Sprintf("%d.json", secondPID), map[string]any{
+				"sessionId": id, "entrypoint": "cli", "kind": "interactive", "procStart": "mark-2",
+			})
+		}
+
+		// Use an already-cancelled context so any case that passes every gate and
+		// reaches writer.Stop returns context.Canceled without sending SIGTERM to
+		// an arbitrary OS PID.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		flow := NewBgFlow(outsideCloseTestHost{procs: procs})
+		handled, err := CloseOutsideCLI(ctx, id, flow, 0, time.Minute, port, time.Second, func(string) bool { return agentLive })
+
+		// Compute expected outcome from the gate specification.
+		var wantHandled bool
+		var wantErr error
+		switch {
+		case sourceMode == "none" || sourceMode == "spare":
+			wantHandled, wantErr = false, nil
+		case sourceMode != "claude_cli":
+			wantHandled, wantErr = true, ErrOutsideCloseNotInTerminal
+		case dirMode != "valid":
+			wantHandled, wantErr = true, ErrOutsideCloseNotInTerminal
+		case regMode == "duplicate":
+			wantHandled, wantErr = true, ErrTakeoverForkOnly
+		case agentLive:
+			wantHandled, wantErr = true, ErrTakeoverChanged
+		case regMode == "missing":
+			// No live registry writer -> writer.PID() == 0. Any live host entry
+			// with pid != 0 triggers the duplicate-writer check first.
+			wantHandled, wantErr = true, ErrTakeoverForkOnly
+		case duplicateHostPID:
+			wantHandled, wantErr = true, ErrTakeoverForkOnly
+		case regMode == "unverified":
+			wantHandled, wantErr = true, ErrOutsideCloseNotInTerminal
+		case !(stopSupported && aliveMine && claudeCmd && same):
+			wantHandled, wantErr = true, ErrOutsideCloseNotInTerminal
+		default:
+			wantHandled, wantErr = true, context.Canceled
+		}
+
+		if handled != wantHandled || !errors.Is(err, wantErr) {
+			rt.Fatalf("CloseOutsideCLI = (%v, %v), want (%v, %v) [source=%s dir=%s reg=%s live=%v dupHost=%v stop=%v mine=%v cmd=%v same=%v]",
+				handled, err, wantHandled, wantErr, sourceMode, dirMode, regMode, agentLive, duplicateHostPID, stopSupported, aliveMine, claudeCmd, same)
+		}
+	})
+}
+
+// TestCloseOutsideCLI verifies process-only SIGTERM close rules for outside
+// claude_cli sessions, and refusal for non-cli / unverified / multi-writer cases.
+func TestCloseOutsideCLI(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	profile := t.TempDir()
+	sessDir := filepath.Join(profile, "sessions")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	port := newFakeWriterPort()
+	port.alive[4200] = true
+	port.aliveMine[4200] = true
+	port.marks[4200] = "mark-4200"
+	port.claudeCmd[0] = true
+	port.same[4200] = true
+	cliProc := NewBgProc(4200, id, "cli", "/w", "", "", "interactive", "waiting", 0, "", "", false, 7, "mark-4200", "", 0, "", sessDir)
+	bgProc := NewBgProc(4200, id, "cli", "/w", "", "", "bg", "waiting", 0, "", "", false, 7, "mark-4200", "", 0, "", sessDir)
+	desktopProc := NewBgProc(4200, id, "claude-desktop", "/w", "", "", "interactive", "waiting", 0, "", "", false, 7, "mark-4200", "", 0, "", sessDir)
+
+	if !CanStopOutsideProc(cliProc, port) {
+		t.Fatal("verified interactive cli proc must be stoppable")
+	}
+	if CanStopOutsideProc(bgProc, port) || CanStopOutsideProc(desktopProc, port) {
+		t.Fatal("claude_bg and claude_desktop must not be stoppable")
+	}
+	port.marks[4200] = "other-mark"
+	if CanStopOutsideProc(cliProc, port) {
+		t.Fatal("mismatched start mark must not be stoppable")
+	}
+	port.marks[4200] = "mark-4200"
+
+	makeFlow := func(procs []BgProc) *BgFlow {
+		return NewBgFlow(outsideCloseTestHost{procs: procs})
+	}
+
+	if handled, err := CloseOutsideCLI(context.Background(), id, makeFlow(nil), 0, time.Minute, port, time.Second, func(string) bool { return false }); handled || err != nil {
+		t.Fatalf("non-outside = (%v, %v), want (false, nil)", handled, err)
+	}
+	for _, proc := range []BgProc{bgProc, desktopProc} {
+		if handled, err := CloseOutsideCLI(context.Background(), id, makeFlow([]BgProc{proc}), 0, time.Minute, port, time.Second, func(string) bool { return false }); !handled || err != ErrOutsideCloseNotInTerminal {
+			t.Fatalf("non-cli %s = (%v, %v), want (true, ErrOutsideCloseNotInTerminal)", proc.Kind()+"/"+proc.Entrypoint(), handled, err)
+		}
+	}
+	writeRegistry(t, sessDir, "4200.json", map[string]any{"sessionId": id, "entrypoint": "cli", "kind": "interactive"})
+	if handled, err := CloseOutsideCLI(context.Background(), id, makeFlow([]BgProc{cliProc}), 0, time.Minute, port, time.Second, func(string) bool { return false }); !handled || err != ErrOutsideCloseNotInTerminal {
+		t.Fatalf("unverified cli = (%v, %v), want (true, ErrOutsideCloseNotInTerminal)", handled, err)
+	}
+	writeRegistry(t, sessDir, "4200.json", map[string]any{"sessionId": id, "entrypoint": "cli", "kind": "interactive", "procStart": "mark-4200"})
+	secondProc := NewBgProc(4201, id, "cli", "/w", "", "", "interactive", "waiting", 0, "", "", false, 7, "mark-4201", "", 0, "", sessDir)
+	if handled, err := CloseOutsideCLI(context.Background(), id, makeFlow([]BgProc{cliProc, secondProc}), 0, time.Minute, port, time.Second, func(string) bool { return false }); !handled || err != ErrTakeoverForkOnly {
+		t.Fatalf("duplicate live pid = (%v, %v), want (true, ErrTakeoverForkOnly)", handled, err)
+	}
+	if handled, err := CloseOutsideCLI(context.Background(), id, makeFlow([]BgProc{cliProc}), 0, time.Minute, port, time.Second, func(string) bool { return true }); !handled || err != ErrTakeoverChanged {
+		t.Fatalf("live pane agent = (%v, %v), want (true, ErrTakeoverChanged)", handled, err)
 	}
 }
 

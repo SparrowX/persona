@@ -92,7 +92,7 @@ export function MultiScreenCard({ ix }: { ix: Interaction }) {
               {picked.has(o.key) ? "✓" : o.key}
             </span>
             {keys.focused && i < 9 && <DigitHint n={i + 1} />}
-            <span className="min-w-0">
+            <span className="min-w-0 [overflow-wrap:anywhere]">
               <OptionLabel label={o.label} />
               {o.detail && <span className="block text-label text-ink-3">{o.detail}</span>}
             </span>

@@ -325,3 +325,31 @@ it.each(["interrupted", "usage_limit", "failed"] as const)("keeps the task's %s 
   expect(status?.textContent).not.toContain(t("role-pipeline.state_running"));
   expect(stage(1).textContent).toContain(TODO_STATUS_INFO[stop].label);
 });
+
+
+it("shows the human reason, suggested recovery actions and folded technical details in the task workflow", async () => {
+  const live = {
+    state: "running", effective_state: "blocked", revision: 6, current: 1, total: 2, rework_rounds: 0, max_rework_rounds: 2,
+    attention_state: "owner_action_required", owner_action_required: true, visible_in_dock: true,
+    handler: { kind: "owner" }, human_reason: "Stage 2 is blocked and needs your decision.",
+    suggested_actions: ["retry_stage", "unblock", "skip_review"],
+    technical_detail: "state=blocked internal /usr/local/bin/check",
+    stages: [
+      { id: "one", role: "@writer", kind: "implement", done: true },
+      { id: "two", role: "@review", kind: "review", current: true },
+    ],
+    updated_at: pipeline.updated_at,
+  };
+  const view = taskView(pipeline);
+  view.summary = { ...view.summary, ...live } as never;
+  await render(pipeline, view);
+  expect(host.querySelector("[data-role-pipeline]")?.getAttribute("data-role-pipeline-attention")).toBe("owner_action_required");
+  expect(host.querySelector("[data-workflow-human-reason]")?.textContent).toContain("needs your decision");
+  expect(host.querySelector('[data-recovery-action="retry_stage"]')).not.toBeNull();
+  expect(host.querySelector('[data-recovery-action="skip_review"]')).not.toBeNull();
+  expect(host.querySelector("[data-pipeline-technical-detail]")).toBeNull();
+  expect(host.textContent).not.toContain("/usr/local/bin/check");
+  const toggle = host.querySelector<HTMLButtonElement>("[data-pipeline-technical-details] button")!;
+  act(() => toggle.click());
+  expect(host.querySelector("[data-pipeline-technical-detail]")?.textContent).toContain("/usr/local/bin/check");
+});

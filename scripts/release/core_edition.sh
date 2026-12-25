@@ -17,6 +17,8 @@
 # No iPhone helper: it belongs to a module. Run from the repository's root; nothing is uploaded.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+# Optional verified supersedes pins, empty unless the plan or env configures them (#41294).
+. "$(dirname "${BASH_SOURCE[0]}")/supersedes_args.sh"
 CORE_TAG=persona_core_only
 usage() { sed -n '2,18p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || usage
@@ -37,6 +39,7 @@ build)
   for t in "$@"; do
     programs="personad persona-link persona-node persona-hub persona-manager" ext=""
     if [ "${t%/*}" = windows ]; then programs="personad persona-link persona-node" ext=.exe; fi
+    if [ "${t%/*}" = linux ]; then programs="$programs persona-sandbox-init"; fi
     for p in $programs; do
       (cd server && GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -tags "$tags" -trimpath -ldflags "${LDFLAGS:?}" \
         -o "$out/bin/$p-${t%/*}-${t#*/}$ext" "./cmd/$p")
@@ -65,13 +68,14 @@ pack)
   if [ -n "${PERSONA_RELEASE_PLAN:-}" ]; then
     notes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("changelog",""))' "$PERSONA_RELEASE_PLAN")"
   fi
+  release_supersedes_load "$version" "$channel"
   # Written by the core edition's own personad, which stamps the edition and each file's served name, and read back.
-  "$host" release manifest ${PERSONA_RELEASE_PLAN:+--plan "$PERSONA_RELEASE_PLAN"} --notes "$notes" --dir "$out/bin" --version "$version" --build "$build" --commit "$commit" --channel "$channel" --out "$out/bin/latest.json"
+  "$host" release manifest ${PERSONA_RELEASE_PLAN:+--plan "$PERSONA_RELEASE_PLAN"} --notes "$notes" --dir "$out/bin" --version "$version" --build "$build" --commit "$commit" --channel "$channel" --out "$out/bin/latest.json" ${RELEASE_SUPERSEDES_ARGS[@]+"${RELEASE_SUPERSEDES_ARGS[@]}"}
   "$host" release verify ${PERSONA_RELEASE_PLAN:+--plan "$PERSONA_RELEASE_PLAN"} --dir "$out/bin" --manifest "$out/bin/latest.json"
   if [ -n "$full" ]; then
     [ "$("$full/personad-$plat" version -v)" = "$("$host" version -v)" ] \
       || { echo "the core edition is not the same build as the full release in $full" >&2; exit 1; }
-    for f in "$full"/personad-* "$full"/persona-link-* "$full"/persona-node-* "$full"/persona-hub-* "$full"/persona-manager-*; do
+    for f in "$full"/personad-* "$full"/persona-link-* "$full"/persona-node-* "$full"/persona-hub-* "$full"/persona-manager-* "$full"/persona-sandbox-init-*; do
       case "$f" in *.gz) continue ;; esac
       [ -f "$f" ] || continue
       if built_with_core "$f"; then echo "$f of the full release was built with $CORE_TAG" >&2; exit 1; fi

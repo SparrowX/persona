@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/usageledger"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -89,7 +90,7 @@ func TestUsageMeterGolden(t *testing.T) {
 		return bs
 	}
 	// The live meter over everything (a cutoff before every fixture), each file's replies under its session.
-	m := newUsageMeter()
+	m := usageledger.NewLiveMeter()
 	m.LauncherOf = func(s string) string { return "launcher-of-" + s }
 	var cutoff time.Time
 	for _, f := range n.usageFiles(cutoff) {
@@ -101,10 +102,10 @@ func TestUsageMeterGolden(t *testing.T) {
 	}
 	got.Meter = sorted(got.Meter)
 	// The backfill over the same files, by the hour.
-	lim := &readLimiter{Rate: 1 << 40, Start: time.Now()}
+	lim := &usageledger.Limiter{Rate: 1 << 40, Start: time.Now()}
 	since := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	files := n.backfillFiles(context.Background(), since, lim)
-	got.Backfill, err = n.backfillScan(context.Background(), files, nil, since, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), lim)
+	got.Backfill, err = n.usageScanHorizon(context.Background(), files, nil, since, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), time.Time{}, lim, 3600)
 	if err != nil {
 		t.Fatal(err)
 	}

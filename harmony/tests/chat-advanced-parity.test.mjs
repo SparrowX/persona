@@ -458,7 +458,7 @@ test('Compatibility withSourceContext serializes workspace and context XML attrs
   assert.ok(todoXml.startsWith('<persona-context kind="todo" title="Checklist">{"kind":"todo"'));
 });
 
-test('ContextUsage computes canonical 80/90 tiers, merges /info with session window, and checks usage_unknown & cache expiry', () => {
+test('ContextUsage computes canonical 80/90 tiers, merges /info with session window, and checks usage_unknown', () => {
   assert.equal(CONTEXT_WARN_USED, 80);
   assert.equal(CONTEXT_DANGER_USED, 90);
 
@@ -467,23 +467,20 @@ test('ContextUsage computes canonical 80/90 tiers, merges /info with session win
 
   const merged = computeContextUsage(
     { context_window: 200000 },
-    { context_tokens: 168000, prompt_cache: { hit_rate: 0.89, expires_at: '2026-12-03T12:00:00Z' } },
-    Date.parse('2026-12-03T11:55:00Z'),
+    { context_tokens: 168000, usage: { cache_read: 89000, cache_write: 5000, in: 6000 } },
   );
   assert.equal(merged.usedPercent, 84);
   assert.equal(merged.leftPercent, 16);
   assert.equal(merged.tier, 'warn');
   assert.equal(merged.cacheHitPercent, 89);
-  assert.equal(merged.cacheExpired, false);
 
-  const expired = computeContextUsage(
-    { context_tokens: 184000, context_window: 200000, prompt_cache: { expires_at: '2026-12-03T11:00:00Z' } },
+  const danger = computeContextUsage(
+    { context_tokens: 184000, context_window: 200000 },
     undefined,
-    Date.parse('2026-12-03T12:00:00Z'),
   );
-  assert.equal(expired.usedPercent, 92);
-  assert.equal(expired.tier, 'danger');
-  assert.equal(expired.cacheExpired, true);
+  assert.equal(danger.usedPercent, 92);
+  assert.equal(danger.tier, 'danger');
+  assert.equal(danger.cacheHitPercent, null);
 });
 
 test('DemoRepository serves #0 item ids, 84% changelog context, seeded branch_group/tail_branches, and Wave 24C routes', async () => {
@@ -825,7 +822,7 @@ test('UI files contain zero hardcoded hex literals and preserve all required Wav
   }
 });
 
-test('chat_advanced.json across base, en_US, zh_CN, ja_JP has exact 27 keys, matching placeholders, and zero collisions', () => {
+test('chat_advanced.json across base, en_US, zh_CN, ja_JP has exact 26 keys, matching placeholders, and zero collisions', () => {
   const locales = ['base', 'en_US', 'zh_CN', 'ja_JP'];
   const placeholders = (val) => [...val.matchAll(/\{[a-zA-Z0-9_]+\}/g)].map((m) => m[0]).sort();
 
@@ -842,7 +839,7 @@ test('chat_advanced.json across base, en_US, zh_CN, ja_JP has exact 27 keys, mat
   for (const loc of locales) {
     const parsed = JSON.parse(readFileSync(new URL(`${loc}/element/chat_advanced.json`, resRoot), 'utf8'));
     assert.ok(Array.isArray(parsed.string));
-    assert.equal(parsed.string.length, 27, `${loc} must have 27 keys`);
+    assert.equal(parsed.string.length, 26, `${loc} must have 26 keys`);
     const map = new Map();
     for (const entry of parsed.string) {
       assert.equal(typeof entry.name, 'string');

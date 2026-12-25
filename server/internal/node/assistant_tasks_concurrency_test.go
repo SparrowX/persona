@@ -115,7 +115,7 @@ func TestCodexInFlightTaskInventorySurvivesAdoption(t *testing.T) {
 	release := sync.OnceFunc(old.state.persistMu.Unlock)
 	defer release()
 	conn.receive(codexMessage{ID: list.ID, Result: json.RawMessage(`{"data":[{"command":"handover terminal"}]}`)})
-	waitForTaskGoroutine(t, "sync.Mutex.Lock", "node.(*codexConn).commitTaskSync(")
+	waitForTaskGoroutine(t, "sync.Mutex.Lock", "node/assistant.CommitTaskSync(")
 
 	adopted := next.keeper().adopt(next)
 	if len(adopted) != 1 || adopted[0] != p {

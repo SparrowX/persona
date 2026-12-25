@@ -13,13 +13,8 @@ import (
 
 // The pure Claude-ready screen classification and key selection live in
 // node/agentexec/claude/readyscreen.go; the polling state machine (waitReady's
-// look/count/retry/transition loop) now lives in node/agentexec/claude/readyflow.go.
-// This file keeps the node-owned timing knobs, the Port/Probe/Exit adapters and
-// the same-name wrappers so the start path and white-box tests are stable.
-
-// screenDialog is a dialog read off a pane (screen.ParseDialog); named here for
-// the historical white-box surface.
-type screenDialog = screen.Dialog
+// look/count/retry/transition loop) lives in node/agentexec/claude/readyflow.go.
+// This file keeps the node-owned timing knobs and Port/Probe/Exit adapters.
 
 // claudeStartWait is how long a new tab's shell may take to run claude: on a machine busy with a dozen agents,
 // loading ~/.zshrc took most of a minute (#1396). claudeReadyWait is how long claude then has to show its input box.
@@ -189,16 +184,6 @@ func (n *Node) waitReady(ctx context.Context, pane string, probe *startProbe) (*
 	return claude.WaitReady(ctx, pane, rp, exit, timing, readyPort{n})
 }
 
-// claudeStalled is the node-visible alias for the extracted stalled error, so
-// control and evidence tests keep their errors.As target.
-type claudeStalled = claude.Stalled
-
-// unrecognisedClaude is why a start in a herdr pane failed whose claude showed its input box while herdr never
-// reported it, with the programs herdr sees in front of the pane.
-func (n *Node) unrecognisedClaude(ctx context.Context, pane string, wait time.Duration) error {
-	return claude.UnrecognisedClaudeError(ctx, pane, wait, readyPort{n})
-}
-
 // shellInFront: the pane's host names its foreground programs and they are all shells (the agent in it has exited).
 func (n *Node) shellInFront(ctx context.Context, pane string) bool {
 	return claude.ReadyShellInFront(ctx, pane, readyPort{n})
@@ -206,40 +191,6 @@ func (n *Node) shellInFront(ctx context.Context, pane string) bool {
 
 func inputBoxVisible(screenText string) bool { return claude.InputBoxVisible(screenText) }
 
-func trustKeys(screenText string) []string { return claude.TrustKeys(screenText) }
-
-const themePickerQuestion = claude.ThemePickerQuestion
-
-func firstRunKeys(screenText string) []string { return claude.FirstRunKeys(screenText) }
-
-func themePickerKeys(screenText string) []string { return claude.ThemePickerKeys(screenText) }
-
-func securityNotesKeys(screenText string) []string { return claude.SecurityNotesKeys(screenText) }
-
-func unframed(screenText string) string { return claude.Unframed(screenText) }
-
-const bypassConfirmQuestion = claude.BypassConfirmQuestion
-
-func bypassConfirmKeys(screenText string) []string { return claude.BypassConfirmKeys(screenText) }
-
-func firstRunScreen(screenText string) string { return claude.FirstRunScreen(screenText) }
-
-// claudeStartupError names a fatal startup line the shell or claude printed, or
-// the first-run screen the node cannot complete; "" when the screen is fine.
 func claudeStartupError(text string) string { return claude.StartupError(text) }
 
 func lastLines(s string, n int) string { return osproc.LastLines(s, n) }
-
-// paneGoneLooks: this many looks in a row (500 ms apart) at which the pane's host lists no such pane end a start
-// whose claude has not come: a pane that is gone does not come back.
-const paneGoneLooks = claude.PaneGoneLooks
-
-// goneLooks counts the looks in a row whose error says the pane's host lists no such pane (Orca's errNoOrcaTerminal),
-// rather than failing to answer: n+1 then, else 0.
-func goneLooks(n int, err error) int {
-	return claude.GoneLooks(n, errors.Is(err, errNoOrcaTerminal))
-}
-
-// errPaneGone: not a slow shell, the node lost the pane (closed, or its engine moved it where the node does not find
-// it, #5547).
-func errPaneGone() error { return claude.PaneGoneError() }

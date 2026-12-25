@@ -274,7 +274,11 @@ func (h larkxDMManagerHost) Audit(action, reason string, fields map[string]any) 
 }
 
 func (h larkxDMManagerHost) CallAssistant(ctx context.Context, turn assistantwire.LarkxDMGuestTurn) error {
-	return h.h.callAssistantWaitingCtx(ctx, assistantwire.MethodLarkxDMGuest, turn, nil,
+	method := assistantwire.MethodLarkxDMGuest
+	if turn.Guarded {
+		method = assistantwire.MethodGuardedGuest
+	}
+	return h.h.callAssistantWaitingCtx(ctx, method, turn, nil,
 		time.Now().Add(20*time.Second), 20*time.Second)
 }
 

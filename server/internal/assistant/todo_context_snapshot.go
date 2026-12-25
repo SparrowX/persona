@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/task/gates"
 	"github.com/nwverse/persona/server/internal/assistant/todohandoff"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -90,7 +91,7 @@ func (s *Service) buildTodoContextHandoff(ctx context.Context, in todoHandoffBui
 	goal := in.todo.Title
 	if brief := in.brief; brief != nil {
 		goal = brief.Goal
-		data.OutOfBounds = brief.OutOfBounds
+		data.OutOfBounds, data.BoundaryConstraints = brief.OutOfBounds, brief.BoundaryConstraints.SummaryLines()
 		if !in.refresh {
 			// A same-profile refresh keeps the same to-do and brief, and the target task prompt already carries
 			// the current criteria, so repeating them here would duplicate the contract. Bounds are not in that
@@ -125,28 +126,17 @@ func (s *Service) buildTodoContextHandoff(ctx context.Context, in todoHandoffBui
 	s.enrichHandoffWorkspace(ctx, &h, &data, cmp.Or(in.targetMachine, h.SourceMachine.String()), cmp.Or(in.targetCwd, in.source.cwd()))
 	options := todohandoff.LegacySnapshotOptions()
 	if compact {
-		options = todohandoff.NewSnapshotOptions(s.handoffTargetTokenCap(ctx, in.targetLauncher, in.targetModel), in.prompt, in.context, seqs, initialSeq)
+		options = todohandoff.NewSnapshotOptions(s.handoffTargetTokenCap(ctx, cmp.Or(in.targetMachine, h.SourceMachine.String()), in.targetLauncher, in.targetModel), in.prompt, in.context, seqs, initialSeq)
 	}
 	return todohandoff.RenderRecord(h, data, initialSource, preserveOpening, options)
 }
 
-func (s *Service) handoffTargetTokenCap(ctx context.Context, launcher, model string) int {
-	managed, _ := s.models().ManagedNamed(ctx, launcher)
+func (s *Service) handoffTargetTokenCap(ctx context.Context, machine, launcher, model string) int {
+	managed, _ := s.models().ManagedOn(ctx, machine, launcher)
 	model = cmp.Or(model, managed.Model)
 	row, _ := models.CatalogModel(model)
-	modelWindow := row.ContextWindow
-	for _, providerModel := range managed.Models {
-		if providerModel.ID == model && providerModel.ContextWindow > 0 {
-			modelWindow = providerModel.ContextWindow
-			break
-		}
-	}
-	for _, window := range []int{managed.MaxContext, managed.CompactWindow} {
-		if window > 0 && (modelWindow <= 0 || window < modelWindow) {
-			modelWindow = window
-		}
-	}
-	return modelWindow
+	return gates.EffectiveModelWindow(row.ContextWindow, managed.MaxContext, managed.CompactWindow, len(managed.Models),
+		func(i int) (string, int) { return managed.Models[i].ID, managed.Models[i].ContextWindow }, model)
 }
 
 func (s *Service) readHandoffDecisions(ctx context.Context, h *TodoContextHandoff) []prompts.TodoContextDecision {
@@ -229,18 +219,10 @@ func (s *Service) todoRerunPrompt(ctx context.Context, todo Todo) (string, error
 			return "", err
 		}
 		if plan != nil && plan.State == planStarted {
-			var original string
-			for _, task := range plan.Tasks {
-				// A later takeover can retire TodoID. The original reservation still names the same to-do.
-				if task.Continues == "" && task.ReuseTodo == "" && (task.TodoID == todo.ID || task.ReservedTodoID == todo.ID) &&
-					strings.TrimSpace(task.Prompt) != "" {
-					if original != "" {
-						return "", nil
-					}
-					original = task.Prompt
-				}
-			}
-			if original != "" {
+			if original := gates.UniqueOriginalPlanPrompt(len(plan.Tasks), func(i int) (string, string, string, string, string) {
+				t := plan.Tasks[i]
+				return t.Continues, t.ReuseTodo, t.TodoID, t.ReservedTodoID, t.Prompt
+			}, todo.ID); original != "" {
 				return original, nil
 			}
 		}
@@ -251,22 +233,14 @@ func (s *Service) todoRerunPrompt(ctx context.Context, todo Todo) (string, error
 // A linked session can predate its to-do or have been reused. Its first input qualifies only when
 // task-scoped words independently match the exact, complete opening. Never substitute a later turn.
 func (s *Service) archivedTodoRerunPrompt(ctx context.Context, todo Todo) string {
-	var first TodoAgent
-	ambiguous := false
-	for _, agent := range todo.Agents {
-		if agent.MachineID == "" || agent.SessionID == "" || agent.StartError != "" || agent.LinkedAt.IsZero() {
-			continue
-		}
-		switch {
-		case first.SessionID == "" || agent.LinkedAt.Before(first.LinkedAt):
-			first, ambiguous = agent, false
-		case agent.LinkedAt.Equal(first.LinkedAt):
-			ambiguous = true
-		}
-	}
-	if first.SessionID == "" || ambiguous {
+	idx, ok := gates.PickUniqueFirstAgent(len(todo.Agents), func(i int) (string, string, string, time.Time) {
+		a := todo.Agents[i]
+		return a.MachineID, a.SessionID, a.StartError, a.LinkedAt
+	})
+	if !ok {
 		return ""
 	}
+	first := todo.Agents[idx]
 	read, cancel := context.WithTimeout(ctx, todoHandoffTranscriptTimeout)
 	defer cancel()
 	var opening historyPage
@@ -276,18 +250,9 @@ func (s *Service) archivedTodoRerunPrompt(ctx context.Context, todo Todo) string
 		return ""
 	}
 	original := todohandoff.CompleteOriginalInput(opening.Items, intValue(opening.ClearFloorSeq))
-	text := strings.TrimSpace(original)
-	if text == "" {
-		return ""
-	}
-	if text == strings.TrimSpace(todo.Notes) {
-		return original
-	}
 	if brief, ok := s.briefOfTodo(todo.ID); ok && brief.StartedBy == briefByOwner && brief.Request != nil {
-		req := brief.Request
-		if !req.Truncated && !req.Part && req.MessageID != "" && req.Conversation != "" && text == strings.TrimSpace(req.Text) {
-			return original
-		}
+		r := brief.Request
+		return gates.MatchArchivedRerunPrompt(original, todo.Notes, true, r.Truncated, r.Part, r.MessageID, r.Conversation, r.Text)
 	}
-	return ""
+	return gates.MatchArchivedRerunPrompt(original, todo.Notes, false, false, false, "", "", "")
 }

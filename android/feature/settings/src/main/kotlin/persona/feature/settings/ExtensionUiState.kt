@@ -30,6 +30,8 @@ import persona.core.designsystem.PersonaGfmFlavourDescriptor
 import persona.core.designsystem.Tone
 import persona.core.designsystem.UiText
 import persona.core.designsystem.failureReasonText
+import persona.core.designsystem.firstCharacter
+import persona.core.designsystem.firstCharacters
 import persona.core.domain.views.AssistantOpen
 import persona.core.domain.views.AssistantOpenTarget
 import kotlinx.coroutines.CancellationException
@@ -403,7 +405,7 @@ internal object ExtensionViewText {
 
     /** An avatar's letters: the extension's one or two, else the first of the row's title. */
     fun initials(item: ExtensionViewItem): String =
-        item.avatar?.text?.trim()?.takeIf { it.isNotEmpty() }?.take(2) ?: item.title.orEmpty().trim().take(1)
+        item.avatar?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { firstCharacters(it, 2) } ?: firstCharacter(item.title.orEmpty())
 
     /**
      * A table's rows as many cells as it has columns (a short row is filled, a long one cut), at most 100 rows of 8

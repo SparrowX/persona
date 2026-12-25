@@ -24,6 +24,14 @@ func TypedLaunchers(list []proto.Launcher, registry *Registry) []LauncherView {
 			agentType = string(FamilyForName(l.Name))
 		}
 		l.Driver = registry.WireForLauncher(l)
+		// Outside the legacy agy sign-in path, only a live descriptor+invoker
+		// pair authorizes this bit. Recompute it rather than trusting any value
+		// carried through an internal launcher projection. Disconnect/reconnect
+		// revocation therefore takes effect on the next launchers.list read.
+		if isRuntimeLauncherSource(l.Source) && l.Source != string(FamilyAgy) {
+			_, _, _, dynamic := LookupDynamicModelInvoker(registry, l.Source, agentType)
+			l.ModelRun = dynamic
+		}
 		out = append(out, LauncherView{Launcher: l, AgentType: agentType})
 		seen[l.Name] = true
 	}

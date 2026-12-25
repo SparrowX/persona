@@ -131,6 +131,200 @@ func TestStartFullSessionWorkspaceGrantStaysIsolated(t *testing.T) {
 	}
 }
 
+func TestStartUnrestrictedFullSessionSkipsVisitorMarkButKeepsReplyBinding(t *testing.T) {
+	ctx := context.Background()
+	s, h, _ := newTestService("auto")
+	delete(s.book.records, "u_guest/oc_dm")
+	h.unrestricted = true
+
+	turn := basePhase1Turn()
+	turn.RequestID = "om_unrestricted"
+	turn.FullSession = true
+	if err := s.Start(ctx, turn); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.startReqs) != 1 {
+		t.Fatalf("startReqs = %d, want 1", len(h.startReqs))
+	}
+	req := h.startReqs[0]
+	if !req.fullSession || !req.unrestricted {
+		t.Fatalf("unrestricted full start = %+v", req)
+	}
+	if !s.HasFullSession(ctx, req.sessionID) || !s.UnrestrictedSession(ctx, req.sessionID) {
+		t.Fatal("unrestricted session must retain full-session and unrestricted bindings")
+	}
+	if got, err := s.VisitorKept(ctx, req.sessionID); err != nil || got != "" {
+		t.Fatalf("VisitorKept(%q) = %q, %v, want ordinary session", req.sessionID, got, err)
+	}
+	args, _ := json.Marshal(map[string]string{"request_id": string(turn.RequestID), "text": "ordinary local answer"})
+	if res := s.ReplyCallBySession(ctx, req.sessionID, ReplyTool, args); res.IsError {
+		t.Fatalf("ReplyCallBySession failed: %+v", res)
+	}
+}
+
+func TestUnrestrictedSessionMatchesPreboundAndRuntimeIDsOnly(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name             string
+		id               string
+		wantUnrestricted bool
+	}{
+		{name: "runtime id", id: "runtime-1", wantUnrestricted: true},
+		{name: "prebound id", id: "sess_new", wantUnrestricted: true},
+		{name: "unrelated visitor tree id", id: "child-1", wantUnrestricted: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, h, _ := newTestService("auto")
+			delete(s.book.records, "u_guest/oc_dm")
+			h.unrestricted = true
+			h.startReturnID = func(testStartCall) string { return "runtime-1" }
+
+			turn := basePhase1Turn()
+			turn.RequestID = "om_id_match"
+			turn.FullSession = true
+			if err := s.Start(ctx, turn); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := s.UnrestrictedSession(ctx, tc.id); got != tc.wantUnrestricted {
+				t.Fatalf("UnrestrictedSession(%q) = %v, want %v", tc.id, got, tc.wantUnrestricted)
+			}
+			if !s.HasFullSession(ctx, tc.id) && tc.wantUnrestricted {
+				t.Fatalf("HasFullSession(%q) must remain true", tc.id)
+			}
+		})
+	}
+
+	t.Run("disabled policy still matches full-session ids but not unrestricted", func(t *testing.T) {
+		s, h, _ := newTestService("auto")
+		delete(s.book.records, "u_guest/oc_dm")
+		h.unrestricted = false
+		h.startReturnID = func(testStartCall) string { return "runtime-1" }
+
+		turn := basePhase1Turn()
+		turn.RequestID = "om_id_disabled"
+		turn.FullSession = true
+		if err := s.Start(ctx, turn); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"runtime-1", "sess_new"} {
+			if s.UnrestrictedSession(ctx, id) {
+				t.Fatalf("disabled policy must not mark %q unrestricted", id)
+			}
+			if !s.HasFullSession(ctx, id) {
+				t.Fatalf("full-session binding must remain for %q", id)
+			}
+		}
+	})
+
+	t.Run("narrow session never matches unrestricted ids", func(t *testing.T) {
+		s, h, _ := newTestService("auto")
+		delete(s.book.records, "u_guest/oc_dm")
+		h.unrestricted = true
+		h.startReturnID = func(testStartCall) string { return "runtime-1" }
+
+		turn := basePhase1Turn()
+		turn.RequestID = "om_id_narrow"
+		if err := s.Start(ctx, turn); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"runtime-1", "sess_new"} {
+			if s.UnrestrictedSession(ctx, id) || s.HasFullSession(ctx, id) {
+				t.Fatalf("narrow session must not match %q", id)
+			}
+		}
+	})
+
+	t.Run("workspace session never matches unrestricted ids", func(t *testing.T) {
+		s, h, _ := newTestService("auto")
+		delete(s.book.records, "u_guest/oc_dm")
+		h.unrestricted = true
+		h.startReturnID = func(testStartCall) string { return "runtime-1" }
+
+		turn := basePhase1Turn()
+		turn.RequestID = "om_id_workspace"
+		turn.FullSession = true
+		turn.WorkspaceRevision = "rev-1"
+		if err := s.Start(ctx, turn); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"runtime-1", "sess_new"} {
+			if s.UnrestrictedSession(ctx, id) || s.HasFullSession(ctx, id) {
+				t.Fatalf("workspace session must not match %q", id)
+			}
+		}
+	})
+}
+
+func TestUnrestrictedPolicyChangeAppliesToNextStart(t *testing.T) {
+	ctx := context.Background()
+	s, h, _ := newTestService("auto")
+	delete(s.book.records, "u_guest/oc_dm")
+
+	for _, enabled := range []bool{false, true} {
+		h.unrestricted = enabled
+		turn := basePhase1Turn()
+		turn.RequestID = assistantwire.LarkxDMRequestID(fmt.Sprintf("om_policy_%t", enabled))
+		turn.FullSession = true
+		if err := s.Start(ctx, turn); err != nil {
+			t.Fatal(err)
+		}
+		req := h.startReqs[len(h.startReqs)-1]
+		if req.unrestricted != enabled {
+			t.Fatalf("enabled=%v start request = %+v", enabled, req)
+		}
+
+		args, _ := json.Marshal(map[string]string{
+			"request_id": string(turn.RequestID),
+			"text":       "answer",
+		})
+		if res := s.ReplyCallBySession(ctx, req.sessionID, ReplyTool, args); res.IsError {
+			t.Fatalf("reply after policy=%v failed: %+v", enabled, res)
+		}
+	}
+}
+
+func TestUnrestrictedSwitchNeverAffectsNarrowOrWorkspaceSessions(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		turn     assistantwire.LarkxDMGuestTurn
+		wantFull bool
+		wantFree bool
+	}{
+		{name: "narrow", turn: func() assistantwire.LarkxDMGuestTurn {
+			turn := basePhase1Turn()
+			turn.RequestID = "om_narrow"
+			return turn
+		}(), wantFull: false, wantFree: false},
+		{name: "workspace", turn: func() assistantwire.LarkxDMGuestTurn {
+			turn := basePhase1Turn()
+			turn.RequestID = "om_workspace"
+			turn.FullSession = true
+			turn.WorkspaceRevision = "rev-1"
+			return turn
+		}(), wantFull: false, wantFree: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, h, _ := newTestService("auto")
+			delete(s.book.records, "u_guest/oc_dm")
+			h.unrestricted = true
+			if err := s.Start(context.Background(), tc.turn); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.startReqs) != 1 {
+				t.Fatalf("startReqs = %d, want 1", len(h.startReqs))
+			}
+			req := h.startReqs[0]
+			if req.fullSession || req.unrestricted {
+				t.Fatalf("%s start = %+v, want isolated narrow path", tc.name, req)
+			}
+			if s.HasFullSession(context.Background(), req.sessionID) || s.UnrestrictedSession(context.Background(), req.sessionID) {
+				t.Fatalf("%s session must stay outside full/unrestricted bindings", tc.name)
+			}
+		})
+	}
+}
+
 func TestReplyCallBySessionReviewsAndSendsOrHolds(t *testing.T) {
 	ctx := context.Background()
 	s, h, _ := newTestService("all_confirm")

@@ -23,20 +23,11 @@ type bookBridgeLocal struct {
 	book *orca.Book
 }
 
-func (l *bookBridgeLocal) NoteChat(orcaID, agent, provider, title string, tree orcahost.Worktree, updated int64, now time.Time) (string, string, int64) {
-	e := l.book.Note(orca.Entry{
-		Orca:     orcaID,
-		Agent:    agent,
-		Provider: provider,
-		Cwd:      tree.Path,
-		Space:    tree.WorktreeID,
-		Branch:   tree.Branch,
-		Parent:   orca.Parent(tree.WorktreeID, tree.ParentWorktreeID),
-		Title:    title,
-		Updated:  updated,
-	}, now)
-	return e.Persona, e.Title, e.Updated
+func (l *bookBridgeLocal) NoteChat(e orcawire.BookEntry, now time.Time) orcawire.BookEntry {
+	return l.book.Note(e, now)
 }
+
+func (l *bookBridgeLocal) NameChat(orcaID, name string) { l.book.Name(orcaID, name) }
 
 func (l *bookBridgeLocal) AppendClosed(rows []*orcawire.SessionRow, open map[string]bool, orcaOf map[string]string, closed map[string]bool, now time.Time) []*orcawire.SessionRow {
 	for _, e := range l.book.Closed(open, orcaOf, now) {
@@ -52,20 +43,36 @@ func (l *bookBridgeLocal) ChatAgent(orcaID string) string {
 	return e.Agent
 }
 
+func (l *bookBridgeLocal) BotQuestions() []orcawire.BotQuestion { return l.book.BotQuestions() }
+func (l *bookBridgeLocal) KeepBotQuestions(kept []orcawire.BotQuestion) {
+	l.book.KeepBotQuestions(kept)
+}
+
 func (l *bookBridgeLocal) Flush()                                 { l.book.Flush(time.Now(), true) }
 func (l *bookBridgeLocal) ForgetChat(orcaID string)               { l.book.Forget(orcaID) }
 func (l *bookBridgeLocal) PublishChats(map[string]string)         {}
 func (l *bookBridgeLocal) PublishBotHomes(*orcahost.BotHomes)     {}
+func (l *bookBridgeLocal) BotsChanged()                           {}
 func (l *bookBridgeLocal) Preview(s string) string                { return s }
 func (l *bookBridgeLocal) Images([]proto.Image) ([]string, error) { return nil, nil }
+func (l *bookBridgeLocal) Pictures(paths []string) (out []proto.Image) {
+	for _, p := range paths {
+		out = append(out, proto.Image{Mime: "image/png", Data: p})
+	}
+	return out
+}
 func (l *bookBridgeLocal) ToolSummary(string, json.RawMessage) string {
 	return ""
 }
 func (l *bookBridgeLocal) ReadonlyStartUnsupported() error { return nil }
-func (l *bookBridgeLocal) RealPath(p string) string        { return p }
-func (l *bookBridgeLocal) LauncherModelLimit() int         { return 200 }
-func (l *bookBridgeLocal) StartPrefix() string             { return orca.StartPrefix }
-func (l *bookBridgeLocal) StartID(id string) string        { return id }
+func (l *bookBridgeLocal) PicturePreview(img *proto.Image, _ int) (*proto.Image, error) {
+	return img, nil
+}
+func (l *bookBridgeLocal) RealPath(p string) string { return p }
+func (l *bookBridgeLocal) LauncherModelLimit() int  { return 200 }
+func (l *bookBridgeLocal) Watched(string) bool      { return false }
+func (l *bookBridgeLocal) StartPrefix() string      { return orca.StartPrefix }
+func (l *bookBridgeLocal) StartID(id string) string { return id }
 
 func waitUntil(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
@@ -282,7 +289,7 @@ func TestOrcaBotChatTitlesDoNotCollide(t *testing.T) {
 		run, ok3 := r[orcaisotest.BotRunUUID]
 		tab, ok4 := r[tabUUID]
 		return ok1 && ok2 && ok3 && ok4 &&
-			home.Title == "Home" &&
+			home.Title == botName &&
 			side.Title == "Fix login bug" &&
 			run.Title == "Look around" &&
 			tab.Title == "Refactor parser"
@@ -320,6 +327,6 @@ func TestOrcaBotChatTitlesDoNotCollide(t *testing.T) {
 		r := snapshot()
 		oldHome, ok1 := r[orcaisotest.BotHomeUUID]
 		newHome, ok2 := r[orcaisotest.BotNewHomeUUID]
-		return ok1 && ok2 && oldHome.Status == proto.StatusOffline && oldHome.Title == "Home" && newHome.Title == "Home"
+		return ok1 && ok2 && oldHome.Status == proto.StatusOffline && oldHome.Title == "Home" && newHome.Title == botName
 	})
 }

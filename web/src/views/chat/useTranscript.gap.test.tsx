@@ -42,11 +42,15 @@ function item(seq: number): Item {
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let seqs: number[] = [];
+let texts: (string | undefined)[] = [];
 let catchUp: Transcript["catchUp"];
+let loadEarlier: Transcript["loadEarlier"] | undefined;
 function Probe({ sid, updatedAt, rev }: { sid: string; updatedAt?: string; rev?: number }) {
   const transcript = useTranscript("m1", sid, { updatedAt, rev });
   seqs = transcript.items.map((i) => i.seq);
+  texts = transcript.items.map((i) => i.text);
   catchUp = transcript.catchUp;
+  loadEarlier = transcript.loadEarlier;
   return null;
 }
 
@@ -109,6 +113,26 @@ describe("a gap in the pushed items", () => {
     expect(fills()).toBe(1);
     expect(calls.find((c) => c.includes("after_seq="))).toContain("after_seq=100");
     expect(seqs.slice(0, 3)).toEqual([100, 101, 102]);
+  });
+
+  it("leaves a line from before the loaded window to its own page", async () => {
+    vi.mocked(api).mockImplementationOnce(async (path) => {
+      calls.push(path);
+      return { items: [item(100)], to_seq: 100, has_more: true } as ItemsPage;
+    });
+    await open("s1");
+    // A command from long before the window ended since, and so did one in it: both come again where they stand.
+    vi.mocked(api).mockImplementationOnce(async (path) => {
+      calls.push(path);
+      return { items: [item(40), { ...item(100), text: "row 100, done" }, item(101)], from_seq: 100, to_seq: 103 } as ItemsPage;
+    });
+    push({ from_seq: 102, to_seq: 103, items: [item(103)] } as ItemsEvent);
+    await wait(1600);
+    expect(fills()).toBe(1);
+    expect(seqs).toEqual([100, 101, 103]);
+    expect(texts[0]).toBe("row 100, done");
+    await act(async () => { await loadEarlier!(); });
+    expect(calls.at(-1)).toContain("before_seq=100");
   });
 
   it("starts a fresh timer for the next conversation's gap", async () => {

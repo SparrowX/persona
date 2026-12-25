@@ -106,8 +106,19 @@ var genericBuiltinext = map[string]string{
 // slot (docs/architecture/core-and-modules.md "Slots", #39544), the same kind of generic facility as AddSetting and
 // AddMCPTool. RecordsPort is exempt only with its exact three storage operations: a new or removed method changes
 // the row and makes it reappear in the frozen-allowlist comparison, so this exception cannot hide business growth.
-var genericModapiHost = map[string]bool{"Records": true}
-var genericModapiPorts = map[string]string{"RecordsPort": "Commit Get Scan"}
+// Schedules is the Host method of the domain-neutral built-in schedules slot (docs/architecture/core-and-modules.md
+// "Slots", #40516): it registers a live slot consumer, manages the owner-scoped task lifecycle and runs approved
+// script collectors on the pinned executor, while module policy stays in the module. SchedulePort is pinned to its
+// exact operations for the same reason. Events is the Host method of the domain-neutral internal event source seam:
+// a module declares the event names it subscribes to and the host delivers a typed event only to a live generation;
+// the event name, payload and grant policy stay module-owned. EventPort is pinned to its single registration
+// operation for the same reason.
+var genericModapiHost = map[string]bool{"Records": true, "Schedules": true, "Events": true}
+var genericModapiPorts = map[string]string{
+	"RecordsPort":  "Commit Get Scan",
+	"SchedulePort": "AuthorizeCollector EnsureTask Inspect RegisterSlot Retire RunOwnedEvent RunOwnedManual SetEnabled",
+	"EventPort":    "RegisterEventConsumer",
+}
 
 // genericModapiPortRow builds the same frozen row as the ordinary port scan. exempt is true only for the exact
 // pinned method set; a changed RecordsPort returns the row so TestExtensionGlueOnlyShrinks fails on it.

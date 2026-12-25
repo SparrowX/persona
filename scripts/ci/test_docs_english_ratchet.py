@@ -2,10 +2,12 @@
 
 The cases build throwaway trees; one case checks this checkout's committed baseline.
 """
+import atexit
 import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -16,8 +18,20 @@ import docs_english_ratchet as ratchet
 ROOT = Path(__file__).resolve().parents[2]
 
 
+_temp_dirs = []
+
+
+def _cleanup_temp_dirs():
+    for path in _temp_dirs:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+atexit.register(_cleanup_temp_dirs)
+
+
 def tree(files, baseline=None):
     root = Path(tempfile.mkdtemp(prefix="docs-english-ratchet-"))
+    _temp_dirs.append(root)
     for rel, text in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)

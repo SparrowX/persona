@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
+	"github.com/nwverse/persona/server/internal/assistant/maincompact"
 	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistant/models/staleread"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
@@ -78,6 +79,8 @@ type ModelProvider struct {
 	// Internal provenance for model.run, assistant, and inbox compatibility checks (never serialized).
 	builtinCompanion         bool
 	modelRun                 bool // the node answers model.run for this runtime launcher (proto.Launcher.ModelRun)
+	remoteAgent              bool
+	driver                   *proto.DriverDescriptorWire
 	companionMachines        []string
 	modelRunMachines         []string
 	assistantMachines        []string
@@ -210,10 +213,19 @@ type SettingsView struct {
 	launcher string
 	// defaultPermissionMode is new conversations' permission mode ("": the built-in default).
 	defaultPermissionMode string
+	// permissionTier is the explicit unified global three-tier permission setting ("default", "auto",
+	// "bypassPermissions"), or "" when not yet configured (pre-unification rolling-upgrade state).
+	permissionTier string
+	// resolvedPermissionTier is the effective three-tier permission level always projected to clients.
+	resolvedPermissionTier string
 	// limitFallbacks are the launchers a usage limit falls back to, as saved (CleanLimitFallbacks cleans them).
 	limitFallbacks []string
 
 	collaborationRoles bool
+	// mainCompactWindow is the resolved global assistant.main_compact_window when supplied by the host.
+	mainCompactWindow *int
+	// compactTracked reports whether (machine, sid) inherits the global assistant.main_compact_window.
+	compactTracked func(machine, sid string) bool
 }
 
 // NewSettingsView is the settings the models read: the assistant's own computer, the main conversation and the
@@ -221,6 +233,57 @@ type SettingsView struct {
 func NewSettingsView(machineID, main, mainRouteMachine, launcher, defaultPermissionMode string, limitFallbacks []string, collaborationRoles bool) SettingsView {
 	return SettingsView{machineID: machineID, main: main, mainRouteMachine: mainRouteMachine, launcher: launcher,
 		defaultPermissionMode: defaultPermissionMode, limitFallbacks: limitFallbacks, collaborationRoles: collaborationRoles}
+}
+
+// WithPermissionTier returns a copy of v carrying the explicit unified global three-tier permission setting
+// and optional resolved effective tier projected on wire responses.
+func (v SettingsView) WithPermissionTier(explicit string, resolved ...string) SettingsView {
+	v.permissionTier = explicit
+	if len(resolved) > 0 && resolved[0] != "" {
+		v.resolvedPermissionTier = resolved[0]
+	} else if explicit != "" {
+		v.resolvedPermissionTier = explicit
+	}
+	return v
+}
+
+// WirePermissionTier returns the effective three-tier permission value projected on /api/v1/model-config
+// when the unified tier is explicitly configured (or empty for pre-unification profiles so the wire
+// response stays strictly additive and backward-compatible).
+func (v SettingsView) WirePermissionTier() string {
+	if v.permissionTier == "" {
+		return ""
+	}
+	if v.resolvedPermissionTier != "" {
+		return v.resolvedPermissionTier
+	}
+	return v.permissionTier
+}
+
+// WithMainCompactWindow returns a copy of v carrying the global assistant.main_compact_window value.
+func (v SettingsView) WithMainCompactWindow(w int) SettingsView {
+	v.mainCompactWindow = &w
+	return v
+}
+
+// MainCompactWindow returns the global assistant.main_compact_window in effect (defaulting to maincompact.DefaultWindow).
+func (v SettingsView) MainCompactWindow() int {
+	return maincompact.GlobalWindow(v.mainCompactWindow)
+}
+
+// WithCompactTracked returns a copy of v carrying a predicate reporting whether (machine, sid)
+// inherits the global assistant.main_compact_window setting (main, leader, pinned, or public space).
+func (v SettingsView) WithCompactTracked(tracked func(machine, sid string) bool) SettingsView {
+	v.compactTracked = tracked
+	return v
+}
+
+// CompactTracked reports whether (machine, sid) inherits the global assistant.main_compact_window.
+func (v SettingsView) CompactTracked(machine, sid string) bool {
+	if v.compactTracked != nil {
+		return v.compactTracked(machine, sid)
+	}
+	return sid != "" && v.main != "" && v.main == sid && (machine == "" || v.mainRouteMachine == "" || v.mainRouteMachine == machine)
 }
 
 // The purposes the rest of the assistant runs its models under, declared with the list that names them.
@@ -775,7 +838,7 @@ func (s *Component) connectionProviders(ctx context.Context, launchers []ZshrcLa
 		if kind == proto.KindFallback {
 			apiName, agent, hasKey = "", "", len(v.Fallbacks) > 0
 		}
-		out = append(out, ModelProvider{ID: "launcher." + v.Name, Name: cmp.Or(v.DisplayName, v.Name), Kind: kind, Source: v.Source, Agent: agent, API: apiName, ChatEffort: kind == "api" && apiName == "chat", Effort: v.Effort, Model: v.Model, Machines: v.Machines, Hidden: v.Hidden, HasKey: hasKey, Fallbacks: v.Fallbacks, PermissionModes: v.PermissionModes, Models: v.Models, ModelSync: v.ModelSync, ModelEfforts: ai.KnownConnectionEfforts(v.BaseURL, apiName), ModelAliases: aliases, builtinCompanion: v.builtinCompanion, companionMachines: v.companionMachines, modelRunMachines: v.ModelRunMachines, assistantMachines: v.assistantMachines, assistantCheckedMachines: v.assistantCheckedMachines, inboxMachines: v.inboxMachines, guestMachines: v.guestMachines})
+		out = append(out, ModelProvider{ID: "launcher." + v.Name, Name: cmp.Or(v.DisplayName, v.Name), Kind: kind, Source: v.Source, Agent: agent, API: apiName, ChatEffort: kind == "api" && apiName == "chat", Effort: v.Effort, Model: v.Model, Machines: v.Machines, Hidden: v.Hidden, HasKey: hasKey, Fallbacks: v.Fallbacks, PermissionModes: v.PermissionModes, Models: v.Models, ModelSync: v.ModelSync, ModelEfforts: ai.KnownConnectionEfforts(v.BaseURL, apiName), ModelAliases: aliases, builtinCompanion: v.builtinCompanion, modelRun: v.modelRun, remoteAgent: v.remoteAgent, driver: v.driver, companionMachines: v.companionMachines, modelRunMachines: v.ModelRunMachines, assistantMachines: v.assistantMachines, assistantCheckedMachines: v.assistantCheckedMachines, inboxMachines: v.inboxMachines, guestMachines: v.guestMachines})
 	}
 	if !slices.ContainsFunc(out, func(p ModelProvider) bool { return p.ID == "launcher.claude" }) {
 		p := ModelProvider{ID: "launcher.claude", Name: Mc(l, "provider_claude_default"), Kind: "launcher", Source: "builtin", Agent: "claude"}

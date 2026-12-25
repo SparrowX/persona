@@ -18,6 +18,10 @@ type LarkxDMSenderID string
 // The assistant keeps this path separate from channels.receive, whose messages act for the owner.
 const MethodLarkxDMGuest = "larkx.guest"
 
+// A separate method prevents an older assistant from silently skipping admission or group isolation.
+const MethodGuardedGuest = "larkx.guarded_guest"
+const CodeGuestIgnored = "guest_topic_ignored"
+
 // MethodLarkxWorkspaceRevoked is larkx.workspace_revoked: the extension manager tells the assistant that a
 // workspace grant or its read-only provider changed, so the guest research session for the key must stop at once.
 // The manager cancels in-flight read app-calls and the assistant stops the node process running the multi-turn guest.
@@ -67,11 +71,15 @@ type LarkxWorkspaceQuery struct {
 // LarkxDMGuestTurn is one admitted visitor request. Policy and selected context settings come from the manager's
 // saved larkx configuration; none of these fields is accepted from an arbitrary extension token.
 type LarkxDMGuestTurn struct {
-	RequestID LarkxDMRequestID     `json:"request_id"`
-	MessageID LarkxDMRequestID     `json:"message_id"`
-	ChatID    LarkxDMRequestChatID `json:"chat_id"`
-	SenderID  LarkxDMSenderID      `json:"sender_id"`
-	Question  string               `json:"question"`
+	Guarded    bool                 `json:"guarded,omitempty"`
+	Group      bool                 `json:"group,omitempty"`
+	TopicAllow string               `json:"topic_allow,omitempty"`
+	TopicDeny  string               `json:"topic_deny,omitempty"`
+	RequestID  LarkxDMRequestID     `json:"request_id"`
+	MessageID  LarkxDMRequestID     `json:"message_id"`
+	ChatID     LarkxDMRequestChatID `json:"chat_id"`
+	SenderID   LarkxDMSenderID      `json:"sender_id"`
+	Question   string               `json:"question"`
 
 	Mode          string   `json:"mode"`
 	ProjectSlugs  []string `json:"project_slugs,omitempty"`
@@ -84,7 +92,11 @@ type LarkxDMGuestTurn struct {
 	// ReadOnlyTools opens the curated standard read-only hub tool tier (KB/task/todo/agent reads).
 	ReadOnlyTools bool `json:"readonly_tools,omitempty"`
 	// FullSession opens or reuses an ordinary Persona conversation instead of an isolated guest process.
-	FullSession   bool   `json:"full_session,omitempty"`
+	FullSession bool `json:"full_session,omitempty"`
+	// TopicRoot is the root message id of the existing direct-chat topic the visitor wrote in. Empty means the request
+	// itself is the topic root, so the owner-channel binding uses RequestID. The extension supplies it only for a
+	// verified in-topic request; it names the route key, never authority.
+	TopicRoot     string `json:"topic_root,omitempty"`
 	Review        string `json:"review,omitempty"`
 	OnReviewError string `json:"on_review_error,omitempty"`
 	// ReviewPrompt is the owner's optional supplementary guidance for the review model. Empty keeps the built-in

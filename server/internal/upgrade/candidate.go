@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,6 +117,23 @@ func (l *candidateLedger) needsChain(from int64) bool {
 	return l != nil && !l.Fresh && l.Generation >= db.BaselineGeneration && from > l.Generation
 }
 
+// preflightCandidateSnapshot projects the snapshot for the candidate command. Build-unit identity is
+// only sent to declarations that carry the per-unit floor table: older candidates decode requests
+// strictly and reject unknown platform/channel keys, and a declaration without floors never needs them.
+// The Clients slice is copied before clearing so the caller's snapshot is never mutated.
+func preflightCandidateSnapshot(rules hubPolicyWire, snapshot hubSnapshotWire) hubSnapshotWire {
+	if len(rules.Client.BuildFloors) > 0 || len(snapshot.Clients) == 0 {
+		return snapshot
+	}
+	clients := slices.Clone(snapshot.Clients)
+	for i := range clients {
+		clients[i].Platform = ""
+		clients[i].Channel = ""
+	}
+	snapshot.Clients = clients
+	return snapshot
+}
+
 // PreflightDatabaseLedgerArg opts in to the ledger snapshot. Older candidate CLIs reject the flag with exit 2.
 const PreflightDatabaseLedgerArg = "--database-ledger"
 
@@ -124,7 +142,7 @@ const PreflightDatabaseLedgerArg = "--database-ledger"
 func RunHubPreflight(ctx context.Context, binary string, policy HubPolicy, snapshot HubSnapshot) ([]proto.HubUpgradeCheck, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	request := candidateRequest{Format: preflightFormat, Policy: policy.rules, Snapshot: snapshot.data}
+	request := candidateRequest{Format: preflightFormat, Policy: policy.rules, Snapshot: preflightCandidateSnapshot(policy.rules, snapshot.data)}
 	request.RequireChain = request.needsChain()
 	var args []string
 	if snapshot.data.DatabaseLedgers != nil {

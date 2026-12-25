@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -238,7 +239,7 @@ func TestClaudeAgentEligible(t *testing.T) {
 		st := statFile(t, path, "{}") // tiny and silent, but counted in the desktop app's own bucket
 		m := quickMeta{}
 		elig := eligCtx{own: own, keep: map[string]bool{}, forked: map[string]bool{},
-			desktop: claudeDesktopIndex{About: map[string]claudeDesktopAbout{id: {Title: "Desktop Title", Cwd: "/d/c"}}}}
+			desktop: claudeDesktopIndex{About: map[string]desktop.ClaudeDesktopAbout{id: {Title: "Desktop Title", Cwd: "/d/c"}}}}
 		title, cwd, ok := n.claudeAgentEligible(elig, id, path, st, m, false, true)
 		if !ok || title != "Desktop Title" || cwd != "/d/c" {
 			t.Errorf("claudeAgentEligible = (%q, %q, %v), want (\"Desktop Title\", \"/d/c\", true)", title, cwd, ok)

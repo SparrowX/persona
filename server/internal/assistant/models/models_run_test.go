@@ -134,3 +134,15 @@ func TestAPIPurposeRuntimeProvenanceFiltering(t *testing.T) {
 		}
 	})
 }
+
+func TestModelRunStreamID(t *testing.T) {
+	for id := 400; id <= 599; id++ {
+		text := fmt.Sprintf("stream error: stream ID %d; ", id)
+		if modelRunRateLimitWords(text) || !modelRunRateLimitWords(text+"HTTP 429") ||
+			!modelRunQuotaWords(text+"quota") || modelRunQuotaWords(text+"HTTP 403 quota") ||
+			observedCooldownClass(assistantwire.PurposeFailureRateLimit, text) != observedCooldownRateLimit ||
+			observedCooldownClass(assistantwire.PurposeFailureRateLimit, text+"HTTP 529") != observedCooldownImmediate {
+			t.Errorf("wrong limit or cooldown for %q", text)
+		}
+	}
+}

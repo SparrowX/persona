@@ -5,7 +5,7 @@ import { t } from "../../../i18n";
 import { getOverviewPrefs } from "../../../lib/overview-cards";
 import { getSidebarPrefs } from "../../../lib/sidebar-pages";
 import { uIPlacementScope, type UIPlacementScope } from "../../../lib/ui-placements-wire";
-import { toast } from "../../../ui/atoms";
+import { copyText, toast } from "../../../ui/atoms";
 import { DisclosureButton } from "../../../ui/Disclosure";
 import { Icon } from "../../../ui/icons";
 import { useModalBackground } from "../../../ui/modal-background";
@@ -234,14 +234,13 @@ export function LayoutTransferDialog({ mode, controller, onClose }: LayoutTransf
       overviewPrefs: getOverviewPrefs(),
     });
     const jsonText = serializeLayoutExportDocument(freshDoc);
-    try {
-      await navigator.clipboard.writeText(jsonText);
-      setCopiedJustNow(true);
-      toast(t("settings-ui-layout.transfer_export_copied_toast"), "ok");
-      setTimeout(() => setCopiedJustNow(false), 1800);
-    } catch {
-      toast(t("settings-ui-layout.transfer_export_copy_failed"), "error");
-    }
+    const ok = await copyText(jsonText, {
+      done: t("settings-ui-layout.transfer_export_copied_toast"),
+      failed: t("settings-ui-layout.transfer_export_copy_failed"),
+    });
+    if (!ok) return;
+    setCopiedJustNow(true);
+    setTimeout(() => setCopiedJustNow(false), 1800);
   }, [effectiveScope, exportIncludeOverview, exportIncludeSidebar, exportRange, snapshot]);
 
   // Import parsing

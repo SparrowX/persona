@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -36,16 +35,7 @@ func TestCodexAssistantWindowsExtendedLengthRolloutPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !codexAssistantRolloutIn(home, verbatimRollout) {
-		t.Fatalf("codexAssistantRolloutIn(%q, %q) = false, want true", home, verbatimRollout)
-	}
-	if !pathWithin(verbatimRollout, home) || !pathWithin(strings.ToLower(verbatimRollout), home) {
-		t.Fatalf("pathWithin(%q, %q) = false, want true", verbatimRollout, home)
-	}
-	if got := realPath(verbatimRollout); got != rollout {
-		t.Fatalf("realPath(%q) = %q, want %q", verbatimRollout, got, rollout)
-	}
-
+	// Pure path predicates live in agentexec/codex/codexhome/win_extended_path_windows_test.go.
 	// Registering the assistant thread directly from an app-server \\?\ path succeeds and strips the prefix.
 	sid := n.registerCodexAssistant(home, threadID, verbatimRollout)
 	if sid != threadID {

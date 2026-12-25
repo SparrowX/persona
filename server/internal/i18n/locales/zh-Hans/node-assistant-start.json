@@ -6,5 +6,8 @@
   "preparation_timeout": "启动准备超时，已等 {wait}。",
   "attempts_exhausted": "助手启动尝试 {attempts} 次后仍失败（共等 {wait}）。{reason}",
   "stopped_by_node": "电脑因设置未获确认而停止了助手：{reason}",
-  "not_delivered": "消息没有送达"
+  "not_delivered": "消息没有送达",
+  "local_no_answer": "「{launcher}」登记为 Claude Code，但它没有应答，消息没有送达。",
+  "local_config_dir": "「{launcher}」的脚本可能改了 CLAUDE_CONFIG_DIR：选定的目录 {dir} 里没有这次对话的记录。",
+  "local_model_pinned": "「{launcher}」实际用的模型是 {actual}，不是选定的 {model}：它的脚本可能固定了自己的 --model。"
 }

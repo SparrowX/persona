@@ -31,6 +31,7 @@ type fakeHost struct {
 	mu           sync.Mutex
 	policy       maincompact.Policy
 	roles        map[string]string // machine + "/" + sid
+	windows      map[string]int    // machine + "/" + sid -> explicit per-conversation compact window override
 	session      proto.Session
 	hasSession   bool
 	background   bool
@@ -90,12 +91,21 @@ func (h *fakeHost) Settings(context.Context) View {
 	defer h.mu.Unlock()
 	h.note("Settings")
 	policy := h.policy
-	return NewView(policy, func(machine, sid string) string {
+	v := NewView(policy, func(machine, sid string) string {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.note("Role %s %s", machine, sid)
 		return h.roles[machine+"/"+sid]
 	})
+	if h.windows != nil {
+		v = v.WithWindow(func(machine, sid string) (int, bool) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			w, ok := h.windows[machine+"/"+sid]
+			return w, ok
+		})
+	}
+	return v
 }
 
 func (h *fakeHost) ReadSession(_ context.Context, machine, sid string) (proto.Session, bool) {
@@ -664,4 +674,60 @@ func TestTheBookAsksTheNodeAndTheHost(t *testing.T) {
 	wantCalls(t, "a session read", f.h.took(), []string{"ReadSession box main"})
 	h.Logf("note %d", 1)
 	wantCalls(t, "a log line", f.h.took(), []string{"Logf note 1"})
+}
+
+func TestPerConversationCompactWindowOverridesPolicyThreshold(t *testing.T) {
+	newSession := func(tokens int32) proto.Session {
+		return proto.Session{
+			SessionID:     "main",
+			Assistant:     true,
+			Status:        proto.StatusIdle,
+			State:         proto.StateIdle,
+			Rev:           10,
+			ContextTokens: tokens,
+			ContextWindow: 1_000_000,
+		}
+	}
+
+	t.Run("inherits global 400K cap when no override is saved", func(t *testing.T) {
+		f := newFixture(t)
+		f.h.policy = maincompact.NewPolicy(true, false, 0, 400_000)
+		f.setSession(newSession(350_000)) // >= 75% of 400K (300K)
+		f.c.TurnSettled(context.Background(), box, "main")
+		if len(f.h.devices) != 1 || f.h.devices[0].method != assistantwire.DeviceAssistantCompact {
+			t.Fatalf("expected compact under global 400K threshold, got %+v", f.h.devices)
+		}
+	})
+
+	t.Run("explicit 600K override raises threshold from 300K to 450K", func(t *testing.T) {
+		f := newFixture(t)
+		f.h.policy = maincompact.NewPolicy(true, false, 0, 400_000)
+		f.h.windows = map[string]int{box + "/main": 600_000}
+		f.setSession(newSession(350_000)) // above 300K global threshold, below 450K override threshold
+		f.c.TurnSettled(context.Background(), box, "main")
+		if len(f.h.devices) != 0 {
+			t.Fatalf("override 600K should not compact at 350K, got %+v", f.h.devices)
+		}
+		f.setSession(newSession(460_000)) // >= 75% of 600K (450K)
+		f.c.TurnSettled(context.Background(), box, "main")
+		if len(f.h.devices) != 1 || f.h.devices[0].method != assistantwire.DeviceAssistantCompact {
+			t.Fatalf("override 600K should compact at 460K, got %+v", f.h.devices)
+		}
+	})
+
+	t.Run("explicit 0 override follows model context window instead of global 400K cap", func(t *testing.T) {
+		f := newFixture(t)
+		f.h.policy = maincompact.NewPolicy(true, false, 0, 400_000)
+		f.h.windows = map[string]int{box + "/main": 0}
+		f.setSession(newSession(350_000)) // below 75% of 1M (750K)
+		f.c.TurnSettled(context.Background(), box, "main")
+		if len(f.h.devices) != 0 {
+			t.Fatalf("override 0 should not compact at 350K on 1M model, got %+v", f.h.devices)
+		}
+		f.setSession(newSession(760_000)) // >= 75% of 1M (750K)
+		f.c.TurnSettled(context.Background(), box, "main")
+		if len(f.h.devices) != 1 || f.h.devices[0].method != assistantwire.DeviceAssistantCompact {
+			t.Fatalf("override 0 should compact at 760K on 1M model, got %+v", f.h.devices)
+		}
+	})
 }

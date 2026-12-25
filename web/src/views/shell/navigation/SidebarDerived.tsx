@@ -1,4 +1,5 @@
 import { pendingPlanCounts } from "../../../lib/pending-plan-counts";
+import { countUse, withUse } from "../../../lib/ui-placement-activation";
 import { useFeed } from "../../../lib/feed";
 import { arrangePageList, SidebarPageList } from "../../SidebarPageList";
 import { SidebarRowDisplayButton } from "../../SidebarDisplayControls";
@@ -157,7 +158,8 @@ function personaChatState(c: Session) {
 
 type PrimaryTab = "chats" | "dispatched" | "local";
 type ChatSubTab = "mine" | "continuations" | "tasks";
-export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, workspaceActions, active = true, hideCollapse = false, opening }: { route: Route; onSearch: () => void; onNewAgent: () => void; onNavigate?: () => void; workspaceActions?: WorkspaceTreeActions; active?: boolean; hideCollapse?: boolean; opening?: boolean }) {
+export function SidebarDerived({ route, onSearch: rawOnSearch, onNewAgent, onNavigate, workspaceActions, active = true, hideCollapse = false, opening }: { route: Route; onSearch: () => void; onNewAgent: () => void; onNavigate?: () => void; workspaceActions?: WorkspaceTreeActions; active?: boolean; hideCollapse?: boolean; opening?: boolean }) {
+  const onSearch = withUse(NAV_SEARCH_CHATS, rawOnSearch);
   const bindings = useBindings();
   const searchHint = jumpHint(bindings);
   // Preserve profile identity across useStore's shallow comparison, as in SidebarDefault.
@@ -279,7 +281,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
   const directionsOrder = useDirectionsOrder();
   const directionSessionsByMachine = useStore((s) => (directionsOrder === "recent" ? s.sessions : null));
   const directionAgentSessions = useMemo(
-    () => (directionSessionsByMachine ? Object.values(directionSessionsByMachine).flat() : NO_CONVERSATIONS),
+    () => (directionSessionsByMachine ? Object.values(directionSessionsByMachine).flat().filter((s) => !s.unlisted) : NO_CONVERSATIONS),
     [directionSessionsByMachine],
   );
   const rawDirections = useMemo(
@@ -425,8 +427,11 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
   const preview = useGroupPreview(assistant);
   const groupList = useMemo(() => preview.groups ?? conversationGroups(assistant), [assistant, preview]);
   const shownChats = withPendingTags(ownChats, preview.tags);
-  const groupableChats = displayedPinnedChats.length > 0 ? withPendingTags([...displayedPinnedChats, ...ownChats], preview.tags) : shownChats;
-  const groups = useSidebarGroups(assistant, groupList, groupableChats, () => setChatSubTab("mine"));
+  const inNoGroup = (c: Session) =>
+    displayedPinnedChats.some((p) => p.session_id === c.session_id && p.machine_id === c.machine_id)
+      ? "pinned"
+      : undefined;
+  const groups = useSidebarGroups(assistant, groupList, shownChats, () => setChatSubTab("mine"), inNoGroup);
   const { groups: pinnedTagGroups, ungrouped: ungroupedChats } = useMemo(
     () => (convPlacement.showTagGroups ? groupConversations(shownChats, groupList) : { groups: [], ungrouped: [...shownChats] }),
     [convPlacement.showTagGroups, shownChats, groupList],
@@ -551,6 +556,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
         const { machineId, sessionId } = req.session;
         const target = getSession(machineId, sessionId);
         if (botmuxHidden && target && isBotmux(target)) return;
+        if (target && (target.hidden_by_directory || target.hidden_in_agents || target.archived)) return;
         if (!showWorkTabs) return;
         const key = agentKey({ machine_id: machineId, session_id: sessionId });
         const inDispatched = todosSupported !== false && dispatchedModel.dispatchedKeys.has(key);
@@ -596,8 +602,16 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
     const target = getSession(req.session.machineId, req.session.sessionId);
     if (botmuxHidden && target && isBotmux(target)) {
       locate.contextValue.report(req.id, "hidden-by-filter");
+      return;
     }
-  }, [locate.request, locate.contextValue, botmuxHidden]);
+    if (!showWorkTabs) {
+      locate.contextValue.report(req.id, "missing");
+      return;
+    }
+    if (target && (target.hidden_by_directory || target.hidden_in_agents || target.archived)) {
+      locate.contextValue.report(req.id, botmuxHidden || hasDimFilter ? "hidden-by-filter" : "missing");
+    }
+  }, [locate.request, locate.contextValue, botmuxHidden, showWorkTabs, hasDimFilter]);
   const { convMenu, setConvMenu, onConvMenu, onMainMenu } = groups;
   if (convMenu?.main && convMenu.s.session_id !== assistant?.main) setConvMenu(null);
   const canCreateDirection = convPlacement.showCreateDirection && !readOnlySession && !hubUnreachable;
@@ -802,6 +816,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
                   aria-current={route.name === "split" ? "page" : undefined}
                   title={t("sidebar.open_split")}
                   onClick={() => {
+                    if (id) countUse(NAV_OPEN_SPLIT);
                     navigate({ name: "split" });
                     onNavigate?.();
                   }}
@@ -1196,7 +1211,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
       })()}
       {groups.editor && (
         <Suspense fallback={null}>
-          <ConversationGroupEditor key={groups.editor.action.opId} source={groups.editor} conversations={groupableChats} onClose={groups.closeEditor} />
+          <ConversationGroupEditor key={groups.editor.action.opId} source={groups.editor} conversations={shownChats} onClose={groups.closeEditor} />
         </Suspense>
       )}
       <CreateDirectionDialog open={createDirectionOpen} onClose={closeCreateDirection} onNavigate={onNavigate} />

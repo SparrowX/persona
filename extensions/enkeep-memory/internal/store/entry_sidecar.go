@@ -348,6 +348,7 @@ type hotEntrySeen struct {
 
 type hotEntriesDiff struct {
 	lines       [][]byte
+	changedIDs  []string
 	sums        map[string][32]byte
 	seen        map[string]hotEntrySeen
 	replaced    int
@@ -375,15 +376,53 @@ type hotEntriesSidecar struct {
 	lastEncoded   int
 
 	// Concurrent lazy read side (guarded by ioMu; lazy state guarded by lazyMu under ioMu).
-	ioMu      sync.RWMutex
-	reads     atomic.Int64
-	lazyMu    sync.Mutex
-	lazyReady bool
-	lazyErr   error
-	blocks    []coldIndexBlock
-	idxFile   *os.File
-	dataFile  *os.File
-	tail      map[string]entryTailLoc
+	ioMu           sync.RWMutex
+	reads          atomic.Int64
+	opens          atomic.Int64
+	streamAllCalls atomic.Int64
+	lazyMu         sync.Mutex
+	lazyReady      bool
+	lazyErr        error
+	blocks         []coldIndexBlock
+	idxFile        *os.File
+	dataFile       *os.File
+	tail           map[string]entryTailLoc
+
+	// readCache is the shared byte-bounded read-through cache hub (optional in
+	// standalone tests), stored atomically so concurrent writers and readers
+	// never race on cache attachment; tailScanned tracks incremental tail
+	// progress across appends so reader fds and sparse blocks stay open.
+	readCache   atomic.Pointer[serveReadCache]
+	tailScanned int64
+
+	// testBeforeCachePut is an optional test hook invoked under ioMu.RLock right
+	// before filling readCache, to deterministically interleave concurrent writes.
+	testBeforeCachePut func(id string)
+}
+
+func (hs *hotEntriesSidecar) attachReadCache(c *serveReadCache) {
+	if hs == nil || c == nil {
+		return
+	}
+	hs.readCache.Store(c)
+}
+
+// OpenCount reports how many persistent reader fds have been opened.
+func (hs *hotEntriesSidecar) OpenCount() int64 {
+	if hs == nil {
+		return 0
+	}
+	return hs.opens.Load()
+}
+
+// currentGen returns the committed generation under the read lock.
+func (hs *hotEntriesSidecar) currentGen() int {
+	if hs == nil {
+		return 0
+	}
+	hs.ioMu.RLock()
+	defer hs.ioMu.RUnlock()
+	return hs.gen
 }
 
 func newHotEntriesSidecar(dataDir string) *hotEntriesSidecar {
@@ -442,13 +481,33 @@ func (hs *hotEntriesSidecar) closeFilesLocked() {
 	}
 	hs.blocks = nil
 	hs.tail = nil
+	hs.tailScanned = 0
 	hs.lazyReady = false
 	hs.lazyErr = nil
 }
 
+// lazyReset fully drops the reader state after a generation replacement or
+// close. Append paths use markTailDirty instead so fds and sparse blocks stay
+// open and only the new tail window is scanned.
 func (hs *hotEntriesSidecar) lazyReset() {
 	hs.lazyMu.Lock()
 	hs.closeFilesLocked()
+	hs.lazyMu.Unlock()
+	if rc := hs.readCache.Load(); rc != nil {
+		rc.resetDomain(ReadCacheColdFields, hs.gen)
+	}
+}
+
+// markTailDirtyLocked records appended tail bytes without closing the reader
+// fd or discarding the sparse index. Caller holds ioMu.Lock.
+func (hs *hotEntriesSidecar) markTailDirtyLocked() {
+	hs.lazyMu.Lock()
+	if hs.dataFile != nil {
+		hs.lazyReady = true
+		hs.lazyErr = nil
+	} else {
+		hs.lazyReady = false
+	}
 	hs.lazyMu.Unlock()
 }
 
@@ -596,7 +655,7 @@ func (hs *hotEntriesSidecar) diffCtx(
 		linesCount int
 		linesBytes int64
 	)
-	recordLine := func(line []byte) {
+	recordLine := func(id string, line []byte) {
 		linesCount++
 		linesBytes += int64(len(line))
 		if d.mustCompact {
@@ -605,9 +664,11 @@ func (hs *hotEntriesSidecar) diffCtx(
 		if hs.wouldCompact(d.replaced, d.dels, linesCount, linesBytes) {
 			d.mustCompact = true
 			d.lines = nil
+			d.changedIDs = nil
 			return
 		}
 		d.lines = append(d.lines, line)
+		d.changedIDs = append(d.changedIDs, id)
 	}
 	for i, id := range ids {
 		if i&0xff == 0 {
@@ -638,7 +699,7 @@ func (hs *hotEntriesSidecar) diffCtx(
 			d.encoded++
 			hs.lastEncoded = d.encoded
 			d.sums[id] = sha256.Sum256(line)
-			recordLine(line)
+			recordLine(id, line)
 			continue
 		}
 		evCnt, evExt := effectiveEvidenceState(e, evLazy)
@@ -668,7 +729,7 @@ func (hs *hotEntriesSidecar) diffCtx(
 		} else if ok {
 			d.replaced++
 		}
-		recordLine(line)
+		recordLine(id, line)
 	}
 	var gone []string
 	for id := range hs.sums {
@@ -692,7 +753,7 @@ func (hs *hotEntriesSidecar) diffCtx(
 		if err != nil {
 			return nil, err
 		}
-		recordLine(line)
+		recordLine(id, line)
 	}
 	return d, nil
 }
@@ -744,7 +805,6 @@ func (hs *hotEntriesSidecar) applyCtx(
 	}
 	hs.ioMu.Lock()
 	defer hs.ioMu.Unlock()
-	hs.lazyReset()
 	path := hotEntriesGenPath(hs.dataDir, hs.gen)
 	f, err := os.OpenFile(path, os.O_WRONLY, 0o600)
 	if err != nil {
@@ -791,6 +851,10 @@ func (hs *hotEntriesSidecar) applyCtx(
 	hs.garbage += d.replaced + d.dels
 	hs.sums = d.sums
 	hs.seen = d.seen
+	hs.markTailDirtyLocked()
+	if rc := hs.readCache.Load(); rc != nil && len(d.changedIDs) > 0 {
+		rc.evict(ReadCacheColdFields, hs.gen, d.changedIDs...)
+	}
 	return nil
 }
 
@@ -1008,6 +1072,12 @@ func (hs *hotEntriesSidecar) ensureLazyRLocked() error {
 	hs.lazyMu.Lock()
 	defer hs.lazyMu.Unlock()
 	if hs.lazyReady {
+		if hs.dataFile != nil && hs.size > hs.tailScanned {
+			if err := hs.scanTailIncrementalLocked(); err != nil {
+				hs.lazyErr = err
+				return err
+			}
+		}
 		return nil
 	}
 	dataPath := hotEntriesGenPath(hs.dataDir, hs.gen)
@@ -1015,6 +1085,7 @@ func (hs *hotEntriesSidecar) ensureLazyRLocked() error {
 	if err != nil {
 		return err
 	}
+	hs.opens.Add(1)
 
 	var (
 		idxf   *os.File
@@ -1031,48 +1102,89 @@ func (hs *hotEntriesSidecar) ensureLazyRLocked() error {
 		}
 	}
 
-	tail := map[string]entryTailLoc{}
+	if hs.tail == nil {
+		hs.tail = map[string]entryTailLoc{}
+	}
 	scanStart := hs.sortedBytes
 	if idxf == nil && hs.sortedBytes > 0 {
 		// Index unavailable or corrupt: scan the whole committed file into tail so lookups remain lossless.
 		scanStart = 0
 	}
+	scanned := hs.size
 	if hs.size > scanStart {
-		br := bufio.NewReaderSize(io.NewSectionReader(df, scanStart, hs.size-scanStart), entryReadBufSize)
-		off := scanStart
-		for {
-			line, rerr := br.ReadBytes('\n')
-			if len(line) > 0 && line[len(line)-1] == '\n' {
-				var head struct {
-					ID  string `json:"id"`
-					Del bool   `json:"del"`
-				}
-				if err := json.Unmarshal(line, &head); err == nil && head.ID != "" {
-					tail[head.ID] = entryTailLoc{off: off, length: len(line), del: head.Del}
-				}
-				off += int64(len(line))
+		var serr error
+		scanned, serr = hs.scanTailWindowLocked(df, scanStart, hs.size)
+		if serr != nil {
+			_ = df.Close()
+			if idxf != nil {
+				_ = idxf.Close()
 			}
-			if rerr != nil {
-				if !errors.Is(rerr, io.EOF) {
-					_ = df.Close()
-					if idxf != nil {
-						_ = idxf.Close()
-					}
-					return rerr
-				}
-				break
-			}
+			return serr
 		}
 	}
 	hs.dataFile = df
 	hs.idxFile = idxf
 	hs.blocks = blocks
-	hs.tail = tail
+	hs.tailScanned = scanned
 	hs.lazyErr = nil
 	hs.lazyReady = true
 	return nil
 }
 
+// scanTailIncrementalLocked reads only bytes appended after tailScanned and
+// merges their head records into the tail map. Caller holds lazyMu and ioMu.RLock.
+func (hs *hotEntriesSidecar) scanTailIncrementalLocked() error {
+	if hs.dataFile == nil || hs.size <= hs.tailScanned {
+		if hs.size > hs.tailScanned {
+			hs.tailScanned = hs.size
+		}
+		return nil
+	}
+	start := hs.tailScanned
+	if start < hs.sortedBytes {
+		start = hs.sortedBytes
+	}
+	off, err := hs.scanTailWindowLocked(hs.dataFile, start, hs.size)
+	if err != nil {
+		return err
+	}
+	hs.tailScanned = off
+	return nil
+}
+
+// scanTailWindowLocked parses complete newline-terminated record heads in [start,end)
+// and returns the offset immediately after the last complete line parsed.
+// It does not close f. Caller holds lazyMu.
+func (hs *hotEntriesSidecar) scanTailWindowLocked(f *os.File, start, end int64) (int64, error) {
+	if hs.tail == nil {
+		hs.tail = map[string]entryTailLoc{}
+	}
+	br := bufio.NewReaderSize(io.NewSectionReader(f, start, end-start), entryReadBufSize)
+	off := start
+	for {
+		line, rerr := br.ReadBytes('\n')
+		if len(line) > 0 && line[len(line)-1] == '\n' {
+			var head struct {
+				ID  string `json:"id"`
+				Del bool   `json:"del"`
+			}
+			if err := json.Unmarshal(line, &head); err == nil && head.ID != "" {
+				hs.tail[head.ID] = entryTailLoc{off: off, length: len(line), del: head.Del}
+			}
+			off += int64(len(line))
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				return off, rerr
+			}
+			break
+		}
+	}
+	return off, nil
+}
+
+// lookup performs a pure disk read of one hot entry without touching readCache.
+// Writers and diff paths use this so mutable decoded objects are never shared with online readers.
 func (hs *hotEntriesSidecar) lookup(id string) (*entry.Entry, bool, error) {
 	if hs == nil || id == "" {
 		return nil, false, nil
@@ -1084,6 +1196,34 @@ func (hs *hotEntriesSidecar) lookup(id string) (*entry.Entry, bool, error) {
 	}
 	hs.reads.Add(1)
 	return hs.lookupRLocked(id)
+}
+
+// lookupColdFieldsCached is the online read-only cold-fields projection path.
+// It decodes from disk and fills readCache under the same ioMu.RLock (lock order:
+// ioMu -> readCache.mu) so concurrent same-generation appends or deletions cannot
+// be overwritten by a late fill.
+func (hs *hotEntriesSidecar) lookupColdFieldsCached(id string) (coldEntryFields, bool, error) {
+	if hs == nil || id == "" {
+		return coldEntryFields{}, false, nil
+	}
+	hs.ioMu.RLock()
+	defer hs.ioMu.RUnlock()
+	if hs.gen <= 0 {
+		return coldEntryFields{}, false, nil
+	}
+	hs.reads.Add(1)
+	e, ok, err := hs.lookupRLocked(id)
+	if err != nil || !ok || e == nil {
+		return coldEntryFields{}, false, err
+	}
+	f := projectColdEntryFields(e)
+	if hs.testBeforeCachePut != nil {
+		hs.testBeforeCachePut(id)
+	}
+	if rc := hs.readCache.Load(); rc != nil {
+		rc.put(ReadCacheColdFields, hs.gen, id, f)
+	}
+	return f, true, nil
 }
 
 func (hs *hotEntriesSidecar) lookupNoCount(id string) (*entry.Entry, bool, error) {
@@ -1151,6 +1291,7 @@ func (hs *hotEntriesSidecar) streamAll(visit func(id string, e *entry.Entry)) er
 	if hs.gen <= 0 {
 		return nil
 	}
+	hs.streamAllCalls.Add(1)
 	ref := SplitEntriesRef{Gen: hs.gen, Bytes: hs.size, SortedBytes: hs.sortedBytes}
 	_, err := loadHotEntriesSidecar(hs.dataDir, ref, hs.size, visit)
 	return err
@@ -1165,6 +1306,7 @@ type memberSummarySeen struct {
 
 type memberSummaryDiff struct {
 	lines       [][]byte
+	changedIDs  []string
 	sums        map[string][32]byte
 	seen        map[string]memberSummarySeen
 	replaced    int
@@ -1192,15 +1334,53 @@ type memberSummarySidecar struct {
 	lastEncoded   int
 
 	// Concurrent lazy read side.
-	ioMu      sync.RWMutex
-	reads     atomic.Int64
-	lazyMu    sync.Mutex
-	lazyReady bool
-	lazyErr   error
-	blocks    []coldIndexBlock
-	idxFile   *os.File
-	dataFile  *os.File
-	tail      map[string]entryTailLoc
+	ioMu           sync.RWMutex
+	reads          atomic.Int64
+	opens          atomic.Int64
+	streamAllCalls atomic.Int64
+	lazyMu         sync.Mutex
+	lazyReady      bool
+	lazyErr        error
+	blocks         []coldIndexBlock
+	idxFile        *os.File
+	dataFile       *os.File
+	tail           map[string]entryTailLoc
+
+	// readCache is the shared byte-bounded read-through cache hub (optional in
+	// standalone tests), stored atomically so concurrent writers and readers
+	// never race on cache attachment; tailScanned tracks incremental tail
+	// progress across appends so reader fds and sparse blocks stay open.
+	readCache   atomic.Pointer[serveReadCache]
+	tailScanned int64
+
+	// testBeforeCachePut is an optional test hook invoked under ioMu.RLock right
+	// before filling readCache, to deterministically interleave concurrent writes.
+	testBeforeCachePut func(id string)
+}
+
+func (ms *memberSummarySidecar) attachReadCache(c *serveReadCache) {
+	if ms == nil || c == nil {
+		return
+	}
+	ms.readCache.Store(c)
+}
+
+// OpenCount reports how many persistent reader fds have been opened.
+func (ms *memberSummarySidecar) OpenCount() int64 {
+	if ms == nil {
+		return 0
+	}
+	return ms.opens.Load()
+}
+
+// currentGen returns the committed generation under the read lock.
+func (ms *memberSummarySidecar) currentGen() int {
+	if ms == nil {
+		return 0
+	}
+	ms.ioMu.RLock()
+	defer ms.ioMu.RUnlock()
+	return ms.gen
 }
 
 func newMemberSummarySidecar(dataDir string) *memberSummarySidecar {
@@ -1259,13 +1439,31 @@ func (ms *memberSummarySidecar) closeFilesLocked() {
 	}
 	ms.blocks = nil
 	ms.tail = nil
+	ms.tailScanned = 0
 	ms.lazyReady = false
 	ms.lazyErr = nil
 }
 
+// lazyReset fully drops reader state after a generation replacement or close.
+// Append paths use markTailDirty instead.
 func (ms *memberSummarySidecar) lazyReset() {
 	ms.lazyMu.Lock()
 	ms.closeFilesLocked()
+	ms.lazyMu.Unlock()
+	if rc := ms.readCache.Load(); rc != nil {
+		rc.resetDomain(ReadCacheMemberSummary, ms.gen)
+	}
+}
+
+// markTailDirtyLocked keeps fds and blocks and schedules an incremental tail scan.
+func (ms *memberSummarySidecar) markTailDirtyLocked() {
+	ms.lazyMu.Lock()
+	if ms.dataFile != nil {
+		ms.lazyReady = true
+		ms.lazyErr = nil
+	} else {
+		ms.lazyReady = false
+	}
 	ms.lazyMu.Unlock()
 }
 
@@ -1402,7 +1600,7 @@ func (ms *memberSummarySidecar) diffCtx(
 		linesCount int
 		linesBytes int64
 	)
-	recordLine := func(line []byte) {
+	recordLine := func(id string, line []byte) {
 		linesCount++
 		linesBytes += int64(len(line))
 		if d.mustCompact {
@@ -1411,9 +1609,11 @@ func (ms *memberSummarySidecar) diffCtx(
 		if ms.wouldCompact(d.replaced, d.dels, linesCount, linesBytes) {
 			d.mustCompact = true
 			d.lines = nil
+			d.changedIDs = nil
 			return
 		}
 		d.lines = append(d.lines, line)
+		d.changedIDs = append(d.changedIDs, id)
 	}
 	for i, id := range ids {
 		if i&0xff == 0 {
@@ -1442,7 +1642,7 @@ func (ms *memberSummarySidecar) diffCtx(
 			d.encoded++
 			ms.lastEncoded = d.encoded
 			d.sums[id] = sha256.Sum256(line)
-			recordLine(line)
+			recordLine(id, line)
 			continue
 		}
 		if e.MemberSummary == nil {
@@ -1474,7 +1674,7 @@ func (ms *memberSummarySidecar) diffCtx(
 		} else if ok {
 			d.replaced++
 		}
-		recordLine(line)
+		recordLine(id, line)
 	}
 	var gone []string
 	for id := range ms.sums {
@@ -1498,7 +1698,7 @@ func (ms *memberSummarySidecar) diffCtx(
 		if err != nil {
 			return nil, err
 		}
-		recordLine(line)
+		recordLine(id, line)
 	}
 	return d, nil
 }
@@ -1549,7 +1749,6 @@ func (ms *memberSummarySidecar) applyCtx(
 	}
 	ms.ioMu.Lock()
 	defer ms.ioMu.Unlock()
-	ms.lazyReset()
 	path := memberSummaryGenPath(ms.dataDir, ms.gen)
 	f, err := os.OpenFile(path, os.O_WRONLY, 0o600)
 	if err != nil {
@@ -1596,6 +1795,10 @@ func (ms *memberSummarySidecar) applyCtx(
 	ms.garbage += d.replaced + d.dels
 	ms.sums = d.sums
 	ms.seen = d.seen
+	ms.markTailDirtyLocked()
+	if rc := ms.readCache.Load(); rc != nil && len(d.changedIDs) > 0 {
+		rc.evict(ReadCacheMemberSummary, ms.gen, d.changedIDs...)
+	}
 	return nil
 }
 
@@ -1814,6 +2017,12 @@ func (ms *memberSummarySidecar) ensureLazyRLocked() error {
 	ms.lazyMu.Lock()
 	defer ms.lazyMu.Unlock()
 	if ms.lazyReady {
+		if ms.dataFile != nil && ms.size > ms.tailScanned {
+			if err := ms.scanTailIncrementalLocked(); err != nil {
+				ms.lazyErr = err
+				return err
+			}
+		}
 		return nil
 	}
 	dataPath := memberSummaryGenPath(ms.dataDir, ms.gen)
@@ -1821,6 +2030,7 @@ func (ms *memberSummarySidecar) ensureLazyRLocked() error {
 	if err != nil {
 		return err
 	}
+	ms.opens.Add(1)
 
 	var (
 		idxf   *os.File
@@ -1837,47 +2047,86 @@ func (ms *memberSummarySidecar) ensureLazyRLocked() error {
 		}
 	}
 
-	tail := map[string]entryTailLoc{}
+	if ms.tail == nil {
+		ms.tail = map[string]entryTailLoc{}
+	}
 	scanStart := ms.sortedBytes
 	if idxf == nil && ms.sortedBytes > 0 {
 		scanStart = 0
 	}
+	scanned := ms.size
 	if ms.size > scanStart {
-		br := bufio.NewReaderSize(io.NewSectionReader(df, scanStart, ms.size-scanStart), entryReadBufSize)
-		off := scanStart
-		for {
-			line, rerr := br.ReadBytes('\n')
-			if len(line) > 0 && line[len(line)-1] == '\n' {
-				var head struct {
-					ID  string `json:"id"`
-					Del bool   `json:"del"`
-				}
-				if err := json.Unmarshal(line, &head); err == nil && head.ID != "" {
-					tail[head.ID] = entryTailLoc{off: off, length: len(line), del: head.Del}
-				}
-				off += int64(len(line))
+		var serr error
+		scanned, serr = ms.scanTailWindowLocked(df, scanStart, ms.size)
+		if serr != nil {
+			_ = df.Close()
+			if idxf != nil {
+				_ = idxf.Close()
 			}
-			if rerr != nil {
-				if !errors.Is(rerr, io.EOF) {
-					_ = df.Close()
-					if idxf != nil {
-						_ = idxf.Close()
-					}
-					return rerr
-				}
-				break
-			}
+			return serr
 		}
 	}
 	ms.dataFile = df
 	ms.idxFile = idxf
 	ms.blocks = blocks
-	ms.tail = tail
+	ms.tailScanned = scanned
 	ms.lazyErr = nil
 	ms.lazyReady = true
 	return nil
 }
 
+// scanTailIncrementalLocked reads only bytes appended after tailScanned.
+func (ms *memberSummarySidecar) scanTailIncrementalLocked() error {
+	if ms.dataFile == nil || ms.size <= ms.tailScanned {
+		if ms.size > ms.tailScanned {
+			ms.tailScanned = ms.size
+		}
+		return nil
+	}
+	start := ms.tailScanned
+	if start < ms.sortedBytes {
+		start = ms.sortedBytes
+	}
+	off, err := ms.scanTailWindowLocked(ms.dataFile, start, ms.size)
+	if err != nil {
+		return err
+	}
+	ms.tailScanned = off
+	return nil
+}
+
+// scanTailWindowLocked parses complete newline-terminated record heads in [start,end)
+// and returns the offset immediately after the last complete line parsed.
+func (ms *memberSummarySidecar) scanTailWindowLocked(f *os.File, start, end int64) (int64, error) {
+	if ms.tail == nil {
+		ms.tail = map[string]entryTailLoc{}
+	}
+	br := bufio.NewReaderSize(io.NewSectionReader(f, start, end-start), entryReadBufSize)
+	off := start
+	for {
+		line, rerr := br.ReadBytes('\n')
+		if len(line) > 0 && line[len(line)-1] == '\n' {
+			var head struct {
+				ID  string `json:"id"`
+				Del bool   `json:"del"`
+			}
+			if err := json.Unmarshal(line, &head); err == nil && head.ID != "" {
+				ms.tail[head.ID] = entryTailLoc{off: off, length: len(line), del: head.Del}
+			}
+			off += int64(len(line))
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				return off, rerr
+			}
+			break
+		}
+	}
+	return off, nil
+}
+
+// lookup performs a pure disk read of one MemberSummary without touching readCache.
+// Writers and diff paths use this so mutable decoded structs are never shared with online readers.
 func (ms *memberSummarySidecar) lookup(id string) (*entry.MemberSummary, bool, error) {
 	if ms == nil || id == "" {
 		return nil, false, nil
@@ -1889,6 +2138,32 @@ func (ms *memberSummarySidecar) lookup(id string) (*entry.MemberSummary, bool, e
 	}
 	ms.reads.Add(1)
 	return ms.lookupRLocked(id)
+}
+
+// lookupCached is the online read-only MemberSummary lookup path. It reads from
+// disk and fills readCache under the same ioMu.RLock (lock order: ioMu -> readCache.mu)
+// so concurrent same-generation appends or deletions cannot be overwritten by a late fill.
+// Callers MUST treat the returned *entry.MemberSummary as read-only.
+func (ms *memberSummarySidecar) lookupCached(id string) (*entry.MemberSummary, bool, error) {
+	if ms == nil || id == "" {
+		return nil, false, nil
+	}
+	ms.ioMu.RLock()
+	defer ms.ioMu.RUnlock()
+	if ms.gen <= 0 {
+		return nil, false, nil
+	}
+	ms.reads.Add(1)
+	m, ok, err := ms.lookupRLocked(id)
+	if err == nil && ok {
+		if ms.testBeforeCachePut != nil {
+			ms.testBeforeCachePut(id)
+		}
+		if rc := ms.readCache.Load(); rc != nil {
+			rc.put(ReadCacheMemberSummary, ms.gen, id, m)
+		}
+	}
+	return m, ok, err
 }
 
 func (ms *memberSummarySidecar) lookupNoCount(id string) (*entry.MemberSummary, bool, error) {
@@ -1953,6 +2228,7 @@ func (ms *memberSummarySidecar) streamAll(visit func(id string, m *entry.MemberS
 	if ms.gen <= 0 {
 		return nil
 	}
+	ms.streamAllCalls.Add(1)
 	ref := SplitEntriesRef{Gen: ms.gen, Bytes: ms.size, SortedBytes: ms.sortedBytes}
 	_, err := loadMemberSummarySidecar(ms.dataDir, ref, ms.size, visit)
 	return err

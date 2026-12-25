@@ -3,7 +3,7 @@
  * Reuses generated wire types from models/PlanPermissionsWire.ts (schema/wire/plan-permissions.schema.json).
  */
 
-import type { PlanPermissionReview, TaskPermissionPreview } from '../models/PlanPermissionsWire';
+import type { PlanPermissionReview, PlanUnverifiedCause, TaskPermissionPreview } from '../models/PlanPermissionsWire';
 export type { PlanPermissionReview, TaskPermissionPreview };
 
 export const TASK_PLAN_PERMISSION_PREVIEW_FEATURE = 'permissions.task-plan-preview';
@@ -84,9 +84,10 @@ export function parseTaskPermissionPreview(raw: Object | null | undefined): Task
   };
   const reason = str(obj, 'reason');
   if (reason) preview.reason = reason;
-  // Only omission is a legacy preview. Keep even a malformed cause non-confirmable on round trips.
+  // Only omission is a legacy preview. Keep even a malformed cause non-confirmable on round trips, and one a newer
+  // server sends as it came: nothing here tells the causes apart but allowsOwnerCause, which asks for one by name.
   if (obj && Object.keys(obj).includes('unverified_cause')) {
-    preview.unverified_cause = str(obj, 'unverified_cause');
+    preview.unverified_cause = str(obj, 'unverified_cause') as PlanUnverifiedCause;
   }
   if (obj && obj['owner_confirmable'] === true && allowsOwnerCause(preview)) preview.owner_confirmable = true;
   const roleId = str(obj, 'role_id');

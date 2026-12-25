@@ -95,11 +95,11 @@ func TestRestoreModelRefusalsAndOldNodes(t *testing.T) {
 
 // The route is registered on the hub's mux, as a relay with the session ops (session_routes.go).
 func TestRestoreModelRouteRegistered(t *testing.T) {
-	data, err := os.ReadFile("session_routes.go")
+	data, err := os.ReadFile("httpauth/session_routes.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"POST /api/v1/sessions/{mid}/{sid}/restore-model", h.withClientOp("restore_model", h.withMachine(h.restoreSessionModel))`) {
+	if !strings.Contains(string(data), `"POST /api/v1/sessions/{mid}/{sid}/restore-model", d.WithClientOp("restore_model", d.RestoreSessionModel)`) {
 		t.Fatal("restore-model is not registered as a relay of restoreSessionModel")
 	}
 }

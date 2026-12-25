@@ -14,9 +14,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/osproc/sandboxinit"
 )
 
-const ValidationRunCommand = "__source-validator-run"
+const ValidationRunCommand = sandboxinit.ValidationRunCommand
 
 // ValidationProcess is a narrow native launch seam for trusted validators. The
 // default requires a fresh, verified kernel memory/swap/CPU/pids scope. Only a
@@ -168,7 +169,7 @@ func verifyValidationTasks(groups, mounts, unit string, read func(string) ([]byt
 		if len(parts) != 3 {
 			continue
 		}
-		if containsController(parts[1], "pids") {
+		if sandboxinit.ContainsController(parts[1], "pids") {
 			group, v2 = parts[2], false
 			break
 		}
@@ -186,7 +187,7 @@ func verifyValidationTasks(groups, mounts, unit string, read func(string) ([]byt
 			continue
 		}
 		left, right := strings.Fields(pair[0]), strings.Fields(pair[1])
-		if len(left) < 5 || len(right) < 3 || v2 && right[0] != "cgroup2" || !v2 && (right[0] != "cgroup" || !containsController(right[2], "pids")) {
+		if len(left) < 5 || len(right) < 3 || v2 && right[0] != "cgroup2" || !v2 && (right[0] != "cgroup" || !sandboxinit.ContainsController(right[2], "pids")) {
 			continue
 		}
 		rel, err := filepath.Rel(left[3], group)
@@ -264,13 +265,13 @@ func validationResourceDirs(groups, mounts, unit string) ([]Mount, error) {
 		if len(parts) != 3 {
 			continue
 		}
-		if containsController(parts[1], "memory") {
+		if sandboxinit.ContainsController(parts[1], "memory") {
 			hasV1Memory = true
 		}
-		if containsController(parts[1], "cpu") {
+		if sandboxinit.ContainsController(parts[1], "cpu") {
 			hasV1CPU = true
 		}
-		if containsController(parts[1], "pids") {
+		if sandboxinit.ContainsController(parts[1], "pids") {
 			hasV1Pids = true
 		}
 	}
@@ -285,7 +286,7 @@ func validationResourceDirs(groups, mounts, unit string) ([]Mount, error) {
 		if v2 && !needV2 {
 			continue
 		}
-		if !v2 && !containsController(parts[1], "memory") && !containsController(parts[1], "cpu") && !containsController(parts[1], "pids") {
+		if !v2 && !sandboxinit.ContainsController(parts[1], "memory") && !sandboxinit.ContainsController(parts[1], "cpu") && !sandboxinit.ContainsController(parts[1], "pids") {
 			continue
 		}
 		if filepath.Base(parts[2]) != unit {
@@ -302,7 +303,7 @@ func validationResourceDirs(groups, mounts, unit string) ([]Mount, error) {
 			if len(left) < 5 || len(right) < 3 {
 				continue
 			}
-			if v2 && right[0] != "cgroup2" || !v2 && (right[0] != "cgroup" || !(containsController(parts[1], "memory") && containsController(right[2], "memory") || containsController(parts[1], "cpu") && containsController(right[2], "cpu") || containsController(parts[1], "pids") && containsController(right[2], "pids"))) {
+			if v2 && right[0] != "cgroup2" || !v2 && (right[0] != "cgroup" || !(sandboxinit.ContainsController(parts[1], "memory") && sandboxinit.ContainsController(right[2], "memory") || sandboxinit.ContainsController(parts[1], "cpu") && sandboxinit.ContainsController(right[2], "cpu") || sandboxinit.ContainsController(parts[1], "pids") && sandboxinit.ContainsController(right[2], "pids"))) {
 				continue
 			}
 			rel, err := filepath.Rel(left[3], parts[2])

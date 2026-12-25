@@ -60,6 +60,7 @@ private struct AttachmentScroller<Content: View>: View {
 struct DocumentCards: View {
     @Environment(AppModel.self) private var model
     @Environment(\.fileScope) private var scope
+    @Environment(\.chatPin) private var pin
     var paths: [String]
     var open: (String) -> Void
 
@@ -68,7 +69,7 @@ struct DocumentCards: View {
         func isLinkable(_ path: String) -> Bool {
             let appModel: AppModel = model
             let presence: FilePresence = appModel.filePresence
-            return presence.linkable(path, in: scope)
+            return presence.shows(path, in: scope, on: pin)
         }
         let linkablePaths = paths.filter(isLinkable)
         return Array(linkablePaths.prefix(6))

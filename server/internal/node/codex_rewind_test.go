@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -33,33 +34,13 @@ func TestCodexHistoryLineageExcludesAbandonedDatabaseRows(t *testing.T) {
 	})
 	p := filepath.Join(home, "canonical.jsonl")
 	tt := codexAppThread{ID: remoteRaw, Cwd: home, RolloutPath: segment, Paginated: true}
-	if _, err := writeCodexAppHistory(context.Background(), filepath.Join(home, "thread_history_1.sqlite"), tt, p, codexHistoryMark{Turn: -1}, false); err != nil {
+	if _, err := writeCodexAppHistory(context.Background(), filepath.Join(home, "thread_history_1.sqlite"), tt, p, codexhistory.Mark{Turn: -1}, false); err != nil {
 		t.Fatal(err)
 	}
 	f := transcript.NewFile(p)
 	items, err := f.Refresh()
 	if text := historyText(items); err != nil || !strings.Contains(text, "retained") || !strings.Contains(text, "replacement") || strings.Contains(text, "abandoned") {
 		t.Fatalf("lineage: %s %v", text, err)
-	}
-}
-
-func TestCodexRewindTarget(t *testing.T) {
-	turns := []codexRewindTurn{rewindTurn("a", "repeat"), rewindTurn("b", "image follows", ""), rewindTurn("c", "repeat"), rewindTurn("d", "last")}
-	after := 4
-	i, prompt, err := codexRewindTarget(turns, rewindOpts{Prompt: "re peat", Occurrence: 2, PromptsAfter: &after})
-	if err != nil || i != 0 || prompt != "repeat" {
-		t.Fatalf("target %d %q %v", i, prompt, err)
-	}
-	after = 3
-	if _, _, err := codexRewindTarget(turns, rewindOpts{Prompt: "repeat", Occurrence: 2, PromptsAfter: &after}); err == nil {
-		t.Fatal("a moved message was accepted")
-	}
-	if _, _, err := codexRewindTarget([]codexRewindTurn{rewindTurn("a", "initial", "steer")}, rewindOpts{Prompt: "steer", Occurrence: 1}); err == nil {
-		t.Fatal("rewound across an earlier input in the same turn")
-	}
-	turns[3].Status = "inProgress"
-	if _, _, err := codexRewindTarget(turns, rewindOpts{Prompt: "repeat", Occurrence: 1}); err == nil {
-		t.Fatal("rewound during an unfinished turn")
 	}
 }
 

@@ -85,7 +85,8 @@ internal fun landCritical(held: AgentsPageState, latest: AgentsPageState): Agent
     }
     val heldKeys = held.sessions.mapTo(HashSet()) { it.key }
     val arrived = latest.sessions.filter { it.key !in heldKeys && it.foldedState.urgent() }
-    if (changed.isEmpty() && gone.isEmpty() && arrived.isEmpty() && held.machines == latest.machines) return held
+    val bots = held.bots?.landCritical(latest.bots)
+    if (changed.isEmpty() && gone.isEmpty() && arrived.isEmpty() && held.machines == latest.machines && bots === held.bots) return held
 
     val fresh = changed.mapValues { it.value.listSession(latest.preferences) }
     val latestMachines = latest.machines.associateBy { it.id }
@@ -103,6 +104,7 @@ internal fun landCritical(held: AgentsPageState, latest: AgentsPageState): Agent
             else changed[old.key]?.let { new -> old.copy(state = new.state, status = new.status, pendingInteractions = new.pendingInteractions, children = new.children) } ?: old
         } + arrived,
         machines = latest.machines,
+        bots = bots,
         list = held.list.copy(
             groups = groups,
             machines = held.list.machines.map { group -> latestMachines[group.machine.id]?.let { group.copy(machine = it) } ?: group },

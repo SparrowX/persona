@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until as untilWithDefault } from '../../runtime-sdk/testing/fake-node.js'
 import { readTranscript, readTranscriptAsync } from '../lib/map.js'
-import { createAgyRuntime } from '../lib/runtime.js'
+import { createAgyRuntime } from './fast-timing.mjs'
 
 const until = (description, fn) => untilWithDefault(description, fn, 15_000)
 

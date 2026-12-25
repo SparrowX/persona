@@ -186,7 +186,7 @@ func TestAgentsDisplayRouteContract(t *testing.T) {
 	}
 	want := map[string]any{"show_botmux": true, "configured": false, "use_herdr_tab_name": false,
 		"sort_by_activity": false, "show_filter": false, "keep_seen_unread": false, "botmux_owner_union_id": "",
-		"grouping": "", "sort": "", "row_style": "", "hide_agent_introduced_unread": false, "hide_background_unread": false,
+		"grouping": "", "sort": "", "row_style": "", "hide_agent_introduced_unread": false, "hide_dispatched_agents": false, "hide_background_unread": false,
 		"hide_routine_task_unread": false, "unread_quiet_origins": []any{}, "unread_quiet_prefixes": []any{}, "unread_settle_hours": float64(0)}
 	if !reflect.DeepEqual(out, want) {
 		t.Fatalf("unset = %v, want %v", out, want)
@@ -217,7 +217,7 @@ func TestDisplaySettingsRefusals(t *testing.T) {
 		}
 	}
 	const one = "send one of show_botmux, use_herdr_tab_name, sort_by_activity, show_filter, keep_seen_unread, " +
-		"hide_agent_introduced_unread, hide_background_unread, hide_routine_task_unread, unread_quiet_origins, unread_quiet_prefixes, unread_settle_hours, botmux_owner_union_id, grouping, sort or row_style, with only_if_unset allowed " +
+		"hide_agent_introduced_unread, hide_dispatched_agents, hide_background_unread, hide_routine_task_unread, unread_quiet_origins, unread_quiet_prefixes, unread_settle_hours, botmux_owner_union_id, grouping, sort or row_style, with only_if_unset allowed " +
 		"for show_botmux"
 	for _, body := range []string{`{}`, `{"show_botmux":null}`, `{"show_botmux":true,"show_filter":true}`,
 		`{"grouping":"repo","sort":"updated"}`, `{"keep_seen_unread":true,"only_if_unset":true}`,
@@ -789,33 +789,108 @@ func TestSecondarySharedRefreshDiscardsStaleGeneration(t *testing.T) {
 	onTrue := true
 	pol24 := c.UnreadQuietPolicy()
 	pol24.SettleHours = 24
-	if _, applied := c.applySharedSnapshot(gen0, &pol24, false, &onTrue, &onTrue, nil); !applied {
+	if _, applied := c.applySharedSnapshot(gen0, &pol24, false, &onTrue, &onTrue, nil, &onTrue, nil); !applied {
 		t.Fatal("expected initial shared snapshot to apply")
 	}
-	if !c.KeepSeenUnread() {
-		t.Fatal("expected shared keep_seen_unread=true")
+	if !c.KeepSeenUnread() || !c.HideDispatchedAgents() {
+		t.Fatal("expected shared keep_seen_unread=true and hide_dispatched_agents=true")
 	}
 
 	// Stale snapshot captured at gen0 must be discarded once generation advanced.
 	pol72 := c.UnreadQuietPolicy()
 	pol72.SettleHours = 72
 	onFalse := false
-	if _, applied := c.applySharedSnapshot(gen0, &pol72, false, &onFalse, &onFalse, nil); applied {
+	if _, applied := c.applySharedSnapshot(gen0, &pol72, false, &onFalse, &onFalse, nil, &onFalse, nil); applied {
 		t.Fatal("stale generation snapshot was applied over newer state")
 	}
 	if got := c.UnreadQuietPolicy().SettleHours; got != 24 {
 		t.Fatalf("stale snapshot overwrote sharedPolicy: SettleHours=%d, want 24", got)
 	}
-	if !c.HideAgentIntroducedUnread(ctx) {
-		t.Fatal("stale snapshot overwrote hideAgentIntro")
+	if !c.HideAgentIntroducedUnread(ctx) || !c.HideDispatchedAgents() {
+		t.Fatal("stale snapshot overwrote hideAgentIntro or hideDispatchedAgents")
 	}
 
-	// Owner fallback (clearShared=true) must clear sharedKeepSeen and restore local keep_seen_unread=false.
+	// Owner fallback (clearShared=true) must clear sharedKeepSeen/sharedHideDisp and restore local false.
 	gen1 := c.hideAgentIntro.Load()
-	if _, applied := c.applySharedSnapshot(gen1, nil, true, &onFalse, nil, &onFalse); !applied {
+	if _, applied := c.applySharedSnapshot(gen1, nil, true, &onFalse, nil, &onFalse, nil, &onFalse); !applied {
 		t.Fatal("owner fallback should apply on matching generation")
 	}
-	if c.KeepSeenUnread() {
-		t.Fatal("owner fallback left former secondary shared keep_seen_unread=true stuck")
+	if c.KeepSeenUnread() || c.HideDispatchedAgents() {
+		t.Fatal("owner fallback left former secondary shared state stuck")
+	}
+}
+
+func TestDisplaySettingsHideDispatchedAgentsPersistenceAndRepublish(t *testing.T) {
+	ctx := context.Background()
+	st := &platformtest.MemStore{}
+	c, h := newPrefs(t, st)
+
+	if code, got, _ := call(t, h, "GET", "", "answer"); code != 200 || got.HideDispatchedAgents || c.HideDispatchedAgents() {
+		t.Fatalf("default: code=%d got=%+v cached=%v", code, got, c.HideDispatchedAgents())
+	}
+	if code, _, _ := call(t, h, "PUT", `{"hide_dispatched_agents":true}`, "answer"); code != http.StatusForbidden {
+		t.Fatalf("answer-only PUT = %d, want 403", code)
+	}
+	for _, bad := range []string{`{"hide_dispatched_agents":null}`, `{"hide_dispatched_agents":"true"}`, `{"hide_dispatched_agents":true,"show_botmux":true}`} {
+		if code, _, _ := call(t, h, "PUT", bad, "full"); code != http.StatusBadRequest {
+			t.Fatalf("bad PUT %s = %d, want 400", bad, code)
+		}
+	}
+
+	// Enabling persists under agents.hide_dispatched_agents and republishes fleet sessions.
+	if code, got, _ := call(t, h, "PUT", `{"hide_dispatched_agents":true}`, "full"); code != 200 || !got.HideDispatchedAgents || !c.HideDispatchedAgents() {
+		t.Fatalf("PUT true: code=%d got=%+v cached=%v", code, got, c.HideDispatchedAgents())
+	}
+	if raw(st, AgentsHideDispatchedAgentsKey) != "true" {
+		t.Fatalf("stored %q, want true", raw(st, AgentsHideDispatchedAgentsKey))
+	}
+	if h.refreshes != 1 {
+		t.Fatalf("refreshes = %d, want 1", h.refreshes)
+	}
+
+	// Idempotent repeat write does not republish redundantly.
+	if code, _, _ := call(t, h, "PUT", `{"hide_dispatched_agents":true}`, "full"); code != 200 {
+		t.Fatalf("repeat PUT true = %d", code)
+	}
+	if h.refreshes != 1 {
+		t.Fatalf("repeat write refreshes = %d, want 1", h.refreshes)
+	}
+
+	// Disabling republishes again and restores default behavior.
+	if code, got, _ := call(t, h, "PUT", `{"hide_dispatched_agents":false}`, "full"); code != 200 || got.HideDispatchedAgents || c.HideDispatchedAgents() {
+		t.Fatalf("PUT false: code=%d got=%+v cached=%v", code, got, c.HideDispatchedAgents())
+	}
+	if h.refreshes != 2 {
+		t.Fatalf("refreshes after false = %d, want 2", h.refreshes)
+	}
+
+	// Startup hydration warms localHideDisp from the store.
+	st.SetRaw(AgentsHideDispatchedAgentsKey, []byte("true"))
+	c2, _ := newPrefs(t, st)
+	c2.LoadBackgroundUnread(ctx)
+	if !c2.HideDispatchedAgents() {
+		t.Fatal("LoadBackgroundUnread did not warm hide_dispatched_agents")
+	}
+
+	// Secondary manager shares the default manager's choice and republishes when it changes.
+	stSec := &platformtest.MemStore{}
+	cSec, hSec := newPrefs(t, stSec)
+	hSec.fleet = true
+	sharedDisp := true
+	hSec.HandleAppCalls(func(context.Context, string, string, any) (any, error) {
+		return map[string]any{
+			"hide_agent_introduced_unread": false,
+			"hide_dispatched_agents":       sharedDisp,
+		}, nil
+	})
+	_ = cSec.HideAgentIntroducedUnread(ctx)
+	if !cSec.HideDispatchedAgents() || hSec.refreshes != 1 {
+		t.Fatalf("secondary shared enable: got=%v refreshes=%d", cSec.HideDispatchedAgents(), hSec.refreshes)
+	}
+	sharedDisp = false
+	cSec.hideAgentIntroAt.Store(0)
+	_ = cSec.HideAgentIntroducedUnread(ctx)
+	if cSec.HideDispatchedAgents() || hSec.refreshes != 2 {
+		t.Fatalf("secondary shared disable: got=%v refreshes=%d", cSec.HideDispatchedAgents(), hSec.refreshes)
 	}
 }

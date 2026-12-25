@@ -1,7 +1,7 @@
 {
-  "title": "Project",
-  "menu": "Link project…",
-  "explain": "Put this chat in a knowledge-base project. New tasks and to-dos from it go into that project.",
+  "title": "Project & notes",
+  "menu": "Project & notes…",
+  "explain": "Optionally link this chat to a knowledge-base project. New tasks and to-dos from it go into that project.",
   "search": "Find a project",
   "loading": "Loading…",
   "none": "No projects found",
@@ -9,5 +9,13 @@
   "current": "Current",
   "remove": "Remove from project",
   "saved": "Moved to {name}",
-  "cleared": "Removed from its project"
+  "cleared": "Removed from its project",
+  "notes_title": "Standing notes",
+  "notes_explain": "Shared only with this chat and the Agents it starts — rules, acceptance criteria, or key terms.",
+  "notes_placeholder": "Rules for this chat, review standards, terms…",
+  "notes_save": "Save notes",
+  "notes_saved": "Conversation notes saved",
+  "notes_conflict": "These notes changed elsewhere. Load the latest version or overwrite.",
+  "notes_load_latest": "Load latest",
+  "notes_overwrite": "Overwrite"
 }

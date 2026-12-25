@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 var testPVactKey = []byte("0123456789abcdef0123456789abcdef")
@@ -586,5 +587,270 @@ func TestClaimPVactConcurrentNoLostUpdate(t *testing.T) {
 	ok, err := claimPVact(context.Background(), host, "btn-a")
 	if err != nil || ok {
 		t.Fatalf("replay should be already-claimed: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestPVactRunPreDeliveryFailureReleasesClaimForRetry(t *testing.T) {
+	target := assistantwire.ChatTarget{Kind: assistantwire.ChatPersona, SessionID: "s1"}
+	scope := testPVactScope(t, target)
+	ctx := WithVerifiedOwnerProof(context.Background())
+
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"rpc not sent", rpc.ErrNotSent},
+		{"rpc not written", rpc.ErrNotWritten},
+		{"device inventory unavailable", ErrDeviceInventoryUnavailable},
+		{"try again rpc error", &rpc.Error{Code: assistantwire.CodeTryAgain, Message: "hub busy"}},
+		{"hub disconnected", errors.New("not connected to the hub")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &fakePVactHost{key: testPVactKey, startE: tc.err, settings: map[string]any{}}
+			binding := &fakePVactBinding{target: target, features: assistantwire.FeishuFeatures{Main: true}, ok: true}
+			a := pvactTestAction(t, scope, "om_retry_"+tc.name)
+
+			if kind, _ := PVactRun(ctx, a, host, binding); kind != "error" {
+				t.Fatalf("first press kind=%q, want error", kind)
+			}
+			host.startE = nil
+			if kind, _ := PVactRun(ctx, a, host, binding); kind != "success" {
+				t.Fatalf("retry after pre-delivery failure kind=%q, want success", kind)
+			}
+			if starts := host.snapshotStarts(); len(starts) != 2 {
+				t.Fatalf("starts=%d, want 2 (initial failed attempt + successful retry)", len(starts))
+			}
+			// A third press after success must still be blocked by the durable claim.
+			if kind, text := PVactRun(ctx, a, host, binding); kind != "info" || !strings.Contains(text, "Already handled") {
+				t.Fatalf("replay after retry success = %q %q, want info/Already handled", kind, text)
+			}
+			if starts := host.snapshotStarts(); len(starts) != 2 {
+				t.Fatalf("starts after replay=%d, want 2", len(starts))
+			}
+		})
+	}
+}
+
+func TestPVactRunAmbiguousFailureKeepsClaimSticky(t *testing.T) {
+	target := assistantwire.ChatTarget{Kind: assistantwire.ChatPersona, SessionID: "s1"}
+	scope := testPVactScope(t, target)
+	ctx := WithVerifiedOwnerProof(context.Background())
+
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"deadline exceeded", context.DeadlineExceeded},
+		{"connection reset", errors.New("read tcp: connection reset by peer")},
+		{"http 503", errors.New("HTTP 503 service unavailable")},
+		{"generic node error", errors.New("node offline")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &fakePVactHost{key: testPVactKey, startE: tc.err, settings: map[string]any{}}
+			binding := &fakePVactBinding{target: target, features: assistantwire.FeishuFeatures{Main: true}, ok: true}
+			a := pvactTestAction(t, scope, "om_ambig_"+tc.name)
+
+			if kind, _ := PVactRun(ctx, a, host, binding); kind != "error" {
+				t.Fatalf("first press kind=%q, want error", kind)
+			}
+			host.startE = nil
+			if kind, text := PVactRun(ctx, a, host, binding); kind != "info" || !strings.Contains(text, "Already handled") {
+				t.Fatalf("replay after ambiguous failure = %q %q, want info/Already handled", kind, text)
+			}
+			if starts := host.snapshotStarts(); len(starts) != 1 {
+				t.Fatalf("starts=%d, want 1 (no replay on ambiguous failure)", len(starts))
+			}
+		})
+	}
+}
+
+func TestFreezeViewActionCardPreservesContentAndNonPVactButtons(t *testing.T) {
+	target := assistantwire.ChatTarget{Kind: assistantwire.ChatPersona, SessionID: "s1"}
+	scope := testPVactScope(t, target)
+	v := &wire.View{
+		Title:    "Scenario Comparison",
+		Fallback: "Summary fallback",
+		Sections: []wire.Section{{
+			Title: "Overview",
+			Items: []wire.Component{
+				{Type: wire.ComponentText, Text: "Key prose paragraph."},
+				{Type: wire.ComponentMetric, Label: "Budget", Value: "3000000"},
+				{Type: wire.ComponentChart, Title: "Growth", Kind: wire.ChartKindLine, Series: []wire.ChartSeries{
+					{Name: "Plan", Points: []wire.ChartPoint{{Label: "Y1", Value: 100}, {Label: "Y2", Value: 250}}},
+				}},
+				{Type: wire.ComponentTable, Columns: []wire.TableColumn{{Title: "Tier"}, {Title: "Amount"}}, Rows: [][]string{{"Base", "100"}, {"Plus", "250"}}},
+				{Type: wire.ComponentButton, Title: "Run Plan A", Action: &wire.Action{ID: "plan-a", Reply: "Explain Plan A in detail"}},
+				{Type: wire.ComponentButton, Title: "Run Plan B", Action: &wire.Action{ID: "plan-b", Reply: "Explain Plan B in detail"}},
+			},
+		}},
+	}
+	c := NewCard(v.Title, Blue, v.Fallback)
+	c.Body.Elements = append(c.Body.Elements, ViewFeishuElementsLang(v, i18n.En, scope)...)
+	c.Link("Docs", "https://example.com/docs")
+	c.AppendToLinks(PageBtn("Open in Web", "https://example.com/s/m1/s1"))
+	c.Note("Done · 2s")
+	raw := c.JSON()
+
+	valA, err := EncodeViewAction(scope, "plan-a", "Explain Plan A in detail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valB, err := EncodeViewAction(scope, "plan-b", "Explain Plan B in detail")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Freeze Plan A: Plan A becomes read-only, Plan B stays clickable, and all non-pvact elements survive.
+	frozenA, ok := FreezeViewActionCard(raw, "plan-a", anyString(valA[pvactKeySig]), "Explain Plan A in detail", i18n.En)
+	if !ok {
+		t.Fatal("FreezeViewActionCard(plan-a) = false, want true")
+	}
+	for _, want := range []string{
+		`"schema":"2.0"`,
+		`"tag":"chart"`,
+		`"tag":"table"`,
+		`Key prose paragraph.`,
+		`https://example.com/docs`,
+		`Open in Web`,
+		`Done · 2s`,
+		`"id":"plan-b"`,
+		`✓ Sent: Run Plan A`,
+	} {
+		if !strings.Contains(frozenA, want) {
+			t.Fatalf("frozenA missing %q:\n%s", want, frozenA)
+		}
+	}
+	if strings.Contains(frozenA, `"id":"plan-a"`) {
+		t.Fatalf("frozenA still contains clicked plan-a pvact button:\n%s", frozenA)
+	}
+
+	// Re-freezing Plan A is an idempotent no-op.
+	if _, again := FreezeViewActionCard(frozenA, "plan-a", anyString(valA[pvactKeySig]), "Explain Plan A in detail", i18n.En); again {
+		t.Fatal("re-freezing already-frozen plan-a returned true, want false")
+	}
+
+	// Freeze Plan B: the now-empty pvact column_set is replaced cleanly (no empty column_set left behind).
+	frozenAB, ok := FreezeViewActionCard(frozenA, "plan-b", anyString(valB[pvactKeySig]), "Explain Plan B in detail", i18n.ZhHans)
+	if !ok {
+		t.Fatal("FreezeViewActionCard(plan-b) = false, want true")
+	}
+	for _, want := range []string{
+		`"tag":"chart"`,
+		`"tag":"table"`,
+		`https://example.com/docs`,
+		`✓ Sent: Run Plan A`,
+		`✓ 已发送：Run Plan B`,
+	} {
+		if !strings.Contains(frozenAB, want) {
+			t.Fatalf("frozenAB missing %q:\n%s", want, frozenAB)
+		}
+	}
+	if strings.Contains(frozenAB, `"id":"plan-b"`) || strings.Contains(frozenAB, `"columns":[]`) {
+		t.Fatalf("frozenAB retained plan-b or empty column_set:\n%s", frozenAB)
+	}
+
+	// Verify Japanese localization formatting as well.
+	frozenJA, ok := FreezeViewActionCard(raw, "plan-a", anyString(valA[pvactKeySig]), "Explain Plan A in detail", i18n.Ja)
+	if !ok || !strings.Contains(frozenJA, "✓ 送信済み：Run Plan A") {
+		t.Fatalf("Japanese frozen card = ok:%v body:%s", ok, frozenJA)
+	}
+}
+
+func TestFreezeViewActionCardHandlesUserDSLAndFailsOpen(t *testing.T) {
+	target := assistantwire.ChatTarget{Kind: assistantwire.ChatPersona, SessionID: "s1"}
+	scope := testPVactScope(t, target)
+	val, err := EncodeViewAction(scope, "act-1", "continue please")
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := NewCard("Title", Blue, "Summary").Markdown("Body").Buttons(Btn("Continue", Default, val))
+	wrapped, err := json.Marshal(map[string]string{"user_dsl": card.JSON()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a := &CardAction{}
+	a.Context.MessageID = "om_card_dsl"
+	a.Context.ChatID = "oc_owner_dm"
+	a.Action.Value = val
+
+	items := []Item{{
+		MessageID: "om_card_dsl",
+		ChatID:    "oc_owner_dm",
+		MsgType:   TypeInteractive,
+		Body: struct {
+			Content string `json:"content"`
+		}{Content: string(wrapped)},
+	}}
+	frozen, ok := FreezeViewActionCardItems(items, a, i18n.En)
+	if !ok || !strings.Contains(frozen, "✓ Sent: Continue") || strings.Contains(frozen, `"a":"pvact"`) {
+		t.Fatalf("user_dsl freeze failed: ok=%v frozen=%s", ok, frozen)
+	}
+
+	// Non-Card-2.0 Format A fallback, wrong chat, deleted message, non-interactive message, and wrong sig all fail open.
+	badCases := []struct {
+		name  string
+		items []Item
+	}{
+		{"format A upgrade fallback", []Item{{MessageID: "om_card_dsl", ChatID: "oc_owner_dm", MsgType: TypeInteractive,
+			Body: struct {
+				Content string `json:"content"`
+			}{Content: `{"title":"Title","elements":[[{"tag":"text","text":"Please upgrade"}]]}`}}}},
+		{"wrong chat", []Item{{MessageID: "om_card_dsl", ChatID: "oc_other", MsgType: TypeInteractive,
+			Body: struct {
+				Content string `json:"content"`
+			}{Content: card.JSON()}}}},
+		{"deleted", []Item{{MessageID: "om_card_dsl", ChatID: "oc_owner_dm", MsgType: TypeInteractive, Deleted: true,
+			Body: struct {
+				Content string `json:"content"`
+			}{Content: card.JSON()}}}},
+		{"non-interactive", []Item{{MessageID: "om_card_dsl", ChatID: "oc_owner_dm", MsgType: "text",
+			Body: struct {
+				Content string `json:"content"`
+			}{Content: card.JSON()}}}},
+		{"malformed json", []Item{{MessageID: "om_card_dsl", ChatID: "oc_owner_dm", MsgType: TypeInteractive,
+			Body: struct {
+				Content string `json:"content"`
+			}{Content: `{bad`}}}},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if out, ok := FreezeViewActionCardItems(tc.items, a, i18n.En); ok || out != "" {
+				t.Fatalf("expected fail-open (false), got ok=%v out=%q", ok, out)
+			}
+		})
+	}
+	if _, ok := FreezeViewActionCard(card.JSON(), "act-1", strings.Repeat("0", 64), "continue", i18n.En); ok {
+		t.Fatal("wrong signature matched pvact button")
+	}
+}
+
+func TestLockPVactFreezeSerializesSameCard(t *testing.T) {
+	const mid = "om_lock_test"
+	unlock1 := LockPVactFreeze(mid)
+	acquired2 := make(chan struct{})
+	done2 := make(chan struct{})
+	go func() {
+		unlock2 := LockPVactFreeze(mid)
+		close(acquired2)
+		unlock2()
+		close(done2)
+	}()
+	select {
+	case <-acquired2:
+		t.Fatal("second caller acquired lock while first still held it")
+	default:
+	}
+	unlock1()
+	unlock1() // idempotent unlock must not underflow refs
+	<-done2
+
+	pvactFreezeMapMu.Lock()
+	_, leaked := pvactFreezeLocks[mid]
+	pvactFreezeMapMu.Unlock()
+	if leaked {
+		t.Fatal("lock entry leaked after all holders unlocked")
 	}
 }

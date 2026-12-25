@@ -211,6 +211,7 @@ func TestBotMetaNoteRename(t *testing.T) {
 		names:  map[string]string{"side": "mybot"},
 		titles: map[string]string{"side": "Fix login bug"},
 		botIDs: map[string]proto.OrcaRef{"side": "bot-1"},
+		homes:  map[string]bool{"home": true},
 	}
 	st := &orcaBotsState{at: time.Now(), meta: orig}
 	st.noteRename("side", "  Renamed task  ")
@@ -225,6 +226,9 @@ func TestBotMetaNoteRename(t *testing.T) {
 	}
 	if got := st.botMeta().botIDs["side"]; got != "bot-1" {
 		t.Fatalf("botID lost after noteRename: %q", got)
+	}
+	if meta := st.botMeta(); !meta.isHome("home") || meta.isHome("side") {
+		t.Fatalf("the Home Chat after noteRename: %v", meta.homes)
 	}
 }
 
@@ -266,5 +270,8 @@ func TestReadBotsPreservesMetaOnBotChatsError(t *testing.T) {
 	}
 	if got := b.bots.botMeta().titleFor(orcaisotest.BotHome); got != "Home" {
 		t.Fatalf("home title lost after bots.chats error = %q, want Home", got)
+	}
+	if meta := b.bots.botMeta(); !meta.isHome(orcaisotest.BotHome) || meta.isHome("orca_side_s1") {
+		t.Fatalf("the Home Chat after a bots.chats error: %v", meta.homes)
 	}
 }

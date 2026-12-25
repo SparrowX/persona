@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/jsoncut"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/webasset"
 )
@@ -384,29 +385,29 @@ func (a *inboxAnswer) etag() string {
 // object the default's answer goes on as it is (writeDecoded), whatever its bytes: a valid member always has more of
 // the object after it, so a key, ':' or value that reaches the end of b is no member.
 func topLevelValue(b []byte, key string) (from, to int, ok bool) {
-	i := jsonWS(b, 0)
+	i := jsoncut.WS(b, 0)
 	if i >= len(b) || b[i] != '{' {
 		return 0, 0, false
 	}
-	for i = jsonWS(b, i+1); i < len(b) && b[i] == '"'; {
-		ke, _, _ := jsonString(b, i) // len(b) or more when the string does not end before b does
-		colon := jsonWS(b, ke)
+	for i = jsoncut.WS(b, i+1); i < len(b) && b[i] == '"'; {
+		ke, _, _ := jsoncut.String(b, i) // len(b) or more when the string does not end before b does
+		colon := jsoncut.WS(b, ke)
 		if colon >= len(b) || b[colon] != ':' {
 			return 0, 0, false
 		}
-		v := jsonWS(b, colon+1)
+		v := jsoncut.WS(b, colon+1)
 		if v >= len(b) {
 			return 0, 0, false
 		}
-		ve, _ := jsonValue(b, v)
+		ve, _ := jsoncut.Value(b, v)
 		if ve >= len(b) {
 			return 0, 0, false
 		}
 		if string(b[i+1:ke-1]) == key {
 			return v, ve, true
 		}
-		if i = jsonWS(b, ve); i < len(b) && b[i] == ',' {
-			i = jsonWS(b, i+1)
+		if i = jsoncut.WS(b, ve); i < len(b) && b[i] == ',' {
+			i = jsoncut.WS(b, i+1)
 		}
 	}
 	return 0, 0, false

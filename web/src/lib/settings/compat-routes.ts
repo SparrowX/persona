@@ -94,7 +94,7 @@ const ANCHORED_CATEGORIES = {
     "settings-model-groups", "model-profiles", "discovered-tools", "settings-discovered-tools", "execution-channels",
     "main-compact-window", "idle-auto-compact", "agy-idle-auto-compact", "idle-release",
   ],
-  agents: ["settings-claude", "settings-codex", "settings-agy", "settings-omp", "settings-grok", "agent-preferences", "agent-open", "agent-details", "highlights"],
+  agents: ["settings-claude", "settings-codex", "settings-agy", "settings-omp", "settings-grok", "agent-preferences", "agent-open", "agent-default-view", "agent-details", "highlights"],
   repositories: ["repositories", "repository-mirror-defaults", "repository-mirror-default-mode", "repository-mirror-default-interval"],
   skills: ["skills", "cli-skills", "saved-prompts", "context-budget", "tools-mcp", "main-tool-surface"],
   integrations: ["integrations"],

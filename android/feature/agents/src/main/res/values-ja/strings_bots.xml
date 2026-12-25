@@ -1,0 +1,8 @@
+<resources>
+    <string name="agents_bots">ボット</string>
+    <plurals name="agents_bots_count">
+        <item quantity="other">%d個のボット</item>
+    </plurals>
+    <string name="agents_bot_paused">一時停止中</string>
+    <string name="agents_bot_no_chat">%2$sで%1$sとのチャットが開かれていません</string>
+</resources>

@@ -83,7 +83,7 @@ nonisolated struct AttachedFile: Hashable, Sendable {
 }
 
 /// How a picked video is made to fit the upload (docs/protocol/protocol.md「Sending videos」): as it is up to the hub's cap, else
-/// H.264 MP4 at the largest of 1080p / 720p / 540p that fits; a video too long for even 540p is refused.
+/// try the largest suitable H.264 preset, then budget the bitrate across the full duration.
 nonisolated enum VideoPrep {
     /// What the hub takes in one upload (`proto.MaxUploadBytes`).
     static let limit: Int64 = 200 << 20
@@ -113,25 +113,50 @@ nonisolated enum VideoPrep {
         Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
     }
 
-    /// A file of the video that fits limit: url itself when it does, else an H.264 MP4 written next to it.
-    /// progress gets how far the current export is (0…1).
-    static func fit(_ url: URL, limit: Int64 = limit, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-        guard size(url) > limit else { return url }
+    /// The caller owns the staged directory. Only remove outputs created by this attempt.
+    @concurrent static func fit(_ url: URL, limit: Int64 = limit, using presets: [String] = presets,
+                                progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        try Task.checkCancellation()
+        let original = size(url)
+        guard original > 0 else { throw CocoaError(.fileReadUnknown) }
+        guard original > limit else { return url }
+
         var estimates: [(preset: String, bytes: Int64)] = []
         for preset in presets {
+            try Task.checkCancellation()
             guard let bytes = await estimate(url, preset: preset) else { continue }
             estimates.append((preset, bytes))
         }
-        let dir = url.deletingLastPathComponent().appending(path: "compressed")
-        let out = dir.appending(path: ((url.lastPathComponent as NSString).deletingPathExtension) + ".mp4")
+        let dir = url.deletingLastPathComponent().appending(path: UUID().uuidString)
+        let out = dir.appending(path: url.deletingPathExtension().lastPathComponent + ".mp4")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        var keep = false
+        defer { if !keep { try? FileManager.default.removeItem(at: dir) } }
+
         for preset in candidates(estimates, limit: limit) {
-            try Task.checkCancellation()
-            try? FileManager.default.removeItem(at: dir)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try await export(url, preset: preset, to: out, progress: progress)
-            if size(out) <= limit { return out }
+            try Task.checkCancellation()
+            let bytes = size(out)
+            if bytes > 0, bytes <= limit { keep = true; return out }
+            try FileManager.default.removeItem(at: out)
         }
-        try? FileManager.default.removeItem(at: dir)
+
+        // Average bitrate is a target. If the encoder overshoots, adjust once
+        // using the measured size, always encoding from the original.
+        var budget = limit
+        for _ in 0..<2 {
+            try await transcode(url, to: out, budget: budget, progress: progress)
+            try Task.checkCancellation()
+            let bytes = size(out)
+            guard bytes > 0 else { throw compressionError }
+            if bytes <= limit {
+                keep = true
+                progress(1)
+                return out
+            }
+            try FileManager.default.removeItem(at: out)
+            budget = Int64(Double(budget) * 0.95 * Double(limit) / Double(bytes))
+        }
         throw Failure.tooLong
     }
 
@@ -224,8 +249,14 @@ nonisolated struct PickedMovie: Transferable {
             let dir = FileManager.default.temporaryDirectory.appending(path: "uploads/" + UUID().uuidString)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let dest = dir.appending(path: VideoPrep.name(received.file.lastPathComponent))
-            try FileManager.default.copyItem(at: received.file, to: dest)
-            return PickedMovie(url: dest)
+            do {
+                try FileManager.default.copyItem(at: received.file, to: dest)
+                try Task.checkCancellation()
+                return PickedMovie(url: dest)
+            } catch {
+                try? FileManager.default.removeItem(at: dir)
+                throw error
+            }
         }
     }
 
@@ -258,6 +289,9 @@ final class VideoAttachments {
     @ObservationIgnored private var last: Task<Void, Never>?
 
     var ready: [AttachedFile] { items.compactMap(\.file) }
+    var readyItems: [(id: UUID, file: AttachedFile)] {
+        items.compactMap { item in item.file.map { (item.id, $0) } }
+    }
     var busy: Bool { items.contains { $0.file == nil } }
 
     /// `staged`: a private copy in a directory of its own (the 「+」 panel's, `AttachLibrary.movie`), sent as it is and
@@ -292,6 +326,12 @@ final class VideoAttachments {
 
     /// The message went with the ready ones.
     func sent() { items.removeAll { $0.file != nil } }
+
+    /// Removes only the ready videos captured in a completed send snapshot, preserving any additions made while waiting.
+    func sent(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        items.removeAll { ids.contains($0.id) && $0.file != nil }
+    }
 
     /// Videos already on the machine, ready cards again (a queued message taken back to edit, #3022), as many as fit;
     /// returns the ones that did not.
@@ -370,6 +410,7 @@ final class VideoAttachments {
         } catch {
             let duration = items.first { $0.id == id }?.duration
             items.removeAll { $0.id == id }
+            guard !Task.isCancelled else { return }
             if let msg = Self.message(error, name: name, duration: duration) { model.toast = Toast(msg, style: .error) }
         }
     }
@@ -402,7 +443,7 @@ struct VideoAttachmentsBar: View {
     var body: some View {
         VStack(spacing: Theme.Space.sm) {
             ForEach(videos.items) { item in
-                AttachmentRow(symbol: Theme.Icon.video, name: item.name, status: Self.status(item), progress: Self.progress(item),
+                AttachmentRow(symbol: Theme.Icon.video, symbolTint: FileGlyph.video.tint, name: item.name, status: Self.status(item), progress: Self.progress(item),
                               removeLabel: item.file == nil ? String(localized: "Cancel \(item.name)") : String(localized: "Remove \(item.name) [Beautiful U I Bridge 271f20]")) {
                     videos.remove(item.id)
                 }

@@ -753,8 +753,11 @@ func (a *app) callToolWithMeta(ctx context.Context, name string, raw json.RawMes
 		if a.c != nil && a.c.St != nil && a.c.St.Dir != "" {
 			probe := curate.ReadDailyProbe(a.c.St.Dir)
 			for _, d := range probe.Days {
-				fmt.Fprintf(&b, "\nDaily checkpoint: %s stage=%s completed=%d/%d units=%d/%d running=%t graceful_stop=%t replayed=%d resumes=%d updated=%s.",
-					d.Day, d.Stage, len(d.CompletedStages), len(curate.DailyStages), d.Done, d.Total, d.RunningKind != "", d.GracefulStop, d.Replayed, d.Resumes, d.LastCheckpointAt)
+				fmt.Fprintf(&b, "\nDaily checkpoint: %s stage=%s completed=%d/%d units=%d/%d running=%t graceful_stop=%t replayed=%d replayed_units=%d resumes=%d updated=%s.",
+					d.Day, d.Stage, len(d.CompletedStages), len(curate.DailyStages), d.Done, d.Total, d.RunningKind != "", d.GracefulStop, d.Replayed, d.ReplayedUnits, d.Resumes, d.LastCheckpointAt)
+			}
+			if report := a.unfinishedCheckpointReport(); report.Count > 0 {
+				b.WriteString("\n" + report.Summary())
 			}
 			fmt.Fprintf(&b, "\nCutover probe: safe_to_cutover=%t estimated_drain_ms=%d.", probe.SafeToCutover, probe.EstimatedDrainMS)
 		}

@@ -12,7 +12,42 @@ src="extensions/$id"
 dist="${PERSONA_PACKAGE_DIST:-dist}"
 case "$dist" in /*) ;; *) dist="$PWD/$dist" ;; esac
 manifest=$(scripts/extensions/manifest.py path "$id")
-version=$(scripts/extensions/manifest.py version "$id")
+# PERSONA_PACKAGE_VERSION overrides the tracked minimum version for a deterministic automatic patch
+# release. It changes only the archived manifest, runtime handshake and file names; the source
+# manifest is never edited.
+source_version=$(scripts/extensions/manifest.py version "$id")
+version="$source_version"
+if [ -n "${PERSONA_PACKAGE_VERSION:-}" ]; then
+  scripts/extensions/manifest.py validate-version "$PERSONA_PACKAGE_VERSION"
+  version="$PERSONA_PACKAGE_VERSION"
+fi
+# Runtime builds read the version embedded from the source manifest (Go //go:embed, TS/Deno JSON
+# import). When the release version differs, feed an overlay/temporary copy outside $out so the
+# tracked source tree stays byte-for-byte untouched.
+build_tmp=$(mktemp -d "${TMPDIR:-/tmp}/persona-package.XXXXXX")
+trap 'rm -rf "$build_tmp"' EXIT
+go_overlay=""
+if [ "$version" != "$source_version" ]; then
+  python3 -I - "$manifest" "$build_tmp" "$version" <<'PY'
+import json
+import pathlib
+import sys
+
+source_manifest = pathlib.Path(sys.argv[1])
+tmp_dir = pathlib.Path(sys.argv[2])
+version = sys.argv[3]
+manifest = json.loads(source_manifest.read_text(encoding="utf-8"))
+# Preserve every source field (tags/icon/replaces and runtime shape); only the monotonic version changes.
+manifest["version"] = version
+tmp_manifest = tmp_dir / "persona-extension.json"
+tmp_manifest.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+(tmp_dir / "go-overlay.json").write_text(
+    json.dumps({"Replace": {str(source_manifest): str(tmp_manifest)}}, ensure_ascii=False),
+    encoding="utf-8",
+)
+PY
+  go_overlay="$build_tmp/go-overlay.json"
+fi
 dist=$(python3 -I - "$src" "$dist" "$version" <<'PY'
 import pathlib, sys
 
@@ -38,7 +73,7 @@ mkdir -p "$out/bin"
 # prefer persona-extension.json, and
 # hubs from before tags (nwverse/persona#2424) refuse a manifest with them. Only persona-extension.json is committed;
 # stop writing persona-plugin.json once the compatibility period ends (docs/reference.md, "Compatibility").
-scripts/extensions/manifest.py packaged "$id" >"$out/persona-extension.json"
+scripts/extensions/manifest.py packaged "$id" "$version" >"$out/persona-extension.json"
 cp "$out/persona-extension.json" "$out/persona-plugin.json"
 build_manifest="$out/persona-extension.json"
 # Package source-owned assets (icons and their licenses) alongside skills, instructions, looks and translations.
@@ -287,9 +322,10 @@ if python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).ge
     npm --prefix sdk/ts ci --ignore-scripts --registry=https://registry.npmjs.org --no-audit --no-fund
     npm --prefix "$src" ci --ignore-scripts --registry=https://registry.npmjs.org --no-audit --no-fund
   fi
-  python3 -I - "$src" "$out" <<'PY'
+  python3 -I - "$src" "$out" "$version" "$source_version" <<'PY'
 import hashlib, json, pathlib, shutil, subprocess, sys, tempfile
-src, out = map(pathlib.Path, sys.argv[1:])
+src, out, version, source_version = sys.argv[1:5]
+src, out = pathlib.Path(src), pathlib.Path(out)
 m = json.loads((out / "persona-extension.json").read_text())
 source = m["runtime"]["source"]
 relative = pathlib.Path(source["bundle"])
@@ -308,12 +344,29 @@ def exclude_outputs(directory, names):
 with tempfile.TemporaryDirectory(dir=".") as tmp:
     work = pathlib.Path(tmp) / src.name
     shutil.copytree(src, work, ignore=exclude_outputs)
+    # The bundle imports the manifest and inlines released.version. Apply the override in the
+    # private workspace before esbuild so the runtime handshake reports the packaged version.
+    if version != source_version:
+        work_manifest = work / "persona-extension.json"
+        work_manifest_data = json.loads(work_manifest.read_text())
+        work_manifest_data["version"] = version
+        work_manifest.write_text(json.dumps(work_manifest_data, ensure_ascii=False, indent=2) + "\n")
     if (src / "node_modules").is_dir():
         (work / "node_modules").symlink_to((src / "node_modules").resolve(), target_is_directory=True)
     subprocess.run(["npm", "--prefix", str(work), "run", "build:source"], check=True)
     data = (work / relative).read_bytes()
-if not data or hashlib.sha256(data).hexdigest() != source["sha256"]:
-    raise SystemExit("source bundle digest does not match the manifest")
+actual_sha = hashlib.sha256(data).hexdigest() if data else ""
+if not data or actual_sha != source["sha256"]:
+    if version != source_version and data:
+        # The override changes the inlined version, so the rebuilt bundle digest differs from the
+        # committed reference. Record the actual digest in the packaged manifests; the hub verifies
+        # the shipped bundle against it and publish-oci checks the archive bytes against it.
+        source["sha256"] = actual_sha
+        rendered = json.dumps(m, ensure_ascii=False, indent=2) + "\n"
+        for manifest_name in ("persona-extension.json", "persona-plugin.json"):
+            (out / manifest_name).write_text(rendered)
+    else:
+        raise SystemExit("source bundle digest does not match the manifest")
 target = out / relative
 target.parent.mkdir(parents=True, exist_ok=True)
 target.write_bytes(data)
@@ -368,7 +421,9 @@ while read -r plat path; do
   case "$id:$plat" in
     agent-bypass-allow:darwin-*|ats:darwin-*) build_env+=(GOTOOLCHAIN=go1.26.11) ;;
   esac
-  env "${build_env[@]}" go -C "$src" build -trimpath -buildvcs=false -ldflags "-s -w" -o "$out/$path" .
+  overlay_args=()
+  [ -n "$go_overlay" ] && overlay_args=(-overlay "$go_overlay")
+  env "${build_env[@]}" go -C "$src" build -trimpath -buildvcs=false -ldflags "-s -w" -o "$out/$path" ${overlay_args[@]+"${overlay_args[@]}"} .
 done
 # A skill's programs (contributes.skills[].programs, nwverse/persona#16265): one build per platform the manifest names,
 # darwin, linux or windows, at the package path it gives (the hub hands each computer its own platform's at
@@ -381,7 +436,9 @@ for s in json.load(open(sys.argv[1])).get("contributes", {}).get("skills", []):
 while read -r name plat path; do
   pkg=.
   [ -d "$src/cmd/$name" ] && pkg="./cmd/$name"
-  env GOOS="${plat%-*}" GOARCH="${plat#*-}" CGO_ENABLED=0 go -C "$src" build -trimpath -buildvcs=false -ldflags "-s -w" -o "$out/$path" "$pkg"
+  overlay_args=()
+  [ -n "$go_overlay" ] && overlay_args=(-overlay "$go_overlay")
+  env GOOS="${plat%-*}" GOARCH="${plat#*-}" CGO_ENABLED=0 go -C "$src" build -trimpath -buildvcs=false -ldflags "-s -w" -o "$out/$path" ${overlay_args[@]+"${overlay_args[@]}"} "$pkg"
 done
 rmdir "$out/bin" 2>/dev/null || true # nothing built: no empty bin/ in the package
 # No macOS/editor junk in the archive, and no variable metadata: the same input tree must produce the same bytes.

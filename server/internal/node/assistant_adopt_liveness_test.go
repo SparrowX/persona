@@ -190,14 +190,14 @@ func TestRuntimeWorkerHelperProcess(t *testing.T) {
 	for in.Scan() {
 		c, err := net.Dial("unix", sock)
 		if err != nil {
-			os.Exit(2)
+			exitNodeTest(2)
 		}
 		_, _ = c.Write(append(in.Bytes(), '\n'))
 		line, _ := bufio.NewReader(c).ReadBytes('\n')
 		_ = c.Close()
 		_, _ = os.Stdout.Write(line)
 	}
-	os.Exit(0)
+	exitNodeTest(0)
 }
 
 // Two assistant conversations of one runtime: a process under B's worker naming A's session is refused (its to-do would land in A's chat); naming its own goes to the hub as before.

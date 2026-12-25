@@ -141,7 +141,7 @@ func (n *Node) claudeStartSettings(ctx context.Context, launcher, kind, cwd stri
 	if _, err := os.Stat(filepath.Join(plugin, "hooks", "hooks.json")); err != nil || !n.claudeLoadsPlugins(ctx) {
 		return n.mergeClaudeStartSettings(ctx, launcher, ours, cwd, worktreeCwd, configDir...), ""
 	}
-	if m, ok := n.managedLauncher(launcher); ok {
+	if m, ok := n.managedLauncher(launcher); ok && !m.Local {
 		if path, err := n.mergeManagedStartSettings(launcher, m, "", worktreeCwd, configDir...); err != nil {
 			n.logf("launcher %s: its gateway not written for the start: %v", launcher, err)
 		} else {

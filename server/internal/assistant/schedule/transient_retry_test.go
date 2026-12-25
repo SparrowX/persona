@@ -249,7 +249,7 @@ func (h *transientTestHost) PublishSessions(string)                       {}
 func (h *transientTestHost) NoteReportTurn(string)                        {}
 func (h *transientTestHost) NoteAsked(string)                             {}
 func (h *transientTestHost) ClearConversationOriginDevice(string)         {}
-func (h *transientTestHost) DirectionClearInProgress(context.Context, string, string) bool {
+func (h *transientTestHost) RunWaits(_ context.Context, _, _ string, due bool) bool {
 	return false
 }
 func (h *transientTestHost) DirectionTaskPrompt(_ context.Context, t Task, due, now time.Time, loc *time.Location, manual, kb bool) string {

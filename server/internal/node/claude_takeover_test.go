@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -42,6 +43,12 @@ func claudeTakeoverFixture(t *testing.T) (*Node, *fakeHerdr, string, string, str
 }
 
 func TestClaudeTakeoverConfirmsAndKeepsLaunchSettings(t *testing.T) {
+	auth := claudeStartAuthOf
+	t.Cleanup(func() { claudeStartAuthOf = auth })
+	claudeStartAuthOf = func(n *Node, ctx context.Context, launcher string, o claudeAuthOpts) (proto.ClaudeAuthStatus, error) {
+		n.claudeV.set("2.0.9") // a read that ends once the original is stopped: the start keeps the check's answer
+		return auth(n, ctx, launcher, o)
+	}
 	for _, when := range []string{"stopped", "running", "exited during confirmation"} {
 		t.Run(when, func(t *testing.T) {
 			n, f, profile, cwd, path := claudeTakeoverFixture(t)
@@ -114,34 +121,49 @@ func TestClaudeTakeoverDoesNotStopAnUnconfirmedWriter(t *testing.T) {
 	if !sameProcess(w.Process.Pid, "") || len(f.trace("pane.send_input")) != 0 {
 		t.Fatal("commit acted on a writer the user did not see")
 	}
+	noPaneEnv(t)
+	if row := byID(listSessions(t, n))[startID]; row.Capabilities == nil || row.Capabilities.Close == nil || !*row.Capabilities.Close {
+		t.Fatalf("verified outside claude_cli close cap = %+v", row.Capabilities)
+	}
+	if res, err := request(t, n, "session.close", map[string]any{"session_id": startID}); err != nil || res["ok"] != true || sameProcess(w.Process.Pid, "") {
+		t.Fatalf("session.close on outside claude_cli = %v, %v", res, err)
+	}
 }
 
-func TestClaudeTakeoverNeedsTheApprovedWriterToActuallyExit(t *testing.T) {
-	n, f, profile, cwd, _ := claudeTakeoverFixture(t)
-	w, _ := startClaudeTakeoverWriter(t, profile, startID, cwd, "cli", "interactive", "idle")
-	p, err := n.prepareClaudeTakeover(context.Background(), startID)
-	if err != nil || !p.Running || !p.CanResume {
-		t.Fatalf("prepare = %+v, %v", p, err)
-	}
-	if err := os.Remove(filepath.Join(profile, "sessions", strconv.Itoa(w.Process.Pid)+".json")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := n.commitClaudeTakeover(context.Background(), startID, p.Token, true); refusalCode(err) != "claude_takeover_fork_only" {
-		t.Fatalf("commit while the writer is still alive after its registry entry was removed: %v", err)
-	}
-	if !sameProcess(w.Process.Pid, "") || len(f.trace("pane.send_input")) != 0 {
-		t.Fatal("commit stopped the writer or started a second one")
+// The original goes on when it is alive without its registry entry, or when the Claude installed now cannot load the hooks.
+func TestClaudeTakeoverKeepsAWriterItCannotReplace(t *testing.T) {
+	for _, when := range []string{"unregistered", "downgraded"} {
+		t.Run(when, func(t *testing.T) {
+			n, f, profile, cwd, _ := claudeTakeoverFixture(t)
+			w, _ := startClaudeTakeoverWriter(t, profile, startID, cwd, "cli", "interactive", "idle")
+			p, err := n.prepareClaudeTakeover(context.Background(), startID)
+			if err != nil || !p.Running || !p.CanResume {
+				t.Fatalf("prepare = %+v, %v", p, err)
+			}
+			if when == "downgraded" { // the version known was read long ago, in synctest's year 2000: the check waits for a current one
+				synctest.Test(t, func(*testing.T) { n.claudeV.set("2.1.320") })
+				withClaudeVersion(t, "2.0.9")
+			} else if err := os.Remove(filepath.Join(profile, "sessions", strconv.Itoa(w.Process.Pid)+".json")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := n.commitClaudeTakeover(context.Background(), startID, p.Token, true); refusalCode(err) != "claude_takeover_fork_only" {
+				t.Fatalf("commit while the writer is still alive: %v", err)
+			}
+			if !sameProcess(w.Process.Pid, "") || len(f.trace("pane.send_input")) != 0 {
+				t.Fatal("commit stopped the writer or started a second one")
+			}
+		})
 	}
 }
 
 func TestClaudeDesktopForkStartsInAManagedTerminal(t *testing.T) {
 	useSignedInClaudeProbe(t)
 	n, f, profile, cwd, path := claudeTakeoverFixture(t)
-	before, err := os.ReadFile(path)
-	if err != nil {
+	if before, err := os.ReadFile(path); err != nil {
 		t.Fatal(err)
+	} else {
+		writeFile(t, path, strings.Replace(string(before), `"uuid":"u1"`, `"uuid":"u1","entrypoint":"claude-desktop"`, 1))
 	}
-	writeFile(t, path, strings.Replace(string(before), `"uuid":"u1"`, `"uuid":"u1","entrypoint":"claude-desktop"`, 1))
 	n.state.put(startID, sessionState{Launcher: claudeDesktopLauncher, Cwd: cwd})
 	newID, err := n.fork(context.Background(), startID, "")
 	if err != nil {
@@ -159,8 +181,7 @@ func TestClaudeDesktopForkStartsInAManagedTerminal(t *testing.T) {
 	if !found {
 		t.Fatal("the Desktop fork was not listed")
 	}
-	_, err = request(t, n, "session.start", map[string]any{"resume_session_id": newID})
-	if err != nil {
+	if _, err := request(t, n, "session.start", map[string]any{"resume_session_id": newID}); err != nil {
 		t.Fatal(err)
 	}
 	line := strings.Join(f.trace("pane.send_input"), "\n")
@@ -186,6 +207,13 @@ func TestClaudeTakeoverOffersForkForDesktopAndBackground(t *testing.T) {
 			if c.source == proto.SourceClaudeTerminal {
 				// The live registry names the session, but there is no trustworthy start identity to signal.
 				writeClaudeTakeoverRegistry(t, profile, w.Process.Pid, startID, cwd, c.entrypoint, c.kind, "busy", false)
+			}
+			noPaneEnv(t)
+			if row := byID(listSessions(t, n))[startID]; row.Capabilities != nil && row.Capabilities.Close != nil && *row.Capabilities.Close {
+				t.Fatalf("%s unexpectedly advertised close: %+v", c.source, row.Capabilities)
+			}
+			if _, err := request(t, n, "session.close", map[string]any{"session_id": startID}); refusalCode(err) != "close_not_in_terminal" {
+				t.Fatalf("session.close on %s = %v, want close_not_in_terminal", c.source, err)
 			}
 			plan, err := n.prepareClaudeTakeover(context.Background(), startID)
 			if err != nil || plan.CanResume || !plan.Running || plan.Token != "" || plan.Reason != c.reason {
@@ -227,41 +255,30 @@ func startClaudeTakeoverWriter(t *testing.T, profile, id, cwd, entrypoint, kind,
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(t.TempDir(), "claude")
+	bin, ready := filepath.Join(t.TempDir(), "claude"), filepath.Join(t.TempDir(), "ready")
 	if err := os.Symlink(exe, bin); err != nil {
 		t.Fatal(err)
 	}
-	ready := filepath.Join(t.TempDir(), "ready")
 	cmd := exec.Command(bin, "-test.run=^TestClaudeTakeoverWriterHelper$")
-	cmd.Env = append(os.Environ(), "PERSONA_TEST_CLAUDE_TAKEOVER_WRITER="+ready)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	if cmd.Env = append(os.Environ(), "PERSONA_TEST_CLAUDE_TAKEOVER_WRITER="+ready); cmd.Start() != nil {
+		t.Fatal("start failed")
 	}
-	exited := make(chan error, 1)
-	done := make(chan struct{})
-	go func() {
-		exited <- cmd.Wait()
-		close(done)
-	}()
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		<-done
-	})
+	exited, done := make(chan error, 1), make(chan struct{})
+	go func() { exited <- cmd.Wait(); close(done) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
 	waitFor(t, "test Claude signal handler", func() bool { return fileExists(ready) })
 	writeClaudeTakeoverRegistry(t, profile, cmd.Process.Pid, id, cwd, entrypoint, kind, status, true)
 	return cmd, exited
 }
 
 func TestClaudeTakeoverWriterHelper(t *testing.T) {
-	ready := os.Getenv("PERSONA_TEST_CLAUDE_TAKEOVER_WRITER")
-	if ready == "" {
-		return
+	if ready := os.Getenv("PERSONA_TEST_CLAUDE_TAKEOVER_WRITER"); ready != "" {
+		term := make(chan os.Signal, 1)
+		signal.Notify(term, syscall.SIGTERM)
+		defer signal.Stop(term)
+		writeFile(t, ready, "ready")
+		<-term
 	}
-	term := make(chan os.Signal, 1)
-	signal.Notify(term, syscall.SIGTERM)
-	defer signal.Stop(term)
-	writeFile(t, ready, "ready")
-	<-term
 }
 
 func writeClaudeTakeoverRegistry(t *testing.T, profile string, pid int, id, cwd, entrypoint, kind, status string, identity bool) {
@@ -271,9 +288,6 @@ func writeClaudeTakeoverRegistry(t *testing.T, profile string, pid int, id, cwd,
 		c.ProcStart, _ = strings.CutPrefix(procStartMark(pid), "linux:")
 		c.StartedAt = time.Now().UnixMilli()
 	}
-	b, err := json.Marshal(c)
-	if err != nil {
-		t.Fatal(err)
-	}
+	b, _ := json.Marshal(c)
 	writeFile(t, filepath.Join(profile, "sessions", strconv.Itoa(pid)+".json"), string(b))
 }

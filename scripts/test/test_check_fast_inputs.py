@@ -1550,8 +1550,13 @@ class CheckFastPlanTests(unittest.TestCase):
         self.write("scripts/ci/alpha.py", "VALUE = 1\n")
         self.write("scripts/ci/other.py", "VALUE = 2\n")
         self.write("listed.txt", "scripts/ci/alpha.py\nscripts/ci/other.py\n")
-        for text, expected in (("import unittest\n", "queued: scripts/test/test_doc_sections.py"),
-                               ("print('not a suite')\n", "SKIP  scripts/test/test_doc_sections.py (not a unittest suite)")):
+        # A suite by CI's rule (scripts/ci/python-tests.py is_suite): unittest, and TestCase or unittest.main. A helper
+        # that only imports unittest.mock is not one (#40592).
+        skip = "SKIP  scripts/test/test_doc_sections.py (not a unittest suite)"
+        for text, expected in (("import unittest\n\nclass T(unittest.TestCase):\n    pass\n", "queued: scripts/test/test_doc_sections.py"),
+                               ("import unittest\n\nunittest.main()\n", "queued: scripts/test/test_doc_sections.py"),
+                               ("from unittest import mock\n", skip),
+                               ("print('not a suite')\n", skip)):
             with self.subTest(expected=expected):
                 self.write("scripts/test/test_doc_sections.py", text)
                 counter = self.repo / "grep-count.txt"

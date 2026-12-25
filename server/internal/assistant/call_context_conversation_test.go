@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -287,21 +288,32 @@ func TestExtensionToolsChangedMovesCursor(t *testing.T) {
 type readExtension struct{ *extToolsBoundaryExt }
 
 func (e readExtension) ReadOffers(context.Context) map[string]assistantwire.ReadOffer {
-	return map[string]assistantwire.ReadOffer{"extx_find": {Tool: proto.Tool{Name: "extx_find"}, Source: "ext:example"}}
+	return map[string]assistantwire.ReadOffer{"extx_find": {
+		// A large definition makes folding deterministic for the worker catalog.
+		Tool:   proto.Tool{Name: "extx_find", Description: strings.Repeat("Find notes. ", 1500), InputSchema: json.RawMessage(`{"type":"object"}`)},
+		Source: "ext:example",
+	}}
 }
 func (e readExtension) ToolAccess(name string) (bool, bool) {
-	return name == "extx_find", name == "extx_find"
+	return name == "extx_find" || name == "extx_save", name == "extx_find"
 }
 func (e readExtension) CallTool(ctx context.Context, mid, sid, name string, _ json.RawMessage, assistant bool) (proto.ToolResult, bool) {
 	if name != "extx_find" {
 		return proto.ToolResult{}, false
 	}
 	source, _, _, ok := connector.DelegatedReadOf(ctx, name)
-	return proto.TextResult("worker read", !ok || !connector.VerifyDelegation(ctx, mid, sid, name) || source != "ext:example" || assistant || connector.OwnerCallerOf(ctx)), true
+	if !ok {
+		return proto.ToolResult{}, false
+	}
+	return proto.TextResult("worker read", !connector.VerifyDelegation(ctx, mid, sid, name) || source != "ext:example" || assistant || connector.OwnerCallerOf(ctx)), true
 }
 
 func TestFleetDelegatedReads(t *testing.T) {
-	s, _ := newQuietServiceOn(t, todoTestDB(t))
+	devices := newFleetDevs() // a computer's tool requests are answered only by a manager with computers
+	devices.add("server", "Server")
+	devices.add("box", "Box")
+	devices.setSessions("server", []proto.Session{{SessionID: "conv1", Assistant: true, Status: proto.StatusIdle}})
+	s, _ := newQuietServiceWithOpts(t, todoTestDB(t), shortSuperviseTimings, Options{Devices: devices})
 	s.SetExtensions(readExtension{&extToolsBoundaryExt{guestExt: &guestExt{}}})
 	ctx := t.Context()
 	if _, err := s.runTool(ctx, "server", "conv1", "agent_start", json.RawMessage(`{"machine":"box","cwd":"/code/app","prompt":"Review the notes","read_scopes":{"tools":["extx_find"]}}`)); err != nil {
@@ -309,6 +321,42 @@ func TestFleetDelegatedReads(t *testing.T) {
 	}
 	checkWorkerRead(t, s, "box", "s1", true)
 	checkWorkerRead(t, s, "box", "other", false)
+
+	for _, session := range []string{"s1", "other"} {
+		discovery := privacyRequest(t, s, "box", "mcp.tools", map[string]any{
+			"session_id": session, "caller_cwd": "/code/app",
+		}).(map[string]any)
+		tools := discovery["tools"].([]proto.Tool)
+		idx := slices.IndexFunc(tools, func(tool proto.Tool) bool { return tool.Name == "extx_find" })
+		if (idx >= 0) != (session == "s1") || toolListed(tools, "extx_save") {
+			t.Fatalf("worker %s discovered the wrong extension tools", session)
+		}
+		if idx >= 0 && (discovery["folding"] != true || !tools[idx].DeferLoading || len(tools[idx].InputSchema) == 0) {
+			t.Fatal("the granted tool did not reach the folded catalog with its schema")
+		}
+	}
+
+	// A folded call from a sessionless MCP process carries the node's independently
+	// verified worker identity. The visibility-only pane hint cannot authorize it.
+	for _, tc := range []struct {
+		name, candidate, tool, want string
+	}{
+		{"delegated read", "s1", "extx_find", "worker read"},
+		{"visibility hint alone", "", "extx_find", "unknown tool extx_find"},
+		{"ungranted worker", "other", "extx_find", "unknown tool extx_find"},
+		{"write", "s1", "extx_save", "unknown tool extx_save"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reply := privacyRequest(t, s, "box", "mcp.call", map[string]any{
+				"name": tc.tool, "args": map[string]any{}, "via": "fold",
+				"read_scope_session_id": tc.candidate, "visibility_session_id": "s1",
+				"caller_cwd": "/code/app",
+			}).(proto.ToolResult)
+			if resultText(reply) != tc.want || reply.IsError != (tc.want != "worker read") {
+				t.Fatalf("folded call = %+v, want %q", reply, tc.want)
+			}
+		})
+	}
 }
 
 func checkWorkerRead(t *testing.T, s *Service, mid, sid string, want bool) {

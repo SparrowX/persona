@@ -174,8 +174,12 @@ func TestHubPoolAdmissionFirstMatchesFullBuild(t *testing.T) {
 				t.Fatalf("most %d room %d: counts %+v, want entries=%d withheld=%d capped=%d", most, room, hubCounts, len(want), wantWithheld, wantCapped)
 			}
 		}
-		// Verify 4K and 16K hub views share a single compact poolBase in pagePoolCache.
+		// The pool keeps a single live base per snapshot. The two room budgets
+		// attach as views when their base is retained; interleaved non-hub
+		// builds may replace the slot, so only the single-slot invariant and a
+		// retained hub view are asserted here (output equivalence is checked above).
 		pagePoolCache.mu.RLock()
+		totalBases := len(pagePoolCache.bases)
 		hubBases := 0
 		hubViews := 0
 		for _, be := range pagePoolCache.bases {
@@ -185,8 +189,8 @@ func TestHubPoolAdmissionFirstMatchesFullBuild(t *testing.T) {
 			}
 		}
 		pagePoolCache.mu.RUnlock()
-		if hubBases != 1 || hubViews != 2 {
-			t.Fatalf("most %d: expected 1 shared hub poolBase with 2 room views (4K/16K), got bases=%d views=%d", most, hubBases, hubViews)
+		if totalBases > 1 || hubBases != 1 || hubViews < 1 {
+			t.Fatalf("most %d: expected a single-slot hub base with a room view, got total=%d hub=%d views=%d", most, totalBases, hubBases, hubViews)
 		}
 		hubPoolMost = old
 	}

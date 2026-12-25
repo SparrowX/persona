@@ -72,7 +72,8 @@ internal fun ForwardSheet(
         val assistant = forwarding.assistant.value
         ForwardHeld(
             agents = forwarding.agents.value,
-            conversations = if (persona) assistant.conversations.filterNot { it.archived } else emptyList(),
+            // A side chat (`origin: "aside"`) is in no conversation list, this one included (#40584).
+            conversations = if (persona) assistant.conversations.filterNot { it.archived || it.origin == "aside" } else emptyList(),
             machines = forwarding.machines.value,
             main = assistant.mainSession?.takeIf { persona },
             persona = persona,
@@ -92,7 +93,7 @@ internal fun ForwardSheet(
     var query by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf<ForwardTarget?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    val previews = remember(drafts, resources) { drafts.map { ForwardMessage.ref(it.raw, it.source, resources, limit = ForwardMessage.limit(drafts.size)) } }
+    val previews = remember(drafts, resources) { drafts.map { ForwardMessage.ref(it.said(it.raw), it.source, resources, limit = ForwardMessage.limit(drafts.size)) } }
     val online: (String) -> Boolean = { id -> held.machines.firstOrNull { it.id == id }?.online == true }
     val sections = remember(held, recents, query) {
         ForwardTargets.sections(

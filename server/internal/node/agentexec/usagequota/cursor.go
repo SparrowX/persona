@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -36,9 +37,8 @@ var (
 	cursorPanelSpendRE  = lazyre.New(`(?i)\b(current|previous)\s+billing\s+period[\s:│┃|]*(?:personal\s+spend[\s:│┃|]*)?\$\s*[0-9]+(?:,[0-9]{3})*\.[0-9]{2}\b`)
 	cursorAuthPromptRE  = lazyre.New(`(?i)\b(?:press any key|signing in with (?:the |your )?browser|` +
 		`please (?:log|sign) in|not (?:logged in|signed in|authenticated)|signed out|cursor-agent login|` +
-		`(?:authentication|login|sign-in) (?:failed|required)|unauthorized|(?:log|sign) in to cursor|` +
-		`(?:http(?: error)?|status(?: code)?)\s*:?\s*(?:401|403)|403 forbidden)\b|` +
-		`"(?:status(?:_?code)?|http_?status|code)"\s*:\s*(?:401|403|"401"|"403")\s*[,}]`)
+		`(?:authentication|login|sign-in) (?:failed|required)|unauthorized|(?:log|sign) in to cursor)\b`)
+	cursorAuthPrefix = lazyre.New(`(?i)\b(?:http(?: error)?|status(?: code)?)\s*:?\s*$|"(?:status(?:_?code)?|http_?status|code)"\s*:\s*"?$`)
 	cursorComposerRE = lazyre.New(`(?i)\bplan,\s+search,\s+build\s+anything\b`)
 	cursorOSCESCRE   = lazyre.New(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 	cursorSGRRE      = lazyre.New(`\x1b\[[0-9;:?]*m`)
@@ -129,7 +129,14 @@ func cleanCursorTerminalOutput(raw []byte, positionSeparator string) string {
 }
 
 func hasCursorAuthPrompt(cleaned string) bool {
-	return cursorAuthPromptRE.MatchString(strings.Join(strings.Fields(cleaned), " "))
+	text := strings.Join(strings.Fields(cleaned), " ")
+	for i, code := range httpstatus.Codes(text) {
+		if (code == "401" || code == "403") && cursorAuthPrefix.MatchString(text[:i]) ||
+			code == "403" && strings.HasPrefix(strings.ToLower(text[i+3:]), " forbidden") {
+			return true
+		}
+	}
+	return cursorAuthPromptRE.MatchString(text)
 }
 
 // HasCursorAuthPromptOutput reports whether Cursor is asking for sign-in or has denied authentication.

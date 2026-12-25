@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/extensions/recording/docwriter"
 	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
 	"github.com/nwverse/persona/server/extensions/recording/sessionport"
+	"github.com/nwverse/persona/server/extensions/recording/summarywriter"
 )
 
 type fakeStateDocs struct {
@@ -254,7 +255,7 @@ func startAnswerSessionServer(t *testing.T) (*sessionport.Client, *answerSession
 func newAskTestApp(docs *fakeStateDocs, client *sessionport.Client) *runtimeApp {
 	return &runtimeApp{
 		docs: docs, sessions: client, zone: time.UTC,
-		ownerName: "Alex", askHold: 20 * time.Millisecond, askTimeout: 2 * time.Second,
+		owner: ownerSettings{last: summarywriter.Owner{Name: "Alex"}}, askHold: 20 * time.Millisecond, askTimeout: 2 * time.Second,
 		askLiveWait: 50 * time.Millisecond, askLivePoll: 5 * time.Millisecond,
 	}
 }

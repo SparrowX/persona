@@ -350,9 +350,15 @@ type LaunchResolveReq struct {
 func (c *Component) modelStartDefaults(ctx context.Context, skipModel bool) assistantwire.LaunchDefaultsInput {
 	b, err := c.ResolveModel(ctx, "agent.new")
 	if err != nil {
-		return assistantwire.LaunchDefaultsInput{}
+		b = assistantwire.ModelBinding{}
 	}
-	return launchDefaults(b, skipModel)
+	out := launchDefaults(b, skipModel)
+	if out.Capability == "" {
+		if tier, ok := dispatchcap.ParsePermissionTier(c.host.Settings(ctx).permissionTier); ok {
+			out.Capability = string(tier)
+		}
+	}
+	return out
 }
 
 func launchDefaults(b assistantwire.ModelBinding, skipModel bool) assistantwire.LaunchDefaultsInput {
@@ -693,7 +699,7 @@ func (c *Component) resolvedStartAgent(ctx context.Context, machine string, list
 			return a
 		}
 	} // a provider Persona stores names its own kind below, which proves it
-	if managed, ok := c.ManagedNamed(ctx, launcher); ok {
+	if managed, ok := c.ManagedOn(ctx, machine, launcher); ok {
 		k := managed.AgentType()
 		return StartAgent{Agent: k, Snapshot: k, Source: "persona"}
 	}
@@ -1172,6 +1178,9 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 			}
 		}
 	} else if defL := cmp.Or(spaceDefs.Launcher, modelDefs.Launcher); defL != "" && targetMachine != "" && !hostRuntime && len(swapNotes) == 0 {
+		if scopeErr := c.LauncherScopeErr(ctx, targetMachine, defL); LocalNodeRefused(scopeErr) {
+			return assistantwire.ResolvedLaunchWire{}, pick, scopeErr // update that computer: no other launcher runs in its place
+		}
 		if mr, ok := d.Machines[targetMachine]; ok && (mr.Known || c.LauncherScopeErr(ctx, targetMachine, defL) != nil) &&
 			(!launcherPresent(mr, defL) || c.LauncherScopeErr(ctx, targetMachine, defL) != nil) {
 			c.host.PlacementHit(ctx, targetMachine, "launcher_missing", i18n.Args{"launcher": defL})
@@ -1891,6 +1900,10 @@ func (c *Component) ResolveTaskSuccessor(sctx context.Context, m assistantwire.D
 		req.OutAgent = fit
 	}
 	resolved, pick, err := c.ResolveLaunch(sctx, req)
+	if err != nil {
+		resolved, pick, err = c.successorAfterRefusal(sctx, m, req.Draft.Launcher, err,
+			func() (assistantwire.ResolvedLaunchWire, *TierPick, error) { return c.ResolveLaunch(sctx, req) })
+	}
 	if err != nil {
 		return assistantwire.ResolvedLaunchWire{}, nil, err
 	}

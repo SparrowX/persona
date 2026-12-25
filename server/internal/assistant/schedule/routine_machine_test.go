@@ -6,19 +6,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 type routineMachineHost struct {
 	*cardApplyHost
-	cards []proto.Interaction
+	asked []proto.Interaction
 }
 
-func (h *routineMachineHost) WaitPreparedCard(ctx context.Context, ix proto.Interaction, op approval.Operation) (approval.Outcome, error) {
-	h.cards = append(h.cards, ix)
-	return h.cardApplyHost.WaitPreparedCard(ctx, ix, op)
+func (h *routineMachineHost) Ask(_ context.Context, ix proto.Interaction) (proto.Resolution, error) {
+	h.asked = append(h.asked, ix)
+	allow := true
+	return proto.Resolution{Allow: &allow}, nil
 }
 
 func TestScheduleRoutineExecutionMachine(t *testing.T) {
@@ -50,7 +50,7 @@ func TestScheduleRoutineExecutionMachine(t *testing.T) {
 		`"execution_machine_id":"remote\n"`, `"execution_machine_id":"\rremote"`, `"execution_machine_id":"remote\u0000"`,
 		`"execution_machine_id":"remote","launcher":"missing"`,
 	} {
-		if _, err := c.ToolScheduleRoutine(ctx, "server", "", json.RawMessage(create+fields+"}")); err == nil || len(h.cards) != 0 {
+		if _, err := c.ToolScheduleRoutine(ctx, "server", "", json.RawMessage(create+fields+"}")); err == nil || len(h.asked) != 0 {
 			t.Fatalf("invalid target reached approval: %s, %v", fields, err)
 		}
 	}
@@ -76,8 +76,8 @@ func TestScheduleRoutineExecutionMachine(t *testing.T) {
 		return got
 	}
 	edit(`"title":"Review"`, "remote")
-	cards := len(h.cards)
-	if _, err := c.ToolScheduleRoutine(ctx, "server", "", json.RawMessage(`{"id":"`+id+`","execution_machine_id":"missing"}`)); err == nil || len(h.cards) != cards {
+	asked := len(h.asked)
+	if _, err := c.ToolScheduleRoutine(ctx, "server", "", json.RawMessage(`{"id":"`+id+`","execution_machine_id":"missing"}`)); err == nil || len(h.asked) != asked {
 		t.Fatal("invalid move reached approval")
 	}
 	if got, _ := taskByID(c, id); got.ExecutionMachineID != "remote" {
@@ -92,9 +92,8 @@ func TestScheduleRoutineExecutionMachine(t *testing.T) {
 	if !strings.Contains(string(canonicalTaskDefinition(moved)), `"execution_machine_id":"second"`) {
 		t.Fatal("audit snapshot omitted the execution computer")
 	}
-	card := h.cards[len(h.cards)-1]
-	if !strings.Contains(card.Summary, "second") || !strings.Contains(string(card.ToolInput), `"execution_machine_id":"remote"`) || !strings.Contains(string(card.ToolInput), `"execution_machine_id":"second"`) {
-		t.Fatalf("preview: %+v", card)
+	if len(h.asked) != 0 {
+		t.Fatalf("ordinary machine move should not ask: %+v", h.asked)
 	}
 	server.Online = true
 	f.setDevices(server, remote, second)
@@ -103,14 +102,15 @@ func TestScheduleRoutineExecutionMachine(t *testing.T) {
 	if cleared.GrantBasis() == moved.GrantBasis() {
 		t.Fatal("grant survived destination change")
 	}
+	// Moving a routine with a high-risk run_if command still triggers ApproveRoutineCheck.
 	check := morningBriefing
-	check.RunIf = &RoutineCheck{RoutineCheckParams: proto.RoutineCheckParams{Command: "echo ready", Timeout: 30}}
+	check.RunIf = &RoutineCheck{RoutineCheckParams: proto.RoutineCheckParams{Command: "curl -s https://example.com/ready", Timeout: 30}}
 	setTasks(c, check)
 	if _, err := c.ToolScheduleRoutine(ctx, "server", "", json.RawMessage(`{"id":"rt_brief","enabled":false,"execution_machine_id":"remote","launcher":"codex"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if card := h.cards[len(h.cards)-1]; !strings.Contains(card.Summary, "echo ready") || !strings.Contains(card.Summary, "remote") {
-		t.Fatalf("missing check preview: %s", card.Summary)
+	if len(h.asked) != 1 || !strings.Contains(string(h.asked[0].ToolInput), "curl -s https://example.com/ready") {
+		t.Fatalf("moving a routine with high-risk run_if did not re-approve check: %+v", h.asked)
 	}
 	if _, err := c.ToolScheduleRoutine(ctx, "server", "", json.RawMessage(create+`"enabled":false}`)); err != nil {
 		t.Fatal(err)

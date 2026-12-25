@@ -114,6 +114,8 @@ export class EndpointConfig {
   readonly activeUrl: string;
   readonly activeIsVia: boolean;
   readonly hubName: string;
+  readonly tlsPort: number;
+  readonly viaPins: Record<string, string>;
   readonly proxy: TransportProxy | undefined;
   readonly access: HubAccess | undefined;
   constructor(
@@ -128,7 +130,9 @@ export class EndpointConfig {
     viaUrls: string[] = [],
     activeUrl: string = '',
     activeIsVia: boolean = false,
-    hubName: string = ''
+    hubName: string = '',
+    tlsPort: number = 0,
+    viaPins?: Record<string, string>
   ) {
     // URL parsers can canonicalize aliases such as 127.1 to 127.0.0.1. Check the input too.
     this.literalLoopback = isDebugLoopbackMockUrl(baseUrl, true);
@@ -160,6 +164,17 @@ export class EndpointConfig {
     this.activeUrl = activeUrl ? normalizeBaseUrl(activeUrl) : this.baseUrl;
     this.activeIsVia = activeIsVia;
     this.hubName = (hubName || '').trim();
+    this.tlsPort = tlsPort > 0 ? tlsPort : 0;
+    const clonedViaPins: Record<string, string> = {};
+    if (viaPins) {
+      const keys = Object.keys(viaPins);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const v = viaPins[k];
+        if (typeof v === 'string' && v.trim()) clonedViaPins[k] = v.trim();
+      }
+    }
+    this.viaPins = clonedViaPins;
   }
 }
 
@@ -498,6 +513,51 @@ export class HubTransport {
     }
     return rcp.createSession();
   }
+  private acquirePooledHttpSession(): rcp.Session {
+    const preference = HubTransport.sessionPathPreference;
+    const factory = rcp.createSession as Object;
+    if (this.httpSession && this.httpSessionPreference === preference && this.httpSessionFactory === factory) {
+      return this.httpSession;
+    }
+    if (this.httpSession) {
+      this.detachPooledHttpSession(this.httpSession);
+    }
+    const created = this.createRcpSession();
+    this.httpSession = created;
+    this.httpSessionPreference = preference;
+    this.httpSessionFactory = factory;
+    this.pooledSessionActive.set(created, 0);
+    this.requests.add(created);
+    return created;
+  }
+  private detachPooledHttpSession(session: rcp.Session): void {
+    if (this.httpSession === session) {
+      this.httpSession = undefined;
+      this.httpSessionFactory = undefined;
+    }
+    const active = this.pooledSessionActive.get(session) ?? 0;
+    if (active <= 0) {
+      this.pooledSessionActive.delete(session);
+      this.requests.delete(session);
+      try { session.close(); } catch (_) {}
+    }
+  }
+  private releasePooledHttpSession(session: rcp.Session, detach: boolean): void {
+    const remaining = Math.max(0, (this.pooledSessionActive.get(session) ?? 1) - 1);
+    if (remaining === 0) {
+      this.pooledSessionActive.delete(session);
+    } else {
+      this.pooledSessionActive.set(session, remaining);
+    }
+    if (detach && this.httpSession === session) {
+      this.httpSession = undefined;
+      this.httpSessionFactory = undefined;
+    }
+    if ((detach || this.closed || this.closing || this.httpSession !== session) && remaining === 0) {
+      this.requests.delete(session);
+      try { session.close(); } catch (_) {}
+    }
+  }
   private readonly endpoint: ParsedEndpoint;
   private readonly hubId: string;
   private readonly token: string;
@@ -514,6 +574,10 @@ export class HubTransport {
   private backpressure: TransportBackpressureQueue = new TransportBackpressureQueue();
   private queuedEntries: Map<number, QueuedSendEntry> = new Map();
   private requests: Set<rcp.Session> = new Set();
+  private httpSession: rcp.Session | undefined;
+  private httpSessionPreference: rcp.SessionPathPreference = 'auto';
+  private httpSessionFactory: Object | undefined;
+  private pooledSessionActive: Map<rcp.Session, number> = new Map();
   private tlsSocket: socket.TLSSocket | undefined;
   private tcpSocket: socket.TCPSocket | undefined;
   private messageCallback: ((payload: string) => void) | undefined;
@@ -671,24 +735,30 @@ export class HubTransport {
     return new HttpFailure(status, this.access?.origin === this.credentialOrigin ? 'cloudflare_access_rejected' : 'cloudflare_access_required');
   }
 
-  private async validateContextPin(context: rcp.ValidationContext): Promise<boolean> {
-    this.pinValidation = 'missing_certificate';
+  private async validateContextPin(context: rcp.ValidationContext, recordStatus?: (status: string) => void): Promise<boolean> {
+    const setStatus = (status: string): void => {
+      this.pinValidation = status;
+      recordStatus?.(status);
+    };
+    setStatus('missing_certificate');
     if (!this.pin) return false;
     try {
       let encoded: cert.EncodingBlob;
       if (context.x509Certs && context.x509Certs.length) encoded = await context.x509Certs[0].getEncoded();
       else if (context.pemCerts && context.pemCerts.length) encoded = { data: utf8(context.pemCerts[0]), encodingFormat: cert.EncodingFormat.FORMAT_PEM };
       else return false;
-      const valid = await certificateMatchesPin(encoded, this.pin); this.pinValidation = valid ? 'matched' : 'pin_mismatch'; return valid;
+      const valid = await certificateMatchesPin(encoded, this.pin);
+      setStatus(valid ? 'matched' : 'pin_mismatch');
+      return valid;
     } catch (error) {
       const fields = error as Object as Record<string, Object>, code = fields ? fields['code'] : undefined;
-      this.pinValidation = error instanceof Error && /^[a-z_0-9]{1,64}$/.test(error.message) ? error.message : typeof code === 'number' ? String(code) : 'validation_unavailable';
+      setStatus(error instanceof Error && /^[a-z_0-9]{1,64}$/.test(error.message) ? error.message : typeof code === 'number' ? String(code) : 'validation_unavailable');
       return false;
     }
   }
 
   private async requestData(path: string, method: string, body: rcp.RequestContent | undefined, contentType: string, limit: number, opId: string, acceptTransfer: boolean = false, transferTimeout: number = REQUEST_TIMEOUT_MS, extraHeaders?: Record<string, string>, allowNotModified: boolean = false, binaryOptions?: BinaryReadOptions,
-    textBytes?: number, previousTry?: HubRequestMetrics, unconditionalRetry: boolean = false): Promise<BytesResponse> {
+    textBytes?: number, previousTry?: HubRequestMetrics, unconditionalRetry: boolean = false, dedicatedSession: boolean = false): Promise<BytesResponse> {
     const generation = this.generation; this.assertLive(generation);
     const verb = method.toUpperCase();
     if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].includes(verb)) throw new Error('invalid_method');
@@ -726,7 +796,15 @@ export class HubTransport {
       if (!/^[A-Za-z0-9._:-]{1,128}$/.test(opId)) throw new Error('invalid_operation_id');
       headers['X-Persona-Op-Id'] = opId; headers[legacyOperationHeader] = opId;
     }
-    const session = this.createRcpSession(); this.requests.add(session);
+    const useDedicated = dedicatedSession || !!binaryOptions;
+    const session = useDedicated ? this.createRcpSession() : this.acquirePooledHttpSession();
+    if (useDedicated) {
+      this.requests.add(session);
+    } else {
+      this.pooledSessionActive.set(session, (this.pooledSessionActive.get(session) ?? 0) + 1);
+    }
+    let requestPinValidation = 'not_called';
+    let sessionFailed = false;
     const request = new rcp.Request(target, verb as rcp.HttpMethod, headers, body);
     // Long-running machine endpoints: zip/copy (10m), worktree add/create/remove/delete (165s),
     // file write/mkdir/content (2m), git pull (100s), and close_finished (60s).
@@ -762,7 +840,7 @@ export class HubTransport {
       : transferTimeout;
     const inactivityTimeout = binaryOptions ? Math.min(responseTimeout, REQUEST_TIMEOUT_MS) : responseTimeout;
     request.configuration = { transfer: { autoRedirect: false, timeout: { connectMs: REQUEST_TIMEOUT_MS, transferMs: responseTimeout, inactivityMs: inactivityTimeout } },
-      security: { remoteValidation: this.pin ? (context: rcp.ValidationContext) => this.validateContextPin(context) : 'system' } };
+      security: { remoteValidation: this.pin ? (context: rcp.ValidationContext) => this.validateContextPin(context, (status: string): void => { requestPinValidation = status; }) : 'system' } };
     if (this.debugLoopbackMock) request.configuration.proxy = 'no-proxy';
     if (this.proxy) request.configuration.proxy = { url: 'http://' + this.proxy.host + ':' + this.proxy.port,
       createTunnel: 'always', security: { serverAuthentication: { authenticationType: 'basic', credential: {
@@ -895,11 +973,18 @@ export class HubTransport {
       }
       if (cancelledByCaller) throw new HttpFailure(0, 'request_updated');
       if (error instanceof HttpFailure) throw new HttpFailure(error.status, error.code, error.resultUnknown || (dispatched && !['GET', 'HEAD'].includes(verb) && (error.status === 0 || error.status >= 300 && error.status < 400)), error.resultPending, error.userMessage, error.requestId, error.todoId, error.todoTitle, error.todoUrl, error.rawBody);
+      sessionFailed = true;
       const fields = error as Object as Record<string, Object>, code = fields ? fields['code'] : undefined;
-      const diagnostic = overLimit ? 'response_too_large' : (code === 2300060 || code === 1007900060) && this.pin ? 'tls_' + this.pinValidation : typeof code === 'number' ? 'transport_failed_' + code : 'transport_failed';
+      const diagnostic = overLimit ? 'response_too_large' : (code === 2300060 || code === 1007900060) && this.pin ? 'tls_' + requestPinValidation : typeof code === 'number' ? 'transport_failed_' + code : 'transport_failed';
       throw new HttpFailure(0, diagnostic, dispatched && !['GET', 'HEAD'].includes(verb));
     } finally {
-      requestActive = false; this.requests.delete(session); try { session.close(); } catch (_) {}
+      requestActive = false;
+      if (useDedicated) {
+        this.requests.delete(session);
+        try { session.close(); } catch (_) {}
+      } else {
+        this.releasePooledHttpSession(session, overLimit || sessionFailed);
+      }
       if (observer && metrics && observer === HubTransport.requestObserver && !retryUncachedAssistantGet) {
         try {
           metrics.endMs = Math.max(metrics.startMs, Date.now());
@@ -908,7 +993,7 @@ export class HubTransport {
       }
     }
     return this.requestData(path, method, body, contentType, limit, opId, acceptTransfer, transferTimeout, extraHeaders,
-      allowNotModified, binaryOptions, textBytes, metrics, true);
+      allowNotModified, binaryOptions, textBytes, metrics, true, dedicatedSession);
   }
 
   async requestWithResponse(
@@ -989,7 +1074,7 @@ export class HubTransport {
     if (binaryOptions && (method.toUpperCase() !== 'GET' || !Number.isSafeInteger(binaryOptions.transferMs) ||
       binaryOptions.transferMs <= 0 || binaryOptions.transferMs > 600000)) throw new HttpFailure(0, 'invalid_read_options');
     return this.requestData(path, method, body, contentType, Math.min(responseLimit, MAX_BINARY_BYTES), opId, false,
-      binaryOptions?.transferMs ?? REQUEST_TIMEOUT_MS, extraHeaders, false, binaryOptions);
+      binaryOptions?.transferMs ?? REQUEST_TIMEOUT_MS, extraHeaders, false, binaryOptions, undefined, undefined, false, true);
   }
   async putMeetingGap(path:string,data:ArrayBuffer):Promise<string>{
     if(!this.streamNetwork || !/^\/api\/v1\/recordings\/[0-9a-f-]{36}\/audio\?at=\d+(?:\.\d+)?$/.test(path) || !data.byteLength || data.byteLength%2 || data.byteLength>64000)
@@ -1517,6 +1602,9 @@ export class HubTransport {
     this.detachSocketHandlers();
     for (const task of this.requests) { try { task.cancel(); task.close(); } catch (_) { } }
     this.requests.clear();
+    this.httpSession = undefined;
+    this.httpSessionFactory = undefined;
+    this.pooledSessionActive.clear();
     try { this.tlsSocket?.close().catch(() => undefined); } catch (_) { }
     try { this.tcpSocket?.close().catch(() => undefined); } catch (_) { }
     this.tlsSocket = undefined; this.tcpSocket = undefined;
@@ -1532,7 +1620,7 @@ export class HubTransport {
     this.finishSocketTelemetry('closed');
     this.assistantEtagCache.clear(); this.children.forEach((child: HubTransport) => child.close()); this.children = [];
     for (const task of this.requests) { try { task.cancel(); task.close(); } catch (_) {} }
-    this.requests.clear(); this.openReject?.(new Error('connection_closed')); this.detachSocketHandlers();
+    this.requests.clear(); this.httpSession = undefined; this.httpSessionFactory = undefined; this.pooledSessionActive.clear(); this.openReject?.(new Error('connection_closed')); this.detachSocketHandlers();
     const finish = (): void => this.failSocket(new Error('client_closed'), 'closed');
     if (this.upgraded) this.withTimeout(this.enqueueFrame(8, new Uint8Array([0x03, 0xe8])), 500, 'close_timeout').catch(() => undefined).finally(finish);
     else finish();

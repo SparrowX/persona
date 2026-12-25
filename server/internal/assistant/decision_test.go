@@ -292,9 +292,6 @@ func TestDecisionAskedWhileAPleaseVerifyIsWritten(t *testing.T) {
 // A session list that keeps failing leaves the task's Agents unknown: the owner's choice is still made (#17431), recorded
 // and handed to the supervisor once, never sent again by the hub, and the owner is told it did not reach the Agent.
 func TestSessionListFailureRecordsDecisionForSupervisor(t *testing.T) {
-	reachA, reachB, reachM := agentReachAttempts, agentReachBackoff, agentReachMax
-	agentReachAttempts, agentReachBackoff, agentReachMax = 2, time.Millisecond, 200*time.Millisecond
-	t.Cleanup(func() { agentReachAttempts, agentReachBackoff, agentReachMax = reachA, reachB, reachM })
 	s, f, todo := newSupervisedService(t)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
 	if _, err := reviewErr(s, todo.ID, rolloutDecision()); err != nil {
@@ -309,13 +306,13 @@ func TestSessionListFailureRecordsDecisionForSupervisor(t *testing.T) {
 	if err != nil || !result.taken || !errors.As(result.undelivered, &routeErr) || routeErr.Key != "assistant-tasks.route_offline" {
 		t.Fatalf("a failed session list did not record the decision: result=%+v err=%v", result, err)
 	}
-	if f.sessionsListCalls("box")-calls != agentReachAttempts+2 { // #24952 looks the Agent up before it records the answer
-		t.Fatalf("session list calls = %d, want the recording's lookup, the relay's and %d retries", f.sessionsListCalls("box")-calls, agentReachAttempts)
+	if f.sessionsListCalls("box")-calls != s.tasks.reachAttempts+2 { // #24952 looks the Agent up before it records the answer
+		t.Fatalf("session list calls = %d, want the recording's lookup, the relay's and %d retries", f.sessionsListCalls("box")-calls, s.tasks.reachAttempts)
 	}
 	s.supervise.dedupMu.Lock()
 	s.supervise.mu.Lock()
-	g, pending := s.supervise.pending[todo.ID+"|"+sigIdle]
-	told := s.supervise.sent[todo.ID+"|"+sigIdle] == key
+	g, pending := s.supervise.pending[decisionHandbackSlot(todo.ID, key)]
+	told := s.supervise.sent[decisionHandbackSlot(todo.ID, key)] == key
 	s.supervise.mu.Unlock()
 	s.supervise.dedupMu.Unlock()
 	if (!pending || g.Key != key || !strings.Contains(g.Detail, "直接全量")) && !told {
@@ -398,8 +395,8 @@ func TestDefaultRecommendationWithStoppedAgentKeepsReminder(t *testing.T) {
 	}
 	key := "undelivered|" + a.AskedAt.UTC().Format(time.RFC3339Nano)
 	s.supervise.mu.Lock()
-	g, pending := s.supervise.pending[todo.ID+"|"+sigIdle]
-	told := s.supervise.sent[todo.ID+"|"+sigIdle] == key
+	g, pending := s.supervise.pending[decisionHandbackSlot(todo.ID, key)]
+	told := s.supervise.sent[decisionHandbackSlot(todo.ID, key)] == key
 	s.supervise.mu.Unlock()
 	if pending && g.Key == key || told {
 		t.Fatalf("the default became an owner decision: %+v", g)
@@ -712,8 +709,8 @@ func TestDecisionWithoutLiveAgentIsRecordedForSupervisor(t *testing.T) {
 				// outside that interval, after any in-flight digest has finished.
 				s.supervise.dedupMu.Lock()
 				s.supervise.mu.Lock()
-				g, pending := s.supervise.pending[todo.ID+"|"+sigIdle]
-				told := s.supervise.sent[todo.ID+"|"+sigIdle] == key
+				g, pending := s.supervise.pending[decisionHandbackSlot(todo.ID, key)]
+				told := s.supervise.sent[decisionHandbackSlot(todo.ID, key)] == key
 				s.supervise.mu.Unlock()
 				s.supervise.dedupMu.Unlock()
 				if tc.want == http.StatusAccepted {
@@ -995,7 +992,7 @@ func TestUndeliveredDecisionBypassesSupervisionBatchAndCooldown(t *testing.T) {
 		t.Fatalf("decision handoff = %+v", reply)
 	}
 	s.supervise.mu.Lock()
-	g := s.supervise.pending[todo.ID+"|"+sigIdle]
+	g := s.supervise.pending[decisionHandbackSlot(todo.ID, "undelivered|"+now.UTC().Format(time.RFC3339Nano))]
 	s.supervise.mu.Unlock()
 	if !g.Handoff || !strings.Contains(g.Detail, "Use the agreed option") {
 		t.Fatalf("decision was not routed to supervision: %+v", g)

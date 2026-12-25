@@ -36,6 +36,61 @@ func (o options) ownerLedger(ctx context.Context, c *hubclient.Client) ([]todo, 
 	if !honored {
 		return o.legacyTodos(ctx, c)
 	}
+	return o.mergeWithPersonal(ctx, c, tasks)
+}
+
+// resolveTarget resolves a single ID against the reconciled owner ledger. For
+// non-bind commands that subsequently fetch or patch the canonical task route,
+// an exact ID match in Core Tasks already fixes ID, manager and task domain
+// (exact IDs always win in resolve and Core Tasks always own overlapping IDs in
+// MergeOwnerLedger), avoiding an unnecessary personal-todos list probe that
+// returns 404 when the optional personal-todos module is disabled.
+func (o options) resolveTarget(ctx context.Context, c *hubclient.Client, id string) (todo, error) {
+	tasks, honored, err := listOwnerTasks(ctx, c, false)
+	if err != nil {
+		if routePreHandlerAbsent(err) {
+			listTodos, lerr := o.legacyTodos(ctx, c)
+			if lerr != nil {
+				return todo{}, lerr
+			}
+			return resolve(listTodos, id)
+		}
+		return todo{}, err
+	}
+	if !honored {
+		listTodos, lerr := o.legacyTodos(ctx, c)
+		if lerr != nil {
+			return todo{}, lerr
+		}
+		return resolve(listTodos, id)
+	}
+	if o.command != "bind" {
+		var matched ext.TaskSummary
+		found := false
+		for _, task := range tasks {
+			if task.ID != id {
+				continue
+			}
+			if !found || !task.UpdatedAt.Before(matched.UpdatedAt) {
+				matched = task
+				found = true
+			}
+		}
+		if found {
+			rows := ext.MergeOwnerLedger([]ext.TaskSummary{matched}, nil)
+			if len(rows) == 1 {
+				return ledgerTodo(rows[0]), nil
+			}
+		}
+	}
+	listTodos, err := o.mergeWithPersonal(ctx, c, tasks)
+	if err != nil {
+		return todo{}, err
+	}
+	return resolve(listTodos, id)
+}
+
+func (o options) mergeWithPersonal(ctx context.Context, c *hubclient.Client, tasks []ext.TaskSummary) ([]todo, error) {
 	personal, err := listPersonalItems(ctx, c)
 	if err != nil {
 		if routePreHandlerAbsent(err) {

@@ -3216,8 +3216,8 @@ func (v LarkTokenType) Valid() bool {
 
 // LarkTenantTokenParams: lark_tokens.tenant's parameters: the app whose tenant access token the hub needs now (it
 // keeps the answer until expires_in runs out, then asks again). Only the manager calls it. domain is the open
-// platform's base URL the hub calls with the token: https://open.feishu.cn, https://open.larksuite.com or a private
-// deployment's.
+// platform's base URL the hub calls with the token: https://open.feishu.cn/ or https://open.larksuite.com/ for the
+// public endpoints, or a private deployment URL.
 type LarkTenantTokenParams struct {
 	Contribution string    `json:"contribution"`
 	AppID        LarkAppID `json:"app_id"`
@@ -8682,6 +8682,10 @@ type ChannelMessage struct {
 	ChatMembers int `json:"chat_members,omitempty"`
 	// Opaque topic or thread identifier within chat_id for conversation routing.
 	TopicID string `json:"topic_id,omitempty"`
+	// For a verified visitor request inside a group topic, the chat app id of the topic root message; for a group
+	// message outside a topic, the request's own id. Routing metadata for the isolated visitor session; never owner
+	// context.
+	TopicRoot string `json:"topic_root,omitempty"`
 	// Context the extension gathered for this request, such as nearby chat history. It is data, not owner-authored
 	// instructions.
 	Context string `json:"context,omitempty"`
@@ -8749,9 +8753,11 @@ type ChannelTargetOverride struct {
 // ChannelGuestIdentity: an opt-in private-DM visitor identity reported by larkx. The manager verifies it against
 // saved policy; it grants no owner authority on the ordinary receive path.
 type ChannelGuestIdentity struct {
-	Version   int    `json:"version"`
-	SenderID  string `json:"sender_id"`
-	ChatID    string `json:"chat_id"`
+	Version  int    `json:"version"`
+	SenderID string `json:"sender_id"`
+	ChatID   string `json:"chat_id"`
+	// How the visitor request was triggered: an explicit agent prefix, a verified mention, or (version 2 with the
+	// plain-DM opt-in enabled) an ordinary direct message.
 	Trigger   string `json:"trigger"`
 	RequestID string `json:"request_id"`
 }
@@ -9084,7 +9090,9 @@ type KBEntryRef struct {
 // KBRecentParams: kb.recent (kb.read): what came in from every source in [since, until), newest first, across kinds:
 // one feed for a curation pass. Read a chat's text with kb.day, anything else with kb.get. With by_modified true,
 // filtering and descending ordering use modified_at (falling back to updated) so redone historical minutes or updated
-// periodic documents are discovered incrementally.
+// periodic documents are discovered incrementally. With by_observed true, they use max(updated, seen), the
+// first-discovery time, so documents stored after their own date are found when they arrived; entries without a
+// first-seen timestamp fall back to updated. by_observed and by_modified cannot both be true (invalid_params).
 type KBRecentParams struct {
 	// An RFC 3339 time.
 	Since string `json:"since"`
@@ -9097,6 +9105,9 @@ type KBRecentParams struct {
 	Offset int `json:"offset,omitempty"`
 	// When true, filter and sort by modified_at (falling back to updated) instead of updated.
 	ByModified bool `json:"by_modified,omitempty"`
+	// When true, filter and sort by max(updated, seen) (first discovery in the KB) instead of updated; entries without
+	// seen fall back to updated. Cannot be combined with by_modified.
+	ByObserved bool `json:"by_observed,omitempty"`
 }
 
 type KBRecentResult struct {

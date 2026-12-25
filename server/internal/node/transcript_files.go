@@ -458,6 +458,7 @@ func (n *Node) transcriptFile(id string) (*transcript.File, error) {
 	f := n.files[id]
 	if f != nil {
 		n.used(id)
+		n.evictFiles() // what was parsed since counts too
 	}
 	n.mu.Unlock()
 	if f != nil {
@@ -548,30 +549,22 @@ func (n *Node) used(id string) {
 	n.fileUse[id] = n.useTick
 }
 
-// evictFiles drops the least recently used parsed transcripts of offline sessions nobody watches, down to maxFiles.
-// Live sessions (terminal agents and running headless assistant processes) stay so the phone never waits for a cold
-// parse. Reopening one parses the file again; its history stays the same (same file, same first line). Callers hold n.mu.
+// evictFiles drops the least recently used parsed transcripts of offline sessions nobody watches, down to maxFiles
+// with the live ones and within nodekit's bounds for idle ones. Live sessions (terminal agents and running headless
+// assistant processes) stay so the phone never waits for a cold parse. Reopening one parses the file again; its
+// history stays the same (same file, same first line). Callers hold n.mu.
 func (n *Node) evictFiles() {
-	for len(n.files) > maxFiles {
-		oldest, at := "", uint64(0)
-		for id := range n.files {
-			if _, watched := n.watches[id]; watched {
-				continue
-			}
-			if _, live := n.agents[id]; live {
-				continue
-			}
-			if p := n.processes.Session(id); p != nil && p.alive() {
-				continue
-			}
-			if t := n.fileUse[id]; oldest == "" || t < at {
-				oldest, at = id, t
-			}
+	var idle []string
+	for id := range n.files {
+		_, watched := n.watches[id]
+		_, live := n.agents[id]
+		if p := n.processes.Session(id); !watched && !live && (p == nil || !p.alive()) {
+			idle = append(idle, id)
 		}
-		if oldest == "" {
-			return // all watched or live
-		}
-		delete(n.files, oldest)
-		delete(n.fileUse, oldest)
+	}
+	for _, id := range nodekit.IdleTranscriptsToDrop(idle, len(n.files)-len(idle), maxFiles, func(id string) uint64 { return n.fileUse[id] },
+		func(id string) int64 { return n.files[id].ParsedBytes() }) {
+		delete(n.files, id)
+		delete(n.fileUse, id)
 	}
 }

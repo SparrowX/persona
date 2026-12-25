@@ -217,43 +217,84 @@ func TestReclaimClosedPreservesLaunchDuringSkip(t *testing.T) {
 }
 
 func TestReclaimInspectWorkspaceDriftSkipsReclaimAndDeadLetters(t *testing.T) {
-	ctx := t.Context()
-	var inspectCalls, reclaimCalls int
-	c, st := workspaceFixture(t, func(_ context.Context, _, method string, params any) (any, error) {
-		req := params.(taskworkspace.Request)
-		switch method {
-		case "task.workspace.prepare":
-			return readyReceipt(req), nil
-		case "task.workspace.inspect":
-			inspectCalls++
-			r := readyReceipt(req)
-			r.Error = taskworkspace.Failure("workspace_drift", "inspect", req.OperationID, "web", req.Plan.RootPath)
-			return r, nil
-		case "task.workspace.reclaim":
-			reclaimCalls++
-			t.Fatalf("unexpected reclaim call after inspect workspace_drift")
-			return taskworkspace.Record{}, nil
-		default:
-			t.Fatalf("unexpected Node call %s", method)
-			return taskworkspace.Record{}, nil
+	t.Run("deleted checkout workspace_drift stays eligible for reclaim removal", func(t *testing.T) {
+		ctx := t.Context()
+		var reclaimCalls int
+		c, st := workspaceFixture(t, func(_ context.Context, _, method string, params any) (any, error) {
+			req := params.(taskworkspace.Request)
+			switch method {
+			case "task.workspace.prepare":
+				return readyReceipt(req), nil
+			case "task.workspace.inspect":
+				r := readyReceipt(req)
+				r.Error = taskworkspace.Failure("workspace_drift", "inspect", req.OperationID, "web", req.Plan.RootPath)
+				return r, nil
+			case "task.workspace.reclaim":
+				reclaimCalls++
+				r := readyReceipt(req)
+				r.ReclaimAttempt = req.Reclaim.Attempt
+				r.State = "removed"
+				r.Cleanup = &taskworkspace.CleanupResult{Removed: true}
+				return r, nil
+			default:
+				t.Fatalf("unexpected Node call %s", method)
+				return taskworkspace.Record{}, nil
+			}
+		})
+		ready := prepareReclaimFixture(t, c)
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		setReclaimRetention(t, c, st, taskworkspace.RetentionImmediate, now.Add(-time.Hour))
+		setReclaimClosed(t, st, true, now)
+
+		c.ReclaimClosed(ctx, now.Add(time.Minute))
+		if reclaimCalls != 1 {
+			t.Fatalf("reclaimCalls = %d, want 1", reclaimCalls)
+		}
+		r, err := st.TaskWorkspace(ctx, testTodoID, ready.OperationID)
+		if err != nil || r == nil || r.State != "removed" || r.ReclaimError != nil {
+			t.Fatalf("expected removed workspace after deleted-checkout drift, got %+v %v", r, err)
 		}
 	})
-	ready := prepareReclaimFixture(t, c)
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	setReclaimRetention(t, c, st, taskworkspace.RetentionImmediate, now.Add(-time.Hour))
-	setReclaimClosed(t, st, true, now)
 
-	for range 12 {
-		c.ReclaimClosed(ctx, now.Add(time.Minute))
-	}
-	if reclaimCalls != 0 {
-		t.Fatalf("reclaimCalls = %d, want 0", reclaimCalls)
-	}
-	if inspectCalls != 8 {
-		t.Fatalf("inspectCalls = %d, want 8 (dead-letter after reclaimFailureLimit)", inspectCalls)
-	}
-	r, err := st.TaskWorkspace(ctx, testTodoID, ready.OperationID)
-	if err != nil || r == nil || !r.ReclaimPaused(now) || r.ReclaimError == nil || r.ReclaimError.Code != "workspace_drift" {
-		t.Fatalf("expected paused workspace_drift record, got %+v %v", r, err)
-	}
+	t.Run("permanent pre-claim inspect mismatch skips reclaim and dead-letters", func(t *testing.T) {
+		ctx := t.Context()
+		var inspectCalls, reclaimCalls int
+		c, st := workspaceFixture(t, func(_ context.Context, _, method string, params any) (any, error) {
+			req := params.(taskworkspace.Request)
+			switch method {
+			case "task.workspace.prepare":
+				return readyReceipt(req), nil
+			case "task.workspace.inspect":
+				inspectCalls++
+				r := readyReceipt(req)
+				r.Error = taskworkspace.Failure("identity_mismatch", "inspect", req.OperationID, "web", req.Plan.RootPath)
+				return r, nil
+			case "task.workspace.reclaim":
+				reclaimCalls++
+				t.Fatalf("unexpected reclaim call after inspect identity_mismatch")
+				return taskworkspace.Record{}, nil
+			default:
+				t.Fatalf("unexpected Node call %s", method)
+				return taskworkspace.Record{}, nil
+			}
+		})
+		ready := prepareReclaimFixture(t, c)
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		setReclaimRetention(t, c, st, taskworkspace.RetentionImmediate, now.Add(-time.Hour))
+		setReclaimClosed(t, st, true, now)
+
+		for range 12 {
+			c.ReclaimClosed(ctx, now.Add(time.Minute))
+		}
+		if reclaimCalls != 0 {
+			t.Fatalf("reclaimCalls = %d, want 0", reclaimCalls)
+		}
+		if inspectCalls != 8 {
+			t.Fatalf("inspectCalls = %d, want 8 (dead-letter after reclaimFailureLimit)", inspectCalls)
+		}
+		r, err := st.TaskWorkspace(ctx, testTodoID, ready.OperationID)
+		if err != nil || r == nil || !r.ReclaimPaused(now) || r.ReclaimError == nil || r.ReclaimError.Code != "identity_mismatch" {
+			t.Fatalf("expected paused identity_mismatch record, got %+v %v", r, err)
+		}
+	})
 }

@@ -449,20 +449,3 @@ func TestOrcaTaskTerminalCloseAfterAcceptance(t *testing.T) {
 		})
 	}
 }
-
-func TestOrcaCloseProcessTreeRefusesOtherWork(t *testing.T) {
-	procs := map[int]proc{1: {tty: "pts1", cmd: "zsh"}, 2: {ppid: 1, tty: "pts1", cmd: "claude"}}
-	if !orcaCloseProcessTree(procs, 1, 2) || orcaCloseProcessTree(procs, 1, 0) {
-		t.Fatal("only the original shell and foreground task process may remain for task acceptance")
-	}
-	procs[3] = proc{ppid: 2, cmd: "background worker"}
-	if orcaCloseProcessTree(procs, 1, 2) {
-		t.Fatal("accepted a background child with no controlling terminal")
-	}
-	delete(procs, 2)
-	delete(procs, 3)
-	procs[4] = proc{tty: "pts1", cmd: "background job"}
-	if orcaCloseProcessTree(procs, 1, 0) {
-		t.Fatal("accepted an unrelated process sharing the terminal")
-	}
-}

@@ -15,6 +15,7 @@ import type { PublicPlacements } from "../../../lib/ui-placements-client";
 import { uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope, type UIPlacementVisibility } from "../../../lib/ui-placements-wire";
 import { MEETING_AUTO_JOIN, MEETING_AUTO_JOIN_REGION } from "./meeting-auto-join-placements";
 import { keywordsProblem, parseKeywords, ruleMatches, withRule } from "./meeting-rules";
+import { acceptCandidate } from "../../../test/ime";
 
 type Route = (body: Record<string, unknown> | undefined) => unknown;
 const hub = vi.hoisted(() => ({ routes: new Map<string, Route>(), calls: [] as Array<{ method: string; path: string; body?: Record<string, unknown> }> }));
@@ -194,6 +195,19 @@ describe("auto-join rules", () => {
     expect(puts()).toHaveLength(1);
     expect(puts()[0].body?.rules).toEqual([{ kind: "organizer" }, { kind: "title", on: true, keywords: ["Review", "weekly sync"] }, { kind: "accepted" }]);
     expect(sw(t("settings-feishubot.rules_title"))?.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("saves keywords on Enter, but not on the Enter that accepts an input method's candidate", async () => {
+    answer("GET /meetings/rules", { sets: [withRule(OFF, "title", { on: true, keywords: ["Review"] })] });
+    await show();
+    const input = field(t("settings-feishubot.rules_keywords"));
+    await act(async () => typeInto(input, "Review, 周会"));
+    await acceptCandidate(input);
+    expect(puts()).toEqual([]);
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(puts()).toHaveLength(1);
   });
 
   it("refuses a keyword list the hub would refuse before sending it", async () => {

@@ -1,11 +1,21 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/nwverse/persona/server/internal/devicewire"
 )
 
 func TestTerminalReplaySnapshot(t *testing.T) {
@@ -19,7 +29,6 @@ func TestTerminalReplaySnapshot(t *testing.T) {
 		synctest.Wait()
 		terminalOutputRead(t, rig.watches)
 		terminalOutputRead(t, controller.out) // terminal_control active
-
 		request := func(c *client, asked, epoch string, after int, status string, want ...int) {
 			t.Helper()
 			terminalOutputCommand(t, h, t.Context(), c, map[string]any{
@@ -65,7 +74,6 @@ func TestTerminalReplaySnapshot(t *testing.T) {
 				`{"session_id":"s1","epoch":"e1","seq":%d,"full":%t,"cols":80,"rows":24,"data":"eA=="}`, seq, full)))
 			wantTerminalPacingFrame(t, controller, seq, full)
 		}
-
 		request(controller, "alias", "", 0, terminalReplayGone)
 		frame(6, true)
 		frame(7, false)
@@ -96,7 +104,6 @@ func TestTerminalReplaySnapshot(t *testing.T) {
 		request(controller, "alias", "e1", 8, terminalReplayGone)
 	})
 }
-
 func TestTerminalReplayDisabled(t *testing.T) {
 	for _, value := range []string{"0", "false"} {
 		t.Run(value, func(t *testing.T) {
@@ -110,7 +117,6 @@ func TestTerminalReplayDisabled(t *testing.T) {
 				terminalOutputRead(t, rig.watches)
 				h.onTerminalFrame("m1", json.RawMessage(`{"session_id":"s1","epoch":"e1","seq":1,"full":true,"cols":80,"rows":24,"data":"eA=="}`))
 				wantTerminalPacingFrame(t, c, 1, true)
-
 				terminalOutputCommand(t, h, t.Context(), c, map[string]any{
 					"type": "terminal_replay", "machine_id": "m1", "session_id": "s1",
 					"request_id": "disabled", "epoch": "e1", "after_seq": 0,
@@ -126,5 +132,69 @@ func TestTerminalReplayDisabled(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestTerminalBackpressureKeepsControlAndChat(t *testing.T) {
+	h := newTestHub(t)
+	srv := httptest.NewServer(h.routes())
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}},
+	})
+	requireNoError(t, err)
+	defer conn.CloseNow()
+	_, _, err = conn.Read(ctx) // hello
+	requireNoError(t, err)
+	h.mu.Lock()
+	var c *client
+	for connected := range h.wsConnections {
+		c = connected
+	}
+	h.mu.Unlock()
+	requireThat(t, c != nil, "socket was not registered")
+	c.frameMu.Lock()
+	unlock := sync.OnceFunc(c.frameMu.Unlock)
+	defer unlock()
+	key := [2]string{"m1", "s1"}
+	r := &termRelay{epoch: "e1", frames: []termFrame{{Seq: 1, Full: true}}}
+	r.subs = map[*client]map[string]devicewire.TerminalPace{c: {"m1": ""}}
+	h.terms.mu.Lock()
+	h.terms.relays = map[[2]string]*termRelay{key: r}
+	c.mu.Lock()
+	c.termSubs = map[[3]string]bool{{"m1", "s1", "m1"}: true}
+	c.terminal.Open(terminalViewKey("m1", "s1", "m1"))
+	c.mu.Unlock()
+	h.terms.mu.Unlock()
+	for seq := 2; seq < 700; seq++ {
+		raw, err := json.Marshal(map[string]any{"session_id": "s1", "epoch": "e1", "seq": seq, "data": "Zg=="})
+		requireNoError(t, err)
+		h.onTerminalFrame("m1", raw)
+	}
+	requireThat(t, !c.dropped.Load(), "terminal backpressure closed the whole socket")
+	chat := []byte(`{"type":"interaction","id":"chat-still-alive"}`)
+	requireThat(t, c.queue(chat), "terminal backpressure rejected a chat control frame")
+	h.terms.mu.Lock()
+	current := h.terms.relays[key]
+	stillSubscribed := current != nil && current.subs[c] != nil
+	h.terms.mu.Unlock()
+	requireThat(t, !stillSubscribed, "the backlogged terminal view was not ended")
+	metrics := h.traffic.flow.Snapshot()
+	requireThat(t, metrics.TerminalViewAbortsTotal == 1 && metrics.DropSlowTotal == 0, "backpressure metrics = %+v", metrics)
+	unlock()
+	gotEnd, gotChat := false, false
+	for !gotEnd || !gotChat {
+		_, raw, err := conn.Read(ctx)
+		requireNoError(t, err)
+		var msg struct {
+			Type  string `json:"type"`
+			ID    string `json:"id"`
+			Error string `json:"error"`
+		}
+		requireNoError(t, json.Unmarshal(raw, &msg))
+		gotEnd = gotEnd || msg.Type == "terminal" && msg.Error != ""
+		gotChat = gotChat || msg.Type == "interaction" && msg.ID == "chat-still-alive"
 	}
 }

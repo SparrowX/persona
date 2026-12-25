@@ -139,6 +139,9 @@ func BuildWorkTurn1AgentStartParams(
 			params["permission_mode"] = mode
 		}
 	}
+	if prev.BoundaryConstraints.Active() {
+		params[proto.ParamBoundaryConstraints] = prev.BoundaryConstraints.Clone()
+	}
 	return params
 }
 
@@ -202,6 +205,54 @@ func PersistWorkTurn1Failover(
 	if putDB != nil {
 		if err := putDB(wctx, candidate); err != nil {
 			logf("work: persist turn1 failover %s/%s: %v", machine, textfmt.Short(sid), err)
+			return err
+		}
+	}
+	commitMem(candidate)
+	return nil
+}
+
+// RevertWorkTurn1FailoverEntry clears an uncommitted pre-retire Turn1Failover marker and turn
+// retirement on e when owner activity aborted failover before stopping the old session.
+func RevertWorkTurn1FailoverEntry(e *db.SessionWork, turnAt, now time.Time) bool {
+	if e == nil || !e.Turn1FailoverDone {
+		return false
+	}
+	if !turnAt.IsZero() && !e.Work.RetiredTurnAt.IsZero() && !SameTurn(turnAt, e.Work.RetiredTurnAt) {
+		return false
+	}
+	e.Turn1FailoverDone = false
+	e.Work.RetiredAt, e.Work.RetiredTurnAt = time.Time{}, time.Time{}
+	e.UpdatedAt = now.UTC()
+	return true
+}
+
+// RevertWorkTurn1Failover rolls back a pre-retire Turn1FailoverDone marker durably and in memory
+// when owner activity arrived between commitBeforeLaunch and retireOld.
+func RevertWorkTurn1Failover(
+	ctx context.Context,
+	machine, sid string,
+	turnAt, now time.Time,
+	lockWrite func(context.Context) (func(), error),
+	readEntry func() (db.SessionWork, bool),
+	putDB func(context.Context, db.SessionWork) error,
+	commitMem func(db.SessionWork),
+	logf func(string, ...any),
+) error {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), db.BackgroundWriteTimeout)
+	defer cancel()
+	unlock, err := lockWrite(wctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	candidate, ok := readEntry()
+	if !ok || !RevertWorkTurn1FailoverEntry(&candidate, turnAt, now) {
+		return nil
+	}
+	if putDB != nil {
+		if err := putDB(wctx, candidate); err != nil {
+			logf("work: revert turn1 failover %s/%s: %v", machine, textfmt.Short(sid), err)
 			return err
 		}
 	}
@@ -275,10 +326,37 @@ func BuildWorkTurn1AgentStartReq(machine, cwd, todoID string, custody assistantw
 	}
 }
 
+// SelectWorkTurn1AgentStartBackup validates standalone agent_start custody and selects a backup.
+func SelectWorkTurn1AgentStartBackup(
+	ctx context.Context,
+	m *models.Component,
+	machine, todoID, todoPlanID, todoNotes, oldAgentCwd, userPrompt string,
+	promptClipped bool,
+	c proto.Session,
+	custody assistantwire.ResolvedLaunchWire,
+	origin string,
+	hasCustody bool,
+) (targetMachine string, backupWire assistantwire.ResolvedLaunchWire, failedL, failedM, toL, toM, toEff, prompt, cwd string, readonly, ok bool) {
+	if !hasCustody || origin != "assistant_start" || todoPlanID != "" || promptClipped {
+		return "", assistantwire.ResolvedLaunchWire{}, "", "", "", "", "", "", "", false, false
+	}
+	prompt = cmp.Or(strings.TrimSpace(userPrompt), strings.TrimSpace(todoNotes))
+	cwd = cmp.Or(strings.TrimSpace(c.Cwd), strings.TrimSpace(custody.Workdir), strings.TrimSpace(oldAgentCwd))
+	if prompt == "" || cwd == "" {
+		return "", assistantwire.ResolvedLaunchWire{}, "", "", "", "", "", "", "", false, false
+	}
+	readonly = custody.Capability == "readonly"
+	req := BuildWorkTurn1AgentStartReq(machine, cwd, todoID, custody, readonly)
+	tm, bw, _, fl, fm, tl, tm2, te, found := SelectWorkTurn1Backup(
+		ctx, m, machine, c, &custody, custody.Preset, custody.LegacyLauncher, custody.EffectiveModel(), custody.Runtime, custody.Channel, false, req, readonly, nil, false, nil)
+	return tm, bw, fl, fm, tl, tm2, te, prompt, cwd, readonly, found
+}
+
 // RunWorkTurn1Failover executes the full fail-closed Turn-1 zero-progress 503/529 auto-failover
 // pipeline once the caller has acquired the task-start claim and confirmed fresh eligibility:
-// authoritative transcript verification -> backup selection + cooldown recording -> commit 1x
-// marker before launch -> stop/release old session -> launch replacement -> persist/notice or fail.
+// owner guard -> authoritative transcript verification -> owner guard -> backup selection + cooldown
+// recording -> owner guard -> commit 1x marker before launch -> owner guard (with rollback on
+// owner activity) -> stop/release old session -> launch replacement -> persist/notice or fail.
 func RunWorkTurn1Failover(
 	ctx context.Context,
 	m *models.Component,
@@ -287,20 +365,31 @@ func RunWorkTurn1Failover(
 	c proto.Session,
 	upstreamClass, errText string,
 	call func(ctx context.Context, machine, method string, params any, out any) error,
+	ownerGuard func() bool,
 	selectTarget func(userPrompt string, promptClipped bool) (targetMachine string, backupWire assistantwire.ResolvedLaunchWire, failedL, failedM, toL, toM, toEff, prompt, cwd string, readonly, found bool),
 	commitBeforeLaunch func(rec assistantwire.PlanTurn1Failover) bool,
+	rollbackUnretired func(),
 	retireOld func() error,
 	onRetireErr func(err error),
 	launch func(targetMachine string, backupWire assistantwire.ResolvedLaunchWire, failedL, failedM, toL, toM, toEff, prompt, cwd string, readonly bool) (newMid, newSID, actualToL, actualToM string, err error),
 	onLaunchErr func(targetMachine string, err error),
 	onSuccess func(newMid, newSID, notice string),
 ) bool {
+	if ownerGuard != nil && !ownerGuard() {
+		return false
+	}
 	userPrompt, promptClipped, ok := VerifyWorkTurn1Transcript(ctx, call, machine, c.SessionID, errText, c.LastText)
 	if !ok {
 		return false
 	}
+	if ownerGuard != nil && !ownerGuard() {
+		return false
+	}
 	targetMachine, backupWire, failedL, failedM, toL, toM, toEff, prompt, cwd, readonly, found := selectTarget(userPrompt, promptClipped)
 	if !found {
+		return false
+	}
+	if ownerGuard != nil && !ownerGuard() {
 		return false
 	}
 	rec := assistantwire.PlanTurn1Failover{
@@ -310,6 +399,12 @@ func RunWorkTurn1Failover(
 		Reason: upstreamClass, At: time.Now().UTC(),
 	}
 	if !commitBeforeLaunch(rec) {
+		return false
+	}
+	if ownerGuard != nil && !ownerGuard() {
+		if rollbackUnretired != nil {
+			rollbackUnretired()
+		}
 		return false
 	}
 	if err := retireOld(); err != nil {

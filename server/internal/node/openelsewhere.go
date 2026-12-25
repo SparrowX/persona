@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 )
 
 // A Claude session already open in another client — Claude's desktop app, a terminal Persona does not drive — is not
@@ -163,7 +165,7 @@ func (n *Node) liveClaudesInDirs(configDirs []string) []claudeProc {
 			}
 			f := filepath.Join(sessions, name)
 			st, err := os.Stat(f)
-			if err != nil || st.Size() > claudeFileMaxBytes {
+			if err != nil || st.Size() > claude.FileMaxBytes {
 				continue
 			}
 			listed[f] = true
@@ -253,7 +255,7 @@ func (n *Node) liveClaudeForPID(pid int) (claudeProc, bool) {
 		}
 		seen[f] = true
 		st, err := os.Stat(f)
-		if err != nil || st.Size() > claudeFileMaxBytes {
+		if err != nil || st.Size() > claude.FileMaxBytes {
 			continue
 		}
 		c, ok := n.cfiles.parse(f, st)

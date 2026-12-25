@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,6 +51,32 @@ func Images(images []proto.Image) ([]string, error) {
 		paths = append(paths, p)
 	}
 	return paths, nil
+}
+
+// pictureMax bounds a picture Pictures reads back.
+const pictureMax = 32 << 20
+
+// Pictures reads the pictures of a waiting message back from their files on this computer, for an app's message box; one
+// that is gone, too large or no picture is left out.
+func Pictures(paths []string) []proto.Image {
+	var out []proto.Image
+	for _, path := range paths {
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Size() > pictureMax {
+			continue
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		mime := http.DetectContentType(raw)
+		if strings.EqualFold(filepath.Ext(path), ".heic") {
+			mime = "image/heic" // which the content does not tell here
+		}
+		if strings.HasPrefix(mime, "image/") {
+			out = append(out, proto.Image{Mime: mime, Data: base64.StdEncoding.EncodeToString(raw)})
+		}
+	}
+	return out
 }
 
 // pruneOlder removes entries in dir whose modification time is older than keep.

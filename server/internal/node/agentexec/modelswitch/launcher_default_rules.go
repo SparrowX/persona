@@ -47,6 +47,67 @@ type claudeDefaultSettings struct {
 // ClaudeDefaultSettings is the exported alias for the typed settings port.
 type ClaudeDefaultSettings = claudeDefaultSettings
 
+// ParseClaudeDefaultSettingsJSON decodes a Claude Code settings.json document
+// into the typed ClaudeDefaultSettings port. Each top-level field is decoded
+// independently so a wrong JSON type in one field does not discard valid
+// sibling fields, null/non-string env values are ignored rather than turned
+// into empty strings, and a present non-object modelSettings is flagged
+// malformed (including explicit null, matching map[string]any presence checks).
+func ParseClaudeDefaultSettingsJSON(raw []byte) (ClaudeDefaultSettings, error) {
+	var doc struct {
+		Model         json.RawMessage `json:"model"`
+		Env           json.RawMessage `json:"env"`
+		EffortLevel   json.RawMessage `json:"effortLevel"`
+		ModelSettings json.RawMessage `json:"modelSettings"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return ClaudeDefaultSettings{}, err
+	}
+	var s ClaudeDefaultSettings
+	if v, ok := decodeNonNullJSONString(doc.Model); ok {
+		s.Model = v
+	}
+	if v, ok := decodeNonNullJSONString(doc.EffortLevel); ok {
+		s.EffortLevel = v
+	}
+	if len(doc.Env) > 0 {
+		var rawEnv map[string]json.RawMessage
+		if err := json.Unmarshal(doc.Env, &rawEnv); err == nil && rawEnv != nil {
+			s.Env = map[string]string{}
+			for k, v := range rawEnv {
+				if sv, ok := decodeNonNullJSONString(v); ok {
+					s.Env[k] = sv
+				}
+			}
+		}
+	}
+	if len(doc.ModelSettings) > 0 {
+		var perModel map[string]json.RawMessage
+		if err := json.Unmarshal(doc.ModelSettings, &perModel); err == nil && perModel != nil {
+			s.ModelSettings = make(map[string]struct{}, len(perModel))
+			for k := range perModel {
+				s.ModelSettings[k] = struct{}{}
+			}
+		} else {
+			s.ModelSettingsMalformed = true
+		}
+	}
+	return s, nil
+}
+
+// decodeNonNullJSONString decodes raw only when it is a JSON string (not null,
+// number, boolean, array, or object).
+func decodeNonNullJSONString(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	var sv *string
+	if err := json.Unmarshal(raw, &sv); err != nil || sv == nil {
+		return "", false
+	}
+	return *sv, true
+}
+
 // claudeEffortOptions is the verbatim effortLevel enum from the shared Claude
 // settings catalog ("auto" plus low/medium/high/xhigh; "max" is deliberately
 // not accepted from settings.json).

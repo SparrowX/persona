@@ -50,7 +50,19 @@ such as duplicate delivery on retry, even when no guard was bypassed and no test
 for semantic bypasses and diff-visible test credibility and coverage gaps. Under the shared standard P0
 blocks merge with bounded repair and P1 blocks automatic merge. `pr_watch_review.py` loads the root and
 applicable ancestor `REVIEW.md` guides from the trusted base commit and fails closed when an applicable
-guide is unavailable or exceeds the guide budget. The shipped `pr_watch.py` blocks on P0 and P1 findings
+guide is unavailable or exceeds the guide budget. Its semantic review runs a `Scan → Verify → Rank`
+pipeline: Stage 1 deterministically routes changed paths to specialist `correctness`, `security`, `ux`
+and `architecture` lenses (ordinary single-domain PRs run one lens; high-risk paths add the relevant
+lens) and skips lockfiles and generated files; Stage 2 runs an independent read-only adversarial verifier
+only when Stage 1 produced a candidate P0/P1 (zero calls for clean or P2-only PRs), shares the single
+review deadline and fails closed by retaining unverified candidates as their original P0/P1 and category
+when budget, timeout, output or category validation fails; Stage 3 runs in a fixed order:
+validates changed-line anchors, deduplicates across lenses and chunks using an optional internal
+`root_cause` identifier or the normalized summary (with conflict protection so distinct root causes
+at the same path and line are verified independently), sorts `P0 → P1 → P2`, merges distinct root
+causes that still share one publication anchor `(path, line, severity)` into one finding that keeps
+every distinct summary and suggestion and the conservative manual-parking category
+(`architecture` > `admission` > `product`), and finally enforces `P2 <= 2` including downgraded P2s. The shipped `pr_watch.py` blocks on P0 and P1 findings
 and publishes P2 findings as notes (at most two per PR), matching `ma-review`'s blocking policy;
 automatic repair is limited to P0 findings and local code/test P1 findings, while architecture,
 admission or product P1 findings stop for the author or maintainers, are never sent to automatic

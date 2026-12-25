@@ -33,7 +33,8 @@ struct WorktreeSidebarMenu: View, Equatable {
             case .newSession: "New Session [Agent Menu]"
             case .newChild: "New Child Worktree"
             case .rename: "Rename Worktree"
-            case .copyPath: "Copy Path"
+            // Its own key: the shared Copy Path has room for a longer Japanese title than a menu at the largest text size.
+            case .copyPath: "Copy Path [Worktree Menu]"
             case .copyName: "Copy Name [Agent Menu]"
             case .openParent: "Open Parent [Agent Menu]"
             case .delete: "Delete Worktree [Agent Menu]"

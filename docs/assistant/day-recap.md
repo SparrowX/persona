@@ -458,6 +458,19 @@ knowledge base only through the storage port (`recordingwire.Core`); reading a r
 detail, the evening briefing) is the knowledge base's own and works without the module
 (`docs/architecture/core-and-modules.md` "Recording").
 
+The recording extension writes the recap by the same rules (`server/extensions/recording/summarywriter`: `day_recap.go`
+the round, the recap and the push, `day_due.go` when it is due, `day_notes.go` the notes, `day_repair.go` what an upload
+does to a recap), from the same `recap_notes.json`, so a change of writer costs no hour again, unless the module made
+the notes with speakers. With a host that keeps no such file the notes last as long as the extension's process.
+`TestDayRecapSameAsThePreviousWriterProperty` (`server/internal/modules/all/recording_day_writers_test.go`) gives both
+the same random days and wants the same questions to the model, notes, tries, files and notices at the same times. A
+change of a rule is made in both. The extension still differs in this:
+
+- It does not name speakers, reads no notes made with them, and has no known meetings to give the model.
+- After a call that failed on the way it waits 2, 4, 8 minutes and so on up to 6 hours, and goes on with the other
+  recordings; the module tries again at every round.
+- It has no limit for all the calls of one recap together.
+
 ### Reading as it arrives
 
 The knowledge base loop gets a recap lane of its own (beside the minutes lane, so a long day never holds back a

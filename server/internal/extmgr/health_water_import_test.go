@@ -26,7 +26,7 @@ const waterImportManifest = `{"manifest_version":1,"id":"water","name":"Water","
 
 func TestHealthWaterImportBridge(t *testing.T) {
 	h, store := extensionTestHub(t)
-	if v, err := h.WaterExtension(context.Background(), true); err != nil || v != nil {
+	if v, err := h.ExtensionDataSnapshot(context.Background(), "water", "water.json", true); err != nil || v != nil {
 		t.Fatalf("absent: %+v %v", v, err)
 	}
 	installWaterImportPackage(t, h, waterImportManifest)
@@ -42,23 +42,23 @@ func TestHealthWaterImportBridge(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	v, err := h.WaterExtension(context.Background(), true)
+	v, err := h.ExtensionDataSnapshot(context.Background(), "water", "water.json", true)
 	if err != nil || v == nil || v.StorageKey != "water" || v.Version != "0.4.0" || !v.Enabled || !bytes.Equal(v.State, raw) || string(v.Config) != `{"goal_ml":2400}` {
 		t.Fatalf("read: %+v %v", v, err)
 	}
-	metadata, err := h.WaterExtension(context.Background(), false)
+	metadata, err := h.ExtensionDataSnapshot(context.Background(), "water", "water.json", false)
 	if err != nil || metadata.State != nil {
 		t.Fatalf("home read the data file: %+v %v", metadata, err)
 	}
 	store.failPut = true
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/v1/assistant/health/intake/import", nil)
-	if h.DisableWaterExtension(w, r, "water") || w.Code != 409 || !h.extensions.reg.Snapshot("water").Record.Enabled {
+	if h.DisableExtensionData(w, r, "water", "water", "test") || w.Code != 409 || !h.extensions.reg.Snapshot("water").Record.Enabled {
 		t.Fatalf("failed switch: %d %s", w.Code, w.Body)
 	}
 	store.failPut = false
 	w = httptest.NewRecorder()
-	if !h.DisableWaterExtension(w, r, "water") || h.extensions.reg.Snapshot("water").Record.Enabled {
+	if !h.DisableExtensionData(w, r, "water", "water", "test") || h.extensions.reg.Snapshot("water").Record.Enabled {
 		t.Fatalf("switch: %d %s", w.Code, w.Body)
 	}
 	after, err := os.ReadFile(path)
@@ -69,7 +69,7 @@ func TestHealthWaterImportBridge(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`bad`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	v, err = h.WaterExtension(context.Background(), true)
+	v, err = h.ExtensionDataSnapshot(context.Background(), "water", "water.json", true)
 	files, e := os.ReadDir(dir)
 	if err != nil || e != nil || string(v.State) != "bad" || len(files) != 1 {
 		t.Fatalf("corrupt source mutated: %+v %v %v", v, err, e)
@@ -77,39 +77,15 @@ func TestHealthWaterImportBridge(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	v, err = h.WaterExtension(context.Background(), true)
+	v, err = h.ExtensionDataSnapshot(context.Background(), "water", "water.json", true)
 	if err != nil || string(v.State) != `{}` {
 		t.Fatalf("untouched state: %+v %v", v, err)
 	}
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.WaterExtension(context.Background(), true); err == nil || strings.Contains(err.Error(), dir) {
+	if _, err := h.ExtensionDataSnapshot(context.Background(), "water", "water.json", true); err == nil || strings.Contains(err.Error(), dir) {
 		t.Fatalf("read failure must be reported without a private path: %v", err)
-	}
-}
-
-func TestHealthWaterImportInvalidStateDoesNotDisable(t *testing.T) {
-	h, _ := extensionTestHub(t)
-	installWaterImportPackage(t, h, waterImportManifest)
-	dir := h.extensions.reg.DataDir("water")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "water.json")
-	if err := os.WriteFile(path, []byte(`not-json`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	w := httptest.NewRecorder()
-	r := httptest.NewRequest("POST", "/api/v1/assistant/health/intake/import", nil)
-	if err := h.serveHealthWaterImport(w, r); err != nil {
-		t.Fatal(err)
-	}
-	if w.Code != 400 {
-		t.Fatalf("invalid source = %d %s, want 400", w.Code, w.Body.String())
-	}
-	if provider := h.extensions.reg.Snapshot("water"); provider == nil || !provider.Record.Enabled {
-		t.Fatal("invalid Water source was disabled before validation")
 	}
 }
 
@@ -119,11 +95,11 @@ func TestHealthWaterImportKeepsDependentGuard(t *testing.T) {
 	installWaterImportPackage(t, h, `{"manifest_version":1,"id":"water-addon","name":"Water Addon","version":"1.0.0","depends":[{"id":"water"}],"contributes":{"providers":[{"id":"water-addon-p","name":"Water Addon P","base_url":"https://addon.example.com"}]}}`)
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/v1/assistant/health/intake/import", nil)
-	if h.DisableWaterExtension(w, r, "water") || w.Code != 409 || !strings.Contains(w.Body.String(), `"has_dependents"`) || !h.extensions.reg.Snapshot("water").Record.Enabled {
+	if h.DisableExtensionData(w, r, "water", "water", "test") || w.Code != 409 || !strings.Contains(w.Body.String(), `"has_dependents"`) || !h.extensions.reg.Snapshot("water").Record.Enabled {
 		t.Fatalf("dependent guard bypassed: %d %s", w.Code, w.Body)
 	}
 	w = httptest.NewRecorder()
-	if h.DisableWaterExtension(w, r, "replaced-water") || w.Code != 409 {
+	if h.DisableExtensionData(w, r, "water", "replaced-water", "test") || w.Code != 409 {
 		t.Fatalf("changed storage key accepted: %d %s", w.Code, w.Body)
 	}
 }

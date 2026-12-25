@@ -49,6 +49,18 @@ func (f *File) FoldBackgroundPlaceholdersWith(items []proto.Item, tag func([]pro
 		if !fold && start >= 0 {
 			fold = foregroundPlaceholderFoldable(before[start:end], before[end:])
 		}
+		// A foreground synthetic sentinel from a turn the owner has already superseded
+		// is an interrupted turn, not the current answer. Check past the supplied page
+		// because watches and pages can start inside an old round. Background rounds
+		// keep their existing fold behavior.
+		if !background && item.RuntimePlaceholder && placeholderSuperseded(f, item, items[i+1:]) {
+			if out == nil {
+				out = slices.Clone(items)
+			}
+			out[i].Kind = proto.KindNotice
+			out[i].Text = InterruptedNotice
+			continue
+		}
 		if fold {
 			if out == nil {
 				out = slices.Clone(items)
@@ -94,6 +106,61 @@ func foregroundTurnHasWork(turn []proto.Item) bool {
 		}
 	}
 	return false
+}
+
+// placeholderSuperseded reports whether a later real user input supersedes an interrupted foreground turn. The page or
+// watch batch may end before that boundary, so the transcript after the placeholder is read when needed. Persona's
+// own answer-again continuation belongs to the same recovery turn and must not end it early.
+func placeholderSuperseded(f *File, placeholder proto.Item, supplied []proto.Item) bool {
+	for _, it := range supplied {
+		if isLaterTurnInput(it) {
+			return true
+		}
+	}
+	if f == nil {
+		return false
+	}
+	afterSeq := placeholder.Seq
+	for {
+		items, more, _ := f.After(afterSeq, 500)
+		for _, it := range items {
+			if isLaterTurnInput(it) {
+				return true
+			}
+		}
+		if !more || len(items) == 0 {
+			return false
+		}
+		afterSeq = items[len(items)-1].Seq
+	}
+}
+
+func isLaterTurnInput(it proto.Item) bool {
+	if it.Role != "user" || it.ToolUseID != "" || it.Withdrawn ||
+		(it.Kind != proto.KindText && it.Kind != proto.KindImage) || it.Wake {
+		return false
+	}
+	if IsAutoResumeContinuationID(it.ClientMsgID) {
+		return false
+	}
+	in := it.Injected
+	if in == nil {
+		in = prompts.ParseInjected(it.Text)
+	}
+	if in != nil {
+		return in.Level == "user" && in.State != "answer_again"
+	}
+	src := prompts.ItemSource(it)
+	if src != nil {
+		if src.OwnerQuoted || src.OwnerSubscribed {
+			return true
+		}
+		return !isAutomatedBackgroundSourceKind(src.Kind) && it.From != ""
+	}
+	if it.Queued {
+		return isQueuedOwnerInput(it)
+	}
+	return true
 }
 
 func overlayEchoIdentity(before, tagged []proto.Item) []proto.Item {

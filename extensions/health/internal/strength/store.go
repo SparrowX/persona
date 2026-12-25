@@ -24,10 +24,14 @@ type Store interface {
 	// CreateExercise rejects a duplicate active normalized name with
 	// ErrExerciseNameExists.
 	CreateExercise(ctx context.Context, input ExerciseInput, at time.Time) (Exercise, error)
-	// UpdateExercise changes user-editable fields but never CatalogKey. It
-	// returns ErrExerciseNameExists when the normalized active name belongs to
-	// a different non-deleted exercise.
-	UpdateExercise(ctx context.Context, id ExerciseID, input ExerciseInput, at time.Time) (Exercise, error)
+	// UpdateExercise applies patch to the latest stored exercise inside the
+	// compare-and-set loop, normalizes and validates the merged input on every
+	// attempt, and never changes CatalogKey. The patch receives the freshly read
+	// row, so a retry re-merges against a concurrent update instead of replaying a
+	// stale snapshot. It returns ErrExerciseNameExists when the normalized active
+	// name belongs to a different non-deleted exercise and ErrInvalidExercise for
+	// rejected merged fields.
+	UpdateExercise(ctx context.Context, id ExerciseID, patch func(Exercise) ExerciseInput, at time.Time) (Exercise, error)
 	// DeleteExercise is a soft delete. It preserves the row, aliases and link.
 	DeleteExercise(ctx context.Context, id ExerciseID, at time.Time) (Exercise, error)
 	// LinkExerciseCatalog changes only the catalog reference on an active

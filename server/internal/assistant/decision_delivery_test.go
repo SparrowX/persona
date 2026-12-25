@@ -175,7 +175,7 @@ func TestDecisionTextCardDelivery(t *testing.T) {
 				s.supervise.mu.Unlock()
 				s.sendDigest(ctx)
 				s.supervise.mu.Lock()
-				told := s.supervise.sent[todo.ID+"|"+sigIdle] == "undelivered|"+a.AskedAt.UTC().Format(time.RFC3339Nano)
+				told := s.supervise.sent[decisionHandbackSlot(todo.ID, "undelivered|"+a.AskedAt.UTC().Format(time.RFC3339Nano))] == "undelivered|"+a.AskedAt.UTC().Format(time.RFC3339Nano)
 				s.supervise.mu.Unlock()
 				if told {
 					t.Fatal("the unreachable supervisor was marked told")

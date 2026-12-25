@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -143,17 +144,17 @@ func Acknowledged(ack *assistantwire.ScheduleRadarAck, at time.Time) bool {
 func FailureReason(errorText string) string {
 	text := strings.ToLower(errorText)
 	switch {
-	case strings.Contains(text, "502"), strings.Contains(text, "bad gateway"):
+	case httpstatus.Has(text, "502"), strings.Contains(text, "bad gateway"):
 		return "upstream_502"
-	case strings.Contains(text, "503"), strings.Contains(text, "service unavailable"):
+	case httpstatus.Has(text, "503"), strings.Contains(text, "service unavailable"):
 		return "upstream_503"
-	case strings.Contains(text, "504"), strings.Contains(text, "gateway timeout"):
+	case httpstatus.Has(text, "504"), strings.Contains(text, "gateway timeout"):
 		return "upstream_504"
 	case strings.Contains(text, "timeout"), strings.Contains(text, "deadline exceeded"):
 		return "timeout"
-	case strings.Contains(text, "401"), strings.Contains(text, "unauthorized"), strings.Contains(text, "sign in"):
+	case httpstatus.Has(text, "401"), strings.Contains(text, "unauthorized"), strings.Contains(text, "sign in"):
 		return "authentication"
-	case strings.Contains(text, "429"), strings.Contains(text, "rate limit"):
+	case httpstatus.Has(text, "429"), strings.Contains(text, "rate limit"):
 		return "rate_limited"
 	default:
 		return "execution_failed"

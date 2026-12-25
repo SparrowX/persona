@@ -1,7 +1,6 @@
 // Whether a conversation's page offers Voice chat, and if not why (docs/assistant/voice.md 3.1, 6.1; docs/web/web.md "Voice").
 // Pure: the hub's answers (the extension list, the voice extension's /info) and what the browser can do come in, the
 // verdict goes out. The browser's own limit comes last: there is nothing to say about HTTPS on a hub without voice.
-import type { SpeechSetupOffer } from "../../lib/speech-setup";
 import { sessionCan } from "../../lib/format";
 import type { HubExtension } from "../../lib/extensions";
 import type { Session } from "../../lib/types";
@@ -46,7 +45,7 @@ export type VoiceAvailability =
   /** The hub has no voice extension running (none, switched off, or a hub too old to list them). */
   | { kind: "noExtension" }
   /** The voice extension runs but has no upstream yet (no address or key). */
-  | { kind: "needsSetup"; extensionID: string; manager?: string; reasons: string[]; offer?: SpeechSetupOffer }
+  | { kind: "needsSetup"; extensionID: string; manager?: string; reasons: string[] }
   /** The extension is from before protocol 2 (no /info, or a lower protocol): the web has no protocol 1 client. */
   | { kind: "outdated"; extensionID: string; manager?: string }
   /** This credential may only answer: the hub refuses it the extension. */
@@ -93,20 +92,18 @@ export const MEETING_ROOM_ORIGIN = "meeting";
  * (knowledge search, the agents) in front of it, so the extension refuses one (docs/assistant/meeting-minutes.md
  * "Phase 4: realtime voice in the meeting"). Its follow-up (origin `meeting_followup`) is an ordinary conversation.
  */
-export function evaluate(o: { session: Session | undefined; opens?: boolean; extensions: readonly HubExtension[] | undefined; info: VoiceInfoState | undefined; browser: VoiceBrowser; offer?: SpeechSetupOffer }): VoiceAvailability {
+export function evaluate(o: { session: Session | undefined; opens?: boolean; extensions: readonly HubExtension[] | undefined; info: VoiceInfoState | undefined; browser: VoiceBrowser }): VoiceAvailability {
   if (o.session) {
     if (o.session.origin === MEETING_ROOM_ORIGIN) return { kind: "meetingRoom" };
     if (!sessionCan(o.session, "send")) return { kind: "readOnly" };
   } else if (!o.opens) return { kind: "noConversation" };
   if (!o.extensions) return { kind: "unknown" };
   const voice = pickVoice(o.extensions);
-  // The hub's offer of a speech service for calls (#23457): set up with it right here, even with the voice extension off.
-  const offer = o.offer ? { offer: o.offer } : {};
   if (!voice) {
     const waiting = o.extensions.find((e) => e.kind === "voice" && e.status === "needs_setup" && validExtensionID(e.id));
-    if (!waiting) return o.offer ? { kind: "needsSetup", extensionID: o.offer.extension, reasons: [], ...offer } : { kind: "noExtension" };
+    if (!waiting) return { kind: "noExtension" };
     const manager = voiceManager(waiting);
-    return { kind: "needsSetup", extensionID: waiting.id, ...(manager ? { manager } : {}), reasons: cleanReasons(waiting.needs_setup ?? []), ...offer };
+    return { kind: "needsSetup", extensionID: waiting.id, ...(manager ? { manager } : {}), reasons: cleanReasons(waiting.needs_setup ?? []) };
   }
   const manager = voiceManager(voice);
   const ext = manager ? { extensionID: voice.id, manager } : { extensionID: voice.id };
@@ -120,7 +117,7 @@ export function evaluate(o: { session: Session | undefined; opens?: boolean; ext
       return { kind: "outdated", ...ext };
     case "info":
       if (o.info.info.protocol < 2) return { kind: "outdated", ...ext };
-      if (o.info.info.setup.length) return { kind: "needsSetup", ...ext, reasons: o.info.info.setup, ...offer };
+      if (o.info.info.setup.length) return { kind: "needsSetup", ...ext, reasons: o.info.info.setup };
   }
   if (!o.browser.secure) return { kind: "insecure", ...ext };
   if (!o.browser.audio) return { kind: "noAudio", ...ext };

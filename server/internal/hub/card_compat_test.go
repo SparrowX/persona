@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/sdk/go/wire"
-	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/hub/transcripttext"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -192,26 +192,17 @@ func TestRequestWantsRingsByHeaderOrMatchingConnection(t *testing.T) {
 	}
 }
 
-func TestToolViewsGatedByClientFeatureAndPreserveNodeSlice(t *testing.T) {
+// Each connection gets what its app draws: tool views only where it asked for them, a reply's page as itself or, in an app
+// that does not know the kind, as words.
+func TestLiveItemsFollowWhatTheClientDraws(t *testing.T) {
 	lat, lon := 39.9, 116.3
 	view := wire.View{Fallback: "Route", Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentMap, Markers: []wire.MapMarker{{ID: "p1", Lat: &lat, Lon: &lon, Label: "Home"}}}}}}}
 	items := []proto.Item{
 		{ID: "r1", Seq: 1, Role: "user", Kind: proto.KindToolResult, Text: "ok", ToolViews: []wire.View{view}},
 		{ID: "f1", Seq: 2, Role: "assistant", Kind: proto.KindFold, Fold: &proto.Fold{Items: 2, Tools: 1, ThroughSeq: 2, ThroughID: "r1", ToolNames: []string{"amap_route"}, Changes: []proto.FoldChange{},
 			ToolViews: []proto.FoldToolView{{ItemID: "r1", ToolUseID: "u1", Tool: "amap_route", View: view}}}},
+		{ID: "v1", Seq: 3, Role: "assistant", Kind: proto.KindVisualization, Visualization: &proto.Visualization{Path: "latency.html", Title: "Latency"}},
 	}
-
-	if got := clientItemsCompat(i18n.En, true, true, true, items); &got[0] != &items[0] {
-		t.Fatal("client with tool_views got unnecessary copy")
-	}
-	stripped := clientItemsCompat(i18n.En, true, true, false, items)
-	if len(stripped[0].ToolViews) != 0 || len(stripped[1].Fold.ToolViews) != 0 {
-		t.Fatalf("expected tool views stripped for legacy client: %+v", stripped)
-	}
-	if len(items[0].ToolViews) != 1 || len(items[1].Fold.ToolViews) != 1 {
-		t.Fatal("node slice or fold mutated while stripping tool views")
-	}
-
 	h := &Hub{clients: map[*client]struct{}{}}
 	if !slices.Contains(h.features(), proto.FeatureToolViews) {
 		t.Fatalf("hub features missing %q: %v", proto.FeatureToolViews, h.features())
@@ -225,16 +216,25 @@ func TestToolViewsGatedByClientFeatureAndPreserveNodeSlice(t *testing.T) {
 	var oldEv, newEv struct {
 		Items []proto.Item `json:"items"`
 	}
-	if err := json.Unmarshal(<-oldClient.out, &oldEv); err != nil || len(oldEv.Items) != 2 {
+	if err := json.Unmarshal(<-oldClient.out, &oldEv); err != nil || len(oldEv.Items) != 3 {
 		t.Fatalf("old client decode: %v", err)
 	}
 	if len(oldEv.Items[0].ToolViews) != 0 || len(oldEv.Items[1].Fold.ToolViews) != 0 {
 		t.Fatalf("old client received tool_views: %+v", oldEv.Items)
 	}
-	if err := json.Unmarshal(<-newClient.out, &newEv); err != nil || len(newEv.Items) != 2 {
+	if err := json.Unmarshal(<-newClient.out, &newEv); err != nil || len(newEv.Items) != 3 {
 		t.Fatalf("new client decode: %v", err)
 	}
 	if len(newEv.Items[0].ToolViews) != 1 || len(newEv.Items[1].Fold.ToolViews) != 1 {
 		t.Fatalf("new client did not receive tool_views: %+v", newEv.Items)
+	}
+	if page, words := newEv.Items[2], oldEv.Items[2]; page.Visualization == nil || words.Kind != proto.KindText || !strings.Contains(words.Text, "Latency") {
+		t.Fatalf("the page: %+v on the web, %+v in an app without the kind", page, words)
+	}
+	r := httptest.NewRequest("GET", "/api/v1/sessions/m1/s1/items", nil)
+	words := h.formatHTTPItems(r, items)[2]
+	r.Header.Set(featuresHeader, "elicitation, "+transcripttext.FeatureVisualizations)
+	if page := h.formatHTTPItems(r, items)[2]; page.Visualization == nil || words.Visualization != nil {
+		t.Fatalf("over REST: %+v to an app that declares the kind, %+v to one that does not", page, words)
 	}
 }

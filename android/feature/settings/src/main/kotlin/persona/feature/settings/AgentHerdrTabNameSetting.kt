@@ -79,6 +79,14 @@ internal fun AgentHerdrTabNameSetting(settings: AgentListDisplaySettings) = Agen
     refresh = { settings.refreshHerdrTabName() }, onSave = { settings.setUseHerdrTabName(it) },
 )
 
+/** Settings › Agent › "Show dispatched Agents only under their conversations" (#40686). */
+@Composable
+internal fun AgentHideDispatchedAgentsSetting(settings: AgentListDisplaySettings) = AgentDisplaySwitchSetting(
+    settings.hideDispatchedAgents, R.string.settings_hide_dispatched_agents, R.string.settings_hide_dispatched_agents_hint, 4,
+    R.string.settings_hide_dispatched_agents_saving, "settings-hide-dispatched-agents",
+    onSave = { settings.setHideDispatchedAgents(it) },
+)
+
 /** Settings › Agent › "Quiet Agent-introduced sessions" (#19545). */
 @Composable
 internal fun AgentQuietIntroducedUnreadSetting(settings: AgentListDisplaySettings) = AgentDisplaySwitchSetting(

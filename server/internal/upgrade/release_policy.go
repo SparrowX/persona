@@ -140,6 +140,10 @@ type releasePlan struct {
 	Build          int64           `json:"build"`
 	Bridge         string          `json:"bridge"`
 	PreviousStable *stableBaseline `json:"previous_stable"`
+	// Supersedes is the optional, verified list of off-main stable pins this
+	// train continues ("version=full-commit"). Empty by default; the release
+	// tooling forwards it explicitly and never guesses pins.
+	Supersedes []string `json:"supersedes,omitempty"`
 }
 
 type stableBaseline struct {
@@ -203,6 +207,18 @@ func LoadReleasePlan(path, commit string, build int64) (releaseIntent, error) {
 	}
 	if (plan.Commit != "" && plan.Commit != commit) || (plan.Build != 0 && plan.Build != build) {
 		return releaseIntent{}, errors.New("release plan does not match the commit or build")
+	}
+	if len(plan.Supersedes) > 0 {
+		pins, err := update.ParseReleasePins(plan.Supersedes)
+		if err != nil {
+			return releaseIntent{}, fmt.Errorf("release plan supersedes: %w", err)
+		}
+		candidate := &update.Manifest{
+			Version: plan.Version, Channel: plan.Channel, Commit: plan.Commit, Supersedes: pins,
+		}
+		if err := candidate.ValidateSupersedes(); err != nil {
+			return releaseIntent{}, fmt.Errorf("release plan supersedes: %w", err)
+		}
 	}
 	current, err := CurrentReleasePolicy()
 	if err != nil {

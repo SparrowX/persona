@@ -385,6 +385,51 @@ final class ConversationSidebarTests: XCTestCase {
 
     private func rows(_ value: Value?) -> [LoomRecord] { (value?.asList ?? []).map { fields($0) } }
 
+    func testCanDeleteConversationProtectsPinnedChatsAndActiveDirectionsUntilUnpinned() throws {
+        let conversations = [
+            try value(#"{"session_id":"main","assistant":true,"title":"Main","status":"idle","state":"idle"}"#),
+            try value(#"{"session_id":"bg","assistant":true,"title":"Background","status":"idle","state":"idle"}"#),
+            try value(#"{"session_id":"ordinary","assistant":true,"title":"Ordinary","status":"idle","state":"idle"}"#),
+            try value(#"{"session_id":"pinned","assistant":true,"title":"Pinned","status":"idle","state":"idle"}"#),
+            try value(#"{"session_id":"lead","assistant":true,"title":"Direction","status":"idle","state":"idle"}"#),
+            try value(#"{"session_id":"working","assistant":true,"title":"Busy","status":"working","state":"working"}"#),
+        ]
+        let pinnedRoster = ConversationSidebar.AssistantRoster(Value.record([
+            "machine_id": .string("hub"),
+            "main": .string("main"),
+            "background_supervisor": .string("bg"),
+            "leaders": .list([.string("lead")]),
+            "conversation_pins_supported": .bool(true),
+            "conversation_pins_orthogonal": .bool(true),
+            "pinned_conversations": .list([
+                .record(["conversation_id": .string("pinned"), "machine_id": .string("hub")]),
+            ]),
+            "conversations": .list(conversations),
+        ]))
+
+        XCTAssertTrue(pinnedRoster.canDeleteConversation("ordinary"))
+        XCTAssertFalse(pinnedRoster.canDeleteConversation("pinned"))
+        XCTAssertFalse(pinnedRoster.canDeleteConversation("lead"))
+        XCTAssertFalse(pinnedRoster.canDeleteConversation("main"))
+        XCTAssertFalse(pinnedRoster.canDeleteConversation("bg"))
+        XCTAssertFalse(pinnedRoster.canDeleteConversation("working"))
+        XCTAssertFalse(pinnedRoster.canDeleteConversation("ordinary", features: []))
+
+        // Once unpinned, deletion eligibility is restored immediately while active directions stay protected.
+        let unpinnedRoster = ConversationSidebar.AssistantRoster(Value.record([
+            "machine_id": .string("hub"),
+            "main": .string("main"),
+            "background_supervisor": .string("bg"),
+            "leaders": .list([.string("lead")]),
+            "conversation_pins_supported": .bool(true),
+            "conversation_pins_orthogonal": .bool(true),
+            "pinned_conversations": .list([]),
+            "conversations": .list(conversations),
+        ]))
+        XCTAssertTrue(unpinnedRoster.canDeleteConversation("pinned"))
+        XCTAssertFalse(unpinnedRoster.canDeleteConversation("lead"))
+    }
+
     private func project(classic: Value? = nil, expanded: Value?, enabled: Bool, sessions: [Value] = [],
                          current: String? = nil, assistant: Value? = nil) -> Value {
         ConversationSidebar.project(classic: classic, expanded: expanded, enabled: enabled, sessions: sessions,

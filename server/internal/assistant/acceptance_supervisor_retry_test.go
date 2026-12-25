@@ -13,14 +13,9 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The supervisor's pass settles the work, not the telling (#9253). A done or cannot conclusion its supervisor checked
-// is passed as it is asked (BySupervisor), before its card goes out, and a "Please verify" it passes may still be
-// waiting for its card: either way a card that failed to go out is a card for later, posted by the next tick under the
-// round's key, once, within acceptPostWindow, and never for an ask that has no card due or whose acceptance no longer
-// stands.
+// The supervisor's pass settles the work, not the telling (#9253). A done or cannot conclusion its supervisor checked is passed as it is asked (BySupervisor), before its card goes out, and a "Please verify" it passes may still be waiting for its card: either way a card that failed to go out is a card for later, posted by the next tick under the round's key, once, within acceptPostWindow, and never for an ask that has no card due or whose acceptance no longer stands.
 
-// supervisorConclusion has the main conversation accept todo, done, with every criterion met, and returns its ask:
-// passed by the supervisor and, its first card having failed, waiting for one.
+// supervisorConclusion has the main conversation accept todo, done, with every criterion met, and returns its ask: passed by the supervisor and, its first card having failed, waiting for one.
 func supervisorConclusion(t *testing.T, s *Service, todo string) *acceptAsk {
 	t.Helper()
 	reviewTask(t, s, todo, map[string]any{"verdict": "accepted", "outcome": "done", "reason": "Review complete",
@@ -33,10 +28,7 @@ func supervisorConclusion(t *testing.T, s *Service, todo string) *acceptAsk {
 	return a
 }
 
-// The reporter's regression (#9253, TestSupervisorConclusionRetryAfterSendFailure there): the task is accepted and
-// closed through task_review, its conclusion's first send fails, and a sweep within the window posts it once, under
-// the round's key, saying the supervisor checked it, and keeps its message id. A later sweep posts nothing more, and
-// the card is not redrawn: it said so as it went out.
+// The reporter's regression (#9253, TestSupervisorConclusionRetryAfterSendFailure there): the task is accepted and closed through task_review, its conclusion's first send fails, and a sweep within the window posts it once, under the round's key, saying the supervisor checked it, and keeps its message id. A later sweep posts nothing more, and the card is not redrawn: it said so as it went out.
 func TestSupervisorCheckedConclusionRetriedAfterAFailedSend(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, todo, _, _ := conclusionService(t, true)
@@ -86,9 +78,7 @@ func TestSupervisorCheckedConclusionSentOnceIsNotSentAgain(t *testing.T) {
 	}
 }
 
-// A claim (an ask with no time yet: its card is going out) is never posted by a sweep, nor touched by it. While the
-// conclusion's first send is under way the sweep sends nothing, and once that send fails the next sweep posts the card,
-// once; a new round claimed while a sweep looks at the passed one is neither posted as it nor given up.
+// A claim (an ask with no time yet: its card is going out) is never posted by a sweep, nor touched by it. While the conclusion's first send is under way the sweep sends nothing, and once that send fails the next sweep posts the card, once; a new round claimed while a sweep looks at the passed one is neither posted as it nor given up.
 func TestSupervisorCheckedConclusionNotRetriedWhileAClaimIsInFlight(t *testing.T) {
 	needsLarkLayer(t)
 	t.Run("its first send under way", func(t *testing.T) {
@@ -188,8 +178,7 @@ func TestSupervisorCheckedConclusionNotRetriedWhileAClaimIsInFlight(t *testing.T
 	})
 }
 
-// Every retry is bounded by acceptPostWindow from the ask, as a "Please verify" card's is: past it nothing is sent and
-// the conclusion stays card-less (NoCard).
+// Every retry is bounded by acceptPostWindow from the ask, as a "Please verify" card's is: past it nothing is sent and the conclusion stays card-less (NoCard).
 func TestSupervisorCheckedConclusionRetryIsBounded(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, todo, _, _ := conclusionService(t, true)
@@ -213,9 +202,7 @@ func TestSupervisorCheckedConclusionRetryIsBounded(t *testing.T) {
 	}
 }
 
-// What no retry posts: an ask with no card due, at the ask or at the retry; one the owner passed themselves; and a
-// supervisor's pass that no longer stands, the review cancelled or the task reopened since (dropped, as a reminder
-// drops an ended round).
+// What no retry posts: an ask with no card due, at the ask or at the retry; one the owner passed themselves; and a supervisor's pass that no longer stands, the review cancelled or the task reopened since (dropped, as a reminder drops an ended round).
 func TestSupervisorCheckedConclusionRetryExclusions(t *testing.T) {
 	needsLarkLayer(t)
 	ctx := context.Background()
@@ -306,9 +293,7 @@ func TestSupervisorCheckedConclusionRetryExclusions(t *testing.T) {
 	})
 }
 
-// A "Please verify" whose card failed to go out and that its supervisor then passes (verifyBySupervisor) is posted by
-// the next tick the same, saying the supervisor checked it; one passed while its retried card was going out is redrawn
-// to say so, once.
+// A "Please verify" whose card failed to go out and that its supervisor then passes (verifyBySupervisor) is posted by the next tick the same, saying the supervisor checked it; one passed while its retried card was going out is redrawn to say so, once.
 func TestSupervisorPassedPleaseVerifyRetried(t *testing.T) {
 	needsLarkLayer(t)
 	t.Run("passed before the retry", func(t *testing.T) {

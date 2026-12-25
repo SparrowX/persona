@@ -3,8 +3,8 @@
 // downloaded from GitHub directly: nothing here goes through this site.
 import {
   GETTING_STARTED, GITHUB_RELEASES, HARMONY_GUIDE, TESTFLIGHT,
-  archLabel, areaLabel, compareVersions, componentsFor, countsLine, detectPlatform, deviceFor, devicesFor, downloadFor,
-  formatAge, formatDate, formatSize, hasPackages, isDirectDownload, latestRelease, webGuideFor,
+  archLabel, areaLabel, compareVersions, componentsFor, countsLine, detectPlatform, deviceFor, devicesFor,
+  downloadsForDevice, formatAge, formatDate, formatSize, hasPackages, isDirectDownload, latestRelease, webGuideFor,
 } from "./model.js";
 import { pageText } from "./text.js";
 
@@ -138,15 +138,14 @@ function drawDownload(data, dev, arch) {
     $("tk-meta").textContent = T.webTicketMeta;
   } else {
     $("tk-title").textContent = T.downloadTitle(dev);
-    const arches = dev.arches.slice().sort((a, b) => (a === arch ? -1 : b === arch ? 1 : 0));
-    const found = arches.map((x) => ({ arch: x, d: downloadFor(data, dev.id, x) })).filter((x) => x.d);
+    const found = downloadsForDevice(data, dev, arch).filter((x) => x.d);
     found.forEach(({ arch: x, d }, i) => {
       const text = dev.id === "android" ? T.downloadAPK : dev.id === "harmony" ? T.downloadHAP : archLabel(dev.id, x, LANG);
       actions.append(primaryButton({ href: d.asset.url, text, size: formatSize(d.asset.size), cls: i === 0 ? "btn btn-cheek" : "btn btn-paper" }));
     });
     if (found.length) {
       const first = found[0].d;
-      const hint = dev.id === "macos" ? T.macArchHint
+      const hint = dev.id === "macos" ? (found.length === 1 && found[0].arch === "universal" ? "" : T.macArchHint)
         : dev.id === "windows" ? T.windowsArchHint : dev.id === "linux" ? T.linuxArchHint
         : "";
       $("tk-meta").textContent = T.directMeta(first.asset.name, hint);
@@ -210,9 +209,7 @@ function drawDevices(data, det) {
       box.append(el("a", { class: "dl", href: GITHUB_RELEASES + "/latest", target: "_blank", rel: "noopener" },
         el("span", { class: "l" }, icon("out"), el("span", { text: T.downloadFromGitHub })), el("span", { class: "r", text: "GitHub" })));
     } else {
-      const arches = you ? dev.arches.slice().sort((a, b) => (a === det.arch ? -1 : b === det.arch ? 1 : 0)) : dev.arches;
-      arches.forEach((arch, i) => {
-        const d = downloadFor(data, dev.id, arch);
+      downloadsForDevice(data, dev, you ? det.arch : "").forEach(({ arch, d }, i) => {
         const label = dev.id === "android" ? T.downloadAPK : dev.id === "harmony" ? T.downloadHAP : archLabel(dev.id, arch, LANG);
         if (!d) {
           if (dev.id === "harmony") {

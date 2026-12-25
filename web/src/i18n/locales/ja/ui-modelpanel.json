@@ -49,7 +49,7 @@
   "hide_older_of": "{family}：以前のバージョンを隠す",
   "latest": "最新",
   "other": "その他",
-  "model_count": "{count} モデル",
+  "model_count_other": "{count} モデル",
   "current_launcher": "現在",
   "default_launcher": "デフォルト",
   "current_default": "現在のデフォルト",

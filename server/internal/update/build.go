@@ -115,6 +115,9 @@ func (b Build) Hold(m *Manifest) string {
 	case err != nil:
 		return "新版本的清单里的提交记录读不出来"
 	case !ok:
+		if b.pinContinuityAllows(m, commit) {
+			return ""
+		}
 		return fmt.Sprintf("新版本（提交 %.8s）不包含这个 Persona 服务器正在运行的提交 %.8s：发布用的代码比这里的旧，或在另一条分支上，自动装了会退回", m.Commit, commit)
 	}
 	return ""

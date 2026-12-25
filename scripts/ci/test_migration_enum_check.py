@@ -2,10 +2,12 @@
 
 The cases build throwaway trees of migrations; one case checks this checkout's committed baseline.
 """
+import atexit
 import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -16,9 +18,21 @@ import migration_enum_check as check
 ROOT = Path(__file__).resolve().parents[2]
 
 
+_temp_dirs = []
+
+
+def _cleanup_temp_dirs():
+    for path in _temp_dirs:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+atexit.register(_cleanup_temp_dirs)
+
+
 def tree(manager=None, hub=None, baseline=None):
     """A repository with the given migrations ({file name: SQL}) and baseline ({set: [names]}, None for none)."""
     root = Path(tempfile.mkdtemp(prefix="migration-enum-check-"))
+    _temp_dirs.append(root)
     for part, files in (("manager", manager or {}), ("hub", hub or {})):
         folder = root / check.MIGRATIONS / part
         folder.mkdir(parents=True, exist_ok=True)

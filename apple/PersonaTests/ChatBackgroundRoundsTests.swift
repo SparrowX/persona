@@ -32,11 +32,12 @@ import PersonaWire
         return value
     }
 
-    private func build(_ items: [Item], background: Bool = true, main: Bool = true, relayPreference: Bool? = nil, latestNeedsAttention: Bool = false, open: Set<String> = [], active: Bool = false, pending: BackgroundFoldPending? = nil) -> [ChatLine] {
+    private func build(_ items: [Item], background: Bool = true, main: Bool = true, relayPreference: Bool? = nil, latestNeedsAttention: Bool = false, open: Set<String> = [], active: Bool = false, pending: BackgroundFoldPending? = nil,
+                       presentation: ChatLines.Presentation = .timeline) -> [ChatLine] {
         let blocks = ChatStore.rebuild(items, settled: nil).blocks
         let live = active ? blocks.last.flatMap { if case .turn(let t) = $0 { t.id } else { nil } } : nil
         return ChatLines(openWork: [], foldSupervision: true, foldBackground: background, main: main, foldRoutineRelayReplies: main && relayPreference == true, latestReplyNeedsAttention: latestNeedsAttention, openSupervision: open, active: active, activePending: pending)
-            .build(blocks, live: live)
+            .build(blocks, live: live, presentation: presentation)
     }
 
     private func toolUse(_ seq: Int, _ name: String, id: String, input: JSONValue? = nil) -> Item {
@@ -523,13 +524,18 @@ import PersonaWire
             return [relayed(seq), item(seq + 1, text: "Synthetic result"), finish,
                     toolResult(seq + 3, of: finish, text: #"{"visibility":"silent"}"#)]
         }
-        let lines = build(silentRound(1) + silentRound(5) + [relayed(9)], relayPreference: true, latestNeedsAttention: true)
+        let items = silentRound(1) + silentRound(5) + [relayed(9)]
+        let lines = build(items, relayPreference: true, latestNeedsAttention: true)
         let visible = lines.compactMap { line -> String? in
             if case .row(.assistant(let item)) = line.content { return item.id }
             return nil
         }
         #expect(visible == ["synthetic-6#0"])
-        #expect(folded(lines)?.line.holds("synthetic-2#0") == true)
+        // The other round ended silently: it is on the Background activity page, not folded in the timeline (#13167).
+        #expect(!lines.contains { $0.holds("synthetic-2#0") })
+        let activity = build(items, relayPreference: true, latestNeedsAttention: true, presentation: .backgroundActivity)
+        #expect(folded(activity)?.line.holds("synthetic-2#0") == true)
+        #expect(!activity.contains { $0.holds("synthetic-6#0") })
     }
 
     @Test func aCutOffRelayShowsItsUsualErrorCard() {

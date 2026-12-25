@@ -71,11 +71,11 @@ var darwinProxy = regexp.MustCompile(`^http://ext:[0-9a-f]{48}@127[.]0[.]0[.]1:[
 // HostProxyReady checks the same route before restoring any Inbox projection.
 // It performs no I/O. Transport repeats the check on every new connection.
 func HostProxyReady() bool {
-	req, err := http.NewRequest(http.MethodPost, endpoint, nil)
+	u, err := url.Parse(endpoint)
 	if err != nil {
 		return false
 	}
-	_, err = requiredProxy(req)
+	_, err = requiredProxy(&http.Request{Method: http.MethodPost, URL: u})
 	return err == nil
 }
 

@@ -2,7 +2,7 @@
 // page and its sync cursors, bounded by bytes and entries with a least-recently-used eviction order. Every record is
 // partitioned by the caller's feedCacheScope(), and clearing removes all rows so sign-out, credential changes,
 // conversation deletion and history resets never leave a transcript behind.
-import { cleanCacheItems, FEED_CACHE_MAX_SESSION_BYTES, selectContinuousFeedCachePage, type FeedCache } from "./feed-cache";
+import { cleanCacheItems, FEED_CACHE_MAX_SESSION_BYTES, selectContinuousFeedCachePage, validItem, type FeedCache } from "./feed-cache";
 import type { Item } from "./types";
 
 export const FEED_CACHE_IDB_NAME = "persona-feed-cache";
@@ -110,44 +110,7 @@ function transact(db: IDBDatabase, mode: IDBTransactionMode, work: (store: IDBOb
 }
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
-const strings = (value: Record<string, unknown>, fields: string[]) => fields.every((field) => value[field] === undefined || typeof value[field] === "string");
 const numbers = (value: Record<string, unknown>, fields: string[]) => fields.every((field) => value[field] === undefined || (typeof value[field] === "number" && Number.isFinite(value[field])));
-
-function validItem(value: unknown): value is Item {
-  if (!object(value) || typeof value.id !== "string" || !value.id || !Number.isSafeInteger(value.seq)) return false;
-  if (!["user", "assistant", "system"].includes(String(value.role))) return false;
-  if (!["text", "thinking", "tool_use", "tool_result", "notice", "image", "fold", "recap"].includes(String(value.kind))) return false;
-  if (!strings(value, ["text", "ts", "tool_use_id", "tool_name", "from", "client_msg_id", "source_fingerprint"]) || !numbers(value, ["full_size"])) return false;
-  if (["is_error", "queued", "wake"].some((field) => value[field] !== undefined && typeof value[field] !== "boolean")) return false;
-  if (value.image !== undefined && (!object(value.image) || typeof value.image.mime !== "string"
-    || !numbers(value.image, ["size", "width", "height"]) || (value.image.lazy !== undefined && typeof value.image.lazy !== "boolean"))) return false;
-  if (value.tool_input !== undefined && !object(value.tool_input)) return false;
-  if (value.compact !== undefined && (!object(value.compact) || !strings(value.compact, ["trigger"]) || !numbers(value.compact, ["pre_tokens"])
-    || (value.compact.notes !== undefined && (!Array.isArray(value.compact.notes) || !value.compact.notes.every((note) => typeof note === "string"))))) return false;
-  if (value.source !== undefined && (!object(value.source) || typeof value.source.kind !== "string"
-    || !strings(value.source, ["conversation_id", "title"]))) return false;
-  if (value.injected !== undefined && (!object(value.injected) || typeof value.injected.kind !== "string" || typeof value.injected.line !== "string"
-    || !strings(value.injected, ["state", "title", "machine", "todo_id", "detail"]))) return false;
-  if (value.task !== undefined && (!object(value.task) || typeof value.task.kind !== "string" || typeof value.task.status !== "string"
-    || !strings(value.task, ["title", "task_id", "tool_use_id", "output_file", "detail"]) || !numbers(value.task, ["exit_code"]))) return false;
-  if (value.fold !== undefined) {
-    const fold = value.fold;
-    if (!object(fold) || ![fold.items, fold.tools, fold.thoughts, fold.through_seq].every(Number.isFinite)) return false;
-    if (!strings(fold, ["until", "through_id", "scope"]) || !numbers(fold, ["rounds"])) return false;
-    if (fold.categories !== undefined && (!Array.isArray(fold.categories) || !fold.categories.every((cat) => object(cat)
-      && typeof cat.kind === "string" && typeof cat.count === "number" && Number.isFinite(cat.count)))) return false;
-    if (fold.images !== undefined && (!Array.isArray(fold.images) || !fold.images.every((image) => object(image)
-      && strings(image, ["item_id", "tool_use_id", "tool", "source", "path", "machine", "mime"]) && numbers(image, ["size", "width", "height"])))) return false;
-    if (fold.tasks !== undefined && (!Array.isArray(fold.tasks) || !fold.tasks.every((task) => object(task)
-      && strings(task, ["replace", "source_item_id", "source_tool_use_id"]) && numbers(task, ["source_seq"])
-      && Array.isArray(task.entries) && task.entries.every((entry) => object(entry) && typeof entry.id === "string"
-        && strings(entry, ["subject", "description", "status"]))))) return false;
-    if (fold.changes != null && (!Array.isArray(fold.changes) || !fold.changes.every((change) => object(change) && typeof change.path === "string"
-      && typeof change.add === "number" && typeof change.del === "number" && Number.isFinite(change.add) && Number.isFinite(change.del)
-      && typeof change.exact === "boolean"))) return false;
-  }
-  return true;
-}
 
 function pageFromRecord(value: unknown): FeedCache | null {
   if (!object(value)) return null;

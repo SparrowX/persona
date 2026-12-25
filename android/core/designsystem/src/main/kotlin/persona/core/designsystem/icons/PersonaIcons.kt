@@ -246,6 +246,8 @@ object PersonaIcons {
     val person: PhIcon get() = PhIcons.UserCircle
     /** SF Symbol `sparkle`. */
     val persona: PhIcon get() = PhIcons.Sparkle
+    /** SF Symbol `person.crop.circle.badge.checkmark`. */
+    val personalAgents: PhIcon get() = PhIcons.Robot
     /** SF Symbol `iphone`. */
     val phone: PhIcon get() = PhIcons.DeviceMobile
     /** SF Symbol `photo`. */

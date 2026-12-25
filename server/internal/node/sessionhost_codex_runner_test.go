@@ -61,7 +61,7 @@ func TestFakeCodexHandoverAppServer(t *testing.T) {
 	}
 	in, err := os.OpenFile(filepath.Join(dir, "in.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		os.Exit(2)
+		exitNodeTest(2)
 	}
 	say := func(m map[string]any) {
 		m["jsonrpc"] = "2.0"
@@ -104,7 +104,7 @@ func TestFakeCodexHandoverAppServer(t *testing.T) {
 				"threadId": thread, "turnId": "turn-1", "itemId": "item-1", "command": "touch handed-over"}})
 		}
 	}
-	os.Exit(0)
+	exitNodeTest(0)
 }
 
 // A runner-hosted Codex conversation, end to end with real processes: node A starts it through the real

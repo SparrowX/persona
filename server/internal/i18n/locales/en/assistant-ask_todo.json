@@ -9,6 +9,7 @@
   "overdue_title": "Past its deadline, still waiting for you",
   "option_recommended_default": "Recommended · taken if there is no answer by {when}",
   "option_recommended_irreversible": "Recommended · deadline {when} (cannot be undone, never taken automatically)",
+  "option_recommended_grant": "Recommended · deadline {when} (only you can allow this, never taken automatically)",
   "followup_title": "Review the answer Persona did not act on",
   "followup_title_question": "Persona did not handle your answer: {question}",
   "followup_reviewed": "Reviewed",

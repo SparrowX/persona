@@ -20,6 +20,6 @@ of a reply are the clients' already, `web/src/lib/turn-cost.ts` and `apple/Share
   compared to the cent.
 - All data is made up.
 - Run: `cd server && go test ./internal/proto/ -run PromptCache` (every sample reads and writes back through the
-  generated type and holds to the schema), `cd web && npx vitest run src/lib/prompt-cache.test.ts`, and Apple's
-  `PersonaTests/PromptCacheTests`; `python3 scripts/test/test_wire_schema.py` checks every sample names exactly the
-  schema's fields.
+  generated type and holds to the schema) and `python3 scripts/test/test_wire_schema.py` (checks every sample names
+  exactly the schema's fields). The client composer notice was removed across all clients in #41029; these fixtures
+  remain to guard the deprecated `Session.prompt_cache` wire contract during rolling upgrades.

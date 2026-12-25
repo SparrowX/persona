@@ -27,7 +27,7 @@
   "window_7d": "近 7 天",
   "window_30d": "近 30 天",
   "earlier": "更早",
-  "earlier_hint": "有 {count} 个会话的最后活跃时间早于所选范围（{window}）",
+  "earlier_hint_other": "有 {count} 个会话的最后活跃时间早于所选范围（{window}）",
   "no_folder": "无目录",
   "no_space": "无项目",
   "more_groups": "再显示 {count} 个"

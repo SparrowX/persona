@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -18,6 +19,20 @@ import (
 // is strictly 503 no_account or 529 overloaded, excluding 429 rate limits and all other classes.
 func WorkTurn1UpstreamEligible(upstreamClass string) bool {
 	return upstreamClass == "no_account" || upstreamClass == "overloaded"
+}
+
+// WorkTurn1HasPendingInput reports whether session c has any queued runtime input or hub-held
+// pending undelivered owner input (matching idleclose.HasPendingUndelivered / logicalrow.HasPendingInput).
+func WorkTurn1HasPendingInput(c proto.Session) bool {
+	if len(c.Queued) > 0 || c.QueuedRelayed > 0 {
+		return true
+	}
+	if c.Undelivered == nil {
+		return false
+	}
+	return slices.ContainsFunc(*c.Undelivered, func(m proto.UndeliveredMessage) bool {
+		return !m.Reason.Valid() || m.State == proto.UndeliveredWaiting
+	})
 }
 
 // WorkTurn1SessionPrecheck applies the session-level fail-closed pre-conditions for automatic
@@ -36,10 +51,10 @@ func WorkTurn1SessionPrecheck(c proto.Session, upstreamClass, errText string, is
 	if c.Status == proto.StatusWorking || c.Status == proto.StatusOffline || c.Starting {
 		return false
 	}
-	if c.Status != "" && c.Status != proto.StatusDone && c.Status != proto.StatusIdle {
+	if c.Status != proto.StatusDone && c.Status != proto.StatusIdle {
 		return false
 	}
-	if c.PendingInteractions > 0 || c.ReadOnlyReason != "" || c.HiddenByDirectory() || c.IsDeleted() {
+	if WorkTurn1HasPendingInput(c) || c.PendingInteractions > 0 || c.ReadOnlyReason != "" || c.HiddenByDirectory() || c.IsDeleted() {
 		return false
 	}
 	if len(c.Subagents) > 0 || len(c.Background) > 0 || len(c.Workflows) > 0 || c.Loop != nil {

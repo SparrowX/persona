@@ -69,6 +69,27 @@ func CodexPathIsDefault(dir, legacyHome, nodeHome string) bool {
 	return clean == filepath.Clean("~/.codex")
 }
 
+// WithConfigured adds the homes and servers the machine's configuration names to the remembered inventory. A home named
+// there is the user's, so it no longer counts as discovered.
+func (c CodexConfig) WithConfigured(homes []string, servers []CodexServer) CodexConfig {
+	c.AutoHomes = slices.DeleteFunc(slices.Clone(c.AutoHomes), func(h string) bool {
+		return slices.Contains(homes, h) || slices.ContainsFunc(servers, func(s CodexServer) bool { return s.Home == h })
+	})
+	for _, h := range homes {
+		if !slices.Contains(c.Homes, h) {
+			c.Homes = append(c.Homes, h)
+		}
+	}
+	for _, s := range servers {
+		if i := slices.IndexFunc(c.Servers, func(v CodexServer) bool { return v.ID == s.ID }); i >= 0 {
+			c.Servers[i] = s
+		} else {
+			c.Servers = append(c.Servers, s)
+		}
+	}
+	return c
+}
+
 // PruneCodexConfigForBlocked removes blocked Codex homes, servers and their joined entries.
 func PruneCodexConfigForBlocked(cfg CodexConfig, nodeHome string, blocked []string) CodexConfig {
 	if len(blocked) == 0 {
@@ -82,6 +103,7 @@ func PruneCodexConfigForBlocked(cfg CodexConfig, nodeHome string, blocked []stri
 	}
 	if len(cfg.Homes) > 0 {
 		cfg.Homes = slices.DeleteFunc(slices.Clone(cfg.Homes), isBlocked)
+		cfg.AutoHomes = slices.DeleteFunc(slices.Clone(cfg.AutoHomes), isBlocked)
 	}
 	if len(cfg.Servers) > 0 {
 		prunedServers := map[string]bool{}

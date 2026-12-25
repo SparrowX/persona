@@ -14,12 +14,10 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orcahost"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// "New worktree…" on Orca against a real temp Git repository and a fake Orca whose worktree.create does what Orca
-// 1.4.250 does: a real `git worktree add` under <home>/orca/workspaces/<repo>/<name>, a terminal opened in it, and no
-// failure when the folder (even an empty one) or the branch is taken: "-2" for both instead.
-
+// Fake Orca runs Git in a temporary repository and suffixes occupied names like Orca 1.4.250.
 func TestOrcaAutomaticWorktreeUsesHostNamingAndKeepsItsSourceAndParent(t *testing.T) {
 	w := orcaWorktreeNode(t)
 	parent := "folder-project::" + mkdir(t, filepath.Join(w.home, "collection"))
@@ -62,15 +60,14 @@ func TestOrcaAutomaticWorktreeRefusesMissingParentsAndExplicitOverrides(t *testi
 	}
 }
 
-// The dialog offers Orca's folder; the new worktree is Orca's, on a new branch from the workspace's branch, under the
-// workspace in Orca's sidebar, not activated, and the terminal Orca opened in it is the one to go to.
+// Orca owns the workspace and its terminal. Git registration alone cannot prove either one.
 func TestOrcaWorktreeCreate(t *testing.T) {
 	w := orcaWorktreeNode(t)
 	prep, err := request(t, w.n, "worktree.prepare", map[string]any{"workspace_id": w.src})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if prep["path"] != w.dir || prep["repoName"] != "proj" || prep["branch"] != "dev" || prep["choose_parent"] != true {
+	if prep["path"] != w.dir || prep["repoName"] != "proj" || prep["branch"] != "dev" || prep["choose_parent"] != true || prep["workspace_receipts"] != nil {
 		t.Errorf("prepare = %v", prep)
 	}
 	res, err := w.create(t, "feat/x")
@@ -240,10 +237,7 @@ func wantDirectoryWorkspace(t *testing.T, err error, path string) {
 	}
 }
 
-// A repository Orca holds as a folder project (#13363): Orca's worktree.create would only make a directory-level
-// workspace in the checkout, so it is not asked. The task's worktree is made with Git on its own branch from the source
-// branch, Orca takes it in as a project of its own under the source workspace, and the Agent never starts in the source
-// checkout. An existing branch is checked out as it is.
+// Folder projects need Git creation followed by separate Orca registration (#13363).
 func TestOrcaWorktreeInAFolderProjectIsMadeWithGit(t *testing.T) {
 	w := orcaWorktreeNode(t)
 	w.orcaProjects("folder")
@@ -272,8 +266,7 @@ func TestOrcaWorktreeInAFolderProjectIsMadeWithGit(t *testing.T) {
 	}
 }
 
-// An Orca whose repo.show does not tell the kind answers worktree.create with a directory-level workspace: a named
-// branch is made with Git all the same; nothing runs in the source checkout and its branch is not made there.
+// When repo.show omits the kind, a directory workspace triggers the same Git fallback.
 func TestOrcaWorktreeAfterADirectoryWorkspaceIsMadeWithGit(t *testing.T) {
 	for _, kind := range []string{"", "unanswered"} {
 		t.Run(cmp.Or(kind, "no-kind"), func(t *testing.T) {
@@ -302,12 +295,18 @@ func TestOrcaWorktreeInAFolderProjectNotTakenIn(t *testing.T) {
 	w.orcaProjects("folder")
 	w.o.Handle("repo.add", func(map[string]any) any { return orcarttest.Refuse("runtime_error", "no room") })
 	path := filepath.Join(w.dir, "task-todo_1")
-	_, err := w.create(t, "task/todo_1")
+	params := map[string]any{"cwd": w.repo, "for_agent": true, "branch": "task/todo_1", "path": path}
+	_, err := request(t, w.n, "worktree.create", params)
 	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "文件夹项目") || !strings.Contains(err.Error(), "no room") {
 		t.Fatalf("err = %v", err)
 	}
-	if branchOf(t, path) != "task/todo_1" {
-		t.Fatal("the checkout was not kept")
+	if pending, ok := err.(*rpc.Error); !ok || pending.Code != "worktree_receipt_pending" || branchOf(t, path) != "task/todo_1" {
+		t.Fatalf("unregistered checkout: %v", err)
+	}
+	params["workspace_key"] = "stale-key"
+	result, err := request(t, w.n, "worktree.create", params)
+	if pending, ok := err.(*rpc.Error); !ok || pending.Code != "worktree_receipt_pending" || str(result["path"]) != "" || w.o.Count("repo.add") != 1 {
+		t.Fatalf("adopted an unregistered checkout: %v, %v", result, err)
 	}
 }
 

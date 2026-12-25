@@ -15,6 +15,7 @@
   "cmd_context_desc": "コンテキストを表示",
   "cmd_model_desc": "モデルを切り替え",
   "cmd_loop_desc": "定期的に同じ作業を繰り返す",
+  "cmd_goal_desc": "達成目標を設定（/goal <条件> または /goal clear）",
   "cmd_workflows_desc": "バックグラウンドタスクと workflow を表示",
   "cmd_clear_desc": "チャットをクリアして最初から",
   "cmd_clear_confirm": "このエージェントのチャットをクリアしますか？これまでのコンテキストは失われます。",

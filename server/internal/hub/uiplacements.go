@@ -70,7 +70,7 @@ func (h *Hub) forwardUIPlacements(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	c, capabilities := h.placementManager(id)
-	if c == nil || (query.Has("view") && !slices.Contains(capabilities, assistantwire.CapabilityUIPlacementsEntryPresentationV1)) ||
+	if c == nil || (assistantwire.IsUIPlacementUsageRoute(r.Pattern) && !slices.Contains(capabilities, assistantwire.CapabilityUIPlacementsUsageV1)) || (query.Has("view") && !slices.Contains(capabilities, assistantwire.CapabilityUIPlacementsEntryPresentationV1)) ||
 		(query.Has(assistantwire.UIPlacementTimelineQuery) && !slices.Contains(capabilities, assistantwire.CapabilityUIPlacementsTimelineV1)) ||
 		(query.Has(assistantwire.UIPlacementComposerSlotsQuery) && !slices.Contains(capabilities, assistantwire.CapabilityUIPlacementsComposerSlotsV1)) {
 		if h.busConnOf(id) == nil {
@@ -85,7 +85,7 @@ func (h *Hub) forwardUIPlacements(w http.ResponseWriter, r *http.Request) {
 }
 
 func isUIPlacementsRoute(pattern string) bool {
-	return pattern == assistantwire.RouteUIPlacementsGet || pattern == assistantwire.RouteUIPlacementsPatch ||
+	return assistantwire.IsUIPlacementUsageRoute(pattern) || pattern == assistantwire.RouteUIPlacementsGet || pattern == assistantwire.RouteUIPlacementsPatch ||
 		pattern == assistantwire.RoutePrivatePlacementsGet || pattern == assistantwire.RoutePrivatePlacementsPatch
 }
 

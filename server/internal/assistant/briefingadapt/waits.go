@@ -170,17 +170,30 @@ func (w waits) FoldDirection(d *modapi.BriefDirection) {
 	d.Waits, d.More = rows[:keep], len(rows)-keep
 }
 
-// DirectionIDs indexes the main conversation first, then each active supervisor in directory order.
-func DirectionIDs(main string, supervisors []string) ([]string, map[string]int) {
+// DirectionIDs indexes the main conversation first, then each active supervisor in directory order,
+// followed by any extra pinned or active non-main conversation IDs (deduplicated).
+func DirectionIDs(main string, supervisors []string, extra ...string) ([]string, map[string]int) {
 	var ids []string
-	index := make(map[string]int, len(supervisors)+1)
-	for _, id := range append([]string{main}, supervisors...) {
-		if _, seen := index[id]; id != "" && !seen {
-			index[id] = len(ids)
-			ids = append(ids, id)
+	index := make(map[string]int, len(supervisors)+len(extra)+1)
+	for _, list := range [][]string{{main}, supervisors, extra} {
+		for _, id := range list {
+			if _, seen := index[id]; id != "" && !seen {
+				index[id] = len(ids)
+				ids = append(ids, id)
+			}
 		}
 	}
 	return ids, index
+}
+
+// KeepBriefDirection reports whether a briefing direction row should stay in the final list.
+// Main and explicit supervisors always stay; extra pinned/active conversations with zero open tasks
+// and no wait rows are dropped so quiet pinned chats do not inflate briefings.
+func KeepBriefDirection(d modapi.BriefDirection, pinnedOrBase bool) bool {
+	if pinnedOrBase || d.Owner {
+		return true
+	}
+	return d.Open > 0 || len(d.Waits) > 0 || d.More > 0
 }
 
 // WaitLine combines the board's elapsed time with the owner's local deadline.

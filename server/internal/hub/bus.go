@@ -60,6 +60,14 @@ func handleBus(method string, fn busCall) {
 	busMethods[method] = fn
 }
 
+// Only refusals before the device handler runs can certify a skipped node call.
+func busRequestRefusal(method string, err error) error {
+	if method == assistantwire.MethodDevice {
+		return busCodedError(rpc.NotSent(err))
+	}
+	return err
+}
+
 // handleTypedBus binds wire types while preserving each method's invalid-parameter error prefix.
 func handleTypedBus[P, R any](method buswire.Method[P, R], invalidPrefix string, fn func(*Hub, context.Context, *busConn, P) (R, error)) {
 	handleTypedBusWithDecoder(method, func(_ *busConn, params json.RawMessage) (P, error) {
@@ -75,7 +83,7 @@ func handleTypedBusWithDecoder[P, R any](method buswire.Method[P, R], decode fun
 	handleBus(method.Name, func(h *Hub, ctx context.Context, c *busConn, params json.RawMessage) (any, error) {
 		p, err := decode(c, params)
 		if err != nil {
-			return nil, err
+			return nil, busRequestRefusal(method.Name, err)
 		}
 		out, err := fn(h, ctx, c, p)
 		if err != nil {
@@ -394,12 +402,12 @@ func (h *Hub) busRequest(ctx context.Context, c *busConn, method string, params 
 		if h.busProbation(c) && (method == bus.MethodPing || method == assistantwire.MethodManagerHandover) {
 			return busMethods[method](h, ctx, c, params)
 		}
-		return nil, &rpc.Error{Code: bus.CodeStaleConnection, Message: "say " + busHello + " on the current connection first"}
+		return nil, busRequestRefusal(method, &rpc.Error{Code: bus.CodeStaleConnection, Message: "say " + busHello + " on the current connection first"})
 	}
 	h.settleBus(c)
 	fn, ok := busMethods[method]
 	if !ok || c.ident.Role == bus.RoleComponent && method != "ping" {
-		return nil, &rpc.Error{Code: bus.CodeUnknownMethod, Message: "unknown method " + clip(method, 80)}
+		return nil, busRequestRefusal(method, &rpc.Error{Code: bus.CodeUnknownMethod, Message: "unknown method " + clip(method, 80)})
 	}
 	return fn(h, ctx, c, params)
 }
@@ -1134,18 +1142,18 @@ func (h *Hub) callBusAsIsDetail(ctx context.Context, id, method string, params, 
 	if method != assistantwire.MethodManagerHandoverAbort {
 		_, release, err := h.bus.handover.WaitTurn(ctx, id)
 		if err != nil {
-			return err
+			return rpc.NotSent(err)
 		}
 		defer release()
 		ctx = rpc.WithAfterDispatched(ctx, release)
 	}
 	// A handover wait can outlive the machine assignment used for send preparation.
 	if route, ok := ctx.Value(sendRouteKey{}).(sendRoute); ok && method == devicewire.MethodCall && h.machineOwner(route.machine) != route.owner {
-		return h.sendOwnerChanged(ctx)
+		return rpc.NotSent(h.sendOwnerChanged(ctx))
 	}
 	c := h.busConnOf(id)
 	if c == nil {
-		return fmt.Errorf("%s: %w", id, errBusOffline)
+		return rpc.NotSent(fmt.Errorf("%s: %w", id, errBusOffline))
 	}
 	return c.callWithFrameDetail(ctx, method, params, out, detail)
 }

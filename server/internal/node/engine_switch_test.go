@@ -1371,15 +1371,12 @@ func TestEngineSwitchToClaudePreservesBypassAndClampsReadonly(t *testing.T) {
 	t.Run("engine_switched_to_codex_keeps_bypass_app_mode", func(t *testing.T) {
 		n, _, _, cwd, _ := codexSwitchNode(t)
 		const freshCodex = "01a19a00-0000-7000-8000-00000000c0df"
-		c := &engineCarry{
-			id:   sidA,
-			ps:   proto.PendingSwitch{Launcher: "cx", Agent: "codex"},
-			plan: &enginePlan{from: "claude", to: "codex", cwd: cwd, a: host.Agent{PaneID: "w1:p1", Cwd: cwd}},
-			mode: proto.ModeBypass,
-		}
+		c := &engineCarry{id: sidA, prev: sessionState{BoundaryConstraints: &proto.BoundaryConstraints{NoGitPushMerge: true, WritableRoots: []string{cwd}}},
+			ps: proto.PendingSwitch{Launcher: "cx", Agent: "codex"}, mode: proto.ModeBypass,
+			plan: &enginePlan{from: "claude", to: "codex", cwd: cwd, a: host.Agent{PaneID: "w1:p1", Cwd: cwd}}}
 		n.engineSwitchedTo(context.Background(), c, freshCodex, false)
-		if st, _ := n.state.get(freshCodex); st.AppMode != proto.ModeBypass {
-			t.Fatalf("codex state after bypass switch = %+v, want AppMode=%q", st, proto.ModeBypass)
+		if st, _ := n.state.get(freshCodex); st.AppMode != proto.ModeBypass || !st.BoundaryConstraints.Equal(c.prev.BoundaryConstraints) {
+			t.Fatalf("codex state after bypass switch = %+v, want AppMode=%q BoundaryConstraints=%+v", st, proto.ModeBypass, c.prev.BoundaryConstraints)
 		}
 	})
 }

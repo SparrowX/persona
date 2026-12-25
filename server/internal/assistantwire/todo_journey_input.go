@@ -56,6 +56,7 @@ type TodoJourneyInput struct {
 	Now                  time.Time
 	AskWaiting           bool // a current independent todo_ask/todo_od decision card, even when Supervision is nil
 	AskAskedAt           time.Time
+	AskWaitingCannot     bool // the waiting round is a cannot conclusion; kept when decision details are withheld
 	AdaptiveVisual       *TodoAdaptiveVisual
 	FreshnessSignals     []TodoJourneyFreshnessSignal
 	PendingDecision      *TodoStoryPendingDecision

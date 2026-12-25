@@ -350,8 +350,8 @@ func TestHistoryWaitsForTheSearchIndexTheLaneBuilds(t *testing.T) {
 	s, _, data := historyToolService(t, cfg, []connectorwire.HistoryChat{{ID: "d1", Name: "Direct One", Kind: "dm", Estimate: 10}})
 	ctx := context.Background()
 	e, l := kbEng(t, s), s.lang(ctx)
-	waits := i18n.T(l, "assistant-kb_history.needs_index")
-	state := i18n.T(l, "assistant-kb_history.state_needs_search_index")
+	e.SetBackgroundWait(nil) // no lane pacing here: it waits while the host is busy (knowledge/kb_backpressure.go)
+	waits, state := i18n.T(l, "assistant-kb_history.needs_index"), i18n.T(l, "assistant-kb_history.state_needs_search_index")
 	runHistoryTool(t, s, "kb_history_plan", `{}`)
 
 	if e.Store.SearchIndexReady() || historyIndexedNow(s, data) {

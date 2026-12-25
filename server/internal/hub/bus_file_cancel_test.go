@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/clientop/clientoptest"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -72,38 +73,17 @@ func setBusNodeReady(h *Hub) {
 	h.devices.upOpen = map[string]bool{devicesOwner: true}
 }
 
-func TestBusOrdinaryCallRunsOnAfterCallerCancel(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+func TestOrdinaryChannelSendKeepsUncertainOutcome(t *testing.T) {
+	clientoptest.CheckOrdinaryChannelSendUncertain(t, func(t *testing.T, handler rpc.Handler) func(context.Context, assistantwire.DeviceCall) (json.RawMessage, error) {
 		h := newTestHub(t)
-		started, ended := make(chan struct{}), make(chan string, 1)
-		playManager(t, h, func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-			if method != devicewire.MethodCall {
-				return map[string]any{}, nil
-			}
-			close(started)
-			select {
-			case <-ctx.Done():
-				ended <- "cancelled"
-			case <-time.After(300 * time.Millisecond):
-				ended <- "ran on"
-			}
-			return map[string]any{}, nil
-		})
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() {
-			done <- h.callBusAsIs(ctx, assistantwire.AssistantID, devicewire.MethodCall,
-				devicewire.NodeCall{MachineID: "m1", Method: "session.send", Params: json.RawMessage(`{}`)}, nil)
-		}()
-		receiveWithin(t, started, time.Second, "manager did not receive session.send")
-		cancel()
-		requireErrorIs(t, <-done, context.Canceled)
-		select {
-		case got := <-ended:
-			requireThat(t, got == "ran on", "ordinary devices.call was %q; the manager must run on", got)
-		case <-time.After(time.Second):
-			t.Fatal("manager's ordinary call did not finish")
-		}
+		h.store = newSentStore()
+		playManager(t, h, handler)
+		setBusNodeReady(h)
+		m := h.byID["m1"]
+		m.mu.Lock()
+		m.peer = &busNode{h: h, id: m.cfg.ID}
+		m.mu.Unlock()
+		return assistantLink{h}.DeviceCall
 	})
 }
 

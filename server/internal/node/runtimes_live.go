@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -73,7 +74,7 @@ func (b *runtimeRegistry) setLive(h *runtimeConn, id string, live *proto.Session
 	if !watched || !hasRow || row.Status != proto.StatusWorking {
 		return nil, false
 	}
-	if prev, ok := b.live[id]; ok && prev.host == h && sameLive(prev.live, live) {
+	if prev, ok := b.live[id]; ok && prev.host == h && claude.SameLive(prev.live, live) {
 		return nil, false
 	}
 	if b.live == nil {

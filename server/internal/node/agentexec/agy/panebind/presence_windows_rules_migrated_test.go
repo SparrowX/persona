@@ -31,4 +31,10 @@ func TestAgyPresenceWindowsNeedsProcessEvidence(t *testing.T) {
 	if _, got := panebind.PresenceFile(path + "\x00"); got != panebind.LockUnknown {
 		t.Fatalf("failed stat: got %d, want unknown", got)
 	}
+	if got := panebind.PresenceLockState(path); got != panebind.LockUnprobed {
+		t.Fatalf("PresenceLockState(existing): got %d, want process evidence", got)
+	}
+	if states := panebind.PresenceLockStates([]string{path, path + ".missing"}); len(states) != 2 || states[0] != panebind.LockUnprobed || states[1] != panebind.LockMissing {
+		t.Fatalf("PresenceLockStates = %v, want [unprobed missing]", states)
+	}
 }

@@ -18,12 +18,13 @@ struct ExtensionV15RenderingTests {
         ], model: .init(additionalProperties: ["tab": .string("overview")]))
         let runtime = ExtensionV14Runtime(view: view)
         let initial = ExtensionParts.of(view, liveModel: runtime.model)
-        #expect(initial.map(\.id) == ["0.0", "1.0"])
+        // A section's first part carries the section's own identity (its key, else its index), so a keyed section keeps it.
+        #expect(initial.map(\.id) == ["0", "1"])
         #expect(initial.flatMap(\.items).map(\.id) == ["0.0", "1.2"])
 
         #expect(runtime.applySet(.init(additionalProperties: ["tab": .string("details")])))
         let updated = ExtensionParts.of(view, liveModel: runtime.model)
-        #expect(updated.map(\.id) == ["1.0"])
+        #expect(updated.map(\.id) == ["1"])
         #expect(updated.flatMap(\.items).map(\.id) == ["1.1", "1.2"])
         #expect(ExtensionViewStack.sections(in: view, model: runtime.model).map(\.index) == [1])
     }

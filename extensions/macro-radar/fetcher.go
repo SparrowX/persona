@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 const (
@@ -32,7 +34,7 @@ type Fetcher struct {
 
 func newFetcher() *Fetcher {
 	return &Fetcher{
-		Client:         &http.Client{Timeout: 15 * time.Second},
+		Client:         ext.NewSafeHTTPClient(15 * time.Second),
 		WSCNBaseURL:    defaultWSCNURL,
 		FaireconomyURL: defaultFaireconomyURL,
 		FedRSSURL:      defaultFedRSSURL,

@@ -59,6 +59,11 @@ func TestTaskPlanSchemaMatchesItsDoc(t *testing.T) {
 			t.Errorf("placement_constraints.%s is not documented in %s", sub, docPath)
 		}
 	}
+	for sub := range props["boundary_constraints"].Properties {
+		if !strings.Contains(doc, "`"+sub+"`") {
+			t.Errorf("boundary_constraints.%s is not documented in %s", sub, docPath)
+		}
+	}
 
 	// Enums against the Go values and validators that own them.
 	placement := props["placement_constraints"].Properties

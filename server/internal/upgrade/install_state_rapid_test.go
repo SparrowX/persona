@@ -216,7 +216,7 @@ func (m *installSM) CutoverMayCommit(t *rapid.T) {
 		ctx, cancel = context.WithTimeout(t.Context(), 2*time.Minute)
 	}
 	defer cancel()
-	err = m.store.markCutoverMayCommit(ctx, status)
+	err = m.store.markCutoverMayCommit(ctx, status, nil)
 	if m.phase == quiesced && m.cutover && !short {
 		if err != nil {
 			t.Fatalf("markCutoverMayCommit: %v", err)
@@ -468,7 +468,7 @@ func TestRapidInstallHappyPathsPersist(t *testing.T) {
 			}
 			status := reload()
 			ctx, cancel := context.WithTimeout(rt.Context(), 2*time.Minute)
-			if err := store.markCutoverMayCommit(ctx, status); err != nil {
+			if err := store.markCutoverMayCommit(ctx, status, nil); err != nil {
 				cancel()
 				rt.Fatal(err)
 			}

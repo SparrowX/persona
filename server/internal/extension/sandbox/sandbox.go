@@ -9,10 +9,8 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -22,14 +20,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/acceptloop"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/osproc/sandboxinit"
 )
 
 // RunCommand is personad's hidden subcommand that is the sandbox's first process on Linux: it carries the proxy's
 // unix socket to a port on the sandbox's own loopback, then runs the program.
-const RunCommand = "__sandbox-run"
+const RunCommand = sandboxinit.RunCommand
 
 // ProxyPort is that port inside the sandbox (its network namespace is its own, so it is the same in every one).
 const ProxyPort = 3128
@@ -41,7 +38,7 @@ const ProxyPort = 3128
 const ExtensionEnv = "PERSONA_EXTENSION_SANDBOXED"
 
 // SelfPath is where personad is inside a Linux sandbox.
-const SelfPath = "/run/persona/personad"
+const SelfPath = sandboxinit.SelfPath
 
 // Plan is one start of a program in a sandbox.
 type Plan struct {
@@ -62,7 +59,7 @@ type Plan struct {
 	// ProxyURL (macOS) is the hub's proxy on loopback with the extension's credential; its port is the only one the
 	// profile lets the program reach (Darwin).
 	ProxyURL string
-	// Self is personad (Linux: the sandbox's first process).
+	// Self is the server executable for built-in guests and the Linux init fallback.
 	Self string
 	// MemoryMB and CPUPercent cap it (Linux, with a systemd user scope).
 	MemoryMB, CPUPercent int
@@ -387,10 +384,36 @@ func sandboxSystemDirs() []string {
 	return bound
 }
 
+// The manager and personad share a trusted install directory. Never search PATH
+// or the extension's working directory for an executable that runs before bwrap.
+func initProgram(self string) string {
+	return initProgramWithAccess(self, executableByCurrentUser)
+}
+
+// initProgramWithAccess is initProgram with the effective-permission check supplied by the caller, so the fallback
+// can be tested without creating a file owned by another user.
+func initProgramWithAccess(self string, canExecute func(string) bool) string {
+	if filepath.IsAbs(self) {
+		path := filepath.Join(filepath.Dir(self), "persona-sandbox-init")
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() &&
+			info.Mode().Perm()&0111 != 0 && canExecute(path) {
+			return path
+		}
+	}
+	return self
+}
+
 // Linux is the command line that runs plan in bubblewrap (in a systemd scope with plan.Scope), and the environment it
 // adds. The program sees HTTP(S)_PROXY on its loopback (RunCommand carries it to plan.ProxySocket), HOME its data.
 func Linux(bwrap string, plan Plan) (string, []string, []string) {
-	launch := []string{SelfPath, RunCommand, "--proxy-socket", plan.ProxySocket, "--listen", "127.0.0.1:" + strconv.Itoa(ProxyPort)}
+	program, inside := initProgram(plan.Self), SelfPath
+	var initMount []string
+	if program != plan.Self {
+		// Keep SelfPath for built-in guests and development re-exec.
+		inside = "/run/persona/persona-sandbox-init"
+		initMount = []string{"--ro-bind", program, inside}
+	}
+	launch := []string{inside, RunCommand, "--proxy-socket", plan.ProxySocket, "--listen", "127.0.0.1:" + strconv.Itoa(ProxyPort)}
 	if plan.Development != nil {
 		launch = append(launch, "--development-limits")
 		launch = append(launch, plan.Development.args()...)
@@ -400,7 +423,7 @@ func Linux(bwrap string, plan Plan) (string, []string, []string) {
 		command = SelfPath
 	}
 	launch = append(launch, "--", command)
-	args := append(linuxSetup(plan), append([]string{"--"}, launch...)...)
+	args := append(linuxSetup(plan, initMount...), append([]string{"--"}, launch...)...)
 	args = append(args, plan.Args...)
 	proxy := "http://127.0.0.1:" + strconv.Itoa(ProxyPort)
 	env := ProxyEnv(proxy)
@@ -411,17 +434,17 @@ func Linux(bwrap string, plan Plan) (string, []string, []string) {
 	if !plan.Scope {
 		if adj > 0 && plan.Self != "" {
 			wrap := append([]string{RunCommand, "--oom-score-adj", strconv.Itoa(adj), "--", bwrap}, args...)
-			return plan.Self, wrap, env
+			return program, wrap, env
 		}
 		return bwrap, args, env
 	}
 	unit := fmt.Sprintf("persona-ext-%s-%d", plan.ID, time.Now().UnixNano())
 	launcher := []string{bwrap}
 	if plan.Strict {
-		launcher = []string{plan.Self, RunCommand, "--resource-check", strconv.Itoa(plan.MemoryMB), strconv.Itoa(plan.CPUPercent), unit + ".scope", "--", bwrap}
+		launcher = []string{program, RunCommand, "--resource-check", strconv.Itoa(plan.MemoryMB), strconv.Itoa(plan.CPUPercent), unit + ".scope", "--", bwrap}
 	}
 	if adj > 0 && plan.Self != "" {
-		launcher = append([]string{plan.Self, RunCommand, "--oom-score-adj", strconv.Itoa(adj), "--"}, launcher...)
+		launcher = append([]string{program, RunCommand, "--oom-score-adj", strconv.Itoa(adj), "--"}, launcher...)
 	}
 	scope := []string{"--user", "--scope", "--quiet", "--collect", "--unit", unit,
 		"-p", "MemoryMax=" + strconv.Itoa(plan.MemoryMB) + "M", "-p", "MemorySwapMax=0",
@@ -448,7 +471,7 @@ func systemMounts() []string {
 
 // linuxSetup is bwrap's options for plan, everything before the program: Linux runs the program after them, probe
 // runs true after them, so the probe tries what a start does.
-func linuxSetup(plan Plan) []string {
+func linuxSetup(plan Plan, initMount ...string) []string {
 	args := []string{"--die-with-parent"}
 	if plan.Strict {
 		args = append(args, "--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-net", "--unshare-uts", "--cap-drop", "ALL",
@@ -461,6 +484,7 @@ func linuxSetup(plan Plan) []string {
 				args = append(args, "--ro-bind", m.Source, m.Target)
 			}
 		}
+		args = append(args, initMount...)
 		return append(args, "--setenv", "HOME", "/tmp", "--setenv", "TMPDIR", "/tmp", "--unsetenv", "DBUS_SESSION_BUS_ADDRESS", "--unsetenv", "XDG_RUNTIME_DIR", "--remount-ro", "/", "--chdir", "/tmp")
 	}
 	args = append(args, systemMounts()...)
@@ -474,6 +498,7 @@ func linuxSetup(plan Plan) []string {
 		"--bind", plan.Run, plan.Run,
 		"--ro-bind", plan.Self, SelfPath,
 	)
+	args = append(args, initMount...)
 	if plan.Tools != "" {
 		args = append(args, "--ro-bind-try", plan.Tools, plan.Tools)
 	}
@@ -629,131 +654,9 @@ func linksOn(p string) []string {
 	return links
 }
 
-var verifyResources = VerifyResources
+var verifyResources = sandboxinit.VerifyResources
 
-// Run is RunCommand: carry the sandbox's loopback port to the proxy's socket, run the program with this process's
-// stdin, stdout and stderr, pass on the signals the hub sends, and exit as it does.
+// Run preserves the hidden subcommand for installations without the sibling executable.
 func Run(args []string, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "--oom-score-adj" {
-		return runOOMScoreAdjExec(args[1:], stderr)
-	}
-	if len(args) > 0 && args[0] == "--development-exec" {
-		return runDevelopmentExec(args[1:], stderr)
-	}
-	if len(args) > 0 && args[0] == "--resource-check" {
-		if len(args) < 6 || args[4] != "--" {
-			return 2
-		}
-		memory, mErr := strconv.Atoi(args[1])
-		cpu, cErr := strconv.Atoi(args[2])
-		if mErr != nil || cErr != nil {
-			return 2
-		}
-		if err := verifyResources(memory, cpu, args[3]); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		return runSupervised(args[5], args[6:], stderr, stderr)
-	}
-	var sock, listen string
-	var dev []string
-	for len(args) > 0 && args[0] != "--" {
-		if args[0] == "--development-limits" {
-			if !developmentResourcesBuilt || len(args) < 4 {
-				return 2
-			}
-			dev, args = args[1:4], args[4:]
-			continue
-		}
-		if len(args) < 2 {
-			fmt.Fprintln(stderr, "sandbox: --proxy-socket <path> --listen <addr> -- <command> …")
-			return 2
-		}
-		switch args[0] {
-		case "--proxy-socket":
-			sock = args[1]
-		case "--listen":
-			listen = args[1]
-		default:
-			fmt.Fprintf(stderr, "sandbox: unknown %s\n", args[0])
-			return 2
-		}
-		args = args[2:]
-	}
-	if len(args) < 2 || sock == "" || listen == "" {
-		fmt.Fprintln(stderr, "sandbox: --proxy-socket <path> --listen <addr> -- <command> …")
-		return 2
-	}
-	ln, err := osproc.Listen("tcp", listen)
-	if err != nil {
-		fmt.Fprintf(stderr, "sandbox: %v\n", err)
-		return 1
-	}
-	defer ln.Close()
-	go carry(ln, sock, stderr)
-	if dev != nil {
-		return runDevelopmentChild(append(dev, args...), SelfPath, stderr)
-	}
-	return runSupervised(args[1], args[2:], os.Stderr, stderr)
-}
-
-func runSupervised(name string, args []string, childStderr, errOut io.Writer) int {
-	sigs := make(chan os.Signal, 4)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-	cmd := exec.Command(name, args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, childStderr
-	if err := cmd.Start(); err != nil {
-		signal.Stop(sigs)
-		fmt.Fprintf(errOut, "sandbox: %v\n", err)
-		return 127
-	}
-	proc := cmd.Process
-	done := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			select {
-			case s := <-sigs:
-				_ = proc.Signal(s)
-			case <-done:
-				return
-			}
-		}
-	}()
-	err := cmd.Wait()
-	signal.Stop(sigs)
-	close(done)
-	wg.Wait()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		if st, ok := exit.Sys().(syscall.WaitStatus); ok && st.Signaled() {
-			return 128 + int(st.Signal())
-		}
-		return exit.ExitCode()
-	}
-	if err != nil {
-		fmt.Fprintf(errOut, "sandbox: %v\n", err)
-		return 1
-	}
-	return 0
-}
-
-// carry relays each connection on ln to the proxy's socket sock until ln is closed. A run of Accept failures is
-// logged to stderr, with the sandbox's own errors.
-func carry(ln net.Listener, sock string, stderr io.Writer) {
-	logf := func(format string, args ...any) { fmt.Fprintf(stderr, "sandbox: "+format+"\n", args...) }
-	acceptloop.Run(context.Background(), ln, logf, func(c net.Conn) {
-		go func() {
-			defer c.Close()
-			u, err := net.Dial("unix", sock)
-			if err != nil {
-				return
-			}
-			defer u.Close()
-			go func() { _, _ = io.Copy(u, c); _ = u.(*net.UnixConn).CloseWrite() }()
-			_, _ = io.Copy(c, u)
-		}()
-	})
+	return sandboxinit.Run(args, stderr, verifyResources)
 }

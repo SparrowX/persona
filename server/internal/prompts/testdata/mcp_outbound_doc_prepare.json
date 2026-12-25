@@ -1,0 +1,461 @@
+{
+  "outbound_doc_prepare/en": {
+    "Name": "outbound_doc_prepare",
+    "Description": "Prepare or verify an external document before writing via a document CLI or API (pure read/prepare tool with zero external write side effects). Phase 1 (prepare): pass title, raw_body (or structured intent), purpose, operation (create|update), and optional audience_register, doc_key, base_revision, current_revision, or verbatim; returns an action_id (obe_\u003c32hex\u003e) and final_doc to write with PERSONA_OUTBOUND_ACTION_ID=\u003caction_id\u003e in the command environment (reuse the same action_id across sequential block writes for the same document). Phase 2 (optional readback verify): pass action_id, written_content, non-empty raw_body (the expected written document such as Phase 1 final_doc; required for Phase 2 readback), and readback_format (markdown|xml) for zero-LLM block-level verification.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Document title."
+        },
+        "raw_body": {
+          "type": "string",
+          "description": "Draft Markdown body for Phase 1 prepare, or the required non-empty expected written document for Phase 2 readback."
+        },
+        "purpose": {
+          "type": "string",
+          "enum": [
+            "inform",
+            "ask",
+            "review",
+            "signoff",
+            "handoff",
+            "proposal_review"
+          ],
+          "description": "Communication purpose."
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "create",
+            "update",
+            "new",
+            "full_draft",
+            "partial_edit",
+            "block_replace",
+            "meeting_notes",
+            "table",
+            "raw_dump"
+          ],
+          "description": "Document write operation (create or update)."
+        },
+        "audience_register": {
+          "type": "string",
+          "enum": [
+            "engineer",
+            "executive",
+            "cross_team",
+            "general",
+            "external"
+          ],
+          "description": "Target reader register."
+        },
+        "doc_key": {
+          "type": "string",
+          "description": "Optional document URL or identifier."
+        },
+        "chat_title": {
+          "type": "string",
+          "description": "Optional related discussion title."
+        },
+        "ask": {
+          "type": "string",
+          "description": "Optional concrete decision or action requested from readers."
+        },
+        "base_revision": {
+          "type": "string",
+          "description": "Optional expected remote revision token for optimistic-lock conflict detection."
+        },
+        "current_revision": {
+          "type": "string",
+          "description": "Optional current remote revision token to compare against base_revision."
+        },
+        "verbatim": {
+          "type": "boolean",
+          "description": "Set true to preserve raw_body verbatim without rewriting while still issuing a valid action_id."
+        },
+        "user_edited": {
+          "type": "boolean",
+          "description": "Set true when the body was already manually edited by the user."
+        },
+        "intent": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional structured communication intent for Phase 1 composition when raw_body is omitted.",
+          "properties": {
+            "purpose": {
+              "type": "string",
+              "enum": [
+                "inform",
+                "ask",
+                "review",
+                "signoff",
+                "handoff"
+              ]
+            },
+            "requested_action": {
+              "type": "string"
+            },
+            "disclosable_facts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "refs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "missing_url_reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "decision_evidence": {
+              "type": "string"
+            },
+            "audience_hint": {
+              "type": "string"
+            }
+          }
+        },
+        "action_id": {
+          "type": "string",
+          "description": "Phase 2 readback only: existing action_id returned by Phase 1."
+        },
+        "written_content": {
+          "type": "string",
+          "description": "Phase 2 readback only: remote document content read back after writing."
+        },
+        "readback_format": {
+          "type": "string",
+          "enum": [
+            "markdown",
+            "xml"
+          ],
+          "description": "Phase 2 readback content format (default markdown)."
+        }
+      }
+    }
+  },
+  "outbound_doc_prepare/ja": {
+    "Name": "outbound_doc_prepare",
+    "Description": "Prepare or verify an external document before writing via a document CLI or API (pure read/prepare tool with zero external write side effects). Phase 1 (prepare): pass title, raw_body (or structured intent), purpose, operation (create|update), and optional audience_register, doc_key, base_revision, current_revision, or verbatim; returns an action_id (obe_\u003c32hex\u003e) and final_doc to write with PERSONA_OUTBOUND_ACTION_ID=\u003caction_id\u003e in the command environment (reuse the same action_id across sequential block writes for the same document). Phase 2 (optional readback verify): pass action_id, written_content, non-empty raw_body (the expected written document such as Phase 1 final_doc; required for Phase 2 readback), and readback_format (markdown|xml) for zero-LLM block-level verification.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Document title."
+        },
+        "raw_body": {
+          "type": "string",
+          "description": "Draft Markdown body for Phase 1 prepare, or the required non-empty expected written document for Phase 2 readback."
+        },
+        "purpose": {
+          "type": "string",
+          "enum": [
+            "inform",
+            "ask",
+            "review",
+            "signoff",
+            "handoff",
+            "proposal_review"
+          ],
+          "description": "Communication purpose."
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "create",
+            "update",
+            "new",
+            "full_draft",
+            "partial_edit",
+            "block_replace",
+            "meeting_notes",
+            "table",
+            "raw_dump"
+          ],
+          "description": "Document write operation (create or update)."
+        },
+        "audience_register": {
+          "type": "string",
+          "enum": [
+            "engineer",
+            "executive",
+            "cross_team",
+            "general",
+            "external"
+          ],
+          "description": "Target reader register."
+        },
+        "doc_key": {
+          "type": "string",
+          "description": "Optional document URL or identifier."
+        },
+        "chat_title": {
+          "type": "string",
+          "description": "Optional related discussion title."
+        },
+        "ask": {
+          "type": "string",
+          "description": "Optional concrete decision or action requested from readers."
+        },
+        "base_revision": {
+          "type": "string",
+          "description": "Optional expected remote revision token for optimistic-lock conflict detection."
+        },
+        "current_revision": {
+          "type": "string",
+          "description": "Optional current remote revision token to compare against base_revision."
+        },
+        "verbatim": {
+          "type": "boolean",
+          "description": "Set true to preserve raw_body verbatim without rewriting while still issuing a valid action_id."
+        },
+        "user_edited": {
+          "type": "boolean",
+          "description": "Set true when the body was already manually edited by the user."
+        },
+        "intent": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional structured communication intent for Phase 1 composition when raw_body is omitted.",
+          "properties": {
+            "purpose": {
+              "type": "string",
+              "enum": [
+                "inform",
+                "ask",
+                "review",
+                "signoff",
+                "handoff"
+              ]
+            },
+            "requested_action": {
+              "type": "string"
+            },
+            "disclosable_facts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "refs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "missing_url_reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "decision_evidence": {
+              "type": "string"
+            },
+            "audience_hint": {
+              "type": "string"
+            }
+          }
+        },
+        "action_id": {
+          "type": "string",
+          "description": "Phase 2 readback only: existing action_id returned by Phase 1."
+        },
+        "written_content": {
+          "type": "string",
+          "description": "Phase 2 readback only: remote document content read back after writing."
+        },
+        "readback_format": {
+          "type": "string",
+          "enum": [
+            "markdown",
+            "xml"
+          ],
+          "description": "Phase 2 readback content format (default markdown)."
+        }
+      }
+    }
+  },
+  "outbound_doc_prepare/zh-Hans": {
+    "Name": "outbound_doc_prepare",
+    "Description": "Prepare or verify an external document before writing via a document CLI or API (pure read/prepare tool with zero external write side effects). Phase 1 (prepare): pass title, raw_body (or structured intent), purpose, operation (create|update), and optional audience_register, doc_key, base_revision, current_revision, or verbatim; returns an action_id (obe_\u003c32hex\u003e) and final_doc to write with PERSONA_OUTBOUND_ACTION_ID=\u003caction_id\u003e in the command environment (reuse the same action_id across sequential block writes for the same document). Phase 2 (optional readback verify): pass action_id, written_content, non-empty raw_body (the expected written document such as Phase 1 final_doc; required for Phase 2 readback), and readback_format (markdown|xml) for zero-LLM block-level verification.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Document title."
+        },
+        "raw_body": {
+          "type": "string",
+          "description": "Draft Markdown body for Phase 1 prepare, or the required non-empty expected written document for Phase 2 readback."
+        },
+        "purpose": {
+          "type": "string",
+          "enum": [
+            "inform",
+            "ask",
+            "review",
+            "signoff",
+            "handoff",
+            "proposal_review"
+          ],
+          "description": "Communication purpose."
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "create",
+            "update",
+            "new",
+            "full_draft",
+            "partial_edit",
+            "block_replace",
+            "meeting_notes",
+            "table",
+            "raw_dump"
+          ],
+          "description": "Document write operation (create or update)."
+        },
+        "audience_register": {
+          "type": "string",
+          "enum": [
+            "engineer",
+            "executive",
+            "cross_team",
+            "general",
+            "external"
+          ],
+          "description": "Target reader register."
+        },
+        "doc_key": {
+          "type": "string",
+          "description": "Optional document URL or identifier."
+        },
+        "chat_title": {
+          "type": "string",
+          "description": "Optional related discussion title."
+        },
+        "ask": {
+          "type": "string",
+          "description": "Optional concrete decision or action requested from readers."
+        },
+        "base_revision": {
+          "type": "string",
+          "description": "Optional expected remote revision token for optimistic-lock conflict detection."
+        },
+        "current_revision": {
+          "type": "string",
+          "description": "Optional current remote revision token to compare against base_revision."
+        },
+        "verbatim": {
+          "type": "boolean",
+          "description": "Set true to preserve raw_body verbatim without rewriting while still issuing a valid action_id."
+        },
+        "user_edited": {
+          "type": "boolean",
+          "description": "Set true when the body was already manually edited by the user."
+        },
+        "intent": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional structured communication intent for Phase 1 composition when raw_body is omitted.",
+          "properties": {
+            "purpose": {
+              "type": "string",
+              "enum": [
+                "inform",
+                "ask",
+                "review",
+                "signoff",
+                "handoff"
+              ]
+            },
+            "requested_action": {
+              "type": "string"
+            },
+            "disclosable_facts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "refs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "missing_url_reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "decision_evidence": {
+              "type": "string"
+            },
+            "audience_hint": {
+              "type": "string"
+            }
+          }
+        },
+        "action_id": {
+          "type": "string",
+          "description": "Phase 2 readback only: existing action_id returned by Phase 1."
+        },
+        "written_content": {
+          "type": "string",
+          "description": "Phase 2 readback only: remote document content read back after writing."
+        },
+        "readback_format": {
+          "type": "string",
+          "enum": [
+            "markdown",
+            "xml"
+          ],
+          "description": "Phase 2 readback content format (default markdown)."
+        }
+      }
+    }
+  }
+}

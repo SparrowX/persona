@@ -1,0 +1,9 @@
+# Generated TLC graphs, witness logs and mutant copies. Only the checked-in
+# configs, module descriptor and real Rust trace corpus are committed.
+build/
+runs/
+states/
+*_TTrace_*.tla
+*_TTrace_*.bin
+__pycache__/
+*.pyc

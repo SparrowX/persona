@@ -47,6 +47,7 @@ TRIGGER_PATTERNS: Tuple[str, ...] = (
     "server/internal/node/agy*.go",
     "server/internal/node/steerrest/agy_stop*.go",
     "integrations/antigravity/src/turn-*.ts",
+    "integrations/antigravity/test/turn-machine-model.js",
     "integrations/antigravity/src/work-progress.ts",
     "**/*.tla",
     # The gate/checker themselves: editing the contract must exercise it.

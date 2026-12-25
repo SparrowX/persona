@@ -23,6 +23,19 @@ type evidenceStore struct {
 	committedImages map[string]db.DecisionImage
 }
 
+func (s *evidenceStore) ListTodoDecisions(context.Context, string, bool) ([]db.TodoDecisionRow, error) {
+	return nil, nil
+}
+
+func (s *evidenceStore) GetTodo(_ context.Context, id string) (*db.TodoRow, error) {
+	for i := range s.todoRows {
+		if s.todoRows[i].ID == id {
+			return &s.todoRows[i], nil
+		}
+	}
+	return nil, db.ErrTodoNotFound
+}
+
 func (s *evidenceStore) PutTodoSupervision(_ context.Context, row db.TodoSupervisionRow) error {
 	s.mu.Lock()
 	s.supPuts = append(s.supPuts, row)

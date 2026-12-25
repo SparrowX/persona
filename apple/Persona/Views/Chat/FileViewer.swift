@@ -127,12 +127,13 @@ nonisolated enum FilePaths {
 struct FileChips: View {
     @Environment(AppModel.self) private var model
     @Environment(\.fileScope) private var scope
+    @Environment(\.chatPin) private var pin
     var paths: [String]
     var open: (String) -> Void
 
     private var shown: [String] {
         guard let scope else { return [] }
-        return Array(paths.filter { model.filePresence.linkable($0, in: scope) }.prefix(6))
+        return Array(paths.filter { model.filePresence.shows($0, in: scope, on: pin) }.prefix(6))
     }
 
     var body: some View {
@@ -142,7 +143,7 @@ struct FileChips: View {
                 HStack(spacing: Theme.Space.sm) {
                     ForEach(shown, id: \.self) { p in
                         Button { open(p) } label: {
-                            LinkBadge(symbol: FileViewer.symbol(for: p),
+                            LinkBadge(symbol: FileViewer.symbol(for: p), symbolTint: FileGlyph(p).tint,
                                       text: (p as NSString).lastPathComponent.isEmpty ? p : (p as NSString).lastPathComponent)
                         }
                         .buttonStyle(.plain)
@@ -161,12 +162,13 @@ struct FileChips: View {
 struct LookUpFiles: ViewModifier {
     @Environment(AppModel.self) private var model
     @Environment(\.fileScope) private var scope
+    @Environment(\.chatPin) private var pin
     var paths: [String]
 
     func body(content: Content) -> some View {
         content.task(id: paths) {
             guard !paths.isEmpty, let scope else { return }
-            model.filePresence.ask(paths, in: scope, api: model.api(scope.machine.group))
+            model.filePresence.ask(paths, in: scope, api: model.api(scope.machine.group), on: pin)
         }
     }
 }
@@ -436,8 +438,12 @@ struct FileViewer: View {
                         history.append(ref)
                         ref = FileRef(group: ref.group, machineID: ref.machineID, path: (file.path as NSString).appendingPathComponent(e), cwd: ref.cwd)
                     } label: {
-                        Label(e, systemImage: e.hasSuffix("/") ? Theme.Icon.folder : FileViewer.symbol(for: e))
-                            .foregroundStyle(Color.primary)
+                        Label {
+                            Text(e)
+                        } icon: {
+                            ThemedIcon(FileViewer.symbol(for: e)).foregroundStyle(FileGlyph(e).tint ?? Color.primary)
+                        }
+                        .foregroundStyle(Color.primary)
                     }
                 }
                 .themedPage()
@@ -683,7 +689,7 @@ struct FileViewer: View {
         switch page.kind {
         case .markdown:
             changeMode(page, title: page.showSource ? String(localized: "Render Markdown") : String(localized: "View Source [File Viewer 4731a3]"),
-                       symbol: page.showSource ? "doc.richtext" : Theme.Icon.code)
+                       symbol: page.showSource ? Theme.Icon.rendered : Theme.Icon.code)
         case .html:
             changeMode(page, title: page.showSource ? String(localized: "Preview as Web Page") : String(localized: "View Source [File Viewer 4731a3]"),
                        symbol: page.showSource ? Theme.Icon.document : Theme.Icon.code)
@@ -801,20 +807,8 @@ struct FileViewer: View {
     }
 
     static func symbol(for path: String) -> String {
-        switch (path as NSString).pathExtension.lowercased() {
-        case "md", "markdown", "txt": Theme.Icon.document
-        case "png", "jpg", "jpeg", "gif", "webp", "heic": "photo"
-        case "mp4", "mov", "m4v", "mpeg", "mpg", "webm", "mkv", "avi": Theme.Icon.video
-        case "mp3", "m4a", "aac", "wav", "flac", "aif", "aiff", "caf", "m4b", "ogg", "opus": Theme.Icon.voiceMessage
-        case "pdf": "doc.richtext"
-        case "doc", "docx", "pages", "rtf": Theme.Icon.document
-        case "xls", "xlsx", "numbers", "csv", "tsv": Theme.Icon.sheet
-        case "ppt", "pptx": Theme.Icon.slides
-        case "json", "yml", "yaml", "toml", "plist": "curlybraces"
-        case "zip", "gz", "tgz", "tar", "tbz2", "tbz", "txz", "tzst", "7z", "rar", "xz", "bz2", "zst": Theme.Icon.fileArchive
-        case "": path.hasSuffix("/") ? Theme.Icon.folder : Theme.Icon.file
-        default: Theme.Icon.code
-        }
+        if path.hasSuffix("/") { return Theme.Icon.folder }
+        return FileGlyph(path).symbol
     }
 }
 

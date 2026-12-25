@@ -1,4 +1,5 @@
 import Foundation
+import PersonaModuleAPI
 import Testing
 @testable import Persona
 
@@ -258,5 +259,161 @@ import Testing
             let read = try #require(WatchMinutes(data: Data(json.utf8)), "\(odd)")
             #expect(read.meetings.count == 1 && !read.meetings[0].isPaused, "\(odd)")
         }
+    }
+
+    // MARK: Transient disconnects, cold launch, cutover, watch activation, and server disablement (#41329)
+
+    /// Scenario 1: Disconnect and reconnect (`socketChanged` with `awaitingHello: true`).
+    /// The phone never pushes `"off"` while waiting for a fresh hello, so an active watch recording continues
+    /// uninterrupted across the disconnect and reconnect.
+    @Test func disconnectAndReconnectDoesNotStopWatchRecording() throws {
+        let (store, name) = try defaults()
+        let (group, groupName) = try defaults()
+        defer { store.removePersistentDomain(forName: name); group.removePersistentDomain(forName: groupName) }
+
+        // Connected hub grants module.recording -> phone pushes "loaded" to watch.
+        let liveGranted = HubModules(hello: ["modules", "module.recording"])
+        let initial = try #require(RecordingModule.watchAllowance(hub: liveGranted, awaitingHello: false))
+        #expect(initial == .allowed)
+        #expect(WatchPhoneCapabilities.storeRecording(WatchSync.capabilityContext(day: nil, recording: initial),
+                                                      full: true, in: store, group: group) == 1)
+        #expect(PhoneRecordingAllowance.runningAction(in: store) == .keepRunning)
+
+        // Socket drops (`socketChanged`): live features cleared, remembered grant kept, awaitingHello = true.
+        let disconnected = HubModules(stored: ["module.recording"])
+        #expect(RecordingModule.watchAllowance(hub: disconnected, awaitingHello: true) == nil,
+                "must stay silent while awaiting hello rather than pushing off")
+        // Even if no remembered grant exists yet, awaitingHello still suppresses pushing off.
+        #expect(RecordingModule.watchAllowance(hub: HubModules(stored: nil), awaitingHello: true) == nil)
+        // Watch retains its prior grant and keeps recording.
+        #expect(PhoneRecordingAllowance.stored(in: store) == .allowed)
+        #expect(PhoneRecordingAllowance.runningAction(in: store) == .keepRunning)
+
+        // Reconnect hello arrives with module.recording -> phone confirms .allowed.
+        #expect(RecordingModule.watchAllowance(hub: liveGranted, awaitingHello: false) == .allowed)
+        #expect(PhoneRecordingAllowance.runningAction(in: store) == .keepRunning)
+    }
+
+    /// Scenario 2: Phone background cold launch before any live hub hello.
+    /// Neither a remembered grant nor an empty pre-hello state pushes `"off"`, and an absent or awaiting word on the
+    /// watch never stops a running recording.
+    @Test func phoneBackgroundColdLaunchBeforeHelloDoesNotStopWatchRecording() throws {
+        let (store, name) = try defaults()
+        defer { store.removePersistentDomain(forName: name) }
+
+        // Background wake before WebSocket hello: remembered grant and empty state both stay silent.
+        #expect(RecordingModule.watchAllowance(hub: HubModules(stored: ["module.recording"]), awaitingHello: true) == nil)
+        #expect(RecordingModule.watchAllowance(hub: HubModules(stored: ["module.recording"]), awaitingHello: false) == nil,
+                "remembered grant before live hello must never push off")
+        #expect(RecordingModule.watchAllowance(hub: HubModules(stored: nil), awaitingHello: true) == nil)
+
+        // Watch already recording with "loaded"; a full context without `recordingModule` or with `"awaiting"` does not stop it.
+        #expect(WatchPhoneCapabilities.storeRecording([PhoneRecordingAllowance.contextKey: PhoneRecordingAllowance.allowedWire],
+                                                      full: true, in: store) == 1)
+        #expect(WatchPhoneCapabilities.storeRecording(["recordingRolling": true], full: true, in: store) == 1)
+        #expect(store.string(forKey: PhoneRecordingAllowance.storeKey) == nil)
+        #expect(PhoneRecordingAllowance.runningAction(in: store) == .keepRunning)
+        #expect(!PhoneRecordingAllowance.isExplicitlyDisabled(in: store))
+
+        #expect(WatchPhoneCapabilities.storeRecording([PhoneRecordingAllowance.contextKey: PhoneRecordingAllowance.awaitingWire],
+                                                      full: true, in: store) == 1)
+        #expect(PhoneRecordingAllowance.stored(in: store) == .awaiting)
+        #expect(PhoneRecordingAllowance.runningAction(in: store) == .keepRunning)
+        #expect(!WatchRecordingOffers(.awaiting).saysOff && !WatchRecordingOffers(.awaiting).starts)
+    }
+
+    /// Scenario 3: Hub blue/green cutover (brief disconnect followed by reconnect live hello).
+    /// Zero `"off"` pushes occur across the cutover window and watch recording stays active throughout.
+    @Test func hubBlueGreenCutoverDoesNotStopWatchRecording() throws {
+        let (store, name) = try defaults()
+        defer { store.removePersistentDomain(forName: name) }
+
+        let phases: [(hub: HubModules, awaitingHello: Bool)] = [
+            (HubModules(hello: ["modules", "module.recording"]), false), // blue instance live
+            (HubModules(stored: ["module.recording"]), true),            // cutover socket drop
+            (HubModules(stored: ["module.recording"]), true),            // reconnecting / awaiting hello
+            (HubModules(hello: ["modules", "module.recording"]), false), // green instance live hello
+        ]
+        var pushed: [PhoneRecordingAllowance] = []
+        for phase in phases {
+            if let allowance = RecordingModule.watchAllowance(hub: phase.hub, awaitingHello: phase.awaitingHello) {
+                pushed.append(allowance)
+                _ = WatchPhoneCapabilities.storeRecording(WatchSync.capabilityContext(day: nil, recording: allowance),
+                                                          full: true, in: store)
+            }
+            #expect(PhoneRecordingAllowance.runningAction(in: store) == .keepRunning)
+        }
+        #expect(!pushed.contains(.off), "cutover must never push off to the watch")
+        #expect(PhoneRecordingAllowance.stored(in: store) == .allowed)
+    }
+
+    /// Scenario 4: WatchConnectivity session activation before a live hub hello (`WatchSync.onActivated`).
+    /// `capabilityContext` omits `recordingModule` when nil, `watchAllowance` stays silent while awaiting hello, and
+    /// the watch does not stop a running recording when activating with absent, awaiting, or unknown values.
+    @Test func watchSessionActivationBeforeLiveHelloDoesNotStopWatchRecording() throws {
+        let (store, name) = try defaults()
+        defer { store.removePersistentDomain(forName: name) }
+
+        let day = RecordingDayCapabilities(consent: true, hub: true, keepDays: 7)
+        let activationContext = WatchSync.capabilityContext(day: day, recording: nil)
+        #expect(activationContext[PhoneRecordingAllowance.contextKey] == nil)
+        #expect(RecordingModule.watchAllowance(hub: HubModules(stored: ["module.recording"]), awaitingHello: true) == nil)
+        #expect(RecordingModule.watchAllowance(hub: HubModules(stored: nil), awaitingHello: true) == nil)
+
+        // Watch receives activation context without `recordingModule`, or transient/unknown wire words.
+        for word in [nil, PhoneRecordingAllowance.awaitingWire, "reconnecting", "allowed"] as [String?] {
+            if let word {
+                _ = WatchPhoneCapabilities.storeRecording([PhoneRecordingAllowance.contextKey: word], full: true, in: store)
+            } else {
+                _ = WatchPhoneCapabilities.storeRecording(activationContext, full: true, in: store)
+            }
+            #expect(!PhoneRecordingAllowance.isExplicitlyDisabled(in: store), "\(String(describing: word))")
+            #expect(PhoneRecordingAllowance.runningAction(in: store) == .keepRunning, "\(String(describing: word))")
+        }
+    }
+
+    /// Positive case: Only an explicit live hello omitting `module.recording` pushes `"off"`, which triggers a server
+    /// stop that preserves user all-day intent (`.stopped`), and re-enabling immediately surfaces one-tap Continue.
+    @Test func explicitServerDisableStopsPreservingIntentAndReenableOffersOneTapContinue() throws {
+        let (store, name) = try defaults()
+        defer { store.removePersistentDomain(forName: name) }
+
+        // 1. Authoritative live hello explicitly disables module.recording -> phone pushes .off.
+        let liveDisabled = HubModules(hello: ["modules", "module.voice"])
+        let disabledPush = try #require(RecordingModule.watchAllowance(hub: liveDisabled, awaitingHello: false))
+        #expect(disabledPush == .off)
+        #expect(WatchPhoneCapabilities.storeRecording(WatchSync.capabilityContext(day: nil, recording: disabledPush),
+                                                      full: true, in: store) == 1)
+        #expect(PhoneRecordingAllowance.isExplicitlyDisabled(in: store))
+        #expect(PhoneRecordingAllowance.runningAction(in: store) == .stopByServer)
+
+        // 2. Watch stops via .system reason (halted .moduleOff), keeping user intent -> state stays .stopped (not .off).
+        let haltOutput = AllDayAlertPolicy.decide(.halted(.moduleOff, now: .stopped), appActive: true)
+        #expect(haltOutput.snapshot == .stopped)
+        #expect(haltOutput.notify == .stopped(.moduleOff))
+        #expect(haltOutput.deadMan == .disarm && haltOutput.handOff)
+        let disabledAccess = AllDayAlertPolicy.access(phoneDay: RecordingDayContract.version, state: .stopped,
+                                                      recording: PhoneRecordingAllowance.stored(in: store))
+        #expect(disabledAccess == .moduleOff)
+        #expect(AllDayAlertPolicy.listed(disabledAccess, state: .stopped), "stopped day remains listed while off")
+        #expect(AllDaySnapshot(state: .stopped, since: now, updatedAt: now, access: disabledAccess).face(at: now)
+                == .off(.moduleOff))
+
+        // 3. Server re-enables module.recording in a live hello -> phone pushes .allowed -> one-tap Continue returns.
+        let liveEnabled = HubModules(hello: ["modules", "module.recording"])
+        let enabledPush = try #require(RecordingModule.watchAllowance(hub: liveEnabled, awaitingHello: false))
+        #expect(enabledPush == .allowed)
+        #expect(WatchPhoneCapabilities.storeRecording(WatchSync.capabilityContext(day: nil, recording: enabledPush),
+                                                      full: true, in: store) == 1)
+        #expect(!PhoneRecordingAllowance.isExplicitlyDisabled(in: store))
+        #expect(PhoneRecordingAllowance.runningAction(in: store) == .keepRunning)
+
+        let resumedAccess = AllDayAlertPolicy.access(phoneDay: RecordingDayContract.version, state: .stopped,
+                                                     recording: PhoneRecordingAllowance.stored(in: store))
+        #expect(resumedAccess == .ready)
+        #expect(AllDayAlertPolicy.mayStart(resumedAccess, askedByPhone: false))
+        let face = AllDaySnapshot(state: .stopped, since: now, updatedAt: now, access: resumedAccess).face(at: now)
+        #expect(face == .stopped(startable: true))
+        #expect(face.link == .resume, "watch face offers one-tap Continue once server re-enables recording")
     }
 }

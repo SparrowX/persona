@@ -22,7 +22,6 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 func newDynamicFakeCodex(t *testing.T, n *Node, id, cwd string, handler func(method string, params map[string]any) (any, *codexError)) (*assistantProc, *codexConn) {
@@ -620,64 +619,6 @@ func TestCodexRewindAfterNonAuthoredInputs(t *testing.T) {
 		{turnID: "t6", users: [][2]string{{"u-t6", "<persona-context>live snapshot</persona-context>\nsecond ask"}}},
 	}
 
-	t.Run("resolveCodexTargetItem aligns with Codex turns and rejects non-authored targets", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "rollout.jsonl")
-		writeRollout(t, path, "thr-1", t.TempDir(), rawSpec)
-		f := transcript.NewFile(path)
-		if _, _, err := f.RefreshSpan(); err != nil {
-			t.Fatal(err)
-		}
-
-		prompt, occ, after, canonicalID, err := resolveCodexTargetItem(f, "u-t1#0")
-		if err != nil {
-			t.Fatalf("resolveCodexTargetItem(u-t1#0) error = %v", err)
-		}
-		if prompt != "first ask" || occ != 2 || after != 6 || canonicalID != "u-t1#0" {
-			t.Fatalf("resolveCodexTargetItem(u-t1#0) = (%q, occ=%d, after=%d, id=%q), want (%q, occ=2, after=6, id=%q)",
-				prompt, occ, after, canonicalID, "first ask", "u-t1#0")
-		}
-
-		turns := []codexRewindTurn{
-			rewindTurn("t1", "<persona-context>live snapshot</persona-context>\nfirst ask", "first ask"),
-			rewindTurn("t2", heartbeat),
-			rewindTurn("t3", peerRelay),
-			rewindTurn("t4", wakeNotice),
-			rewindTurn("t5", superviseRound),
-			rewindTurn("t6", "<persona-context>live snapshot</persona-context>\nsecond ask"),
-		}
-		idx, matched, err := codexAssistantRewindTarget(turns, rewindOpts{Prompt: prompt, Occurrence: occ, PromptsAfter: &after})
-		if err != nil || idx != 0 || matched != "first ask" {
-			t.Fatalf("codexAssistantRewindTarget = (idx=%d, %q, err=%v), want (0, %q, nil)", idx, matched, err, "first ask")
-		}
-
-		// Native Codex target matching (without <persona-context> wrappers) also aligns.
-		nativeTurns := []codexRewindTurn{
-			rewindTurn("t1", "first ask", "first ask"),
-			rewindTurn("t2", heartbeat),
-			rewindTurn("t3", peerRelay),
-			rewindTurn("t4", wakeNotice),
-			rewindTurn("t5", superviseRound),
-			rewindTurn("t6", "second ask"),
-		}
-		idx, matched, err = codexRewindTarget(nativeTurns, rewindOpts{Prompt: prompt, Occurrence: occ, PromptsAfter: &after})
-		if err != nil || idx != 0 || matched != "first ask" {
-			t.Fatalf("codexRewindTarget = (idx=%d, %q, err=%v), want (0, %q, nil)", idx, matched, err, "first ask")
-		}
-
-		// Direct targeting of non-authored messages stays refused with rewindUnsupported.
-		for _, nonAuthoredID := range []string{"u-t1-steer#0", "u-t2#0", "u-t3#0", "u-t4#0", "u-t5#0"} {
-			if _, _, _, _, rerr := resolveCodexTargetItem(f, nonAuthoredID); rewindRPCErrorCode(t, rerr) != rewindUnsupported {
-				t.Fatalf("resolveCodexTargetItem(%s) code = %q (%v), want %q", nonAuthoredID, rewindRPCErrorCode(t, rerr), rerr, rewindUnsupported)
-			}
-		}
-
-		// A concurrently appended turn still triggers rewindMismatch.
-		turnsWithExtra := append(append([]codexRewindTurn(nil), turns...), rewindTurn("t7", "concurrent ask"))
-		if _, _, rerr := codexAssistantRewindTarget(turnsWithExtra, rewindOpts{Prompt: prompt, Occurrence: occ, PromptsAfter: &after}); rewindRPCErrorCode(t, rerr) != rewindMismatch {
-			t.Fatalf("concurrent extra turn code = %q (%v), want %q", rewindRPCErrorCode(t, rerr), rerr, rewindMismatch)
-		}
-	})
-
 	t.Run("end-to-end rewindCodexAssistant succeeds after trailing non-authored turns", func(t *testing.T) {
 		n := codexTestNode(t)
 		n.codices = newCodexRegistry()
@@ -808,7 +749,7 @@ func TestFakeCodexRewindAppServer(t *testing.T) {
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result})
 		fmt.Println(string(b))
 	}
-	os.Exit(0)
+	exitNodeTest(0)
 }
 
 func setupFakeCodexRewindBin(t *testing.T, thread, rollout, resumeOut, envOut string) {

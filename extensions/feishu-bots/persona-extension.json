@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "feishu-bots",
   "name": "飞书多机器人",
-  "version": "0.1.9",
+  "version": "0.1.14",
   "description": "在一台 Persona 上发布并管理多只独立飞书自建应用机器人：支持一键飞书扫码自动化创建、配置长连接权限事件并发布上线，每只机器人拥有专属系统提示词、模型/执行器与隔离会话（默认不进入主对话）；支持群聊四级主动分诊（L1 暗中预研、L2 确认卡外发、L2.5 智能分诊 NO_REPLY、L3 自动回复）、动态通配群与进群首轮分诊、非 Owner 分级放行卡与出站脱敏，并支持按规则自动加入飞书会议并沉淀纪要。",
   "icon": "assets/icon.png",
   "publisher": "nwverse",
@@ -15,6 +15,7 @@
   "runtime": {
     "mode": "process",
     "rpc": "stdio",
+    "http": true,
     "command": {
       "linux-amd64": "bin/feishu-bots-linux-amd64",
       "linux-arm64": "bin/feishu-bots-linux-arm64",
@@ -28,8 +29,7 @@
       {
         "id": "feishu-bots",
         "title": "飞书多机器人",
-        "placement": "nav_page",
-        "icon": "robot"
+        "placement": "extension_page"
       }
     ],
     "mcp_tools": [
@@ -198,6 +198,42 @@
             "meeting_no": {"type": "string", "maxLength": 32},
             "password": {"type": "string", "maxLength": 32},
             "leave_meeting_id": {"type": "string", "maxLength": 64}
+          }
+        }
+      },
+      {
+        "id": "feishubots_meeting_transcript",
+        "description": "Read persisted live speech captions, in-meeting chat entries, and metadata/summary for a Feishu meeting attended by a bot. Matches by record ID (mt_...), Feishu meeting_id, or 9-digit meeting_no; defaults to the most recent meeting when meeting_id is omitted. Supports tail (default true) or offset pagination. Never returns tokens or secrets.",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "meeting_id": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "Optional meeting record ID (mt_...), Feishu meeting_id, or 9-digit meeting_no. Defaults to the latest meeting when omitted."
+            },
+            "bot_id": {
+              "type": "string",
+              "maxLength": 48,
+              "description": "Optional bot ID filter."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "description": "Maximum number of transcript entries to return (default 200, range 1-1000)."
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Zero-based starting entry offset when reading from the beginning (tail=false; default 0)."
+            },
+            "tail": {
+              "type": "boolean",
+              "description": "When true (default, unless offset > 0 is explicitly specified without tail), return the last `limit` entries."
+            }
           }
         }
       }

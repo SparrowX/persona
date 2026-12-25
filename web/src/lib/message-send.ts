@@ -238,12 +238,26 @@ export function stopMessageFeedback(mid: string, sid: string) {
   for (const e of flights.values()) if (e.mid === mid && e.sid === sid && current(e) && (e.phase === "delivered" || e.echoed || e.handoff)) { e.stopped = true; e.settled = true; end(e); }
   publish();
 }
-export function messageFeedback(mid: string, sid: string, id?: string, exclude?: ReadonlySet<string>): SendFeedback | undefined {
+function selectFeedback(mid: string, sid: string, id?: string, exclude?: ReadonlySet<string>): { feedback: SendFeedback | undefined; flightId?: string } {
   const entries = id !== undefined ? [flights.get(key(mid, sid, id))] : flights.values();
   let feedback: SendFeedback | undefined;
-  // Later nonempty feedback wins; keep "" when all matching flights have ended.
-  for (const e of entries) if (e && e.mid === mid && e.sid === sid && !exclude?.has(e.id) && current(e)) feedback = e.feedback || feedback || "";
-  return feedback;
+  let flightId: string | undefined;
+  // Later nonempty feedback wins; an ended flight keeps the previous nonempty value and its id.
+  for (const e of entries) {
+    if (!e || e.mid !== mid || e.sid !== sid || exclude?.has(e.id) || !current(e)) continue;
+    if (e.feedback) { feedback = e.feedback; flightId = e.id; }
+    else if (feedback === undefined) feedback = "";
+  }
+  return { feedback, flightId };
+}
+
+export function messageFeedback(mid: string, sid: string, id?: string, exclude?: ReadonlySet<string>): SendFeedback | undefined {
+  return selectFeedback(mid, sid, id, exclude).feedback;
+}
+
+/** The flight that supplied the current nonempty feedback, so a status line can be matched to its own bubble. */
+export function messageFeedbackFlightId(mid: string, sid: string, id?: string, exclude?: ReadonlySet<string>): string | undefined {
+  return selectFeedback(mid, sid, id, exclude).flightId;
 }
 export function messageFeedbackDelivered(mid: string, sid: string, id?: string, exclude?: ReadonlySet<string>): boolean {
   const entries = id !== undefined ? [flights.get(key(mid, sid, id))] : flights.values();
@@ -264,6 +278,10 @@ export function messageDeliveredWhileWorking(mid: string, sid: string, id: strin
 }
 export function useMessageFeedback(mid: string, sid: string, id?: string, exclude?: ReadonlySet<string>) {
   return useSyncExternalStore((f) => { listeners.add(f); return () => { listeners.delete(f); }; }, () => messageFeedback(mid, sid, id, exclude), () => undefined);
+}
+
+export function useMessageFeedbackFlightId(mid: string, sid: string, id?: string, exclude?: ReadonlySet<string>) {
+  return useSyncExternalStore((f) => { listeners.add(f); return () => { listeners.delete(f); }; }, () => messageFeedbackFlightId(mid, sid, id, exclude), () => undefined);
 }
 export function useMessageFeedbackDelivered(mid: string, sid: string, id?: string, exclude?: ReadonlySet<string>) {
   return useSyncExternalStore((f) => { listeners.add(f); return () => { listeners.delete(f); }; }, () => messageFeedbackDelivered(mid, sid, id, exclude), () => false);

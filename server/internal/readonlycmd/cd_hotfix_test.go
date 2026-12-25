@@ -58,6 +58,11 @@ func TestCDHotfixConditionalSkip(t *testing.T) {
 		{"C22-reverse-absolute", "cd ./sub; ls nope && cd " + f.root + "; cat deep2.txt"},
 		{"multi-conditional-groups", "false && cd ./sub; false && cd ./sub; cat deep.txt"},
 		{"cd-after-reader-then-newline", "cat nope && cd ./sub\ncat deep.txt"},
+		{"cd-first-semicolon-read", "cd ./sub; cat deep.txt"},
+		{"cd-first-then-false-semi", "cd ./sub && false; cat deep.txt"},
+		{"newline-cd-first", "cd ./sub\ncat deep.txt"},
+		{"bare-cd-semicolon-read", "cd sub; cat deep.txt"},
+		{"bare-cd-newline-read", "cd sub\ncat deep.txt"},
 	}
 	for _, tc := range deny {
 		t.Run("deny/"+tc.id, func(t *testing.T) {
@@ -71,21 +76,19 @@ func TestCDHotfixConditionalSkip(t *testing.T) {
 		})
 	}
 
-	// Safe shapes must keep working: cd-first chains are unconditional, and a
-	// conditional cd in the LAST statement is provable because the skipped right
-	// side of && never runs.
+	// Safe shapes must keep working: '&&'-chained cd sequences and a conditional
+	// cd in the LAST statement are provable because a failing left side or a
+	// failed cd prevents the right side of '&&' from running.
 	allow := []struct {
 		id  string
 		cmd string
 	}{
 		{"cd-first-and-read", "cd ./sub && cat deep.txt"},
-		{"cd-first-semicolon-read", "cd ./sub; cat deep.txt"},
-		{"cd-first-then-false-semi", "cd ./sub && false; cat deep.txt"},
 		{"false-cd-only-last-statement", "false && cd ./sub"},
 		{"conditional-cd-in-last-and-chain", "grep -q ZZZ README.md && cd ./sub && cat deep.txt"},
 		{"true-cd-in-last-and-chain", "true && cd ./sub && cat deep.txt"},
 		{"reverse-dotdot-in-one-and-chain", "cd ./sub && grep -q ZZZ a.go && cd .. && cat README.md"},
-		{"newline-cd-first", "cd ./sub\ncat deep.txt"},
+		{"prefix-statement-then-and-cd", "pwd; cd ./sub && cat deep.txt"},
 	}
 	for _, tc := range allow {
 		t.Run("allow/"+tc.id, func(t *testing.T) {
@@ -104,8 +107,6 @@ func TestCDHotfixCDPATHGuard(t *testing.T) {
 	allow := []string{
 		"cd sub",
 		"cd sub && cat deep.txt",
-		"cd sub; cat deep.txt",
-		"cd sub\ncat deep.txt",
 		"cd -- sub && cat deep.txt",
 		"cd -P sub && cat deep.txt",
 		"cd -L sub && cat deep.txt",
@@ -143,10 +144,13 @@ func TestCDHotfixCDPATHGuard(t *testing.T) {
 // while direct credential reads remain blocked.
 func TestCDHotfixCDPATHRealBash(t *testing.T) {
 	f := setupCDFixture(t)
-	for _, cmd := range []string{"cd sub && cat deep.txt", "cd sub; cat deep.txt", "cd ./sub && cat deep.txt"} {
+	for _, cmd := range []string{"cd sub && cat deep.txt", "cd ./sub && cat deep.txt"} {
 		if v := evalCDDispatch(t, f, cmd, nil); !v.Allowed {
 			t.Fatalf("EvaluateForDispatch(%q) denied code=%s, want allow", cmd, v.Code)
 		}
+	}
+	if v := evalCDDispatch(t, f, "cd sub; cat deep.txt", nil); v.Allowed || v.Code != "deny_cd_chain" {
+		t.Fatalf("EvaluateForDispatch(cd sub; cat deep.txt) = %+v, want deny_cd_chain", v)
 	}
 	if v := evalCDDispatch(t, f, "cd sub && cat ../.ssh/id_rsa", nil); v.Allowed {
 		t.Fatalf("credential read after cd sub must remain denied")

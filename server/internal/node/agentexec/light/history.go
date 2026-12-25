@@ -17,9 +17,9 @@ import (
 	"time"
 )
 
-// FullEvery bounds how often the uncapped catalog is rescanned. History pages and old-session item reads share the
+// fullEvery bounds how often the uncapped catalog is rescanned. History pages and old-session item reads share the
 // cache; a changed file is picked up on the next scan after the TTL.
-const FullEvery = 30 * time.Second
+const fullEvery = 30 * time.Second
 
 // FullIndex is the uncapped scan of one agent directory's sessions tree.
 type fullIndex struct {
@@ -48,7 +48,7 @@ func (d *FullIndex) Sessions(dir string) []DiskSession {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.clock()
-	if d.Dir == dir && now().Sub(d.At) < FullEvery {
+	if d.Dir == dir && now().Sub(d.At) < fullEvery {
 		return d.Order
 	}
 	if d.Dir != dir {

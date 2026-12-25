@@ -85,10 +85,10 @@ func kbdocCommitTouchedFilesWithAux(c kbdoc.Commit, coreChanged bool, aux []AuxC
 		case kbdoc.DocSummary:
 			add("summary.md")
 		case kbdoc.DocRecap:
-			// A DocRecap part writes recap.json only; recap.md is the module
-			// day-recap writer's companion and is removed with the DocRecap
-			// delete set below.
+			// The pair the module's day-recap writer keeps: recap.md is what
+			// search reads.
 			add("recap.json")
+			add("recap.md")
 		}
 	}
 	for _, kind := range c.DeleteDocs {

@@ -214,17 +214,11 @@ func ledgerStartOffsetFrom(path string, size int64, cutoff time.Time, small int6
 }
 
 // ledgerZst is a minimal ZstEngine: the plaintext tail-scan/head helpers carry
-// their real logic; compressed streaming is not exercised by these tests.
+// their real logic; compressed streaming is exercised by the node integration
+// tests bound to usagezst.
 type ledgerZst struct{}
 
 func (ledgerZst) IsZst(path string) bool { return strings.HasSuffix(path, ".zst") }
-func (ledgerZst) DefaultCacheLimit() int { return 100_000 }
-func (ledgerZst) NewBackfillBudget(int) Budget {
-	return nil
-}
-func (ledgerZst) NewBackfillState(Budget) BackfillState {
-	panic("ledgerZst.NewBackfillState not used by these tests")
-}
 func (z ledgerZst) StartOffsetFrom(path string, size int64, cutoff time.Time, small int64) (int64, int64) {
 	return ledgerStartOffsetFrom(path, size, cutoff, small)
 }
@@ -233,12 +227,6 @@ func (ledgerZst) StreamLive(string, int64, OpenFunc, func(io.Reader, func([]byte
 }
 func (ledgerZst) FirstTime(b []byte) time.Time { return ledgerFirstTime(b) }
 func (ledgerZst) FirstCwd(b []byte) string     { return ledgerFirstCwd(b) }
-func (ledgerZst) HeadCwd(string, OpenFunc, int) string {
-	panic("ledgerZst.HeadCwd not used by these tests")
-}
-func (ledgerZst) ReadHead(context.Context, string, OpenFunc, []byte, func(io.Reader) io.Reader, func(int)) (time.Time, string) {
-	panic("ledgerZst.ReadHead not used by these tests")
-}
 
 func ledgerRealPath(p string) string {
 	return localpath.ResolveExisting(p, filepath.EvalSymlinks)
@@ -413,7 +401,7 @@ func TestUsageStartOffset(t *testing.T) {
 	sb.WriteString(ledgerClaudeReply(now, "m1", "claude-opus-5-5", 1, 0, 0, 9))
 	p := filepath.Join(t.TempDir(), "big.jsonl")
 	os.WriteFile(p, []byte(sb.String()), 0o600)
-	off := StartOffset(p, int64(sb.Len()), cutoff)
+	off := startOffset(p, int64(sb.Len()), cutoff)
 	if off == 0 || off > int64(old) {
 		t.Fatalf("start offset = %d, want inside the old part (%d bytes)", off, old)
 	}
@@ -427,7 +415,7 @@ func TestUsageStartOffset(t *testing.T) {
 func TestEachLineSkipsHugeLines(t *testing.T) {
 	huge := strings.Repeat("y", MaxLine+10)
 	var got []string
-	n := EachLine(strings.NewReader("a\n"+huge+"\nb\npartial"), func(l []byte) { got = append(got, string(l)) })
+	n := eachLine(strings.NewReader("a\n"+huge+"\nb\npartial"), func(l []byte) { got = append(got, string(l)) })
 	if strings.Join(got, ",") != "a,b" || n != int64(len("a\n"+huge+"\nb\n")) {
 		t.Fatalf("lines = %v, consumed %d", got, n)
 	}

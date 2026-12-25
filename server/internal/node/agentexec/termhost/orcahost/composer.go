@@ -164,9 +164,10 @@ func classifyComposerWorkspace(ctx context.Context, o *Host, w orcart.Worktree) 
 	return w, nil
 }
 
-func FolderWorkspace(w orcart.Worktree) bool {
-	return w.WorkspaceKind == "folder" || w.WorkspaceKind == "folder-workspace"
-}
+func FolderWorkspace(w orcart.Worktree) bool { return FolderKind(w.WorkspaceKind) }
+
+// FolderKind: a workspace of this kind is a folder, not a Git worktree.
+func FolderKind(kind string) bool { return kind == "folder" || kind == "folder-workspace" }
 
 func composerCapabilities(ctx context.Context, o *Host) ([]string, error) {
 	st, err := o.c.Probe(ctx)

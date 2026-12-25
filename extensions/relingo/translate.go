@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // translateHost is the only translation service this extension calls.
@@ -27,11 +29,15 @@ type myMemory struct {
 	client *http.Client
 }
 
-func (m myMemory) Translate(ctx context.Context, text, target string) (string, error) {
-	client := m.client
-	if client == nil {
-		client = &http.Client{Timeout: 6 * time.Second}
+func (m myMemory) httpClient() *http.Client {
+	if m.client == nil {
+		return ext.NewSafeHTTPClient(6 * time.Second)
 	}
+	return ext.CloneNoRedirectClient(m.client)
+}
+
+func (m myMemory) Translate(ctx context.Context, text, target string) (string, error) {
+	client := m.httpClient()
 	lang := "zh-CN"
 	if strings.HasPrefix(strings.ToLower(target), "ja") {
 		lang = "ja"

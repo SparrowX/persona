@@ -18,47 +18,56 @@ it("allows archiving with only a daemon and waits for a finite command", () => {
   expect(archiveBusy({ ...open, background: [daemon, { id: "build", kind: "shell" }] })).toBe(true);
 });
 
-describe("unanswerable Claude background sessions", () => {
-  const blocked: Session = { ...open, pane_id: undefined, source_kind: "claude_bg", status: "blocked", state: "needs_you", pending_interactions: 0 };
+describe("unanswerable external Claude sessions (claude_bg and claude_cli)", () => {
+  for (const source_kind of ["claude_bg", "claude_cli"] as const) {
+    describe(source_kind, () => {
+      const blocked: Session = { ...open, pane_id: undefined, source_kind, status: "blocked", state: "needs_you", pending_interactions: 0 };
 
-  it("offers Archive with absent capabilities or no terminal and approval", () => {
-    for (const capabilities of [undefined, { read: true, send: false, interrupt: false, terminal: false, approve: false }]) {
-      const row = { ...blocked, capabilities };
-      expect(isUnanswerableClaudeBg(row)).toBe(true);
-      expect(archiveBusy(row)).toBe(false);
-      expect(archiveOffers(row, both)).toEqual({ archive: "ok", close: "no" });
-    }
-    const olderRow = { ...blocked, pending_interactions: undefined };
-    expect(isUnanswerableClaudeBg(olderRow)).toBe(true);
-    expect(archiveBusy(olderRow)).toBe(false);
-  });
+      it("offers Archive with absent capabilities or no terminal and approval", () => {
+        for (const capabilities of [
+          undefined,
+          { read: true, send: false, interrupt: false, terminal: false, approve: false },
+          ...(source_kind === "claude_cli" ? [{ read: true, send: false, interrupt: false, terminal: false, approve: false, close: true }] : []),
+        ]) {
+          const row = { ...blocked, capabilities };
+          expect(isUnanswerableClaudeBg(row)).toBe(true);
+          expect(archiveBusy(row)).toBe(false);
+          expect(archiveOffers(row, both)).toEqual({ archive: "ok", close: "no" });
+          expect(closeOffer(row, both)).toBe(capabilities?.close ? "close" : "no");
+        }
+        const olderRow = { ...blocked, pending_interactions: undefined };
+        expect(isUnanswerableClaudeBg(olderRow)).toBe(true);
+        expect(archiveBusy(olderRow)).toBe(false);
+      });
 
-  it("keeps ordinary blocked sessions and answerable background sessions busy", () => {
-    for (const variant of [
-      { source_kind: undefined }, { source_kind: "runtime" }, { status: "idle" },
-      { status: "working", state: "working" }, { pending_interactions: 1 },
-      { capabilities: { read: true, send: false, terminal: false, approve: true } },
-      { capabilities: { read: true, send: false, terminal: true, approve: false } },
-    ] as Partial<Session>[]) {
-      const row = { ...blocked, ...variant };
-      expect(isUnanswerableClaudeBg(row), JSON.stringify(variant)).toBe(false);
-      expect(archiveBusy(row), JSON.stringify(variant)).toBe(true);
-      expect(archiveOffers(row, both).archive, JSON.stringify(variant)).toBe("busy");
-    }
-  });
+      it("keeps ordinary blocked sessions and answerable sessions busy", () => {
+        for (const variant of [
+          { source_kind: undefined }, { source_kind: "runtime" }, { source_kind: "claude_desktop" }, { status: "idle" },
+          { status: "working", state: "working" }, { pending_interactions: 1 },
+          { capabilities: { read: true, send: false, terminal: false, approve: true } },
+          { capabilities: { read: true, send: false, terminal: true, approve: false } },
+        ] as Partial<Session>[]) {
+          const row = { ...blocked, ...variant };
+          expect(isUnanswerableClaudeBg(row), JSON.stringify(variant)).toBe(false);
+          expect(archiveBusy(row), JSON.stringify(variant)).toBe(true);
+          expect(archiveOffers(row, both).archive, JSON.stringify(variant)).toBe("busy");
+        }
+      });
 
-  it("still refuses Archive when other work is active", () => {
-    for (const variant of [
-      { starting: true }, { state: "working" }, { background_working: true }, { background_waiting: true },
-      { background: [{ id: "pending", kind: "shell" }] }, { background_count: 1 },
-      { subagents: [{ id: "a", session_id: "a", running: true }] }, { running_subagents: 1 },
-      { workflows: [{ task_id: "workflow", status: "running", running: true }] }, { running_workflows: 1 },
-    ] as Partial<Session>[]) {
-      const row = { ...blocked, ...variant };
-      expect(archiveBusy(row), JSON.stringify(variant)).toBe(true);
-      expect(archiveOffers(row, both).archive, JSON.stringify(variant)).toBe("busy");
-    }
-  });
+      it("still refuses Archive when other work is active", () => {
+        for (const variant of [
+          { starting: true }, { state: "working" }, { background_working: true }, { background_waiting: true },
+          { background: [{ id: "pending", kind: "shell" }] }, { background_count: 1 },
+          { subagents: [{ id: "a", session_id: "a", running: true }] }, { running_subagents: 1 },
+          { workflows: [{ task_id: "workflow", status: "running", running: true }] }, { running_workflows: 1 },
+        ] as Partial<Session>[]) {
+          const row = { ...blocked, ...variant };
+          expect(archiveBusy(row), JSON.stringify(variant)).toBe(true);
+          expect(archiveOffers(row, both).archive, JSON.stringify(variant)).toBe("busy");
+        }
+      });
+    });
+  }
 });
 
 describe("what the menus offer", () => {
@@ -70,9 +79,18 @@ describe("what the menus offer", () => {
     expect(offerSessionDelete(open, both)).toBe(false);
   });
 
-  it("never offers the assistant's conversations or one already archived", () => {
+  it("never offers the assistant's conversations, archived rows, or unlisted read-only details", async () => {
     expect(archiveOffers({ ...open, assistant: true }, both)).toEqual({ archive: "no", close: "no" });
     expect(archiveOffers({ ...open, archived: true }, both)).toEqual({ archive: "no", close: "no" });
+    const unlisted: Session = { ...open, status: "offline", state: "offline", unlisted: true, capabilities: { read: true, send: false } };
+    expect(archiveOffers(unlisted, both)).toEqual({ archive: "no", close: "no" });
+    expect(closeOffer(unlisted, both)).toBe("no");
+    expect(offerSessionDelete(unlisted, [])).toBe(false);
+    expect(offerSessionDelete(unlisted, both)).toBe(false);
+    const { d } = deps();
+    await expect(archiveAgent(unlisted, false, d)).resolves.toEqual({ ok: false });
+    expect(d.archive).not.toHaveBeenCalled();
+    expect(d.drop).not.toHaveBeenCalled();
   });
 
   it("shows both disabled while the agent is busy, as the manager refuses them", () => {

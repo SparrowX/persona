@@ -99,7 +99,7 @@ struct ToolNamingTests {
         ("ListMcpResourcesTool", "看 MCP 资源列表"),
         ("ReadMcpResourceTool", "读 MCP 资源"),
         ("NotebookEdit", "编辑"),
-        ("TodoWrite", "更新待办"),
+        ("TodoWrite", "更新计划"),
         ("EnterPlanMode", "进入计划模式"),
         ("ExitPlanMode", "提交计划"),
     ])

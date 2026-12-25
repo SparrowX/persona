@@ -2,34 +2,22 @@ package node
 
 import (
 	"context"
-	"encoding/json"
-	"os/exec"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 )
 
-// Tests replace these reads; production uses the native summary and a fresh terminal screen.
-var agySummaryStatusFn, agyStatusScreenFn = readAgySummaryStatus, (*Node).dialogScreen
+// Tests in agyoutside_test.go replace this read; production queries conversation_summaries.db.
+var agySummaryStatusFn = readAgySummaryStatus
 
 func (n *Node) agyStatus(id string, a host.Agent, now time.Time) string {
-	if a.AgentStatus == proto.StatusBlocked {
-		status := n.agySelfHealBlocked(id, a, now)
-		if status == "" {
-			return proto.StatusBlocked // A recent send never hides an unverified permission dialog.
-		}
-		a.AgentStatus = status
-	} else {
-		n.noteBlockedAt(id, false, now)
-	}
-	if n.workSent.recent(a.PaneID, now) {
-		return proto.StatusWorking
-	}
-	return a.AgentStatus
+	return agy.ResolveLiveStatus(
+		a.AgentStatus,
+		n.workSent.recent(a.PaneID, now),
+		func() string { return n.agySelfHealBlocked(id, a, now) },
+		func() { n.noteBlockedAt(id, false, now) },
+	)
 }
 
 // A sticky OSC 7501 blocked is healed only when all three independent sources agree.
@@ -39,65 +27,31 @@ func (n *Node) agySelfHealBlocked(id string, a host.Agent, now time.Time) string
 	report := n.agyReports[a.PaneID]
 	conversation := n.agyReportedLocked(a)
 	n.mu.Unlock()
-	settled := report.event == "Stop" && report.settled
-	advanced := report.event == "PreInvocation" && report.invocationSteps > 0 && report.at.After(since)
-	if host.ParsePane(a.PaneID).Kind != host.HerdrCore || !uuidRe.MatchString(conversation) ||
-		conversation != report.conversation || !settled && !advanced {
-		return ""
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if !agySummaryIdle(ctx, n.agyRootKnownFor(conversation), conversation) {
-		return ""
-	}
-	text, err := agyStatusScreenFn(n, ctx, a.PaneID)
-	plain := screen.Plain(text)
-	lower := strings.ToLower(plain)
-	if err != nil || screen.ParseDialog(plain) != nil || screen.Choosing(plain) ||
-		strings.Contains(lower, "allow ") || strings.Contains(lower, "esc to cancel") || agyStartNotice(plain) {
-		return ""
-	}
-	rows := contentRows(screenRows(plain))
-	ready := agyInputReady(plain)
-	if len(rows) > 0 {
-		prompt := strings.TrimSpace(rows[len(rows)-1])
-		ready = ready || prompt == "❯" || prompt == ">"
-	}
-	n.mu.Lock()
-	unchanged := n.agyReports[a.PaneID] == report && n.agyReportedLocked(a) == conversation
-	n.mu.Unlock()
-	if !ready || !unchanged {
-		return ""
-	}
-	if settled {
-		return proto.StatusDone
-	}
-	return proto.StatusIdle
+	return agy.SelfHealBlocked(
+		ctx,
+		a.PaneID,
+		conversation,
+		agy.NewHookStatusReport(report.conversation, report.event, report.settled, report.invocationSteps, report.at),
+		since,
+		func(ctx context.Context, conv string) bool {
+			return agySummaryIdle(ctx, n.agyRootKnownFor(conv), conv)
+		},
+		n.dialogScreen,
+		func() bool {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			return n.agyReports[a.PaneID] == report && n.agyReportedLocked(a) == conversation
+		},
+	)
 }
 
 func agySummaryIdle(ctx context.Context, root, conversation string) bool {
 	status, notIdle, err := agySummaryStatusFn(ctx, root, conversation)
-	return err == nil && !notIdle && (status == "CASCADE_RUN_STATUS_IDLE" || status == "IDLE" || status == "DONE")
+	return agy.SummaryStatusIdle(status, notIdle, err)
 }
 
 func readAgySummaryStatus(ctx context.Context, root, conversation string) (string, bool, error) {
-	sqlite, err := codexSQLiteProgram()
-	if err != nil {
-		return "", true, err
-	}
-	query := "SELECT status, not_fully_idle FROM conversation_summaries WHERE conversation_id = '" +
-		strings.ReplaceAll(conversation, "'", "''") + "'"
-	out, err := exec.CommandContext(ctx, sqlite, "-readonly", "-bail", "-json", "-cmd", ".timeout 100",
-		filepath.Join(root, "conversation_summaries.db"), query).Output()
-	var rows []struct {
-		Status       string `json:"status"`
-		NotFullyIdle *int   `json:"not_fully_idle"`
-	}
-	if err != nil {
-		return "", true, err
-	}
-	if err = json.Unmarshal(out, &rows); err != nil || len(rows) != 1 || rows[0].NotFullyIdle == nil {
-		return "", true, err
-	}
-	return rows[0].Status, *rows[0].NotFullyIdle != 0, nil
+	return agy.ReadSummaryStatus(ctx, codexSQLiteProgram, root, conversation)
 }

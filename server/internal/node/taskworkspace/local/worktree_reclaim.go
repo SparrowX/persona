@@ -18,14 +18,14 @@ const taskBranchPrefix = "task/"
 
 // The refusals of worktree.reclaim; not_our_worktree and reclaim_branch never change for the folder, the others may.
 const (
-	ReclaimNotOurs     = "not_our_worktree"
-	ReclaimBranch      = "reclaim_branch"
-	ReclaimDirty       = "reclaim_dirty"
-	ReclaimOperation   = "reclaim_operation"
-	ReclaimLocked      = "reclaim_locked"
-	ReclaimUnpushed    = "reclaim_unpushed"
-	ReclaimInUse       = "reclaim_in_use"
-	ReclaimBusyProcess = "reclaim_busy_process"
+	reclaimNotOurs     = "not_our_worktree"
+	reclaimBranch      = "reclaim_branch"
+	reclaimDirty       = "reclaim_dirty"
+	reclaimOperation   = "reclaim_operation"
+	reclaimLocked      = "reclaim_locked"
+	reclaimUnpushed    = "reclaim_unpushed"
+	reclaimInUse       = "reclaim_in_use"
+	reclaimBusyProcess = "reclaim_busy_process"
 	reclaimFailed      = "reclaim_failed"
 )
 
@@ -45,37 +45,37 @@ func (n *Service) reclaimWorktree(ctx context.Context, path, branch string) (pro
 	p := proto.ExpandHome(strings.TrimSpace(path), n.home)
 	branch = strings.TrimSpace(branch)
 	if p == "" || !filepath.IsAbs(p) {
-		return res, worktreeRefusal(ReclaimNotOurs, "this folder is not a worktree Persona made", refusalData{})
+		return res, worktreeRefusal(reclaimNotOurs, "this folder is not a worktree Persona made", refusalData{})
 	}
 	if err := n.GuardBackendDeletion(p); err != nil {
 		return res, err
 	}
 	if !strings.HasPrefix(branch, taskBranchPrefix) || len(branch) == len(taskBranchPrefix) {
-		return res, worktreeRefusal(ReclaimBranch, "only a task's own branch (task/…) is reclaimed", refusalData{Branch: &branch})
+		return res, worktreeRefusal(reclaimBranch, "only a task's own branch (task/…) is reclaimed", refusalData{Branch: &branch})
 	}
 	st, err := n.host.LocalStatus(ctx, p)
 	if err != nil {
 		return res, worktreeRefusal(reclaimFailed, err.Error(), refusalData{})
 	}
 	if !st.Worktree || !st.Ours || st.Root == "" || realPath(filepath.Clean(p)) != realPath(st.Path) {
-		return res, worktreeRefusal(ReclaimNotOurs, "this folder is not a worktree Persona made", refusalData{})
+		return res, worktreeRefusal(reclaimNotOurs, "this folder is not a worktree Persona made", refusalData{})
 	}
 	if st.Branch != branch {
-		return res, worktreeRefusal(ReclaimBranch, "the worktree is on another branch", refusalData{Branch: &st.Branch, Want: branch})
+		return res, worktreeRefusal(reclaimBranch, "the worktree is on another branch", refusalData{Branch: &st.Branch, Want: branch})
 	}
 	res.Path, res.Branch = st.Path, st.Branch
 	common, err := AbsGit(ctx, st.Path, "--git-common-dir")
 	if err != nil || managedworkspace.NoLinks(st.Path) != nil || managedworkspace.CheckRegistration(ctx, st.Path, common, false) != "" {
-		return res, worktreeRefusal(ReclaimNotOurs, "the worktree registration could not be verified", refusalData{})
+		return res, worktreeRefusal(reclaimNotOurs, "the worktree registration could not be verified", refusalData{})
 	}
 	if code := managedworkspace.ReclaimProblem(ctx, st.Path, common); code != "" {
 		switch code {
 		case "git_operation_in_progress":
-			return res, worktreeRefusal(ReclaimOperation, "a git operation is under way in the worktree", refusalData{})
+			return res, worktreeRefusal(reclaimOperation, "a git operation is under way in the worktree", refusalData{})
 		case "worktree_locked":
-			return res, worktreeRefusal(ReclaimLocked, "the worktree is locked", refusalData{})
+			return res, worktreeRefusal(reclaimLocked, "the worktree is locked", refusalData{})
 		case "worktree_dirty", "worktree_ignored_files", "worktree_index_unverified":
-			return res, worktreeRefusal(ReclaimDirty, "the worktree has changes or local files", refusalData{})
+			return res, worktreeRefusal(reclaimDirty, "the worktree has changes or local files", refusalData{})
 		default:
 			return res, worktreeRefusal(reclaimFailed, "the worktree could not be inspected", refusalData{})
 		}
@@ -86,17 +86,17 @@ func (n *Service) reclaimWorktree(ctx context.Context, path, branch string) (pro
 	}
 	listing, err := GitTimed(ctx, common, time.Minute, "ls-remote", "--heads", "--", "origin")
 	if err != nil || managedworkspace.VerifyUpstreamHead(ctx, common, head, listing, nil) != "" {
-		return res, worktreeRefusal(ReclaimUnpushed, "the worktree commit could not be verified on origin", refusalData{})
+		return res, worktreeRefusal(reclaimUnpushed, "the worktree commit could not be verified on origin", refusalData{})
 	}
 	if n.agentRunsIn(st.Path) {
-		return res, worktreeRefusal(ReclaimInUse, "an agent still runs in this worktree", refusalData{})
+		return res, worktreeRefusal(reclaimInUse, "an agent still runs in this worktree", refusalData{})
 	}
 	if busy, err := n.host.ProcessBusy(ctx, st.Path); err != nil || busy {
 		var data refusalData
 		if err != nil {
 			data.Error = err.Error()
 		}
-		return res, worktreeRefusal(ReclaimBusyProcess, "a process still works in this worktree, or the node could not tell", data)
+		return res, worktreeRefusal(reclaimBusyProcess, "a process still works in this worktree, or the node could not tell", data)
 	}
 	removed, err := n.host.RemoveWorktree(ctx, st.Path)
 	if err != nil {

@@ -248,7 +248,7 @@ func TestAgyProxyChangeDebounce(t *testing.T) {
 			{other, false}, {"proxy-c", false}, {other, false},
 			{other, true}, {other, true}, {initial, false}, {other, false}, {other, true},
 		} {
-			if got := change.see(initial, probe.sig); got != probe.want {
+			if got := change.See(initial, probe.sig); got != probe.want {
 				t.Fatalf("initial %q, probe %q: confirmed = %v, want %v", initial, probe.sig, got, probe.want)
 			}
 		}

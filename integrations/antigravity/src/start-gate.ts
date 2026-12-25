@@ -3,13 +3,13 @@ import { availableParallelism as osAvailableParallelism, cpus as osCpus, freemem
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 
-export const SHARED_ACP_MIN = 1;
-export const SHARED_ACP_MAX = 64;
-export const SHARED_ACP_FALLBACK = 4;
-export const SHARED_ACP_BYTES_PER_WORKER = 2 * 1024 * 1024 * 1024;
+const SHARED_ACP_MIN = 1;
+const SHARED_ACP_MAX = 64;
+const SHARED_ACP_FALLBACK = 4;
+const SHARED_ACP_BYTES_PER_WORKER = 2 * 1024 * 1024 * 1024;
 // SHARED_ACP_WORKERS_PER_CORE bounds the default cap by CPU as well as memory (#23413): a worker mostly waits on the
 // model, so two per core keep a computer with plenty of memory and few cores responsive.
-export const SHARED_ACP_WORKERS_PER_CORE = 2;
+const SHARED_ACP_WORKERS_PER_CORE = 2;
 export const DEFAULT_COLD_START_GATE_MS = 3_000;
 export const MAX_COLD_START_GATE_MS = 15_000;
 export const DEFAULT_SHARED_ADMISSION_WAIT_MS = 5_000;
@@ -253,38 +253,7 @@ function abortErrorOf(signal: AbortSignal): unknown {
 
 // This is a courtesy window, not an inter-process lock. Never extend the deadline
 // when activity changes: a new user message must eventually start even if busy.
-export async function waitForColdStart({
-  busy,
-  signal,
-  log = () => {},
-  maxMs = DEFAULT_COLD_START_GATE_MS,
-  pollMs = 250,
-}: WaitForColdStartOptions): Promise<ColdStartOutcome> {
-  if (!(maxMs > 0)) {
-    signal?.throwIfAborted?.();
-    return "skipped";
-  }
-  const deadline = performance.now() + maxMs;
-  let waiting = false;
-  let lastSource = "";
-  let curBusy: ColdStartBusyResult = false;
-  while (!signal?.aborted && performance.now() < deadline && (curBusy = busy())) {
-    lastSource = busySourceOf(curBusy) || lastSource;
-    if (!waiting) {
-      waiting = true;
-      log(JSON.stringify({ event: "agy_cold_start_gate", outcome: "waiting", maxMs, ...(lastSource ? { source: lastSource } : {}) }));
-    }
-    await delay(Math.min(pollMs, Math.max(0, deadline - performance.now())), undefined, signal ? { signal } : undefined);
-  }
-  signal?.throwIfAborted?.();
-  if (!waiting) return "idle";
-  const finalBusy = performance.now() >= deadline ? busy() : false;
-  const outcome: ColdStartOutcome = finalBusy ? "timeout" : "idle";
-  const outSource = outcome === "timeout" ? busySourceOf(finalBusy) || lastSource : "";
-  log(JSON.stringify({ event: "agy_cold_start_gate", outcome, ...(outSource ? { source: outSource } : {}) }));
-  return outcome;
-}
-
+//
 // Coalesces concurrent cold starts onto one single-flight courtesy window and backs off repeated
 // full-window waits while sustained long-running work remains active until an idle check clears it.
 export function createColdStartGate({

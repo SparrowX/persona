@@ -8,8 +8,7 @@ import (
 
 // Node.handle's methods decode their request into a struct of their own (#8089). Each case decodes one request sample
 // two ways: into the struct the method has now, and into the fields as the shared parameter struct declared them before
-// (the tags copied here, so a changed tag fails). The two must give the same values. The samples carry fields of other
-// methods, which both ignore.
+// (the tags copied here, so a changed tag fails). Both must ignore unrelated fields and give the same values.
 func TestTypedHandleParamsDecodeAsTheSharedStructDid(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -149,7 +148,7 @@ func TestTypedHandleParamsDecodeAsTheSharedStructDid(t *testing.T) {
 		},
 		{
 			name:   methodWorktreeCreate,
-			sample: `{"composer":false,"kind":"herdr","workspace_id":"w1","cwd":"/repo","branch":"feat","path":"/wt","parent_workspace_id":"w0","auto_name":true,"for_agent":true,"open_workspace":false,"locale":"en"}`,
+			sample: `{"composer":false,"kind":"herdr","workspace_id":"w1","cwd":"/repo","branch":"feat","path":"/wt","parent_workspace_id":"w0","auto_name":true,"for_agent":true,"open_workspace":false,"workspace_key":"checkout-1","locale":"en"}`,
 			legacy: &struct {
 				Composer          bool   `json:"composer"`
 				Kind              string `json:"kind"`
@@ -161,10 +160,13 @@ func TestTypedHandleParamsDecodeAsTheSharedStructDid(t *testing.T) {
 				AutoName          bool   `json:"auto_name"`
 				ForAgent          bool   `json:"for_agent"` // added after the split (#10624)
 				OpenWorkspace     *bool  `json:"open_workspace"`
+				WorkspaceKey      string `json:"workspace_key"`
 			}{},
 			typed: &worktreeCreateParams{},
 			same: func(l, n any) bool {
-				return reflect.DeepEqual(reflect.ValueOf(l).Elem().Convert(reflect.TypeOf(worktreeCreateParams{})).Interface(), *n.(*worktreeCreateParams))
+				old, oldErr := json.Marshal(l)
+				current, newErr := json.Marshal(n)
+				return oldErr == nil && newErr == nil && string(old) == string(current)
 			},
 		},
 		{

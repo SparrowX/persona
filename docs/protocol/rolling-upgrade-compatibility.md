@@ -149,6 +149,15 @@ read wins over that older response. Keep this compatibility path while older man
 
 The baseline `/api/v1/…` entry points, ordinary WebSocket `type` values and node/manager RPC methods are not renamed wholesale because of the product-name switch; new business capabilities still follow their own negotiation rules. The protocol version was not raised by this compatibility layer. Native identities such as registered Bundle IDs and system controls/Intents are recorded by the previous tracker's #6152 and the previous tracker's #6192; this checklist does not substitute server tests for their system-upgrade evidence.
 
+### Local launchers (#4406)
+
+A managed launcher with `local: true` is the computer's own CLI: no gateway, no key (`docs/integrations/launchers.md` "This computer's CLI").
+
+- **Old node, new manager.** A node that does not announce `local_launchers_v1` would ignore `local` and start the entry as a gateway launcher with no gateway, so the manager never sends it one and refuses its uses there with `node_outdated`. Nor is the computer's shell launcher of the same name run in its place.
+- **New node, old manager.** An old manager sends no `local`; nothing changes.
+- **Old clients.** They send neither `local` nor `program` when they edit a launcher, so both are kept.
+- **Going back to an older manager.** It does not know `local` and would treat the record as a gateway launcher. Delete local registrations first.
+
 ### Unified integrations and channel settings
 
 [#22476](https://github.com/nwverse/persona/issues/22476) graduates Server and Web and retires the four legacy Web
@@ -417,6 +426,19 @@ Registration and historical recognition are separate: transcript readers, task c
 continue accepting `mcp__persona__*` and `mcp__jarvis__*` forever. Extension namespaces and their permission rules are
 unchanged. Guest allow lists remain restricted to their configured tools; namespace selection grants no extra tools.
 
+### Rewinds stored with the session (#40310)
+
+The session-state row gains `pending_rewind_anchor`, `pending_rewind_cut_uuid`, `pending_rewind_reset`, `pending_rewind_cut`, `rewind_cuts`
+and `rewind_held`, kept in the session's existing settings value: no table changes. A manager that stores them answers `state.load` with
+`keeps_rewinds: true`.
+
+| Mix | What happens |
+|---|---|
+| New node, older manager | The manager drops the fields, so a restarted node would show the rewound turns again and lose the messages that wait to go in again. The node therefore does not offer `rewind_any_point`, refuses the preview, takes only the owner's own messages as a target and does not stop a running turn. A pending rewind to one's own message is still forgotten when the node restarts before the next message, as before. |
+| Older node, new manager | The manager stores the fields the node sends. An older node that knows none of them leaves them out, which clears them: it cannot apply them, and a stale rewind must not come back later. |
+| Older node (from before `report_cut`), new manager | Its answer names only the point it cut at, or nothing. The branch begins at that point, or at the one asked for, and may miss the last lines of a turn that was stopped. |
+| Manager upgraded while the node stays connected | The node asks for `state.load` on the new connection and offers `rewind_any_point` from then on; what it still holds in memory is stored with its next `state.put`. |
+
 ### Agent third-party MCP exposure rollout (#29958)
 
 The Agent MCP exposure policy is node-local: it adds no session-start field, node capability or hub feature, so an old hub with a new Node and a new hub with an old Node keep their existing RPC contract. A new Node enforces the configured policy only on native Claude Code terminal starts. An old Node ignores the policy file and continues inheriting user/project MCP registrations; a new Node talking to an old hub still protects a newly started session because the decision needs no hub data.
@@ -609,6 +631,18 @@ public client API or the Inbox/guest policy.
 | Older manager, new node | Both fields are absent, so the node retains the legacy `AppMode` / in-memory / transcript precedence and built-in `bypassPermissions` fallback. |
 | Non-Claude launcher | The manager omits the resume default and the node keeps legacy `AppMode` / in-memory / transcript precedence, even when the declared mode list contains that default. An explicit generic `permission_mode` follows its existing path. |
 | Legacy Claude state without `app_mode_explicit` | Its `AppMode` is treated as inherited when a current manager supplies a default. An explicit choice made after the upgrade persists with the marker and wins thereafter. |
+
+### Unified four-tier permission configuration (`permission_tier`, #41305 / #41534)
+
+`permission_tier` (`default` | `acceptEdits` | `auto` | `bypassPermissions`) and `permission_tier_explicit` (`bool`, omitted when false) are additive fields on `GET`/`PUT`/`PATCH /api/v1/assistant` (with `permission_tier` also projected on `GET /api/v1/model-config` once configured), backed by the single policy authority in `server/internal/assistant/dispatchcap/tier_policy.go` and `persona_settings` key `assistant.permission_tier`. All existing fields (`default_permission_mode`, `orchestration_policy`, `confirm_autonomous`, `auto_approve_reversible_settings`, `park_watch_auto_approve`, `cursor_default_permission_mode`, `agent.new`, per-purpose and per-role `permission_mode`) remain accepted and projected for backward compatibility.
+
+| Pair or state | What happens |
+| --- | --- |
+| New manager, new Web | Settings → Permissions renders the single four-tier permission selector (with owner confirmation modal for Full access) and hides duplicate purpose/role/reversible switches; unconfigured fresh installs allow explicitly saving any tier (including `default`) so Agent and Cursor defaults immediately align; Settings → Automation links legacy `#orchestration-policy` and `#park-watch-auto-approve` rows to Permissions; Cursor launcher detail reflects the global tier (`acceptEdits` supported natively, `auto` falls back safely to `default`). |
+| New manager, older client (Web, iOS, Android, HarmonyOS) | Older clients ignore `permission_tier` and keep reading/writing `default_permission_mode`, `orchestration_policy`, `auto_approve_reversible_settings`, `park_watch_auto_approve`, and `cursor_default_permission_mode`. Legacy values (`plan`, `guided`, `model_led`) normalize safely to `default` without silent escalation; `acceptEdits` maps 1:1 to `acceptEdits`; a legacy downgrade to `guided` keeps `permission_tier` and persisted fields in sync; once an explicit `permission_tier` is saved, escalating to `bypassPermissions` requires `confirm_autonomous: true`. |
+| Older manager, new Web | `permission_tier` is absent on responses, so the new Web falls back cleanly to its existing legacy controls without breaking older managers. |
+| New manager, older node | Nodes still receive standard `permission_mode`, `default_permission_mode`, `inbox_permission_mode`, and `node.configure` (`cursor_default_permission_mode`), mapped deterministically via `dispatchcap.MapTierForAgent`. No node protocol floor change is required. |
+| Manager rollback | Writing `permission_tier` (or transitioning an active explicit tier through a legacy write) keeps `default_permission_mode`, `orchestration_policy`, `auto_approve_reversible_settings`, and `park_watch_auto_approve` persisted in sync, so rolling back to an older manager preserves the owner's chosen posture. |
 
 ### Node connection lanes (#10660)
 

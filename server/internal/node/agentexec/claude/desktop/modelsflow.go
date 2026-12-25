@@ -81,7 +81,7 @@ func (f *DesktopModelsFlow) ProfileModels(ctx context.Context, cfg AppConfig) []
 	if models := f.QueryGatewayModels(ctx, cfg); len(models) > 0 {
 		return models
 	}
-	return StaticProfileModels(cfg)
+	return staticProfileModels(cfg)
 }
 
 // QueryGatewayModels asks the profile's inference gateway for /v1/models and
@@ -118,7 +118,7 @@ func (f *DesktopModelsFlow) QueryGatewayModels(ctx context.Context, cfg AppConfi
 		f.port.Logf("launcher %s: desktop gateway model list answered %d", DesktopLauncherName, resp.StatusCode)
 		return nil
 	}
-	return MapGatewayModels(io.LimitReader(resp.Body, 16<<20), cfg)
+	return mapGatewayModels(io.LimitReader(resp.Body, 16<<20), cfg)
 }
 
 // ListCLIModels asks the desktop CLI (or PATH claude) for its model list via a

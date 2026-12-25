@@ -301,20 +301,20 @@ func TestRepoAdapterHelperProcess(t *testing.T) {
 	if mode == "hold-child" {
 		conn, err := net.Dial("tcp", arg)
 		if err != nil {
-			os.Exit(2)
+			exitNodeTest(2)
 		}
 		_, _ = io.Copy(io.Discard, conn)
 		_ = conn.Close()
-		os.Exit(0)
+		exitNodeTest(0)
 	}
 	if mode == "reply" && (len(os.Args) != 6 || os.WriteFile(os.Args[5], nil, 0o600) != nil) {
-		os.Exit(2)
+		exitNodeTest(2)
 	}
 	var request repositorywire.AdapterCommandRequest
 	d := json.NewDecoder(os.Stdin)
 	d.DisallowUnknownFields()
 	if d.Decode(&request) != nil || request.Version != 1 {
-		os.Exit(2)
+		exitNodeTest(2)
 	}
 	switch mode {
 	case "hold":
@@ -323,15 +323,15 @@ func TestRepoAdapterHelperProcess(t *testing.T) {
 		raw, err := os.ReadFile(arg)
 		var exchange repoAdapterTestExchange
 		if err != nil || json.Unmarshal(raw, &exchange) != nil || exchange.Op != request.Op || !bytes.Equal(exchange.Params, request.Params) {
-			os.Exit(2)
+			exitNodeTest(2)
 		}
 		// Stderr is diagnostics, including when it exceeds the retained limit.
 		_, _ = io.WriteString(os.Stderr, strings.Repeat("x", 9<<10))
 		_, _ = io.WriteString(os.Stdout, exchange.Reply)
 	default:
-		os.Exit(2)
+		exitNodeTest(2)
 	}
-	os.Exit(0)
+	exitNodeTest(0)
 }
 
 func repoAdapterTestHome(t *testing.T) string {

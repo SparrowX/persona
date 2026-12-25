@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // Egress is how a connector reaches the services it reads: Proxy, when set, is an http://, https://, socks5:// or
@@ -29,7 +31,7 @@ func (e Egress) HTTPClient(timeout time.Duration) (*http.Client, error) {
 	if u != nil {
 		t.Proxy = http.ProxyURL(u)
 	}
-	return &http.Client{Timeout: timeout, Transport: t}, nil
+	return ext.NewSafeHTTPClient(timeout, ext.WithTransport(t)), nil
 }
 
 // ParseProxy reads a proxy URL of one of proxySchemes; "" (or blanks) is none (nil). Errors never show a password.

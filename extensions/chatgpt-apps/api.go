@@ -67,7 +67,7 @@ func (a *App) send(ctx context.Context, method, target string, payload []byte) (
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("originator", originator)
 		req.Header.Set("User-Agent", userAgent)
-		resp, err := a.http.Do(req)
+		resp, err := a.authHTTP().Do(req)
 		if err != nil {
 			log.Printf("%s %s: %v", method, pathOnly(target), errors.Unwrap(err))
 			return nil, "", fmt.Errorf("could not reach ChatGPT (%s %s); try again later", method, pathOnly(target))

@@ -245,7 +245,7 @@ func (h *Hub) registerAndReplay(r *http.Request, c *client, hello wsHello) bool 
 	} else {
 		h.helloLocked(c, hello, stream, after, resuming)
 	}
-	c.bootstrap.publish(c.out, false)
+	c.bootstrap.Publish(c.out, false)
 	return true
 }
 

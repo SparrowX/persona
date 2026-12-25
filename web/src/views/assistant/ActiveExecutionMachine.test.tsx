@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { prepareConversationSwitch } from "../../lib/conversation-switch";
 import { conversationPage } from "../../lib/conversation-page";
+import { setSidebarRowDisplayOption } from "../../lib/sidebar-display";
 import { getState, reset } from "../../lib/store";
 import type { Machine, Session } from "../../lib/types";
 import { Header } from "../shell/chat/ChatView";
@@ -87,7 +88,7 @@ afterEach(() => {
 });
 
 describe("active execution machine presentation in Web UI", () => {
-  it("displays the active execution computer in sidebar rows while keeping logical routes", () => {
+  it("displays the active execution computer in sidebar rows once its badge is turned on, while keeping logical routes", () => {
     act(() => root.render(
       <>
         <PersonaRow active={false} go={common.go} main={switchedChat} row />
@@ -109,6 +110,10 @@ describe("active execution machine presentation in Web UI", () => {
         />
       </>,
     ));
+
+    // Hidden by default on the web (#40229); Display options turns it on.
+    expect(host.querySelector("[data-execution-machine]")).toBeNull();
+    act(() => setSidebarRowDisplayOption("machineBadge", true));
 
     const mainRow = host.querySelector<HTMLAnchorElement>("[data-main-chat-row]")!;
     expect(mainRow.querySelector("[data-execution-machine='studio-box']")?.textContent).toBe("Studio Box");
@@ -215,6 +220,7 @@ describe("active execution machine presentation in Web UI", () => {
   });
 
   it("hides the execution badge when a migrated chat runs on the assistant home computer and omits zero updated_at dates", async () => {
+    setSidebarRowDisplayOption("machineBadge", true);
     const migratedMachines: Machine[] = [
       { id: "target-hub", name: "Target Hub Workstation", online: true },
       { id: "studio-box", name: "Studio Box Long Name", online: true },

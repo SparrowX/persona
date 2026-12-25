@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 // TestJudgingWaitsForTheLastTurnEnd: Wait returns at once with no turn end handled, and otherwise once the last of
@@ -463,4 +465,21 @@ func TestJudgingBindEndsContextsWithFence(t *testing.T) {
 	if ran {
 		t.Fatal("RunTimeout ran after Stop")
 	}
+}
+
+func TestAcceptJudgeAttempts(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		parent := context.Background()
+		for range rapid.IntRange(1, 4).Draw(t, "accepts") {
+			ctx := WithAcceptJudge(parent)
+			for i, retry := range rapid.SliceOfN(rapid.Bool(), 2, 8).Draw(t, "attempts") {
+				if allowed, again := TakeJudgeAttempt(context.WithoutCancel(ctx), retry); allowed != (i == 0) || again {
+					t.Fatalf("accept attempt %d: allowed=%v retry=%v", i, allowed, again)
+				}
+				if allowed, again := TakeJudgeAttempt(parent, retry); !allowed || again != retry {
+					t.Fatal("accept affected ordinary judge retries")
+				}
+			}
+		}
+	})
 }

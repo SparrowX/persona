@@ -19,7 +19,9 @@ var ErrReadOnly = kbwire.ErrReadOnly
 func OpenReadOnly(dir string) (*Store, error) {
 	info, err := os.Stat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return &Store{Dir: dir, readOnly: true}, nil
+		s := &Store{Dir: dir, readOnly: true}
+		s.configureCacheLimits()
+		return s, nil
 	}
 	if err != nil {
 		return nil, err
@@ -58,7 +60,9 @@ func OpenReadOnly(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{Dir: dir, readOnly: true}, nil
+	s := &Store{Dir: dir, readOnly: true}
+	s.configureCacheLimits()
+	return s, nil
 }
 
 func (s *Store) ReadOnly() bool { return s.readOnly }

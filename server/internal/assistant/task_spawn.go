@@ -118,7 +118,7 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		Title: a.Title, Prompt: a.Prompt, Machine: machine, Cwd: parent.Cwd,
 		Launcher: parent.Launcher, Model: parentDefaults.Model, Effort: parent.Effort,
 		Permission: mode, Readonly: mode == "plan", preservePermission: true, spawnedSubagent: true,
-		LauncherDefaultModel: launcherDefault}
+		LauncherDefaultModel: launcherDefault, BoundaryConstraints: s.sessionBoundaryConstraints(ctx, machine, session)}
 	if roleReadonly {
 		child.Capability = "readonly"
 	}

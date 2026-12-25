@@ -1,4 +1,4 @@
-package assistantwire
+package assistantwire_test
 
 import (
 	"bytes"
@@ -6,6 +6,11 @@ import (
 	"os"
 	"reflect"
 	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestTaskContractSamplesRoundTrip(t *testing.T) {
@@ -26,12 +31,12 @@ func TestTaskContractSamplesRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	definitions := map[string]map[string]func() any{
-		"task-core": taskCoreDefs, "task-wait": taskWaitDefs, "task-external-run": taskExternalRunDefs, "todo-view": todoViewDefs,
-	}
+	pipelines := pipelineSamples()
 	for _, sample := range fixture.Cases {
+		projected, present := pipelines[sample.Name]
+		delete(pipelines, sample.Name)
 		t.Run(sample.Name, func(t *testing.T) {
-			makeValue := definitions[sample.Schema][sample.Expected.Definition]
+			makeValue := assistantwire.TaskContractDefinitions[sample.Schema][sample.Expected.Definition]
 			if makeValue == nil {
 				t.Fatalf("unknown definition %s in %s", sample.Expected.Definition, sample.Schema)
 			}
@@ -55,13 +60,54 @@ func TestTaskContractSamplesRoundTrip(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("round trip changed the value\ngot  %s\nwant %s", out, sample.Expected.Value)
 			}
+			if present {
+				actual, err := json.Marshal(projected)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var summary any
+				if json.Unmarshal(actual, &summary) != nil || !reflect.DeepEqual(summary, want) {
+					t.Fatalf("production summary differs from the wire sample\ngot  %s\nwant %s", actual, sample.Expected.Value)
+				}
+			}
 		})
+	}
+	if len(pipelines) != 0 {
+		t.Fatalf("missing pipeline contract examples: %v", pipelines)
+	}
+}
+
+func pipelineSamples() map[string]*assistantwire.RolePipelineSummary {
+	now := time.Date(2026, 1, 12, 8, 0, 0, 0, time.UTC)
+	doc := &assistantwire.RolePipeline{
+		TodoID: "task-1", Revision: 4, UpdatedAt: now, MaxReworkRounds: 2,
+		State: assistantwire.RolePipelineNeedsUser,
+		Stages: []assistantwire.RolePipelineStage{
+			{ID: "implement", Kind: assistantwire.RoleStageImplement, Role: "@dev"},
+			{ID: "review", Kind: assistantwire.RoleStageReview, Role: "@review"},
+		},
+		Attempts: []assistantwire.RolePipelineAttempt{{
+			Kind: assistantwire.RoleReceiptBlocked, Summary: "the stage cannot run /usr/local/bin/check", At: now,
+		}},
+	}
+	facts := rolepipeline.TaskFacts{Lang: "en", SupervisorSession: "supervisor"}
+	blocked := rolepipeline.SummaryWithFacts(doc, nil, now, facts)
+	doc.State, doc.Attempts = assistantwire.RolePipelineRunning, nil
+	doc.StageSessions = []assistantwire.RolePipelineStageSession{{MachineID: "box-1", SessionID: "sess-1", At: now}}
+	doc.ReceiptNudge = &assistantwire.RolePipelineReceiptNudge{
+		MachineID: "box-1", SessionID: "sess-1", Round: 1, Count: 1, Max: 2, Attempts: 1,
+		SentAt: now, NextAt: now.Add(2 * time.Minute),
+	}
+	sessions := []proto.Session{{MachineID: "box-1", SessionID: "sess-1", State: proto.StateIdle}}
+	return map[string]*assistantwire.RolePipelineSummary{
+		"collaboration pipeline blocked":         blocked,
+		"collaboration pipeline receipt_missing": rolepipeline.SummaryWithFacts(doc, sessions, now, facts),
 	}
 }
 
 func TestTaskContractEnumsPreserveUnknownValues(t *testing.T) {
 	const future = `"new_value"`
-	for _, value := range []interface{ Valid() bool }{new(CoreTaskPhase), new(TaskWaitKind), new(TaskExternalRunStatus)} {
+	for _, value := range []interface{ Valid() bool }{new(assistantwire.CoreTaskPhase), new(assistantwire.TaskWaitKind), new(assistantwire.TaskExternalRunStatus)} {
 		if err := json.Unmarshal([]byte(future), value); err != nil {
 			t.Fatalf("decode %T: %v", value, err)
 		}

@@ -4,6 +4,8 @@ import { boardSections } from "./task-board";
 import { compareWaitAge, orderWaitGroups, waitSource, waitStart } from "./task-wait";
 import { taskWait } from "./task-wait-info";
 import { triageTodos } from "./todo-triage";
+import { taskSummaryToTodo } from "./todo-domain-wire";
+import type { TaskSummary } from "../features/tasks/types";
 import type { ParkEvidence, TaskReview } from "./supervision";
 import type { PRFacts, Todo } from "./todos";
 
@@ -285,5 +287,15 @@ describe("wait-age ordering on task surfaces", () => {
     expect(got).toHaveLength(1);
     expect(got[0].key).toBe("parked");
     expect(got[0].rows.map((row) => row.todo.id)).toEqual(["older", "newer", "unknown"]);
+  });
+  it("orders Core Task summary waiting rows by wait.since oldest first instead of degrading to ID order", () => {
+    const coreWaiting = (id: string, hoursAgo?: number): Todo => taskSummaryToTodo({
+      id, manager: "assistant", title: `Core wait ${id}`, phase: "waiting", updated_at: iso(0),
+      wait: { kind: "external", reason: "Waiting on check", ...(hoursAgo === undefined ? {} : { since: iso(hoursAgo) }) },
+    } as unknown as TaskSummary);
+    const rows = [coreWaiting("a-unknown"), coreWaiting("b-newer", 3), coreWaiting("z-oldest", 48)];
+    expect(rows.slice().sort((a, b) => compareWaitAge(a, b, now)).map((td) => td.id)).toEqual(["z-oldest", "b-newer", "a-unknown"]);
+    const ordered = orderWaitGroups(triageTodos(rows, undefined, now), now);
+    expect(ordered.sections.parked.map((group) => group.lead.id)).toEqual(["z-oldest", "b-newer", "a-unknown"]);
   });
 });

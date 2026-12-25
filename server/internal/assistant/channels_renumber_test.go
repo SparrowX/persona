@@ -363,7 +363,7 @@ func TestChannelRunAnchorsToCommittedToSeqDuringActiveAgyTurn(t *testing.T) {
 	}
 }
 
-// Progress tracking (locateRun + noteRunItems) and recall (runMessageIn) also recover when a renumbered message
+// Progress tracking (locateRun + noteRunItems) and recall (MessageIn) also recover when a renumbered message
 // lands at seq <= r.Base.
 func TestChannelRunLocateAndRecallAfterSeqRenumber(t *testing.T) {
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
@@ -407,8 +407,8 @@ func TestChannelRunLocateAndRecallAfterSeqRenumber(t *testing.T) {
 	}
 
 	// Recall must also detect that the message is already in the renumbered conversation even if prog.from was 0.
-	if !s.runMessageIn(context.Background(), r) {
-		t.Fatal("runMessageIn returned false for a message located at seq <= r.Base after history change")
+	if !s.transcript(r).MessageIn(context.Background(), r, &s.chans.mu) {
+		t.Fatal("MessageIn returned false for a message located at seq <= r.Base after history change")
 	}
 }
 
@@ -509,7 +509,7 @@ func TestReadTurnRecoversSwitchedLogicalAgyRenumber(t *testing.T) {
 		proto.Session{SessionID: "target-chat", Assistant: true, Agent: "agy", Rev: 102},
 	)
 
-	rd, err := x.s.readTurn(ctx, run)
+	rd, err := x.s.transcript(run).ReadTurn(ctx, run)
 	if err != nil || !rd.Found || !rd.Rescanned || rd.Answer != "The return ferry leaves at five." || rd.Last != 13 {
 		t.Fatalf("logical renumbered ReadTurn: %+v err=%v", rd, err)
 	}

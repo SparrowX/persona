@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -91,32 +92,36 @@ func (f *File) Set(b Budget) error {
 	if b.Limit <= 0 {
 		return ErrInvalidLimit
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.updateLocked(func(st *State) {
+	return f.update(func(st *State) bool {
 		for i := range st.Budgets {
 			if st.Budgets[i].ID() == b.ID() {
 				st.Budgets[i] = b
-				return
+				return true
 			}
 		}
 		st.Budgets = append(st.Budgets, b)
+		return true
 	})
 }
 
 // Delete removes the budget for a model and span. Model "" is the global one.
 func (f *File) Delete(span, model string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.updateLocked(func(st *State) {
-		out := st.Budgets[:0]
-		for _, b := range st.Budgets {
-			if b.Span != span || b.Model != model {
-				out = append(out, b)
-			}
-		}
-		st.Budgets = out
+	_, err := f.DeleteIfPresent(span, model)
+	return err
+}
+
+// DeleteIfPresent reports whether a matching budget was removed and the change was saved.
+func (f *File) DeleteIfPresent(span, model string) (bool, error) {
+	var deleted bool
+	err := f.update(func(st *State) bool {
+		before := len(st.Budgets)
+		st.Budgets = slices.DeleteFunc(st.Budgets, func(b Budget) bool {
+			return b.Span == span && b.Model == model
+		})
+		deleted = len(st.Budgets) != before
+		return deleted
 	})
+	return deleted && err == nil, err
 }
 
 // List returns the budgets.
@@ -175,22 +180,28 @@ func (f *File) Alerts(st *store.State, now time.Time, loc *time.Location) ([]Not
 
 // AlertsForLocale is like Alerts, formatted for the given locale (English when locale starts with "en", Chinese otherwise).
 func (f *File) AlertsForLocale(st *store.State, now time.Time, loc *time.Location, locale string) ([]Notice, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	en := isEnglish(locale)
-	stt, err := f.loadLocked()
+	var fresh []Notice
+	err := f.update(func(s *State) bool {
+		fresh = s.takeAlerts(st, now, loc, isEnglish(locale))
+		return len(fresh) != 0
+	})
 	if err != nil {
 		return nil, err
 	}
+	return fresh, nil
+}
+
+// takeAlerts selects and records notices against the same snapshot of budgets and sent alerts.
+func (s *State) takeAlerts(st *store.State, now time.Time, loc *time.Location, en bool) []Notice {
 	today := now.In(loc).Format("2006-01-02")
 	sent := map[string]bool{}
-	for _, a := range stt.Sent {
+	for _, a := range s.Sent {
 		if a.Date == today {
 			sent[a.Key] = true
 		}
 	}
 	var fresh []Notice
-	for _, b := range stt.Budgets {
+	for _, b := range s.Budgets {
 		if b.Limit <= 0 {
 			continue
 		}
@@ -213,21 +224,19 @@ func (f *File) AlertsForLocale(st *store.State, now time.Time, loc *time.Locatio
 	}
 	fresh = append(fresh, spikes(st, now, loc, sent, en)...)
 	if len(fresh) == 0 {
-		return nil, nil
+		return nil
 	}
-	err = f.updateLocked(func(s *State) {
-		kept := s.Sent[:0]
-		for _, a := range s.Sent {
-			if a.Date == today {
-				kept = append(kept, a)
-			}
+	kept := s.Sent[:0]
+	for _, a := range s.Sent {
+		if a.Date == today {
+			kept = append(kept, a)
 		}
-		for _, n := range fresh {
-			kept = append(kept, Alert{Key: n.Key, Date: today})
-		}
-		s.Sent = kept
-	})
-	return fresh, err
+	}
+	for _, n := range fresh {
+		kept = append(kept, Alert{Key: n.Key, Date: today})
+	}
+	s.Sent = kept
+	return fresh
 }
 
 // spikes reports a model whose current hour exceeds SpikeTimes times its mean of the same hour over the past seven
@@ -273,7 +282,7 @@ func spikes(st *store.State, now time.Time, loc *time.Location, sent map[string]
 			continue
 		}
 		mean := float64(a.sum) / float64(len(a.days))
-		if mean <= 0 || float64(now) < SpikeTimes*mean || now < SpikeMin {
+		if mean <= 0 || float64(now) <= SpikeTimes*mean || now < SpikeMin {
 			continue
 		}
 		key := "spike:" + model
@@ -407,13 +416,20 @@ func comma(n int64) string {
 	return string(out)
 }
 
-// updateLocked reads the state, changes it and writes it back. Caller holds f.mu.
-func (f *File) updateLocked(fn func(*State)) error {
-	st, err := f.loadLocked()
+// update holds the directory lock from the initial read through the atomic rename.
+// The assistant and the extension open separate handles, each with its own mutex.
+func (f *File) update(change func(*State) bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	unlock, err := store.LockDir(f.dir)
 	if err != nil {
 		return err
 	}
-	fn(st)
+	defer unlock()
+	st, err := f.loadLocked()
+	if err != nil || !change(st) {
+		return err
+	}
 	return f.saveLocked(st)
 }
 

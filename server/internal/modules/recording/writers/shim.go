@@ -62,6 +62,9 @@ type engine struct {
 	// minutesCall and minutesPart are the runes of transcript one minutes call and one part read (tests); 0:
 	// minutesOneCall and minutesChunk.
 	minutesCall, minutesPart int
+	// backfill bounds and paces historical calendar-link backfill writes per matchRecordings round (tests may
+	// override; zero uses recordingwire defaults).
+	backfill recordingwire.BackfillPacer
 }
 
 // store is the knowledge base's store as the writers see it: the port, the store's locks under their names, and the

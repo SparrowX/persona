@@ -2,6 +2,7 @@ package node
 
 import (
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -36,7 +37,7 @@ func linkHostChildren(list []proto.Session, agents map[string]host.Agent) {
 	}
 	for i := range list {
 		s := &list[i]
-		if s.PaneID == "" || s.ParentAgentID() != "" || loopsBack(s.PaneID, parent) {
+		if s.PaneID == "" || s.ParentAgentID() != "" || desktop.LoopsBack(s.PaneID, parent) {
 			continue
 		}
 		seen := map[string]bool{s.PaneID: true}

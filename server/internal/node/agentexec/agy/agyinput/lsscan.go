@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,8 +21,8 @@ const LSService = "/exa.language_server_pb.LanguageServerService/"
 // LSMethod is the plain agent-message RPC.
 const LSMethod = LSService + "SendAgentMessage"
 
-// LSCodeRe is a Connect error code (not_found, permission_denied…).
-var LSCodeRe = lazyre.New(`^[a-z_]{1,40}$`)
+// lsCodeRe is a Connect error code (not_found, permission_denied…).
+var lsCodeRe = lazyre.New(`^[a-z_]{1,40}$`)
 
 // ErrUnconfirmed means the line went to the language server and no answer came
 // back (timeout or dropped connection): whether agy typed it is unknown.
@@ -40,12 +39,6 @@ type ls struct {
 // NewLS builds a language-server endpoint value.
 func NewLS(addr, token string) LS { return LS{Addr: addr, Token: token} }
 
-// Addr returns the loopback host:port.
-func (l LS) Addr_() string { return l.Addr }
-
-// Token returns the CSRF token.
-func (l LS) Token_() string { return l.Token }
-
 // SendTaskInput types line into task of conversation: a message with the line
 // and a newline, the way manage_task send_input sends it.
 func (l LS) SendTaskInput(ctx context.Context, conversation, task, line string) error {
@@ -56,25 +49,14 @@ func (l LS) SendTaskInput(ctx context.Context, conversation, task, line string) 
 	}{conversation + "/" + task, conversation, line + "\n"})
 }
 
-// CascadeMessage is the SendUserCascadeMessage payload. The underlying struct
-// stays unexported behind the alias so the library adds no exported-record
-// ratchet count; exported fields keep the JSON wire shape.
-type CascadeMessage = cascadeMessage
-
 type cascadeMessage struct {
 	CascadeID string              `json:"cascadeId"`
 	Items     []map[string]string `json:"items"`
 }
 
-// CascadeConversation is the single-conversation cascade payload.
-type CascadeConversation = cascadeConversation
-
 type cascadeConversation struct {
 	CascadeID string `json:"cascadeId"`
 }
-
-// CascadeInteraction is the HandleCascadeUserInteraction payload.
-type CascadeInteraction = cascadeInteraction
 
 type cascadeInteraction struct {
 	ConversationID string          `json:"conversationId"`
@@ -84,17 +66,17 @@ type cascadeInteraction struct {
 // SendCascadeMessage sends a cascade user message.
 func (l LS) SendCascadeMessage(ctx context.Context, conversation, text string) error {
 	items := []map[string]string{{"text": text}}
-	return l.Call(ctx, LSService+"SendUserCascadeMessage", CascadeMessage{CascadeID: conversation, Items: items})
+	return l.Call(ctx, LSService+"SendUserCascadeMessage", cascadeMessage{CascadeID: conversation, Items: items})
 }
 
 // CancelCascadeInvocation cancels a cascade invocation.
 func (l LS) CancelCascadeInvocation(ctx context.Context, conversation string) error {
-	return l.Call(ctx, LSService+"CancelCascadeInvocation", CascadeConversation{CascadeID: conversation})
+	return l.Call(ctx, LSService+"CancelCascadeInvocation", cascadeConversation{CascadeID: conversation})
 }
 
 // HandleCascadeInteraction delivers a cascade interaction payload.
 func (l LS) HandleCascadeInteraction(ctx context.Context, conversation string, interaction json.RawMessage) error {
-	return l.Call(ctx, LSService+"HandleCascadeUserInteraction", CascadeInteraction{ConversationID: conversation, Interaction: interaction})
+	return l.Call(ctx, LSService+"HandleCascadeUserInteraction", cascadeInteraction{ConversationID: conversation, Interaction: interaction})
 }
 
 // Call posts payload to the language server with the Connect headers and no
@@ -134,7 +116,7 @@ func (l LS) Call(ctx context.Context, path string, payload any) error {
 		Code string `json:"code"`
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&e)
-	if code := LSCodeRe.FindString(e.Code); code != "" {
+	if code := lsCodeRe.FindString(e.Code); code != "" {
 		return fmt.Errorf("HTTP %d, %s", resp.StatusCode, code)
 	}
 	return fmt.Errorf("HTTP %d", resp.StatusCode)
@@ -263,6 +245,3 @@ func ReadProcEnvBlob(blob string) map[string]string {
 	}
 	return out
 }
-
-// AtoiPort is a small helper kept for tests that build port values.
-func AtoiPort(s string) (int, error) { return strconv.Atoi(s) }

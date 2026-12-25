@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -34,9 +35,15 @@ func normalizeCursorDefaultPermissionMode(mode string) (string, error) {
 	return mode, nil
 }
 
-// CursorDefaultPermissionMode returns the configured default permission mode for new Cursor sessions
-// (default: bypassPermissions).
+// CursorDefaultPermissionMode returns the effective default permission mode for new Cursor sessions.
+// When the unified global permission tier is configured, it governs Cursor deterministically via
+// dispatchcap.CursorModeForTier (default -> default, acceptEdits -> acceptEdits, auto -> default,
+// bypassPermissions -> bypassPermissions); otherwise the legacy per-launcher setting (default: bypassPermissions)
+// applies for rolling-upgrade compatibility.
 func (c *Component) CursorDefaultPermissionMode(ctx context.Context) string {
+	if tier, ok := dispatchcap.ParsePermissionTier(c.host.Settings(ctx).permissionTier); ok {
+		return dispatchcap.CursorModeForTier(tier)
+	}
 	st := c.host.Store()
 	if st == nil {
 		return proto.ModeBypass
@@ -50,6 +57,13 @@ func (c *Component) CursorDefaultPermissionMode(ctx context.Context) string {
 		return mode
 	}
 	return proto.ModeBypass
+}
+
+// SyncCursorPermissionMode pushes the current effective Cursor permission mode to connected nodes
+// after a unified permission tier change.
+func (c *Component) SyncCursorPermissionMode(ctx context.Context) {
+	c.InvalidateLauncherListCache("")
+	c.pushCursorDefaultPermissionMode(ctx)
 }
 
 // SetCursorDefaultPermissionMode validates, persists, and pushes the default permission mode for new Cursor sessions.

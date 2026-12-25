@@ -159,11 +159,15 @@ func TestNonStrengthReportUnchanged(t *testing.T) {
 			if got.Prompt != task.Prompt || selectedDay != "" {
 				t.Fatal("ordinary stored prompt changed")
 			}
-			if _, err := s.schedule().RunTask(task, time.Now(), time.Now(), true, false); err != nil {
-				t.Fatal(err)
-			}
-			if p := f.lastSend(t); p["session_id"] != nil {
-				t.Fatalf("non-strength used training pointer: %v", p)
+			if absent {
+				checkDisabledWorkout(t, s, f, task, false)
+			} else {
+				if _, err := s.schedule().RunTask(task, time.Now(), time.Now(), true, false); err != nil {
+					t.Fatal(err)
+				}
+				if p := f.lastSend(t); p["session_id"] != nil {
+					t.Fatalf("non-strength used training pointer: %v", p)
+				}
 			}
 			var after healthtell.TrainingChatPointer
 			if _, err := s.store().Setting(t.Context(), healthtell.TrainingChatSetting, &after); err != nil || after != kept {

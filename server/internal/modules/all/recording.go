@@ -51,21 +51,18 @@ func init() {
 		},
 		func(core recordingwire.Core) recordinghost.RoomMaterialReader { return writers.New(core, nil) })
 
-	// Transitional registration for the standalone recording standard extension
-	// (Tracking #34719, Wave B; Wave C1b #36339 unifies its launch entry). Wave C5e makes the candidate the default
-	// writer when assistant.recording_writer is absent; the legacy module remains linked and an explicit legacy
-	// selection keeps the same-directory rollback path. DisableBuiltinHandoff still seals both the explicit
-	// owner-initiated and the automatic built-in-to-market handoff until Wave C6/market handoff: no market package
-	// may take over the recording slot while the legacy module remains available for rollback. AutoHandoff stays
-	// false. The recordinghost seam above is retained for explicit legacy mode and the C7 retirement checks.
+	// Standard extension registration for recording (Tracking #34719, #36339 Wave C6).
+	// Wave C5e made the candidate the default writer when assistant.recording_writer is absent, and Wave C6
+	// publishes the standalone official marketplace package under extensions/recording/ and opens controlled
+	// built-in-to-market handoff (DisableBuiltinHandoff: false, AutoHandoff: true). The legacy recordinghost
+	// seam above stays linked until Wave C7 retires internal/modules/recording.
 	builtinext.RegisterStandard(builtinext.StandardExtension{
-		Module:                "recording",
-		Subcommand:            "recording",
-		Summary:               "Run the recording standard extension",
-		Manifest:              recordingext.Manifest,
-		Run:                   recordingext.Run,
-		EnabledByDefault:      true,
-		DisableBuiltinHandoff: true,
-		AutoHandoff:           false,
+		Module:           "recording",
+		Subcommand:       "recording",
+		Summary:          "Run the recording standard extension",
+		Manifest:         recordingext.Manifest,
+		Run:              recordingext.Run,
+		EnabledByDefault: true,
+		AutoHandoff:      true,
 	})
 }

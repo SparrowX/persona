@@ -1517,6 +1517,127 @@ func TestFoldCallNormalizesShortWrapperKeysAndNamesAFlattenedTool(t *testing.T) 
 	}
 }
 
+func TestFoldCallNormalizesParamsAliasesAndPrefixedToolNames(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	tools := append(foldMainLikeTools(),
+		foldNodeTool{Name: "todo_create", Description: "Create a task.", InputSchema: json.RawMessage(`{"type":"object","required":["title"],"properties":{"title":{"type":"string"}}}`), DeferLoading: true},
+	)
+	body := foldReplyBody(t, "r", true, tools)
+
+	for _, args := range []map[string]any{
+		{"name": "todo_create", "params": map[string]any{"title": "a"}},
+		{"name": "todo_create", "parameters": map[string]any{"title": "b"}},
+		{"name": "todo_create", "input": `{"title":"c"}`},
+		{"name": "mcp__persona__todo_create", "arguments": map[string]any{"title": "d"}},
+		{"name": "persona:todo_create", "arguments": map[string]any{"title": "e"}},
+	} {
+		rec := installFoldRecorder(t, body, []byte(`{"content":[{"type":"text","text":"ok"}]}`))
+		res, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, args))
+		if rerr != nil {
+			t.Fatalf("%v: unexpected rpc error: %+v", args, rerr)
+		}
+		if text, isError := foldResultText(t, res); isError || text != "ok" {
+			t.Fatalf("%v: isError=%v text=%q", args, isError, text)
+		}
+		if calls := rec.callRequests(); len(calls) != 1 || calls[0]["name"] != "todo_create" {
+			t.Fatalf("%v: forwarded %+v, want todo_create", args, calls)
+		}
+	}
+
+	// Wrapper aliases without name, conflicting keys, and invalid argument types stay strictly refused.
+	for _, tc := range []struct {
+		name, want string
+		args       map[string]any
+	}{
+		{"params without name stays refused", "name is required", map[string]any{"params": map[string]any{"title": "x"}}},
+		{"conflicting params and arguments", "conflicting top-level arguments keys", map[string]any{"name": "todo_create", "arguments": map[string]any{"title": "a"}, "params": map[string]any{"title": "b"}}},
+		{"string lowercase arguments clarifies unquoted object", "unquoted JSON object", map[string]any{"name": "todo_create", "arguments": `{"title":"x"}`}},
+		{"flattened top-level keys include move hint", `Move ["title"] inside "arguments"`, map[string]any{"name": "todo_create", "title": "x"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := installFoldRecorder(t, body, nil)
+			_, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, tc.args))
+			if rerr == nil || !strings.Contains(rerr.Message, tc.want) {
+				t.Fatalf("rerr = %+v, want message containing %q", rerr, tc.want)
+			}
+			if len(rec.callRequests()) != 0 {
+				t.Fatal("refused call must not reach the node")
+			}
+		})
+	}
+
+	// Prefixed meta-tool still refuses via tool error (never dispatches to node).
+	t.Run("prefixed meta-tool stays refused", func(t *testing.T) {
+		rec := installFoldRecorder(t, body, nil)
+		res, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, map[string]any{"name": "mcp__persona__persona_tool_call", "arguments": map[string]any{}}))
+		if rerr != nil {
+			t.Fatalf("unexpected rpc error: %+v", rerr)
+		}
+		text, isError := foldResultText(t, res)
+		if !isError || !strings.Contains(text, "cannot be invoked through") {
+			t.Fatalf("prefixed meta-tool = isError:%v text:%q", isError, text)
+		}
+		if len(rec.callRequests()) != 0 {
+			t.Fatal("prefixed meta-tool must not reach the node")
+		}
+	})
+}
+
+func TestFoldCallSuggestionsAndMissingRequiredExample(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	tools := append(foldMainLikeTools(),
+		foldNodeTool{Name: "todo_create", Description: "Create a task.", InputSchema: json.RawMessage(`{"type":"object","required":["title","owner"],"properties":{"title":{"type":"string"},"owner":{"type":"string"},"note":{"type":"string"}}}`), DeferLoading: true},
+		foldNodeTool{Name: "todo_list", Description: "List tasks.", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`), DeferLoading: true},
+	)
+	body := foldReplyBody(t, "r", true, tools)
+
+	// Unknown folded tool suggests closest permitted tools from this session's fold state only.
+	rec := installFoldRecorder(t, body, nil)
+	res, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, map[string]any{"name": "todo_creat", "arguments": map[string]any{}}))
+	if rerr != nil {
+		t.Fatalf("unexpected rpc error: %+v", rerr)
+	}
+	text, isError := foldResultText(t, res)
+	if !isError || !strings.Contains(text, "Closest permitted tools:") || !strings.Contains(text, "todo_create") {
+		t.Fatalf("unknown tool result = isError:%v text:%q", isError, text)
+	}
+	if strings.Contains(text, "mail_send") {
+		t.Fatalf("suggestions leaked unpermitted tool outside session fold set: %q", text)
+	}
+	if len(rec.callRequests()) != 0 {
+		t.Fatal("unknown folded tool must not reach the node")
+	}
+
+	// Non-Persona namespace prefixes must not be stripped into Persona tool names.
+	res, rerr = handle(context.Background(), "test", foldCallRequest(t, foldCallTool, map[string]any{"name": "other:todo_create", "arguments": map[string]any{}}))
+	if rerr != nil {
+		t.Fatalf("unexpected rpc error: %+v", rerr)
+	}
+	text, isError = foldResultText(t, res)
+	if !isError || !strings.Contains(text, "Unknown folded tool other:todo_create") {
+		t.Fatalf("non-Persona prefix result = isError:%v text:%q", isError, text)
+	}
+	if len(rec.callRequests()) != 0 {
+		t.Fatal("non-Persona prefixed tool must not reach the node")
+	}
+
+	// Unclassified folded error appends missing required parameters and a minimal example alongside params.
+	installFoldRecorder(t, body, []byte(`{"is_error":true,"content":[{"type":"text","text":"owner is required"}]}`))
+	res, rerr = handle(context.Background(), "test", foldCallRequest(t, foldCallTool, map[string]any{"name": "todo_create", "arguments": map[string]any{"title": "demo"}}))
+	if rerr != nil {
+		t.Fatalf("unexpected rpc error: %+v", rerr)
+	}
+	text, isError = foldResultText(t, res)
+	if !isError {
+		t.Fatalf("expected error result, got %q", text)
+	}
+	for _, want := range []string{"params: title*, owner*, note", "missing required: owner", `example: {"name":"todo_create","arguments":{`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("error text %q missing %q", text, want)
+		}
+	}
+}
+
 // --- Matrix 9 (quantitative): Main catalog fixture replay. ---
 
 // TestFoldingMainFixtureByteReduction replays a Main-session catalog through the server tools/list path with a

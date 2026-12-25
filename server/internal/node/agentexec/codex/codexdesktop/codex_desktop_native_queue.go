@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -130,7 +131,7 @@ func codexQueueHelp(ctx context.Context, cli, home string) (string, error) {
 
 func codexQueueCommand(ctx context.Context, cli, home string, args ...string) (*exec.Cmd, error) {
 	base := withoutEnv(DesktopSeedEnv(os.Environ()), []string{"CODEX_HOME"})
-	program, env, err := CodexStartProgram(cli, true, append(base, "CODEX_HOME="+home))
+	program, env, err := codexstart.StartProgram(cli, true, append(base, "CODEX_HOME="+home))
 	if err != nil {
 		return nil, err
 	}

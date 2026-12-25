@@ -21,6 +21,13 @@ type AtomicSessionSnapshotter interface {
 	AtomicSessionsSnapshot([]proto.Session, string) ([]proto.Session, bool, bool)
 }
 
+// AtomicSessionStateSnapshotter is an opt-in interface for test doubles that return a session
+// list, whether the current live connection has supplied a snapshot, and whether that exact
+// snapshot is complete under one lock.
+type AtomicSessionStateSnapshotter interface {
+	AtomicSessionsSnapshotState([]proto.Session, string) ([]proto.Session, bool, bool, bool)
+}
+
 // CurrentConnectionFresh reports whether machine has a live node connection that has
 // listed sessions outside any reconnect/warm/reload grace window.
 func CurrentConnectionFresh(devs SessionListSource, machine string) bool {
@@ -69,4 +76,26 @@ func SnapshotDeviceSessions(devs SessionListSource, dst []proto.Session, machine
 		return list, false, true
 	}
 	return list, true, CurrentConnectionFresh(devs, machine)
+}
+
+// SnapshotDeviceSessionsState reads machine's sessions together with whether the current live
+// connection has supplied a snapshot (listed) and whether that exact snapshot is complete enough
+// to prune absent state marks (complete).
+func SnapshotDeviceSessionsState(devs SessionListSource, dst []proto.Session, machine string) ([]proto.Session, bool, bool, bool) {
+	if real, ok := devs.(*devices.Devices); ok {
+		list, found, listed, complete := real.AppendSessionsSnapshotState(dst, machine)
+		return list, found, !found || listed, !found || complete
+	}
+	if snap, ok := devs.(AtomicSessionStateSnapshotter); ok {
+		list, found, listed, complete := snap.AtomicSessionsSnapshotState(dst, machine)
+		return list, found, !found || listed, !found || complete
+	}
+	list, found, complete := SnapshotDeviceSessions(devs, dst, machine)
+	if !found {
+		return list, false, true, true
+	}
+	if complete {
+		return list, true, true, true
+	}
+	return list, true, CurrentConnectionFresh(devs, machine), false
 }

@@ -1461,7 +1461,7 @@ describe("the / palette", () => {
     typeInto("/co");
     await until(() => expect(rows()).toEqual(["compact", "context"]));
     typeInto("/");
-    expect(rows()).toHaveLength(10); // with /workflows (#5421) and /permissions (#6476)
+    expect(rows()).toHaveLength(11); // with /workflows (#5421), /permissions (#6476), and /goal
     expect(palette()!.textContent).not.toContain("Esc");
   });
 
@@ -1476,6 +1476,17 @@ describe("the / palette", () => {
     key("Enter");
     expect(box().value).toBe("/compact");
     expect(palette()).toBeNull();
+  });
+
+  it("fills '/goal ' without sending when /goal is picked from the palette", async () => {
+    const onSend = vi.fn(async () => true);
+    render("p", onSend);
+    typeInto("/go");
+    await until(() => expect(rows()).toEqual(["goal"]));
+    key("Enter");
+    expect(box().value).toBe("/goal ");
+    expect(palette()).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it("Tab picks too, and a text command puts its words in the box", async () => {

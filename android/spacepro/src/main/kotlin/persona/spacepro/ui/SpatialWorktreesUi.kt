@@ -100,6 +100,7 @@ internal fun SpatialMachineWorktreesSection(
     onToggleExpanded: () -> Unit,
     state: SpatialUiState,
     callbacks: WorktreeManagerCallbacks,
+    actionsEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpatialPalette.current
@@ -108,8 +109,8 @@ internal fun SpatialMachineWorktreesSection(
     val isDemo = state.workspaceMode == WorkspaceMode.Demo
     var showAllWorkspaces by rememberSaveable(mid) { mutableStateOf(false) }
 
-    LaunchedEffect(mid, expanded, state.workspaceMode) {
-        if (expanded && !machineState.loaded && !machineState.loading) {
+    LaunchedEffect(mid, expanded, state.workspaceMode, actionsEnabled) {
+        if (actionsEnabled && expanded && !machineState.loaded && !machineState.loading) {
             callbacks.onRefreshMachine(mid)
         }
     }
@@ -134,6 +135,7 @@ internal fun SpatialMachineWorktreesSection(
             )
             Button(
                 onClick = onToggleExpanded,
+                enabled = actionsEnabled,
                 size = ButtonDefaults.Regular,
                 modifier = Modifier
                     .spatialCompactHitTarget()
@@ -149,7 +151,7 @@ internal fun SpatialMachineWorktreesSection(
                 SpatialGitPillButton(
                     label = stringResource(R.string.spacepro_workbench_refresh),
                     onClick = { callbacks.onRefreshMachine(mid) },
-                    enabled = !machineState.loading,
+                    enabled = actionsEnabled && !machineState.loading,
                 )
             }
             if (expanded && machineState.access == SpatialWorktreeAccess.ReadOnly) {
@@ -170,6 +172,7 @@ internal fun SpatialMachineWorktreesSection(
         machineState.feedback?.let { fb ->
             SpatialWorktreeFeedbackBanner(
                 feedback = fb,
+                actionsEnabled = actionsEnabled,
                 onDismiss = { callbacks.onDismissFeedback(mid) },
             )
         }
@@ -177,6 +180,7 @@ internal fun SpatialMachineWorktreesSection(
         if (!machineState.error.isNullOrBlank()) {
             SpatialWorktreeFeedbackBanner(
                 feedback = SpatialWorktreeFeedback(detail = machineState.error, isError = true),
+                actionsEnabled = actionsEnabled,
                 onDismiss = { callbacks.onDismissFeedback(mid) },
             )
         }
@@ -254,6 +258,7 @@ internal fun SpatialMachineWorktreesSection(
                 isCreateOpen = isCreateOpen,
                 isRenameOpen = isRenameOpen,
                 isDeleteOpen = isDeleteOpen,
+                actionsEnabled = actionsEnabled,
                 callbacks = callbacks,
             )
         }
@@ -323,12 +328,13 @@ internal fun SpatialMachineWorktreesSection(
                         onConfirm = { discard, delBranch -> callbacks.onConfirmDelete(session.target, discard, delBranch) },
                         onReconcile = { callbacks.onReconcileDelete(session.target) },
                         onCancel = callbacks.onCloseDelete,
+                        actionsEnabled = actionsEnabled,
                     )
                 } else {
                     SpatialGitPillButton(
                         label = stringResource(R.string.spacepro_worktree_check_status),
                         onClick = { callbacks.onOpenDelete(session.target) },
-                        enabled = orphanGate.canReconcile && !session.busy,
+                        enabled = actionsEnabled && orphanGate.canReconcile && !session.busy,
                         tone = SpatialGitButtonTone.DangerSubtle,
                     )
                 }
@@ -350,12 +356,13 @@ private fun SpatialWorktreeRowCard(
     isCreateOpen: Boolean,
     isRenameOpen: Boolean,
     isDeleteOpen: Boolean,
+    actionsEnabled: Boolean = true,
     callbacks: WorktreeManagerCallbacks,
 ) {
     val palette = LocalSpatialPalette.current
     val dispatchedDelete = mutationSession?.dispatched == true &&
         mutationSession.phase != SpatialWorktreeMutationPhase.Removed
-    val isAvailable = machine.online && workspace.online != false && workspace.available != false
+    val isAvailable = !machine.pending && machine.online && workspace.online != false && workspace.available != false
 
     Column(
         modifier = Modifier
@@ -425,7 +432,7 @@ private fun SpatialWorktreeRowCard(
             SpatialGitPillButton(
                 label = stringResource(R.string.spacepro_worktree_launch_agent),
                 onClick = { callbacks.onLaunchAgentInWorktree(machine.id, workspace) },
-                enabled = isAvailable && !startingQuickAgent && !dispatchedDelete,
+                enabled = actionsEnabled && isAvailable && !startingQuickAgent && !dispatchedDelete,
             )
             if (target.kind == SpatialWorktreeModel.ORCA_KIND && gate.canCreate) {
                 SpatialGitPillButton(
@@ -433,6 +440,7 @@ private fun SpatialWorktreeRowCard(
                     onClick = {
                         if (isCreateOpen) callbacks.onCloseCreate() else callbacks.onOpenCreate(target)
                     },
+                    enabled = actionsEnabled,
                     tone = if (isCreateOpen) SpatialGitButtonTone.Primary else SpatialGitButtonTone.Neutral,
                 )
             }
@@ -442,6 +450,7 @@ private fun SpatialWorktreeRowCard(
                     onClick = {
                         if (isRenameOpen) callbacks.onCloseRename() else callbacks.onOpenRename(target)
                     },
+                    enabled = actionsEnabled,
                     tone = if (isRenameOpen) SpatialGitButtonTone.Primary else SpatialGitButtonTone.Neutral,
                 )
             }
@@ -449,7 +458,7 @@ private fun SpatialWorktreeRowCard(
                 SpatialGitPillButton(
                     label = stringResource(R.string.spacepro_worktree_check_status),
                     onClick = { callbacks.onOpenDelete(target) },
-                    enabled = gate.canReconcile,
+                    enabled = actionsEnabled && gate.canReconcile,
                     tone = SpatialGitButtonTone.DangerSubtle,
                 )
             } else if (target.kind == SpatialWorktreeModel.ORCA_KIND && gate.canDelete) {
@@ -458,6 +467,7 @@ private fun SpatialWorktreeRowCard(
                     onClick = {
                         if (isDeleteOpen) callbacks.onCloseDelete() else callbacks.onOpenDelete(target)
                     },
+                    enabled = actionsEnabled,
                     tone = if (isDeleteOpen) SpatialGitButtonTone.DangerSolid else SpatialGitButtonTone.DangerSubtle,
                 )
             }
@@ -482,6 +492,7 @@ private fun SpatialWorktreeRowCard(
                 gate = gate,
                 onConfirm = { newName -> callbacks.onConfirmRename(target, newName) },
                 onCancel = callbacks.onCloseRename,
+                actionsEnabled = actionsEnabled,
             )
         }
 
@@ -493,6 +504,7 @@ private fun SpatialWorktreeRowCard(
                 onConfirm = { discard, delBranch -> callbacks.onConfirmDelete(target, discard, delBranch) },
                 onReconcile = { callbacks.onReconcileDelete(target) },
                 onCancel = callbacks.onCloseDelete,
+                actionsEnabled = actionsEnabled,
             )
         }
 
@@ -500,6 +512,7 @@ private fun SpatialWorktreeRowCard(
             SpatialWorktreeCreatePanel(
                 session = createSession,
                 gate = gate,
+                actionsEnabled = actionsEnabled,
                 callbacks = callbacks,
             )
         }
@@ -513,6 +526,7 @@ private fun SpatialWorktreeRenamePanel(
     gate: SpatialWorktreeGate,
     onConfirm: (String) -> Unit,
     onCancel: () -> Unit,
+    actionsEnabled: Boolean = true,
 ) {
     val palette = LocalSpatialPalette.current
     var draftName by rememberSaveable(target.key) { mutableStateOf(target.label) }
@@ -547,12 +561,12 @@ private fun SpatialWorktreeRenamePanel(
             SpatialGitPillButton(
                 label = stringResource(R.string.spacepro_cancel),
                 onClick = onCancel,
-                enabled = !busy,
+                enabled = actionsEnabled && !busy,
             )
             SpatialGitPillButton(
                 label = stringResource(R.string.spacepro_worktree_rename_save),
                 onClick = { onConfirm(draftName) },
-                enabled = !busy && gate.canRename && draftName.trim().isNotEmpty() && draftName.trim() != target.label,
+                enabled = actionsEnabled && !busy && gate.canRename && draftName.trim().isNotEmpty() && draftName.trim() != target.label,
                 tone = SpatialGitButtonTone.Primary,
             )
         }
@@ -567,6 +581,7 @@ private fun SpatialWorktreeDeletePanel(
     onConfirm: (discardChanges: Boolean, deleteBranch: Boolean) -> Unit,
     onReconcile: () -> Unit,
     onCancel: () -> Unit,
+    actionsEnabled: Boolean = true,
 ) {
     val palette = LocalSpatialPalette.current
     val preview = session.preview
@@ -656,12 +671,12 @@ private fun SpatialWorktreeDeletePanel(
                         SpatialGitPillButton(
                             label = stringResource(R.string.spacepro_cancel),
                             onClick = onCancel,
-                            enabled = !busy,
+                            enabled = actionsEnabled && !busy,
                         )
                         SpatialGitPillButton(
                             label = stringResource(R.string.spacepro_worktree_delete_confirm_cta),
                             onClick = { onConfirm(discardChanges, deleteBranch) },
-                            enabled = canConfirmDelete,
+                            enabled = actionsEnabled && canConfirmDelete,
                             tone = SpatialGitButtonTone.DangerSolid,
                         )
                     }
@@ -675,11 +690,12 @@ private fun SpatialWorktreeDeletePanel(
                     SpatialGitPillButton(
                         label = stringResource(R.string.spacepro_close),
                         onClick = onCancel,
+                        enabled = actionsEnabled,
                     )
                     SpatialGitPillButton(
                         label = stringResource(R.string.spacepro_worktree_check_status),
                         onClick = onReconcile,
-                        enabled = gate.canReconcile && !busy,
+                        enabled = actionsEnabled && gate.canReconcile && !busy,
                         tone = SpatialGitButtonTone.Primary,
                     )
                 }
@@ -691,6 +707,7 @@ private fun SpatialWorktreeDeletePanel(
                 SpatialGitPillButton(
                     label = stringResource(R.string.spacepro_close),
                     onClick = onCancel,
+                    enabled = actionsEnabled,
                 )
             }
         }
@@ -702,6 +719,7 @@ private fun SpatialWorktreeDeletePanel(
 private fun SpatialWorktreeCreatePanel(
     session: SpatialWorktreeCreateSession,
     gate: SpatialWorktreeGate,
+    actionsEnabled: Boolean = true,
     callbacks: WorktreeManagerCallbacks,
 ) {
     val palette = LocalSpatialPalette.current
@@ -746,6 +764,7 @@ private fun SpatialWorktreeCreatePanel(
             SpatialGitPillButton(
                 label = stringResource(R.string.spacepro_close),
                 onClick = callbacks.onCloseCreate,
+                enabled = actionsEnabled,
             )
         }
 
@@ -772,11 +791,13 @@ private fun SpatialWorktreeCreatePanel(
                 SpatialGitPillButton(
                     label = stringResource(R.string.spacepro_retry),
                     onClick = { callbacks.onRetryPrepare(sourceKey) },
+                    enabled = actionsEnabled,
                 )
                 if (session.basicFallbackAvailable) {
                     SpatialGitPillButton(
                         label = stringResource(R.string.spacepro_worktree_use_basic),
                         onClick = { callbacks.onUseBasicCreate(sourceKey) },
+                        enabled = actionsEnabled,
                         tone = SpatialGitButtonTone.Primary,
                     )
                 }
@@ -803,6 +824,7 @@ private fun SpatialWorktreeCreatePanel(
             SpatialGitPillButton(
                 label = stringResource(R.string.spacepro_worktree_create_another),
                 onClick = { callbacks.onResetCreated(sourceKey) },
+                enabled = actionsEnabled,
             )
             return
         }
@@ -869,11 +891,11 @@ private fun SpatialWorktreeCreatePanel(
                         checked = searchOpen || session.draft.source != null,
                         onCheckedChange = {
                             searchOpen = !searchOpen
-                            if (searchOpen && session.sources.isEmpty()) {
+                            if (actionsEnabled && searchOpen && session.sources.isEmpty()) {
                                 callbacks.onSearchSources(sourceKey, session.searchQuery)
                             }
                         },
-                        enabled = !locked,
+                        enabled = actionsEnabled && !locked,
                     )
                     session.draft.source?.let { picked ->
                         WorkbenchTag(label = "#${picked.number}", accent = palette.accent)
@@ -903,7 +925,7 @@ private fun SpatialWorktreeCreatePanel(
                         SpatialGitPillButton(
                             label = stringResource(R.string.spacepro_worktree_github_search_cta),
                             onClick = { callbacks.onSearchSources(sourceKey, queryDraft) },
-                            enabled = !session.searchingSources,
+                            enabled = actionsEnabled && !session.searchingSources,
                         )
                     }
                     if (!session.sourcesMessage.isNullOrBlank()) {
@@ -1001,7 +1023,7 @@ private fun SpatialWorktreeCreatePanel(
                         onClick = {
                             callbacks.onSavePreset(sourceKey, presetName, presetDirs)
                         },
-                        enabled = !session.savingPreset && presetName.trim().isNotEmpty() && presetDirs.trim().isNotEmpty(),
+                        enabled = actionsEnabled && !session.savingPreset && presetName.trim().isNotEmpty() && presetDirs.trim().isNotEmpty(),
                         tone = SpatialGitButtonTone.Primary,
                     )
                 }
@@ -1086,7 +1108,7 @@ private fun SpatialWorktreeCreatePanel(
         SpatialGitPillButton(
             label = submitLabel,
             onClick = { callbacks.onSubmitCreate(sourceKey) },
-            enabled = !session.sending && gate.canCreate,
+            enabled = actionsEnabled && !session.sending && gate.canCreate,
             tone = SpatialGitButtonTone.Primary,
         )
     }
@@ -1096,6 +1118,7 @@ private fun SpatialWorktreeCreatePanel(
 private fun SpatialWorktreeFeedbackBanner(
     feedback: SpatialWorktreeFeedback,
     onDismiss: () -> Unit,
+    actionsEnabled: Boolean = true,
 ) {
     val palette = LocalSpatialPalette.current
     val title = when (feedback.noticeKind) {
@@ -1139,6 +1162,7 @@ private fun SpatialWorktreeFeedbackBanner(
         SpatialGitPillButton(
             label = stringResource(R.string.spacepro_close),
             onClick = onDismiss,
+            enabled = actionsEnabled,
         )
     }
 }

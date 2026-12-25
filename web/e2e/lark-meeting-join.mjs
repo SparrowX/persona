@@ -88,6 +88,7 @@ await moment("d-in-meeting", "join=joined", { act: async (page) => {
 } });
 await moment("e-waiting", "join=waiting", { act: join("waiting") });
 await moment("f-failed-agents", "join=failed&reason=agents_not_allowed", { act: join("failed") });
+await moment("f-failed-ai-summary", "join=failed&reason=ai_summary_off", { act: join("failed") });
 await moment("f-failed-password", "join=password", { act: join("failed") });
 await moment("f-failed-permission", "join=failed&reason=no_permission", { act: join("failed") });
 await moment("f-failed-permission-link", "join=failed&reason=no_permission&permissions=apply", {

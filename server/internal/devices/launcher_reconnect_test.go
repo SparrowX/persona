@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -150,4 +152,95 @@ func TestLauncherModelsStopsWaitingWhenPeerCloses(t *testing.T) {
 			t.Fatalf("model call on an unconfigured closed peer: %v", err)
 		}
 	})
+}
+
+// A node knows a launcher only once its catalog is applied: until then a local one (#4406) would run as the computer's
+// shell launcher of the same name, so nothing that runs a launcher goes out before.
+func TestLauncherRunsWaitForTheCatalog(t *testing.T) {
+	for _, method := range []string{"session.start", "session.start.work", "session.send", "session.switch", "assistant.send",
+		"assistant.warm", "launchers.check", "model.run",
+		proto.MethodSessionSendUnseen, "session.start.options", "launchers.models", "launchers.model.check", "launchers.probe",
+		"launchers.http", "launchers.show", "launchers.repair", "claude.auth_status", "session.modes", "panes.agent",
+		"assistant.answer_again", "assistant.turn_resume", "assistant.channel_start", "assistant.content",
+		"assistant.segment.check", "assistant.segment.prepare", "assistant.cli_capabilities", "skills.inspect", "skills.list",
+		"session.a2a.send", "session.a2a.wake", "session.fork", "session.skills", "assistant.compact", proto.ClaudeTakeoverPrepare,
+		proto.ClaudeTakeoverCommit} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newTestDevices(t)
+				d.opts.LocalLaunchers = func(_ context.Context, machine string) bool { return machine == "box" }
+				m := newMachine(d, MachineConfig{ID: "box"})
+				m.peer, m.launchersReady = rpc.New("n", io.Discard), make(chan struct{})
+				// A node with what these need, or some are refused before the wait.
+				m.info = proto.NodeInfo{Protocol: nodeproto.Version, Capabilities: append(slices.Clone(nodeproto.Required),
+					nodeproto.TaskInput, nodeproto.TaskExecution, nodeproto.ModelRun, nodeproto.LauncherSwitchIdle, nodeproto.SessionSkills)}
+				d.addEntry(m)
+				ctx, cancel := context.WithCancel(t.Context())
+				result := make(chan error, 1)
+				go func() {
+					_, err := d.CallNode(ctx, "box", method, json.RawMessage(`{}`))
+					result <- err
+				}()
+				synctest.Wait()
+				cancel()
+				if err := <-result; !errors.Is(err, rpc.ErrNotSent) {
+					t.Fatalf("%s before the catalog apply: %v", method, err)
+				}
+				m.peer.Close(rpc.ErrClosed)
+			})
+		})
+	}
+}
+
+// sentBytes is what a peer wrote to its node.
+type sentBytes struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *sentBytes) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *sentBytes) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// A computer with no launcher of its own CLI registered waits for nothing: only model discovery waits for the catalog.
+func TestLauncherRunsDoNotWaitWithoutALocalLauncher(t *testing.T) {
+	for name, registered := range map[string]func(context.Context, string) bool{
+		"nobody to ask":   nil,
+		"registered away": func(_ context.Context, machine string) bool { return machine != "box" },
+	} {
+		for method, goes := range map[string]bool{"session.start": true, "session.send": true, "assistant.send": true,
+			"launchers.probe": true, "session.modes": true, "panes.agent": true, "launchers.models": false} {
+			t.Run(name+"/"+method, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					d := newTestDevices(t)
+					d.opts.LocalLaunchers = registered
+					sent := &sentBytes{}
+					m := newMachine(d, MachineConfig{ID: "box"})
+					m.peer, m.launchersReady = rpc.New("n", sent), make(chan struct{})
+					d.addEntry(m)
+					ctx, cancel := context.WithCancel(t.Context())
+					result := make(chan error, 1)
+					go func() {
+						_, err := d.CallNode(ctx, "box", method, json.RawMessage(`{}`))
+						result <- err
+					}()
+					synctest.Wait()
+					if got := strings.Contains(sent.String(), `"`+method+`"`); got != goes {
+						t.Fatalf("sent before the catalog apply: %v (%s)", got, sent)
+					}
+					cancel()
+					<-result
+					m.peer.Close(rpc.ErrClosed)
+				})
+			})
+		}
+	}
 }

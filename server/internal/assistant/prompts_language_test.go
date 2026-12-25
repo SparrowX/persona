@@ -77,7 +77,7 @@ func TestGoldenInboxGroupLanguage(t *testing.T) {
 	}
 }
 
-// The topic follows the user's language; the kind stays one of the Chinese words parseTitle reads.
+// The topic follows the user's language; the kind stays one of the Chinese words titleguard.Parse reads.
 func TestGoldenSessionTitleLanguage(t *testing.T) {
 	started := time.Date(2026, 11, 1, 2, 0, 0, 0, time.UTC)
 	for _, c := range []struct{ locale, reply, want string }{

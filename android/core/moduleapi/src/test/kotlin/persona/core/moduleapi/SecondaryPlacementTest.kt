@@ -35,7 +35,7 @@ class SecondaryPlacementTest {
         "tasks.detail-toolbar" to "done-check | quiet delete",
         "agents.directory-actions" to """
             directory-filters directory-grouping directory-new-agent directory-new-in-group |
-            directory-search directory-sort directory-style directory-terminal-history directory-group-actions | directory-include-hidden
+            directory-search directory-sort directory-style directory-terminal-history directory-group-actions | directory-include-hidden directory-bots
         """,
         "agents.row-menu" to """
             | row-seen row-attach row-pin row-rename row-mute row-hand-off row-link-todo row-unlink-todo
@@ -173,7 +173,7 @@ class SecondaryPlacementTest {
         val actions = listOf(
             SecondaryAction.InboxCollaboration, SecondaryAction.NewCollaboration, SecondaryAction.CollaborationMentions,
             SecondaryAction.WorkspaceReview, SecondaryAction.SelectMessages, SecondaryAction.ExportImage,
-            SecondaryAction.TaskWorkspace, SecondaryAction.DirectoryIncludeHidden, SecondaryAction.CalendarDeviceEvents,
+            SecondaryAction.TaskWorkspace, SecondaryAction.DirectoryIncludeHidden, SecondaryAction.DirectoryBots, SecondaryAction.CalendarDeviceEvents,
             SecondaryAction.PageData, SecondaryAction.PageDelete, SecondaryAction.StopBackgroundAndSend,
         )
         for (action in actions) {

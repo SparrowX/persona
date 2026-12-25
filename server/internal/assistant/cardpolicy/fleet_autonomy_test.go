@@ -105,67 +105,6 @@ func TestValidFleetTaskDir(t *testing.T) {
 	}
 }
 
-func TestInternalScheduleEligible(t *testing.T) {
-	base := InternalScheduleInput{
-		callerOK:               true,
-		targetMachineConfirmed: true,
-		push:                   "asked",
-		inbox:                  "",
-		repeat:                 "interval",
-		everyMinutes:           15,
-	}
-	if !InternalScheduleEligible(base) {
-		t.Fatal("expected clean 15m interval schedule to be eligible")
-	}
-	daily := base
-	daily.repeat, daily.everyMinutes = "daily", 0
-	if !InternalScheduleEligible(daily) {
-		t.Fatal("expected clean daily schedule to be eligible")
-	}
-	shortWithUntil := base
-	shortWithUntil.everyMinutes, shortWithUntil.hasUntil = 5, true
-	if !InternalScheduleEligible(shortWithUntil) {
-		t.Fatal("expected <15m interval with until to be eligible")
-	}
-	cronOK := base
-	cronOK.repeat, cronOK.everyMinutes, cronOK.cronMinGapMinutes = "cron", 0, 30
-	if !InternalScheduleEligible(cronOK) {
-		t.Fatal("expected >=15m cron schedule to be eligible")
-	}
-
-	denied := []struct {
-		name string
-		edit func(*InternalScheduleInput)
-	}{
-		{"caller ineligible", func(in *InternalScheduleInput) { in.callerOK = false }},
-		{"unconfirmed target", func(in *InternalScheduleInput) { in.targetMachineConfirmed = false }},
-		{"new run_if", func(in *InternalScheduleInput) { in.hasNewOrModifiedRunIf = true }},
-		{"prompt selections", func(in *InternalScheduleInput) { in.hasPromptSelections = true }},
-		{"caller space", func(in *InternalScheduleInput) { in.callerSpace = "health" }},
-		{"task space", func(in *InternalScheduleInput) { in.taskSpace = "health" }},
-		{"prev space", func(in *InternalScheduleInput) { in.prevSpace = "health" }},
-		{"push every empty", func(in *InternalScheduleInput) { in.push = "" }},
-		{"push every", func(in *InternalScheduleInput) { in.push = "every" }},
-		{"push always", func(in *InternalScheduleInput) { in.push = "always" }},
-		{"inbox always", func(in *InternalScheduleInput) { in.inbox = "always" }},
-		{"inbox every", func(in *InternalScheduleInput) { in.inbox = "every" }},
-		{"inbox worthy", func(in *InternalScheduleInput) { in.inbox = "worthy" }},
-		{"api provider", func(in *InternalScheduleInput) { in.usesAPIProvider = true }},
-		{"interval <15m without until", func(in *InternalScheduleInput) { in.everyMinutes = 10; in.hasUntil = false }},
-		{"cron <15m without until", func(in *InternalScheduleInput) { in.repeat = "cron"; in.cronMinGapMinutes = 5; in.hasUntil = false }},
-		{"unknown repeat", func(in *InternalScheduleInput) { in.repeat = "once" }},
-	}
-	for _, tc := range denied {
-		t.Run(tc.name, func(t *testing.T) {
-			in := base
-			tc.edit(&in)
-			if InternalScheduleEligible(in) {
-				t.Fatalf("expected %s to be denied", tc.name)
-			}
-		})
-	}
-}
-
 func TestInternalWatchEligible(t *testing.T) {
 	if !InternalWatchEligible(true, "", "", "notify") {
 		t.Fatal("expected notify watch in personal domain to be eligible")

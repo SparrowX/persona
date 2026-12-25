@@ -196,4 +196,55 @@ describe("question evidence", () => {
     expect(host.textContent).toContain(t("approval-impact.review"));
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("degrades the entire view to plain text when a critical component is unsupported or invalid", async () => {
+    const { ContextView } = await import("./ContextView");
+    const onDegrade = vi.fn();
+    const mixedUnsupported = {
+      title: "Partial view",
+      fallback: "Plain summary: 144 rows total",
+      sections: [
+        {
+          items: [
+            { type: "text", text: "Should not appear partially" },
+            { type: "future_pivot_matrix", rows: [["a"]] },
+          ],
+        },
+      ],
+    };
+
+    Object.assign(getState(), { assistant: { visual_answers_density: "auto" } });
+    await act(async () => {
+      root.render(<ContextView raw={mixedUnsupported} onDegrade={onDegrade} />);
+    });
+    await act(async () => {
+      await import("./ContextViewBody");
+    });
+
+    expect(visual()).toBeNull();
+    expect(evidence()?.textContent).toBe("Plain summary: 144 rows total");
+    expect(evidence()?.textContent).not.toContain("Should not appear partially");
+    expect(onDegrade).toHaveBeenCalledWith("unsupported_component");
+
+    onDegrade.mockClear();
+    const mixedMalformedMatrix = {
+      title: "Malformed matrix",
+      fallback: "Plain summary fallback for bad matrix",
+      sections: [
+        {
+          items: [
+            { type: "text", text: "Sibling text must not render alone" },
+            { type: "matrix_grid", columns: 0, cells: [] },
+          ],
+        },
+      ],
+    };
+    await act(async () => {
+      root.render(<ContextView raw={mixedMalformedMatrix} onDegrade={onDegrade} />);
+    });
+    expect(visual()).toBeNull();
+    expect(evidence()?.textContent).toBe("Plain summary fallback for bad matrix");
+    expect(evidence()?.textContent).not.toContain("Sibling text must not render alone");
+    expect(onDegrade).toHaveBeenCalledWith("unsupported_component");
+  });
 });

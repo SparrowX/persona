@@ -15,9 +15,11 @@ import {
   applyPinChangeToSidebarConfig,
   conversationPinsOrthogonal,
   conversationPinsSupported,
+  effectiveConversationPins,
   isConversationPinned,
   isDirectionLeader,
-  mapConversationPinErrorCode
+  mapConversationPinErrorCode,
+  matchesConversationPin
 } from '../core/ConversationPins';
 import type { ChatActionEntry } from './SessionReviewMenu';
 import { deviceLookInterfaceTint, deviceLookSelectedFilterInk, deviceLookSurface, usesSystemStyleColors } from '../core/DeviceLook';
@@ -33,7 +35,6 @@ import { Symbols } from '../design/Symbols';
 import { ThemeScope } from '../design/ThemeScope';
 import { Tokens } from '../design/Tokens';
 import { ClientModel } from '../models/ClientModel';
-import { deviceFeatures } from '../models/DeviceFeatures';
 import { DeviceLook } from '../models/DeviceLook';
 import { toastCenter } from '../models/ToastCenter';
 import { ResourceRow, Wire } from '../models/Wire';
@@ -42,7 +43,6 @@ import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironm
 import { conversationDeveloperMenu } from './ConversationDeveloper';
 import { AgentSharingSheet } from './AgentSharingSheet';
 import { HomeTerminalPage } from './HomeTerminalPage';
-import { SpeechSetupSheet } from './SpeechSetupSheet';
 import { WebPublishPage } from './WebPublishPage';
 
 export interface ConversationDeleteCallbacks {
@@ -74,6 +74,7 @@ export function canDeleteConversationRecord(
   const isBgSupervisor = (!!bgSupervisor && sid === bgSupervisor) ||
     Wire.text(data, 'role') === 'background_supervisor' || Wire.bool(data, 'background_supervisor');
   const isDirLead = leaders.includes(sid) || Wire.bool(data, 'direction_lead') || Wire.text(data, 'role') === 'direction_lead';
+  const isPinned = matchesConversationPin(effectiveConversationPins(cfg), sid, row.machine);
   const rawQueued = data['queued'];
   const hasQueued = (Array.isArray(rawQueued) && (rawQueued as Object[]).length > 0) ||
     Wire.number(data, 'queued', 0) > 0 || Wire.bool(data, 'queued');
@@ -86,6 +87,7 @@ export function canDeleteConversationRecord(
     isMain,
     isBackgroundSupervisor: isBgSupervisor,
     isDirectionLead: isDirLead,
+    isPinned,
     state: row.state || Wire.text(data, 'state'),
     status: Wire.text(data, 'status'),
     busy: extraBusy,
@@ -190,7 +192,9 @@ export function buildWave40ChatActions(
         }
       });
     }
+    const hasDirections = Wire.strings(cfg, 'leaders').some((id: string) => id && id !== sid && id !== owner.mainId);
     if (!isDir) {
+      if (!orthogonal || hasDirections) {
       sheets.push({
         title: tr(orthogonal ? 'phone_chat_direction_settings' : 'phone_chat_make_direction'),
         identity: 'chat.actions.make_direction',
@@ -261,6 +265,7 @@ export function buildWave40ChatActions(
           });
         }
       });
+      }
     } else {
       if (pinsOk && !orthogonal && !isExternal) {
         sheets.push({
@@ -650,7 +655,7 @@ export struct LookSheetScope {
 
 /**
  * Shared modal host for Wave 40D sheets (`HomeTerminalPage`, `AgentSharingSheet`,
- * `WebPublishPage`, `SpeechSetupSheet`) keeping `Index.ets` concise and modular.
+ * `WebPublishPage`) keeping `Index.ets` concise and modular.
  */
 @ComponentV2
 export struct Wave40SheetHost {
@@ -663,12 +668,10 @@ export struct Wave40SheetHost {
   @Param agentShareOpen: boolean = false;
   @Param agentShareRow: ResourceRow | undefined = undefined;
   @Param webPublishOpen: boolean = false;
-  @Param speechSetupOpen: boolean = false;
   @Param isWide: boolean = false;
   @Event onCloseHomeTerminal: () => void = (): void => {};
   @Event onCloseAgentShare: () => void = (): void => {};
   @Event onCloseWebPublish: () => void = (): void => {};
-  @Event onCloseSpeechSetup: () => void = (): void => {};
   @Event onOpenSession: (row: ResourceRow) => void = (_row: ResourceRow): void => {};
   @Event onOpenAllTerminals: (machine?: ResourceRow) => void = (_machine?: ResourceRow): void => {};
   @Event onOpenLink: (address: string) => void = (_address: string): void => {};
@@ -718,22 +721,6 @@ export struct Wave40SheetHost {
     }
   }
 
-  @Builder speechSetupBuilder() {
-    if (deviceFeatures.voiceCallsOffer) {
-      LookSheetScope({ model: this.model, look: this.look, env: this.env }) {
-        SpeechSetupSheet({
-          offer: deviceFeatures.voiceCallsOffer,
-          onSubmit: async (key: string): Promise<void> => {
-            await deviceFeatures.submitCallsSpeechSetup(key);
-          },
-          onDone: () => this.onCloseSpeechSetup(),
-          onClose: () => this.onCloseSpeechSetup(),
-          onOpenUrl: (address: string) => this.onOpenLink(address)
-        })
-      }
-    }
-  }
-
   build() {
     Stack() {
       Column().width(0).height(0).bindSheet(this.homeTerminalOpen, this.homeTerminalBuilder(), {
@@ -765,15 +752,6 @@ export struct Wave40SheetHost {
         backgroundColor: Colors.sheetBackground,
         onWillDismiss: (d: DismissSheetAction) => { this.onCloseWebPublish(); d.dismiss(); },
         onDisappear: () => this.onCloseWebPublish()
-      })
-      Column().width(0).height(0).bindSheet(this.speechSetupOpen, this.speechSetupBuilder(), {
-        height: SheetSize.LARGE,
-        preferType: this.isWide ? SheetType.CENTER : SheetType.BOTTOM,
-        dragBar: true,
-        showClose: false,
-        backgroundColor: Colors.sheetBackground,
-        onWillDismiss: (d: DismissSheetAction) => { this.onCloseSpeechSetup(); d.dismiss(); },
-        onDisappear: () => this.onCloseSpeechSetup()
       })
     }.width(0).height(0)
   }

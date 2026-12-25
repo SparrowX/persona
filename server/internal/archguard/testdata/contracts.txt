@@ -51,6 +51,7 @@ internal/mailwire
 internal/meetingsessionwire
 internal/meetingwire
 internal/modapi
+internal/modelretry/httpstatus
 internal/modules/task-workspace/okr/okrwire
 internal/node/agentexec
 internal/node/agentexec/codex/focusbox/outboxwire
@@ -58,6 +59,7 @@ internal/node/agentexec/termhost/orcahost/orcawire
 internal/nodegraphwire
 internal/nodeproto
 internal/noderunner/runnerproto
+internal/orcart/journalwire
 internal/outboundhookwire
 internal/proto
 internal/readonlycmd/readonlywire

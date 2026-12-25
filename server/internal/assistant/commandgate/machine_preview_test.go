@@ -36,3 +36,11 @@ func TestAssistantLarkForOtherMachineKeepsTheMemorySwitch(t *testing.T) {
 		t.Fatal("another computer turned the memory off on its own")
 	}
 }
+
+func TestAssistantLarkForOtherMachinePropagatesOutboundDocBriefMode(t *testing.T) {
+	for _, mode := range []proto.OutboundComposeMode{"", proto.OutboundComposeModeShadow, proto.OutboundComposeModeEnforce} {
+		if got := ForOtherMachine(proto.AssistantLark{OutboundDocBriefMode: mode}).OutboundDocBriefMode; got != mode {
+			t.Fatalf("ForOtherMachine OutboundDocBriefMode(%q) = %q, want %q", mode, got, mode)
+		}
+	}
+}

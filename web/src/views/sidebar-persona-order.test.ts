@@ -69,8 +69,9 @@ describe("personaChatOrder with server-backed ordinary pins (#31269)", () => {
     expect(order.tagGroups.flatMap((g) => g.items.map((s) => s.session_id))).toEqual(["tag-1"]);
     expect(order.plan.waiting.map((s) => s.session_id)).toEqual(["wait-1"]);
     expect(order.plan.recent.map((s) => s.session_id)).toEqual(["r1", "r2"]);
-    // Group editor still sees pinned chats so custom tags remain editable.
-    expect(order.groupableChats.map((s) => s.session_id)).toContain("pin-old");
+    // Displayed pinned chats stay out of sidebar tag groups and group menus until unpinned (#39427).
+    expect(order.groupableChats.map((s) => s.session_id)).not.toContain("pin-old");
+    expect(order.groupableChats.map((s) => s.session_id)).toContain("tag-1");
   });
 
   it("falls pinned conversations back to tag groups / waiting / recent when Directions & Pinned section is hidden", () => {
@@ -106,6 +107,7 @@ describe("personaChatOrder with server-backed ordinary pins (#31269)", () => {
     expect(order.pinned.map((s) => s.session_id)).toEqual(["pin-tagged", "pin-wait", "pin-recent"]);
     expect(order.displayedPins).toEqual([]);
     expect(order.tagGroups.flatMap((g) => g.items.map((s) => s.session_id))).toEqual(["pin-tagged"]);
+    expect(order.groupableChats.map((s) => s.session_id)).toContain("pin-tagged");
     expect(order.plan.waiting.map((s) => s.session_id)).toEqual(["pin-wait"]);
     expect(order.plan.recent.map((s) => s.session_id)).toEqual(["pin-recent", "r1"]);
   });
@@ -148,8 +150,10 @@ describe("personaChatOrder with server-backed ordinary pins (#31269)", () => {
     // Unpinned direction with needs_you surfaces into Waiting; quiet unpinned direction appears naturally in Recent.
     expect(order.plan.waiting.map((s) => s.session_id)).toEqual(["dir-needs"]);
     expect(order.plan.recent.map((s) => s.session_id)).toEqual(["r1", "r2", "dir-unpinned"]);
-    // Pinned direction never duplicates into own / waiting / recent.
+    // Pinned direction and pinned ordinary chat never duplicate into own / waiting / recent / groupableChats.
     expect(order.own.map((s) => s.session_id)).not.toContain("dir-pinned");
+    expect(order.groupableChats.map((s) => s.session_id)).not.toContain("dir-pinned");
+    expect(order.groupableChats.map((s) => s.session_id)).not.toContain("pin-plain");
   });
 
   it("hides fallback-identified scheduled task chats from Recent by default and shows them when recent_task_chats is enabled (#25038)", () => {

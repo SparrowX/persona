@@ -19,6 +19,9 @@ export const CONVERSATION_PINNED_ANCHOR_BAR = "core/conversation.pinned-anchor-b
 export const CONVERSATION_GOAL_BAR = "core/conversation.goal-bar" satisfies Banner["id"];
 export const CONVERSATION_RUNNING_STATUS_BAR = "core/conversation.running-status-bar" satisfies Banner["id"];
 export const CONVERSATION_QUEUE_STRIP = "core/conversation.queue-strip" satisfies Banner["id"];
+// The question outline pinned above the main and direction conversations (#38708): hidden until the owner places it,
+// and drawn only while Settings › Labs › Question outline is on as well.
+export const CONVERSATION_QUESTION_OUTLINE = "core/conversation.question-outline" satisfies Banner["id"];
 
 export const conversationChromePlacementBinding = {
   region: CONVERSATION_CHROME_REGION,
@@ -30,6 +33,7 @@ export const conversationChromePlacementBinding = {
     [CONVERSATION_GOAL_BAR]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [CONVERSATION_RUNNING_STATUS_BAR]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [CONVERSATION_QUEUE_STRIP]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [CONVERSATION_QUESTION_OUTLINE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -43,6 +47,7 @@ export interface ProjectedConversationChrome {
   showGoalBar: boolean;
   showRunningStatusBar: boolean;
   showQueueStrip: boolean;
+  showQuestionOutline: boolean;
 }
 
 export const DEFAULT_CONVERSATION_CHROME: ProjectedConversationChrome = {
@@ -52,6 +57,7 @@ export const DEFAULT_CONVERSATION_CHROME: ProjectedConversationChrome = {
   showPinnedAnchorBar: true,
   showGoalBar: true,
   showRunningStatusBar: true,
+  showQuestionOutline: false,
   showQueueStrip: true,
 };
 
@@ -63,12 +69,13 @@ export function projectConversationChrome(
   if (!bucket?.entries?.length) return DEFAULT_CONVERSATION_CHROME;
 
   const hidden = new Set<string>();
-  const pinned = new Set<string>();
+  // The entries the owner pinned, with their visibility (a hidden-by-default entry shows only once pinned).
+  const pinned = new Map<string, UIPlacementVisibility>();
   for (const entry of bucket.entries) {
     if (entry.binding?.hosts.includes("web") && entry.visibility === "hidden") {
       hidden.add(entry.id);
     } else if (entry.binding?.hosts.includes("web") && entry.visibility === "pinned") {
-      pinned.add(entry.id);
+      pinned.set(entry.id, entry.visibility);
     }
   }
   if (!hidden.size && !pinned.size) return DEFAULT_CONVERSATION_CHROME;
@@ -86,5 +93,7 @@ export function projectConversationChrome(
     showGoalBar: shown(CONVERSATION_GOAL_BAR),
     showRunningStatusBar: shown(CONVERSATION_RUNNING_STATUS_BAR),
     showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),
+    // Hidden by default: shown only once the owner pins it.
+    showQuestionOutline: pinned.get(CONVERSATION_QUESTION_OUTLINE) === "pinned",
   };
 }

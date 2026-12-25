@@ -14,8 +14,9 @@ type signalItems struct{ items []kbwire.Item }
 func (s *signalItems) Items(context.Context) ([]kbwire.Item, error) { return s.items, nil }
 func (s *signalItems) DocTitle(context.Context, string) string      { return "" }
 
-// A document's signals are kept as the source last reported them; a change of signals alone does not tag it again.
-func TestCollectItemsKeepsTheLatestSignals(t *testing.T) {
+// A document's signals are kept as the source last reported them. Adding authorship invalidates its tags, while
+// removing signals or changing viewed-only evidence does not.
+func TestCollectItemsSignalUpgradesInvalidateTags(t *testing.T) {
 	st, err := NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -44,16 +45,20 @@ func TestCollectItemsKeepsTheLatestSignals(t *testing.T) {
 	if !slices.Equal(it.Signals, []string{kbwire.SignalAuthored, kbwire.SignalViewed}) {
 		t.Fatalf("signals after the second collect: %v", it.Signals)
 	}
-	if !it.TaggedAt.Equal(tagged) || it.Note != "a note" {
-		t.Fatalf("a change of signals alone tagged it again or lost its note: %+v", it)
+	if !it.TaggedAt.IsZero() || it.Note != "a note" {
+		t.Fatalf("an authorship upgrade did not invalidate tags or lost its note: %+v", it)
 	}
 
+	it.TaggedAt = tagged
+	if err := st.PutItem(it); err != nil {
+		t.Fatal(err)
+	}
 	src.items[0].Signals = nil
 	if err := e.CollectItems(context.Background(), src); err != nil {
 		t.Fatal(err)
 	}
-	if it, _ = st.Item(KindDoc, "d1"); len(it.Signals) != 0 || it.Note != "a note" {
-		t.Fatalf("a source that no longer reports signals: %+v", it)
+	if it, _ = st.Item(KindDoc, "d1"); len(it.Signals) != 0 || !it.TaggedAt.Equal(tagged) || it.Note != "a note" {
+		t.Fatalf("a signal removal changed the expected metadata or tags: %+v", it)
 	}
 }
 

@@ -8,6 +8,14 @@ The Web queue summary offers **Deliver now** when quiet or deferred messages are
 
 The existing relay drain wakes idle receivers and waits behind busy turns. Its durable queue and delivery identity retain retry/restart behavior. Promoted deferred sends cancel their `wake_by` waits; a timer racing the promotion sees no remaining matching kept row. Empty/repeated delivery requests are harmless.
 
+## After a safety refusal
+
+When the latest turn of an assistant conversation ended in a provider's safety refusal, what was refused is still in the conversation, so every turn an automatic message starts is refused as well. Such messages therefore wait (`server/internal/assistant/safetyrefusal`): relays, notices, supervision, extension events and watch wakes in the relay queue, scheduled runs in the schedule, A2A messages in their own store. The gate only decides whether a message is taken; it changes nothing about one that waits, and nothing in a conversation without a refusal. It is read off the conversation's row, so a restart changes nothing.
+
+- **What still goes in:** the owner's typed messages and side questions, an answer to a card or a to-do, an approval someone gave or denied, a relay with the owner's verified quote, and **Run now**. Defaults, expiries and a supervisor's answers are automatic.
+- **What opens it:** a turn that ends without a refusal, a rewind, a cleared context or a new segment. After a rewind out of a refusal, what waits lets the owner's next message go first. The same endpoint is **Resume updates** there: it lets one automatic message in. That is decided as a send begins, before anything is written for it, so of several at once one goes in, a message that has to wait leaves no trace, and a send that starts no turn leaves it for the next. Kept messages that another delivery has reserved do not stand in its way. A refusal of that turn closes the gate again.
+- **Who is told:** the owner, once until a turn ends normally. Decisions that wait for a refused supervisor go to the main conversation as those of an unreachable one do.
+
 Web parses both `（不唤醒）` and `（稍后唤醒）` queue labels. iOS and Android queue-strip controls are follow-up work tracked by #28393 in `spec/cross-client-tracking.yaml`; both can use the same owner endpoint. No mobile runtime behavior or default wake behavior changes in this implementation. <!-- i18n-ignore: queue labels match the hub wire text -->
 
 Verification lives in `server/internal/assistant/keptwatch/integration/deliver_test.go`, `server/internal/db/assistant_relay_promote_test.go`, `web/src/lib/queue-relayed.test.ts` and `web/src/views/chat/QueuePanel.interact.test.tsx`.

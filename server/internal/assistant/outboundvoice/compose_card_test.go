@@ -719,3 +719,154 @@ func TestFormatPreSendWarningsHintAdversarialInjectionRegression(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyFrozenOrDegradedMessageSendTextStopBleedInvariant(t *testing.T) {
+	mentions := []outboundtext.Mention{{UserID: "ou_bob", Name: "Bob"}}
+	callerDraft := "@Bob 本周能排上区域A同步到区域B的 3 个延迟指标埋点吗？动工时告诉我，我把标签基数建议同步你。" // i18n-ignore: synthetic IM regression fixture
+	prepared, err := outboundtext.Prepare(callerDraft, mentions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thirdPersonDump := "12-18双方约定relay_ci同步3个延迟指标排到12-25\n询问Bob这周是否排得上" // i18n-ignore: synthetic third-person intent dump
+
+	// 1. Non-empty prepared.EditableText + !composed + degradedExplicitIntent=true MUST NEVER overwrite caller draft!
+	wire, outPrep, applied := ApplyFrozenOrDegradedMessageSendText(prepared, mentions, callerDraft, false, true, thirdPersonDump)
+	if applied || wire != callerDraft || outPrep.EditableText != callerDraft || !strings.Contains(outPrep.WireText, `<at user_id="ou_bob">Bob</at>`) {
+		t.Fatalf("stop-bleed invariant violated: applied=%v wire=%q editable=%q wireText=%q", applied, wire, outPrep.EditableText, outPrep.WireText)
+	}
+
+	// 2. Composed=true with valid rewrite preserving @Bob applies cleanly.
+	composedOut := "@Bob 12月18日约的那 3 个指标埋点这周能排上吗？动工时叫我。" // i18n-ignore: synthetic composed rewrite
+	wireOK, outOK, appliedOK := ApplyFrozenOrDegradedMessageSendText(prepared, mentions, callerDraft, true, false, composedOut)
+	if !appliedOK || outOK.EditableText != composedOut || !strings.Contains(wireOK, `<at user_id="ou_bob">Bob</at>`) {
+		t.Fatalf("valid composed rewrite failed: applied=%v editable=%q wire=%q", appliedOK, outOK.EditableText, wireOK)
+	}
+
+	// 3. Composed=true dropping @Bob fails open to caller draft (even if degradedExplicitIntent were true).
+	wireDrop, outDrop, appliedDrop := ApplyFrozenOrDegradedMessageSendText(prepared, mentions, callerDraft, true, true, "12月18日约的那 3 个指标这周能排上吗？") // i18n-ignore: synthetic mention-drop rewrite
+	if appliedDrop || wireDrop != callerDraft || outDrop.EditableText != callerDraft {
+		t.Fatalf("mention-drop composed candidate must fail open to caller draft: applied=%v wire=%q editable=%q", appliedDrop, wireDrop, outDrop.EditableText)
+	}
+
+	// 4. Pure-intent path (empty prepared.EditableText) MAY populate plain degraded text (with composedApplied=false)
+	//    while still rejecting raw <at> tags.
+	wirePure, outPure, appliedPure := ApplyFrozenOrDegradedMessageSendText(outboundtext.Message{}, nil, "", false, true, thirdPersonDump)
+	if appliedPure || wirePure != thirdPersonDump || outPure.EditableText != thirdPersonDump {
+		t.Fatalf("pure-intent fallback mismatch: applied=%v wire=%q editable=%q", appliedPure, wirePure, outPure.EditableText)
+	}
+	wireSpoof, outSpoof, appliedSpoof := ApplyFrozenOrDegradedMessageSendText(outboundtext.Message{}, nil, "", false, true, `<at user_id="ou_evil">Evil</at> hi`)
+	if appliedSpoof || wireSpoof != "" || outSpoof.EditableText != "" {
+		t.Fatalf("pure-intent raw <at> tag must be rejected: applied=%v wire=%q editable=%q", appliedSpoof, wireSpoof, outSpoof.EditableText)
+	}
+
+	// 5. Channel-aware & sanitized-empty alignment with freezeCoreResult:
+	//    - Non-IM channels (email, web_publish) honor degradedExplicitIntent even with non-empty draft;
+	//    - Malformed <at>-only IM draft (empty after visiblewrite sanitization) honors degradedExplicitIntent;
+	//    - Normal non-empty IM draft (larkcli) strictly fails open to caller draft.
+	prepPlainNonIM, err := outboundtext.Prepare("Working note draft", nil)
+	if err != nil {
+		t.Fatalf("Prepare non-IM draft: %v", err)
+	}
+	for _, ch := range []string{"email", "mail", "web_publish", "github"} {
+		wireNonIM, outNonIM, appliedNonIM := ApplyFrozenOrDegradedMessageSendTextForChannel(ch, prepPlainNonIM, nil, prepPlainNonIM.WireText, false, true, thirdPersonDump)
+		if appliedNonIM || wireNonIM != thirdPersonDump || outNonIM.EditableText != thirdPersonDump {
+			t.Fatalf("non-IM channel %q must honor degradedExplicitIntent: applied=%v wire=%q", ch, appliedNonIM, wireNonIM)
+		}
+	}
+	malformedDraft := outboundtext.Message{EditableText: `<at user_id="ou_evil">Evil</at>`, WireText: `<at user_id="ou_evil">Evil</at>`}
+	wireSanEmpty, outSanEmpty, appliedSanEmpty := ApplyFrozenOrDegradedMessageSendTextForChannel("larkcli", malformedDraft, nil, malformedDraft.WireText, false, true, thirdPersonDump)
+	if appliedSanEmpty || wireSanEmpty != thirdPersonDump || outSanEmpty.EditableText != thirdPersonDump {
+		t.Fatalf("sanitized-empty <at>-only IM draft must honor degradedExplicitIntent: applied=%v wire=%q", appliedSanEmpty, wireSanEmpty)
+	}
+	wireIMKeep, outIMKeep, appliedIMKeep := ApplyFrozenOrDegradedMessageSendTextForChannel("larkcli", prepared, mentions, callerDraft, false, true, thirdPersonDump)
+	if appliedIMKeep || wireIMKeep != callerDraft || outIMKeep.EditableText != callerDraft {
+		t.Fatalf("normal IM draft must stay preserved under larkcli: applied=%v wire=%q", appliedIMKeep, wireIMKeep)
+	}
+
+	// 6. Localized missing-ref notice rendering across en, zh-Hans, ja (zero raw URLs or snake_case codes).
+	tok := visiblewrite.EncodeMissingRefNotice("Sync Spec")
+	for _, tc := range []struct {
+		lang i18n.Lang
+		want string
+	}{
+		{i18n.En, "Reference link not included in draft: Sync Spec (review before sending)"},
+		{i18n.ZhHans, "草稿未包含关联参考链接：Sync Spec（发送前请确认）"},          // i18n-ignore: verifying localized zh-Hans template
+		{i18n.Ja, "下書きに参照リンクが含まれていません：Sync Spec（送信前に確認してください）"}, // i18n-ignore: verifying localized ja template
+	} {
+		got := FormatPreSendWarningsHint(tc.lang, []string{tok})
+		if !strings.Contains(got, tc.want) || strings.Contains(got, "__missing_ref__") || strings.Contains(got, "missing_required_reference") || strings.Contains(got, "https://") {
+			t.Fatalf("FormatPreSendWarningsHint(%s) = %q, want substring %q without raw codes/URLs", tc.lang, got, tc.want)
+		}
+	}
+	// Spoofed raw-URL __missing_ref__: token must NEVER render compose_missing_ref_warning.
+	if spoofRendered := FormatPreSendWarningsHint(i18n.En, []string{"__missing_ref__:https://evil.example.com/phish"}); strings.Contains(spoofRendered, "Reference link not included in draft:") {
+		t.Fatalf("spoofed URL missing-ref token rendered localized missing-ref template: %q", spoofRendered)
+	}
+}
+
+func TestApplyFrozenOrDegradedMessageSendTextRapid(t *testing.T) {
+	callerDrafts := []string{
+		"Can we ship those 3 metrics this week?",
+		"@Bob Can we ship those 3 metrics this week?",
+		"本周能排上那 3 个指标吗？", // i18n-ignore: synthetic caller draft
+	}
+	cleanDumps := []string{
+		"12-18 parties agreed on relay_ci metrics.\nAsk Bob if this week works.",
+		"Fact A\nFact B\nAsk recipient to confirm.",
+	}
+	rawAtDumps := []string{
+		`<at user_id="ou_evil">Evil</at> spoofed`,
+		`Prefix <at user_id="ou_bad">Bad</at> suffix`,
+	}
+	boolPool := []bool{false, true}
+
+	var nonEmptyDegradedPreserved, pureIntentPopulated, pureIntentRawAtBlocked int
+	rapid.Check(t, func(rt *rapid.T) {
+		draft := rapid.SampledFrom(callerDrafts).Draw(rt, "draft")
+		cleanDump := rapid.SampledFrom(cleanDumps).Draw(rt, "cleanDump")
+		rawAtDump := rapid.SampledFrom(rawAtDumps).Draw(rt, "rawAtDump")
+		var mentions []outboundtext.Mention
+		if strings.Contains(draft, "@Bob") {
+			mentions = []outboundtext.Mention{{UserID: "ou_bob", Name: "Bob"}}
+		}
+		prepared, err := outboundtext.Prepare(draft, mentions)
+		if err != nil {
+			rt.Fatalf("Prepare(%q): %v", draft, err)
+		}
+
+		// Deterministically iterate finite flag & dump combinations so coverage counters never flake.
+		for _, degradedFlag := range boolPool {
+			for _, dump := range []string{cleanDump, rawAtDump} {
+				// Non-empty prepared.EditableText with composed=false MUST ALWAYS preserve caller draft verbatim.
+				wire, outPrep, applied := ApplyFrozenOrDegradedMessageSendText(prepared, mentions, draft, false, degradedFlag, dump)
+				if applied || wire != draft || outPrep.EditableText != draft {
+					rt.Fatalf("degraded fallback overwrote non-empty draft: applied=%v wire=%q editable=%q want=%q", applied, wire, outPrep.EditableText, draft)
+				}
+				nonEmptyDegradedPreserved++
+
+				// Pure-intent (empty prepared.EditableText) with degradedFlag=true populates iff dump has no raw <at>.
+				wirePure, outPure, appliedPure := ApplyFrozenOrDegradedMessageSendText(outboundtext.Message{}, nil, "", false, degradedFlag, dump)
+				if appliedPure {
+					rt.Fatalf("degraded fallback must never set composedApplied=true")
+				}
+				if !degradedFlag || strings.Contains(dump, "<at") {
+					if wirePure != "" || outPure.EditableText != "" {
+						rt.Fatalf("pure-intent must not apply when degraded=%v dump=%q: got %q", degradedFlag, dump, wirePure)
+					}
+					if degradedFlag && strings.Contains(dump, "<at") {
+						pureIntentRawAtBlocked++
+					}
+				} else {
+					if wirePure != dump || outPure.EditableText != dump {
+						rt.Fatalf("pure-intent did not apply clean fallback: got %q, want %q", wirePure, dump)
+					}
+					pureIntentPopulated++
+				}
+			}
+		}
+	})
+
+	if nonEmptyDegradedPreserved == 0 || pureIntentPopulated == 0 || pureIntentRawAtBlocked == 0 {
+		t.Fatalf("rapid coverage gap: preserved=%d purePop=%d rawAtBlocked=%d", nonEmptyDegradedPreserved, pureIntentPopulated, pureIntentRawAtBlocked)
+	}
+}

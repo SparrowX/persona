@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
@@ -1887,46 +1889,47 @@ func (s *runTrackedAutoRetryStore) QueueTodoRun(_ context.Context, id string, re
 	return cur, nil
 }
 
+// offlineQueuedPlan starts a plan while its computer is offline: the start waits for the reconnect, with no key yet.
+func offlineQueuedPlan(t *testing.T, s *assistant.Service, h *autoRetryHub, readPlan func(string) planTaskState, title string) string {
+	t.Helper()
+	out, err := runToolJSON(t, s, "conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+		"title":     title,
+		"role":      "worker",
+		"machine":   "box",
+		"cwd":       "/Users/me/code/app",
+		"why":       "the repository is on box",
+		"prompt":    "Run the task.",
+		"done_when": []string{"Task finishes"},
+	}}})
+	planID := cleanupPlanID.FindString(out)
+	if err != nil || planID == "" {
+		t.Fatalf("task_plan failed: err=%v out=%s", err, out)
+	}
+	h.setReachable("box", false)
+	s.NodeConnected(t.Context(), "server")
+	if code, body := resumeHTTPJSON(t, s, http.MethodPost, taskPlansPath+planID+"/start", map[string]any{}); code != http.StatusOK {
+		t.Fatalf("start plan %s: status=%d body=%s", planID, code, body)
+	}
+	waitWorkspaceCond(t, "offline start parked without attempt key", func() bool {
+		snap := readPlan(planID)
+		return snap.TodoID != "" && snap.Queue != nil && snap.Queue.Key == "machine_reconnect" && !snap.Queue.Claimed
+	})
+	snap := readPlan(planID)
+	if snap.StartOpID != "" || snap.StartAttempt != nil {
+		t.Fatalf("offline enqueue unexpectedly minted attempt key before reconnect: %+v", snap)
+	}
+	if got := len(h.startCalls()); got != 0 {
+		t.Fatalf("offline enqueue dispatched %d starts, want 0", got)
+	}
+	return planID
+}
+
 // Offline-queued starts have no start_attempt key until the first reconnect dispatch mints one.
 // When that first reconnect receives a pending receipt, cleanup must release the claim using the
 // attempt key and run owned by that execution so a later reconnect replays the same key once,
 // while stale cleanups still refuse to touch a concurrently swapped attempt key or run.
 func TestOfflineReconnectMintedKeyReleasesClaimAndReplaysOnce(t *testing.T) {
-	createOfflineQueuedPlan := func(t *testing.T, s *assistant.Service, h *autoRetryHub, readPlan func(string) planTaskState, title string) string {
-		t.Helper()
-		out, err := runToolJSON(t, s, "conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
-			"title":     title,
-			"role":      "worker",
-			"machine":   "box",
-			"cwd":       "/Users/me/code/app",
-			"why":       "the repository is on box",
-			"prompt":    "Run the task.",
-			"done_when": []string{"Task finishes"},
-		}}})
-		planID := cleanupPlanID.FindString(out)
-		if err != nil || planID == "" {
-			t.Fatalf("task_plan failed: err=%v out=%s", err, out)
-		}
-		h.setReachable("box", false)
-		s.NodeConnected(t.Context(), "server")
-		if code, body := resumeHTTPJSON(t, s, http.MethodPost, taskPlansPath+planID+"/start", map[string]any{}); code != http.StatusOK {
-			t.Fatalf("start plan %s: status=%d body=%s", planID, code, body)
-		}
-		waitWorkspaceCond(t, "offline start parked without attempt key", func() bool {
-			snap := readPlan(planID)
-			return snap.TodoID != "" && snap.Queue != nil && snap.Queue.Key == "machine_reconnect" && !snap.Queue.Claimed
-		})
-		snap := readPlan(planID)
-		if snap.StartOpID != "" || snap.StartAttempt != nil {
-			t.Fatalf("offline enqueue unexpectedly minted attempt key before reconnect: %+v", snap)
-		}
-		if got := len(h.startCalls()); got != 0 {
-			t.Fatalf("offline enqueue dispatched %d starts, want 0", got)
-		}
-		return planID
-	}
-
-	t.Run("in_memory_offline_without_key_mints_key_pending_releases_and_replays_once", func(t *testing.T) {
+	inMemory := func(t *testing.T) {
 		st := newRunTrackedAutoRetryStore()
 		h := newAutoRetryHub()
 		unconfirmed := &rpc.Error{
@@ -1978,7 +1981,7 @@ func TestOfflineReconnectMintedKeyReleasesClaimAndReplaysOnce(t *testing.T) {
 			}
 			return planTaskSnapshot(t, st.autoRetryStore, planID)
 		}
-		planID := createOfflineQueuedPlan(t, s, h, readPlan, "offline reconnect mints key and releases claim")
+		planID := offlineQueuedPlan(t, s, h, readPlan, "offline reconnect mints key and releases claim")
 
 		h.setReachable("box", true)
 		s.NodeConnected(ctx, "box")
@@ -2014,6 +2017,9 @@ func TestOfflineReconnectMintedKeyReleasesClaimAndReplaysOnce(t *testing.T) {
 		}
 		mintedKey := proto.StartIdempotencyKey(snap.StartAttempt.Key)
 
+		// The claim is free in the store a moment before the start behind it ends, and a reconnect between the two is
+		// refused (TestReconnectDuringClaimReleaseIsStartedByTheSweep). This one comes after both.
+		synctest.Wait()
 		// Second reconnect must replay the exact same minted key and link the session once.
 		s.NodeConnected(ctx, "box")
 		var settled assistant.Todo
@@ -2048,6 +2054,9 @@ func TestOfflineReconnectMintedKeyReleasesClaimAndReplaysOnce(t *testing.T) {
 		if td, ok := todoByID(t, s, snap.TodoID); !ok || len(td.Agents) != 1 {
 			t.Fatalf("todo after extra reconnect = %+v (ok=%v), want 1 agent", td, ok)
 		}
+	}
+	t.Run("in_memory_offline_without_key_mints_key_pending_releases_and_replays_once", func(t *testing.T) {
+		synctest.Test(t, inMemory)
 	})
 
 	for _, tc := range []struct {
@@ -2157,7 +2166,7 @@ func TestOfflineReconnectMintedKeyReleasesClaimAndReplaysOnce(t *testing.T) {
 				}
 				return planTaskSnapshot(t, st.autoRetryStore, planID)
 			}
-			planID := createOfflineQueuedPlan(t, s, h, readPlan, tc.name)
+			planID := offlineQueuedPlan(t, s, h, readPlan, tc.name)
 			h.setReachable("box", true)
 			s.NodeConnected(ctx, "box")
 			waitWorkspaceCond(t, "concurrent mutation injected before reconnect claim release", mutated.Load)
@@ -2190,6 +2199,10 @@ func TestOfflineReconnectMintedKeyReleasesClaimAndReplaysOnce(t *testing.T) {
 			t.Fatalf("db.Open: %v", err)
 		}
 		t.Cleanup(pgStore.Close)
+		if err := pgStore.TruncateForTest(ctx); err != nil { // the sweep below starts what other tests left queued, too
+			t.Fatal(err)
+		}
+		waitingID := addWaitingTodo(t, pgStore)
 		if err := pgStore.PutSetting(ctx, models.ModelRecordKey("agent.new"), models.ModelRecord{
 			Binding: w.ModelBinding{Provider: "launcher.first", Model: "model-one", Effort: "high"},
 		}); err != nil {
@@ -2241,7 +2254,7 @@ func TestOfflineReconnectMintedKeyReleasesClaimAndReplaysOnce(t *testing.T) {
 			}
 			return rawTasks[0]
 		}
-		planID := createOfflineQueuedPlan(t, s, h, readPlan, "postgres offline reconnect mints key and releases claim")
+		planID := offlineQueuedPlan(t, s, h, readPlan, "postgres offline reconnect mints key and releases claim")
 
 		h.setReachable("box", true)
 		s.NodeConnected(ctx, "box")
@@ -2271,6 +2284,8 @@ func TestOfflineReconnectMintedKeyReleasesClaimAndReplaysOnce(t *testing.T) {
 		}
 		mintedKey := proto.StartIdempotencyKey(snap.StartAttempt.Key)
 
+		// The start behind the claim may still be ending, and this reconnect be refused. Then the sweep of queued starts
+		// has to start the task, as it does in production.
 		s.NodeConnected(ctx, "box")
 		var settled assistant.Todo
 		waitWorkspaceCond(t, "postgres replayed minted key linked once", func() bool {
@@ -2278,6 +2293,9 @@ func TestOfflineReconnectMintedKeyReleasesClaimAndReplaysOnce(t *testing.T) {
 			if ok && (len(td.Agents) > 0 || td.StartError != "") {
 				settled = td
 				return true
+			}
+			if now := readPlan(planID); now.Queue != nil && !now.Queue.Claimed {
+				sweepQueuedStarts(t, s, waitingID)
 			}
 			return false
 		})
@@ -2293,6 +2311,171 @@ func TestOfflineReconnectMintedKeyReleasesClaimAndReplaysOnce(t *testing.T) {
 			return after.Queue == nil && after.StartAttempt == nil && after.StartOpID == ""
 		})
 	})
+}
+
+// heldReleaseStore holds the write that frees a reconnect's claim just after it is saved, until end: the claim is free
+// in the store, and the start behind it still counts as under way in the manager.
+type heldReleaseStore struct {
+	*db.DB
+	saved, goOn    chan struct{}
+	onSave, onGoOn sync.Once
+}
+
+func (s *heldReleaseStore) CompareTaskQueueAttempt(ctx context.Context, id string, index int, todoID string, before, after, placement json.RawMessage, run *db.TodoRun, attemptKey string, at time.Time, gate *db.TodoDispatchGate) (bool, error) {
+	saved, err := s.DB.CompareTaskQueueAttempt(ctx, id, index, todoID, before, after, placement, run, attemptKey, at, gate)
+	if saved && queueClaimed(before) && !queueClaimed(after) {
+		s.onSave.Do(func() {
+			close(s.saved)
+			select {
+			case <-s.goOn:
+			case <-time.After(20 * time.Second): // a reconnect that waits for the release fails the test instead of hanging it
+			}
+		})
+	}
+	return saved, err
+}
+
+func (s *heldReleaseStore) end() { s.onGoOn.Do(func() { close(s.goOn) }) }
+
+func queueClaimed(raw json.RawMessage) bool {
+	var q struct {
+		Claimed bool `json:"claimed"`
+	}
+	return json.Unmarshal(raw, &q) == nil && q.Claimed
+}
+
+// addWaitingTodo adds the to-do sweepQueuedStarts needs.
+func addWaitingTodo(t *testing.T, store *db.DB) (id string) {
+	t.Helper()
+	id = "todo_waits_for_the_owner"
+	now := time.Now().UTC()
+	if err := store.CreateTodo(t.Context(), db.TodoRow{ID: id, Title: "Waits for the owner", Origin: "conv1", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// sweepQueuedStarts runs the manager's sweep of queued starts once, now. In production its loop runs it every minute;
+// confirming the last wait of any to-do runs the same sweep.
+func sweepQueuedStarts(t *testing.T, s *assistant.Service, waitingID string) {
+	t.Helper()
+	path := "/api/v1/todos/" + waitingID + "/blockers"
+	// A new wait each time: one confirmed before comes back as it is, and confirming it again sweeps nothing.
+	wait := "the owner says go, " + rand.Text()
+	code, body := resumeHTTPJSON(t, s, http.MethodPost, path, map[string]any{"kind": "manual_wait", "target_ref": wait})
+	var added struct {
+		Blocker struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		} `json:"blocker"`
+	}
+	if err := json.Unmarshal(body, &added); err != nil || code != http.StatusOK || added.Blocker.ID == "" || added.Blocker.State != db.TodoBlockerStateActive {
+		t.Fatalf("add a wait to %s = %d: %s (%v)", waitingID, code, body, err)
+	}
+	if code, body := resumeHTTPJSON(t, s, http.MethodPost, path+"/"+added.Blocker.ID+"/satisfy", map[string]any{}); code != http.StatusOK {
+		t.Fatalf("confirm the wait of %s = %d: %s", waitingID, code, body)
+	}
+}
+
+// A reconnect's claim is freed in two steps: in the store, then the start under way in the manager. A reconnect that
+// comes between them is refused, and no later one may come. The sweep of queued starts has to start the task then: once,
+// with the key the node already knows.
+func TestReconnectDuringClaimReleaseIsStartedByTheSweep(t *testing.T) {
+	dbURL := os.Getenv("PERSONA_TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("PERSONA_TEST_DATABASE_URL not set")
+	}
+	ctx := t.Context()
+	pgStore, err := db.Open(ctx, dbURL, db.AllSets)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(pgStore.Close)
+	if err := pgStore.TruncateForTest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgStore.PutSetting(ctx, models.ModelRecordKey("agent.new"), models.ModelRecord{
+		Binding: w.ModelBinding{Provider: "launcher.first", Model: "model-one", Effort: "high"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgStore.PutSetting(ctx, "assistant", map[string]any{
+		"machine_id":          "server",
+		"main":                "conv1",
+		"collaboration_roles": false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitingID := addWaitingTodo(t, pgStore)
+	h := newAutoRetryHub()
+	var starts atomic.Int32
+	h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+		if starts.Add(1) == 1 {
+			return "", &rpc.Error{
+				Message: "session.start timed out waiting for confirmation",
+				Data:    json.RawMessage(`{"idempotency_recorded":true,"delivered":"unknown"}`),
+			}
+		}
+		return "sess-swept-once", nil
+	}
+	h.onStartStatus = func(_ *autoRetryHub, _ proto.StartStatusParams) (proto.StartStatus, error) {
+		return proto.StartStatus{State: proto.StartStatusPending}, nil
+	}
+	st := &heldReleaseStore{DB: pgStore, saved: make(chan struct{}), goOn: make(chan struct{})}
+	s := newService(assistant.Options{
+		Hub:            h,
+		Store:          func() assistant.Store { return st },
+		Logf:           func(string, ...any) {},
+		StartAutoRetry: []time.Duration{},
+	})
+	t.Cleanup(s.Close)
+	t.Cleanup(st.end)
+
+	readPlan := func(planID string) planTaskState {
+		row, err := pgStore.TaskPlan(ctx, planID)
+		var tasks []planTaskState
+		if err != nil || row == nil || json.Unmarshal(row.Tasks, &tasks) != nil || len(tasks) == 0 {
+			return planTaskState{}
+		}
+		return tasks[0]
+	}
+	planID := offlineQueuedPlan(t, s, h, readPlan, "reconnect during the release")
+	h.setReachable("box", true)
+	s.NodeConnected(ctx, "box")
+	waitChan(t, "the claim to be freed in the store", 20*time.Second, st.saved)
+	freed := readPlan(planID)
+	if freed.Queue == nil || freed.Queue.Claimed || freed.StartAttempt == nil || freed.StartAttempt.Key == "" {
+		t.Fatalf("claim not freed with its key kept: %+v", freed)
+	}
+
+	s.NodeConnected(ctx, "box")
+	if after := readPlan(planID); starts.Load() != 1 || after.Queue == nil || after.Queue.Claimed {
+		t.Fatalf("a reconnect during the release started the task: %d starts, %+v", starts.Load(), after)
+	}
+	st.end()
+	waitWorkspaceCond(t, "the sweep to start the task", func() bool {
+		sweepQueuedStarts(t, s, waitingID) // the start behind the claim ends a moment after end
+		return starts.Load() > 1
+	})
+	waitWorkspaceCond(t, "the queue and the attempt to be cleared after the link", func() bool {
+		after := readPlan(planID)
+		return after.Queue == nil && after.StartAttempt == nil && after.StartOpID == ""
+	})
+	// Neither another sweep nor another reconnect starts it again.
+	sweepQueuedStarts(t, s, waitingID)
+	s.NodeConnected(ctx, "box")
+	s.Close()
+	calls := h.startCalls()
+	if len(calls) != 2 {
+		t.Fatalf("session.start calls = %d, want 2", len(calls))
+	}
+	key := proto.StartIdempotencyKey(freed.StartAttempt.Key)
+	if proto.KeyOfStart(calls[0]) != key || proto.KeyOfStart(calls[1]) != key {
+		t.Fatalf("start keys = %q then %q, want %q on both", proto.KeyOfStart(calls[0]), proto.KeyOfStart(calls[1]), key)
+	}
+	if td, ok := todoByID(t, s, freed.TodoID); !ok || len(td.Agents) != 1 || td.Agents[0].SessionID != "sess-swept-once" || td.StartError != "" {
+		t.Fatalf("todo = %+v (ok=%v), want single linked session sess-swept-once", td, ok)
+	}
 }
 
 type autoRetryDevices struct {

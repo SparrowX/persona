@@ -50,8 +50,65 @@ func TestRecordingPortSetsAreTheStores(t *testing.T) {
 		}
 	}
 	if recordingwire.MeetingPart("x").Known() || recordingwire.File("photos.json").Known() || recordingwire.Change("x").Known() ||
-		!recordingwire.ChangeMessages.Known() || !recordingwire.PurposeTitle.Known() {
+		!recordingwire.ChangeMessages.Known() || !recordingwire.ChangeLinkBackfill.Known() || !recordingwire.PurposeTitle.Known() {
 		t.Error("a closed set of the port is open, or misses a value")
+	}
+}
+
+func TestRecordingCorePutMetaChangeGranularity(t *testing.T) {
+	e := goldenEngine(t, nil)
+	var changes []Change
+	e.Changed = func(c Change) { changes = append(changes, c) }
+	e.ObserveChanges()
+	core := RecordingCore(e)
+
+	const id = "11111111-1111-4111-8111-111111111111"
+	start := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+	rec := &Recording{
+		ID: id, Kind: recordingwire.RecordingMeeting, Complete: true, Chars: 80,
+		Revision: 1, MatchedRev: 1, StartedAt: start, Duration: 600, Name: "recording",
+	}
+	if err := core.PutMeta(rec); err != nil {
+		t.Fatalf("PutMeta: %v", err)
+	}
+	if len(changes) != 1 || changes[0] != (Change{Kind: KindRecording, ID: id, What: "metadata"}) {
+		t.Fatalf("PutMeta changes = %+v, want single metadata change", changes)
+	}
+
+	changes = nil
+	verBefore := e.Store.MutationVersion()
+	rec.Meeting = &recordingwire.MeetingRef{Kind: recordingwire.MeetingRefEvents, ID: "ev-1", Name: "Weekly sync"}
+	rec.Items = append(rec.Items, "events/ev-1")
+	rec.MatchVersion = recordingwire.MatchVersionSpanOverlap
+	if err := core.PutMetaChange(rec, recordingwire.ChangeLinkBackfill); err != nil {
+		t.Fatalf("PutMetaChange(link_backfill): %v", err)
+	}
+	if e.Store.MutationVersion() <= verBefore {
+		t.Fatalf("MutationVersion did not advance on link_backfill write (%d <= %d)", e.Store.MutationVersion(), verBefore)
+	}
+	if len(changes) != 1 || changes[0] != (Change{Kind: KindRecording, ID: id, What: string(recordingwire.ChangeLinkBackfill)}) {
+		t.Fatalf("PutMetaChange changes = %+v, want single link_backfill change", changes)
+	}
+
+	// Re-writing the exact same recording is an idempotent no-op with zero notifications.
+	changes = nil
+	verSame := e.Store.MutationVersion()
+	if err := core.PutMetaChange(rec, recordingwire.ChangeLinkBackfill); err != nil {
+		t.Fatalf("idempotent PutMetaChange: %v", err)
+	}
+	if len(changes) != 0 || e.Store.MutationVersion() != verSame {
+		t.Fatalf("idempotent write emitted changes=%+v or bumped version %d->%d", changes, verSame, e.Store.MutationVersion())
+	}
+
+	// Normal summary writes and explicit user edits retain their existing event semantics.
+	if err := core.PutSummary(id, "Meeting summary text"); err != nil {
+		t.Fatalf("PutSummary: %v", err)
+	}
+	if _, err := e.Apply(KindRecording, id, Update{Tags: []string{"synthetic"}}); err != nil {
+		t.Fatalf("Apply explicit user edit: %v", err)
+	}
+	if len(changes) != 2 || changes[0].What != "summary" || changes[1].What != "metadata" {
+		t.Fatalf("summary + user edit changes = %+v, want [summary, metadata]", changes)
 	}
 }
 

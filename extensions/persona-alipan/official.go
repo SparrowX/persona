@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // Official direct Aliyun Drive web-login protocol.
@@ -59,7 +61,7 @@ type officialHTTP struct {
 }
 
 func newOfficialHTTP() *officialHTTP {
-	return &officialHTTP{baseGen: officialGenURL, baseQuery: officialQueryURL, hc: &http.Client{Timeout: 20 * time.Second}}
+	return &officialHTTP{baseGen: officialGenURL, baseQuery: officialQueryURL, hc: ext.NewSafeHTTPClient(20 * time.Second)}
 }
 
 type genEnvelope struct {

@@ -1,0 +1,4 @@
+{
+  "description": "Shrink-only baseline of net/http.NewRequest calls without context propagation in extensions/ non-test Go code. Counts may stay the same or decrease, never increase; files not listed allow 0. Use http.NewRequestWithContext(ctx, ...) instead.",
+  "files": {}
+}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path"
 	"strings"
 
@@ -158,7 +159,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 			}
 			seen[item.Href] = true
 			relPath := strings.TrimPrefix(item.Href, prefix)
-			section.Items = append(section.Items, wire.Component{Type: wire.ComponentRow, Key: boundedKey("file-", item.Href), Title: clipText(fileTitle(item.DisplayName, relPath), 1800), Subtitle: clipText(fmt.Sprintf("%s · %d bytes · %s", item.ContentType, item.ContentLength, item.LastModified), 1800), Action: &wire.Action{ID: "detail", Values: map[string]string{"path": relPath}}})
+			section.Items = append(section.Items, wire.Component{Type: wire.ComponentRow, Key: boundedKey("file-", item.Href), Title: clipText(fileTitle(item.DisplayName, relPath), 1800), Subtitle: fileMetadata(item), Action: &wire.Action{ID: "detail", Values: map[string]string{"path": relPath}}})
 			if len(section.Items) >= maxViewRecords {
 				break
 			}
@@ -187,10 +188,37 @@ func createView(r *ext.UIRequest, st pageState) *wire.View {
 	}}}}
 }
 
+func fileMetadata(item fileEntry) string {
+	var parts []string
+	if kind := strings.TrimSpace(item.ContentType); kind != "" {
+		parts = append(parts, kind)
+	}
+	parts = append(parts, fileSize(item.ContentLength))
+	if modified := strings.TrimSpace(item.LastModified); modified != "" {
+		parts = append(parts, modified)
+	}
+	return clipText(strings.Join(parts, " · "), 1800)
+}
+
+func fileSize(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	units := [...]string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
+	size := float64(n) / 1024
+	i := 0
+	// Promote a rounded 1024 to the next unit.
+	for math.Round(size*10) >= 10240 {
+		size /= 1024
+		i++
+	}
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", size), ".0") + " " + units[i]
+}
+
 func detailView(r *ext.UIRequest, st pageState, item fileEntry, text []byte) *wire.View {
 	t := textsFor(r.Locale)
 	v := &wire.View{Title: clipText(fileTitle(item.DisplayName, st.Path), 1800), State: ext.EncodeState(st), Sections: []wire.Section{{Title: t.files, Items: []wire.Component{
-		{Type: wire.ComponentText, Text: clipText(fmt.Sprintf("%s · %d bytes · %s", item.ContentType, item.ContentLength, item.LastModified), 1800)},
+		{Type: wire.ComponentText, Text: fileMetadata(item)},
 		{Type: wire.ComponentButton, Title: t.back, Action: &wire.Action{ID: "back"}},
 	}}}}
 	v.Sections = append(v.Sections, wire.Section{Title: t.text, Items: textComponents(clipText(string(text), 40000))})

@@ -1,6 +1,6 @@
 // Remote files share the composer's attachment strip with local photos (#15408). The slot in FileTiles.tsx loads
 // these tiles the first time a draft has a remote file.
-import { removeFile, retryFile, type ComposerFile } from "../../lib/composer-files";
+import { isComposerFileBusy, removeFile, retryFile, type ComposerFile } from "../../lib/composer-files";
 import { bytes } from "../../lib/format";
 import { AttachmentRemoveButton } from "../../ui/AttachmentTray";
 import { cx, EASE } from "../../ui/atoms";
@@ -12,6 +12,8 @@ function status(f: ComposerFile): string {
   switch (f.state) {
     case "waiting":
       return t("chat-composeroverlays.file_waiting");
+    case "compressing":
+      return t("chat-composeroverlays.file_compressing", { percent: Math.min(100, Math.max(0, Math.round((f.progress ?? 0) * 100))) });
     case "uploading":
       return f.size ? `${bytes(f.sent)} / ${bytes(f.size)}` : bytes(f.sent);
     case "ready":
@@ -24,9 +26,13 @@ function status(f: ComposerFile): string {
 export function FileTiles({ draftKey, files, onReselect }: { draftKey: string; files: ComposerFile[]; onReselect?: (id: string) => void }) {
   return files.map((f) => {
     const failed = f.state === "failed";
-    const busy = f.state === "waiting" || f.state === "uploading";
+    const busy = isComposerFileBusy(f);
     const detail = status(f);
-    const progress = f.size ? Math.min(100, (f.sent / f.size) * 100) : 0;
+    const progress = f.state === "compressing"
+      ? Math.min(100, Math.max(0, Math.round((f.progress ?? 0) * 100)))
+      : f.size
+        ? Math.min(100, (f.sent / f.size) * 100)
+        : 0;
     const body = (
       <>
         <span className="flex size-7 shrink-0 items-center justify-center rounded-control bg-surface ring-1 ring-inset ring-line">
@@ -55,7 +61,7 @@ export function FileTiles({ draftKey, files, onReselect }: { draftKey: string; f
           <span
             role="progressbar"
             aria-label={f.name}
-            aria-valuenow={f.size ? progress : undefined}
+            aria-valuenow={f.state === "compressing" || f.size ? progress : undefined}
             aria-valuetext={detail}
             className="absolute inset-x-2 bottom-1 h-0.5 overflow-hidden rounded-full bg-line"
           >
@@ -63,7 +69,7 @@ export function FileTiles({ draftKey, files, onReselect }: { draftKey: string; f
           </span>
         )}
         <AttachmentRemoveButton
-          label={t(busy ? "chat-composeroverlays.file_cancel" : "ui-attachmenttray.remove", { name: f.name })}
+          label={t(f.state === "compressing" ? "chat-composeroverlays.file_cancel_compress" : busy ? "chat-composeroverlays.file_cancel" : "ui-attachmenttray.remove", { name: f.name })}
           onRemove={() => removeFile(draftKey, f.id)}
           file
         />

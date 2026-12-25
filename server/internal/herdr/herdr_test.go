@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeServer answers each connection's one request line with reply(method, params) and closes it, like herdr.
@@ -303,6 +305,30 @@ func TestSubscribeEndsWithContext(t *testing.T) {
 	cancel()
 	if err := <-done; err != context.Canceled {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestClientServerStartedAt(t *testing.T) {
+	if got := (&Client{}).ServerStartedAt(); !got.IsZero() {
+		t.Fatalf("empty socket: got %v, want zero", got)
+	}
+	if got := (&Client{Socket: filepath.Join(t.TempDir(), "missing.sock")}).ServerStartedAt(); !got.IsZero() {
+		t.Fatalf("missing socket: got %v, want zero", got)
+	}
+	sock := filepath.Join(t.TempDir(), "h.sock")
+	if err := os.WriteFile(sock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(sock, want, want); err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{Socket: sock}
+	if got := c.ServerStartedAt(); !got.Equal(want) {
+		t.Fatalf("ServerStartedAt = %v, want %v", got, want)
+	}
+	if got := c.ServerID(); got != fmt.Sprint(want.UnixNano()) {
+		t.Fatalf("ServerID = %q, want %d", got, want.UnixNano())
 	}
 }
 

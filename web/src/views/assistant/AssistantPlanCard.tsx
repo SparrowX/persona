@@ -892,7 +892,7 @@ function PlanTaskRow({ n, planId, taskIndex, conversation, open, task, permissio
           </span>
         ))}
         <span data-plan-task-permission className={cx("inline-flex h-6 items-center rounded-full px-2 text-label", permission?.reason ? "bg-orange-tint text-orange" : task.readonly ? "bg-accent-tint text-accent" : "bg-field text-ink-2")}>
-          {task.readonly ? t("assistant-tasks.readonly") : permission?.source === "native" ? t("assistant-tasks.plan_permission_native") : permissionMode ? agentApprovalModeTitle(permissionMode) : t("assistant-tasks.perm_default")}
+          {task.readonly ? t("assistant-tasks.readonly") : permission?.source === "native" ? t("assistant-tasks.plan_permission_native") : permissionMode ? agentApprovalModeTitle(permissionMode) : t("assistant-tasks.perm_inherited")}
         </span>
         {ultra && <UltracodeChip on={ultra.on} blocked={ultra.blocked} usesDefault={ultra.usesDefault} disabled={busy} onChange={onUltra} />}
       </div>

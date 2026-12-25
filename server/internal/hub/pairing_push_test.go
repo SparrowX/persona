@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apns"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 )
 
 func TestPairingPushToExistingDevice(t *testing.T) {
@@ -66,7 +67,7 @@ func TestComputerCodeReceiptNeverNamesTheCredential(t *testing.T) {
 		t.Fatalf("alert body %q", body)
 	}
 	pair, _ := p["pair"].(map[string]any)
-	if aps["category"] != pairCategoryReceipt || pair["kind"] != "computer_code" || pair["device_id"] != "cred_issuer" || pair["machine"] != "mach_office" {
+	if aps["category"] != pushburst.PairCategoryReceipt || pair["kind"] != "computer_code" || pair["device_id"] != "cred_issuer" || pair["machine"] != "mach_office" {
 		t.Fatalf("payload %v", p)
 	}
 }
@@ -95,9 +96,9 @@ func TestRelayPairReceiptsAreSealed(t *testing.T) {
 		category string
 		pair     map[string]any
 	}{
-		"computer_code":    {pairCategoryReceipt, map[string]any{"kind": "computer_code", "device_id": "cred_issuer", "machine": "mach_office"}},
-		"computer_joining": {pairCategoryJoining, map[string]any{"kind": "computer_joining", "machine": "mach_office"}},
-		"device":           {pairCategoryReceipt, map[string]any{"kind": "device", "device_id": "cred_new"}},
+		"computer_code":    {pushburst.PairCategoryReceipt, map[string]any{"kind": "computer_code", "device_id": "cred_issuer", "machine": "mach_office"}},
+		"computer_joining": {pushburst.PairCategoryJoining, map[string]any{"kind": "computer_joining", "machine": "mach_office"}},
+		"device":           {pushburst.PairCategoryReceipt, map[string]any{"kind": "device", "device_id": "cred_new"}},
 	} {
 		p, ok := byKind[kind]
 		if !ok {

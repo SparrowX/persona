@@ -1217,6 +1217,206 @@ describe.each([false, true])("Sidebar conversation groups (#25940, derived=%s)",
       expectGreyed(say("conversation-groups.hold_task"));
       expect(row("c-task")!.hasAttribute("data-arrange-row")).toBe(false);
     });
+
+    it("6. for a pinned ordinary chat (tagged or untagged), until it is unpinned (#39427)", async () => {
+      assistantBody.conversations = assistantBody.conversations.map((c) =>
+        c.session_id === "c-plain" ? { ...c, tags: ["pin-only-tag"] } : c,
+      );
+      assistantBody.pinned_conversations = [
+        { conversation_id: "c-plan", machine_id: "hub" },
+        { conversation_id: "c-plain", machine_id: "hub" },
+      ];
+      await renderSidebar(undefined, true);
+      expect(groupLinks("planning")).not.toContain("c-plan");
+
+      // Already-tagged pinned chat: group actions stay greyed with explanation, no misleading checkmark submenu or Remove from group.
+      await openMenu("c-plan");
+      expectGreyed(say("conversation-groups.hold_pinned"));
+      expect(menuItem(t("conversation-groups.remove_from_group"))).toBeUndefined();
+      act(() => menuItem(t("conversation-groups.new_group"))!.click());
+      act(() => menuItem(t("conversation-groups.move_to_group"))!.click());
+      await flush();
+      expect(editor("new")).toBeNull();
+      expect(menuItem("planning")).toBeUndefined();
+      expect(writes).toEqual([]);
+
+      // Untagged pinned chat: same consistent greyed state.
+      await openMenu("c-plain");
+      expectGreyed(say("conversation-groups.hold_pinned"));
+      expect(menuItem(t("conversation-groups.remove_from_group"))).toBeUndefined();
+
+      // Creating a new group from an unpinned chat must not advertise or count pinned-only tags as joining.
+      await openMenu("c-trip");
+      await choose(t("conversation-groups.new_group"));
+      expect(editor("new")!.textContent).not.toContain("pin-only-tag");
+      act(() => setInput(editor("new")!.querySelector("input")!, "pin-only-tag"));
+      await flush();
+      expect(editor("new")!.textContent).not.toContain(t("conversation-groups.others_join", { count: 1, name: "pin-only-tag" }));
+      act(() => editor("new")!.querySelector<HTMLButtonElement>("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+      await flush();
+
+      // Once unpinned, group actions become usable again and moving immediately shows the chat in the target group.
+      assistantBody = { ...assistantBody, pinned_conversations: [] };
+      await act(async () => { await refreshAssistant(); });
+      await flush();
+      await openMenu("c-plain");
+      expectReady();
+      await choose(t("conversation-groups.move_to_group"));
+      await choose("trip");
+      expect(moved("c-plain")).toHaveLength(1);
+      expect(groupLinks("trip")).toContain("c-plain");
+    });
+
+    it("7. for a pinned direction in orthogonal pin mode across en, zh-Hans, and ja (#39427, #40768)", async () => {
+      assistantBody.conversation_pins_supported = true;
+      assistantBody.conversation_pins_orthogonal = true;
+      assistantBody.pinned_conversations = [
+        { conversation_id: "lead-1", machine_id: "hub" },
+        { conversation_id: "c-plain", machine_id: "hub" },
+      ];
+      await renderSidebar(undefined, true);
+      expect(groupLinks("planning")).not.toContain("lead-1");
+
+      for (const [lang, expectedHint] of [
+        ["en", "Unpin this chat first to put it in a group."],
+        ["zh-Hans", "先取消置顶，才能把对话放进分组。"],
+        ["ja", "グループに入れるには、先にピン留めを解除してください。"],
+      ] as const) {
+        await initI18n(lang);
+        await showSidebar(undefined, true);
+        await openMenu("lead-1");
+        expectGreyed(expectedHint);
+        expect(menuItem(t("conversation-groups.remove_from_group"))).toBeUndefined();
+        act(() => menuItem(t("conversation-groups.new_group"))!.click());
+        await flush();
+        expect(editor("new")).toBeNull();
+      }
+      expect(writes).toEqual([]);
+      expect(groupLinks("planning")).not.toContain("lead-1");
+    });
+
+    it.runIf(!derived)("8. for a pinned scheduled task chat: task hold by default, pinned hold when recent_task_chats is on", async () => {
+      assistantBody.conversations.push(conv("c-task-pin", "Pinned reminder", { origin: "task", tags: ["planning"] }));
+      assistantBody.pinned_conversations = [{ conversation_id: "c-task-pin", machine_id: "hub" }];
+      await renderSidebar(undefined, true);
+      await openMenu("c-task-pin");
+      expectGreyed(say("conversation-groups.hold_task"));
+      expect(menuItem(t("conversation-groups.remove_from_group"))).toBeUndefined();
+
+      assistantBody = { ...assistantBody, recent_task_chats: true };
+      await act(async () => { await refreshAssistant(); });
+      await flush();
+      await openMenu("c-task-pin");
+      expectGreyed(say("conversation-groups.hold_pinned"));
+      expect(menuItem(t("conversation-groups.remove_from_group"))).toBeUndefined();
+    });
+
+    // The structural pinned reason must not replace a hold that applies to every row (#41146 review P2, #39427).
+    it("9. a pinned chat in a restored snapshot keeps the loading hold ahead of the pinned guidance", async () => {
+      assistantBody.pinned_conversations = [{ conversation_id: "c-plan", machine_id: "hub" }];
+      setPairedToken("fixture"); // a signed-out browser keeps no copy
+      reset();
+      writeAssistantSnapshot("", "assistant", assistantBody);
+      const release = hold(reads);
+      const load = refreshAssistant();
+      await showSidebar(undefined, true);
+
+      // The snapshot is display-only: no live profile, so the menu explains the not-loaded groups rather than
+      // telling the user to unpin when no Unpin action is available offline.
+      await openMenu("c-plan");
+      expectGreyed(say("conversation-groups.hold_loading"));
+      expect(document.body.textContent).not.toContain(say("conversation-groups.hold_pinned"));
+      // The pinned row is structurally outside every tag group even while the global loading hold is shown: a tagged
+      // pinned chat must not offer a greyed Remove from group item under that hold either.
+      expect(menuItem(t("conversation-groups.remove_from_group"))).toBeUndefined();
+
+      // Once the real profile loads, the same pinned chat returns to the pinned guidance.
+      await release();
+      await act(async () => { await load; });
+      await flush();
+      await openMenu("c-plan");
+      expectGreyed(say("conversation-groups.hold_pinned"));
+    });
+
+    it("10. a pinned chat keeps the stale-scope hold after the login scope moves on", async () => {
+      assistantBody.pinned_conversations = [{ conversation_id: "c-plan", machine_id: "hub" }];
+      await renderSidebar(undefined, true);
+      await openMenu("c-plan");
+      expectGreyed(say("conversation-groups.hold_pinned"));
+
+      // The open menu was bound to the old credential scope; re-pairing retires that scope while the menu stays open.
+      act(() => setPairedToken(getToken()));
+      await act(async () => { await refreshAssistant(); });
+      await flush();
+      expectGreyed(say("conversation-groups.hold_changed"));
+      expect(document.body.textContent).not.toContain(say("conversation-groups.hold_pinned"));
+      // The stale-scope hold replaces only the explanation; the pinned row still belongs to no tag group.
+      expect(menuItem(t("conversation-groups.remove_from_group"))).toBeUndefined();
+    });
+
+    it("11. a pinned chat on a live, current profile shows the pinned hold", async () => {
+      assistantBody.pinned_conversations = [{ conversation_id: "c-plan", machine_id: "hub" }];
+      await renderSidebar(undefined, true);
+      await openMenu("c-plan");
+      expectGreyed(say("conversation-groups.hold_pinned"));
+      expect(menuItem(t("conversation-groups.remove_from_group"))).toBeUndefined();
+      expect(writes).toEqual([]);
+    });
+
+    // Re-pairing retires the open menu's scope while the new login still has no live profile: both global holds apply.
+    it("12. a stale scope outranks the loading hold when both are present (#41178 follow-up)", async () => {
+      assistantBody.pinned_conversations = [{ conversation_id: "c-plan", machine_id: "hub" }];
+      await renderSidebar(undefined, true);
+      await openMenu("c-plan");
+      expectGreyed(say("conversation-groups.hold_pinned"));
+
+      const release = hold(reads);
+      act(() => setPairedToken(getToken()));
+      const load = refreshAssistant();
+      await showSidebar(undefined, true);
+
+      // scopeCurrent is false and groupHold is loading at once; the scope-first order must show changed.
+      const menuText = () => [...document.querySelectorAll('[role="menu"]')].map((m) => m.textContent ?? "").join("");
+      expectGreyed(say("conversation-groups.hold_changed"));
+      expect(menuText()).not.toContain(say("conversation-groups.hold_loading"));
+      expect(menuItem(t("conversation-groups.remove_from_group"))).toBeUndefined();
+
+      await release();
+      await act(async () => { await load; });
+      await flush();
+      await openMenu("c-plan");
+      expectGreyed(say("conversation-groups.hold_pinned"));
+    });
+
+    it.runIf(!derived)("13. a tagged scheduled task chat keeps the changed-scope hold without Remove from group", async () => {
+      assistantBody.conversations.push(conv("c-task", "Morning reminder", { origin: "task", tags: ["planning"] }));
+      await renderSidebar({ name: "persona", sid: "c-task" }, true);
+      await openMenu("c-task");
+      expectGreyed(say("conversation-groups.hold_task"));
+      expect(menuItem(t("conversation-groups.remove_from_group"))).toBeUndefined();
+
+      act(() => setPairedToken(getToken()));
+      await act(async () => { await refreshAssistant(); });
+      await flush();
+      expectGreyed(say("conversation-groups.hold_changed"));
+      expect(menuItem(t("conversation-groups.remove_from_group"))).toBeUndefined();
+    });
+
+    it.runIf(!derived)("14. a tagged scheduled task chat in a restored snapshot keeps the loading hold without Remove from group", async () => {
+      assistantBody.conversations.push(conv("c-task", "Morning reminder", { origin: "task", tags: ["planning"] }));
+      setPairedToken("fixture");
+      reset();
+      writeAssistantSnapshot("", "assistant", assistantBody);
+      const release = hold(reads);
+      const load = refreshAssistant();
+      await showSidebar({ name: "persona", sid: "c-task" }, true);
+      await openMenu("c-task");
+      expectGreyed(say("conversation-groups.hold_loading"));
+      expect(menuItem(t("conversation-groups.remove_from_group"))).toBeUndefined();
+      await release();
+      await act(async () => { await load; });
+      await flush();
+    });
   });
 
   describe("a chat dragged into, between and out of groups (#39557)", () => {

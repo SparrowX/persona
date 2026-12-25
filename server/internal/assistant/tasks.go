@@ -236,20 +236,22 @@ type PlanTask struct {
 	// EstimateCalibration is set only by task_plan and stored with the task.
 	// Direct owner starts and older plans have no calibration provenance.
 	EstimateCalibration bool `json:"estimate_calibration,omitempty"`
-	// The brief (#3822, task_brief.go): Goal is the work in one sentence (the title when left out), OutOfBounds what
-	// the agent must not do. Continues: the to-do this task carries on in (a retry on another computer or a rework
+	// The brief (#3822, task_brief.go): Goal is the work in one sentence (the title when left out); OutOfBounds is
+	// advisory prompt-only guidance (not runtime-enforced); BoundaryConstraints holds optional, deterministically
+	// enforced runtime limits. Continues: the to-do this task carries on in (a retry on another computer or a rework
 	// round), for ContinuesWhy: it keeps that to-do and its brief instead of creating another. Brief is
 	// the hub's: the brief as it will be kept, shown on the plan card so that "Start" confirms it; never what the tool
 	// call or a card's edit says.
-	Goal                        string             `json:"goal,omitempty"`
-	OutOfBounds                 []string           `json:"out_of_bounds,omitempty"`
-	Continues                   string             `json:"continues,omitempty"`
-	ContinuesWhy                string             `json:"continues_why,omitempty"`
-	HandoffID                   string             `json:"handoff_id,omitempty"`
-	HandoffOperationID          string             `json:"handoff_operation_id,omitempty"`
-	ScopeRevision               string             `json:"scope_revision,omitempty"`
-	DistinctFrom                []TaskDistinctFrom `json:"distinct_from,omitempty"`
-	RepositoryDuplicateWarnings []string           `json:"-"`
+	Goal                        string                     `json:"goal,omitempty"`
+	OutOfBounds                 []string                   `json:"out_of_bounds,omitempty"`
+	BoundaryConstraints         *proto.BoundaryConstraints `json:"boundary_constraints,omitempty"`
+	Continues                   string                     `json:"continues,omitempty"`
+	ContinuesWhy                string                     `json:"continues_why,omitempty"`
+	HandoffID                   string                     `json:"handoff_id,omitempty"`
+	HandoffOperationID          string                     `json:"handoff_operation_id,omitempty"`
+	ScopeRevision               string                     `json:"scope_revision,omitempty"`
+	DistinctFrom                []TaskDistinctFrom         `json:"distinct_from,omitempty"`
+	RepositoryDuplicateWarnings []string                   `json:"-"`
 	// StartedWhy: why the assistant starts this on its own, when the owner did not just ask for it.
 	StartedWhy string     `json:"started_why,omitempty"`
 	Brief      *TaskBrief `json:"brief,omitempty"`
@@ -685,11 +687,11 @@ func (s *Service) loadPlan(ctx context.Context, id string) (*TaskPlan, error) {
 	return planFromRow(*row), nil
 }
 
-// conversationPlans reads persisted plans, or snapshots the storeless plans, without relying on list order.
-func (s *Service) conversationPlans(ctx context.Context, conversation string) ([]*TaskPlan, error) {
+// conversationPlans reads persisted plans (with decidedSince, only those db.ConversationTaskPlans keeps), or snapshots the storeless plans, without relying on list order.
+func (s *Service) conversationPlans(ctx context.Context, conversation string, decidedSince ...time.Time) ([]*TaskPlan, error) {
 	var plans []*TaskPlan
 	if st := s.store(); st != nil {
-		rows, err := st.TaskPlans(ctx, conversation)
+		rows, err := db.ConversationTaskPlans(ctx, st, conversation, decidedSince...)
 		if err != nil {
 			return nil, err
 		}
@@ -1858,7 +1860,7 @@ func parkBudgetPausedTask(s *Service, ctx context.Context, planID, conv string, 
 
 func wakeBudgetPausedTask(s *Service, ctx context.Context, p *TaskPlan, i int, pt PlanTask, force bool) {
 	todo, ok := s.todoNow(pt.TodoID)
-	if !ok || todo.DoneAt != nil || todo.Cancelled() || (pt.RequestGate != "" && todo.ReopenedAt != nil && todo.ReopenedAt.After(pt.Queue.QueuedAt)) {
+	if !ok || todo.DoneAt != nil || todo.Cancelled() || db.TodoPutOff(todo.SomedayUntil) || (pt.RequestGate != "" && todo.ReopenedAt != nil && todo.ReopenedAt.After(pt.Queue.QueuedAt)) {
 		_ = s.patchPlanTask(ctx, p.ID, i, func(t *PlanTask) { t.Queue = nil })
 		return
 	}

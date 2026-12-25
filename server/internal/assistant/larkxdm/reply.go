@@ -96,6 +96,7 @@ func (s *Service) ReplyCall(ctx context.Context, k, session, name string, args j
 	rec.Answering = true
 	mode, requestID, chatID, senderID := rec.Mode, rec.RequestID, rec.ChatID, rec.SenderID
 	question, reviewPolicy, reviewError := rec.Question, rec.Review, rec.OnReviewError
+	group := rec.Group
 	boundary, customPrompt := rec.OwnerBoundary, rec.ReviewPrompt
 	b.mu.Unlock()
 	defer func() {
@@ -115,7 +116,7 @@ func (s *Service) ReplyCall(ctx context.Context, k, session, name string, args j
 	// reviewPolicy "rules" is the configurable no-model path: regex rules remain the floor. "model_and_rules" also
 	// runs the cheap review model; the phase-two small-model output filter hooks into reviewModel below.
 	if mode == "auto" && review.Action == "allow" && reviewPolicy == "model_and_rules" {
-		modelreview, err := s.reviewModel(ctx, question, text, reviewInput{OwnerBoundary: boundary, CustomPrompt: customPrompt})
+		modelreview, err := s.reviewModel(ctx, question, text, reviewInput{Group: group, OwnerBoundary: boundary, CustomPrompt: customPrompt})
 		if err != nil {
 			if reviewError == "block" {
 				review = reviewDecision{Action: "block", Reason: "review_unavailable"}
@@ -194,6 +195,7 @@ func (s *Service) holdDraft(ctx context.Context, k, draft, reason string) proto.
 		return proto.TextResult("the draft could not be saved for approval", true)
 	}
 	requestID, session, question := rec.RequestID, rec.SessionID, rec.Question
+	group := rec.Group
 	noticeCustom := rec.HoldNotice
 	noticeAlready := rec.HoldNoticeSent
 	noticeQuestion := rec.Question
@@ -214,6 +216,12 @@ func (s *Service) holdDraft(ctx context.Context, k, draft, reason string) proto.
 	}
 	background := i18n.T(lang, "assistant-feishu.larkx_dm_decision_background", i18n.Args{
 		"question": clipRunes(question, 500), "draft": draft})
+	sendLeads := i18n.T(lang, "assistant-feishu.larkx_dm_decision_send_leads")
+	if group {
+		title = i18n.T(lang, "assistant-feishu.larkx_group_title")
+		background = i18n.T(lang, "assistant-feishu.larkx_group_background", i18n.Args{"question": clipRunes(question, 500), "draft": draft})
+		sendLeads = i18n.T(lang, "assistant-feishu.larkx_group_send")
+	}
 	if noLiveEvidence {
 		background = i18n.T(lang, "assistant-feishu.larkx_dm_decision_no_live_evidence") + "\n\n" + background
 	}
@@ -222,7 +230,7 @@ func (s *Service) holdDraft(ctx context.Context, k, draft, reason string) proto.
 		Background: background,
 		WhyOwner:   i18n.T(lang, "assistant-feishu.larkx_dm_decision_why"),
 		Options: []assistantwire.OutsideDecisionOption{
-			{ID: "send", Label: i18n.T(lang, "assistant-feishu.larkx_dm_decision_send"), LeadsTo: i18n.T(lang, "assistant-feishu.larkx_dm_decision_send_leads")},
+			{ID: "send", Label: i18n.T(lang, "assistant-feishu.larkx_dm_decision_send"), LeadsTo: sendLeads},
 			{ID: "drop", Label: i18n.T(lang, "assistant-feishu.larkx_dm_decision_drop"), LeadsTo: i18n.T(lang, "assistant-feishu.larkx_dm_decision_drop_leads")}},
 		Recommend: "drop", CostOfWaiting: i18n.T(lang, "assistant-feishu.larkx_dm_decision_wait"),
 		Reversible: &reversible, AllowDefault: &allowDefault,

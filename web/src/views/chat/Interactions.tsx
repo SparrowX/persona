@@ -22,12 +22,11 @@ import { Choice, DigitHint } from "./Choice";
 import { cardLinkWords } from "./card-links";
 import { optionPreviewText } from "../../lib/option-preview";
 import { BUSY_MOTION, spinStyle } from "../../lib/busy-motion";
-import { appArchiveDeps, archiveAgent, archiveSession } from "../../lib/agent-archives";
 import { isSessionReview } from "../../lib/types";
 import type { Interaction } from "../../lib/types";
 import type { TurnAsk } from "../../lib/turn-asks";
 import { answerLines } from "../../lib/answered";
-import { answerBlock, isNativeAsyncQuestion } from "../../lib/answer-target";
+import { answerBlock, cardToRead, isNativeAsyncQuestion } from "../../lib/answer-target";
 import { safeWebURL, sessionCan } from "../../lib/format";
 import { modeTitle, PERMISSION_MODE_IDS } from "../../lib/session-actions";
 import { interactionAskLine } from "../../lib/inbox";
@@ -1353,6 +1352,7 @@ export function CloseBlockedAgent({ ix, disabled }: { ix: Interaction; disabled:
   const close = async () => {
     if (closing) return;
     setClosing(true);
+    const { appArchiveDeps, archiveAgent, archiveSession } = await import("../../lib/agent-archives");
     await archiveAgent(session, true, { ...appArchiveDeps, archive: s => archiveSession(s, true, true) });
     setClosing(false);
     setConfirming(false);
@@ -1394,30 +1394,61 @@ function DelegateContext({ lines, className = "mb-2" }: { lines: ReturnType<type
   );
 }
 
-/** A card a task's supervisor holds (lib/supervisor-held.ts): what it asks, read-only, and that the supervisor decides
- *  it and passes it to the user when it needs them. No answer, no hand back: it is not the user's card yet. */
+/** Whether a question card to read holds several questions (either multiple entries or orcahost's flattened blocks). */
+function isMultiReadQuestion(questions: Interaction["questions"]): boolean {
+  const qs = questions ?? [];
+  if (qs.length > 1) return true;
+  if (qs.length === 1 && !(qs[0].options?.length) && qs[0].question.includes("\n\n")) return true;
+  return false;
+}
+
+/** A card a task's supervisor holds (lib/supervisor-held.ts), or a request only another app takes the answer to
+ *  (`answer_in`, #41220): what it asks as text to read, with every choice and the whole plan or command, one line on
+ *  who decides or where to answer it, and for `answer_in` a Stop button so the turn can still be interrupted here. */
 function SupervisorHeldCard({ ix }: { ix: Interaction }) {
   const about = useContext(CardAbout);
-  const title = ix.kind === "screen" ? ix.dialog?.question || t("chat-interactions.screen_title")
-    : ix.kind === "plan" ? t("chat-interactions.plan_title")
-    // a statement of what it asks, not the owner's question "Allow …?": it is not theirs to answer yet (#38758)
-    : ix.kind === "permission" ? t("chat-delegate.supervisor_held_permission", { tool: cardToolName(ix) || ix.tool_name || "" })
-    : ix.kind === "elicitation" ? t("chat-interactions.form_title")
-    : about || t("chat-interactions.screen_title");
+  const supHeld = supervisorHeld(ix);
+  const toRead = !supHeld && cardToRead(ix) !== undefined;
+  const multi = toRead && ix.kind === "question" && isMultiReadQuestion(ix.questions);
+  const singleQ = toRead && ix.kind === "question" && !multi ? ix.questions?.[0] : undefined;
+  const kicker = toRead
+    ? (ix.kind === "plan" ? t("chat-interactions.plan_kicker")
+      : ix.kind === "permission" ? t("chat-interactions.permission_kicker")
+      : (singleQ?.header || t("chat-interactions.question")))
+    : t("chat-delegate.supervisor_held");
+  const title = toRead
+    ? (ix.kind === "plan" ? t("chat-interactions.plan_title")
+      : ix.kind === "permission" ? t("chat-delegate.supervisor_held_permission", { tool: cardToolName(ix) || ix.tool_name || "" })
+      : multi ? t("chat-interactions.question")
+      : singleQ ? singleQ.question
+      : about || t("chat-interactions.screen_title"))
+    : (ix.kind === "screen" ? ix.dialog?.question || t("chat-interactions.screen_title")
+      : ix.kind === "plan" ? t("chat-interactions.plan_title")
+      // a statement of what it asks, not the owner's question "Allow …?": it is not theirs to answer yet (#38758)
+      : ix.kind === "permission" ? t("chat-delegate.supervisor_held_permission", { tool: cardToolName(ix) || ix.tool_name || "" })
+      : ix.kind === "elicitation" ? t("chat-interactions.form_title")
+      : about || t("chat-interactions.screen_title"));
   const detail = ix.kind === "screen" ? [ix.dialog?.detail, ix.dialog?.command].filter(Boolean).join(" · ") : about;
   return (
     <Card
-      looking
-      kicker={t("chat-delegate.supervisor_held")}
+      looking={supHeld}
+      kicker={kicker}
       title={title}
-      footer={
+      titleContent={multi ? <Suspense fallback={title}><CardToReadMultiTitle /></Suspense> : undefined}
+      footer={toRead ? (
+        <Suspense fallback={null}><CardToReadFooter ix={ix} /></Suspense>
+      ) : (
         <p data-supervisor-held className="flex min-w-0 items-start gap-1.5 text-label leading-snug text-ink-2">
           <Icon name="eye" size={13} stroke={2.2} className="mt-px shrink-0 text-ink-3" />
           <span className="min-w-0">{t("chat-delegate.supervisor_held_hint")}</span>
         </p>
-      }
+      )}
     >
-      {detail && detail !== title && <p className="text-meta leading-snug break-words whitespace-pre-wrap text-ink-2">{detail}</p>}
+      {toRead ? (
+        <Suspense fallback={<Loading />}><CardToReadBody ix={ix} fallback={detail && detail !== title ? detail : undefined} /></Suspense>
+      ) : (
+        detail && detail !== title && <p className="text-meta leading-snug break-words whitespace-pre-wrap text-ink-2">{detail}</p>
+      )}
     </Card>
   );
 }
@@ -1535,7 +1566,7 @@ function PlainScreenCard({ ix, closeBelow }: { ix: Interaction; closeBelow: bool
               >
                 <span className="mt-[1px] flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-[5px] bg-field px-1 font-mono text-[10.5px] text-ink-2 shadow-hairline">{o.key}</span>
                 {keys.focused && i < 9 && <DigitHint n={i + 1} />}
-                <span className="min-w-0">
+                <span className="min-w-0 [overflow-wrap:anywhere]">
                   <OptionLabel label={o.label} />
                   {o.detail && <span className="block text-[12px] text-ink-3">{o.detail}</span>}
                 </span>
@@ -1711,6 +1742,9 @@ export function AnsweredSummary({ answered }: { answered: Answered[] }) {
 /** Under a card this page can't answer (#7497): why, and Live link where there is one. Its own chunk, loaded with the
  *  first blocked card, since most cards are answerable; until it is in, the card stays as it is. */
 const CardBlockedLine = lazyPage(() => import("./CardBlockedLine").then((m) => m.CardBlockedLine));
+const CardToReadBody = lazyPage(() => import("./CardBlockedLine").then((m) => m.CardToReadBody));
+const CardToReadFooter = lazyPage(() => import("./CardBlockedLine").then((m) => m.CardToReadFooter));
+const CardToReadMultiTitle = lazyPage(() => import("./CardBlockedLine").then((m) => m.CardToReadMultiTitle));
 
 function QueuedAnswerAction({ ix }: { ix: Interaction }) {
   const [sending, setSending] = useState(false);
@@ -1732,11 +1766,14 @@ export function InteractionCard({ ix }: { ix: Interaction }) {
   const managerWork = ix.kind === "question" && (ix.tool_name === "persona_triage" || isSessionReview(ix));
   // an answer still on its way (the hub away, apiOp retrying) holds the card, also after leaving the chat and coming back
   const { pending, line } = usePendingLine(ix);
-  // a card a task's supervisor holds is not the user's yet: what it asks, read-only, never its answers
-  const held = supervisorHeld(ix);
-  // Pending answers, manager work and supervisor-held cards have their own status and controls.
+  // a card a task's supervisor holds is not the user's yet: what it asks, read-only, never its answers; a card only
+  // another app takes the answer to (cardToRead, #41220) is read-only too, though still the owner's
+  const supHeld = supervisorHeld(ix);
+  const toRead = !supHeld && cardToRead(ix) !== undefined;
+  const held = supHeld || toRead;
+  // Pending answers, manager work, supervisor-held cards and cards to read have their own status and controls.
   const blockedReason = pending || managerWork || held ? null : block;
-  useOwnerCardSeen(ix, !held);
+  useOwnerCardSeen(ix, !supHeld);
   const renderer = useCardRenderer(ix.kind);
   const screenClose = !held && !renderer && !["question", "plan", "permission", "elicitation"].includes(ix.kind) && !ix.dialog?.held && !ix.dialog?.multi;
   const closeBelow = blockedReason !== null && screenClose;
@@ -1773,7 +1810,7 @@ export function InteractionCard({ ix }: { ix: Interaction }) {
   const from = ix.folded_under && (ix.kind !== "permission" || isSecretRun(ix) || isSecretHandoff(ix) || isCommandInput(ix)) ? permissionFrom(ix) : "";
   // what it asks in one line, as the folded cards' line says it (the command of a tool approval, a question)
   const about = cardLine(ix);
-  const disabled = pending || (!canApprove && !managerWork);
+  const disabled = pending || (!canApprove && !managerWork && !toRead);
   // drawn by a module (the last branch above): no Card, so no header or ⋯ to carry the pager's controls
   const moduleDrawn = Boolean(renderer) && !held && !isSessionReview(ix) && !["question", "plan", "permission", "elicitation"].includes(ix.kind) && !isSecretRun(ix) && !isSecretHandoff(ix);
   // To decide's controls go over the card when it has no header for them, or when it cannot be answered here (its
@@ -1803,7 +1840,7 @@ export function InteractionCard({ ix }: { ix: Interaction }) {
               </div>
             )}
             <DecisionCardContext.Provider value={separateNavigation ? { ...decision, navigation: undefined, viewSource: undefined, position: undefined, onCollapse: undefined } : decision}>
-              <fieldset disabled={disabled} className={canApprove ? "contents" : undefined}>{card}</fieldset>
+              <fieldset disabled={disabled} className={canApprove || toRead ? "contents" : undefined}>{card}</fieldset>
             </DecisionCardContext.Provider>
             {!held && ix.kind !== "question" && <DelegateContext lines={delegateLines(ix.delegate)} className="mx-1" />}
             {!held && Boolean(ix.delegate?.links?.length) && <div data-delegate-links className="flex min-w-0 flex-col gap-1 px-1"><EvidenceLinks ask={{ links: ix.delegate?.links }} todoId="" /></div>}

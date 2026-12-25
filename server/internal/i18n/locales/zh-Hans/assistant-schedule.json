@@ -15,6 +15,13 @@
   "unavailable": "暂时读不到定时任务（数据库没有响应），过一会儿再试",
   "save_failed": "无法保存定时任务，更改未生效，请重试。",
   "task_state_changed": "任务状态笔记已更新。请重新打开编辑器后再试。",
+  "unsupported_mode": "此定时任务的执行方式暂不可用。",
+  "script_review_summary": "允许定时脚本「{title}」在 {machine} 的 {directory} 中运行（输出模式：{output}）吗？",
+  "script_approval_required": "此定时脚本的程序内容、参数、工作目录、执行电脑或计划配置未获本人授权，需要重新确认。",
+  "script_manual_denied": "此定时脚本未获准手动触发运行。",
+  "script_node_unsupported": "所选电脑暂不支持定时脚本执行，请升级节点后重试。",
+  "script_output_overflow": "定时脚本输出超出大小上限，结果未被采纳。",
+  "script_unknown_outcome": "无法确认此次定时脚本的执行结果，为避免重复执行，未自动重发。",
   "prompt_empty": "提示词不能为空",
   "time_format": "时间 {time} 要写成 HH:MM",
   "daily_title": "每天运行的任务要有标题",
@@ -125,12 +132,5 @@
   "bad_push": "跑完推送 {push} 不认识（\"\" 每次 / \"asked\" 只在它自己提醒时）",
   "push_null": "跑完推送不能是 null（\"\" 每次 / \"asked\" 只在它自己提醒时）",
   "push_not_string": "跑完推送要是字符串：{error}",
-  "tier_with_model": "定时任务要么跟随层级，要么用自己的启动器 / 模型 / 思考强度：指定层级时这三项留空，或者不指定层级。",
-  "consent_create": "新建周期任务「{title}」（{schedule}；{push}）",
-  "consent_edit": "修改周期任务「{title}」（{schedule}；{push}）",
-  "consent_promote": "将「{title}」转为周期任务（{schedule}；{push}）",
-  "consent_push_every": "每次运行都推送",
-  "consent_push_asked": "有事时再推送",
-  "consent_prompt": "任务内容：{prompt}",
-  "consent_run_if": "运行前检查命令：{command}"
+  "tier_with_model": "定时任务要么跟随层级，要么用自己的启动器 / 模型 / 思考强度：指定层级时这三项留空，或者不指定层级。"
 }

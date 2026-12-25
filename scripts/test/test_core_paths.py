@@ -60,7 +60,146 @@ TESTS_ONLY = [
     "android/core/hub/src/androidTest/kotlin/A.kt", "android/core/hub/src/test/kotlin/A.kt",
     "apple/Packages/PersonaWire/Tests/PersonaWireTests/A.swift", "server/internal/modapi/modapi_test.go",
     "web/src/views/chat/ChatView.test.tsx", "android/app/src/test/kotlin/A.kt", "apple/PersonaTests/ChatTests.swift",
+    "native/app-core/crates/persona-core/tests/transport_fixtures.rs",
+    "native/app-core/crates/persona-core/src/transport/tests.rs",
 ]
+# Rust test files under native/app-core only (#40625): tests/ directories and #[cfg(test)] src/**/tests.rs modules.
+RUST_TEST_ONLY = [
+    "native/app-core/crates/persona-core/tests/transport_fixtures.rs",
+    "native/app-core/crates/persona-core/tests/wire_snapshot_properties.rs",
+    "native/app-core/crates/persona-core-ffi/tests/lifetime.rs",
+    "native/app-core/crates/persona-core-ohos/tests/continuity.rs",
+    "native/app-core/crates/persona-core-runtime/tests/transport_through_runtime.rs",
+    "native/app-core/tests/foo.rs",
+    "native/app-core/tests/sub/foo.rs",
+    "native/app-core/crates/persona-core/tests/common/mod.rs",  # nested integration-test helper
+    "native/app-core/crates/persona-core/tests/common/deep/helper.rs",
+    "native/app-core/crates/persona-core/src/transport/tests.rs",
+    "native/app-core/crates/foo/src/tests.rs",
+    "native/app-core/crates/foo/src/bar/tests.rs",
+    "native/app-core/src/tests.rs",
+]
+# Paths that must stay tier core despite looking test-like: manifests, build scripts, production .rs, non-Rust files, and
+# a `tests/` directory that is not a Cargo integration-test directory (src/, scripts/, examples/, benches/).
+RUST_CORE = [
+    "native/app-core/Cargo.toml", "native/app-core/Cargo.lock",
+    "native/app-core/crates/persona-core/Cargo.toml", "native/app-core/crates/persona-core-ohos/build.rs",
+    "native/app-core/crates/persona-core/src/lib.rs", "native/app-core/crates/persona-core/src/transport/mod.rs",
+    "native/app-core/crates/persona-core/src/transport/envelope.rs",
+    "native/app-core/crates/persona-core/src/foo_test_helper.rs",
+    "native/app-core/crates/persona-core/src/transport/tests_helper.rs",
+    "native/app-core/crates/persona-core/src/tests_common.rs",
+    "native/app-core/crates/persona-core-ohos/examples/host_replay.rs",
+    "native/app-core/crates/persona-core-typegen/src/main.rs",
+    "native/app-core/tests/c_abi_smoke.c", "native/app-core/tests/helper.py",
+    "native/app-core/scripts/test_android_packaging.py", "native/app-core/scripts/test_ohos_napi_defs.py",
+    "native/app-core/scripts/test-c-abi.sh", "native/app-core/rust-toolchain.toml",
+    # tests/ directories outside Cargo's integration-test locations stay core:
+    "native/app-core/crates/persona-core/src/tests/foo.rs",
+    "native/app-core/crates/persona-core/src/foo/tests/bar.rs",
+    "native/app-core/crates/persona-core/src/tests/mod.rs",
+    "native/app-core/src/tests/foo.rs",
+    "native/app-core/scripts/tests/foo.rs",
+    "native/app-core/examples/tests/foo.rs",
+    "native/app-core/benches/tests/foo.rs",
+    "native/app-core/crates/persona-core/examples/tests/foo.rs",
+    "native/app-core/crates/persona-core/benches/tests/foo.rs",
+    "native/app-core/crates/foo/bar/tests/x.rs",
+    "native/app-core/crates/foo/bar/src/tests.rs",
+    "native/terminal-vt/tests/foo.rs",  # outside native/app-core: the Rust exemption is scoped to app-core
+    "server/internal/foo/tests.rs",  # a tests.rs outside native/app-core is not exempt
+]
+
+_RAW_STRING_OPEN = re.compile(r"(?:br|cr|r)(#*)\"")
+_STRING_PREFIX = re.compile(r"(?:b|c)?\"")
+_RUST_MOD_TESTS = re.compile(r"\bmod\s+tests\s*;")
+# `#[cfg(test)]` exactly (not cfg(not(test)) or cfg(any(test, ...))), optionally followed by other non-cfg attributes and
+# a visibility modifier, then `mod tests;`.
+_RUST_CFG_TEST_MOD_TESTS = re.compile(
+    r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]"
+    r"(?:\s*#\[\s*(?!cfg\b)[A-Za-z_][A-Za-z0-9_:]*[^\[\]]*\])*"
+    r"\s*(?:pub(?:\s*\(\s*(?:crate|super|self|in\s+[^)]+)\s*\))?\s+)?"
+    r"mod\s+tests\s*;")
+
+
+def _blank(text):
+    return "".join("\n" if ch == "\n" else " " for ch in text)
+
+
+def strip_rust_comments_and_strings(src):
+    """Rust source with comments and string/char literals blanked (newlines kept), so attribute matching sees code only.
+
+    Handles line and doc comments, nested block comments, plain/byte/C strings with escapes, raw strings with any number
+    of # delimiters (r, br, cr), and char/byte-char literals; lifetimes are left alone."""
+    out, i, n = [], 0, len(src)
+    while i < n:
+        if src.startswith("//", i):
+            j = src.find("\n", i)
+            j = n if j == -1 else j
+            out.append(_blank(src[i:j]))
+            i = j
+            continue
+        if src.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if src.startswith("/*", j):
+                    depth += 1
+                    j += 2
+                elif src.startswith("*/", j):
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            out.append(_blank(src[i:j]))
+            i = j
+            continue
+        prev_ident = i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_")
+        if not prev_ident:
+            m = _RAW_STRING_OPEN.match(src, i)
+            if m:
+                close = '"' + m.group(1)
+                j = src.find(close, m.end())
+                j = n if j == -1 else j + len(close)
+                out.append(_blank(src[i:j]))
+                i = j
+                continue
+            m = _STRING_PREFIX.match(src, i)
+            if m:
+                j = m.end()
+                while j < n:
+                    if src[j] == "\\":
+                        j += 2
+                        continue
+                    if src[j] == '"':
+                        j += 1
+                        break
+                    j += 1
+                out.append(_blank(src[i:j]))
+                i = j
+                continue
+            if src.startswith("b'", i) or src[i] == "'":
+                start = i + (2 if src.startswith("b'", i) else 1)
+                if start < n and src[start] == "\\":
+                    k = start + 1
+                    while k < n and src[k] not in "'\n":
+                        k += 1
+                    if k < n and src[k] == "'":
+                        out.append(_blank(src[i:k + 1]))
+                        i = k + 1
+                        continue
+                elif start + 1 < n and src[start + 1] == "'" and src[start] != "\n":
+                    out.append(_blank(src[i:start + 2]))
+                    i = start + 2
+                    continue
+        out.append(src[i])
+        i += 1
+    return "".join(out)
+
+
+def rust_mod_tests_declarations(src):
+    """(all `mod tests;` declarations, those guarded by exact #[cfg(test)]) in Rust source, comments/strings stripped."""
+    code = strip_rust_comments_and_strings(src)
+    return len(_RUST_MOD_TESTS.findall(code)), len(_RUST_CFG_TEST_MOD_TESTS.findall(code))
 
 # The web/src/lib modules that only the panel uses: a headless web file may not import them.
 PANEL_ONLY_WEB_IMPORT = re.compile(
@@ -200,10 +339,101 @@ class CorePathsTests(unittest.TestCase):
 
     def test_test_only_rule(self):
         for p in ("a/b_test.go", "x/testdata/f.json", "web/src/a.test.tsx", "android/app/src/test/A.kt",
-                  "android/app/src/debugUnitTest/A.kt", "apple/PersonaUITests/A.swift", "apple/Shared/FooTests.swift"):
+                  "android/app/src/debugUnitTest/A.kt", "apple/PersonaUITests/A.swift", "apple/Shared/FooTests.swift",
+                  "native/app-core/crates/persona-core/tests/sync_driver.rs",
+                  "native/app-core/crates/persona-core/src/transport/tests.rs"):
             self.assertTrue(cp.is_test_only(p), p)
-        for p in ("server/internal/hub/hub.go", "android/app/src/main/A.kt", "web/src/test-utils.ts"):
+        for p in ("server/internal/hub/hub.go", "android/app/src/main/A.kt", "web/src/test-utils.ts",
+                  "native/app-core/Cargo.toml", "native/app-core/crates/persona-core/src/lib.rs",
+                  "native/app-core/crates/persona-core/src/foo_test_helper.rs",
+                  "native/app-core/tests/c_abi_smoke.c", "native/app-core/scripts/test_android_packaging.py"):
             self.assertFalse(cp.is_test_only(p), p)
+
+    def test_rust_test_only_paths_under_native_app_core(self):
+        # #40625: pure Rust test files under native/app-core are test-only; the location's tier stays core.
+        for p in RUST_TEST_ONLY:
+            self.assertTrue(cp.is_test_only(p), p)
+            self.assertEqual(cp.tier(p), "core", p)
+            self.assertFalse(cp.is_core(p), p)
+            self.assertTrue(CORE.is_core(p, tests_count=True), p)
+        for p in RUST_CORE:
+            self.assertFalse(cp.is_test_only(p), p)
+            self.assertTrue(cp.is_core(p), p)
+
+    def test_tracked_app_core_rust_tests_are_test_only(self):
+        rust_tests = [f for f in FILES if f.startswith("native/app-core/") and f.endswith(".rs") and cp.is_test_only(f)]
+        self.assertTrue(rust_tests)
+        for f in rust_tests:
+            self.assertFalse(cp.is_core(f), f)
+
+    def test_app_core_src_tests_rs_is_declared_cfg_test_only(self):
+        # The src/**/tests.rs exemption is safe only while every such module is compiled under #[cfg(test)].
+        tests_rs = [f for f in FILES
+                    if re.match(r"^native/app-core/(?:crates/[^/]+/)?src/(?:.+/)?tests\.rs\Z", f)]
+        self.assertTrue(tests_rs)
+        for f in tests_rs:
+            d = f.rsplit("/", 1)[0]
+            parent = d.rsplit("/", 1)[0]
+            name = d.rsplit("/", 1)[-1]
+            candidates = [f"{d}/mod.rs", f"{parent}/{name}.rs", f"{d}/lib.rs", f"{d}/main.rs"]
+            present = [c for c in candidates if (cp.ROOT / c).is_file()]
+            self.assertTrue(present, f)
+            source = "\n".join((cp.ROOT / c).read_text(encoding="utf-8") for c in present)
+            total, guarded = rust_mod_tests_declarations(source)
+            self.assertGreaterEqual(guarded, 1, f)
+            self.assertEqual(total, guarded, f)
+
+    def test_rust_comment_and_string_stripping(self):
+        src = ('mod tests; // #[cfg(test)]\n'
+               '/// #[cfg(test)]\n'
+               '/* /* #[cfg(test)] */ mod tests; */\n'
+               'let a = "#[cfg(test)] mod tests;";\n'
+               'let b = b"#[cfg(test)] mod tests;";\n'
+               'let c = r#"#[cfg(test)] mod tests;"#;\n'
+               'let d = br##"#[cfg(test)] mod tests;"##;\n'
+               'let e = \'"\';\n'
+               "let f = '\\'';\n"
+               "let g: &'static str = \"ok\";\n")
+        code = strip_rust_comments_and_strings(src)
+        self.assertNotIn("#[cfg(test)]", code)
+        self.assertEqual(len(_RUST_MOD_TESTS.findall(code)), 1)
+        self.assertEqual(rust_mod_tests_declarations(src), (1, 0))
+        # Nested block comments end at their own closer; code after the outer closer is kept.
+        self.assertIn("mod tests;", strip_rust_comments_and_strings("/* /* */ */ mod tests;"))
+
+    def test_rust_cfg_test_guard_accepts_and_rejects(self):
+        accepted = [
+            "#[cfg(test)]\nmod tests;",
+            "#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod tests;",
+            "#[cfg(test)] /* ok */ mod tests;",
+            "#[cfg(test)]\npub mod tests;",
+            "#[cfg(test)]\npub(super) mod tests;",
+            "#[cfg(test)]\npub(in crate::transport) mod tests;",
+            "// a comment\n#[cfg(test)]\n/// doc\nmod tests;",
+        ]
+        rejected = [
+            "mod tests;",
+            "pub mod tests;",
+            "// #[cfg(test)]\nmod tests;",
+            "/// #[cfg(test)]\nmod tests;",
+            "/* #[cfg(test)] */ mod tests;",
+            "/* /* #[cfg(test)] */ */ mod tests;",
+            'const S: &str = "#[cfg(test)] mod tests;";\nmod tests;',
+            'const S: &str = r#"#[cfg(test)] mod tests;"#;\nmod tests;',
+            'const S: &str = br##"#[cfg(test)] mod tests;"##;\nmod tests;',
+            'const S: &[u8] = b"#[cfg(test)] mod tests;";\nmod tests;',
+            "#[cfg(not(test))]\nmod tests;",
+            '#[cfg(any(test, feature = "prod"))]\nmod tests;',
+            "#[cfg(test)]\n#[cfg(not(test))]\nmod tests;",
+            "#[cfg_attr(test, allow(dead_code))]\nmod tests;",
+            "#[cfg(test)]\nmod tests;\nmod tests;",
+        ]
+        for s in accepted:
+            self.assertEqual(rust_mod_tests_declarations(s), (1, 1), s)
+        for s in rejected:
+            total, guarded = rust_mod_tests_declarations(s)
+            self.assertGreaterEqual(total, 1, s)
+            self.assertLess(guarded, total, s)
 
     def test_colocated_review_standards_are_exempt_from_core(self):
         # #39657: a REVIEW.md next to the code it judges is documentation, not code: tier other, never core/panel/module.

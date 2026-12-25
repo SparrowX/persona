@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearShownTaskAgents,
   commitTaskSessionWidth,
+  onTaskPaneUserAction,
   resetTaskPanesForTest,
   resetTaskSessionWidth,
   resolveTaskPanes,
@@ -20,6 +21,7 @@ import {
   TASKS_SESSION_FOLDED_KEY,
   TASKS_SESSION_MIN,
   TASKS_SESSION_WIDTH_KEY,
+  withTaskDetailPreferred,
   type TaskPanePrefs,
 } from "./tasks-session-layout";
 
@@ -71,6 +73,58 @@ describe("resolveTaskPanes", () => {
     expect(layout.sessionWidth).toBe(1000 - TASKS_DETAIL_MIN);
     expect(layout.sessionMax).toBe(1000 - TASKS_DETAIL_MIN);
     expect(resolveTaskPanes({ narrow: false, room: wide, prefs: { ...open, sessionWidth: 100 } }).sessionWidth).toBe(TASKS_SESSION_MIN);
+  });
+});
+
+describe("withTaskDetailPreferred", () => {
+  it("reveals the detail alone on a medium room when the session pane auto-folded it, without changing storage", () => {
+    const room = TASKS_DETAIL_MIN + TASKS_SESSION_MIN - 1;
+    const autoFolded = resolveTaskPanes({ narrow: false, room, prefs: open });
+    expect(autoFolded).toMatchObject({ available: true, detail: false, session: true, detailAutoFolded: true });
+    expect(withTaskDetailPreferred(autoFolded)).toMatchObject({
+      available: true,
+      detail: true,
+      session: false,
+      detailAutoFolded: false,
+      room,
+    });
+    expect(localStorage.getItem(TASKS_DETAIL_FOLDED_KEY)).toBeNull();
+    expect(localStorage.getItem(TASKS_SESSION_FOLDED_KEY)).toBeNull();
+  });
+
+  it("reveals the detail alongside the session on a wide room when detail was explicitly folded", () => {
+    const folded = resolveTaskPanes({ narrow: false, room: wide, prefs: { ...open, detailFolded: true } });
+    expect(folded).toMatchObject({ available: true, detail: false, session: true, detailAutoFolded: false });
+    expect(withTaskDetailPreferred(folded)).toMatchObject({
+      available: true,
+      detail: true,
+      session: true,
+      detailAutoFolded: false,
+      room: wide,
+    });
+  });
+
+  it("returns the same layout object when the detail is already open or panes are unavailable", () => {
+    const alreadyOpen = resolveTaskPanes({ narrow: false, room: wide, prefs: open });
+    expect(withTaskDetailPreferred(alreadyOpen)).toBe(alreadyOpen);
+    const narrow = resolveTaskPanes({ narrow: true, room: wide, prefs: open });
+    expect(withTaskDetailPreferred(narrow)).toBe(narrow);
+  });
+
+  it("emits user pane toggle actions even when storage already holds that fold flag", () => {
+    localStorage.setItem(TASKS_SESSION_FOLDED_KEY, "0");
+    resetTaskPanesForTest();
+    const seen: string[] = [];
+    const stop = onTaskPaneUserAction((action) => seen.push(action));
+    try {
+      setTaskSessionFolded(false);
+      setTaskDetailFolded(true);
+      setTaskDetailFolded(true);
+      setTaskSessionFolded(true);
+    } finally {
+      stop();
+    }
+    expect(seen).toEqual(["open-session", "fold-detail", "fold-detail", "fold-session"]);
   });
 });
 

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type RefObject } from "react";
 import { t } from "../../i18n";
+import { countUse } from "../../lib/ui-placement-activation";
 import { hubDictationAvailable, useDictationConfig, warmDictationConfig } from "../../lib/dictation-config";
 import type { InlineDocument, InlineSelection } from "../../lib/inline-mentions";
 import { useChosenManager, useKnownDefault } from "../../lib/manager-choice";
@@ -76,6 +77,7 @@ export function ComposerDictation({ className, draft, onActive, autoStart = fals
       onPointerDown={() => void load()}
       onMouseDown={e => e.preventDefault()}
       onClick={() => {
+        if (!session) countUse("module/voice/dictation");
         const field = draft.input.current;
         const selection = document.activeElement === field?.element ? field.selection() : null;
         setSession({ doc: draft.docNow.current, selection });

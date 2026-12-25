@@ -15,10 +15,10 @@ import (
 // is the user's own, 0700); the token is still sent when its key file is there, as Claude Code's own sender does.
 const AuthRequired = false
 
-// PathUsable reports whether socket is a unix socket path this platform dials:
+// pathUsable reports whether socket is a unix socket path this platform dials:
 // absolute and ending in .sock (never a Windows named pipe).
-func PathUsable(socket string) bool {
-	return filepath.IsAbs(socket) && filepath.Ext(socket) == ".sock" && !PipeRe.MatchString(socket)
+func pathUsable(socket string) bool {
+	return filepath.IsAbs(socket) && filepath.Ext(socket) == ".sock" && !pipeRe.MatchString(socket)
 }
 
 // InboxExists waits for the socket created by a newly opened desktop session without connecting to it.

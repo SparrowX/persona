@@ -213,13 +213,10 @@ extension PersonaCalls {
     }
 
     /// Refused for what the hub's voice probe says (`availability` not available): the same note as the composer's
-    /// phone icon, or the hub's speech setup steps when it offers a voice service (#23926).
+    /// phone icon.
     private func refuseUnavailable(_ call: PersonaCall, _ availability: VoiceAvailability, group: String) {
         let note = VoiceSupport.shared.unavailableNote(availability, group: group) ?? Self.unreachableNote
-        // No voice service, and the hub offers one (#23926): its steps, as the composer's phone icon opens them, then
-        // the owner calls again. Without an offer (an older hub), the alert as before.
-        let setup = VoiceSupport.shared.callsSetupOffer(availability, group: group).map { CallSpeechSetup(group: group, offer: $0) }
-        refuse(call, note: note, setup: setup)
+        refuse(call, note: note)
     }
 
     /// Whether the call may use the microphone: `micPermission` in tests, else the system's answer, asked here in the
@@ -395,14 +392,6 @@ extension PersonaCalls {
         VoiceUnavailableNote(title: String(localized: "Microphone access is needed"),
                              message: String(localized: "Allow Persona to use the microphone in Settings, then call again."), settings: .system)
     }
-}
-
-/// The hub's speech setup steps for calls (#23926): what a call to Persona refused for want of a voice service opens in
-/// the call's window, with the offer as the voice probe read it on that hub (`VoiceSupport.callsSetupOffer`).
-struct CallSpeechSetup: Identifiable, Equatable {
-    let group: String
-    let offer: SpeechSetupOffer
-    let id = UUID()
 }
 
 extension VoiceCalls {

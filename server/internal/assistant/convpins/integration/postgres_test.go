@@ -459,6 +459,8 @@ func TestPostgresUnpinEndsDirectionAndHandsBackTasks(t *testing.T) {
 	if err := store.PutTodoSupervision(ctx, db.TodoSupervisionRow{TodoID: "task", Supervisor: g.Other, SupervisorSource: "manual", DoneWhen: []string{"Plan ready"}, Reviews: json.RawMessage(`[]`), UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
+	// The manager writes its tasks itself; one written straight to the database is read by a manager started after it.
+	service, _ = manager(store)
 	// Re-pinning an already pinned direction is a no-op and keeps its tasks.
 	edit(t, service, "POST", pin, false)
 	supervision, err := store.ListTodoSupervision(ctx)
@@ -467,14 +469,20 @@ func TestPostgresUnpinEndsDirectionAndHandsBackTasks(t *testing.T) {
 	if err != nil || len(supervision) != 1 || supervision[0].Supervisor != g.Other {
 		t.Fatalf("POST changed supervision: %+v, %v", supervision, err)
 	}
-	// Unpinning the active direction atomically ends it and hands open tasks back to main.
-	editWithEnded(t, service, "DELETE", pin, true, true)
-	wantActiveDirection(t, service, g.Other, false)
-	wantStoredDirectionIDs(t, store)
+	// Unpinning the active direction atomically ends it and hands open tasks back to main: the end and the hand-back
+	// each publish a snapshot.
+	trace := new(g.Trace)
+	var receipt w.EndAndPinReceipt
+	if body := trace.Do(t, service, "DELETE", pin, "", 200).Body.Bytes(); json.Unmarshal(body, &receipt) != nil || string(receipt.ConversationID) != g.Other || !receipt.Changed || !receipt.Ended || receipt.Pinned {
+		t.Fatalf("DELETE %s = %s", pin, body)
+	}
 	supervision, err = store.ListTodoSupervision(ctx)
 	if err != nil || len(supervision) != 1 || supervision[0].Supervisor != g.Main {
 		t.Fatalf("DELETE did not hand back supervision to main (%s): %+v, %v", g.Main, supervision, err)
 	}
+	trace.WantEvents(t, 2, w.AssistantID)
+	wantActiveDirection(t, service, g.Other, false)
+	wantStoredDirectionIDs(t, store)
 }
 
 func TestPostgresMigrationConflictsWithArchive(t *testing.T) {

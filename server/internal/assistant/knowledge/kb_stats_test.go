@@ -19,6 +19,9 @@ import (
 
 func waitKBDiskRefresh(t *testing.T, s *Component) {
 	t.Helper()
+	// A count scan starts first and triggers a due disk measurement when it ends, so wait for it before looking for
+	// the disk completion channel.
+	waitKBCountsRefresh(t, s)
 	ch := s.kbDisk.waitRefresh()
 	if ch == nil {
 		return
@@ -28,6 +31,52 @@ func waitKBDiskRefresh(t *testing.T, s *Component) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for background kb disk refresh")
 	}
+}
+
+func waitKBCountsRefresh(t *testing.T, s *Component) {
+	t.Helper()
+	ch := s.kbCounts.waitRefresh()
+	if ch == nil {
+		return
+	}
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for background kb counts refresh")
+	}
+}
+
+// readyKBStats GETs /kb/stats until the first asynchronous count snapshot is available. Each attempt waits on the
+// real refresh completion channel; a lock/error cooldown is cleared only in this fixture so a transient deferral
+// does not turn into a wall-clock sleep or a 30-second test wait.
+func readyKBStats(t *testing.T, s *Component) assistantwire.KBStats {
+	t.Helper()
+	var body []byte
+	for range 8 {
+		rr := httptest.NewRecorder()
+		serveHTTP(s, rr, httptest.NewRequest(http.MethodGet, "/api/v1/kb/stats", nil))
+		body = rr.Body.Bytes()
+		var stats assistantwire.KBStats
+		if rr.Code != http.StatusOK || json.Unmarshal(body, &stats) != nil {
+			t.Fatalf("stats: %d %s", rr.Code, body)
+		}
+		if stats.CountsReady {
+			return stats
+		}
+		if ch := s.kbCounts.waitRefresh(); ch != nil {
+			select {
+			case <-ch:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for background kb counts refresh")
+			}
+		}
+		s.kbCounts.mu.Lock()
+		s.kbCounts.lastBusy = time.Time{}
+		s.kbCounts.lastFailed = time.Time{}
+		s.kbCounts.mu.Unlock()
+	}
+	t.Fatalf("counts did not become ready: %s", body)
+	return assistantwire.KBStats{}
 }
 
 // GET /api/v1/kb/stats counts what each kind's list shows, returns the latest disk snapshot in O(1), refreshes disk
@@ -63,13 +112,20 @@ func TestKBStats(t *testing.T) {
 		_ = json.Unmarshal(rec.Body.Bytes(), &raw)
 		return rec.Code, out, raw
 	}
+	want := assistantwire.KBEntryCounts{Projects: 2, Chats: 1, People: 1, Docs: 1, Meetings: 1, Total: 6}
 
-	// Cold start returns O(1) without blocking, omits unmeasured disk from JSON, and kicks off the background refresh.
+	// Cold start returns O(1) without blocking: counts are explicitly pending (their zero is not a real zero), the
+	// unmeasured disk is omitted from JSON, and both background refreshes are kicked off.
 	start := time.Now()
 	code, cold, raw := get()
-	want := assistantwire.KBEntryCounts{Projects: 2, Chats: 1, People: 1, Docs: 1, Meetings: 1, Total: 6}
-	if code != http.StatusOK || cold.Entries != want {
-		t.Fatalf("cold %d entries %+v, want %+v", code, cold.Entries, want)
+	if code != http.StatusOK || cold.CountsReady || !cold.CountsPending || cold.Entries.Total != 0 {
+		t.Fatalf("cold %d counts ready=%v pending=%v entries=%+v", code, cold.CountsReady, cold.CountsPending, cold.Entries)
+	}
+	if ready, ok := raw["counts_ready"]; !ok || string(ready) != "false" {
+		t.Fatalf("cold counts_ready = %s, want false (%s)", ready, raw)
+	}
+	if pending, ok := raw["counts_pending"]; !ok || string(pending) != "true" {
+		t.Fatalf("cold counts_pending = %s, want true (%s)", pending, raw)
 	}
 	if _, hasDisk := raw["disk"]; hasDisk {
 		t.Fatalf("cold start must omit unmeasured disk field, got %s", raw["disk"])
@@ -77,12 +133,13 @@ func TestKBStats(t *testing.T) {
 	if cold.Search.Ready || !cold.Search.UpdatedAt.IsZero() || strings.Contains(string(raw["search_index"]), "updated_at") {
 		t.Fatalf("cold index %+v (%s)", cold.Search, raw["search_index"])
 	}
+	out := readyKBStats(t, s)
+	if out.CountsPending || out.Entries != want {
+		t.Fatalf("entries %+v ready=%v pending=%v, want %+v", out.Entries, out.CountsReady, out.CountsPending, want)
+	}
 	waitKBDiskRefresh(t, s)
 
-	code, out, raw := get()
-	if code != http.StatusOK || out.Entries != want {
-		t.Fatalf("%d entries %+v, want %+v", code, out.Entries, want)
-	}
+	code, out, raw = get()
 	if out.Disk.Bytes <= 0 || out.Disk.IndexBytes != 0 || out.Disk.MeasuredAt.Before(start.Add(-time.Second)) || out.Search.Ready ||
 		!out.Search.UpdatedAt.IsZero() || strings.Contains(string(raw["search_index"]), "updated_at") {
 		t.Fatalf("disk %+v index %+v (%s)", out.Disk, out.Search, raw["search_index"])
@@ -267,6 +324,8 @@ func TestKBStatsBackgroundRefreshYieldBudgetPreventsStarvation(t *testing.T) {
 		return kbResourceSample{fgWaiting: 1}
 	}
 	s.kbDisk.maxYield = 40 * time.Millisecond
+	// Disk measurement queues behind the count scan; keep that first scan's own pressure wait short in this test.
+	s.kbCounts.maxYield = time.Millisecond
 	s.kbDisk.measureFn = func(ctx context.Context, _ *kb.Store, yield func(context.Context) error) (int64, int64, error) {
 		if err := yield(ctx); err != nil {
 			return 0, 0, err

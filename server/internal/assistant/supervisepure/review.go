@@ -84,7 +84,7 @@ func MissingNextStepAdvisory(recommendations []string, note, reason string, open
 }
 
 // ValidateReviewDeadline validates a parsed task_review deadline against decision and reversibility rules.
-func ValidateReviewDeadline(deadline time.Time, parseErr error, decided bool, reversible *bool, neverDefault, hasFollowUp bool, whyOwner string) error {
+func ValidateReviewDeadline(deadline time.Time, parseErr error, decided bool, reversible *bool, neverDefault, hasFollowUp, grants bool, whyOwner string) error {
 	switch {
 	case parseErr != nil:
 		return parseErr
@@ -98,9 +98,27 @@ func ValidateReviewDeadline(deadline time.Time, parseErr error, decided bool, re
 		return fmt.Errorf("deadline: a decision whose why_owner is %s is never taken by default: reversible must be false (the user is only reminded at the deadline)", whyOwner)
 	case *reversible && hasFollowUp:
 		return fmt.Errorf("deadline: a decision option with follow_up_message is never taken by default: reversible must be false")
+	case *reversible && grants:
+		return fmt.Errorf("deadline: a recommended option with grants_execute is never taken by default: reversible must be false (the user is only reminded at the deadline)")
 	default:
 		return nil
 	}
+}
+
+// DecisionDefault is the deadline a raised decision gets and whether its recommendation is taken there unanswered.
+// cardOnly: no answer is not consent (a delayed park, findings to drop), so it has no deadline at all. ownerOnly: only the
+// owner may take the recommendation (it cannot be undone, others will see it, it sends a follow-up, it grants execution):
+// a deadline the review gave only reminds them, and none is added. Any other decision without one is taken at after.
+func DecisionDefault(deadline time.Time, reversible *bool, cardOnly, ownerOnly bool, after time.Time) (time.Time, bool) {
+	switch {
+	case cardOnly:
+		return time.Time{}, false
+	case !deadline.IsZero():
+		return deadline, !ownerOnly && reversible != nil && *reversible
+	case ownerOnly:
+		return time.Time{}, false
+	}
+	return after, reversible == nil || *reversible
 }
 
 // ValidateReviewPreDecision checks verdict-scoped task_review arguments before decision parsing.
@@ -141,19 +159,21 @@ func ValidateReviewPostDecision(verdict string, decided, hasVisual, canWait, has
 // NeedsUserReviewReply formats the tool_result text returned after task_review(verdict="needs_user").
 func NeedsUserReviewReply(
 	todoID, deadlineStr, whyOwner, notHeld, waitBacklogHint, visualNotice string,
-	reversible, over, overSafetyCap, held, briefingOn, heldMainTold, phone, carded, hasRecommend, background bool,
+	reversible, grants, over, overSafetyCap, held, briefingOn, heldMainTold, phone, carded, hasRecommend, background bool,
 	overCount, reworkCap, maxTotalReworkRounds int,
 ) string {
 	pushed := ""
 	switch {
 	case deadlineStr == "":
-		pushed = " It is never taken by default (" + whyOwner + "): the hub raises it to the user again once a day, and hands it " +
-			"back to you after a day to confirm its facts still hold."
+		pushed = " It is never taken by default (" + whyOwner + "): if the user has not answered after a day, the hub hands it back " +
+			"to you to confirm its facts still hold, and it leaves their Needs you until you raise it again. If you leave it for a day, it comes back to them as it is."
 	case reversible:
 		pushed = fmt.Sprintf(" If the user has not answered by %s, the hub takes the recommendation by default (it goes to the agent and is "+
 			"recorded on the to-do as taken at the deadline). Their answer on the card, the push or the to-do ends that; if they answer you "+
 			"anywhere else (in this chat), review the task with their decision (task_review) before then, or the recommendation is still taken.",
 			deadlineStr)
+	case grants:
+		pushed = fmt.Sprintf(" It is never taken by default (%s): at the deadline (%s) the user is only reminded again, nothing is taken.", whyOwner, deadlineStr)
 	default:
 		pushed = fmt.Sprintf(" It cannot be undone: at the deadline (%s) the user is only reminded again, nothing is taken.", deadlineStr)
 	}
@@ -173,11 +193,18 @@ func NeedsUserReviewReply(
 		if over {
 			was = overLabel()
 		}
-		where := "the next daily briefing lists it with your recommendation, where they answer it; if no briefing reaches them " +
-			"with it within 24 hours, or by 11 hours before its deadline, the hub pushes it after all"
-		if !briefingOn {
-			where = "no daily briefing is on, so it is never pushed: they answer it there when they look, and a reversible default " +
-				"is taken at its deadline"
+		where := "the next daily briefing lists it with your recommendation, where they answer it; if no briefing reaches them "
+		switch {
+		case !briefingOn:
+			where = "no daily briefing is on, so it is not pushed in its first 24 hours: they answer it there when they look"
+			if !grants {
+				where += ", and a reversible default is taken at its deadline"
+			}
+			where += "; one still open after those 24 hours is pushed once"
+		case deadlineStr == "":
+			where += "with it within 13 hours, the hub pushes it after all"
+		default:
+			where += "with it within 24 hours, or by 11 hours before its deadline, the hub pushes it after all"
 		}
 		return fmt.Sprintf("Task %s%s waits for the user (needs_user), and its decision can wait (can_wait): no push and no card went out. "+
 			"It is in their Needs you now, and %s. Don't ask them or push it yourself; review it once the agent stops.%s%s",

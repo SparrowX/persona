@@ -272,8 +272,8 @@ func TestPhase1E2ELinearRoundtableGuardrailsOrgAndMessagingHTTP(t *testing.T) {
 		Converged:             true,
 		Summary:               "Keep fdatasync enabled; awaiting owner sign-off.",
 		RequiresOwnerDecision: true,
-		LinkedTodoIDs:         []wireids.TodoID{"todo_e2e_1"},
-		DecisionCardRef:       "card_e2e_1",
+		ProposedTodoIDs:       []wireids.TodoID{"todo_e2e_1"},
+		ProposedCardRef:       "card_e2e_1",
 	})
 	if err != nil || waitingRun.Status != collabwire.GroupRunStatusWaitingDecision {
 		t.Fatalf("ChairEvaluate waiting_decision: %+v (%v)", waitingRun, err)

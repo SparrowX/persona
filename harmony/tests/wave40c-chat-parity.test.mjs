@@ -375,22 +375,13 @@ test('6. ModelFallback hides switch-back and renders manual /model step in termi
   assert.equal(returningTerminal.showTerminalManualStep, false);
 });
 
-test('7. TimeRule future countdown, PromptCache expiry & cost, Markdown outward, and Agents priority/error rows', () => {
+test('7. TimeRule future countdown, Markdown outward, and Agents priority/error rows', () => {
   const nowMs = Date.parse('2026-12-08T00:00:00Z');
   assert.equal(timeRuleMod.formatWhenAhead(undefined, 'en', nowMs), '');
   assert.equal(timeRuleMod.formatWhenAhead(nowMs - 60000, 'en', nowMs), '');
   assert.equal(timeRuleMod.formatWhenAhead(nowMs + 3 * 3600 * 1000, 'en', nowMs), 'in 3 hr.');
   assert.equal(timeRuleMod.formatWhenAhead(nowMs + 15 * 60 * 1000, 'zh-Hans', nowMs), '15 分钟后');
   assert.equal(timeRuleMod.formatWhenAhead(nowMs + 2 * 86400 * 1000, 'ja', nowMs), '2日後');
-
-  const cache = timeRuleMod.parsePromptCache({
-    prompt_cache: { expires_at: '2026-12-08T00:05:00Z', rewrite_tokens: 100_000, ttl: 'one_hour' }
-  });
-  assert.ok(cache);
-  assert.equal(timeRuleMod.isPromptCacheExpired(cache, Date.parse('2026-12-08T00:04:59Z')), false);
-  assert.equal(timeRuleMod.isPromptCacheExpired(cache, Date.parse('2026-12-08T00:05:00Z')), true);
-  const extra = timeRuleMod.promptCacheExtraUsd(cache, { cacheReadPerMillion: 0.5, cacheWritePerMillion: 6.25, cacheWrite1hPerMillion: 10 });
-  assert.ok(Math.abs(extra - 0.95) < 1e-6);
 
   assert.equal(markdownMod.outwardPlace('https://docs.example.com/path?q=1'), 'docs.example.com');
   assert.equal(markdownMod.outwardLinkHostSuffix('Click here', 'https://evil.example/phish'), ' (evil.example)');
@@ -425,7 +416,6 @@ test('8. Harmony UI wiring, Conversation.ets line budget <7050, Design System & 
   assert.match(messages, /splitSentQuotes/);
   assert.match(rowSrc, /SideRequestLabel/);
   assert.match(convSrc, /BackgroundTasksBlockerBanner/);
-  assert.match(convSrc, /PromptCacheExpiryBanner/);
   assert.match(rowSrc, /chat_reply_files_count/);
   const footerSrc = readEts('components/ConversationMessageFooter.ets');
   assert.match(footerSrc, /padding\(\{\s*top:\s*Tokens\.spaceM\s*\}\)/);
@@ -452,8 +442,6 @@ test('8. Harmony UI wiring, Conversation.ets line budget <7050, Design System & 
   const fallbackSlotSrc = readEts('components/ConversationFallbackSlot.ets');
   assert.match(fallbackCardSrc, /model_fallback_terminal_step/);
   assert.match(fallbackSlotSrc, /terminalSession:\s*this\.isTerminalSession\(\)/);
-  assert.match(fallbackSlotSrc, /@Monitor\('active',\s*'model',\s*'model\.selected',\s*'sessionData'\)/);
-  assert.match(fallbackSlotSrc, /const sourceTarget = this\.model\.target\(\)/);
 
   const markdownSrc = readEts('components/MarkdownText.ets');
   assert.match(markdownSrc, /@Param\s+outward:\s*boolean\s*=\s*false/);

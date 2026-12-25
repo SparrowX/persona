@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -892,7 +893,7 @@ func TestStructuredFindingDropReview(t *testing.T) {
 	if len(app.Options) != 2 || !strings.Contains(app.Options[1].LeadsTo, "logs") || strings.Contains(app.Options[0].LeadsTo, "logs") || app.Default != defaultNever {
 		t.Fatalf("App consent: %+v", app)
 	}
-	notice := findingDropNotice(s.botLang(t.Context()), 1, a.Options[1])
+	notice := decisionformat.FindingDropNotice(s.botLang(t.Context()), 1, a.Options[1])
 	card := s.decisionConclusionCard(t.Context(), todo, *a)
 	visible := false
 	for _, el := range card.Body.Elements {
@@ -1088,7 +1089,7 @@ func TestStructuredFindingDropFullScope(t *testing.T) {
 	a := askOf(s, todo.ID)
 	app := s.todoAsks(t.Context())[todo.ID]
 	o := app.Options[1]
-	notice := findingDropNotice(s.botLang(t.Context()), 1, a.Options[1])
+	notice := decisionformat.FindingDropNotice(s.botLang(t.Context()), 1, a.Options[1])
 	if !slices.Equal(o.DropsFindings, ids) || o.FindingDropNotice != notice || !strings.Contains(notice, strings.Join(ids, ", ")) ||
 		app.Question != decisionFullQuestion(a)+"\n\n"+notice || o.LeadsTo != notice+"\n"+a.Options[1].LeadsTo {
 		t.Fatalf("incomplete or duplicated fallback: %+v", app)

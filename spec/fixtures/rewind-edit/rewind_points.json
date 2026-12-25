@@ -1,0 +1,936 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "own_message",
+      "description": "The owner's message: its words go back into the composer.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "u1#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a question"
+        }
+      },
+      "expected": {
+        "can_rewind": true,
+        "needs_stop": false,
+        "block_reason": null,
+        "alternative": null,
+        "restores_text": true
+      }
+    },
+    {
+      "name": "supervision_message",
+      "description": "A task supervision message can be rewound to; its words are not the owner's.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "u2#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a supervision message",
+          "injected": true,
+          "source_kind": "supervision"
+        }
+      },
+      "expected": {
+        "can_rewind": true,
+        "needs_stop": false,
+        "block_reason": null,
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "relayed_message",
+      "description": "A message from another conversation.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "u3#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a relayed message",
+          "source_kind": "conversation"
+        }
+      },
+      "expected": {
+        "can_rewind": true,
+        "needs_stop": false,
+        "block_reason": null,
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "scheduled_run",
+      "description": "A scheduled run's message.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "u4#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a scheduled run",
+          "injected": true,
+          "source_kind": "patrol"
+        }
+      },
+      "expected": {
+        "can_rewind": true,
+        "needs_stop": false,
+        "block_reason": null,
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "background_wake",
+      "description": "The notice of a background task that woke the conversation.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "n1#0",
+          "role": "system",
+          "kind": "notice",
+          "text": "a background task ended",
+          "wake": true
+        }
+      },
+      "expected": {
+        "can_rewind": true,
+        "needs_stop": false,
+        "block_reason": null,
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "assistant_reply",
+      "description": "One reply inside a turn.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "a1#0",
+          "role": "assistant",
+          "kind": "text",
+          "text": "a reply"
+        }
+      },
+      "expected": {
+        "can_rewind": true,
+        "needs_stop": false,
+        "block_reason": null,
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "tool_step",
+      "description": "One tool step inside a turn.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "a2#0",
+          "role": "assistant",
+          "kind": "tool_use"
+        }
+      },
+      "expected": {
+        "can_rewind": true,
+        "needs_stop": false,
+        "block_reason": null,
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "picture_only",
+      "description": "A picture without words: nothing goes into the composer.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "u5#0",
+          "role": "user",
+          "kind": "image",
+          "image_only": true
+        }
+      },
+      "expected": {
+        "can_rewind": true,
+        "needs_stop": false,
+        "block_reason": null,
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "working_turn",
+      "description": "A running turn is stopped first.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "working",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "u2#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a supervision message",
+          "injected": true,
+          "source_kind": "supervision"
+        }
+      },
+      "expected": {
+        "can_rewind": true,
+        "needs_stop": true,
+        "block_reason": null,
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "waiting_for_an_answer",
+      "description": "A turn waiting for the owner's answer is stopped first.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "needs_you",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          },
+          "pending_interactions": 1
+        },
+        "item": {
+          "id": "u1#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a question"
+        }
+      },
+      "expected": {
+        "can_rewind": true,
+        "needs_stop": true,
+        "block_reason": null,
+        "alternative": null,
+        "restores_text": true
+      }
+    },
+    {
+      "name": "queued_messages",
+      "description": "Messages that wait are kept, and are no reason to refuse.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          },
+          "has_queued_messages": true
+        },
+        "item": {
+          "id": "u3#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a relayed message",
+          "source_kind": "conversation"
+        }
+      },
+      "expected": {
+        "can_rewind": true,
+        "needs_stop": false,
+        "block_reason": null,
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "offline_at_rest",
+      "description": "An idle conversation has no process.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "offline",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "u2#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a supervision message",
+          "injected": true,
+          "source_kind": "supervision"
+        }
+      },
+      "expected": {
+        "can_rewind": true,
+        "needs_stop": false,
+        "block_reason": null,
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "before_compaction",
+      "description": "The context before a compaction cannot be resumed: branch instead.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "u2#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a supervision message",
+          "injected": true,
+          "source_kind": "supervision",
+          "before_compact": true
+        }
+      },
+      "expected": {
+        "can_rewind": false,
+        "needs_stop": false,
+        "block_reason": "before_compact",
+        "alternative": "branch",
+        "restores_text": false
+      }
+    },
+    {
+      "name": "before_compaction_no_fork",
+      "description": "Before a compaction where the conversation cannot be branched.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": false,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "u1#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a question",
+          "before_compact": true
+        }
+      },
+      "expected": {
+        "can_rewind": false,
+        "needs_stop": false,
+        "block_reason": "before_compact",
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "retired_segment",
+      "description": "From before a change of engine or computer.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "u1#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a question",
+          "retired_segment": true
+        }
+      },
+      "expected": {
+        "can_rewind": false,
+        "needs_stop": false,
+        "block_reason": "retired_segment",
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "switching",
+      "description": "While the conversation moves to another engine or computer.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          },
+          "switching": true
+        },
+        "item": {
+          "id": "u1#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a question"
+        }
+      },
+      "expected": {
+        "can_rewind": false,
+        "needs_stop": false,
+        "block_reason": "switching",
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "guest",
+      "description": "Guest conversations are not rewound.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          },
+          "guest": true
+        },
+        "item": {
+          "id": "u1#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a question"
+        }
+      },
+      "expected": {
+        "can_rewind": false,
+        "needs_stop": false,
+        "block_reason": "guest",
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "read_only_viewer",
+      "description": "A viewer who cannot write.",
+      "input": {
+        "viewer_role": "read_only",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "u1#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a question"
+        }
+      },
+      "expected": {
+        "can_rewind": false,
+        "needs_stop": false,
+        "block_reason": "read_only",
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "archived",
+      "description": "An archived conversation.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          },
+          "archived": true
+        },
+        "item": {
+          "id": "u2#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a supervision message",
+          "injected": true,
+          "source_kind": "supervision"
+        }
+      },
+      "expected": {
+        "can_rewind": false,
+        "needs_stop": false,
+        "block_reason": "archived",
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "rewind_switched_off",
+      "description": "The server's operational switch clears rewind.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": false,
+            "rewind_code": false,
+            "edit_in_place": true,
+            "rewind_any_point": true
+          }
+        },
+        "item": {
+          "id": "u1#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a question"
+        }
+      },
+      "expected": {
+        "can_rewind": false,
+        "needs_stop": false,
+        "block_reason": "unsupported",
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "older_peer_own_message",
+      "description": "Without the capability the owner's message is offered as before.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "u1#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a question"
+        }
+      },
+      "expected": {
+        "can_rewind": true,
+        "needs_stop": false,
+        "block_reason": null,
+        "alternative": null,
+        "restores_text": true
+      }
+    },
+    {
+      "name": "older_peer_supervision",
+      "description": "Without the capability nobody else's message is offered.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "u2#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a supervision message",
+          "injected": true,
+          "source_kind": "supervision"
+        }
+      },
+      "expected": {
+        "can_rewind": false,
+        "needs_stop": false,
+        "block_reason": "not_yours",
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "older_peer_reply",
+      "description": "Without the capability a reply is not offered.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "a1#0",
+          "role": "assistant",
+          "kind": "text",
+          "text": "a reply"
+        }
+      },
+      "expected": {
+        "can_rewind": false,
+        "needs_stop": false,
+        "block_reason": "not_yours",
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "older_peer_working",
+      "description": "Without the capability a running turn cannot be stopped by the rewind.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "working",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "u1#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a question"
+        }
+      },
+      "expected": {
+        "can_rewind": false,
+        "needs_stop": false,
+        "block_reason": "working",
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "codex_supervision",
+      "description": "Codex conversations do not advertise the capability yet.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "codex",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "u2#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a supervision message",
+          "injected": true,
+          "source_kind": "supervision"
+        }
+      },
+      "expected": {
+        "can_rewind": false,
+        "needs_stop": false,
+        "block_reason": "not_yours",
+        "alternative": null,
+        "restores_text": false
+      }
+    },
+    {
+      "name": "older_peer_before_compaction",
+      "description": "Branching is offered there too.",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "s1",
+          "assistant": true,
+          "agent": "claude",
+          "state": "idle",
+          "can_fork": true,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "u1#0",
+          "role": "user",
+          "kind": "text",
+          "text": "a question",
+          "before_compact": true
+        }
+      },
+      "expected": {
+        "can_rewind": false,
+        "needs_stop": false,
+        "block_reason": "before_compact",
+        "alternative": "branch",
+        "restores_text": false
+      }
+    }
+  ]
+}

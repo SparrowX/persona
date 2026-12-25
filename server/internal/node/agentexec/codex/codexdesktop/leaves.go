@@ -295,7 +295,6 @@ var (
 	ProcessExecPath             func(pid int) (string, error)
 	PrepareDesktopChild         func(cmd *exec.Cmd)
 	KillGroupOnCancel           func(cmd *exec.Cmd)
-	CodexStartProgram           func(path string, message bool, env []string) (string, []string, error)
 	AgentExecutableOnDisk       func(bin string) string
 	DesktopSeedEnv              func(env []string) []string
 	WithoutGoneRollout          func(src Source, pass *CodexListPass) Source

@@ -43,13 +43,13 @@ func askAttended() bool {
 	if err != nil {
 		return true
 	}
-	if FrontBundleID(string(info)) != BundleID {
+	if frontBundleID(string(info)) != BundleID {
 		return false
 	}
 	out, err := exec.CommandContext(ctx, "ioreg", "-c", "IOHIDSystem", "-d", "4", "-r", "-k", "HIDIdleTime").Output()
 	if err != nil {
 		return true
 	}
-	idle, ok := HIDIdle(string(out))
-	return !ok || idle < AttendIdle
+	idle, ok := hidIdle(string(out))
+	return !ok || idle < attendIdle
 }

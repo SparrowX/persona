@@ -123,6 +123,26 @@ func codexAssistantRow(t *testing.T, n *Node) proto.Session {
 	return proto.Session{}
 }
 
+func TestAssistantCodexQueuePreservesConversationControls(t *testing.T) {
+	n, p, _, _, _ := newAssistantCodexQueueProc(t)
+	for _, status := range []string{proto.StatusDone, proto.StatusWorking, proto.StatusDone} {
+		p.mu.Lock()
+		p.busy = status == proto.StatusWorking
+		p.mu.Unlock()
+		row := codexAssistantRow(t, n)
+		if row.Status != status {
+			t.Fatalf("status = %q, want %q", row.Status, status)
+		}
+		c := row.Capabilities
+		if c == nil || !c.Read || !c.Send || !c.Interrupt || !c.Approve || c.Terminal {
+			t.Errorf("%s: lost headless conversation controls: %+v", status, c)
+		}
+		if c == nil || c.QueueEdit == nil || !*c.QueueEdit || c.QueueSendNow == nil || !*c.QueueSendNow {
+			t.Errorf("%s: missing queue controls: %+v", status, c)
+		}
+	}
+}
+
 // Enqueueing through deliver with an explicit queue projects the user's words (context block stripped)
 // and advertises edit/send-now capabilities immediately (#40262).
 func TestAssistantCodexQueueProjectionAfterEnqueue(t *testing.T) {

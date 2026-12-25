@@ -79,7 +79,7 @@ func TestDedupeAgyUsagePreservesMergedLaunchers(t *testing.T) {
 		},
 	}
 
-	DedupeAgyUsage(accounts)
+	dedupeAgyUsage(accounts)
 	if len(accounts) != 2 {
 		t.Fatalf("expected 2 deduplicated accounts, got %+v", accounts)
 	}
@@ -119,7 +119,7 @@ func TestDedupeAgyUsageByEmail(t *testing.T) {
 					UsageAccount: proto.UsageAccount{Provider: "agy", Name: "alice@example.com", SampledAt: now},
 				}
 			}
-			DedupeAgyUsage(accounts)
+			dedupeAgyUsage(accounts)
 			if len(accounts) != tc.want {
 				t.Fatalf("expected %d accounts, got %+v", tc.want, accounts)
 			}
@@ -131,4 +131,116 @@ func TestDedupeAgyUsageByEmail(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIsAgyWrapperLauncherAndBackfillLaunchers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		l    proto.Launcher
+		want bool
+	}{
+		{name: "path wrapper", l: proto.Launcher{Name: "agy-work", Agent: AgyAgent, Source: "path"}, want: true},
+		{name: "zshrc wrapper", l: proto.Launcher{Name: "agy-alt", Agent: AgyAgent, Source: "zshrc"}, want: true},
+		{name: "plain agy excluded", l: proto.Launcher{Name: "agy", Agent: AgyAgent, Source: "path"}, want: false},
+		{name: "remote excluded", l: proto.Launcher{Name: "agy-remote", Agent: AgyAgent, Source: "path", RemoteAgent: true}, want: false},
+		{name: "managed excluded", l: proto.Launcher{Name: "agy-managed", Agent: AgyAgent, Source: "managed"}, want: false},
+		{name: "other agent excluded", l: proto.Launcher{Name: "claude-work", Agent: "claude", Source: "path"}, want: false},
+	} {
+		if got := IsAgyWrapperLauncher(tc.l); got != tc.want {
+			t.Errorf("%s: IsAgyWrapperLauncher = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	sourceB := proto.AgyLauncherUsageSource("agy-acct-b")
+	view := map[string]proto.UsageNodeAccount{
+		sourceB: {
+			UsageAccount: proto.UsageAccount{Provider: "antigravity"},
+			SourceKey:    sourceB,
+			AccountKey:   "acct-b",
+		},
+	}
+	cachedCalls := 0
+	BackfillAgyWrapperLaunchers(view, func() []proto.Launcher {
+		cachedCalls++
+		return []proto.Launcher{
+			{Name: "agy", Agent: AgyAgent, Source: "path"},
+			{Name: "agy-acct-b", Agent: AgyAgent, Source: "path"},
+		}
+	})
+	if cachedCalls != 1 || !reflect.DeepEqual(view[sourceB].Launchers, []string{"agy-acct-b"}) {
+		t.Fatalf("backfill calls=%d launchers=%+v", cachedCalls, view[sourceB].Launchers)
+	}
+	// When all entries already have launchers, cachedLaunchers must not be called.
+	BackfillAgyWrapperLaunchers(view, func() []proto.Launcher {
+		cachedCalls++
+		return nil
+	})
+	if cachedCalls != 1 {
+		t.Fatalf("expected cachedLaunchers to be skipped when already populated, got %d calls", cachedCalls)
+	}
+}
+
+func TestCollidingAgyWrapperTargetsRules(t *testing.T) {
+	now := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+	reset5hA := now.Add(3 * time.Hour).Add(100 * time.Millisecond)
+	reset5hB := now.Add(3 * time.Hour).Add(900 * time.Millisecond) // same second as reset5hA
+	resetDiff := now.Add(3*time.Hour + time.Second)                // differs by 1 second
+	srcA := proto.AgyLauncherUsageSource("agy-a")
+	srcB := proto.AgyLauncherUsageSource("agy-b")
+	wrappers := map[string]string{srcA: "agy-a", srcB: "agy-b"}
+
+	t.Run("distinct keys sharing same-second timed reset collide in deterministic order", func(t *testing.T) {
+		found := map[string]proto.UsageNodeAccount{
+			srcB: {
+				UsageAccount: proto.UsageAccount{Provider: AgyAgent, SampledAt: now, Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, ResetsAt: &reset5hB, Model: "Gemini Models"}}},
+				AccountKey:   "key-b",
+			},
+			srcA: {
+				UsageAccount: proto.UsageAccount{Provider: AgyAgent, SampledAt: now, Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, ResetsAt: &reset5hA, Model: "Gemini Models"}}},
+				AccountKey:   "key-a",
+			},
+		}
+		got := CollidingAgyWrapperTargets(nil, found, wrappers, nil, now)
+		if want := []string{srcA, srcB}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("colliding = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("open windows without ResetsAt and 1s-different resets do not collide", func(t *testing.T) {
+		openFound := map[string]proto.UsageNodeAccount{
+			srcA: {UsageAccount: proto.UsageAccount{Provider: AgyAgent, SampledAt: now, Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, Model: "Gemini Models"}}}, AccountKey: "key-a"},
+			srcB: {UsageAccount: proto.UsageAccount{Provider: AgyAgent, SampledAt: now, Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, Model: "Gemini Models"}}}, AccountKey: "key-b"},
+		}
+		if got := CollidingAgyWrapperTargets(nil, openFound, wrappers, nil, now); len(got) != 0 {
+			t.Fatalf("open windows collided: %v", got)
+		}
+		diffFound := map[string]proto.UsageNodeAccount{
+			srcA: {UsageAccount: proto.UsageAccount{Provider: AgyAgent, SampledAt: now, Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, ResetsAt: &reset5hA, Model: "Gemini Models"}}}, AccountKey: "key-a"},
+			srcB: {UsageAccount: proto.UsageAccount{Provider: AgyAgent, SampledAt: now, Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, ResetsAt: &resetDiff, Model: "Gemini Models"}}}, AccountKey: "key-b"},
+		}
+		if got := CollidingAgyWrapperTargets(nil, diffFound, wrappers, nil, now); len(got) != 0 {
+			t.Fatalf("different reset seconds collided: %v", got)
+		}
+	})
+
+	t.Run("wrapper colliding with existing runtime entry returns only the non-failed wrapper", func(t *testing.T) {
+		existing := map[string]proto.UsageNodeAccount{
+			"runtime:agy:key-b": {
+				UsageAccount: proto.UsageAccount{Provider: AgyAgent, SampledAt: now.Add(-time.Minute), Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, ResetsAt: &reset5hA, Model: "Gemini Models"}}},
+				AccountKey:   "key-b",
+			},
+		}
+		found := map[string]proto.UsageNodeAccount{
+			srcA: {
+				UsageAccount: proto.UsageAccount{Provider: AgyAgent, SampledAt: now, Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, ResetsAt: &reset5hB, Model: "Gemini Models"}}},
+				AccountKey:   "key-a",
+			},
+		}
+		if got := CollidingAgyWrapperTargets(existing, found, wrappers, nil, now); !reflect.DeepEqual(got, []string{srcA}) {
+			t.Fatalf("runtime collision = %v, want [%s]", got, srcA)
+		}
+		if got := CollidingAgyWrapperTargets(existing, found, wrappers, map[string]bool{srcA: true}, now); len(got) != 0 {
+			t.Fatalf("failed source was returned: %v", got)
+		}
+	})
 }

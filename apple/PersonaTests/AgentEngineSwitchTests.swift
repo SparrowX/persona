@@ -691,6 +691,19 @@ struct AgentEngineSwitchTests {
         store.clearUncertainSending(scheduled.key, id: handoffID)
         #expect(!store.isBusy(for: scheduled.key))
         #expect(!store.blocksOutboxFlush(for: scheduled.key, firstWaitingID: laterMessageID))
+
+        // So does deleting the message: those after it would wait for good.
+        let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: "switch-\(UUID().uuidString)"))
+        model.agentSwitch.reopen(scheduled.key, session: scheduled, hubFeatures: features)
+        _ = model.agentSwitch.beginSend(scheduled.key, intent: intent, session: scheduled, hubFeatures: features)
+        _ = model.agentSwitch.finishSend(scheduled.key, id: handoffID, result: .uncertain)
+        var held = PendingMessage(text: "Continue there", images: [])
+        held.id = handoffID
+        held.state = .failed
+        model.chat(scheduled.key).pending = [held]
+        #expect(model.agentSwitch.blocksOutboxFlush(for: scheduled.key, firstWaitingID: laterMessageID))
+        model.discard(scheduled.key, held)
+        #expect(!model.agentSwitch.blocksOutboxFlush(for: scheduled.key, firstWaitingID: laterMessageID))
     }
 }
 #endif

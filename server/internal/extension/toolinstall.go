@@ -81,6 +81,21 @@ func (r *Registry) machineToolBin(storageID, name, targetPath string) string {
 	return filepath.Join(r.machineToolsDir(storageID), machineToolDirName(name, targetPath), "bin")
 }
 
+// legacyReusedToolDir is a per-(name, targetPath) directory under tools/<slot>/ readable by N-1
+// binaries (which mount tools/<slot> in sandboxes and read t.Bin directly) without colliding when
+// two retained extension versions reuse different host binaries for the same tool name.
+func (r *Registry) legacyReusedToolDir(storageID, name, targetPath string) string {
+	return filepath.Join(r.toolsDir(storageID), "machine-"+machineToolDirName(name, targetPath))
+}
+
+func (r *Registry) legacyReusedToolBin(storageID, name, targetPath string) string {
+	return filepath.Join(r.legacyReusedToolDir(storageID, name, targetPath), "bin")
+}
+
+func (r *Registry) useLegacyReusedTools() bool {
+	return r.LegacyReusedTools != nil && r.LegacyReusedTools()
+}
+
 func (r *Registry) toolsVersionFile(id, version string) string {
 	return filepath.Join(r.toolsDir(id), "versions", version+".json")
 }
@@ -209,9 +224,9 @@ func hasPathSuffix(p string, parts ...string) bool {
 	return true
 }
 
-// legacyMachineDirMatches reports whether legacyDir looks like an untampered legacy reused-tool directory for name/path
-// (exists on disk, has no .done marker, and its bin/<name> is absent or a symlink pointing to targetPath).
-func legacyMachineDirMatches(legacyDir, name, targetPath string) bool {
+// legacyMachineDirMatches reports whether legacyDir looks like an untampered legacy reused-tool directory for name
+// (exists on disk, has no .done marker, and its bin/<name> is absent or a symlink pointing to an allowed target path).
+func legacyMachineDirMatches(legacyDir, name string, allowedTargets map[string]bool) bool {
 	if _, err := os.Stat(legacyDir); err != nil {
 		return false
 	}
@@ -225,13 +240,13 @@ func legacyMachineDirMatches(legacyDir, name, targetPath string) bool {
 		return false
 	}
 	target, err := os.Readlink(link)
-	return err == nil && target == targetPath
+	return err == nil && allowedTargets[target]
 }
 
-// migrateReusedTools moves legacy tools/<slot>/machine-<name>/bin links (or restored records from another runtime root)
-// into machine-tools/<slot>/<name>-<hash>/bin so tools/ stays free of host-external symlinks. It is restart-safe (cleans
-// up stale legacy directories left by an interrupted migration), never overwrites a tampered legacy link, and never
-// removes a downloaded tool directory (marked with .done).
+// migrateReusedTools moves legacy tools/<slot>/machine-<name>/bin and tools/<slot>/machine-<name>-<hash>/bin links
+// (or restored records from another runtime root) into machine-tools/<slot>/<name>-<hash>/bin so tools/ stays free of
+// host-external symlinks. It is restart-safe (cleans up stale legacy directories left by an interrupted migration),
+// never overwrites a tampered legacy link, and never removes a downloaded tool directory (marked with .done).
 func (r *Registry) migrateReusedTools() {
 	toolsRoot := filepath.Join(r.dir, "tools")
 	slots, err := os.ReadDir(toolsRoot)
@@ -248,8 +263,24 @@ func (r *Registry) migrateReusedTools() {
 		if err != nil {
 			continue
 		}
-		removeLegacy := map[string]bool{}
-		keepLegacy := map[string]bool{}
+		type parsedVersion struct {
+			vpath string
+			tools []ResolvedTool
+		}
+		var parsed []parsedVersion
+		// Collect all declared host paths per (legacyDir, toolName) across retained versions so an unhashed
+		// legacy tools/<slot>/machine-<name> symlink shared by two versions is recognized as untampered when it
+		// points to any retained version's declared target.
+		knownTargets := map[string]map[string]map[string]bool{}
+		addTarget := func(dir, name, target string) {
+			if knownTargets[dir] == nil {
+				knownTargets[dir] = map[string]map[string]bool{}
+			}
+			if knownTargets[dir][name] == nil {
+				knownTargets[dir][name] = map[string]bool{}
+			}
+			knownTargets[dir][name][target] = true
+		}
 		for _, vf := range verFiles {
 			if vf.IsDir() || !strings.HasSuffix(vf.Name(), ".json") {
 				continue
@@ -263,53 +294,87 @@ func (r *Registry) migrateReusedTools() {
 			if json.Unmarshal(raw, &tools) != nil || len(tools) == 0 {
 				continue
 			}
-			changed := false
-			var fileLegacy []string
-			for i := range tools {
-				t := &tools[i]
+			parsed = append(parsed, parsedVersion{vpath: vpath, tools: tools})
+			for _, t := range tools {
 				if !t.Reused || !toolNamePattern.MatchString(t.Name) || !filepath.IsAbs(t.Path) {
 					continue
 				}
-				legacyDir := filepath.Join(r.toolsDir(slot), "machine-"+t.Name)
+				addTarget(filepath.Join(r.toolsDir(slot), "machine-"+t.Name), t.Name, t.Path)
+				addTarget(r.legacyReusedToolDir(slot, t.Name, t.Path), t.Name, t.Path)
+			}
+		}
+		removeLegacy := map[string]bool{}
+		keepLegacy := map[string]bool{}
+		for _, pv := range parsed {
+			changed := false
+			var fileLegacy []string
+			for i := range pv.tools {
+				t := &pv.tools[i]
+				if !t.Reused || !toolNamePattern.MatchString(t.Name) || !filepath.IsAbs(t.Path) {
+					continue
+				}
+				unhashedLegacyDir := filepath.Join(r.toolsDir(slot), "machine-"+t.Name)
+				hashedLegacyDir := r.legacyReusedToolDir(slot, t.Name, t.Path)
+				hashedLegacyName := "machine-" + machineToolDirName(t.Name, t.Path)
 				newBin := r.machineToolBin(slot, t.Name, t.Path)
 				cleanBin := filepath.Clean(t.Bin)
 				if cleanBin == filepath.Clean(newBin) {
 					// Finish deleting any leftover legacy directory if a previous run crashed after rewriting vpath.
-					if legacyMachineDirMatches(legacyDir, t.Name, t.Path) {
-						removeLegacy[legacyDir] = true
+					if legacyMachineDirMatches(unhashedLegacyDir, t.Name, knownTargets[unhashedLegacyDir][t.Name]) {
+						removeLegacy[unhashedLegacyDir] = true
+					}
+					if legacyMachineDirMatches(hashedLegacyDir, t.Name, knownTargets[hashedLegacyDir][t.Name]) {
+						removeLegacy[hashedLegacyDir] = true
 					}
 					continue
 				}
-				isLocalLegacy := cleanBin == filepath.Clean(filepath.Join(legacyDir, "bin"))
+				isLocalUnhashed := cleanBin == filepath.Clean(filepath.Join(unhashedLegacyDir, "bin"))
+				isLocalHashed := cleanBin == filepath.Clean(filepath.Join(hashedLegacyDir, "bin"))
+				isLocalLegacy := isLocalUnhashed || isLocalHashed
 				isKnownLayout := isLocalLegacy ||
 					hasPathSuffix(cleanBin, "tools", slot, "machine-"+t.Name, "bin") ||
+					hasPathSuffix(cleanBin, "tools", slot, hashedLegacyName, "bin") ||
 					hasPathSuffix(cleanBin, "machine-tools", slot, t.Name, "bin") ||
 					hasPathSuffix(cleanBin, "machine-tools", slot, machineToolDirName(t.Name, t.Path), "bin")
 				if !isKnownLayout {
 					continue
 				}
+				localLegacyDir := unhashedLegacyDir
+				if isLocalHashed {
+					localLegacyDir = hashedLegacyDir
+				}
 				if isLocalLegacy {
 					oldLink := filepath.Join(t.Bin, t.Name)
 					if _, lerr := os.Lstat(oldLink); lerr == nil {
-						if target, rerr := os.Readlink(oldLink); rerr != nil || target != t.Path {
-							keepLegacy[legacyDir] = true
+						allowed := knownTargets[localLegacyDir][t.Name]
+						if isLocalHashed {
+							allowed = map[string]bool{t.Path: true}
+						}
+						if target, rerr := os.Readlink(oldLink); rerr != nil || !allowed[target] {
+							keepLegacy[localLegacyDir] = true
 							continue // leave tampered links or non-symlink replacements untouched for CheckReusedTools
 						}
 					} else if !errors.Is(lerr, os.ErrNotExist) {
-						keepLegacy[legacyDir] = true
+						keepLegacy[localLegacyDir] = true
 						continue
 					}
 				}
 				if st, serr := os.Stat(t.Path); serr == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
 					if err := relink(filepath.Join(newBin, t.Name), t.Path); err != nil {
 						if isLocalLegacy {
-							keepLegacy[legacyDir] = true
+							keepLegacy[localLegacyDir] = true
 						}
 						continue
 					}
 				}
-				if isLocalLegacy || legacyMachineDirMatches(legacyDir, t.Name, t.Path) {
-					fileLegacy = append(fileLegacy, legacyDir)
+				if isLocalLegacy {
+					fileLegacy = append(fileLegacy, localLegacyDir)
+				}
+				if !isLocalUnhashed && legacyMachineDirMatches(unhashedLegacyDir, t.Name, knownTargets[unhashedLegacyDir][t.Name]) {
+					fileLegacy = append(fileLegacy, unhashedLegacyDir)
+				}
+				if !isLocalHashed && legacyMachineDirMatches(hashedLegacyDir, t.Name, knownTargets[hashedLegacyDir][t.Name]) {
+					fileLegacy = append(fileLegacy, hashedLegacyDir)
 				}
 				t.Bin = newBin
 				changed = true
@@ -317,8 +382,8 @@ func (r *Registry) migrateReusedTools() {
 			if !changed {
 				continue
 			}
-			b, err := json.MarshalIndent(tools, "", "  ")
-			if err != nil || writeAtomic(vpath, b) != nil {
+			b, err := json.MarshalIndent(pv.tools, "", "  ")
+			if err != nil || writeAtomic(pv.vpath, b) != nil {
 				for _, dir := range fileLegacy {
 					keepLegacy[dir] = true
 				}
@@ -337,6 +402,408 @@ func (r *Registry) migrateReusedTools() {
 			}
 		}
 	}
+}
+
+// MigrateReusedToolsInDir moves legacy tools/<slot>/machine-<name>[-<hash>] reused-tool links under extDir into
+// machine-tools/<slot>/<name>-<hash> so backup-included tools/ stays free of host-external symlinks.
+func MigrateReusedToolsInDir(extDir string) {
+	if extDir == "" {
+		return
+	}
+	(&Registry{dir: extDir}).migrateReusedTools()
+}
+
+// MigrateRuntimeReusedTools migrates legacy reused-tool links across every non-symlink extensions/plugins
+// root under a Hub or Manager runtime directory home.
+func MigrateRuntimeReusedTools(home string) {
+	for _, extDir := range runtimeExtensionDirs(home) {
+		MigrateReusedToolsInDir(extDir)
+	}
+}
+
+// RevertReusedToolsToLegacy restores machine-tools/<slot>/<name>-<hash> reused-tool records and links under
+// extDir back into per-target tools/<slot>/machine-<name>-<hash> directories mounted by N-1 sandboxes and
+// removes verified unreferenced machine-tools/ symlink entries. Returns a non-nil error if any retained
+// machine-tools record could not be safely converted or verified.
+func RevertReusedToolsToLegacy(extDir string) error {
+	if extDir == "" {
+		return nil
+	}
+	return (&Registry{dir: extDir}).revertReusedToolsToLegacy()
+}
+
+// RevertRuntimeReusedToolsToLegacy reverts machine-tools/ back to N-1-readable tools/<slot>/machine-<name>-<hash>
+// across every non-symlink extensions/plugins root under a Hub or Manager runtime directory home.
+func RevertRuntimeReusedToolsToLegacy(home string) error {
+	var errs []error
+	for _, extDir := range runtimeExtensionDirs(home) {
+		if err := RevertReusedToolsToLegacy(extDir); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// MigrateHubReusedTools migrates legacy reused-tool links only in Hub-owned roots (<home>/extensions,
+// <home>/plugins, and the built-in assistant under <home>/managers/assistant/{extensions,plugins}),
+// leaving independent managers/<other>/ untouched (they may be pinned to an older build via keep_own_build).
+func MigrateHubReusedTools(home string) {
+	for _, extDir := range hubOwnedExtensionDirs(home) {
+		MigrateReusedToolsInDir(extDir)
+	}
+}
+
+// RevertHubReusedToolsToLegacy reverts machine-tools/ back to N-1-readable tools/<slot>/machine-<name>-<hash>
+// only in Hub-owned roots (<home>/extensions, <home>/plugins, and <home>/managers/assistant/{extensions,plugins}).
+func RevertHubReusedToolsToLegacy(home string) error {
+	var errs []error
+	for _, extDir := range hubOwnedExtensionDirs(home) {
+		if err := RevertReusedToolsToLegacy(extDir); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// hubOwnedExtensionDirs lists real (non-symlink) extensions/ and plugins/ directories belonging to the
+// Hub and its built-in assistant manager, deduplicated by resolved path.
+func hubOwnedExtensionDirs(home string) []string {
+	if home == "" {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(candidate string) {
+		fi, err := os.Lstat(candidate)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return
+		}
+		key := filepath.Clean(candidate)
+		if real, err := filepath.EvalSymlinks(candidate); err == nil {
+			key = real
+		}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, candidate)
+	}
+	add(filepath.Join(home, "extensions"))
+	add(filepath.Join(home, "plugins"))
+	managersDir := filepath.Join(home, "managers")
+	if fi, err := os.Lstat(managersDir); err == nil && fi.Mode()&os.ModeSymlink == 0 && fi.IsDir() {
+		assistantDir := filepath.Join(managersDir, "assistant")
+		if afi, err := os.Lstat(assistantDir); err == nil && afi.Mode()&os.ModeSymlink == 0 && afi.IsDir() {
+			add(filepath.Join(assistantDir, "extensions"))
+			add(filepath.Join(assistantDir, "plugins"))
+		}
+	}
+	return out
+}
+
+// runtimeExtensionDirs lists real (non-symlink) extensions/ and plugins/ directories directly under home
+// and under each non-symlink managers/<id>/ directory, deduplicated by resolved path.
+func runtimeExtensionDirs(home string) []string {
+	if home == "" {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(candidate string) {
+		fi, err := os.Lstat(candidate)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return
+		}
+		key := filepath.Clean(candidate)
+		if real, err := filepath.EvalSymlinks(candidate); err == nil {
+			key = real
+		}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, candidate)
+	}
+	add(filepath.Join(home, "extensions"))
+	add(filepath.Join(home, "plugins"))
+	managersDir := filepath.Join(home, "managers")
+	if fi, err := os.Lstat(managersDir); err == nil && fi.Mode()&os.ModeSymlink == 0 && fi.IsDir() {
+		entries, err := os.ReadDir(managersDir)
+		if err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() { // DirEntry.IsDir is false for symlinks
+					continue
+				}
+				mgrDir := filepath.Join(managersDir, entry.Name())
+				add(filepath.Join(mgrDir, "extensions"))
+				add(filepath.Join(mgrDir, "plugins"))
+			}
+		}
+	}
+	return out
+}
+
+func machineEntryDirFor(machineSlotDir, cleanBin string) string {
+	rel, err := filepath.Rel(machineSlotDir, cleanBin)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return ""
+	}
+	first, _, _ := strings.Cut(rel, string(filepath.Separator))
+	if first == "" || first == "." || first == ".." {
+		return ""
+	}
+	return filepath.Join(machineSlotDir, first)
+}
+
+// isMachineToolSymlinkTree reports whether dir is a real directory containing only directories and symlinks
+// (no regular files, special files, or .done markers), ensuring cleanup never deletes unknown user files.
+func isMachineToolSymlinkTree(dir string) bool {
+	fi, err := os.Lstat(dir)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Name() == ".done" {
+			return false
+		}
+		typ := e.Type()
+		if typ&os.ModeSymlink != 0 {
+			continue
+		}
+		if typ.IsDir() {
+			if !isMachineToolSymlinkTree(filepath.Join(dir, e.Name())) {
+				return false
+			}
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func removeVerifiedMachineToolEntry(entryPath string, typ os.FileMode) error {
+	if typ&os.ModeSymlink != 0 {
+		return os.Remove(entryPath)
+	}
+	if isMachineToolSymlinkTree(entryPath) {
+		return os.RemoveAll(entryPath)
+	}
+	return nil // preserve unknown non-symlink content
+}
+
+func isRealDir(dir string) bool {
+	fi, err := os.Lstat(dir)
+	return err == nil && fi.Mode()&os.ModeSymlink == 0 && fi.IsDir()
+}
+
+func (r *Registry) revertReusedToolsToLegacy() error {
+	slots := map[string]bool{}
+	toolsRoot := filepath.Join(r.dir, "tools")
+	if isRealDir(toolsRoot) {
+		if entries, err := os.ReadDir(toolsRoot); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					slots[e.Name()] = true
+				}
+			}
+		}
+	}
+	machineRoot := filepath.Join(r.dir, "machine-tools")
+	if isRealDir(machineRoot) {
+		if entries, err := os.ReadDir(machineRoot); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					slots[e.Name()] = true
+				}
+			}
+		}
+	}
+	var errs []error
+	for slot := range slots {
+		if err := r.revertSlotReusedTools(slot); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if isRealDir(machineRoot) {
+		_ = os.Remove(machineRoot) // succeeds only when empty
+	}
+	return errors.Join(errs...)
+}
+
+func (r *Registry) revertSlotReusedTools(slot string) error {
+	machineSlotDir := r.machineToolsDir(slot)
+	versionsDir := filepath.Join(r.toolsDir(slot), "versions")
+	if fi, err := os.Lstat(versionsDir); err == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
+		return fmt.Errorf("%s is not a real directory", versionsDir)
+	}
+	verEntries, verErr := os.ReadDir(versionsDir)
+	if verErr != nil {
+		if errors.Is(verErr, os.ErrNotExist) {
+			// Orphaned machine-tools/<slot> left without a tools/<slot>/versions directory.
+			// Never follow a symlinked machine-tools/<slot> directory outside the registry.
+			if isRealDir(machineSlotDir) {
+				if mdirs, err := os.ReadDir(machineSlotDir); err == nil {
+					for _, d := range mdirs {
+						_ = removeVerifiedMachineToolEntry(filepath.Join(machineSlotDir, d.Name()), d.Type())
+					}
+					_ = os.Remove(machineSlotDir)
+				}
+			}
+			return nil
+		}
+		return fmt.Errorf("read %s: %w", versionsDir, verErr)
+	}
+
+	var errs []error
+	keepMachine := map[string]bool{}
+	keepAllMachine := false
+	for _, vf := range verEntries {
+		if vf.IsDir() || !strings.HasSuffix(vf.Name(), ".json") {
+			continue
+		}
+		vpath := filepath.Join(versionsDir, vf.Name())
+		raw, err := os.ReadFile(vpath)
+		if err != nil {
+			keepAllMachine = true
+			errs = append(errs, fmt.Errorf("read %s: %w", vpath, err))
+			continue
+		}
+		var tools []ResolvedTool
+		if err := json.Unmarshal(raw, &tools); err != nil {
+			keepAllMachine = true
+			errs = append(errs, fmt.Errorf("parse %s: %w", vpath, err))
+			continue
+		}
+		if len(tools) == 0 {
+			continue
+		}
+		changed := false
+		var fileMachineDirs []string
+		for i := range tools {
+			t := &tools[i]
+			cleanBin := filepath.Clean(t.Bin)
+			localEntry := machineEntryDirFor(machineSlotDir, cleanBin)
+			if !t.Reused || !toolNamePattern.MatchString(t.Name) || !filepath.IsAbs(t.Path) {
+				if localEntry != "" {
+					keepMachine[localEntry] = true
+					errs = append(errs, fmt.Errorf("%s: non-revertable machine-tools entry for %q", vpath, t.Name))
+				}
+				continue
+			}
+			isLocalMachine := localEntry != ""
+			isMachineLayout := isLocalMachine ||
+				hasPathSuffix(cleanBin, "machine-tools", slot, t.Name, "bin") ||
+				hasPathSuffix(cleanBin, "machine-tools", slot, machineToolDirName(t.Name, t.Path), "bin")
+			if !isMachineLayout {
+				continue
+			}
+			candidateEntry := filepath.Dir(r.machineToolBin(slot, t.Name, t.Path))
+			keepThis := func(reason string) {
+				if localEntry != "" {
+					keepMachine[localEntry] = true
+				}
+				keepMachine[candidateEntry] = true
+				errs = append(errs, fmt.Errorf("%s (%s): %s", vpath, t.Name, reason))
+			}
+
+			// Verify any existing machine-tools link has not been tampered with before reverting.
+			linkToCheck := filepath.Join(r.machineToolBin(slot, t.Name, t.Path), t.Name)
+			if isLocalMachine {
+				linkToCheck = filepath.Join(cleanBin, t.Name)
+			}
+			if _, lerr := os.Lstat(linkToCheck); lerr == nil {
+				if target, rerr := os.Readlink(linkToCheck); rerr != nil || target != t.Path {
+					keepThis("reused tool link does not match recorded host target")
+					continue
+				}
+			} else if !errors.Is(lerr, os.ErrNotExist) {
+				keepThis(fmt.Sprintf("inspect machine-tools link: %v", lerr))
+				continue
+			}
+
+			// Use per-(name, targetPath) directory under tools/<slot>/ so N-1 mounts it in sandboxes and
+			// multiple retained versions with distinct host paths never clobber each other.
+			legacyDir := r.legacyReusedToolDir(slot, t.Name, t.Path)
+			if _, err := os.Stat(filepath.Join(legacyDir, ".done")); !errors.Is(err, os.ErrNotExist) {
+				keepThis("legacy destination collides with downloaded tool (.done)")
+				continue
+			}
+			if fi, err := os.Lstat(legacyDir); err == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
+				keepThis("legacy destination is not a real directory")
+				continue
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+				keepThis(fmt.Sprintf("inspect legacy directory: %v", err))
+				continue
+			}
+			legacyBin := filepath.Join(legacyDir, "bin")
+			if fi, err := os.Lstat(legacyBin); err == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
+				keepThis("legacy bin destination is not a real directory")
+				continue
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+				keepThis(fmt.Sprintf("inspect legacy bin directory: %v", err))
+				continue
+			}
+			legacyLink := filepath.Join(legacyBin, t.Name)
+			if fi, err := os.Lstat(legacyLink); err == nil && fi.Mode()&os.ModeSymlink == 0 {
+				keepThis("legacy tool path is occupied by a non-symlink")
+				continue
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+				keepThis(fmt.Sprintf("inspect legacy link: %v", err))
+				continue
+			}
+
+			if st, serr := os.Stat(t.Path); serr == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
+				if err := relink(legacyLink, t.Path); err != nil {
+					keepThis(fmt.Sprintf("create legacy symlink: %v", err))
+					continue
+				}
+			}
+			if localEntry != "" {
+				fileMachineDirs = append(fileMachineDirs, localEntry)
+			}
+			fileMachineDirs = append(fileMachineDirs, candidateEntry)
+			t.Bin = legacyBin
+			changed = true
+		}
+		if !changed {
+			continue
+		}
+		b, err := json.MarshalIndent(tools, "", "  ")
+		if err != nil {
+			for _, dir := range fileMachineDirs {
+				keepMachine[dir] = true
+			}
+			errs = append(errs, fmt.Errorf("encode %s: %w", vpath, err))
+			continue
+		}
+		if err := writeAtomic(vpath, b); err != nil {
+			for _, dir := range fileMachineDirs {
+				keepMachine[dir] = true
+			}
+			errs = append(errs, fmt.Errorf("write %s: %w", vpath, err))
+			continue
+		}
+	}
+
+	if !keepAllMachine && isRealDir(machineSlotDir) {
+		if mdirs, err := os.ReadDir(machineSlotDir); err == nil {
+			for _, d := range mdirs {
+				entryPath := filepath.Join(machineSlotDir, d.Name())
+				if keepMachine[entryPath] {
+					continue
+				}
+				if err := removeVerifiedMachineToolEntry(entryPath, d.Type()); err != nil {
+					errs = append(errs, fmt.Errorf("remove %s: %w", entryPath, err))
+				}
+			}
+			_ = os.Remove(machineSlotDir)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (r *Registry) installToolsAt(ctx context.Context, m *Manifest, storageID string) error {
@@ -397,6 +864,9 @@ func (r *Registry) installTool(ctx context.Context, storageID, root, platform st
 		// this machine: an extension outside the sandbox runs it, and a sandboxed start says it cannot (CheckReusedTools).
 		if p, runs := r.machineTool(ctx, storageID, t, env, root, before); p != "" && (runs || !t.ownCopyFor(platform)) {
 			bin := r.machineToolBin(storageID, t.Name, p)
+			if r.useLegacyReusedTools() {
+				bin = r.legacyReusedToolBin(storageID, t.Name, p)
+			}
 			if err := relink(filepath.Join(bin, t.Name), p); err != nil {
 				return got, err
 			}

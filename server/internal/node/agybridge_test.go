@@ -1063,23 +1063,23 @@ func TestAgyChangeSettlesOnTwoProbes(t *testing.T) {
 	writeAgy(t, path, "v1")
 	bin := statAgy(path)
 	var c agyChange
-	if c.see(bin, statAgy(path)) || c.seen != nil {
+	if c.See(bin, statAgy(path)) || c.Seen != nil {
 		t.Fatalf("the same file is a change: %+v", c)
 	}
 	writeAgy(t, path, "v2")
-	if c.see(bin, statAgy(path)) {
+	if c.See(bin, statAgy(path)) {
 		t.Fatal("one probe's change restarted")
 	}
-	if !c.see(bin, statAgy(path)) {
+	if !c.See(bin, statAgy(path)) {
 		t.Fatal("the same change on the next probe did not")
 	}
-	if c.see(bin, statAgy(path+"-gone")) || c.see(bin, statAgy("")) {
+	if c.See(bin, statAgy(path+"-gone")) || c.See(bin, statAgy("")) {
 		t.Fatal("a different change must be seen twice of its own")
 	}
-	if !c.see(bin, statAgy("")) || c.describe(bin) != "agy at "+path+" is gone" {
-		t.Fatalf("agy gone: %q", c.describe(bin))
+	if !c.See(bin, statAgy("")) || c.Describe(bin) != "agy at "+path+" is gone" {
+		t.Fatalf("agy gone: %q", c.Describe(bin))
 	}
-	if c.see(bin, bin) || c.seen != nil {
+	if c.See(bin, bin) || c.Seen != nil {
 		t.Fatal("back to the companion's own agy is no change")
 	}
 }

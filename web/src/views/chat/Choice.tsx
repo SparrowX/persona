@@ -108,6 +108,25 @@ export function Choice({
       {pick && (renderRecommendedTag ? renderRecommendedTag("assistant") : <RecommendedTag assistant />)}
     </>
   );
+  // A row's marks and words. The label wraps, a long word or a path inside itself, and is never cut: it is what the user
+  // decides on. The consequence sits beside the label when the whole sentence fits there, else it moves to the next line
+  // whole: seeing where an option leads before pressing it is the point of the row (#23243). The marks stay on the
+  // label's first line. A press answers, so no "›", which opens something everywhere else; only the answer on its way
+  // shows at the end.
+  const rowWords = (words: ReactNode, about: ReactNode) => {
+    const mark = "flex h-lh shrink-0 items-center";
+    return (
+      <span className="flex min-w-0 flex-1 items-start gap-2.5 text-meta">
+        {hint !== undefined && <span className={mark}>{renderHint ? renderHint(hint) : <DigitHint n={hint} />}</span>}
+        {multi && <span className={mark}><ChoiceMark on={on} multi inverse /></span>}
+        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5">
+          <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{words}{tags}</span>
+          {about && <span className={cx("min-w-0 grow text-label [overflow-wrap:anywhere]", on ? "opacity-80" : "text-ink-2")}>{about}</span>}
+        </span>
+        {sending && <span className={mark}><Spinner /></span>}
+      </span>
+    );
+  };
   // An option whose words may hold a web address: the button lies under its words instead of around them, so an address
   // is a link of its own beside the button, never inside it. Pressing the words is pressing the button (they let
   // presses through); pressing the link opens it and never picks the option; Tab reaches the link after the option.
@@ -117,14 +136,8 @@ export function Choice({
       <div className={cx("relative flex w-full min-w-0", on && "text-surface", disabled && "opacity-45", className)}>
         <button {...press} className={cx("touch-hit absolute inset-0 rounded-control transition-colors",
           on ? "bg-ink" : cx("bg-field enabled:hover:bg-hover", (isRecommended || pick) && "ring-2 ring-inset ring-status-needs"))} />
-        <span id={wordsId} className="pointer-events-none relative flex min-h-11 w-full min-w-0 items-center gap-2.5 px-3 py-1.5 text-left">
-          {hint !== undefined && (renderHint ? renderHint(hint) : <DigitHint n={hint} />)}
-          {multi && <ChoiceMark on={on} multi inverse />}
-          <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5">
-            <span className="min-w-0 text-meta font-semibold [overflow-wrap:anywhere]">{cardLinkWords(shown.text, { inverse: on })}{tags}</span>
-            {desc && <span className={cx("min-w-0 grow text-label [overflow-wrap:anywhere]", on ? "opacity-80" : "text-ink-2")}>{cardLinkWords(desc, { inverse: on })}</span>}
-          </span>
-          {sending && <Spinner />}
+        <span id={wordsId} className="pointer-events-none relative flex min-h-11 w-full min-w-0 items-center px-3 py-1.5 text-left">
+          {rowWords(cardLinkWords(shown.text, { inverse: on }), desc && cardLinkWords(desc, { inverse: on }))}
         </span>
       </div>
     ) : (
@@ -149,21 +162,12 @@ export function Choice({
       <button type="button" aria-pressed={on} disabled={disabled} onClick={handleClick} {...(marker ? { "data-tap-answer": "" } : {})}
         className={cx(
           // touch-hit: the tap-area convention every answer keeps (ChatDock's guard); at 44 px tall it adds nothing
-          "touch-hit flex min-h-11 w-full min-w-0 items-center gap-2.5 rounded-control px-3 py-1.5 text-left transition-colors disabled:opacity-45",
+          "touch-hit flex min-h-11 w-full min-w-0 items-center rounded-control px-3 py-1.5 text-left transition-colors disabled:opacity-45",
           on ? "bg-ink text-surface" : cx("bg-field enabled:hover:bg-hover", (isRecommended || pick) && "ring-2 ring-inset ring-status-needs"),
           className,
         )}
       >
-        {hint !== undefined && (renderHint ? renderHint(hint) : <DigitHint n={hint} />)}
-        {multi && <ChoiceMark on={on} multi inverse />}
-        {/* the consequence sits beside the label when the whole sentence fits there, else it moves to the next line
-            whole; never cut: seeing where an option leads before pressing it is the point of the row (#23243) */}
-        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5">
-          <span className="shrink-0 text-meta font-semibold whitespace-nowrap">{shown.text}{tags}</span>
-          {desc && <span className={cx("min-w-0 grow text-label [overflow-wrap:anywhere]", on ? "opacity-80" : "text-ink-2")}>{desc}</span>}
-        </span>
-        {/* a press answers: no "›", which opens something everywhere else; only the answer on its way shows here */}
-        {sending && <Spinner />}
+        {rowWords(shown.text, desc)}
       </button>
     );
   }
@@ -171,7 +175,7 @@ export function Choice({
     <button type="button" aria-pressed={on} disabled={disabled} onClick={handleClick} {...(marker ? { "data-tap-answer": "" } : {})} className={cx("touch-hit -mx-1.5 flex items-start gap-2 rounded-control px-1.5 py-1.5 text-left transition-colors duration-100 enabled:hover:bg-hover disabled:opacity-40", className)}>
       {hint !== undefined && (renderHint ? renderHint(hint) : <DigitHint n={hint} />)}
       <ChoiceMark on={on} multi={multi} />
-      <span className="min-w-0">
+      <span className="min-w-0 [overflow-wrap:anywhere]">
         <span className={cx(DIALOG_NAME, on ? "text-ink" : "text-ink-2")}>
           {shown.text}
           {tags}

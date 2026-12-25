@@ -299,3 +299,133 @@ func ObserveWorkSeenEntry(
 	}
 	return cancelled, first, phase, on, turn
 }
+
+// ApplyRetireTodoWork retires a session's in-memory work entry, card, and triage generation for a ended todo.
+func ApplyRetireTodoWork(
+	k [2]string,
+	settle bool,
+	now time.Time,
+	triaging map[[2]string]bool,
+	generation map[[2]string]uint64,
+	entries map[[2]string]*db.SessionWork,
+	cards map[string]proto.Interaction,
+) db.SessionWork {
+	if triaging[k] {
+		generation[k]++
+	}
+	e, ok := entries[k]
+	if !ok {
+		e = &db.SessionWork{MachineID: k[0], SessionID: k[1]}
+		entries[k] = e
+	}
+	if e.InteractionID != "" {
+		delete(cards, e.InteractionID)
+	}
+	RetireTodoWorkEntry(e, settle, now)
+	return *e
+}
+
+// BindRetiredTurnEntry attaches a stopped turn timestamp to a durable retirement when its retiredAt still matches.
+func BindRetiredTurnEntry(
+	entries map[[2]string]*db.SessionWork,
+	k [2]string,
+	retiredAt, turn, now time.Time,
+	settle bool,
+) (db.SessionWork, bool) {
+	current := entries[k]
+	if current == nil || current.Work.RetiredAt.IsZero() || !current.Work.RetiredAt.Equal(retiredAt) {
+		return db.SessionWork{}, false
+	}
+	current.Work.RetiredTurnAt = turn
+	if settle {
+		current.SettledTurnAt = turn
+	}
+	current.UpdatedAt = now.UTC()
+	return *current, true
+}
+
+// ApplyApprovalToWork applies a prior user approval for a risky wait when the turn still matches,
+// returning keep=false when the stored approval should be cleared.
+func ApplyApprovalToWork(w *proto.WorkState, same, covers, riskyThen bool) (keep bool) {
+	if !same || !covers || len(w.Questions) > 1 {
+		return false
+	}
+	if w.On == proto.WaitUser && riskyThen {
+		w.On, w.Questions = proto.WaitExternal, nil
+	}
+	return true
+}
+
+// BeginTriageTurnLocked evaluates whether (machine, sid) at turn c should enter triage now,
+// updating triaging/tried maps when proceeding or returning a recovered retired entry to save.
+func BeginTriageTurnLocked(
+	k [2]string,
+	c proto.Session,
+	quotaWait, transient, invalidArg, retired bool,
+	entries map[[2]string]*db.SessionWork,
+	triaging map[[2]string]bool,
+	generation map[[2]string]uint64,
+	retireRetry func(proto.Session, db.SessionWork) (db.SessionWork, bool),
+	recordTried func(),
+) (proceed bool, gen uint64, last db.SessionWork, had bool, recoveredRow *db.SessionWork) {
+	prev, exists := entries[k]
+	if c.Assistant && !quotaWait && (!exists || prev.Work.On != proto.WaitTransient) && !transient && !invalidArg {
+		return false, 0, db.SessionWork{}, false, nil
+	}
+	if retired || triaging[k] {
+		return false, 0, db.SessionWork{}, false, nil
+	}
+	recordTried()
+	if exists && SameTurn(c.UpdatedAt, prev.TurnAt) && (prev.Work.Phase != "" || prev.Work.By != "") &&
+		!turnrecovery.PrematureDoneForLateTransient(c, &prev.Work, transient) {
+		if ret, rec := retireRetry(c, *prev); rec {
+			return false, 0, db.SessionWork{}, false, &ret
+		}
+		return false, 0, db.SessionWork{}, false, nil
+	}
+	triaging[k] = true
+	if exists {
+		last = *prev
+	}
+	return true, generation[k], last, exists, nil
+}
+
+// ScanWorkTickEntries partitions persisted work entries into due wakes, protected-quota candidates,
+// waiting-agent entries, and open cards, and advances periodic sample/prune/backfill watermarks.
+func ScanWorkTickEntries(
+	entries map[[2]string]*db.SessionWork,
+	now time.Time,
+	full bool,
+	sampleAt, pruneAt, backfillAt *time.Time,
+	sampleGap, backfillEvery time.Duration,
+) (due, quotaDue, waits, cards [][2]string, agents map[[2]string]proto.WorkAgent, sample, prune, backfill bool) {
+	agents = map[[2]string]proto.WorkAgent{}
+	for k, e := range entries {
+		switch {
+		case !full:
+			if e.WakeAt != nil && !e.WakeAt.After(now) && e.Work.CI == nil {
+				if e.Work.On == proto.WaitTransient {
+					due = append(due, k)
+				} else if !e.Work.ResetsAt.IsZero() {
+					quotaDue = append(quotaDue, k) // classify outside work.mu; ordinary workers remain untouched
+				}
+			}
+		case e.WakeAt != nil && !e.WakeAt.After(now):
+			due = append(due, k)
+		case e.WakeAt != nil && e.Work.On == proto.WaitAgent && e.Work.Agent != nil:
+			waits, agents[k] = append(waits, k), *e.Work.Agent
+		case e.InteractionID != "":
+			cards = append(cards, k)
+		}
+	}
+	if sample = full && now.Sub(*sampleAt) >= sampleGap; sample {
+		*sampleAt = now
+	}
+	if prune = now.Sub(*pruneAt) >= 24*time.Hour; prune {
+		*pruneAt = now
+	}
+	if backfill = now.Sub(*backfillAt) >= backfillEvery; backfill {
+		*backfillAt = now
+	}
+	return due, quotaDue, waits, cards, agents, sample, prune, backfill
+}

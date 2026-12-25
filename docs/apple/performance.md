@@ -168,6 +168,10 @@ every push and every frame of a scroll.
   `sample` on an optimized build (#5438).
 - Fixed before: the Agents list grouped, sorted, folded and counted every session in `body` on every push until `AgentsFeed` and
   `AgentListProjection` moved that into the model (`docs/apple/ios-state.md`, steps 1 and 3); Markdown re-parsed finished blocks while streaming until `StreamChunks`.
+- Fixed before (#40471): the action bar, the Home Screen widget snapshot, the To-dos badge and the to-do page each worked out
+  `TodoTriageLogic.supersededFailedStarts` from the same list and views. `TodoStore.supersededFailedStarts(now:)` keeps the last
+  set by the revisions of its list and views; the clock only counts for a to-do put off until a date, so the set holds until
+  the next such date.
 
 **Do.** Derived data lives in the model (`AgentsFeed`, `AgentListProjection`, `AppModel.badges`), keyed by a small revision,
 derived off the main actor when large (`docs/lessons/ios.md`, "Cached Agent-list projections (#1231)"). Formatters are

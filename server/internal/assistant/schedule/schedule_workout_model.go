@@ -30,7 +30,7 @@ func (c *Component) workoutSessionMatchesBinding(ctx context.Context, machine, s
 	var catalog proto.LauncherModels
 	var hasCatalog bool
 	if launcher != "" && !proto.IsExternalLauncher(launcher) {
-		managed, hasManaged = c.host.Models().ManagedNamed(ctx, launcher)
+		managed, hasManaged = c.host.Models().ManagedOn(ctx, machine, launcher)
 		cctx, cancel := context.WithTimeout(models.WithLauncherPurpose(ctx, "assistant"), 10*time.Second)
 		res, err := c.host.Models().AskLauncherModels(cctx, machine, launcher, false)
 		cancel()

@@ -44,6 +44,7 @@ func (n *Node) healClaudeRefusalTranscript(id string) (pruned bool, hasCleanTurn
 	}
 	n.mu.Lock()
 	delete(n.metas, path)
+	delete(n.files, id) // read again from the start, with the rewinds the file no longer shows
 	if !hasCleanTurns { // the file is gone: no path to resume or list
 		delete(n.paths, id)
 		delete(n.pathsAt, id)

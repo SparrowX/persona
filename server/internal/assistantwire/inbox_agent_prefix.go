@@ -136,6 +136,7 @@ type agentPrefixConfig struct {
 	AgentPrefix        string                 `json:"agent_prefix"`
 	AgentPrefixAliases []string               `json:"agent_prefix_aliases"`
 	AgentPrefixRoutes  []agentPrefixRouteItem `json:"agent_prefix_routes"`
+	AgentModelAliases  []agentPrefixRouteItem `json:"agent_model_aliases"`
 	AgentTriggerPrefix bool                   `json:"agent_trigger_prefix"`
 }
 
@@ -170,7 +171,7 @@ func ParseAgentPrefixConfig(saved, effective json.RawMessage) (prefixes []string
 	if primary == "" {
 		primary = DefaultAgentPrefix
 	}
-	out := make([]string, 0, 1+len(cfg.AgentPrefixAliases)+len(cfg.AgentPrefixRoutes))
+	out := make([]string, 0, 1+len(cfg.AgentPrefixAliases)+len(cfg.AgentPrefixRoutes)+len(cfg.AgentModelAliases))
 	seen := map[string]bool{}
 	add := func(raw string) {
 		p := strings.TrimSpace(raw)
@@ -191,6 +192,11 @@ func ParseAgentPrefixConfig(saved, effective json.RawMessage) (prefixes []string
 	for _, route := range cfg.AgentPrefixRoutes {
 		if route.prefix != "" {
 			add(route.prefix)
+		}
+	}
+	for _, alias := range cfg.AgentModelAliases {
+		if alias.prefix != "" {
+			add(alias.prefix)
 		}
 	}
 	sortAgentPrefixes(out)

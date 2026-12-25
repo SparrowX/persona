@@ -27,9 +27,9 @@ it.each([
   const host = document.createElement("div");
   const root = createRoot(host);
   const retryEmpty = vi.fn(async (_user: UserMessage, _signal: AbortSignal) => true);
-  const render = (page: Item[], live = false, withRetry: boolean = true) => act(async () => {
+  const render = (page: Item[], live = false, withRetry: boolean = true, explained?: boolean) => act(async () => {
     root.render(chatLines(page, { live }).map((line) => (
-      <ChatLineView key={line.id} line={line} mid="m" sid="s" expandFold={expandFold} retryEmpty={withRetry ? retryEmpty : undefined} />
+      <ChatLineView key={line.id} line={line} mid="m" sid="s" expandFold={expandFold} retryEmpty={withRetry ? retryEmpty : undefined} emptyExplained={explained} />
     )));
   });
   try {
@@ -43,6 +43,12 @@ it.each([
     await act(async () => { button!.click(); });
     expect(retryEmpty).toHaveBeenCalledOnce();
     expect(retryEmpty.mock.calls[0][0]).toMatchObject({ text: "Check this" });
+
+    // A restart notice already explains it: one Retry stays, the explanation goes.
+    await render(items, false, true, true);
+    expect(host.textContent).toContain(empty);
+    expect(host.textContent).not.toContain(hint);
+    expect([...host.querySelectorAll("button")].filter((control) => control.textContent === retry)).toHaveLength(1);
 
     await render(items, false, false);
     expect(host.textContent).toContain(empty);

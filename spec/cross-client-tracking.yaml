@@ -1,5 +1,111 @@
 schema_version: 1
 items:
+  - id: orca-bot-rows
+    title: Say on a bot's row what it is doing and needs, and open its own chat
+    priority: P2
+    kind: feature
+    client_changes:
+      - Read `bot` of a personal Agent's row as the server sends it (docs/protocol/protocol.md, "An Orca bot's row"). Never work out a status or a count.
+      - Say on the row what matters now, the newest question first.
+      - Open `machineId` and `sessionId` as that computer's ordinary Agent chat. Without a `sessionId`, open the row's own messages as before.
+    impact: People see which of their bots works, waits for them or cannot be reached, and answer it in its own chat, with its approvals, questions, stop, model and images.
+    rollout: Rows of an older server have no `bot` and read as before. Clients without the change ignore it.
+    clients:
+      server:
+        status: shipped
+        note: Rows are made from the roster the manager read last, so a list asks no computer.
+      web:
+        status: shipped
+        note: The sidebar and the page `/a` (#41197). An old link to a bot turns into its chat.
+      ios:
+        status: gap
+        note: "In work: #41199."
+      android:
+        status: shipped
+        note: A Bots section on top of the Agents list (#41195). It starts hidden (Settings › Appearance › Interface layout).
+      harmony:
+        status: gap
+        note: No Bots list yet; lists personal Agent rows in the Personal Agents sheet and opens their own messages without reading `bot`.
+    exit_bar: Every client says the status, shows the newest question and opens the bot's own chat.
+    evidence:
+      issues: [41188]
+      paths:
+        - server/internal/agents/bot_row.go
+        - server/internal/extmgr/orcabots_rows.go
+        - server/internal/node/agentexec/termhost/orcahost/roster.go
+        - spec/fixtures/agent-bots/rows.json
+  - id: reply-visualizations
+    title: Draw HTML visualization pages in a reply
+    priority: P2
+    kind: feature
+    client_changes:
+      - Declare `visualizations` in the hello and item reads (docs/protocol/protocol.md, "Pages in a reply (`visualizations`)").
+      - Render `visualization` items inline (and full screen) by loading HTML from `session.visualization` in a sandbox with the app's theme tokens.
+      - Keep the page's title with a retry state when unavailable, and name pages in copied, forwarded or exported text.
+    impact: People see interactive charts, diagrams and tables from Codex, `::persona-visual` and Orca chats directly in the reply instead of a worded fallback.
+    rollout: Clients that do not declare `visualizations` receive a worded sentence naming each page at the end of the reply.
+    clients:
+      server:
+        status: shipped
+        note: "Parses Codex visualize, `::persona-visual` and Orca `::orca-visual` (#41194, #41414, #41558), serves sandboxed pages with theme tokens and names pages in words for clients without `visualizations`."
+      web:
+        status: shipped
+        note: "Draws `VisualizationCard` inline with theme tokens and chart colors (#10321, #41414)."
+      ios:
+        status: gap
+        note: "Tracked in #41217; receives the worded fallback until the client declares `visualizations`."
+      android:
+        status: shipped
+        note: "Renders `ReplyPageCard` and `ReplyHtmlPage` inline and full screen on phones and tablets (#41216, #41501, #41556, #41602); Space Pro declares nothing and receives the worded fallback."
+      harmony:
+        status: gap
+        note: "Draws no pages of replies yet; `AgentEvents.ts` shows a labelled receipt only, without fetching or rendering HTML."
+    exit_bar: Every client declares `visualizations` and renders reply HTML pages inline and full screen in a sandbox with app theme tokens.
+    evidence:
+      issues: [41194, 41216, 41217]
+      paths:
+        - server/internal/transcript/orca_visual.go
+        - server/internal/node/agentexec/termhost/orcahost/visual.go
+        - server/internal/hub/transcripttext/draws.go
+        - web/src/views/chat/VisualizationCard.tsx
+        - android/feature/chat/src/main/kotlin/persona/feature/chat/ReplyPageCard.kt
+        - android/feature/settings/src/main/kotlin/persona/feature/settings/ReplyHtmlPage.kt
+        - harmony/entry/src/main/ets/core/AgentEvents.ts
+  - id: rewind-any-point
+    title: Rewind a Persona conversation to any turn or reply
+    priority: P2
+    kind: feature
+    client_changes:
+      - Read capabilities.rewind_any_point and replay spec/fixtures/rewind-edit/rewind_points.json beside eligibility.json.
+      - Offer rewind on every turn and reply, with a preview before confirming, a new check when the conversation moves on meanwhile, and Stop and rewind on a running turn. (The server also takes a single tool step; no client offers one.)
+      - Add the list of turns, and Rewind to before this turn under a refused turn, whose confirmation leads to the list.
+    impact: A conversation whose turns are refused can be brought back from any point, not only from a message the owner typed.
+    rollout: Clients without the change keep rewinding the owner's own messages of an idle conversation.
+    clients:
+      server:
+        status: shipped
+        note: Claude Code conversations. Codex and Antigravity do not advertise the capability yet.
+      web:
+        status: shipped
+        note: List, confirmation, message menus and the refusal's action. The list's menu entry and the button on messages nobody typed start hidden (Interface Layout).
+      ios:
+        status: gap
+        note: Keeps the eligibility.json rule.
+      android:
+        status: gap
+        note: Keeps the eligibility.json rule.
+      harmony:
+        status: gap
+        note: Keeps the eligibility.json rule.
+    exit_bar: Every client replays rewind_points.json.
+    evidence:
+      issues: [40310]
+      paths:
+        - server/internal/transcript/rewind_point.go
+        - server/internal/node/assistant_rewind.go
+        - web/src/lib/rewind-points.ts
+        - web/src/pages/rewind/RewindPicker.tsx
+        - spec/fixtures/rewind-edit/rewind_points.json
   - id: selective-background-unread
     title: Selective background results in Agents Unread
     priority: P2

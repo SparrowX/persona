@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
 import { setToken } from "../../lib/api";
+import { evidenceAuthorLabel } from "../../lib/evidence-author";
 import { CriterionLine } from "./CriterionLine";
 import { reset } from "../../lib/store";
 import type { TaskGlance } from "../../lib/task-glance";
@@ -48,6 +49,16 @@ const journey: TodoJourney = {
 vi.mock("../../lib/task-story-journey", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/task-story-journey")>();
   return { ...actual, fetchTodoJourney: vi.fn() };
+});
+
+vi.mock("../../lib/link-more", async (original) => {
+  const actual = await original<typeof import("../../lib/link-more")>();
+  return { ...actual, hubLinkTarget: (url: string) => {
+    const parsed = new URL(url);
+    if (parsed.hostname !== "hub.example.com" || !parsed.pathname.startsWith("/persona/")) return actual.hubLinkTarget(url);
+    return { pathname: parsed.pathname.slice("/persona".length), search: parsed.search, hash: parsed.hash,
+      path: parsed.pathname.slice("/persona".length) + parsed.search + parsed.hash };
+  } };
 });
 
 const diagramHost = vi.hoisted(() => ({ visible: false }));
@@ -105,7 +116,7 @@ function TaskStoryCriteria({ story }: { story: TaskStoryData; todo: Todo }) {
         : entry.mark === "met" && confidence === "unknown" ? t("task-story.criterion_met_unknown")
           : entry.mark === "met" ? t("task-story.criterion_verified_short") : t(`criterion-review.acceptance_${entry.mark}`);
     return <CriterionLine key={index} text={entry.criterion} mark={entry.mark} state={state} evidence={entry.evidence}
-      confidence={confidence} byline={t(`task-story.confidence_${confidence}`)} bylineAt={entry.at} />;
+      confidence={confidence} byline={evidenceAuthorLabel(entry.by)} bylineAt={entry.at} />;
   })}</ul></section>;
 }
 
@@ -140,7 +151,7 @@ describe("Task Story evidence presentation", () => {
     expect(criterion.querySelector("button .text-green")).toBeNull();
     act(() => criterion.querySelector<HTMLButtonElement>("button")!.click());
     expect(criterion.textContent).toContain("The Agent said it checked");
-    expect(criterion.textContent).toContain("Reported only; not verified");
+    expect(criterion.querySelector("[data-task-story-criterion-source]")?.textContent).toMatch(/^Agent · /);
   });
 
   it("links a merged change while keeping deployment unknown or reported separate", () => {
@@ -237,6 +248,19 @@ describe("Task Story evidence presentation", () => {
     render(<TaskStoryLatestChange story={story} todo={row} now={NOW} compact={false} />);
     expect(host.querySelector("[data-task-story-evidence-text]")?.textContent).toBe("Recorded review evidence");
     expect(host.querySelector("a[href*='todos/story-task']")).toBeNull();
+  });
+
+  it("preserves recorded evidence for a self-link through the hub's sub-path public URL", () => {
+    const row = todo({
+      supervision: {
+        supervisor: "main",
+        reviews: [{ at: at(2), verdict: "accepted", link: "https://hub.example.com/persona/todos/story-task", note: "Sub-path proof" }],
+      },
+    });
+    const story = taskStory({ todo: row, glance, now: NOW });
+    render(<TaskStoryLatestChange story={story} todo={row} now={NOW} compact={false} />);
+    expect(host.querySelector("[data-task-story-evidence-text]")?.textContent).toBe("Sub-path proof");
+    expect(host.querySelector("a")).toBeNull();
   });
 
   it("uses a safe deep link when a Journey event's primary URL is rejected", async () => {

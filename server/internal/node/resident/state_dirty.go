@@ -158,7 +158,6 @@ var transientNodeStateKeys = map[string]bool{
 	"task_id": true, "workspace_id": true, "workspace_host": true, "workspace_label": true,
 	"persona_tab": true, "plan_then": true, "dispatch_readonly": true, "auto_degraded": true,
 	"compaction": true, "round_fork_of": true, "start_title": true,
-	"pending_rewind_anchor": true, "pending_rewind_cut_uuid": true, "pending_rewind_reset": true,
 	"retired_at_epoch": true, "min_segment_epoch": true,
 	"model_from_recovery": true, "task_execution": true,
 	"codex_start_tier": true, "desktop_import_plan": true, "guest_web_read": true,

@@ -22,7 +22,6 @@ import (
 	"time"
 
 	agytext "github.com/nwverse/persona/server/internal/node/agentexec/agy/agyfulltext"
-	"github.com/nwverse/persona/server/internal/node/agentexec/agy/agyinput"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/promptnotice"
 	"github.com/nwverse/persona/server/internal/transcript/diskindex"
 )
@@ -421,11 +420,6 @@ func WithScreenErrors(steps, errs []AgyStep) []AgyStep {
 		}
 	}
 	return steps
-}
-
-// PrepareInputs is the input-marker composition kept for the read path.
-func PrepareInputMarkers(steps []AgyStep, steered *agyinput.Steered, retrySets ...*agyinput.Retries) []AgyStep {
-	return PrepareInputs(steps, steered, retrySets...)
 }
 
 // CheckpointStore is the durable checkpoint cache boundary the node supplies

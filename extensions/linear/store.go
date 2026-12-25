@@ -107,15 +107,18 @@ func (s *writeStore) prune() {
 	}
 }
 
-func (s *writeStore) write() error {
-	if s.path == "" {
+func (s *writeStore) write() error { return saveJSON(s.path, ".receipts-*", s.entries) }
+
+// saveJSON replaces a private file in one step and flushes it; an empty path keeps nothing.
+func saveJSON(path, temp string, v any) error {
+	if path == "" {
 		return nil
 	}
-	data, err := json.Marshal(s.entries)
+	data, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(s.path), ".receipts-*")
+	f, err := os.CreateTemp(filepath.Dir(path), temp)
 	if err != nil {
 		return err
 	}
@@ -136,10 +139,10 @@ func (s *writeStore) write() error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(name, s.path); err != nil {
+	if err := os.Rename(name, path); err != nil {
 		return err
 	}
-	if d, err := os.Open(filepath.Dir(s.path)); err == nil {
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}

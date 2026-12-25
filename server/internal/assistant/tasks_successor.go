@@ -107,6 +107,9 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 	}
 	prompt = s.withRoleInstruction(sctx, agent, prompt, pick)
 	params := map[string]any{"cwd": last.Cwd, "tab_name": t.Title, "prompt": prompt}
+	if bc := proto.MergeBoundaryConstraints(s.sessionBoundaryConstraints(sctx, last.MachineID, last.SessionID), s.todoBoundaryConstraints(t.ID, confirmed)); bc.Active() {
+		resolved.BoundaryConstraints, params[proto.ParamBoundaryConstraints] = bc, bc
+	}
 	if confirmed == nil && (pick == nil || last.PermissionMode == "" && resolved.Capability == "full" && resolved.Sources.Capability == "launcher_default") {
 		if last.PermissionMode != "" {
 			params["permission_mode"] = last.PermissionMode

@@ -16,7 +16,7 @@
   "confirm_checkpoint_code": "回退对话并从这一回合的检查点恢复文件？会先写入安全快照。",
   "checkpoint_detail": "第 {turn} 回合 · {files} 个文件有改动",
   "checkpoint_detail_empty": "第 {turn} 回合 · 没有文件改动",
-  "done_checkpoint": "已回退对话，恢复了 {count} 个文件",
+  "done_checkpoint_other": "已回退对话，恢复了 {count} 个文件",
   "done_checkpoint_no_changes": "已回退对话，该检查点没有文件改动",
   "checkpoint_snapshot": "已保存安全快照：{ref}",
   "checkpoint_not_found": "这一回合没有可用的检查点，什么都没有改动。",

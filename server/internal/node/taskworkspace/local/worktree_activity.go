@@ -46,7 +46,7 @@ func lsofCwds(ctx context.Context) ([]string, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	cwds := ParseLsofCwds(out.Bytes(), os.Getpid())
+	cwds := parseLsofCwds(out.Bytes(), os.Getpid())
 	if len(cwds) == 0 {
 		if runErr == nil {
 			runErr = errors.New("lsof listed no working directories")
@@ -56,8 +56,8 @@ func lsofCwds(ctx context.Context) ([]string, error) {
 	return cwds, runErr
 }
 
-// ParseLsofCwds reads lsof -Fpn output: p<pid> then n<path> lines; self's are left out.
-func ParseLsofCwds(out []byte, self int) []string {
+// parseLsofCwds reads lsof -Fpn output: p<pid> then n<path> lines; self's are left out.
+func parseLsofCwds(out []byte, self int) []string {
 	var cwds []string
 	pid := 0
 	sc := bufio.NewScanner(bytes.NewReader(out))

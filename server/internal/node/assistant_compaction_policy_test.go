@@ -12,52 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit"
 )
-
-// What a launcher declares is all Persona applies (#3066): nothing written for one that declares nothing (Claude Code
-// and Codex compact by the model), a managed launcher's declared values written for the start; the idle threshold is
-// 75% of the declared window, else the default until a window is reported.
-func TestAssistantCompactionDeclared(t *testing.T) {
-	for _, tt := range []struct {
-		name  string
-		c     assistantCompaction
-		env   []string
-		idle  int
-		codex int
-	}{
-		{"nothing declared", assistantCompaction{}, nil, 150_000, 0},
-		{"managed, nothing declared", assistantCompaction{pin: true}, nil, 150_000, 0},
-		{"shell launcher's own values are not written", assistantCompaction{window: 200_000, capacity: 1_000_000}, nil, 150_000, 0},
-		{"managed 200K", assistantCompaction{window: 200_000, capacity: 200_000, pin: true},
-			[]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000", "CLAUDE_CODE_MAX_CONTEXT_TOKENS=200000"}, 150_000, 200_000},
-		{"managed 1M model", assistantCompaction{window: 1_000_000, capacity: 1_000_000, pin: true},
-			[]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000", "CLAUDE_CODE_MAX_CONTEXT_TOKENS=1000000"}, 750_000, 1_000_000},
-		{"managed capacity only", assistantCompaction{capacity: 128_000, pin: true},
-			[]string{"CLAUDE_CODE_MAX_CONTEXT_TOKENS=128000"}, 96_000, 0},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.c.env(); strings.Join(got, " ") != strings.Join(tt.env, " ") {
-				t.Fatalf("env %q, want %q", got, tt.env)
-			}
-			if got := tt.c.idle(); got != tt.idle {
-				t.Fatalf("idle %d, want %d", got, tt.idle)
-			}
-			if got := tt.c.codexLimit(); got != tt.codex {
-				t.Fatalf("codex limit %d, want %d", got, tt.codex)
-			}
-			p := &assistantProc{agent: "claude", compactIdleAt: tt.c.idle(), context: tt.c.idle() - 1}
-			if p.idleCompactable() {
-				t.Fatal("compacts below idle threshold")
-			}
-			p.context++
-			if !p.idleCompactable() {
-				t.Fatal("does not compact at idle threshold")
-			}
-		})
-	}
-}
 
 func TestAssistantProviderCapacity(t *testing.T) {
 	base := proto.ManagedLauncher{Name: "gateway", Model: "big", Models: []proto.ProviderModel{
@@ -77,7 +35,7 @@ func TestAssistantProviderCapacity(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			l := base
 			l.MaxContext, l.Env = tt.max, tt.env
-			if got := providerCapacity(l, tt.model); got != tt.want {
+			if got := nodeassistant.ProviderCapacity(l, tt.model); got != tt.want {
 				t.Fatalf("capacity %d, want %d", got, tt.want)
 			}
 			n := assistantNode(t)

@@ -16,7 +16,7 @@ async function fixture(t, options = {}) {
   writeFileSync(record, '')
   const node = await startFakeNode(t, { features: ['assistant_pids', 'prefer_running'], tools: [{ name: 'probe', description: 'Fake probe', input_schema: { type: 'object', properties: {} } }] })
   const companion = createOpencodeCompanion({
-    home, socketPath: node.path, bin: process.execPath,
+    home, socketPath: node.path, bin: process.execPath, personadBin: fileURLToPath(new URL('./fake-persona.mjs', import.meta.url)),
     args: [fileURLToPath(new URL('./fake-acp-worker.mjs', import.meta.url))],
     env: { ...process.env, FAKE_OPENCODE_RECORD: record, ...(options.workerEnv ?? {}) },
     retryMs: 20, pushDelayMs: 5, assistantReapMs: 10,
@@ -35,7 +35,7 @@ async function fixture(t, options = {}) {
   return { node, companion, calls, pids, start, call, row }
 }
 
-test('same-directory assistants have independent processes/MCP identities; ordinary Agents retain the shared process', async (t) => {
+test('same-directory assistants run their tools in their own processes, as themselves; ordinary Agents retain the shared process', async (t) => {
   const f = await fixture(t)
   const a = await f.start({ assistant: true })
   const b = await f.start({ assistant: true })
@@ -56,8 +56,16 @@ test('same-directory assistants have independent processes/MCP identities; ordin
   assert.equal(spawned[2].args.includes('--port'), false, 'ordinary shared-process arguments retain their prior behavior')
   assert.equal(f.node.hello.caps.supervision_policy, undefined)
   await Promise.all([f.call('send', a, { text: 'probe' }), f.call('send', b, { text: 'probe' })])
-  await until('both MCP calls', () => f.node.toolCalls.length === 2)
-  assert.deepEqual(f.node.toolCalls.map((r) => r.session_id).sort(), [a, b].sort())
+  const used = () => f.calls().filter((r) => r.tool)
+  await until('both tool calls', () => used().length === 2)
+  for (const id of [a, b]) {
+    const { above, pid, ...told } = used().find((r) => r.session === id)
+    assert.deepEqual(told, { tool: 'probe', session: id, assistant: '1', args: ['mcp'] })
+    assert.ok(above.includes(f.pids()[id]), 'the tools run below the conversation they act as')
+  }
+  await f.call('send', sibling, { text: 'probe' })
+  await until('the ordinary Agent call', () => f.node.toolCalls.length === 1)
+  assert.deepEqual([f.node.toolCalls[0].session_id, Boolean(f.node.toolCalls[0].assistant), used().length], [sibling, false, 2])
   const before = f.calls().filter((r) => r.ended === b).length
   await f.call('send', ordinary, { text: 'foreign:' + a })
   await f.call('send', b, { text: 'foreign:' + a })
@@ -100,18 +108,14 @@ test('idle reaping preserves active, queued and permission-held workers; resume 
   const idle = await f.start({ assistant: true, model: 'mock/two', effort: 'high', mode: 'plan' })
   await until('idle PID', () => f.pids()[idle])
   const first = f.pids()[idle]
-  const route = f.companion.live.get(idle).mcpRoute
   await until('only idle reaped', () => !f.pids()[idle] && f.pids()[busy] && f.pids()[asking])
   await until('idle process exited', () => { try { process.kill(first, 0); return false } catch (err) { assert.equal(err.code, 'ESRCH'); return true } })
-  const invokeOldRoute = () => fetch(route.url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...route.headersObject }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'probe', arguments: {} } }) })
-  assert.equal((await invokeOldRoute()).status, 404)
-  await f.call('send', idle, { text: 'resume' })
+  await f.call('send', idle, { text: 'probe' })
   await until('replayed options and prompt', () => f.calls().some((r) => r.ended === idle))
   const sequence = f.calls().filter((r) => r.params?.sessionId === idle && r.worker !== first)
   assert.equal(sequence[0].method, 'session/resume')
   const prompt = sequence.findIndex((r) => r.method === 'session/prompt')
-  assert.notEqual(f.companion.live.get(idle).mcpRoute.url, route.url)
-  assert.equal((await invokeOldRoute()).status, 404, 'retired token never regains authority after resume')
+  assert.deepEqual(f.calls().filter((r) => r.tool).map((r) => [r.session, r.above.includes(f.pids()[idle])]), [[idle, true]], 'its tools resume with it')
   assert.ok(sequence.slice(0, prompt).some((r) => r.method === 'session/set_config_option' && r.params.configId === 'model' && r.params.value === 'mock/two'))
   assert.ok(sequence.slice(0, prompt).some((r) => r.params.configId === 'variant' && r.params.value === 'high'))
   assert.ok(sequence.slice(0, prompt).some((r) => r.params.configId === 'mode' && r.params.value === 'plan'))
@@ -189,4 +193,83 @@ test('a crashed assistant group leader cannot leave its native server descendant
     try { return /^State:\s+Z/m.test(readFileSync(`/proc/${child}/status`, 'utf8')) }
     catch (err) { if (err.code === 'ENOENT') return true; throw err }
   })
+})
+
+function attributionPool(options = {}) {
+  let timestamp = 1_000
+  const created = []
+  const stopped = []
+  const events = []
+  const pool = createAssistantWorkers({
+    limit: options.limit ?? 2,
+    idleMs: options.idleMs ?? 100,
+    now: () => timestamp,
+    busy: () => false,
+    retiring: () => {},
+    onAttribution: (event) => events.push(event),
+    create: async (worker) => {
+      created.push(worker)
+      return { stop: async () => stopped.push(worker.generation) }
+    },
+  })
+  return {
+    pool, events, stopped,
+    advance(ms) { timestamp += ms },
+  }
+}
+
+test('worker attribution distinguishes cold start, reuse and generation', async () => {
+  const { pool, events } = attributionPool()
+  const session = { id: 'sess-1', prompt: 'secret prompt text' }
+  const first = await pool.acquire(session)
+  const second = await pool.acquire(session)
+  assert.equal(first, second)
+  assert.equal(events.filter((e) => e.event === 'worker_start').length, 1)
+  const started = events.find((e) => e.event === 'worker_start')
+  assert.equal(started.start_type, 'cold_start')
+  assert.equal(started.session, 'sess-1')
+  assert.equal(started.generation, 1)
+  const reused = events.filter((e) => e.event === 'worker_reuse')
+  assert.equal(reused.length, 1)
+  assert.equal(reused[0].start_type, 'reuse')
+  assert.equal(reused[0].generation, 1)
+  assert.ok(!JSON.stringify(events).includes('secret prompt text'), 'attribution must not carry prompt text')
+  await pool.stop()
+})
+
+test('capacity eviction records the capacity reason and idle span without sleeping', async () => {
+  const { pool, events, advance } = attributionPool({ limit: 1 })
+  const session = { id: 'sess-cap' }
+  const worker = await pool.acquire(session)
+  pool.release(worker)
+  advance(250)
+  const replacement = await pool.reserve({})
+  pool.bind(replacement, { id: 'sess-cap-2' })
+  const exit = events.find((e) => e.event === 'worker_exit' && e.session === 'sess-cap')
+  assert.ok(exit, 'expected an exit event for the evicted worker')
+  assert.equal(exit.reason, 'capacity')
+  assert.equal(exit.idle_ms, 250)
+  assert.equal(exit.generation, 1)
+  await pool.stop()
+})
+
+test('idle reap records the idle reason and idle span', async () => {
+  const { pool, events, advance } = attributionPool({ idleMs: 100 })
+  const worker = await pool.acquire({ id: 'sess-idle' })
+  pool.release(worker)
+  advance(101)
+  await pool.reap()
+  const exit = events.find((e) => e.event === 'worker_exit' && e.session === 'sess-idle')
+  assert.equal(exit.reason, 'idle')
+  assert.equal(exit.idle_ms, 101)
+  await pool.stop()
+})
+
+test('shutdown attributes the stopping reason and keeps the bounded ring', async () => {
+  const { pool, events } = attributionPool()
+  await pool.acquire({ id: 'sess-stop' })
+  await pool.stop()
+  const exit = events.find((e) => e.event === 'worker_exit')
+  assert.equal(exit.reason, 'stopping')
+  assert.equal(pool.attributionEvents.length, events.length)
 })

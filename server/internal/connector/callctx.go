@@ -134,10 +134,12 @@ func (b SpaceBinding) Valid() bool {
 // T13401-5 of #13401). It is kept unexported with primitive accessors so the shared connector package adds no new
 // exported record to the domain-layers count; the policy itself is the assistant's conversation classification.
 type toolCallScope struct {
+	assistant  bool
 	mainSpace  bool
 	guest      bool
 	spaceKnown bool
 	space      string
+	sessionID  string
 	binding    SpaceBinding
 }
 
@@ -153,13 +155,22 @@ func WithToolCallScope(ctx context.Context, mainSpace, guest bool) context.Conte
 	return context.WithValue(ctx, toolCallScopeKey{}, toolCallScope{mainSpace: mainSpace, guest: guest, spaceKnown: true})
 }
 
-// WithSpaceToolCallScope attaches the calling space, whether the host could establish it, and the space's pinned
-// installation binding. known is false when neither the session snapshot nor an attested launch directory tells the
-// space; such a caller never falls back to main. The binding is authoritative only after the manager verifies it.
-func WithSpaceToolCallScope(ctx context.Context, space string, known, guest bool, binding SpaceBinding) context.Context {
+// WithSpaceToolCallScope attaches the calling assistant flag, space, whether the host could establish it, the
+// verified conversation id and the space's pinned installation binding. known is false when neither the session
+// snapshot nor an attested launch directory tells the space; such a caller never falls back to main. The binding is
+// authoritative only after the manager verifies it.
+func WithSpaceToolCallScope(ctx context.Context, assistant bool, space string, known, guest bool, sessionID string, binding SpaceBinding) context.Context {
 	return context.WithValue(ctx, toolCallScopeKey{}, toolCallScope{
-		mainSpace: known && space == "", guest: guest, spaceKnown: known, space: space, binding: binding,
+		assistant: assistant, mainSpace: known && space == "", guest: guest, spaceKnown: known,
+		space: space, sessionID: sessionID, binding: binding,
 	})
+}
+
+// ToolCallAssistantOf reports whether the marked scope belongs to an assistant conversation; ok is false when no
+// scope is marked (for example a direct in-process caller).
+func ToolCallAssistantOf(ctx context.Context) (assistant, marked bool) {
+	scope, ok := ctx.Value(toolCallScopeKey{}).(toolCallScope)
+	return scope.assistant, ok
 }
 
 // ToolCallScopeOf returns the attached caller policy; ok false when the dispatch came from a path that did not attach
@@ -175,4 +186,11 @@ func ToolCallScopeOf(ctx context.Context) (mainSpace, guest bool, ok bool) {
 func ToolCallSpaceOf(ctx context.Context) (space string, known bool, binding SpaceBinding, guest, ok bool) {
 	scope, ok := ctx.Value(toolCallScopeKey{}).(toolCallScope)
 	return scope.space, scope.spaceKnown, scope.binding, scope.guest, ok
+}
+
+// ToolCallSessionOf returns the verified assistant conversation attached by WithSpaceToolCallScope ("" when the
+// call route had no conversation); ok false when no scope is marked.
+func ToolCallSessionOf(ctx context.Context) (sessionID string, ok bool) {
+	scope, ok := ctx.Value(toolCallScopeKey{}).(toolCallScope)
+	return scope.sessionID, ok
 }

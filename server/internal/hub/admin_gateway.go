@@ -1,14 +1,11 @@
 package hub
 
 import (
-	"errors"
 	"net/http"
 	"net/netip"
 	"slices"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Container-gateway parsing lives in hub/httpauth/admin_gateway.go. The root keeps the h.admin.gateways seam
@@ -23,8 +20,9 @@ func (h *Hub) adminGateway(ip netip.Addr) bool {
 }
 
 // The network page, its route registration and the access/public edits live in
-// hub/httpauth/admin_handlers_network.go. The root keeps the generic slice helper other root files use, and
-// the machine-network diagnostic wrapper (which stays Hub-coupled through withMachine/callNode).
+// hub/httpauth/admin_handlers_network.go. The machine network diagnostic route lives in
+// hub/httpauth/machine_network_routes.go behind the MachineOpsDeps ports; the root keeps the
+// generic slice helper other root files use and the thin withMachine/callNode seam below.
 
 func nonNilSlice[T any](s []T) []T { return httpauth.NonNilSlice(s) }
 
@@ -34,21 +32,14 @@ func editNetworkSection(o *jsonObject, section string, fields []networkField) er
 	return httpauth.EditNetworkSection(o, section, fields)
 }
 
-const machineNetworkTimeout = 15 * time.Second
-
-// Full devices may request diagnostics. The node always receives empty probe parameters.
+// machineNetwork is the white-box seam machine_network_test.go calls; the gate, node call and
+// response orchestration live in httpauth.MachineNetwork.
 func (h *Hub) machineNetwork() http.HandlerFunc {
 	return h.withMachine(func(w http.ResponseWriter, r *http.Request, m *Machine) {
-		if principalOf(r.Context()).Role != roleFull {
-			writeErr(w, http.StatusForbidden, errors.New("machine network diagnostics require a full device"))
-			return
-		}
-		if out, ok := h.callNode(w, r, m, proto.MethodMachineNetwork, proto.MachineNetworkParams{}, machineNetworkTimeout, "", nil); ok {
-			writeRawJSON(w, out)
-		}
+		httpauth.MachineNetwork(w, r, h.machineOpsDeps(), h.machineNodeCall(m))
 	})
 }
 
 func (h *Hub) machineNetworkRoutes(api *http.ServeMux) {
-	api.HandleFunc("GET /api/v1/machines/{mid}/network", h.machineNetwork())
+	httpauth.RegisterMachineNetworkRoutes(api, h.machineOpsDeps())
 }

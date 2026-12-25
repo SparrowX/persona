@@ -214,11 +214,14 @@ final class WatchModel {
         // The phone's word on its hub's recording module changed (#15214): the Record complication draws it.
         RecordingCapture.shared.allowsRecording = { PhoneRecordingAllowance.stored().offersWrites }
         WatchSync.shared.onRecordingAllowance = {
-            let capture = RecordingCapture.shared
-            if !PhoneRecordingAllowance.stored().offersWrites {
-                if capture.allDay { WatchAllDay.shared.stopForToday() }
-                else if capture.state != .idle { capture.stop() }
+            // Only an explicit server-disabled "off" stops an active recording; transient/awaiting, absent, or unknown
+            // values keep recording running, and server disablement preserves all-day intent for one-tap Continue (#41329).
+            if PhoneRecordingAllowance.runningAction() == .stopByServer {
+                WatchAllDay.shared.stopByServer()
+                let capture = RecordingCapture.shared
+                if !capture.allDay, capture.state != .idle { capture.stop() }
             }
+            WatchAllDay.shared.recordingAllowanceChanged()
             WidgetCenter.shared.reloadTimelines(ofKind: PhoneRecordingAllowance.recordWidgetKind)
         }
         WatchSync.shared.onSummary = { [weak self] s in

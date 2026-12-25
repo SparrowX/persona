@@ -18,7 +18,7 @@ import { initials } from "../../lib/extension-ui-presentation";
 import { imageSrc } from "../../lib/extension-ui-v6";
 import { useSignedURL } from "../../lib/url-sign";
 import { t } from "../../i18n";
-import { Button, cx, Pill, Spinner, toast } from "../../ui/atoms";
+import { Button, copyText, cx, Pill, Spinner } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { FileGlyph } from "../session/files/file-glyph";
 import { ROW_ICON, ViewMarkdown } from "./ViewBody";
@@ -330,10 +330,7 @@ function Tokens({ tokens, text }: { tokens?: Token[] | null; text: string }) {
 }
 
 function copy(text: string) {
-  void navigator.clipboard?.writeText(text).then(
-    () => toast(t("extensions-codeviews.copied"), "ok"),
-    () => {},
-  );
+  void copyText(text, { done: t("extensions-codeviews.copied") });
 }
 
 const WRAP_KEY = "persona.code.wrap";

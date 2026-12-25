@@ -52,12 +52,13 @@ type ImpactSet = map[ClientImpact]struct{}
 type PreflightResult = preflightResult
 
 type preflightResult struct {
-	checks  []proto.HubUpgradeCheck
-	clients []proto.HubUpgradeClient
-	impact  ImpactSet
-	problem string
-	bridge  *string
-	plan    installupgrade.CutoverPlan
+	checks   []proto.HubUpgradeCheck
+	clients  []proto.HubUpgradeClient
+	impact   ImpactSet
+	coverage installupgrade.ImpactCoverage
+	problem  string
+	bridge   *string
+	plan     installupgrade.CutoverPlan
 }
 
 // NewPreflightResult builds a result carrying the given checks (used by the root test seams).
@@ -73,6 +74,9 @@ func (r PreflightResult) Clients() []proto.HubUpgradeClient { return r.clients }
 
 // Impact returns the affected-client identity set.
 func (r PreflightResult) Impact() ImpactSet { return r.impact }
+
+// Coverage returns the explicit known/unobserved/lockout coverage accounting for the client impact report.
+func (r PreflightResult) Coverage() installupgrade.ImpactCoverage { return r.coverage }
 
 // Problem returns the declared-check problem key, "" when none.
 func (r PreflightResult) Problem() string { return r.problem }
@@ -277,7 +281,7 @@ func CandidatePreflight(ctx context.Context, r *update.Published, bin string, d 
 	}
 	if policy.ReadsClients() {
 		result.impact = make(ImpactSet)
-		result.clients, err = CollectUpgradeClients(ctx, &snapshot, policy, m.Protocol, result.impact, d)
+		result.clients, result.coverage, err = CollectUpgradeClients(ctx, &snapshot, policy, m.Protocol, result.impact, d)
 		if err != nil {
 			return unavailable(err)
 		}
@@ -366,8 +370,9 @@ type deviceToken struct {
 	ExpiresAt *time.Time
 }
 
-// CollectUpgradeClients builds the affected-client rows for a preflight policy.
-func CollectUpgradeClients(ctx context.Context, snapshot *installupgrade.HubSnapshot, policy installupgrade.HubPolicy, protocol int, impact ImpactSet, d preflightDeps) ([]proto.HubUpgradeClient, error) {
+// CollectUpgradeClients builds the affected-client rows for a preflight policy and the shared impact coverage
+// accounting (newly vs already incompatible, recoverable vs server-mismatch, and last-manageable-entry lockout).
+func CollectUpgradeClients(ctx context.Context, snapshot *installupgrade.HubSnapshot, policy installupgrade.HubPolicy, protocol int, impact ImpactSet, d preflightDeps) ([]proto.HubUpgradeClient, installupgrade.ImpactCoverage, error) {
 	now := d.Now
 	if now == nil {
 		now = time.Now
@@ -375,13 +380,16 @@ func CollectUpgradeClients(ctx context.Context, snapshot *installupgrade.HubSnap
 	at := now()
 	apps, ok := d.Inventory.Snapshot(ctx, at)
 	if !ok {
-		return nil, errors.New("cannot read client version inventory")
+		return nil, installupgrade.ImpactCoverage{}, errors.New("cannot read client version inventory")
 	}
 	names, err := d.Inventory.DeviceNames(ctx, at)
 	if err != nil {
-		return nil, err
+		return nil, installupgrade.ImpactCoverage{}, err
 	}
 	current := installupgrade.HubPolicy{}.WithClientFloors(proto.MinAppBuild, proto.MinClientProtocol)
+	var known, recoverable, serverMismatch, newly, already int
+	observedManageable := make(map[string]struct{})
+	rejectedManageable := make(map[string]struct{})
 	var affected []proto.HubUpgradeClient
 	byID := make(map[string]int)
 	VisitUpgradeClients(ctx, d, apps, func(id string, app assistantwire.ClientApp, active, requesting bool) {
@@ -389,14 +397,33 @@ func CollectUpgradeClients(ctx context.Context, snapshot *installupgrade.HubSnap
 		if d.Inventory.IsRevoked(id) || names != nil && !registered && id != "" && !strings.HasPrefix(id, "pair_") {
 			return
 		}
-		build, _ := strconv.Atoi(app.Build)
-		floor := installupgrade.ApplyAppBuildFloor(app.Platform)
-		previous := current.CheckClient(proto.Protocol, build, app.ClientProtocol, app.MinHubProtocol, floor) != installupgrade.ClientCompatible()
-		if !previous {
-			snapshot.AddClient(build, app.ClientProtocol, app.MinHubProtocol, active, requesting)
+		if registered {
+			observedManageable[id] = struct{}{}
 		}
-		if policy.CheckClient(protocol, build, app.ClientProtocol, app.MinHubProtocol, floor) == installupgrade.ClientCompatible() {
+		build, _ := strconv.Atoi(app.Build)
+		// The cross-end inventory projection has no channel field, so inventory rows use the default
+		// unit; platform still selects platform-keyed floors such as "ios".
+		previous := current.CheckClient(proto.Protocol, app.Platform, "", build, app.ClientProtocol, app.MinHubProtocol) != installupgrade.ClientCompatible()
+		if !previous {
+			snapshot.AddClient(app.Platform, "", build, app.ClientProtocol, app.MinHubProtocol, active, requesting)
+		}
+		candidateReason := policy.CheckClient(protocol, app.Platform, "", build, app.ClientProtocol, app.MinHubProtocol)
+		if candidateReason == installupgrade.ClientCompatible() {
 			return
+		}
+		known++
+		if previous {
+			already++
+		} else {
+			newly++
+		}
+		if candidateReason == installupgrade.ClientTooOld() {
+			recoverable++
+		} else if candidateReason == installupgrade.HubTooOld() {
+			serverMismatch++
+		}
+		if registered {
+			rejectedManageable[id] = struct{}{}
 		}
 		if !previous {
 			impact[ClientImpact{id, app.Platform, app.Version, app.Build, app.ClientProtocol, app.MinHubProtocol}] = struct{}{}
@@ -429,7 +456,22 @@ func CollectUpgradeClients(ctx context.Context, snapshot *installupgrade.HubSnap
 		}
 		return strings.Compare(left.Name, right.Name)
 	})
-	return affected, nil
+	unobserved := len(names) - len(observedManageable)
+	if unobserved < 0 {
+		unobserved = 0
+	}
+	lockout := len(observedManageable) > 0 && len(rejectedManageable) == len(observedManageable)
+	coverage := installupgrade.NewCoverageBuilder().
+		KnownAffected(known).
+		Recoverable(recoverable).
+		ServerMismatch(serverMismatch).
+		NewlyAffected(newly).
+		AlreadyIncompatible(already).
+		Manageable(len(observedManageable), len(rejectedManageable)).
+		UnobservedManageable(unobserved).
+		Lockout(lockout).
+		Build()
+	return affected, coverage, nil
 }
 
 // ClientAppsLongOffline is the age after which an offline client row is collapsed.

@@ -1,6 +1,7 @@
 // Click-only switcher content: roster rows, appearance, other hubs and the shared Menu. The eager owner keeps all dialog state.
 import { useEffect, useMemo, useState } from "react";
 import { t } from "../i18n";
+import { withUse } from "../lib/ui-placement-activation";
 import { managerHostName, managerOrder, statusLine, switcherLine, switcherManagers, type Manager, type ManagerList } from "../lib/managers";
 import { navigate } from "../lib/router";
 import { useStore } from "../lib/store";
@@ -13,7 +14,7 @@ import { ASSISTANT_MENU_WIDTH } from "../ui/menu-model";
 import { pageIconStyle, type NavPage } from "./SidebarParts";
 import { NavPageIcon } from "./extensions/NavPageIcon";
 import { projectSidebarHeader } from "./sidebar-placements";
-import { setTheme, useTheme, type Theme } from "./theme";
+import { setTheme as applyTheme, useTheme, type Theme } from "./theme";
 
 interface BaseProps {
   anchor: HTMLElement;
@@ -130,12 +131,17 @@ function SidebarMenu(props: SidebarProps) {
   const { anchor, onClose, beforeBackClose, hasAssistant, otherHubs, pages = [], activeKey, settingsInSidebar, onDisconnect } = props;
   const assistants = useAssistantItems(props);
   const theme = useTheme();
-  const fullscreen = useFullscreenMenu();
+  const rawFullscreen = useFullscreenMenu();
   const narrow = useMedia(NARROW);
+  const formFactor = narrow ? "compact" : "regular";
+  const setTheme = (next: Theme) => {
+    withUse("core/navigation.theme", () => applyTheme(next), true, formFactor)();
+  };
+  const fullscreen = { ...rawFullscreen, toggle: withUse("core/navigation.fullscreen", rawFullscreen.toggle, true, formFactor) };
   const publicPlacements = usePublicUIPlacements();
   const headerPlacement = useMemo(
-    () => projectSidebarHeader(publicPlacements, narrow ? "compact" : "regular"),
-    [publicPlacements, narrow],
+    () => projectSidebarHeader(publicPlacements, formFactor),
+    [publicPlacements, formFactor],
   );
   const showTheme = headerPlacement.showThemeInMenu;
   const showFullscreen = headerPlacement.showFullscreenInMenu && (headerPlacement.fullscreenPinned ? fullscreen.supported : fullscreen.available);

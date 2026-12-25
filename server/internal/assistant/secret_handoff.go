@@ -201,7 +201,7 @@ func (s *Service) handoffPrepare(ctx context.Context, machine, machineName strin
 func (s *Service) handoffLauncher(ctx context.Context, machine, machineName, launcher string, nodes nodeAnnouncer) (proto.HandoffLauncherKind, string, error) {
 	refuse := fmt.Errorf("secrets can be handed only to Claude Code started by a provider Persona manages, plain claude, "+
 		"a launcher script or a function or alias of the computer's shell, not %q", launcher)
-	if l, managed := s.models().ManagedNamed(ctx, launcher); managed {
+	if l, managed := s.models().ManagedOn(ctx, machine, launcher); managed {
 		if l.AgentType() != "claude" {
 			return "", "", refuse
 		}

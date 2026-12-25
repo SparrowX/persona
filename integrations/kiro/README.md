@@ -192,6 +192,8 @@ identity file, so a companion restart still treats it as an assistant conversati
 - **Worker PID.** Each assistant conversation runs in its own ACP process, reported through
   `rt.assistantPid` while it is alive and cleared when it exits or is retired. An idle assistant worker that ran
   a turn stays warm for five minutes; an active turn or an unanswered permission keeps it alive.
+  An Agent has a process of its own too. Each session's is told to the node with `rt.sessionPid`, so a command in it is
+  that session's.
 
 ## Limits
 

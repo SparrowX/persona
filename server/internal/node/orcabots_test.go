@@ -19,9 +19,9 @@ func orcaBotsBridge(t *testing.T, resolve func(proto.Interaction) proto.Resoluti
 	for _, fn := range setup {
 		o.Set(fn)
 	}
-	saved, savedPoll, savedTabs, savedBots := orcaClient, orcaBridgePoll, orcaTabsPoll, orcaBotsPoll
+	saved, savedPoll, savedTabs, savedBots, savedBook := orcaClient, orcaBridgePoll, orcaTabsPoll, orcaBotsPoll, orcaBookPath
 	orcaClient = func() *orcart.Client { return &orcart.Client{MetaPath: o.Fake.MetaPath} }
-	orcaBridgePoll, orcaTabsPoll, orcaBotsPoll = 50*time.Millisecond, 50*time.Millisecond, 100*time.Millisecond
+	orcaBridgePoll, orcaTabsPoll, orcaBotsPoll, orcaBookPath = 50*time.Millisecond, 50*time.Millisecond, 100*time.Millisecond, func() string { return o.Fake.MetaPath + ".chats" }
 	n, hub := runtimeNode(t)
 	release := make(chan struct{})
 	if resolve == nil {
@@ -34,24 +34,10 @@ func orcaBotsBridge(t *testing.T, resolve func(proto.Interaction) proto.Resoluti
 	t.Cleanup(func() {
 		close(release)
 		n.runtimeHost.setOrcaBridge(false)
-		orcaClient, orcaBridgePoll, orcaTabsPoll, orcaBotsPoll = saved, savedPoll, savedTabs, savedBots
+		orcaClient, orcaBridgePoll, orcaTabsPoll, orcaBotsPoll, orcaBookPath = saved, savedPoll, savedTabs, savedBots, savedBook
 	})
 	waitFor(t, "the Home Chat listed", func() bool { _, ok := listed(t, n)[orcaisotest.BotHomeUUID]; return ok })
 	return n, hub, o
-}
-
-// The bot's own run in its home folder folds under its Home Chat as a side session, and its Home Chat stays a row of
-// its own.
-func TestOrcaBotRunsFoldUnderTheHomeChat(t *testing.T) {
-	n, _, _ := orcaBotsBridge(t, nil)
-	waitFor(t, "the run folded", func() bool {
-		run := listed(t, n)[orcaisotest.BotRunUUID]
-		return run.ParentAgentID() == orcaisotest.BotHomeUUID
-	})
-	rows := listed(t, n)
-	if home := rows[orcaisotest.BotHomeUUID]; home.ParentAgentID() != "" {
-		t.Fatalf("the Home Chat folds under %q", home.ParentAgentID())
-	}
 }
 
 // A question of an item waiting on the owner is one card on the Home Chat with the bot's decisions and quick replies;
@@ -69,8 +55,8 @@ func TestOrcaBotItemQuestionIsOneCardTakenDownWhenAnswered(t *testing.T) {
 	}
 	ix := asked[0]
 	if ix.Kind != proto.IxQuestion || ix.SessionID != orcaisotest.BotHomeUUID || !strings.HasPrefix(ix.ID, "orcaitem_") || ix.Format != "markdown" ||
-		len(ix.Questions) != 1 || !ix.Questions[0].MultiSelect || ix.Questions[0].Recommend != "Front end" ||
-		len(ix.Questions[0].Options) != 2 || ix.Questions[0].Options[0].Description != "items 1, 2 and 4" {
+		len(ix.Questions) != 1 || !ix.Questions[0].MultiSelect || ix.Questions[0].Recommend != "" || len(ix.Questions[0].Options) != 2 ||
+		ix.Questions[0].Options[0] != (proto.QuestionOption{Label: "Front end (Recommended)", Description: "items 1, 2 and 4"}) {
 		t.Fatalf("card %+v", ix)
 	}
 	if q := ix.Questions[0].Question; !strings.HasPrefix(q, "**Find latency wins**\n\n**Conclusion:** room left.") ||
@@ -88,11 +74,11 @@ func TestOrcaBotItemQuestionIsOneCardTakenDownWhenAnswered(t *testing.T) {
 	}
 }
 
-// The owner's answer goes to the item in Orca's format, naming the question, with the card's id as the request id;
-// it is posted once.
+// The owner's answer goes to the item in Orca's format, the bot's own labels in it, naming the question, with the card's
+// id as the request id; it is posted once.
 func TestOrcaBotItemAnswerGoesBackToOrca(t *testing.T) {
 	_, hub, o := orcaBotsBridge(t, func(ix proto.Interaction) proto.Resolution {
-		return proto.Resolution{Answers: map[string]string{ix.Questions[0].Question: "Front end, Not now"}}
+		return proto.Resolution{Answers: map[string]string{ix.Questions[0].Question: "Front end (Recommended), Not now"}}
 	})
 	waitFor(t, "the answer in Orca", func() bool { return o.Fake.Count("bots.items.owner.comment") > 0 })
 	reads := o.Fake.Count("bots.items.list")
@@ -133,19 +119,19 @@ func TestOrcaBotItemAnswerOrcaRefusedIsAskedAgain(t *testing.T) {
 	}
 }
 
-// Orca's owner-only refusal does not change: the same question is not offered again, and the comment is posted once.
-func TestOrcaBotItemOwnerOnlyRefusalIsNotAskedAgain(t *testing.T) {
+// Orca takes no owner's comment from the local socket: the answer goes into the chat that asked, once, and the question
+// is not asked again (#41191; the other cases are in orcahost). It used to be dropped, which this test pinned (#19487).
+func TestOrcaBotItemAnswerGoesIntoTheChatWhenOrcaTakesNoComment(t *testing.T) {
 	_, hub, o := orcaBotsBridge(t, func(ix proto.Interaction) proto.Resolution {
 		return proto.Resolution{Answers: map[string]string{ix.Questions[0].Question: "Front end"}}
 	}, func(o *orcaisotest.Bots) { o.OwnerOnly = true })
-	waitFor(t, "the refused answer", func() bool { return o.Fake.Count("bots.items.owner.comment") >= 1 })
+	waitFor(t, "the answer in the chat", func() bool { return len(o.Took()) > 0 })
 	reads := o.Fake.Count("bots.items.list")
 	waitFor(t, "two more reads of the items", func() bool { return o.Fake.Count("bots.items.list") >= reads+2 })
 	hub.mu.Lock()
-	asked := len(hub.asked)
-	hub.mu.Unlock()
-	if asked != 1 || o.Fake.Count("bots.items.owner.comment") != 1 {
-		t.Fatalf("%d cards and %d answers, want 1 and 1", asked, o.Fake.Count("bots.items.owner.comment"))
+	defer hub.mu.Unlock()
+	if got := o.Took(); len(hub.asked) != 1 || o.Fake.Count("bots.items.owner.comment") != 1 || len(got) != 1 || got[0].Chat != orcaisotest.BotHome {
+		t.Fatalf("%d cards, %d comments and messages %+v, want one of each", len(hub.asked), o.Fake.Count("bots.items.owner.comment"), got)
 	}
 }
 
@@ -168,14 +154,18 @@ func TestOrcaBotItemRaisedInAClosedChatIsAskedOnTheHomeChat(t *testing.T) {
 	}
 }
 
-// A Home Chat a reset has just opened has no turn yet, so only Orca's tabs list it: the bot's own run and its earlier
-// Home Chat fold under it at once, not after its first turn.
-func TestOrcaBotRunsFoldUnderAHomeChatOnlyTheTabsList(t *testing.T) {
+// The bot's own run in its home folder folds under its Home Chat as a side session, and its Home Chat stays a row of its
+// own. One a reset has just opened has no turn yet, so only Orca's tabs list it: the run and the earlier Home Chat fold
+// under it at once, not after its first turn.
+func TestOrcaBotRunsFoldUnderTheHomeChat(t *testing.T) {
 	n, _, o := orcaBotsBridge(t, nil)
 	waitFor(t, "the run folded", func() bool {
 		run := listed(t, n)[orcaisotest.BotRunUUID]
 		return run.ParentAgentID() == orcaisotest.BotHomeUUID
 	})
+	if home := listed(t, n)[orcaisotest.BotHomeUUID]; home.ParentAgentID() != "" {
+		t.Fatalf("the Home Chat folds under %q", home.ParentAgentID())
+	}
 	o.Set(func(o *orcaisotest.Bots) {
 		o.Home = orcaisotest.BotTabHome
 		o.Tabs = []any{map[string]any{"type": "agent-session", "sessionId": orcaisotest.BotTabHome, "agent": "claude", "title": "Helper"}}
@@ -213,7 +203,7 @@ func TestOrcaWorkerTranscriptListsAsSubagent(t *testing.T) {
 	reply, _ := json.Marshal(map[string]any{"type": "assistant", "cwd": orcaCwd,
 		"message": map[string]any{"role": "assistant", "content": []map[string]any{{"type": "text", "text": strings.Repeat("Polished. ", 300)}}}})
 	at := time.Now().Add(-time.Hour)
-	writeTranscript(t, home, orcaCwd, sidA, at, user(orcaPreamble("4f000000-0000-4000-8000-000000000001"), nil), string(reply))
+	writeTranscript(t, home, orcaCwd, sidA, at, user(orcaPreamble("4f000000-0000-4000-8000-000000000001"), map[string]any{"entrypoint": "orca"}), string(reply))
 	writeTranscript(t, home, orcaCwd, sidB, at, user(orcaPreamble("4f000000-0000-4000-8000-000000000001"),
 		map[string]any{"forkedFrom": map[string]any{"sessionId": sidA}}), string(reply))
 	writeTranscript(t, home, orcaCwd, sidC, at, user("Polish the draft.", nil), string(reply))
@@ -229,11 +219,27 @@ func TestOrcaWorkerTranscriptListsAsSubagent(t *testing.T) {
 	}
 }
 
-// The bridge publishes the Orca chats it lists, Orca session id → Persona session id, for the workers they dispatch,
-// and takes them back when it stops.
+// The bridge publishes the chats it lists, Orca session → Persona session, for the workers they dispatch and for
+// agentbot.roster. That names the session of each bot's open Home Chat, none once the bridge has stopped, and counts no
+// question the owner has answered, though Orca lists it (#41425). The node says each time that the roster changed.
 func TestOrcaBridgePublishesItsChats(t *testing.T) {
-	n, _, _ := orcaBotsBridge(t, nil)
-	waitFor(t, "the chats published", func() bool { return n.orcaChatSessions()[orcaisotest.BotHome] == orcaisotest.BotHomeUUID })
+	n, hub, o := orcaBotsBridge(t, func(proto.Interaction) proto.Resolution { return proto.Resolution{Text: "Yes"} })
+	told := 0
+	settles := func(session string) {
+		t.Helper()
+		before := told
+		waitFor(t, "a roster with the Home Chat as "+session, func() bool {
+			hub.mu.Lock()
+			told = strings.Count(strings.Join(hub.events, "\n"), proto.EventOrcaBotsChanged)
+			hub.mu.Unlock()
+			var roster proto.OrcaBotRoster
+			raw, err := nodeCall(t, n, "agentbot.roster", map[string]any{})
+			return err == nil && json.Unmarshal(raw, &roster) == nil && len(roster.Bots) == 1 && string(roster.Bots[0].SessionID) == session && roster.Bots[0].NeedsYou == 0 && told > before
+		})
+	}
+	settles(orcaisotest.BotHomeUUID)
+	o.Set(func(o *orcaisotest.Bots) { o.Home, o.Closed = orcaisotest.BotNewHome, true })
+	settles(orcaisotest.BotNewHomeUUID)
 	n.runtimeHost.setOrcaBridge(false)
-	waitFor(t, "the chats taken back", func() bool { return n.orcaChatSessions() == nil })
+	settles("")
 }

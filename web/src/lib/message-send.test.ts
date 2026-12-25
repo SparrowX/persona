@@ -10,7 +10,7 @@ vi.mock("./api", () => ({ credentialOwner: () => fake.owner, getToken: () => "sy
 vi.mock("./format", () => ({ activityOf: (s: Session) => s.state ?? s.status }));
 vi.mock("./manager-choice", () => ({ MANAGER_HEADER: "X-Persona-Manager", managerHeaderFor: () => fake.manager, shownManager: () => fake.manager, onManagerChoice: (f: () => void) => fake.managers.push(f) }));
 vi.mock("./store", () => ({ getSession: () => fake.row, onHubEvent: (name: string, f: (event: Record<string, unknown>) => void) => fake.events.set(name, f), send: fake.send, subscribe: (f: () => void) => fake.changes.push(f) }));
-import { beginMessageSend, configureMessageFeedback, markMessageQueued, messageFeedback, messageFeedbackDelivered, messageWentIn, observeMessageItems, receiveMessageSend, resetMessageFeedback, resumeMessageHandoff, settleMessageEcho, stopMessageFeedback } from "./message-send";
+import { beginMessageSend, configureMessageFeedback, markMessageQueued, messageFeedback, messageFeedbackDelivered, messageFeedbackFlightId, messageWentIn, observeMessageItems, receiveMessageSend, resetMessageFeedback, resumeMessageHandoff, settleMessageEcho, stopMessageFeedback } from "./message-send";
 configureMessageFeedback({ getSession: () => fake.row, onHubEvent: (name, f) => fake.events.set(name, f), send: fake.send, subscribe: f => fake.changes.push(f), receiptsAllowed: () => fake.receipts, watchCursor: (mid, sid) => mid === "example" && sid === "chat" ? fake.cursor : undefined });
 const event = (state: string, at = "2026-11-12T10:00:00.000000001Z", extra = {}) => ({ type: "message_send_state", machine_id: "example", session_id: "chat", client_msg_id: "message", state, at, ...extra });
 const feedback = () => messageFeedback("example", "chat", "message");
@@ -506,5 +506,18 @@ describe("per-message hub feedback", () => {
     ]);
     expect(txtA.echoed()).toBe(true);
     expect(txtB.echoed()).toBe(false);
+  });
+
+  it("identifies the flight that owns the aggregated feedback so only its bubble suppresses the status row", () => {
+    const first = beginMessageSend("example", "chat", "flight-a", "First");
+    const second = beginMessageSend("example", "chat", "flight-b", "Second");
+    first.finish("delivered");
+    second.finish("unknown");
+
+    expect(messageFeedback("example", "chat")).toBe("unknown");
+    expect(messageFeedbackFlightId("example", "chat")).toBe("flight-b");
+    expect(messageFeedbackFlightId("example", "chat", undefined, new Set(["flight-b"]))).toBe("flight-a");
+    expect(messageFeedbackFlightId("example", "chat", "flight-b")).toBe("flight-b");
+    expect(messageFeedbackFlightId("example", "chat", "missing")).toBeUndefined();
   });
 });

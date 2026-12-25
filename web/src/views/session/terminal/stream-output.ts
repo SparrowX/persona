@@ -7,6 +7,8 @@ type Write = StreamWrite | ScreenWrite;
 
 const MAX_WAITING_BYTES = 4 << 20;
 const MAX_WAITING_FRAMES = 4096;
+/** One xterm write may carry this much coalesced output; the rest waits for the next write callback. */
+export const MAX_MERGE_BYTES = 256 << 10;
 const REPLAY_TIMEOUT_MS = 1500;
 let nextReplayId = 0;
 
@@ -17,6 +19,29 @@ function cancelPartialInput(bytes: Uint8Array): Uint8Array {
   snapshot[0] = 0x18;
   snapshot.set(bytes, 1);
   return snapshot;
+}
+
+/**
+ * Whether `next` can be appended to the write already starting at `head`. A snapshot, a grid change (the adapter
+ * resizes xterm before writing such a frame), an epoch switch or a missing sequence number is an order boundary and
+ * must stay a separate write.
+ */
+function continuesBatch(head: Write, next: Write): next is StreamWrite {
+  return !head.full && !next.full
+    && "epoch" in head && "epoch" in next
+    && head.epoch === next.epoch
+    && head.cols === next.cols && head.rows === next.rows
+    && next.seq === head.seq + 1;
+}
+
+function concatBytes(parts: Uint8Array[], total: number): Uint8Array {
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    merged.set(part, offset);
+    offset += part.length;
+  }
+  return merged;
 }
 
 /** Just one xterm write is in flight. A reset or resize for the next write waits for xterm to parse the previous one. */
@@ -45,14 +70,34 @@ class TerminalWrites {
 
   pump() {
     if (this.active || this.paused) return;
-    const item = this.waiting.shift();
-    if (!item) return;
-    this.waitingBytes -= item.bytes.length;
+    const head = this.waiting.shift();
+    if (!head) return;
+    this.waitingBytes -= head.bytes.length;
+
+    // Coalesce consecutive delta frames that accumulated behind the write in flight: one xterm write for the run,
+    // with the last frame's cursor. Structural boundaries stop the run; the byte cap keeps each write bounded.
+    let last: Write = head;
+    let bytes = head.bytes;
+    if (!head.full) {
+      const parts = [head.bytes];
+      let total = head.bytes.length;
+      while (this.waiting.length) {
+        const next = this.waiting[0]!;
+        if (!continuesBatch(last, next) || total + next.bytes.length > MAX_MERGE_BYTES) break;
+        this.waiting.shift();
+        this.waitingBytes -= next.bytes.length;
+        parts.push(next.bytes);
+        total += next.bytes.length;
+        last = next;
+      }
+      if (parts.length > 1) bytes = concatBytes(parts, total);
+    }
+
     this.active = true;
-    const write = item.full ? { ...item, bytes: cancelPartialInput(item.bytes) } : item;
+    const write = head.full ? { ...head, bytes: cancelPartialInput(bytes) } : { ...last, bytes };
     this.write(write, () => {
       const previousEpoch = this.parsed?.epoch;
-      this.parsed = "epoch" in item ? { epoch: item.epoch, seq: item.seq } : null;
+      this.parsed = "epoch" in last ? { epoch: last.epoch, seq: last.seq } : null;
       this.active = false;
       this.onSpace(previousEpoch !== this.parsed?.epoch);
       this.pump();

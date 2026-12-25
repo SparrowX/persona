@@ -23,9 +23,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// cindyBin finds the installed Cindy executable; tests replace it or set CINDY_HOME to isolate from the host machine.
-var cindyBin = findCindyBin
-
 // cindyDataDirs returns the Cindy profile directories to inspect on this machine. When CINDY_HOME, CINDY_HOST_DATA_DIR
 // or XDT_USER_DATA_DIR is set, only that directory is used (so tests setting CINDY_HOME never touch the user's profile).
 func cindyDataDirs() []string {

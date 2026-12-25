@@ -221,7 +221,7 @@ func (f filters) matches(r *record) bool {
 	todo := v.todo()
 	paneSource := f.paneSource(v)
 	return (f.ID != "" || f.IncludeHidden || !v.HiddenByDirectory) && (f.ID == "" || f.ID == v.ID) && (!f.NoPrivate || !v.Private) &&
-		(!f.AgentsOnly || ((!v.Assistant || v.listedInAgents()) && !v.Private)) &&
+		(!f.AgentsOnly || ((!v.Assistant || v.listedInAgents()) && !v.hiddenInAgents() && !v.Private)) &&
 		(!f.Roots || !v.hiddenByRoots(f.CrossMachineHierarchy)) &&
 		(f.Under == "" || v.matchesUnder(f.UnderMachine, f.Under)) &&
 		(f.State == "" || f.State == stateOf(v, f.Roots, f.CrossMachineHierarchy)) &&
@@ -333,7 +333,7 @@ func (f filters) paneSource(v Item) string {
 func addCount(c *Counts, v Item, f filters, delta int) {
 	c.Total += delta
 	state := stateOf(v, f.Roots, f.CrossMachineHierarchy)
-	if f.Roots && (!v.Assistant || v.listedInAgents()) && state != "offline" {
+	if f.Roots && (!v.Assistant || v.listedInAgents()) && !v.hiddenInAgents() && state != "offline" {
 		c.ActiveAgentsByMachine[v.Machine] += delta
 		if c.ActiveAgentsByMachine[v.Machine] == 0 {
 			delete(c.ActiveAgentsByMachine, v.Machine)

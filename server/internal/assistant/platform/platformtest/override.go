@@ -59,6 +59,15 @@ func (o DBOverride) TurnExecutionExists(ctx context.Context, machine, session, c
 	return o.DB.TurnExecutionExists(ctx, machine, session, clientMsgID)
 }
 
+func (o DBOverride) ReleaseTodoAgent(ctx context.Context, todoID, mid, sid string, at time.Time) error {
+	if f, ok := o.over.(interface {
+		ReleaseTodoAgent(context.Context, string, string, string, time.Time) error
+	}); ok {
+		return f.ReleaseTodoAgent(ctx, todoID, mid, sid, at)
+	}
+	return o.DB.ReleaseTodoAgent(ctx, todoID, mid, sid, at)
+}
+
 func (o DBOverride) AddWorkEvent(ctx context.Context, e db.WorkEvent) error {
 	if f, ok := o.over.(interface {
 		AddWorkEvent(context.Context, db.WorkEvent) error
@@ -345,6 +354,15 @@ func (o DBOverride) PutInboxItem(ctx context.Context, id string, data []byte, up
 		return f.PutInboxItem(ctx, id, data, updatedAt, doneAt)
 	}
 	return o.DB.PutInboxItem(ctx, id, data, updatedAt, doneAt)
+}
+
+func (o DBOverride) PutAcceptanceSettings(ctx context.Context, asks, outside any) error {
+	if f, ok := o.over.(interface {
+		PutAcceptanceSettings(context.Context, any, any) error
+	}); ok {
+		return f.PutAcceptanceSettings(ctx, asks, outside)
+	}
+	return o.DB.PutAcceptanceSettings(ctx, asks, outside)
 }
 
 func (o DBOverride) PutSetting(ctx context.Context, key string, v any) error {

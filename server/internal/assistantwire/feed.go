@@ -20,14 +20,29 @@ type FeedItem struct {
 // FeedView identifies a live view card. Ref is the view ID.
 const FeedView = "view"
 
-// FeedNotice is the kind of a line the hub writes into a conversation. Its ref is the to-do id for a task notice, and
-// its body is a FeedNoticeBody. The web reads it in web/src/lib/feed.ts (feedNotice).
+// FeedNotice is the kind of a line the hub writes into a conversation. Its ref is the to-do id for a task notice; an
+// EmptyNudgeExhausted notice instead copies the owner item id into Ref for old clients and is exempt from to-do
+// filtering. Its body is a FeedNoticeBody; the web reads text in web/src/lib/feed.ts (feedNotice).
 const FeedNotice = "notice"
 
 // FeedNoticeBody is a notice's body.
 type FeedNoticeBody struct {
+	// Cause is NoticeCauseRestart on the notice of a turn a restart cut off, so a client does not
+	// explain the missing reply a second time.
+	Cause string `json:"cause,omitempty"`
+
 	Text string `json:"text"`
+	// EmptyNudgeExhausted marks the bounded automatic empty-reply follow-ups for one owner turn as spent. Clients use
+	// it together with OwnerItemID to re-anchor the manual Retry action to that owner segment even though later injected
+	// nudge segments are the transcript's last lines. The same id is also copied to FeedItem.Ref for older web clients;
+	// the feed scope exempts this marker so that Ref is not treated as a to-do id.
+	EmptyNudgeExhausted bool `json:"empty_nudge_exhausted,omitempty"`
+	// OwnerItemID is the original owner item id of an EmptyNudgeExhausted notice.
+	OwnerItemID ConversationItemID `json:"owner_item_id,omitempty"`
 }
+
+// NoticeCauseRestart is FeedNoticeBody.Cause for a turn interrupted by a restart.
+const NoticeCauseRestart = "restart"
 
 // FeedReportBody is the payload of a supervisor's task report.
 type FeedReportBody struct {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apns"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/pushcrypto"
 	"github.com/nwverse/persona/server/internal/relayproto"
@@ -118,7 +119,9 @@ func (p *Pusher) postRelayWithRetry(d Device, req relayproto.PushRequest, waits 
 		return res, err
 	}
 	d, rerr := p.renewGrant(d)
-	if rerr != nil {
+	if unstored := (*unstoredGrant)(nil); errors.As(rerr, &unstored) {
+		d.RelayGrant = unstored.grant // this push still goes: it may be the one that says the database is down
+	} else if rerr != nil {
 		return res, fmt.Errorf("%w; renewing the grant: %v", err, rerr)
 	}
 	res, _, err = p.postRelayRetryingWith(d, req, waits, budget, started)
@@ -207,6 +210,14 @@ func (p *Pusher) postRelayOnce(d Device, req relayproto.PushRequest) (relayResul
 	}
 }
 
+// unstoredGrant is a grant the relay gave and the database did not take: good for the push at hand, not kept.
+type unstoredGrant struct {
+	error
+	grant string
+}
+
+func (e *unstoredGrant) Unwrap() error { return e.error }
+
 // renewGrant registers the device's token with its relay again and keeps the new grant.
 func (p *Pusher) renewGrant(d Device) (Device, error) {
 	if p.privateOnly {
@@ -244,8 +255,10 @@ func (p *Pusher) renewGrant(d Device) (Device, error) {
 	}
 	previous := cur.RelayGrant
 	cur.RelayGrant = out.Grant
-	if err := p.writeDevice(cur); err != nil {
+	if err := p.writeDevice(cur); errors.Is(err, db.ErrPushRegistrationConflict) {
 		return d, err
+	} else if err != nil {
+		return d, &unstoredGrant{error: err, grant: out.Grant}
 	}
 	p.mu.Lock()
 	if previous != out.Grant {

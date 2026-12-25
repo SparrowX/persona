@@ -256,7 +256,7 @@ func (s *recoveryStore) drainPuts() {
 	}
 }
 
-func newService(t *testing.T, hub *recoveryHub, st *recoveryStore) *assistant.Service {
+func newService(t *testing.T, hub assistant.Hub, st assistant.Store) *assistant.Service {
 	t.Helper()
 	var logMu sync.Mutex
 	closed := false
@@ -280,7 +280,7 @@ func newService(t *testing.T, hub *recoveryHub, st *recoveryStore) *assistant.Se
 	})
 }
 
-func seedConfig(t *testing.T, st *recoveryStore, policy string, transientRetry bool, extra map[string]any) {
+func seedConfig(t *testing.T, st assistant.Store, policy string, transientRetry bool, extra map[string]any) {
 	t.Helper()
 	ctx := context.Background()
 	cfg := map[string]any{

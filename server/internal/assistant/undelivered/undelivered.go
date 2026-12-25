@@ -2,6 +2,9 @@ package undelivered
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
@@ -19,6 +23,7 @@ import (
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -77,9 +82,28 @@ var undeliveredTick = 15 * time.Second
 // avoiding noisy 15s polling when sessions.changed will wake delivery immediately once compaction settles.
 var undeliveredCompactionFallback = time.Minute
 
+// undeliveredCompactionSettleWait is the short retry after the session list already reports compaction done but the
+// node still answers busy/compacting for a moment: its process clears the compaction flag only when the command's
+// result event arrives, which can lag the compact_boundary record (or be delayed by a process recycle). Retrying on
+// the fallback minute would leave the message waiting for no reason (#40659); the short interval drains it within
+// seconds once the node accepts input again.
+var undeliveredCompactionSettleWait = 3 * time.Second
+
+// undeliveredCompactionSettleWindow bounds how long the short settle retries continue after the list first reported
+// the compaction ended before falling back to the low-frequency interval, so a node stuck reporting compacting does
+// not get a 3s poll forever.
+var undeliveredCompactionSettleWindow = 30 * time.Second
+
+// undeliveredLoopMinWait is the floor for any deadline-driven wait between passes, so a deadline already due by the
+// time a pass finishes (one that expired while the pass ran, for example) cannot produce a zero-interval loop.
+var undeliveredLoopMinWait = 100 * time.Millisecond
+
 // undeliveredMaxBytes bounds one kept message (its words and pictures as the app sent them): a bigger one is not kept
 // and the app gets the failure as before.
 const undeliveredMaxBytes = 16 << 20
+
+// refusedMaxText bounds the words kept of a refused message that is over that.
+const refusedMaxText = 64 << 10
 
 // KeptMessage is one owner message kept for its conversation.
 type KeptMessage struct {
@@ -121,6 +145,11 @@ type KeptMessage struct {
 	// (assistantwire.CodeConversationCompacting). A session list that shows it still compacting does not wake it;
 	// one that shows compaction ended (done, failed, or cleared) wakes it at once.
 	WaitCompaction bool `json:"wait_compaction,omitempty"`
+	// CompactionEndedAt is when the session list first reported the conversation's compaction ended while this
+	// message still waited. The node may keep its in-process compaction flag for a moment longer (until the command's
+	// result event), so a refusal right after that list is retried on the short settle interval rather than the
+	// compaction fallback minute. Zero while the list still shows compaction running or this is not a compaction wait.
+	CompactionEndedAt time.Time `json:"compaction_ended_at,omitempty"`
 	// WaitAvailable: the latest try was refused before anything ran because the model cannot run on the account now
 	// (unavailableRefusal: an unknown model, a sign-in or account verification needed, a usage limit). Every such try
 	// flips the conversation's row to working and back, which is not news that the model or the account changed, so a
@@ -136,7 +165,11 @@ type KeptMessage struct {
 	StoppedTasks []string `json:"stopped_tasks,omitempty"`
 	Error        string   `json:"error,omitempty"`
 	SignedOut    bool     `json:"signed_out,omitempty"`
+	// NotOwners: somebody else's message (another conversation's, task supervision's), which a Retry would send as the owner's.
+	NotOwners bool `json:"not_owners,omitempty"`
 }
+
+func (k KeptMessage) deleteOnly() bool { return k.SignedOut || k.NotOwners }
 
 // inDoubt: the latest try may have gone in and nobody said to send it again, so it is only looked for (undeliveredLook).
 func (k KeptMessage) inDoubt() bool {
@@ -165,11 +198,24 @@ type undeliveredBook struct {
 	sending         map[string]bool          // conversations a pass is sending into
 	revoked         map[string]bool          // credentials this manager was told were signed out
 	revocationDirty bool                     // the failed rows still need to be saved
-	// seen: the status each conversation with kept messages last had in its computer's session list, and whether it
-	// was compacting (by machine and conversation). A list wakes the kept messages only when it shows a change, not
-	// every time it comes (#17094); a compaction that settles while the status stays idle is a change (#18881).
-	seen map[string]string
-	wake chan struct{}
+	// sessions is the status each machine/session last had in its computer's session list (by machine and
+	// conversation), kept even when no message is queued for it yet: a refusal that arrives just after the list
+	// reported compaction ended must still find that recent list. A list wakes the kept messages only when it shows a
+	// change, not every time it comes (#17094); a compaction that settles while the status stays idle is a change
+	// (#18881). Entries without a queue are dropped once older than undeliveredCompactionSettleWindow.
+	sessions map[string]seenSession
+	wake     chan struct{}
+}
+
+// seenSession is the latest session-list row for one machine/session.
+type seenSession struct {
+	state      string // SeenState: status plus compaction/background suffixes, for change detection
+	status     string
+	at         time.Time
+	compacting bool
+	// endedAt is when the current non-compacting list state first began: the running→ended transition, or the first
+	// list seen already ended. Repeated identical ended lists do not move it, so the settle window is bounded.
+	endedAt time.Time
 }
 
 // LoadLocked reads the kept messages from the store the first time; false while they cannot be read. The book's lock
@@ -235,6 +281,12 @@ func (c *Component) KeepUndelivered(ctx context.Context, p assistantwire.KeepUnd
 	if err != nil {
 		return proto.UndeliveredMessage{}, err
 	}
+	if at, ok := p.Params["hub_input_at"].(string); p.Human && ok {
+		params["hub_input_at"] = at
+	}
+	if !p.Human {
+		delete(params, "migrate_auth_mode")
+	}
 	lang := c.host.AppLang(ctx, p.Lang)
 	now := time.Now().UTC()
 	b := &c.undelivered
@@ -251,15 +303,32 @@ func (c *Component) KeepUndelivered(ctx context.Context, p assistantwire.KeepUnd
 			return k.Shown(), nil
 		}
 	}
-	waitCompaction := p.Code == assistantwire.CodeConversationCompacting
+	compacting := p.Code == assistantwire.CodeConversationCompacting ||
+		(p.Code == assistantwire.CodeConversationBusy && p.Reason == assistantwire.BusyReasonCompacting)
+	waitCompaction := compacting
 	waitBackground := p.Code == assistantwire.CodeConversationBusy && p.Blocker == proto.UndeliveredBlockerBackgroundTasks
 	nextAt := now.Add(undeliveredBackoff[0])
 	if waitCompaction {
 		nextAt = now.Add(undeliveredCompactionFallback)
 	}
+	// The session list can report compaction done before the node's process clears its flag (the result event lags
+	// the compact_boundary record). A refusal that arrives after such a recent ended list must enter the short settle
+	// window on its first keep instead of parking for the fallback minute (#40659).
+	var settleEndedAt time.Time
+	if waitCompaction {
+		if last, ok := b.sessions[p.MachineID+"\x00"+p.SessionID]; ok &&
+			!last.compacting && last.status != "" && last.status != proto.StatusOffline &&
+			!last.endedAt.IsZero() && now.Sub(last.endedAt) <= undeliveredCompactionSettleWindow {
+			settleEndedAt = last.endedAt
+			nextAt = now.Add(undeliveredCompactionSettleWait)
+		}
+	}
 	k := KeptMessage{ID: id, Machine: p.MachineID, Session: p.SessionID, Params: params, Human: p.Human, Lang: string(lang), CredentialID: p.CredentialID, OriginDeviceID: p.OriginDeviceID,
-		At: now, State: proto.UndeliveredWaiting, Attempts: 1, NextAt: nextAt,
-		Error: undeliveredbg.Reason(lang, p.Code), WaitIdle: p.Code == assistantwire.CodeConversationBusy, WaitBackground: waitBackground, WaitCompaction: waitCompaction}
+		At: now, State: proto.UndeliveredWaiting, Attempts: 1, NextAt: nextAt, CompactionEndedAt: settleEndedAt,
+		Error: undeliveredbg.Reason(lang, p.Code), WaitIdle: p.Code == assistantwire.CodeConversationBusy && !compacting, WaitBackground: waitBackground, WaitCompaction: waitCompaction}
+	if compacting {
+		k.Error = undeliveredbg.Reason(lang, assistantwire.CodeConversationCompacting)
+	}
 	if waitBackground {
 		k.Blocker, k.BackgroundTasks, k.BackgroundTasksCount = proto.UndeliveredBlockerBackgroundTasks, slices.Clone(p.BackgroundTasks), max(p.BackgroundTasksCount, len(p.BackgroundTasks))
 		k.Error = undeliveredbg.BackgroundTasksReason(lang, k.BackgroundTasks, k.BackgroundTasksCount, now)
@@ -307,6 +376,75 @@ func (c *Component) KeepUndelivered(ctx context.Context, p assistantwire.KeepUnd
 	return k.Shown(), nil
 }
 
+// KeepRefused is assistant.held_refused: a message that waited when its conversation was rewound and that the conversation refuses
+// for good. It is kept as failed at once, never sent again by itself; its new id lets a Retry through, which the old one, taken
+// once already, would not. The same message kept twice (the node did not hear the answer) is kept once. The node asks until it is
+// told that the message is kept, so what comes here is never refused for what it is: one too big to keep whole is kept with what
+// fits, and only an error that passes is answered. A conversation that is deleted has nobody left to show it to.
+func (c *Component) KeepRefused(ctx context.Context, machine string, params json.RawMessage) error {
+	var q assistantwire.HeldRefused
+	if err := json.Unmarshal(params, &q); err != nil {
+		return err
+	}
+	sid, m := string(q.SessionID), q.Message
+	if err := c.host.ConversationAvailable(ctx, machine, sid); errors.Is(err, db.ErrConversationDeleted) {
+		c.host.Logf("undelivered: %s is deleted, and with it a message it refused after a rewind", textfmt.Short(sid))
+		return nil
+	} else if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	name := string(m.ID)
+	if name == "" { // from a node that did not name them yet
+		sum := sha256.Sum256(raw)
+		name = hex.EncodeToString(sum[:16])
+	}
+	id := "rewind-held:" + name
+	var kept map[string]any
+	if err := json.Unmarshal(raw, &kept); err != nil {
+		return err
+	}
+	kept["client_msg_id"] = id
+	why, whole := "assistant-undelivered.after_rewind", true
+	fits, err := undeliveredbg.FilterParams(kept, undeliveredMaxBytes, assistantwire.CodeBadRequest)
+	if err != nil {
+		why, whole = "assistant-undelivered.after_rewind_too_big", false
+		if fits, err = undeliveredbg.FilterParams(map[string]any{"text": textfmt.ClipBytes(m.Text, refusedMaxText), "client_msg_id": id}, undeliveredMaxBytes, assistantwire.CodeBadRequest); err != nil {
+			return err
+		}
+	}
+	delete(kept, "migrate_auth_mode")
+	from := string(m.ClientMsgID)
+	owners := !m.Supervision && m.OnceID == "" && from != "" && !cardpolicy.IsHubDispatchedClientMsgID(from) && !strings.HasPrefix(from, proto.SegmentOnceIDPrefix)
+	lang := c.host.AppLang(ctx, "")
+	b := &c.undelivered
+	b.mu.Lock()
+	if !c.LoadLocked(ctx) {
+		b.mu.Unlock()
+		return errors.New("the undelivered messages could not be read")
+	}
+	if c.KeptLocked(sid, id) != nil {
+		b.mu.Unlock()
+		return nil
+	}
+	was := b.st[sid]
+	b.st[sid] = append(slices.Clip(was), KeptMessage{ID: id, Machine: machine, Session: sid, Params: fits, Lang: string(lang), At: time.Now().UTC(),
+		State: proto.UndeliveredFailed, Error: i18n.T(lang, why, i18n.Args{"reason": q.Reason}), NotOwners: !owners || !whole})
+	if err = c.saveUndeliveredLocked(); err != nil {
+		b.st[sid] = was
+	}
+	b.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	c.host.Logf("undelivered: kept a message for %s that it refused after a rewind", textfmt.Short(sid))
+	c.host.Publish(context.WithoutCancel(ctx))
+	return nil
+}
+
 func (k KeptMessage) queued() bool {
 	return k.State == proto.UndeliveredWaiting && !k.inDoubt() && (k.WaitIdle || k.WaitBackground || k.WaitCompaction || k.WaitBehind)
 }
@@ -317,7 +455,7 @@ func (k KeptMessage) Shown() proto.UndeliveredMessage {
 	if k.State == proto.UndeliveredWaiting && k.Blocker == proto.UndeliveredBlockerBackgroundTasks {
 		errText = undeliveredbg.BackgroundTasksReason(i18n.Lang(k.Lang), k.BackgroundTasks, k.BackgroundTasksCount, time.Now().UTC())
 	}
-	m := proto.UndeliveredMessage{ID: k.ID, Text: k.text(), Images: k.images(), At: k.At, State: k.State, Attempts: k.Attempts, Error: errText, DeleteOnly: k.SignedOut, Queued: k.queued(),
+	m := proto.UndeliveredMessage{ID: k.ID, Text: k.text(), Images: k.images(), At: k.At, State: k.State, Attempts: k.Attempts, Error: errText, DeleteOnly: k.deleteOnly(), Queued: k.queued(),
 		Blocker: k.Blocker, BackgroundTasks: slices.Clone(k.BackgroundTasks), BackgroundTasksCount: k.BackgroundTasksCount}
 	if k.State == proto.UndeliveredWaiting && !k.NextAt.IsZero() {
 		next := k.NextAt
@@ -490,7 +628,9 @@ func (c *Component) wakeUndelivered() {
 	}
 }
 
-// Loop sends the kept messages again until ctx ends.
+// Loop sends the kept messages again until ctx ends. The global tick stays undeliveredTick; between ticks the timer
+// is reset to the earliest message deadline (a short compaction settle retry, for example), so a due retry wakes
+// without waiting for the next global tick. A single timer is reused and stopped with the loop; nothing accumulates.
 func (c *Component) Loop(ctx context.Context) {
 	b := &c.undelivered
 	b.mu.Lock()
@@ -499,17 +639,64 @@ func (c *Component) Loop(ctx context.Context) {
 	}
 	wake := b.wake
 	b.mu.Unlock()
-	t := time.NewTicker(undeliveredTick)
-	defer t.Stop()
+	timer := time.NewTimer(undeliveredTick)
+	defer timer.Stop()
 	for {
-		c.undeliveredPass(ctx, time.Now())
+		// The pass start filters deadlines already due when the pass began (a disabled conversation or a failed
+		// save keeps such a deadline); the wait itself is measured from now, after the pass, so the pass duration
+		// (a slow send call) is not waited a second time.
+		started := time.Now()
+		c.undeliveredPass(ctx, started)
+		wait := undeliveredTick
+		if next, ok := c.nextDeadline(started); ok {
+			// A deadline that expired during the pass needs the minimum wait below.
+			if d := time.Until(next); d < wait {
+				wait = d
+			}
+		}
+		if wait < undeliveredLoopMinWait {
+			wait = undeliveredLoopMinWait
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(wait)
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-timer.C:
 		case <-wake:
 		}
 	}
+}
+
+// nextDeadline reports the earliest NextAt strictly after the pass started among waiting messages that can still be
+// tried automatically. A deadline already due at the start (a disabled conversation, or a retry whose mark could not
+// be saved and so was not pushed) is deliberately excluded: the global tick decides when it is looked at again,
+// instead of a zero-interval loop.
+func (c *Component) nextDeadline(passStart time.Time) (time.Time, bool) {
+	b := &c.undelivered
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var earliest time.Time
+	for sid, q := range b.st {
+		if b.sending[sid] {
+			continue
+		}
+		for _, k := range q {
+			if k.State != proto.UndeliveredWaiting || k.NextAt.IsZero() || !k.NextAt.After(passStart) {
+				continue
+			}
+			if earliest.IsZero() || k.NextAt.Before(earliest) {
+				earliest = k.NextAt
+			}
+			break // the oldest waiting message decides this conversation's deadline
+		}
+	}
+	return earliest, !earliest.IsZero()
 }
 
 // Seen: a session list came in. A conversation with kept messages that runs again (its process is up, or
@@ -519,34 +706,55 @@ func (c *Component) Loop(ctx context.Context) {
 func (c *Component) Seen(d assistantwire.DeviceSessions) {
 	b := &c.undelivered
 	b.mu.Lock()
-	if !b.loaded || len(b.st) == 0 {
-		clear(b.seen)
-		b.mu.Unlock()
-		return
-	}
-	if b.seen == nil {
-		b.seen = map[string]string{}
-	}
-	for key := range b.seen {
-		if _, sid, _ := strings.Cut(key, "\x00"); len(b.st[sid]) == 0 {
-			delete(b.seen, key)
-		}
+	if b.sessions == nil {
+		b.sessions = map[string]seenSession{}
 	}
 	now := time.Now().UTC()
-	woke := false
-	for _, row := range d.Sessions {
-		q := b.st[row.SessionID]
-		if len(q) == 0 {
+	// Drop cached lists for conversations without a queue once the settle window has passed: an old ended list must
+	// not make a much later first keep think the node just finished compacting.
+	for key, last := range b.sessions {
+		if _, sid, _ := strings.Cut(key, "\x00"); len(b.st[sid]) > 0 {
 			continue
 		}
+		// An ended list ages from its endedAt (repeated lists do not move it); a still-running compaction ages
+		// from the latest list so a stale flag is not trusted forever.
+		age := last.at
+		if !last.endedAt.IsZero() {
+			age = last.endedAt
+		}
+		if now.Sub(age) > undeliveredCompactionSettleWindow {
+			delete(b.sessions, key)
+		}
+	}
+	woke := false
+	for _, row := range d.Sessions {
 		key := d.MachineID + "\x00" + row.SessionID
 		compacting := row.Compaction != nil && row.Compaction.State == proto.CompactionRunning
 		bgRunning := todoruntime.BackgroundRunning(row)
 		state := undeliveredbg.SeenState(row.Status, compacting, bgRunning)
-		was, known := b.seen[key]
-		b.seen[key] = state
-		if known && was == state {
-			continue // as on the list before: the backoff decides
+		q := b.st[row.SessionID]
+		_, known := b.sessions[key]
+		// Cache conversations with a queue, rows carrying a compaction record, and sessions whose state changed
+		// (the key is already known). A brand-new idle row with no compaction record is not cached: that would grow
+		// the map with every idle session on every list, and it has no recent transition to remember.
+		if len(q) == 0 && row.Compaction == nil && !known &&
+			row.Status != proto.StatusWorking && row.Status != proto.StatusOffline {
+			continue
+		}
+		was := b.sessions[key]
+		endedAt := time.Time{}
+		if !compacting && row.Status != "" && row.Status != proto.StatusOffline {
+			// Keep the first moment the non-compacting state began; only a new running→ended transition (or the
+			// first list seen ended) restarts it. Repeated ended/background lists must not extend the settle window.
+			if !known || was.compacting || was.endedAt.IsZero() {
+				endedAt = now
+			} else {
+				endedAt = was.endedAt
+			}
+		}
+		b.sessions[key] = seenSession{state: state, status: row.Status, at: now, compacting: compacting, endedAt: endedAt}
+		if len(q) == 0 {
+			continue
 		}
 		if row.Status == proto.StatusOffline || row.Status == "" {
 			continue
@@ -555,10 +763,28 @@ func (c *Component) Seen(d assistantwire.DeviceSessions) {
 			if q[i].WaitAvailable {
 				continue // the list says nothing about the model or the account (#33276)
 			}
+			// An identical list leaves a message kept before it to its backoff (#17094). A compaction wait kept after
+			// the list already reported the compaction ended has not been evaluated against that list yet: evaluate it
+			// so it wakes at once instead of waiting for the next state change. Other waits keep the old dedup.
+			newSettledCompaction := q[i].At.After(was.at) && q[i].WaitCompaction && !compacting
+			if known && was.state == state && !newSettledCompaction {
+				continue
+			}
+			wasWaitingCompaction := q[i].WaitCompaction
 			var didWake bool
 			q[i].WaitCompaction, q[i].WaitBackground, q[i].NextAt, didWake = undeliveredbg.WakeWait(
 				q[i].WaitIdle, q[i].WaitBackground, q[i].WaitCompaction, q[i].inDoubt(),
 				q[i].State, q[i].Machine, row.Status, d.MachineID, compacting, bgRunning, q[i].NextAt, now)
+			if compacting {
+				// A new compaction run starts a fresh window, but only once the message actually waits on it.
+				if wasWaitingCompaction {
+					q[i].CompactionEndedAt = time.Time{}
+				}
+			} else if didWake && wasWaitingCompaction && q[i].CompactionEndedAt.IsZero() {
+				// The list reports the compaction ended; the node may still answer compacting until its result event.
+				// Record it once: later lists must not restart the 30s settle window.
+				q[i].CompactionEndedAt = now
+			}
 			woke = woke || didWake
 		}
 	}
@@ -762,7 +988,9 @@ func (c *Component) undeliveredSend(ctx context.Context, id string) string {
 			c.host.Logf("undelivered: %s requires launcher sign-in; kept as failed for owner retry", textfmt.Short(id))
 		default: // refused before anything was typed: tried again with backoff
 			code := undeliveredbg.ErrCode(err)
-			compacting := code == assistantwire.CodeConversationCompacting
+			reason := undeliveredbg.ErrReason(err)
+			compacting := code == assistantwire.CodeConversationCompacting ||
+				(code == assistantwire.CodeConversationBusy && assistantwire.BusyReason(reason) == assistantwire.BusyReasonCompacting)
 			blocker, bgTasks, bgCount := undeliveredbg.ErrBackgroundTasks(err)
 			waitBackground := code == assistantwire.CodeConversationBusy && blocker == proto.UndeliveredBlockerBackgroundTasks
 			unavailable := unavailableRefusal(err)
@@ -770,6 +998,11 @@ func (c *Component) undeliveredSend(ctx context.Context, id string) string {
 			saveErr = c.updateKeptLocked(id, k.ID, func(m *KeptMessage) {
 				if compacting {
 					m.NextAt = now.Add(undeliveredCompactionFallback)
+					// The list already reported the compaction ended: the node's in-process flag can lag until its
+					// result event; retry on the short settle interval while that window lasts instead of the minute.
+					if !m.CompactionEndedAt.IsZero() && now.Sub(m.CompactionEndedAt) <= undeliveredCompactionSettleWindow {
+						m.NextAt = now.Add(undeliveredCompactionSettleWait)
+					}
 				} else {
 					m.Attempts++
 					m.NextAt = now.Add(undeliveredWait(m.Attempts))
@@ -777,11 +1010,14 @@ func (c *Component) undeliveredSend(ctx context.Context, id string) string {
 				if waitBackground {
 					m.Blocker, m.BackgroundTasks, m.BackgroundTasksCount = proto.UndeliveredBlockerBackgroundTasks, bgTasks, bgCount
 					m.Error = undeliveredbg.BackgroundTasksReason(i18n.Lang(m.Lang), bgTasks, bgCount, now)
+				} else if compacting {
+					m.Blocker, m.BackgroundTasks, m.BackgroundTasksCount = "", nil, 0
+					m.Error = undeliveredbg.Reason(i18n.Lang(m.Lang), assistantwire.CodeConversationCompacting)
 				} else {
 					m.Blocker, m.BackgroundTasks, m.BackgroundTasksCount = "", nil, 0
 					m.Error = undeliveredbg.Reason(i18n.Lang(m.Lang), code)
 				}
-				m.WaitIdle, m.WaitBackground, m.WaitCompaction, m.WaitBehind = code == assistantwire.CodeConversationBusy, waitBackground, compacting, false
+				m.WaitIdle, m.WaitBackground, m.WaitCompaction, m.WaitBehind = code == assistantwire.CodeConversationBusy && !compacting, waitBackground, compacting, false
 				m.WaitAvailable = unavailable
 				// Nothing typed: the mark is as before the try. A first try's is cleared (the next need not look
 				// first); an owner's Retry after a try in doubt still has that try to look for, and stays a Retry.
@@ -957,14 +1193,31 @@ func (c *Component) deliverKept(ctx context.Context, k KeptMessage) (doubt bool,
 	if err != nil {
 		return false, "", errors.Join(errKeptCredentialCheck, err)
 	}
+	keptParams := maps.Clone(k.Params)
+	if !k.Human {
+		delete(keptParams, "migrate_auth_mode")
+	} else if rawMode, exists := keptParams["migrate_auth_mode"]; exists {
+		if s, ok := rawMode.(string); ok {
+			if mode, valid := proto.CanonicalAgyNativeAuthMode(s); valid {
+				keptParams["migrate_auth_mode"] = mode
+			} else {
+				delete(keptParams, "migrate_auth_mode")
+			}
+		} else {
+			delete(keptParams, "migrate_auth_mode")
+		}
+	}
 	params, err := c.host.MessageParams(withLauncherNoteDiscarded(sctx), assistantwire.SendParams{MachineID: k.Machine, SessionID: k.Session,
-		Params: maps.Clone(k.Params), Lang: k.Lang, Human: k.Human, OriginDeviceID: k.OriginDeviceID}, true)
+		Params: keptParams, Lang: k.Lang, Human: k.Human, OriginDeviceID: k.OriginDeviceID}, true)
 	if err != nil {
 		return false, "", err // nothing was sent
 	}
 	resolvedLauncher = paramString(params, "launcher")
 	params["session_id"] = k.Session
 	params["client_msg_id"] = k.ID
+	if delete(params, "recover_owner_input"); k.Human { // what the hub says of a message a person's own app sends now
+		params["recover_owner_input"] = true
+	}
 	if len(k.StoppedTasks) > 0 {
 		params["stopped_background_tasks"] = slices.Clone(k.StoppedTasks)
 	}
@@ -1063,11 +1316,14 @@ func (c *Component) RoutesOn(routes platform.Routes) {
 			defer b.mu.Unlock()
 			if c.LoadLocked(ctx) {
 				if m := c.KeptLocked(sid, mid); m != nil {
-					found, signedOut = true, m.SignedOut
+					found, signedOut = true, m.deleteOnly()
 				}
 				if found && !signedOut {
 					now := time.Now().UTC()
 					err = c.updateKeptLocked(sid, mid, func(m *KeptMessage) {
+						// A manual retry is a new attempt. Only the hub can stamp its receipt.
+						m.Params = maps.Clone(m.Params)
+						delete(m.Params, "hub_input_at")
 						m.State, m.At, m.NextAt, m.Attempts, m.OwnerRetry = proto.UndeliveredWaiting, now, now, 0, true
 						m.LookUntil, m.Looks, m.WaitIdle, m.WaitBackground, m.WaitCompaction, m.WaitBehind = time.Time{}, 0, false, false, false, false
 						m.WaitAvailable = false

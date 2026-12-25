@@ -1,7 +1,7 @@
 import { modelDisplayName } from './ModelDisplay.ts';
 /**
  * Pure diagnostics and navigation helpers for Chat Power-Reading (`#19529` / Wave 16):
- * - Session context usage & prompt cache hit-rate / expiry chip
+ * - Session context usage & cache hit-rate chip
  * - Per-reply token usage chip
  * - Unread message separator index
  * - Previous / Next user turn jump index
@@ -18,7 +18,6 @@ export interface SessionContextDiagnostic {
   readonly usedPercent: number | null;
   readonly tier: ContextDiagnosticTier;
   readonly cacheHitPercent: number | null;
-  readonly cacheExpired: boolean;
   readonly compactLabel: string;
 }
 
@@ -171,44 +170,24 @@ function asNonNegInt(raw: Object | undefined): number {
 
 export function extractSessionContextDiagnostic(
   sessionData: Object | null | undefined,
-  nowMs: number = Date.now()
 ): SessionContextDiagnostic | null {
   const s = asObj(sessionData);
   if (!s) return null;
   const contextTokens = asNonNegInt(s['context_tokens']);
   const contextWindow = asNonNegInt(s['context_window']);
-  const promptCache = asObj(s['prompt_cache']);
   const usageObj = asObj(s['usage']);
 
-  let cacheRead = asNonNegInt(usageObj?.['cache_read']);
-  let cacheWrite = asNonNegInt(usageObj?.['cache_write']);
-  let inputTokens = asNonNegInt(usageObj?.['in']);
-  if (promptCache) {
-    if (!cacheRead) cacheRead = asNonNegInt(promptCache['cache_read']);
-    if (!cacheWrite) cacheWrite = asNonNegInt(promptCache['cache_write'] ?? promptCache['tokens']);
-    if (!inputTokens) inputTokens = asNonNegInt(promptCache['in']);
-  }
+  const cacheRead = asNonNegInt(usageObj?.['cache_read']);
+  const cacheWrite = asNonNegInt(usageObj?.['cache_write']);
+  const inputTokens = asNonNegInt(usageObj?.['in']);
 
   let cacheHitPercent: number | null = null;
-  if (typeof promptCache?.['hit_rate'] === 'number' && Number.isFinite(promptCache['hit_rate'] as number)) {
-    const rawRate = promptCache['hit_rate'] as number;
-    cacheHitPercent = Math.round((rawRate <= 1 ? rawRate * 100 : rawRate));
-  } else {
-    const promptDenom = inputTokens + cacheWrite + cacheRead;
-    if (promptDenom > 0 && cacheRead > 0) {
-      cacheHitPercent = Math.round((cacheRead / promptDenom) * 100);
-    }
+  const promptDenom = inputTokens + cacheWrite + cacheRead;
+  if (promptDenom > 0 && cacheRead > 0) {
+    cacheHitPercent = Math.round((cacheRead / promptDenom) * 100);
   }
 
-  let cacheExpired = false;
-  if (typeof promptCache?.['expires_at'] === 'string') {
-    const exp = Date.parse(promptCache['expires_at'] as string);
-    if (Number.isFinite(exp) && nowMs >= exp) {
-      cacheExpired = true;
-    }
-  }
-
-  if (contextTokens <= 0 && cacheHitPercent === null && !cacheExpired) {
+  if (contextTokens <= 0 && cacheHitPercent === null) {
     return null;
   }
 
@@ -228,8 +207,6 @@ export function extractSessionContextDiagnostic(
   }
   if (cacheHitPercent !== null) {
     parts.push(`${cacheHitPercent}% cache`);
-  } else if (cacheExpired) {
-    parts.push('cache expired');
   }
 
   return {
@@ -238,7 +215,6 @@ export function extractSessionContextDiagnostic(
     usedPercent,
     tier,
     cacheHitPercent,
-    cacheExpired,
     compactLabel: parts.join(' · ')
   };
 }

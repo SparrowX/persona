@@ -9,6 +9,7 @@ import { kindLabel } from "../../lib/inbox-list";
 import { useSignedURL } from "../../lib/url-sign";
 import { docChangeKey, docChangeLine, keptChanges, KIND_FILTERS, labelIsUrgent } from "../../lib/inbox-page";
 import { connectorBrand } from "../../lib/connectors";
+import { firstCharacter } from "../../lib/first-character";
 import { larkAvatarSrc } from "../../lib/lark-summary";
 import { useItemManager, useShownManager, withManager } from "../../lib/manager-choice";
 import { managerOf, useRoster } from "../../lib/managers";
@@ -97,7 +98,7 @@ export function Monogram({ name, size = 40, neutral, src, avatarURL, manager }: 
   const [failed, setFailed] = useState<string>();
   const shape = "rounded-full";
   if (path && signedSrc && failed !== path) return <img src={signedSrc} alt="" width={size} height={size} onError={() => setFailed(path)} className={cx("shrink-0 object-cover shadow-hairline", shape)} style={{ width: size, height: size }} />;
-  const first = [...name.trim()][0] ?? "?";
+  const first = firstCharacter(name) || "?";
   return (
     <span aria-hidden className={cx("flex shrink-0 items-center justify-center font-semibold", shape)} style={{ width: size, height: size, fontSize: Math.round(size * 0.4), ...(neutral ? MONO[3] : MONO[hash(name) % MONO.length]) }}>
       {first.toUpperCase()}

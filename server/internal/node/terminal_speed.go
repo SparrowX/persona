@@ -15,10 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-func claudeFastModel(model, version string, env procEnv) bool {
-	return termhost.FastModel(model, version, env.FastUnavailable, env.Vertex)
-}
-
 func (n *Node) terminalSpeedPane(id, pane string) bool {
 	if pane == "" || host.ParsePane(pane).Kind == host.Botmux || n.codexBlocked(id) || len(n.alsoOpenIn(id)) != 0 {
 		return false
@@ -29,7 +25,7 @@ func (n *Node) terminalSpeedPane(id, pane string) bool {
 
 func (n *Node) claudeTerminalSpeedChoices(id string, m quickMeta) []proto.ServiceTier {
 	env, _ := n.sessionEnv(id)
-	if m.surface != transcript.SurfaceDesktop && claudeFastModel(n.shownModel(id, m.model), m.version, env) {
+	if m.surface != transcript.SurfaceDesktop && termhost.FastModel(n.shownModel(id, m.model), m.version, env.FastUnavailable, env.Vertex) {
 		return []proto.ServiceTier{{ID: "default", Name: "Standard"}, {ID: "priority", Name: "Fast"}}
 	}
 	return nil

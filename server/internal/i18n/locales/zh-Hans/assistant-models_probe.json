@@ -1,5 +1,6 @@
 {
   "err_no_provider": "没有叫 {name} 的供应商",
+  "err_local": "「{name}」运行的是电脑自己的程序，不能直接连接测试或拉取模型。请改用「测试」。",
   "err_open_key": "读不出已保存的 API Key",
   "err_open_headers": "读不出已保存的请求头",
   "err_bad_request": "请求格式不对",

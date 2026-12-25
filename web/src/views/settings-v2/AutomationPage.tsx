@@ -2,6 +2,7 @@
 // Organizes proactive runs (routines, watches, lazy AI twin), consolidated conversation/follow-up flow,
 // task dispatch & trust rules, agent follow-up, flat supervision & orchestration, session triage,
 // and consolidated session compaction & idle release.
+import { placementAction } from "../../lib/ui-placement-menu";
 import { Suspense, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { moduleById, moduleOn, useModuleStates } from "../../core/module-host";
 import { moduleSwitchedOff } from "../../core/module-switch";
@@ -12,6 +13,7 @@ import { lazyPage } from "../../lib/lazy-page";
 import { MANAGER_HEADER, useKnownDefault } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import { momentLabel, upcoming, type Task } from "../../lib/routines";
+import { agentApprovalModeTitle, CODING_AGENT_PERMISSION_ANCHOR } from "../../lib/agent-permission-copy";
 import { integrationHref, settingsHref } from "../../lib/settings-href";
 import { githubAuthSettingsHref } from "../../lib/delivery-verification";
 import { useDeliveryGateAuthStatus } from "../../lib/useDeliveryGateAuthStatus";
@@ -95,6 +97,8 @@ interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile, To
   orchestration_policy?: string;
   /** "model_led_retired" when the hub moved the retired model_led tier to guided. */
   orchestration_policy_notice?: string;
+  /** Unified three-tier permission level ("default" | "auto" | "bypassPermissions"). Present on unified managers. */
+  permission_tier?: string;
   task_lessons?: boolean;
   wait_until?: boolean;
   accept_goal_landing_check?: boolean;
@@ -472,7 +476,22 @@ function AutomationPageInner({
         </PageBoundary>
       </Group>
 
-      <ParkWatchAutoApprove manager={manager} profile={info} onSaved={(saved) => setInfo((current) => current ? { ...current, ...saved } : current)} />
+      {typeof info?.permission_tier === "string" && info.permission_tier !== "" ? (
+        <Group title={t("settings-park-watch.title")}>
+          <Row
+            anchor="park-watch-auto-approve"
+            label={t("settings-park-watch.auto_approve")}
+            hint={t("settings-agent-permissions.unified_managed_hint")}
+            wrapHint
+            wrapLabel
+            onClick={() => navigate(`${settingsHref("safety", null, false, manager)}#${CODING_AGENT_PERMISSION_ANCHOR}`)}
+          >
+            <span className="text-submeta text-ink-2">{agentApprovalModeTitle(info.permission_tier)}</span>
+          </Row>
+        </Group>
+      ) : (
+        <ParkWatchAutoApprove manager={manager} profile={info} onSaved={(saved) => setInfo((current) => current ? { ...current, ...saved } : current)} />
+      )}
       <WatchStallSettings manager={manager} profile={info} onSaved={(saved) => setInfo((current) => current ? { ...current, ...saved } : current)} />
 
       {/* 2. Conversation & follow-up flow: consolidates legacy single-switch cards & footers */}
@@ -1151,7 +1170,18 @@ function AutomationPageInner({
               />
             </Row>
           )}
-          {typeof info.orchestration_policy === "string" && (
+          {typeof info.permission_tier === "string" && info.permission_tier !== "" ? (
+            <Row
+              anchor="orchestration-policy"
+              label={t("settings-assistantsettings.orchestration_policy")}
+              hint={t("settings-agent-permissions.unified_managed_hint")}
+              wrapHint
+              wrapLabel
+              onClick={() => navigate(`${settingsHref("safety", null, false, manager)}#${CODING_AGENT_PERMISSION_ANCHOR}`)}
+            >
+              <span className="text-submeta text-ink-2">{agentApprovalModeTitle(info.permission_tier)}</span>
+            </Row>
+          ) : typeof info.orchestration_policy === "string" && (
             <OrchestrationPolicyRow
               value={info.orchestration_policy}
               notice={info.orchestration_policy_notice}
@@ -1187,10 +1217,13 @@ function AutomationPageInner({
                 data-ui-placement={SCHEDULES_USAGE_TASK_OUTCOMES}
                 on={info.usage_task_outcomes}
                 disabled={readOnly || busyField === "usage_task_outcomes"}
-                onChange={(on) => void patchOptimistic("usage_task_outcomes", { usage_task_outcomes: on }, {
-                  confirmKey: "usage_task_outcomes",
-                  unconfirmedKey: "settings-assistantsettings.save_failed",
-                })}
+                onChange={placementAction(
+                  phoneLayout ? "compact" : "regular", "core/schedules.automation-toolbar", SCHEDULES_USAGE_TASK_OUTCOMES, "direct",
+                  (on: boolean) => void patchOptimistic("usage_task_outcomes", { usage_task_outcomes: on }, {
+                    confirmKey: "usage_task_outcomes",
+                    unconfirmedKey: "settings-assistantsettings.save_failed",
+                  }),
+                )}
                 label={t("settings-assistantsettings.usage_task_outcomes")}
               />
             </Row>

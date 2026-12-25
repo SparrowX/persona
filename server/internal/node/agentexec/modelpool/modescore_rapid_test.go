@@ -77,9 +77,9 @@ func TestRapidModesArgs(t *testing.T) {
 			}
 		}
 		can := ArgsCanBypass(args)
-		mode := ArgsPermissionMode(args)
+		mode := argsPermissionMode(args)
 		if mode == proto.ModeBypass && !can {
-			rt.Fatalf("ArgsPermissionMode(%v) = bypass but ArgsCanBypass = false", args)
+			rt.Fatalf("argsPermissionMode(%v) = bypass but ArgsCanBypass = false", args)
 		}
 
 		// Structured single-flag argv, placed at a random spot among harmless tokens, with an optional "--" before it.
@@ -103,7 +103,7 @@ func TestRapidModesArgs(t *testing.T) {
 			if ArgsCanBypass(structured) {
 				rt.Fatalf("flag after -- counted as bypass: %v", structured)
 			}
-			if got := ArgsPermissionMode(structured); got != "" {
+			if got := argsPermissionMode(structured); got != "" {
 				rt.Fatalf("flag after -- read as mode %q: %v", got, structured)
 			}
 			return
@@ -111,8 +111,8 @@ func TestRapidModesArgs(t *testing.T) {
 		if got := ArgsCanBypass(structured); got != f.canBypass {
 			rt.Fatalf("ArgsCanBypass(%v) = %v, want %v", structured, got, f.canBypass)
 		}
-		if got := ArgsPermissionMode(structured); got != f.permMode {
-			rt.Fatalf("ArgsPermissionMode(%v) = %q, want %q", structured, got, f.permMode)
+		if got := argsPermissionMode(structured); got != f.permMode {
+			rt.Fatalf("argsPermissionMode(%v) = %q, want %q", structured, got, f.permMode)
 		}
 	})
 }
@@ -140,7 +140,7 @@ func TestRapidModesTui(t *testing.T) {
 			rt.Fatalf("TuiMode(%q) = %q outside the known vocabulary", screen, got)
 		}
 		_ = TuiComposerVisible(screen)
-		_ = TuiPromptingScreen(screen)
+		_ = tuiPromptingScreen(screen)
 		_ = TuiPromptEmpty(screen)
 		if text, ok := TuiPromptText(screen); ok {
 			if text == "" {
@@ -163,7 +163,7 @@ func TestRapidModesTui(t *testing.T) {
 		if got := TuiMode(composed); got != c.mode {
 			rt.Fatalf("TuiMode(%q) = %q, want %q", composed, got, c.mode)
 		}
-		if !TuiComposerVisible(composed) || !TuiPromptingScreen(composed) {
+		if !TuiComposerVisible(composed) || !tuiPromptingScreen(composed) {
 			rt.Fatalf("composer not visible/prompting for %q", composed)
 		}
 
@@ -205,15 +205,15 @@ func TestRapidModesEffort(t *testing.T) {
 
 	rapid.Check(t, func(rt *rapid.T) {
 		screen := rapid.String().Draw(rt, "screen")
-		switch got := EffortPicker(screen); got {
+		switch got := effortPicker(screen); got {
 		case "", "list", "slider", "session-slider":
 		default:
-			rt.Fatalf("EffortPicker(%q) = %q outside vocabulary", screen, got)
+			rt.Fatalf("effortPicker(%q) = %q outside vocabulary", screen, got)
 		}
-		switch got := EffortSliderConfirmKey(screen); got {
+		switch got := effortSliderConfirmKey(screen); got {
 		case "", "s", "enter":
 		default:
-			rt.Fatalf("EffortSliderConfirmKey(%q) = %q", screen, got)
+			rt.Fatalf("effortSliderConfirmKey(%q) = %q", screen, got)
 		}
 		effort := rapid.SampledFrom(levels).Draw(rt, "effort")
 		_ = EffortOutcome(screen, effort) // total: nil or a plain error
@@ -222,11 +222,11 @@ func TestRapidModesEffort(t *testing.T) {
 		f := rapid.SampledFrom(footers).Draw(rt, "footer")
 		pickerScreen := "❯ /effort\n\n  Effort\n  low     medium     high     xhigh      max\n  " +
 			"The default effort for this model\n\n" + f.footer + "\n"
-		if got := EffortPicker(pickerScreen); got != f.picker {
-			rt.Fatalf("EffortPicker(footer %q) = %q, want %q", f.footer, got, f.picker)
+		if got := effortPicker(pickerScreen); got != f.picker {
+			rt.Fatalf("effortPicker(footer %q) = %q, want %q", f.footer, got, f.picker)
 		}
-		if got := EffortSliderConfirmKey(pickerScreen); got != f.key {
-			rt.Fatalf("EffortSliderConfirmKey(footer %q) = %q, want %q", f.footer, got, f.key)
+		if got := effortSliderConfirmKey(pickerScreen); got != f.key {
+			rt.Fatalf("effortSliderConfirmKey(footer %q) = %q, want %q", f.footer, got, f.key)
 		}
 
 		// A status line for the requested level confirms; auto accepts any concrete level.

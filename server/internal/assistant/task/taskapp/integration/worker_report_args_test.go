@@ -152,3 +152,27 @@ func TestWorkerReportQuietWindowWithPlaceholder(t *testing.T) {
 		t.Fatalf("explicit clear left the active window: %v", got)
 	}
 }
+
+func TestWorkerReportNormalizationAndRelativeArtifactResolution(t *testing.T) {
+	database, _, report := workerReportFixture(t, false)
+
+	// 1. Clean workspace-relative artifact path resolves strictly inside the active agent's verified Cwd (/repo).
+	checkWorkerReport(t, report(`"kind":" DONE ","phase":" DONE ","evidence":["go test ok"],"criteria":[{"number":1,"state":" MET ","evidence":"verified","artifacts":[{"kind":" FILE ","path":"reports/out.log"}]}]`), "")
+	ledger := workerReportLedger(t, database)
+	if len(ledger.Criteria) != 1 || len(ledger.Criteria[0].Artifacts) != 1 || ledger.Criteria[0].Artifacts[0].Path != "/repo/reports/out.log" {
+		t.Fatalf("resolved criteria artifacts = %+v, want /repo/reports/out.log", ledger.Criteria)
+	}
+
+	// 2. Traversal relative path is strictly refused without leaking path text.
+	res := report(`"kind":"progress","criteria":[{"number":1,"state":"met","evidence":"checked","artifacts":[{"kind":"file","path":"../secret-9001.log"}]}]`)
+	checkWorkerReport(t, res, "absolute file path required")
+	if strings.Contains(res.Content[0].Text, "secret-9001") {
+		t.Fatalf("error leaked caller path: %s", res.Content[0].Text)
+	}
+
+	// 3. Ordinary writable task passing findings stays rejected with actionable omit guidance.
+	checkWorkerReport(t, report(`"kind":"done","findings":[{"id":"f1","summary":"s","next":"n","source":"src"}]`), "omit")
+
+	// 4. Mixed-case waiting_on and wait_target.kind normalize cleanly.
+	checkWorkerReport(t, report(`"kind":"blocked","phase":" WAITING ","wait_state":{"waiting_on":" EXTERNAL ","wait_target":{"kind":" PR ","ref":"PR #99"},"reason":"Awaiting CI"}`), "")
+}

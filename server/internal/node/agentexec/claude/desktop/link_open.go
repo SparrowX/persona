@@ -14,7 +14,7 @@ func OpenSessionLink(ctx context.Context, link string, registered func() bool, o
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !ValidSessionLink(link) {
+	if !validSessionLink(link) {
 		return errors.New("invalid Claude desktop session link")
 	}
 	if !registered() {

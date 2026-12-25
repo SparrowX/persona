@@ -17,8 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A turn that says the work is deployed gets a "Please verify" card: what changed, a link straight to the page (one from the
-// reply, never made up), how to check, and "Pass". "Pass" marks the task verified.
+// A turn that says the work is deployed gets a "Please verify" card: what changed, a link straight to the page (one from the reply, never made up), how to check, and "Pass". "Pass" marks the task verified.
 func TestDeployedTaskAsksForAcceptance(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, posts := acceptService(t)
@@ -54,8 +53,7 @@ func TestDeployedTaskAsksForAcceptance(t *testing.T) {
 	}
 }
 
-// Anything else said to the card goes to the task's agent (and the todo's decisions with a store); the next deploy
-// asks again. A model that makes up a link is not believed.
+// Anything else said to the card goes to the task's agent (and the todo's decisions with a store); the next deploy asks again. A model that makes up a link is not believed.
 func TestAcceptanceFeedbackGoesToTheAgent(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, posts := acceptService(t)
@@ -109,8 +107,7 @@ func TestAcceptanceReminderNextMorning(t *testing.T) {
 	}
 }
 
-// A card not passed yet is in the snapshot the morning briefing reads, with what changed and where to look; the
-// reminder waits for the briefing's own time (08:30 here), not a fixed 9:00.
+// A card not passed yet is in the snapshot the morning briefing reads, with what changed and where to look; the reminder waits for the briefing's own time (08:30 here), not a fixed 9:00.
 func TestUnacceptedInTheMorningBriefing(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, posts := acceptService(t)
@@ -158,8 +155,7 @@ func TestUnacceptedInTheMorningBriefing(t *testing.T) {
 	}
 }
 
-// A change asked for on the card of a task the hub closed meanwhile reopens it: while its agent works on the change
-// the task is open, and the agent's next turn is followed again — the next deploy gets a new "Please verify" card (#3457).
+// A change asked for on the card of a task the hub closed meanwhile reopens it: while its agent works on the change the task is open, and the agent's next turn is followed again — the next deploy gets a new "Please verify" card (#3457).
 func TestAcceptanceFeedbackReopensTheClosedTask(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, posts := acceptService(t)
@@ -212,8 +208,7 @@ func TestAcceptanceFeedbackReopensTheClosedTask(t *testing.T) {
 	})
 }
 
-// A "Please verify" card whose task ends without the hub's auto-judge — the owner closes it in the todos, or a supervision
-// review does — can never be passed: it is neither reminded nor counted in the morning briefing, and is dropped.
+// A "Please verify" card whose task ends without the hub's auto-judge — the owner closes it in the todos, or a supervision review does — can never be passed: it is neither reminded nor counted in the morning briefing, and is dropped.
 func TestAcceptanceAskEndedElsewhere(t *testing.T) {
 	needsLarkLayer(t)
 	cases := []struct {
@@ -284,8 +279,7 @@ func TestAcceptanceAskEndedElsewhere(t *testing.T) {
 	}
 }
 
-// askedToAccept is acceptService with a task deployed until its "Please verify" card is out; notes are the bot's text
-// replies so far.
+// askedToAccept is acceptService with a task deployed until its "Please verify" card is out; notes are the bot's text replies so far.
 func askedToAccept(t *testing.T) (s *Service, f *fakeHub, posts, notes func() []string, id string) {
 	t.Helper()
 	s, f, posts = acceptService(t)
@@ -306,8 +300,7 @@ func askedToAccept(t *testing.T) (s *Service, f *fakeHub, posts, notes func() []
 	return s, f, posts, func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), said...) }, todo.ID
 }
 
-// A reply to the card that carries a picture or a file is told that only words go on (#5107): a picture alone is answered
-// with just that and the card still waits; a picture with words sends the words to the agent as words alone do.
+// A reply to the card that carries a picture or a file is told that only words go on (#5107): a picture alone is answered with just that and the card still waits; a picture with words sends the words to the agent as words alone do.
 func TestAcceptanceReplyWithMedia(t *testing.T) {
 	needsLarkLayer(t)
 	for _, c := range []struct {
@@ -340,9 +333,7 @@ func TestAcceptanceReplyWithMedia(t *testing.T) {
 	}
 }
 
-// A reply "Pass" to a "Please verify" card whose round was already handled is answered, as its button is: the reply is
-// taken as an answer (it is not sent on to the Agent either), so one that gets nothing back reads as the bot ignoring
-// the owner while the same press on the card says "already handled" (the lark module's card_actions.go).
+// A reply "Pass" to a "Please verify" card whose round was already handled is answered, as its button is: the reply is taken as an answer (it is not sent on to the Agent either), so one that gets nothing back reads as the bot ignoring the owner while the same press on the card says "already handled" (the lark module's card_actions.go).
 func TestAcceptancePassReplyWhenAlreadyHandled(t *testing.T) {
 	needsLarkLayer(t)
 	ctx := context.Background()
@@ -522,8 +513,7 @@ func TestAcceptanceReopenRound(t *testing.T) {
 	})
 }
 
-// A sweep reads each todo with the book unlocked; a new round's card that lands in that window (the task reopened and
-// deployed again) is not the card the sweep judged, so it stays (#4649).
+// A sweep reads each todo with the book unlocked; a new round's card that lands in that window (the task reopened and deployed again) is not the card the sweep judged, so it stays (#4649).
 func TestAcceptanceSweepKeepsANewRound(t *testing.T) {
 	needsLarkLayer(t)
 	ctx := context.Background()
@@ -593,9 +583,7 @@ func TestAcceptanceSweepKeepsANewRound(t *testing.T) {
 	})
 }
 
-// deployedForReview has supervised todo's agent say its work is deployed until its "Please verify" card is out and the
-// task waits for review. The card goes to the owner as a big feature's does (ownerVerifiesAll), or as one from before
-// the assistant accepted deployed work itself (#3205).
+// deployedForReview has supervised todo's agent say its work is deployed until its "Please verify" card is out and the task waits for review. The card goes to the owner as a big feature's does (ownerVerifiesAll), or as one from before the assistant accepted deployed work itself (#3205).
 func deployedForReview(t *testing.T, s *Service, f *fakeHub, todo string) {
 	t.Helper()
 	s.ownerVerifiesAll = true
@@ -609,31 +597,13 @@ func deployedForReview(t *testing.T, s *Service, f *fakeHub, todo string) {
 	waitFor(t, "the review", func() bool { return todoNow(s, todo).Supervision.State == reviewPending })
 }
 
-// updatedCards keeps the cards the bot redraws.
-func updatedCards(f *fakeHub) func() []string {
-	var mu sync.Mutex
-	var cards []string
-	f.answerApp(AppFeishu, FeishuUpdateCard, func(p json.RawMessage) (any, error) {
-		var m struct {
-			Card string `json:"card"`
-		}
-		_ = json.Unmarshal(p, &m)
-		mu.Lock()
-		cards = append(cards, m.Card)
-		mu.Unlock()
-		return map[string]any{}, nil
-	})
-	return func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), cards...) }
-}
-
 func waitingForOwner(s *Service) int {
 	ctx := context.Background()
 	_, total := s.snapshotUnaccepted(ctx, s.location(ctx))
 	return total
 }
 
-// The supervisor's accepted, having checked the evidence, passes the deployed task's "Please verify": the task is
-// verified, the card says the supervisor passed it, and nothing waits for the owner's "Pass" (#3240).
+// The supervisor's accepted, having checked the evidence, passes the deployed task's "Please verify": the task is verified, the card says the supervisor passed it, and nothing waits for the owner's "Pass" (#3240).
 func TestSupervisorAcceptedPassesPleaseVerify(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, todo, posts, _ := conclusionService(t, false)
@@ -680,8 +650,7 @@ func TestSupervisorAcceptedPassesPleaseVerify(t *testing.T) {
 	}
 }
 
-// An ask left waiting by a hub from before #3240 (the supervisor accepted, the owner was still asked) is passed by the
-// sweep; so is one whose card went out after the review.
+// An ask left waiting by a hub from before #3240 (the supervisor accepted, the owner was still asked) is passed by the sweep; so is one whose card went out after the review.
 func TestSupervisedBacklogIsPassedBySweep(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, todo, _, _ := conclusionService(t, false)
@@ -702,8 +671,7 @@ func TestSupervisedBacklogIsPassedBySweep(t *testing.T) {
 	}
 }
 
-// user_check: the supervisor accepted, but the owner is to look themselves: the "Please verify" keeps waiting for them;
-// with none up yet, one is asked.
+// user_check: the supervisor accepted, but the owner is to look themselves: the "Please verify" keeps waiting for them; with none up yet, one is asked.
 func TestSupervisorUserCheckStillAsksTheOwner(t *testing.T) {
 	needsLarkLayer(t)
 	t.Run("deployed", func(t *testing.T) {
@@ -777,8 +745,7 @@ func TestSupervisorUserCheckStillAsksTheOwner(t *testing.T) {
 	})
 }
 
-// A big feature (high priority) is the owner's to try (#3205): its "Please verify" waits for them after the supervisor
-// accepted too; its conclusion would not, but it has none (the card is that).
+// A big feature (high priority) is the owner's to try (#3205): its "Please verify" waits for them after the supervisor accepted too; its conclusion would not, but it has none (the card is that).
 func TestSupervisorAcceptedLeavesABigFeatureToTheOwner(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, todo, _, _ := conclusionService(t, false)
@@ -833,8 +800,7 @@ func TestUnsupervisedTaskStillAsksTheOwner(t *testing.T) {
 	}
 }
 
-// acceptedAfterJudgeDelivery has the judge deliver a checked live result, proves it did not close the task, then has
-// main accept it. user_check keeps the owner's own verification requirement where asked (#5732).
+// acceptedAfterJudgeDelivery has the judge deliver a checked live result, proves it did not close the task, then has main accept it. user_check keeps the owner's own verification requirement where asked (#5732).
 func acceptedAfterJudgeDelivery(t *testing.T, s *Service, f *fakeHub, todo string, userCheck bool) {
 	t.Helper()
 	sampleAt(t, s, 0)
@@ -903,8 +869,7 @@ func TestAcceptedBigFeatureWithUserCheckWaitsForTheOwner(t *testing.T) {
 	}
 }
 
-// If an ask is accepted while remindAcceptance's book lock is released (for example during chat status / todo lookup),
-// remindAcceptance must recheck eligibility under b.mu and must not post a redundant reminder card.
+// If an ask is accepted while remindAcceptance's book lock is released (for example during chat status / todo lookup), remindAcceptance must recheck eligibility under b.mu and must not post a redundant reminder card.
 func TestRemindAcceptanceSkipsAskAcceptedBeforePost(t *testing.T) {
 	needsLarkLayer(t)
 	ctx := context.Background()
@@ -940,9 +905,7 @@ func TestRemindAcceptanceSkipsAskAcceptedBeforePost(t *testing.T) {
 	}
 }
 
-// If a task reopens and opens a new acceptance round while remindAcceptance's Feishu Post for the earlier round is in
-// flight, the late reminder must not stamp the new round's RemindedAt or attach to the new round's Messages; it must be
-// recorded in Earlier so replying Pass on the stale reminder cannot accept the new round.
+// If a task reopens and opens a new acceptance round while remindAcceptance's Feishu Post for the earlier round is in flight, the late reminder must not stamp the new round's RemindedAt or attach to the new round's Messages; it must be recorded in Earlier so replying Pass on the stale reminder cannot accept the new round.
 func TestRemindAcceptanceReplacedRoundDuringPostRecordsEarlier(t *testing.T) {
 	needsLarkLayer(t)
 	ctx := context.Background()

@@ -4,8 +4,9 @@ import persona.core.contracts.Machine
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.AgentCreationService
-import persona.core.contracts.api.AgentStartRequest
-import persona.core.contracts.api.AgentStartResult
+import persona.core.domain.sort.StoppedAgentResumeCoordinator
+import persona.core.domain.sort.StoppedAgentResumeException
+import persona.core.domain.sort.StoppedResumeFailureKind
 import persona.core.domain.sort.TerminalResume
 import persona.core.domain.sort.canTerminal
 import persona.core.domain.sort.hasSource
@@ -13,16 +14,17 @@ import persona.core.domain.sort.isStoppedAgent
 import persona.core.domain.sort.terminalResume
 import persona.feature.terminal.TerminalResumeFailed
 import persona.feature.terminal.TerminalResumer
-import java.util.UUID
 
 /**
  * Resume session on the terminal of a session that isn't running (#4345 / #5565), as on iOS (#4328): `POST /api/v1/sessions`
  * with `resume_session_id` and what the session ran with; a node from #4328 on fills in what is left out.
+ * Shares [StoppedAgentResumeCoordinator] with chat send-to-resume so concurrent resume triggers never duplicate requests.
  */
 internal class SessionTerminalResumer(
     private val sessions: () -> List<Session>,
     private val creation: () -> AgentCreationService?,
     private val machines: () -> List<Machine> = { emptyList() },
+    private val coordinator: StoppedAgentResumeCoordinator = StoppedAgentResumeCoordinator(creation),
 ) : TerminalResumer {
     override fun isStopped(key: SessionKey): Boolean = sessions().firstOrNull { it.key == key }?.isStoppedAgent == true
 
@@ -37,12 +39,16 @@ internal class SessionTerminalResumer(
 
     override suspend fun resume(key: SessionKey) {
         val session = checkNotNull(sessions().firstOrNull { it.key == key })
-        val request = AgentStartRequest(key.machineId, session.cwd, session.launcher.orEmpty(),
-            permissionMode = session.permissionMode, effort = session.effort, resumeSessionId = key.sessionId)
-        when (val result = checkNotNull(creation()).start(request, UUID.randomUUID().toString())) {
-            is AgentStartResult.Created -> Unit
-            is AgentStartResult.Rejected -> throw TerminalResumeFailed(result.message.shown)
-            AgentStartResult.Pending, AgentStartResult.Unknown -> error("No answer from the hub")
+        try {
+            coordinator.resume(session)
+        } catch (error: StoppedAgentResumeException) {
+            when (error.kind) {
+                StoppedResumeFailureKind.Rejected ->
+                    throw TerminalResumeFailed(error.hubMessage?.shown ?: error.message.orEmpty())
+                StoppedResumeFailureKind.Unavailable,
+                StoppedResumeFailureKind.Pending,
+                StoppedResumeFailureKind.Uncertain -> error("No answer from the hub")
+            }
         }
     }
 }

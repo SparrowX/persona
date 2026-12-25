@@ -1,4 +1,5 @@
 {
+  "confirming": "正在确认送达",
   "failed": "发送失败：{error}",
   "clear_and_send": "清空并发送",
   "open_terminal": "打开终端",
@@ -8,6 +9,7 @@
   "copied": "已复制消息",
   "check": "核对",
   "checking": "正在核对…",
+  "may_repeat": "重发可能重复",
   "delete": "删除",
   "deleted": "消息已删除",
   "undo": "撤销",

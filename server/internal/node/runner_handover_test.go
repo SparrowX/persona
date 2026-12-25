@@ -530,7 +530,7 @@ func TestRunnerHandoverNodeProcessA(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.done"), []byte(id), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	os.Exit(0)
+	exitNodeTest(0)
 }
 
 // Node A and node B are separate processes of the test binary, the runner a third one: A's process ends after its hot

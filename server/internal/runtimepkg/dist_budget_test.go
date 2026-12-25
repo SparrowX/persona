@@ -841,7 +841,18 @@ func TestDistBudget(t *testing.T) {
 	// on top of main (562,677 B at 9de8fcf187, ceiling 562,684 B from #40271), for 563,913 B measured
 	// with Go 1.27.4. Together with the Kiro increase, the combined allowance is 564,203 B; raised in its own
 	// change per docs/operations/release.md.
-	const budget = 564_203
+	// Antigravity autonomous-wake restart recovery (`integrations/antigravity/lib/runtime.js`) records a live
+	// owner for wake turns, clears it when a wake completes, is stopped or archived, and releases it when an
+	// automatic refusal follow-up fails before a new turn starts; the extra owner/retirement logic adds 76 B
+	// packed on top of main (564,191 B at 4b5119f8b5), for 564,267 B measured with Go 1.27.1.
+	// Isolating temporary supervision models and effort (#40944) adds 2,799 B to the packed Antigravity
+	// runtime and 2,988 B to OpenCode. Measured separately against main at 33eb01cca2 (564,243 B),
+	// the two changes add 5,787 B in total, for 570,030 B measured on Linux with Go 1.27.1.
+	// Explicit native Antigravity sign-in migration (OAuth <-> Gemini API key) with atomic channel persistence,
+	// setup-failure rollback, and definite non-delivery channel_mismatch receipts (`integrations/antigravity/{src,lib}/pool.js`,
+	// `lib/runtime.js`, #36259) adds 420 B packed over main at ff58105f3e (570,029 B -> 570,449 B, measured on
+	// Linux with Go 1.27.3).
+	const budget = 570_449
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

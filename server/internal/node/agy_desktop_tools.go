@@ -3,10 +3,9 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 )
 
@@ -80,187 +79,133 @@ func (n *Node) canonicalDesktopSessionCandidate(h *runtimeConn, rawOrID string) 
 	return runtimeextras.CanonicalDesktopSessionCandidate(rawOrID, uuidRe.MatchString, runtimeSessionID, uniqueLive)
 }
 
+// desktopToolConn adapts a root runtimeConn to the agy connection port.
+type desktopToolConn struct {
+	c *runtimeConn
+}
+
+func (a desktopToolConn) Generation() uint64 { return a.c.profileGeneration() }
+
+func (a desktopToolConn) SupportsVerifySession() bool { return a.c.supportsVerifySession() }
+
+func (a desktopToolConn) SupportsResolveCall() bool { return a.c.supportsResolveCall() }
+
+func (a desktopToolConn) HasPeer() bool { return a.c.peer != nil }
+
+func (a desktopToolConn) PeerCall(ctx context.Context, method string, params any, out any) error {
+	return a.c.peer.Call(ctx, method, params, out)
+}
+
+// desktopToolDeps binds the node registry, environment and message helpers the
+// Desktop authorization engine reads.
+func (n *Node) desktopToolDeps() agy.DesktopToolDeps {
+	return agy.DesktopToolDeps{
+		RuntimesAvailable: n.runtimes != nil,
+		VerifyTimeout:     func() time.Duration { return desktopVerifyTimeout },
+		ResolveTimeout:    func() time.Duration { return desktopResolveTimeout },
+		OwnWaitTimeout:    func() time.Duration { return desktopOwnWaitTimeout },
+		PublishTimeout:    func() time.Duration { return desktopPublishTimeout },
+		Now:               time.Now,
+
+		EnvOfPID:        paneEnvOfPID,
+		ConversationEnv: agyConversationEnv,
+		EnvSessionID:    runtimeEnvSessionID,
+		CanonicalCandidate: func(conn agy.DesktopToolConn, rawOrID string) string {
+			return n.canonicalDesktopSessionCandidate(conn.(desktopToolConn).c, rawOrID)
+		},
+
+		OwnsLive: func(conn agy.DesktopToolConn, sessionID string) bool {
+			if n.runtimes == nil {
+				return false
+			}
+			return n.runtimes.ownsLive(conn.(desktopToolConn).c, sessionID)
+		},
+		OwnsLiveAtGen: func(conn agy.DesktopToolConn, sessionID string, gen uint64) bool {
+			if n.runtimes == nil {
+				return false
+			}
+			return n.runtimes.ownsLiveAtGen(conn.(desktopToolConn).c, sessionID, gen)
+		},
+		PublishDone: func() <-chan struct{} {
+			if n.peer == nil {
+				return nil
+			}
+			return n.publishSessionsSoon()
+		},
+		IsAssistant:   n.isAssistantSession,
+		RuntimeAssist: n.runtimeAssistant,
+
+		ResolveCandidate: runtimeextras.ResolveDesktopCandidate,
+		ResolveCallParams: func(kind, toolName string, args json.RawMessage) any {
+			return runtimeextras.DesktopResolveCallParams(kind, toolName, args)
+		},
+
+		AllowedTool:    isDesktopAllowedTool,
+		DisallowedMsg:  desktopDisallowedToolMsg,
+		OfflineMsg:     desktopCompanionOfflineMsg,
+		UnavailableMsg: desktopSessionUnavailableMsg,
+		LogDecision:    n.logDesktopToolDecision,
+	}
+}
+
 func (n *Node) waitForDesktopLiveOwnership(ctx context.Context, h *runtimeConn, sessionID string) bool {
 	if n == nil || n.runtimes == nil || h == nil || sessionID == "" {
 		return false
 	}
-	if n.runtimes.ownsLive(h, sessionID) {
-		return true
-	}
-	deadline := time.Now().Add(desktopOwnWaitTimeout)
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return n.runtimes.ownsLive(h, sessionID)
-		case <-time.After(5 * time.Millisecond):
-		}
-		if n.runtimes.ownsLive(h, sessionID) {
-			return true
-		}
-	}
-	return n.runtimes.ownsLive(h, sessionID)
+	return agy.DesktopToolWaitOwnership(n.desktopToolDeps(), ctx, desktopToolConn{c: h}, sessionID)
 }
 
 func (n *Node) syncDesktopPublishedSessions(ctx context.Context) {
 	if n == nil || n.peer == nil {
 		return
 	}
-	done := n.publishSessionsSoon()
-	timer := time.NewTimer(desktopPublishTimeout)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-ctx.Done():
-	case <-timer.C:
-	}
+	agy.DesktopToolSyncPublished(n.desktopToolDeps(), ctx)
 }
 
 func (n *Node) confirmDesktopSessionLiveAtGen(ctx context.Context, h *runtimeConn, sid string, gen uint64, wasOwned bool) bool {
-	if !n.waitForDesktopLiveOwnership(ctx, h, sid) || !n.runtimes.ownsLiveAtGen(h, sid, gen) {
+	if n == nil || n.runtimes == nil || h == nil {
 		return false
 	}
-	if !wasOwned {
-		n.syncDesktopPublishedSessions(ctx)
-	}
-	return n.runtimes.ownsLiveAtGen(h, sid, gen)
+	return agy.DesktopToolConfirmLiveAtGen(n.desktopToolDeps(), ctx, desktopToolConn{c: h}, sid, gen, wasOwned)
 }
 
 func (n *Node) verifyDesktopSessionLive(ctx context.Context, h *runtimeConn, sessionID string) (string, bool) {
 	if n == nil || n.runtimes == nil || h == nil || sessionID == "" {
 		return "", false
 	}
-	gen := h.profileGeneration()
-	wasOwned := n.runtimes.ownsLiveAtGen(h, sessionID, gen)
-	if !h.supportsVerifySession() || h.peer == nil {
-		return sessionID, wasOwned
-	}
-	callCtx, cancel := context.WithTimeout(ctx, desktopVerifyTimeout)
-	defer cancel()
-	var reply struct {
-		Active    bool   `json:"active"`
-		SessionID string `json:"session_id"`
-	}
-	if err := h.peer.Call(callCtx, "session.verify", map[string]any{"session_id": sessionID}, &reply); err != nil || !reply.Active || h.profileGeneration() != gen {
-		return "", false
-	}
-	resolved := strings.TrimSpace(reply.SessionID)
-	if resolved == "" {
-		resolved = sessionID
-	}
-	if !n.confirmDesktopSessionLiveAtGen(ctx, h, resolved, gen, wasOwned) {
-		return "", false
-	}
-	return resolved, true
+	return agy.DesktopToolVerifySession(n.desktopToolDeps(), ctx, desktopToolConn{c: h}, sessionID)
 }
 
 func (n *Node) resolveDesktopCall(ctx context.Context, h *runtimeConn, kind, toolName string, args json.RawMessage) (string, uint64, bool) {
 	if n == nil || n.runtimes == nil || h == nil || h.peer == nil || !h.supportsResolveCall() {
 		return "", 0, false
 	}
-	params := runtimeextras.DesktopResolveCallParams(kind, toolName, args)
-	gen := h.profileGeneration()
-	callCtx, cancel := context.WithTimeout(ctx, desktopResolveTimeout)
-	defer cancel()
-	var reply struct {
-		SessionID string `json:"session_id"`
-		Matches   int    `json:"matches"`
-	}
-	if err := h.peer.Call(callCtx, "session.resolve_call", params, &reply); err != nil {
-		return "", 0, false
-	}
-	sid := strings.TrimSpace(reply.SessionID)
-	if reply.Matches != 1 || sid == "" || h.profileGeneration() != gen {
-		return "", 0, false
-	}
-	if !n.confirmDesktopSessionLiveAtGen(ctx, h, sid, gen, n.runtimes.ownsLiveAtGen(h, sid, gen)) {
-		return "", 0, false
-	}
-	return sid, gen, true
+	return agy.DesktopToolResolveCall(n.desktopToolDeps(), ctx, desktopToolConn{c: h}, kind, toolName, args)
 }
 
 // authorizeDesktopCaller checks whether process lineage line belongs to an Antigravity Desktop conversation
 // and, if so, enforces the Desktop allowlist and resolves a verified live session fail-closed.
 func (n *Node) authorizeDesktopCaller(ctx context.Context, line []int, req sockRequest, claimed, transport string) desktopCallAuth {
 	h, runtimeIdx, isDesktop := n.detectAgyDesktopLineage(line)
-	if !isDesktop {
-		return desktopCallAuth{}
+	var conn agy.DesktopToolConn
+	if h != nil {
+		conn = desktopToolConn{c: h}
 	}
-	tool := compat.MCPToolIdentity(req.Name)
-	if tool != "" && !isDesktopAllowedTool(tool) {
-		n.logDesktopToolDecision("", tool, transport, "", "tool_not_allowed")
-		return desktopCallAuth{isDesktop: true, reason: "tool_not_allowed", refusalMsg: desktopDisallowedToolMsg(tool)}
-	}
-	if h == nil {
-		n.logDesktopToolDecision("", tool, transport, "", "companion_offline")
-		return desktopCallAuth{isDesktop: true, reason: "companion_offline", refusalMsg: desktopCompanionOfflineMsg(tool)}
-	}
-
-	sawAnyEnv := false
-	envRaw := ""
-	envSID := ""
-	for i := runtimeIdx - 1; i >= 0; i-- {
-		env := paneEnvOfPID(line[i])
-		if len(env) == 0 {
-			continue
-		}
-		sawAnyEnv = true
-		if raw := strings.TrimSpace(env[agyConversationEnv]); raw != "" {
-			envRaw = raw
-			break
-		}
-		if sid := runtimeEnvSessionID(env); sid != "" {
-			envSID = sid
-			break
-		}
-	}
-
-	candidate, tier, failReason, resolvedGen, resolvedViaCall := runtimeextras.ResolveDesktopCandidate(
-		runtimeIdx, transport, envRaw, envSID, req.MCPConversationID, sawAnyEnv, h.supportsResolveCall(),
-		func(raw string) string { return n.canonicalDesktopSessionCandidate(h, raw) },
-		func(kind string) (string, uint64, bool) {
-			var args json.RawMessage
-			if kind == "mcp" {
-				args = req.Args
-			}
-			return n.resolveDesktopCall(ctx, h, kind, tool, args)
-		},
-	)
-	fail := func(reason string) desktopCallAuth {
-		n.logDesktopToolDecision(candidate, tool, transport, tier, reason)
-		return desktopCallAuth{isDesktop: true, tier: tier, reason: reason, refusalMsg: desktopSessionUnavailableMsg(tool)}
-	}
-	if failReason != "" {
-		return fail(failReason)
-	}
-
-	if candidate == "" {
-		return fail("session_inactive_or_ambiguous")
-	}
-	if claimed != "" && claimed != candidate {
-		return fail("cross_session_spoof")
-	}
-	if n.isAssistantSession(candidate) || n.runtimeAssistant(candidate) {
-		return fail("session_inactive_or_ambiguous")
-	}
-
-	if !resolvedViaCall {
-		verified, ok := n.verifyDesktopSessionLive(ctx, h, candidate)
-		if !ok {
-			return fail("session_inactive_or_ambiguous")
-		}
-		candidate = verified
-		if claimed != "" && claimed != candidate {
-			return fail("cross_session_spoof")
-		}
-	} else if !n.runtimes.ownsLiveAtGen(h, candidate, resolvedGen) {
-		return fail("session_inactive_or_ambiguous")
-	}
-
-	n.logDesktopToolDecision(candidate, tool, transport, tier, "allowed")
+	auth := agy.DesktopToolAuthorize(n.desktopToolDeps(), ctx, agy.DesktopToolLineage{
+		Line:       line,
+		Conn:       conn,
+		RuntimeIdx: runtimeIdx,
+		IsDesktop:  isDesktop,
+	}, agy.DesktopToolRequest{
+		Name:              req.Name,
+		Args:              req.Args,
+		MCPConversationID: req.MCPConversationID,
+	}, claimed, transport)
 	return desktopCallAuth{
-		isDesktop: true,
-		sessionID: candidate,
-		tier:      tier,
-		reason:    "allowed",
+		isDesktop:  auth.IsDesktop,
+		sessionID:  auth.SessionID,
+		tier:       auth.Tier,
+		reason:     auth.Reason,
+		refusalMsg: auth.RefusalMsg,
 	}
 }

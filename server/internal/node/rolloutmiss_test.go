@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 )
 
 // expireRollouts makes the next rollouts call list again as if 5 seconds (recent days) or a minute (older days too)
@@ -21,7 +23,7 @@ func expireRollouts(home string, older bool) {
 	defer c.unlock()
 	c.at = time.Time{}
 	if older {
-		c.olderAt = time.Time{}
+		c.scanner.ExpireOlder()
 	}
 }
 
@@ -371,7 +373,7 @@ func TestRolloutPathMissesOutliveRelisting(t *testing.T) {
 				listings.Load(), wantPerID, wantListings)
 		}
 	}
-	dirs := int64(len(missDirs(codex, now)))
+	dirs := int64(len(codexhistory.MissDirs(codex, now, codexWindow)))
 	none := len(ids) - len(want)
 	list("first look", int64(2*none+len(want)), 0) // no rollout: sessions/, then archived_sessions/; compressed: sessions/
 	list("second look", 0, 0)

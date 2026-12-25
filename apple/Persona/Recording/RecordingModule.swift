@@ -79,6 +79,19 @@ extension RecordingAllowance {
 }
 
 extension RecordingModule {
+    /// What the iPhone should push to the Apple Watch for the hub it follows (#41329).
+    ///
+    /// - Live grant (`RecordingAllowance.on`): push `.allowed`.
+    /// - Awaiting a live hello (`awaitingHello == true`) or holding a remembered grant before a live hello
+    ///   (`RecordingBacklog.remembered`): return `nil` so transient disconnects, cold launches, hub cutovers, and
+    ///   pre-hello WatchConnectivity activation never overwrite the watch's allowance with `"off"`.
+    /// - Authoritative live hello without `module.recording`: push `.off`.
+    nonisolated static func watchAllowance(hub: HubModules, awaitingHello: Bool) -> PhoneRecordingAllowance? {
+        if RecordingAllowance(hub: hub) == .on { return .allowed }
+        if awaitingHello || RecordingBacklog(hub: hub) == .remembered { return nil }
+        return .off
+    }
+
     /// Everything outside the app's pages that draws from the allowance hears the hub's answer (#15214): the Apple
     /// Watch (`tellWatch`), and on the iPhone the Home Screen and Lock Screen widgets (a snapshot write, which reloads
     /// the Record widget when its part changed) and the Control Center control. The recording's Live Activity follows
@@ -87,7 +100,7 @@ extension RecordingModule {
     /// reloaded at the first call of a run and whenever the answer differs from the one last told.
     @MainActor static func tellSurfaces(awaitingHello: Bool = false) {
         #if canImport(WatchConnectivity)
-        tellWatch()
+        tellWatch(awaitingHello: awaitingHello)
         #endif
         #if os(iOS)
         let now = allowance
@@ -128,10 +141,12 @@ extension RecordingModule {
 
 #if canImport(WatchConnectivity)
 extension RecordingModule {
-    /// Tells the Apple Watch what the hub the app follows says now (#15214): after each hello of that hub, when
-    /// another hub is picked, and once the watch session is up. Until hello it is off. Skipped by `WatchSync` when the watch already has the same word.
-    @MainActor static func tellWatch() {
-        WatchSync.shared.pushRecording(allowance.forWatch)
+    /// Tells the Apple Watch what the hub the app follows says now (#15214): after each live hello of that hub, when
+    /// another hub with a live hello is picked, and once the watch session is up after a live hello. Never pushes
+    /// `"off"` while awaiting a live hello (#41329). Skipped by `WatchSync` when the watch already has the same word.
+    @MainActor static func tellWatch(awaitingHello: Bool = false) {
+        guard let next = watchAllowance(hub: ModuleState.shared.registry.hub, awaitingHello: awaitingHello) else { return }
+        WatchSync.shared.pushRecording(next)
         #if os(iOS)
         MinutesRelay.shared.recordingChanged()
         #endif

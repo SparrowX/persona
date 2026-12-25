@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// PluginName is the plugin's name as Claude Code writes it in a prompt's origin.
-const PluginName = "persona"
+// pluginName is the plugin's name as Claude Code writes it in a prompt's origin.
+const pluginName = "persona"
 
 // PluginNeedle is the first words of text: at most 40 runes, to the end of its
 // first line. It is intentionally the plugin bridge's own needle, which does
@@ -24,9 +24,9 @@ func PluginNeedle(text string) string {
 	return string(r)
 }
 
-// PluginLineSeen reports whether l is the Persona plugin's prompt with needle,
+// pluginLineSeen reports whether l is the Persona plugin's prompt with needle,
 // or a queue entry whose text has it.
-func PluginLineSeen(l []byte, needle string) bool {
+func pluginLineSeen(l []byte, needle string) bool {
 	if !bytes.Contains(l, []byte(`"queue-operation"`)) && !bytes.Contains(l, []byte(`"plugin"`)) {
 		return false
 	}
@@ -49,7 +49,7 @@ func PluginLineSeen(l []byte, needle string) bool {
 	switch {
 	case e.Type == "queue-operation":
 		return e.Operation == "enqueue" && strings.Contains(e.Content, needle)
-	case e.Type == "user" && e.Origin != nil && e.Origin.Kind == "plugin" && e.Origin.Name == PluginName && e.Origin.AsUser:
+	case e.Type == "user" && e.Origin != nil && e.Origin.Kind == "plugin" && e.Origin.Name == pluginName && e.Origin.AsUser:
 		var said string
 		_ = json.Unmarshal(e.Message.Content, &said)
 		return strings.Contains(said, needle)
@@ -73,8 +73,8 @@ func PluginSeen(path string, offset int64, needle string) bool {
 	}
 	br := bufio.NewReaderSize(f, 64<<10)
 	for {
-		l, err := Line(br)
-		if PluginLineSeen(l, needle) {
+		l, err := line(br)
+		if pluginLineSeen(l, needle) {
 			return true
 		}
 		if err != nil {

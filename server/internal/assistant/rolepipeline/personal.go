@@ -120,6 +120,9 @@ func Poll(ctx context.Context, ext Connector, p *assistantwire.RolePipeline, now
 	}
 	turn := p.PersonalTurn
 	if turn.SessionKey == "" {
+		if turn.SendPending {
+			return nil
+		}
 		if now.Sub(turn.StartedAt) > 17*time.Minute {
 			return blocked("Unconfirmed personal Agent dispatch; check the conversation before retrying")
 		}

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Unified models: the bridge's shapes are already the right ones, so they are reused, with the public id added.
@@ -25,6 +27,9 @@ type Session struct {
 	AvatarURL     string `json:"-"`
 	HasAvatar     bool   `json:"hasAvatar,omitempty"`
 	AvatarVersion string `json:"avatarVersion,omitempty"`
+	// Bot is set for a source that is an Orca bot, by its source alone (bot_row.go): it is not among the fields an
+	// extension's source fills in.
+	Bot *proto.SessionBot `json:"bot,omitempty"`
 }
 
 type MessagePage struct {

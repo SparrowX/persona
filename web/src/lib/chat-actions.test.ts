@@ -294,6 +294,11 @@ describe("发送失败放回输入框", () => {
     expect(withUnsent("还有一件事", "删除所有测试设备")).toBe("删除所有测试设备\n还有一件事");
     expect(withUnsent("还有一件事", "")).toBe("还有一件事");
   });
+
+  it("overwrites a stored draft that contains only whitespace instead of appending blank lines", () => {
+    expect(withUnsent("   \n\t", "Recovered message")).toBe("Recovered message");
+    expect(withUnsent("\n\n", "Recovered message")).toBe("Recovered message");
+  });
 });
 
 describe("@ workspaces (#5594)", () => {

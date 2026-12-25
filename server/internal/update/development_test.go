@@ -623,3 +623,78 @@ func TestValidBuildNumberMatchesDevicewire(t *testing.T) {
 		}
 	}
 }
+
+func TestDevelopmentRequestExternalQuiescedHookRunsInsideQuiesceWindow(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if runtime.GOOS == "windows" || err != nil {
+		t.Skip("development helper needs Python on Unix")
+	}
+	dir := t.TempDir()
+	tools := t.TempDir()
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for name, source := range map[string]string{
+		"pg_dump":    "import pathlib, sys\npathlib.Path(sys.argv[-1]).write_bytes(b'PGDMP' + bytes(64))\n",
+		"pg_restore": "print('fixture dump inventory')\n",
+	} {
+		if err := os.WriteFile(filepath.Join(tools, name), []byte("#!"+python+"\n"+source), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "hub.json"), []byte(`{"database_url":"fixture-db"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hostBin := filepath.Join(t.TempDir(), "fakenode")
+	if err := os.WriteFile(hostBin, []byte("#!/bin/sh\necho v1.0.0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	legacyDir := filepath.Join(home, "extensions", "tools", "demo", "machine-fakenode")
+	if err := os.MkdirAll(filepath.Join(legacyDir, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hostBin, filepath.Join(legacyDir, "bin", "fakenode")); err != nil {
+		t.Fatal(err)
+	}
+	machineLink := filepath.Join(home, "extensions", "machine-tools", "demo", "fakenode-0123456789ab", "bin", "fakenode")
+	marker := filepath.Join(dir, "writers-quiesced")
+	store := filepath.Join(dir, "snapshots")
+	binary := filepath.Join(dir, "personad")
+	if err := os.WriteFile(binary, []byte("pinned binary"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	hookSawQuiesced := false
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ctx = WithDevelopmentQuiescedHook(ctx, func() {
+		if _, err := os.Stat(marker); err == nil {
+			hookSawQuiesced = true
+		}
+		// Move the external host symlink out of extensions/tools/ into excluded extensions/machine-tools/.
+		_ = os.MkdirAll(filepath.Dir(machineLink), 0755)
+		_ = os.Symlink(hostBin, machineLink)
+		_ = os.RemoveAll(legacyDir)
+	})
+
+	var saved DevelopmentBackup
+	cfg := &DevelopmentConfig{Backup: DevelopmentBackupConfig{
+		Directory: store,
+		Quiesce:   []string{"/bin/sh", "-c", "touch " + marker},
+		Resume:    []string{"/bin/sh", "-c", "rm -f " + marker},
+	}}
+	err = DevelopmentRequest(ctx, cfg, dir, "backup",
+		map[string]any{"runtime": home, "candidate": DevelopmentCandidate{Commit: strings.Repeat("a", 40)},
+			"platform": "linux-amd64", "executables": map[string]string{"personad": binary}},
+		&saved, nil, nil)
+	if err != nil || saved.ID == "" {
+		t.Fatalf("external quiesce backup failed: %v (%+v)", err, saved)
+	}
+	if !hookSawQuiesced {
+		t.Fatal("quiesced hook did not run inside external quiesce window")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("resume hook did not clear marker: %v", err)
+	}
+	assertDevelopmentArchiveMembers(t, filepath.Join(store, saved.ID, "files.tar.gz"),
+		[]string{"root-0", "root-0/extensions", "root-0/extensions/tools", "root-0/extensions/tools/demo", "root-0/hub.json"})
+}

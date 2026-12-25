@@ -84,6 +84,10 @@ import Observation
     /// The tree's live filed sessions, one observable box per direction (`takeFiled`): a filed session's turn redraws
     /// only the rows of its own direction, never the tree's readers (P5).
     @ObservationIgnored private var filed: [String: FiledBox] = [:]
+    /// Which of Persona's conversations each direction lists: what the sidebar's Recent leaves out. Never an Agent, which
+    /// Recent has none of, and set only when one comes or goes: the tree lists the working and the waiting ones, so a
+    /// chat's turn starting or ending draws the sidebar again, as it does anyway, and an Agent's never does (P5).
+    private(set) var filedChats: [String: Set<FiledChat>] = [:]
     /// What this run read of each direction (memory only), so a page opened again while the hub is out of reach still
     /// draws it (as Offline · time). Dropped after this device's writes, which make it stale.
     @ObservationIgnored private var kept: [String: (read: DirectionRead, at: Date)] = [:]
@@ -194,6 +198,7 @@ import Observation
             if b.sessions != ordered { b.sessions = ordered }
         }
         for (id, b) in filed where !seen.contains(id) && !b.sessions.isEmpty { b.sessions = [] }
+        noteFiledChats()
         return Self.stripped(tree)
     }
 
@@ -477,6 +482,30 @@ import Observation
         if !pending.isEmpty { pending = [:] }
         kept = [:]
         for b in filed.values where !b.sessions.isEmpty { b.sessions = [] }
+        noteFiledChats()
+    }
+
+    private func noteFiledChats() {
+        let now = filed.compactMapValues { b -> Set<FiledChat>? in
+            let chats = b.sessions.filter { $0.assistant == true }
+            return chats.isEmpty ? nil : Set(chats.map { FiledChat(machineID: $0.machineID, sessionID: $0.sessionID) })
+        }
+        if filedChats != now { filedChats = now }
+    }
+}
+
+/// Which of Persona's conversations a direction lists, without its state (`DirectionFilings.filedChats`).
+nonisolated struct FiledChat: Hashable, Sendable {
+    var machineID: String
+    var sessionID: String
+
+    /// Whether this is `s`: the same id on its computer, on the one it runs on now, or on the assistant's own, by which
+    /// the hub may name it (the web's `matchesDisplayedPinnedConversation`). On any other computer it is another session.
+    func names(_ s: Session, assistantMachine: String?) -> Bool {
+        guard sessionID == s.sessionID else { return false }
+        if machineID.isEmpty || machineID == s.machineID { return true }
+        if let runs = s.executionMachineID, !runs.isEmpty, machineID == runs { return true }
+        return assistantMachine.map { !$0.isEmpty && $0 == machineID } ?? false
     }
 }
 

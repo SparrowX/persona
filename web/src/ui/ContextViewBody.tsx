@@ -1,7 +1,8 @@
-import { Component, useMemo, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useMemo, type ReactNode } from "react";
 import { readView, type UIView } from "../lib/extension-ui";
 import { isObject } from "../lib/extension-ui-read";
 import { INERT, ViewSections } from "../views/extensions/view-sections-lazy";
+import type { ContextViewDegradeReason } from "./ContextView";
 import { Disclosure } from "./Disclosure";
 
 // Mirror the manager's display-only component boundary. Media and code are projected onto static text, and
@@ -51,25 +52,49 @@ function displayItem(item: Record<string, unknown>): Record<string, unknown> {
   return display;
 }
 
-function readContextView(raw: Record<string, unknown>): UIView | undefined {
+/**
+ * Validates and projects a static ContextView payload as an atomic unit. If any visible section or
+ * visible component is unsupported or dropped during wire decoding, the whole view degrades to its
+ * plain-text fallback rather than rendering a partial broken view.
+ */
+export function readContextView(raw: Record<string, unknown>): UIView | undefined {
   if (!Array.isArray(raw.sections) || !isDisplayData(raw)) return undefined;
+  let invalid = false;
+  let expectedVisibleItems = 0;
   const sections = raw.sections.map((section) => {
-    if (!isObject(section) || !Array.isArray(section.items)) return undefined;
+    if (!isObject(section) || !Array.isArray(section.items)) {
+      invalid = true;
+      return undefined;
+    }
     const { title, footer, visible, items } = section;
     if (visible === false) return undefined;
-    return { title, footer, visible, items: items
+    const allVisibleSupported = items.every((item) => isObject(item) && (item.visible === false || (typeof item.type === "string" && DISPLAY_TYPES.has(item.type))));
+    if (!allVisibleSupported) {
+      invalid = true;
+      return undefined;
+    }
+    const kept = items
       .filter((item): item is Record<string, unknown> => isObject(item) && typeof item.type === "string" && DISPLAY_TYPES.has(item.type) && item.visible !== false)
-      .map(displayItem) };
+      .map(displayItem);
+    expectedVisibleItems += kept.length;
+    return { title, footer, visible, items: kept };
   }).filter(Boolean);
+  if (invalid || expectedVisibleItems === 0) return undefined;
   try {
     const view = readView({ title: raw.title, sections });
-    return view.sections.some((section) => section.items.length) ? view : undefined;
+    const renderedItems = view.sections.reduce((sum, section) => sum + section.items.length, 0);
+    if (renderedItems !== expectedVisibleItems) return undefined;
+    // Avoid duplicating an identical heading when a single-section projection repeats view.title.
+    if (view.title && view.sections.length === 1 && view.sections[0]?.title === view.title) {
+      view.sections[0] = { ...view.sections[0], title: undefined };
+    }
+    return view;
   } catch {
     return undefined;
   }
 }
 
-type BoundaryProps = { fallback: ReactNode; view: UIView; children: ReactNode };
+type BoundaryProps = { fallback: ReactNode; view: UIView; onError?: () => void; children: ReactNode };
 type BoundaryState = { view: UIView; failed: boolean };
 
 /** Some extension visuals defer validation until rendering. Keep any malformed evidence inside its own boundary. */
@@ -84,6 +109,10 @@ class EvidenceBoundary extends Component<BoundaryProps, BoundaryState> {
     return { failed: true };
   }
 
+  componentDidCatch() {
+    this.props.onError?.();
+  }
+
   render() {
     return this.state.failed ? this.props.fallback : this.props.children;
   }
@@ -91,11 +120,27 @@ class EvidenceBoundary extends Component<BoundaryProps, BoundaryState> {
 
 const rejectAction = () => false;
 
-export function ContextViewBody({ raw, fallback, compact }: { raw: Record<string, unknown>; fallback: ReactNode; compact: boolean }) {
+export function ContextViewBody({
+  raw,
+  fallback,
+  compact,
+  onDegrade,
+}: {
+  raw: Record<string, unknown>;
+  fallback: ReactNode;
+  compact: boolean;
+  onDegrade?: (reason: ContextViewDegradeReason | null) => void;
+}) {
   const view = useMemo(() => readContextView(raw), [raw]);
+  useEffect(() => {
+    onDegrade?.(view ? null : "unsupported_component");
+  }, [onDegrade, raw, view]);
+  const handleRenderError = useCallback(() => {
+    onDegrade?.("render_error");
+  }, [onDegrade]);
   if (!view) return fallback;
   const visual = (
-    <EvidenceBoundary fallback={compact ? null : fallback} view={view}>
+    <EvidenceBoundary fallback={compact ? null : fallback} view={view} onError={handleRenderError}>
       <div data-context-view-visual className="min-w-0 rounded-control bg-inset shadow-hairline">
         {view.title && <p className="px-4 pt-2 text-meta font-semibold break-words text-ink">{view.title}</p>}
         <ViewSections view={view} {...INERT} canPress={rejectAction} readOnly locked compact={compact} embedded />

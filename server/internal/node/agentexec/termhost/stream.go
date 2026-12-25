@@ -60,14 +60,9 @@ func NewStream(cancel context.CancelFunc, output *OutputWatch) *Stream {
 	return &Stream{cancel: cancel, output: output}
 }
 
-// NewControlledStream returns a control stream with its initial lease and home size.
-func NewControlledStream(cancel context.CancelFunc, output *OutputWatch, home Size, gap time.Duration) *Stream {
-	return NewLeasedStream(cancel, output, home, gap, Lease)
-}
-
-// NewLeasedStream returns a control stream with an explicit lease length (the node injects its mutable lease var so
+// newLeasedStream returns a control stream with an explicit lease length (the node injects its mutable lease var so
 // tests can shorten it).
-func NewLeasedStream(cancel context.CancelFunc, output *OutputWatch, home Size, gap, leaseFor time.Duration) *Stream {
+func newLeasedStream(cancel context.CancelFunc, output *OutputWatch, home Size, gap, leaseFor time.Duration) *Stream {
 	return &Stream{cancel: cancel, output: output, lease: time.Now(), leaseFor: leaseFor, home: home, gap: gap}
 }
 
@@ -76,13 +71,6 @@ func (s *Stream) CancelFunc() context.CancelFunc { return s.cancel }
 
 // Output returns the optional local output watch.
 func (s *Stream) Output() *OutputWatch { return s.output }
-
-// Gap returns the current pacing gap.
-func (s *Stream) Gap() time.Duration {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.gap
-}
 
 // SetPace updates the pacing interval for the stream and its gate.
 func (s *Stream) SetPace(gap time.Duration) {
@@ -94,8 +82,8 @@ func (s *Stream) SetPace(gap time.Duration) {
 	}
 }
 
-// SetGate attaches the frame gate and applies the stream's current pace to it.
-func (s *Stream) SetGate(gate *FrameGate) {
+// setGate attaches the frame gate and applies the stream's current pace to it.
+func (s *Stream) setGate(gate *FrameGate) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gate = gate
@@ -104,22 +92,15 @@ func (s *Stream) SetGate(gate *FrameGate) {
 	}
 }
 
-// Gate returns the attached frame gate.
-func (s *Stream) Gate() *FrameGate {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.gate
-}
-
-// SetControl records the live control handle.
-func (s *Stream) SetControl(c host.Control) {
+// setControl records the live control handle.
+func (s *Stream) setControl(c host.Control) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ctl = c
 }
 
-// Control renews the lease and returns the control handle.
-func (s *Stream) Control() host.Control {
+// control renews the lease and returns the control handle.
+func (s *Stream) control() host.Control {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lease = time.Now()
@@ -134,8 +115,8 @@ func (s *Stream) Driver() host.Control {
 	return s.ctl
 }
 
-// LeaseOver reports whether the lease ran out.
-func (s *Stream) LeaseOver() bool {
+// leaseOver reports whether the lease ran out.
+func (s *Stream) leaseOver() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return time.Since(s.lease) > s.leaseFor
@@ -148,8 +129,8 @@ func (s *Stream) LeaseAge() time.Duration {
 	return time.Since(s.lease)
 }
 
-// LeaseDuration returns the stream's lease length (for the control-loop ticker).
-func (s *Stream) LeaseDuration() time.Duration {
+// leaseDuration returns the stream's lease length (for the control-loop ticker).
+func (s *Stream) leaseDuration() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.leaseFor
@@ -162,25 +143,17 @@ func (s *Stream) IsLeaving() bool {
 	return s.leaving
 }
 
-// BeginLetGo marks the stream leaving and returns the home size and whether the next control hands it over.
-func (s *Stream) BeginLetGo() (home Size, handover bool) {
+// beginLetGo marks the stream leaving and returns the home size and whether the next control hands it over.
+func (s *Stream) beginLetGo() (home Size, handover bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.leaving = true
 	return s.home, s.handover
 }
 
-// MarkHandover records that a control hands the pane straight to the next one.
-func (s *Stream) MarkHandover(home Size) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.handover = true
-	s.home = home
-}
-
-// TakeHandover captures the live control and home size of a previous drive and marks it handed over. It returns
+// takeHandover captures the live control and home size of a previous drive and marks it handed over. It returns
 // yes only when the previous drive held a control: the next control then skips giving the size back in between.
-func (s *Stream) TakeHandover() (ctl host.Control, home Size, yes bool) {
+func (s *Stream) takeHandover() (ctl host.Control, home Size, yes bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctl = s.ctl
@@ -199,26 +172,9 @@ func (s *Stream) IsFit() bool {
 	return s.fit != nil
 }
 
-// FitPane returns the fitted pane reference, if this is a fit drive.
-func (s *Stream) FitPane() (host.PaneRef, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.fit == nil {
-		return host.PaneRef{}, false
-	}
-	return s.fit.pane, true
-}
-
-// SetFit attaches a fit drive.
-func (s *Stream) SetFit(f *fit) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.fit = f
-}
-
-// LetGo ends the control: at home (host.Releaser) unless it is handed over or herdr already ended it.
-func (s *Stream) LetGo(c host.Control) {
-	home, handover := s.BeginLetGo()
+// letGo ends the control: at home (host.Releaser) unless it is handed over or herdr already ended it.
+func (s *Stream) letGo(c host.Control) {
+	home, handover := s.beginLetGo()
 	select {
 	case <-c.Done(): // taken over, the pane gone: whoever took it owns its size
 		c.Close()
@@ -232,9 +188,9 @@ func (s *Stream) LetGo(c host.Control) {
 	c.Close()
 }
 
-// PaneHome is the size the pane's programs see before a phone takes it (host.Streamer's PaneSize: herdr's is the
+// paneHome is the size the pane's programs see before a phone takes it (host.Streamer's PaneSize: herdr's is the
 // pane's terminal's, not its layout's). Zero when it does not say; letting go is then a plain release.
-func PaneHome(ctx context.Context, h host.Controller, pane host.PaneRef) Size {
+func paneHome(ctx context.Context, h host.Controller, pane host.PaneRef) Size {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if st, ok := h.(host.Streamer); ok {
@@ -245,10 +201,10 @@ func PaneHome(ctx context.Context, h host.Controller, pane host.PaneRef) Size {
 	return Size{}
 }
 
-// GiveBack puts a pane released at a phone's size back to home: a control at home, let go at once (with no herdr
+// giveBack puts a pane released at a phone's size back to home: a control at home, let go at once (with no herdr
 // client attached herdr keeps a released pane's last size; with one it lays the pane out at that client's). A slot
 // someone else holds now is theirs, size and all: nothing is taken over.
-func GiveBack(ctlr host.Controller, pane host.PaneRef, home Size) {
+func giveBack(ctlr host.Controller, pane host.PaneRef, home Size) {
 	if home.cols <= 0 || home.rows <= 0 {
 		return
 	}

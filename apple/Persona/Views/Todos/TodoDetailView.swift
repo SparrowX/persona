@@ -46,7 +46,7 @@ struct TodoDetailView: View {
         // no restores read (UserDefaults, P2): a restore only takes a to-do out of Shelved, never into Just finished; the
         // sessions as they are now, not watched (an action, AllSessionsReadersTests)
         let lookup = TodosLogic.makeSessionLookup(model.sessionsNow)
-        let superseded = TodoTriageLogic.supersededFailedStarts(store.todos, now: .now, views: store.views).contains(todo.id)
+        let superseded = store.supersededFailedStarts(now: .now).contains(todo.id)
         let t = TodoTriageLogic.triage(todo, lookup: lookup, now: .now,
                                        superseded: superseded,
                                        calendar: TodoCalendar.userCalendar, view: store.views[todo.id])

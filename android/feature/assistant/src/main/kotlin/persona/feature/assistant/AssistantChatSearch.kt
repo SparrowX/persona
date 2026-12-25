@@ -57,6 +57,7 @@ internal fun mergeAssistantSearch(local: List<Session>, answer: AssistantSearchA
     for (result in answer.results) {
         if (!seen.add(result.sessionId)) continue
         val session = byId[result.sessionId] ?: sessionFromSearch(result) ?: continue
+        if (session.isSideChat) continue // in no conversation list, a search's included (#40584)
         out.add(FoundChat(session, if (result.titleMatch) null else result.hits.firstOrNull()))
     }
     for (session in local) if (seen.add(session.sessionId)) out.add(FoundChat(session, null))

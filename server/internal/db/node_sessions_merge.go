@@ -111,6 +111,21 @@ func MergeNodeSession(newer *NodeSession, older NodeSession) {
 	}
 	newer.SegmentInputs = mergeSegmentInputs(older.SegmentInputs, newer.SegmentInputs)
 	newer.ContentTaint = newer.ContentTaint.Clone()
+	if newer.BoundaryConstraints.Active() {
+		if norm, err := newer.BoundaryConstraints.Normalize(); err == nil {
+			newer.BoundaryConstraints = norm
+		} else {
+			newer.BoundaryConstraints = newer.BoundaryConstraints.Clone()
+		}
+	} else if older.BoundaryConstraints.Active() {
+		if norm, err := older.BoundaryConstraints.Normalize(); err == nil {
+			newer.BoundaryConstraints = norm
+		} else {
+			newer.BoundaryConstraints = older.BoundaryConstraints.Clone()
+		}
+	} else {
+		newer.BoundaryConstraints = nil
+	}
 }
 
 // firstNonEmpty matches the SQL terms that keep an existing non-empty value and accept the incoming

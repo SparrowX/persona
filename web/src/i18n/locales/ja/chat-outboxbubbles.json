@@ -1,4 +1,5 @@
 {
+  "confirming": "届いたか確認しています",
   "failed": "送信できませんでした：{error}",
   "clear_and_send": "クリアして送信",
   "open_terminal": "ターミナルを開く",
@@ -8,6 +9,7 @@
   "copied": "メッセージをコピーしました",
   "check": "確認",
   "checking": "確認中…",
+  "may_repeat": "再送すると重複することがあります",
   "delete": "削除",
   "deleted": "メッセージを削除しました",
   "undo": "元に戻す",

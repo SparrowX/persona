@@ -128,8 +128,8 @@
     <string name="assistant_open_settings">Settings</string>
     <string name="assistant_pin_conversation">Pin</string>
     <string name="assistant_unpin_conversation">Unpin</string>
-    <string name="assistant_pinned_notice">Pinned</string>
-    <string name="assistant_unpinned_notice">Unpinned</string>
+    <string name="assistant_pinned_notice">Pinned — kept at the top and protected from deletion</string>
+    <string name="assistant_unpinned_notice">Unpinned — can now be deleted</string>
     <string name="assistant_make_leader">Make direction…</string>
     <string name="assistant_make_leader_confirm">Make direction</string>
     <string name="assistant_end_leader">End direction…</string>
@@ -149,6 +149,7 @@
     <string name="assistant_direction_membership_menu">Direction…</string>
     <string name="assistant_direction_membership_title">Direction</string>
     <string name="assistant_direction_assign_standalone">Standalone chat</string>
+    <string name="assistant_direction_unified_hint">Every chat already supports task follow-up, project links, and standing notes. Pin a chat to keep it at the top and protect it from deletion; unpin to allow deletion.</string>
     <string name="assistant_direction_assign_standalone_desc">Keep this chat on its own, neither a direction nor filed under one.</string>
     <string name="assistant_direction_assign_filed">File under a direction</string>
     <string name="assistant_direction_assign_filed_desc">Organizes this chat under an existing direction and prevents auto-archiving.</string>
@@ -224,7 +225,7 @@
     <string name="assistant_settings_target">Assistant</string>
     <string name="assistant_settings_permission">New conversation permissions</string>
     <string name="assistant_settings_permission_hint">Applies to new conversations without an explicit permission choice. Existing conversations keep their permissions.</string>
-    <string name="assistant_settings_permission_default">Default permissions</string>
+    <string name="assistant_settings_permission_default">Ask per request</string>
     <string name="assistant_settings_permission_edits">Auto accept edits</string>
     <string name="assistant_settings_permission_plan">Plan mode</string>
     <string name="assistant_settings_permission_auto">Auto-review</string>
@@ -388,9 +389,9 @@
     <string name="assistant_deleted">Deleted</string>
     <string name="assistant_delete_unavailable">This chat cannot be deleted while it is working or waiting for a response.</string>
     <!-- Conversation knowledge-base project binding -->
-    <string name="assistant_conversation_project_title">Project</string>
-    <string name="assistant_conversation_project_menu">Project…</string>
-    <string name="assistant_conversation_project_explain">Put this chat in a knowledge-base project. New tasks and to-dos from it go into that project.</string>
+    <string name="assistant_conversation_project_title">Project &amp; notes</string>
+    <string name="assistant_conversation_project_menu">Project &amp; notes…</string>
+    <string name="assistant_conversation_project_explain">Optionally put this chat in a knowledge-base project. New tasks and to-dos from it go into that project.</string>
     <string name="assistant_conversation_project_search">Find a project</string>
     <string name="assistant_conversation_project_loading">Loading…</string>
     <string name="assistant_conversation_project_none">No projects found</string>
@@ -400,5 +401,9 @@
     <string name="assistant_conversation_project_saved">Moved to %1$s</string>
     <string name="assistant_conversation_project_cleared">Removed from its project</string>
     <string name="assistant_conversation_project_unsupported">This Persona server does not support conversation projects yet.</string>
+    <string name="assistant_conversation_notes_title">Standing notes</string>
+    <string name="assistant_conversation_notes_explain">Shared only with this chat and the Agents it starts — rules, acceptance criteria, or key terms.</string>
+    <string name="assistant_conversation_notes_save">Save notes</string>
+    <string name="assistant_conversation_notes_saved">Conversation notes saved</string>
     <string name="assistant_open_conversation_failed">Couldn\'t start a new chat.</string>
 </resources>

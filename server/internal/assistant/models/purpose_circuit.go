@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
@@ -677,28 +678,6 @@ func isAPIPurposeID(id string) bool {
 	return false
 }
 
-func isASCIIAlphaNum(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
-}
-
-func containsStatusToken(s, code string) bool {
-	for i := 0; i < len(s); {
-		j := strings.Index(s[i:], code)
-		if j < 0 {
-			return false
-		}
-		start := i + j
-		end := start + len(code)
-		leftOK := start == 0 || !isASCIIAlphaNum(s[start-1])
-		rightOK := end == len(s) || !isASCIIAlphaNum(s[end])
-		if leftOK && rightOK {
-			return true
-		}
-		i = end
-	}
-	return false
-}
-
 func observedCooldownClass(kind assistantwire.PurposeFailureKind, reason string) int {
 	if kind != assistantwire.PurposeFailureUpstream && kind != assistantwire.PurposeFailureRateLimit {
 		return observedCooldownNone
@@ -707,7 +686,7 @@ func observedCooldownClass(kind assistantwire.PurposeFailureKind, reason string)
 	if kind == assistantwire.PurposeFailureUpstream ||
 		strings.Contains(low, "no_account") ||
 		strings.Contains(low, "no eligible upstream account") ||
-		containsStatusToken(low, "529") ||
+		httpstatus.Has(low, "529") ||
 		strings.Contains(low, "overloaded") ||
 		strings.Contains(low, "no capacity") {
 		return observedCooldownImmediate

@@ -738,6 +738,9 @@ func (u *indexUpdate) publish(next *searchSnap, logLen int64) error {
 // changed within indexMergeEvery or once they are a quarter of the index. A merge stops when ctx ends, and the next
 // update does it.
 func (u *indexUpdate) maintain(ctx context.Context, purge bool) error {
+	// The seen/alive bitsets and log membership maps exist only to plan and merge this maintenance pass. Drop them
+	// as soon as it returns rather than keeping them reachable from the update until the whole run ends.
+	defer u.releaseLookState()
 	snap := u.snap
 	total, alive, gone := len(snap.log), len(u.logAlive), 0
 	for i, s := range snap.segs {
@@ -782,6 +785,7 @@ func (u *indexUpdate) maintain(ctx context.Context, purge bool) error {
 	}
 	snap = u.snap
 	inputs := make([]mergeInput, len(snap.segs))
+	defer clear(inputs) // release segment references and keep-bitset closures at the merge boundary
 	for i, s := range snap.segs {
 		inputs[i].seg = s
 		if alive := u.alive[i]; alive != nil {
@@ -811,6 +815,17 @@ func (u *indexUpdate) maintain(ctx context.Context, purge bool) error {
 	u.seen, u.alive = make([]bitset, len(next.segs)), make([]bitset, len(next.segs))
 	u.stats.Dropped, u.stats.Merged = stale, true
 	return u.publish(next, 0)
+}
+
+// releaseLookState clears the per-file bitsets and log maps built by look. They can be large for a whole archive and
+// are not needed after maintenance or by the next update, which builds its own.
+func (u *indexUpdate) releaseLookState() {
+	clear(u.seen)
+	clear(u.alive)
+	u.seen, u.alive = nil, nil
+	clear(u.logSeen)
+	clear(u.logAlive)
+	u.logSeen, u.logAlive = nil, nil
 }
 
 // liveLog is the log's files that are still as their entries say.

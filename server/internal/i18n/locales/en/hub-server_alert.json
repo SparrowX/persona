@@ -1,0 +1,17 @@
+{
+  "db_down": "The server can’t save anything: its database has been down for {for}. New messages and tasks may not be kept. Check the computer that runs the Persona server. Often the disk is full.",
+  "db_still": "The server still can’t save anything: its database has been down for {for}.",
+  "db_back": "The server can save again. Its database was down for {for}.",
+  "db_back_again": "The server can save again.",
+  "disk_low": "The server’s disk is almost full: {free} left of {total}. Free some space. Once it is full, new messages and tasks can’t be saved.",
+  "disk_full": "The server’s disk is about to run out: {free} left. Free some space now, or it will stop saving anything.",
+  "disk_room": "The server’s disk has room again: {free} left.",
+  "db_disk_low": "The disk with the server’s database is almost full: {free} left of {total}. Free some space. Once it is full, new messages and tasks can’t be saved.",
+  "db_disk_full": "The disk with the server’s database is about to run out: {free} left. Free some space now, or it will stop saving anything.",
+  "db_disk_room": "The disk with the server’s database has room again: {free} left.",
+  "minutes_one": "{count} minute",
+  "minutes_other": "{count} minutes",
+  "hours_one": "{count} hour",
+  "hours_other": "{count} hours",
+  "hours_minutes": "{h} h {m} min"
+}

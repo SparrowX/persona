@@ -126,8 +126,8 @@ func (s *Service) models() *models.Component {
 		SwitchAllConversation: func(ctx context.Context, machine, sid string) (string, assistantwire.ModelConversationRole, string) {
 			return switchAllConversation(s, ctx, machine, sid)
 		},
-		DirectionLeads:           func(ctx context.Context) []string { return directionLeads(s, ctx) },
-		IsDirectionLead:          s.isLeader,
+		DirectionLeads:  func(ctx context.Context) []string { return directionLeads(s, ctx) },
+		IsDirectionLead: s.isLeader, DirectionPinPick: s.leadPinPick,
 		FollowAcrossAgents:       s.followHandoffOn,
 		HistoryTimeout:           func() time.Duration { return historyTimeout },
 		TaskStartTimeout:         func() time.Duration { return taskStartTimeout },

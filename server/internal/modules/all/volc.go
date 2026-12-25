@@ -25,5 +25,6 @@ func init() {
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module: volc.ExtensionID, Subcommand: volc.ExtensionID, Summary: "Run the Volcengine speech extension",
 		Manifest: volc.Manifest, Locales: volc.Locales, Run: volc.Run,
+		AutoHandoff: true,
 	})
 }

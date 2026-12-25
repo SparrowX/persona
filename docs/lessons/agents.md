@@ -993,6 +993,11 @@ may legitimately repeat an earlier answer, so retirement follows the landed stre
 - Codex image generation (`scripts/assets/make_persona.py generate`): `codex exec`'s built-in `image_gen` can create transparent PNGs using Codex's own ChatGPT login,
   but its HTTP client doesn't accept `socks5h://` proxies (chat requests do); use an HTTP CONNECT proxy. `-i` takes multiple values, prompts come from stdin; ChatGPT login supports only some models.
   If generation hangs (over ten minutes per image, all parallel work stopped), measure proxy tunnel throughput before blaming rate limits: on 2026-10-31 the hub machine's outbound bandwidth was only 11 KB/s; opening `ssh -D` on a faster internet machine produced four avatars in 6 minutes (`docs/apple/persona.md`).
+- Orca chat reads (#41291). A successful `agentSession.acknowledgeAttention` retires notifications but leaves conversation
+  marks unchanged on 1.4.322. Check `agentActivity.marks` even after an unchanged worktree snapshot. Compare a read
+  with the start of the completed state. A title edit can move `updatedAt` long after the result was read.
+  Include the receipt target and manual unread flag in the node's list key (#41376). Both can change while the
+  session stays `done` at the same revision. A bridge push alone then leaves the manager with a stale receipt target.
 - Orca host (`docs/integrations/orca.md` ("Orca source")): `terminal.send`'s `client` requires `id`; providing only `type` returns `invalid_argument` on every send
   (the first version did this; fake runtime didn't validate parameters, so all tests passed; `orcarttest` now validates Orca's schema). If Orca can't recognize the foreground Agent, it types the "prompt" straight into
   the shell and presses Enter; `accepted:false` exists only with `requireAgentStatus`. Before sending, verify the Agent is foreground using the process table + `terminal.agentStatus`;
@@ -1004,6 +1009,12 @@ may legitimately repeat an earlier answer, so retirement follows the landed stre
   An Orca pane key is not a terminal's identity (#5547): a terminal made in a worktree Orca's window is not showing is not adopted by the UI, and about 2 s after `terminal.create` it turns `orphaned` with `tabId` / `leafId` rewritten to `pty:<worktreeId>@@…`, the same handle and incarnation. Starts from a directory in no worktree went to the first worktree listed, so the node lost the pane it had just typed into: `Run` said "replaced", the readiness wait said "is the machine busy?" for 3 minutes while claude had started in 2 s, and the empty tab was never closed. Fall back to the active worktree, and find a terminal the host made by handle + incarnation under the key creation gave (`orcaHost.made`); the opposite case, a new handle under the same key (#972), stays refused. `orcarttest.Fake.Orphan` reproduces it.
   Claude with background tasks (#5463): Orca's `terminal.agentStatus` says `isRunningAgent: false` while Claude Code has background Bash tasks, though its input box takes text; requiring it refused every send to such a session with nothing logged. The process scan is the foreground gate. A `tmux new-session -d` an agent runs inherits the pane's `ORCA_PANE_KEY`, and each process in it is "in front" of tmux's own pty: a `claude -p` worker with a lower pid took the pane and its manager dropped to interrupted. Without Orca's check, "in front" must mean in front of the pane's own pty: a candidate whose pty owner (first ancestor on another terminal) carries the same pane key is nested (tmux, zellij, script…) and not the pane's. Not by `TMUX=`: Orca's agent teams set it in a real pane. A refusal and a pane changing sessions are logged since.
   A pane variable is not ownership (2026-11-08): a claude whose environment carried `ORCA_PANE_KEY` was skipped as "its engine lists it" even on a node that did not enable Orca, or when the macOS scan missed it, so every running claude in Orca's terminals showed as offline. The outside-claude list now defers to an engine only when an engine in use lists that pane with a claude in it.
+  A fake runtime that writes what the reader expects tests nothing (#41189): the fake put an Orca chat's tool calls inside messages, as the reader looked for them, while every Orca since 1.4.277 writes each as a journal row of its own. The tests passed and no Codex chat ever showed a command. Compare a fake with the live one's shapes: `orcarttest.Journal` now keeps Orca's rules, and asking live chats read-only found one more it had missed (a cursor past the journal's end is refused).
+  A record that writes a line again where it stands needs two more rules (#41189), which a test that opens the chat after every step of a turn found at once. An item that may come again stays out of a fold: every app drops a fold when one of its steps comes again, with all the others (a thought Orca was still writing did that). And a catch-up brings only lines the app has the place of: it takes one from before for the start of what it loaded, and the next older page leaves out what lies between.
+  Pushing what a poll finds has traps a page read now and then hides (#41424). An id made from a row's place is only as steady as the place: Orca moves the row of a message when the agent gets it, so a quick poll showed
+  every message twice; watch a real record at full speed before trusting its ids. A row may also come to show less: half of the line that asks for a page is words, the whole line is the page, and apps that merge by id kept both
+  until the id was taken back. Two rules that are right alone can be wrong together: "leave out what was sent already" took a step out of an exchange that was sent whole
+  so that an app could give up its fold for the steps. The random test found that after 6,378 runs and not in the usual 100, so give a new property thousands of runs once before believing it.
   An agent Orca finds installed is not a chat it can open (#17684): on a fresh Orca 1.4.277 `preflight.installedAgents` named Claude Code and Codex, yet `agent.launch` refused both chats (`agent_launch_surface_unavailable`, "its chat runtime isn't installed on this host"), while `agentSession.create` took the chat and it failed at its first turn ("Claude wasn't found on the computer running this chat"). Orca resolves a chat's program apart from the installed-agent scan (its own runtime under its data folder, or the CLI where it launches chats), and reports the result only on streaming methods the local socket refuses (`agentSession.subscribeAvailability`); `agentSession.agents`' `managedRuntime` reads the same before and after the install. Learn it from the launch refusal and stop offering that chat; never retry through `agentSession.create`. An isolated runtime (empty HOME) reproduces it, and `managedRuntime.install {agent: "claude"}` there (a 400 MB download) makes the launch succeed.
 - Launchers (`docs/integrations/launchers.md`, 2026-11-01): discovery once only read `_claude_launchers` helper output; a machine with all aliases in `~/.zshrc` (41 for one user)
   listed only `claude`. Let zsh tokenize aliases (`${(@Q)${(z)value}}`), not Go quote parsing. Aliases defined by a script in `zsh -c` don't expand within that
@@ -1381,6 +1392,8 @@ status would miss real local servers.
 - **The model service returns 200 with empty content, and the turn ends silently** (measured 2026-11-05, one gateway upstream account): the transcript contains no assistant item and no `isApiErrorMessage`, error, or `stop_reason`;
   Claude Code inserts an `isMeta` "[Your previous response had no visible output. Please continue…]" and retries once; another empty response ends the turn without terminal error, so there is no `turn_error`.
   Tasks once wrote "completed" receipts, sent done notifications, and auto-closed (#2349). Now inspect the turn's items: no reply, tool call, or image counts as interrupted.
+  A turn that did work first and then ended the same way is no failure to that rule, and the page says only "No response returned". Its reason is in the node's `turn_end_without_text` line
+  (`docs/server/server.md` ("A turn that ended without a reply")): start there, not in the transcript.
   A verdict that only reaches the receipt is not enough: the Agent's row still said done, so the task read "done, not seen" on every client, in the snapshot and in `agents_list` (#10187). Everything that counts a task interrupted keys on the row's `turn_error`, so the hub puts its own verdict there (`turn_error_kind` `no_output` / `stopped`, `silent_turns.go`) and keeps Session Triage from treating it as a model error.
   Persona's own Stop (`stopReporting`'s Esc to a task Agent mid first request) can end a turn with no output and no "[Request interrupted by user]" line, so the transcript alone reads it as a model failure; the hub notes the agents it interrupts and calls such a turn stopped.
 - **Codex writes no reply when interrupted by the model service** (measured 2026-11-05, Codex 0.166, fake service returning 503): rollout has only this turn's `task_complete`, with `last_agent_message`
@@ -1695,6 +1708,31 @@ Recorded screens: `server/internal/screen/testdata/claude-2.1.318-rewind-*`; par
 - Clear input: single-line uses `ctrl+k ctrl+u` (no notice); multiline needs one `ctrl+c`, which shows `Press Ctrl-C again to exit` below. Press once only, and only after confirming the box holds that message.
 - Tests: `claudeSim` in `node/rewind_sim_test.go` renders the recorded screens, and `TestClaudeSimMatchesRecordedScreens` compares each row, so flow tests use actual screen appearances. Its restore gate can hold the prompt back after the panel closes, making the late-restore race deterministic instead of relying on a sleep.
   Live testing runs only in a disposable session (`go test -tags herdrlive -run TestLiveRewind`, `PERSONA_LIVE_PANE` / `PERSONA_LIVE_PROMPT`), with an isolated herdr server and a fresh directory, never the agent's working herdr or a real conversation.
+
+## Where print mode can resume (2026-12-24, #40310, 2.1.353)
+
+Measured with the CLI against a local stand-in for the model API that logs each request, so what the model gets is known, not guessed.
+
+- `--resume-session-at <uuid>` takes any line of the latest chain after the last compaction: a reply, a tool result, the user's message, an
+  attachment. A line before the last `compact_boundary` exits with `No message found with message.uuid of: …`, in a small file too.
+- **A model message is several lines** (thinking, text, each tool call), with one `message.id`. Resumed at its text, before its calls, the
+  model gets the text alone. The next plain `--resume` then joins the message's lines by that id again, and **the calls and their results
+  that were gone back over are in the context again**. Cut only where a model message starts (`transcript/rewind_point.go`).
+- Resumed at a tool call without its result, the CLI adds `[Tool result missing due to internal error]` itself.
+- **A refused turn** is, in order: the user line, `system/informational`, an `isMeta` user line asking the model to go on once,
+  `system/model_refusal_no_fallback`, and a `<synthetic>` reply with `stop_reason: "refusal"`. The session row is then `done` with
+  `turn_error` and no kind: nothing about it is busy. The CLI leaves the refused message out of the next request by itself, but when the
+  cause is an earlier turn every later one is refused, and only going back before the cause helps.
+- **A refusal with words** is written under the model's own name with `stop_reason: "refusal"`, once before and once after that `isMeta` line; the
+  `<synthetic>` line follows. Telling a refusal by `<synthetic>` alone missed it, and the refused message stayed in the context.
+- Pruning a refused turn off the file (`PruneClaudeRefusalFile`) must not run while a rewind waits for its next message: the line to resume at
+  may be inside that turn, and without it every send fails.
+- A cut in the middle of a turn, or before a message the owner did not type, cannot be read off the file later: the tree rule needs two of the
+  user's messages under one parent. The node remembers those cuts (`rewind_cuts`).
+- Messages Claude Code holds in its queue die with the process. `cancel_async_message` before the stop says for each whether it had started.
+  "Not cancelled" is no reason to drop it: the stop cuts it off right after.
+- A message sent over stream-json keeps its `uuid` as its line's uuid. One taken into a running turn is no user line but an `attachment` of type
+  `queued_command` with a uuid of its own and the sent one in `source_uuid`.
 
 ## Paseo's rewind of a Claude Code agent forks its session (2026-11-12, #6293, Paseo 0.14)
 

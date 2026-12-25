@@ -6,6 +6,7 @@
 // since the page opened) after its own, by computer, in the sidebar's row order (lib/agent-row-order.ts); Persona's chats
 // past Recent's count last, as All chats orders them. A search only leaves out what does not match, never moves a row,
 // and also finds ended Agents. Built from the sessions this page already holds; nothing is fetched. No DOM here.
+import { sessionRowKey } from "./child-sessions";
 import { sessionCan, activityOf } from "./format";
 import { agentLabel, displayTitle, folderName } from "./mentions";
 import type { SidebarGroupOrder } from "./sidebar-order";
@@ -27,12 +28,14 @@ export interface TargetBlock {
 
 /** `<machine>/<session>`. */
 export const keyOf = (s: Pick<Session, "machine_id" | "session_id">) => `${s.machine_id}/${s.session_id}`;
+/** A session's canonical identity for matching and row keys: `machine/session`, or a JSON tuple when either contains `/`. */
+export const orderKey = (s: Pick<Session, "machine_id" | "session_id">) => sessionRowKey(s.machine_id, s.session_id, "");
 
-/** Whether `s` can take a forward from the chat `from`: another chat that takes messages; an Agent on an online computer,
- *  live or (`ended`) one the send resumes; never Health's conversations or an archived chat. This page holds one hub
- *  (linked hubs' computers are its own), so every chat it has is on the same hub. */
+/** Whether `s` can take a forward from the chat `from` (its canonical `orderKey`): another chat that takes messages; an
+ *  Agent on an online computer, live or (`ended`) one the send resumes; never Health's conversations or an archived
+ *  chat. This page holds one hub (linked hubs' computers are its own), so every chat it has is on the same hub. */
 export function takesForward(s: Session, from: string, ended: boolean, online: (mid: string) => boolean): boolean {
-  if (keyOf(s) === from || !sessionCan(s, "send") || s.space === "health" || s.archived) return false;
+  if (orderKey(s) === from || !sessionCan(s, "send") || s.space === "health" || s.archived) return false;
   if (s.assistant) return true;
   return online(s.machine_id) && (ended || activityOf(s) !== "offline");
 }
@@ -54,7 +57,7 @@ const latest = (a: Session, b: Session) => (b.updated_at ?? "").localeCompare(a.
 /** The blocks for `query`. `persona`: the sidebar's Persona groups (a folded one's chats included) and the chats it does
  *  not show, in All chats' order; `agents`: what its Agents block draws (null: nothing since the page opened);
  *  `machines`: the computers in the sidebar's order with their names; `rowOrder`: its rows' order (agentRowOrder);
- *  `main`: the main conversation's key, which has its own row above the lists. */
+ *  `from` and `main` are canonical `orderKey` values; `main` has its own row above the lists. */
 export function forwardBlocks(o: {
   all: readonly Session[];
   from: string;
@@ -76,7 +79,7 @@ export function forwardBlocks(o: {
   const searching = terms.length > 0;
   // one row per chat: the page may hold a chat both as a list row and as a chat's details
   const byKey = new Map<string, Session>();
-  for (const s of o.all) if (!byKey.has(keyOf(s))) byKey.set(keyOf(s), s);
+  for (const s of o.all) if (!byKey.has(orderKey(s))) byKey.set(orderKey(s), s);
   const matches = (s: Session) => {
     if (!searching) return true;
     const hay = [targetTitle(s, o.conversationTitle), targetDetail(s, s.assistant ? undefined : name(s.machine_id))].join(" ").toLowerCase();
@@ -86,8 +89,8 @@ export function forwardBlocks(o: {
   // the chats of `list` that take the forward and match, each once (in the first place the sidebar has it)
   const take = (list: readonly Session[]) =>
     list.flatMap((x) => {
-      const s = byKey.get(keyOf(x)) ?? x;
-      const k = keyOf(s);
+      const s = byKey.get(orderKey(x)) ?? x;
+      const k = orderKey(s);
       if (placed.has(k) || k === o.main || !takesForward(s, o.from, searching, o.online) || !matches(s)) return [];
       placed.add(k);
       return [s];
@@ -102,8 +105,8 @@ export function forwardBlocks(o: {
   const byComputer = filled(computers.map((mid) => ({ id: `machine:${mid}`, title: name(mid), sessions: rest.filter((s) => s.machine_id === mid) })));
   // the hub's finds matched already: they are not matched again against the row's shorter text
   const others = !searching ? [] : (o.found ?? []).flatMap((x) => {
-    const s = byKey.get(keyOf(x)) ?? x;
-    const k = keyOf(s);
+    const s = byKey.get(orderKey(x)) ?? x;
+    const k = orderKey(s);
     if (s.assistant || placed.has(k) || k === o.main || !takesForward(s, o.from, true, o.online)) return [];
     placed.add(k);
     return [s];

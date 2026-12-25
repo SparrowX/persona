@@ -1268,9 +1268,10 @@ def compare(base, head):
 
 
 def check(change, config, discover=(), owners=None, catalog=None, *, exact=True, extended=False, moves=None,
-          canon=None):
+          canon=None, retired_paths=()):
     """Read just the two reachable graphs. A child-only edit can affect an unchanged host."""
     touched = set(change.touched)
+    retired_paths = set(retired_paths)
     if not discover and not any(caller_path(path) or path.endswith(".ts") for path in touched):
         return []
 
@@ -1279,9 +1280,12 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
     moves = moves or {}
     reverse = {new: old for old, new in moves.items()}
     moved, aliases = (reverse, moves) if extended else (moves, reverse)
-    callers = touched - aliases.keys()
+    # A source whose deletion is verified by the candidate retirement ledger is not host-checked
+    # against the base catalog: the base catalog still pins its slots until the same change removes them.
+    callers = (touched - aliases.keys()) - retired_paths
 
     def read(paths, merged=False):
+        paths = [path for path in paths if path not in retired_paths]
         actual = {moved.get(p, p) if merged != extended else p: p for p in paths}
         updated = touched.intersection(actual) if merged else set()
         blobs = change.repo.blobs(change.base, [path for path in actual if path not in updated])

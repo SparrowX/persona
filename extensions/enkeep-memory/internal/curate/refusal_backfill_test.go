@@ -1052,7 +1052,7 @@ func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 		}
 		b := c.builder(dayDelta, []string{"Synth Owner"})
 		emptySnap := ""
-		reqSnap, _ := c.digestRequestWithLexiconAndLedger(b, uDelta, dLeaf, []string{"Synth Owner"}, nil, nil, &emptySnap)
+		reqSnap, _ := c.digestRequestWithLexiconAndLedger(b, uDelta, dLeaf, []string{"Synth Owner"}, nil, nil, &emptySnap, "")
 		reqLive, _ := c.digestRequestWithLexicon(b, uDelta, dLeaf, []string{"Synth Owner"}, nil, nil)
 		if !strings.Contains(reqLive.User, `"ledger_digest"`) {
 			t.Fatal("expected un-snapshotted request for 13..16 to include ledger_digest after 1..8 replay")

@@ -509,6 +509,51 @@ A key bought for one computer (an isolated container the assistant runs on) shou
 - iOS / Mac: Settings › Model Providers › a provider › Computers (`apple/Persona/Views/Settings/ProviderComputersPage.swift`, the form and what a save sends in `apple/Persona/Views/Settings/ProviderScopeForm.swift`), a row next to Proxy in the wizard's Advanced, on the preset key step and in the older form; the detail page says the scope and how many computers have a key of their own, and the list groups by harness when there is more than one. Demo Mode takes scopes too. `-openProviderComputers all|selected|none|legacy|keys|api` opens a made-up provider's page on the hub's computers (`new` with `-openProviderWizard models`); `via` opens an API connection that sends through the first computer at Connect (Send Through, `docs/assistant/model-config.md` "Sending through a computer").
 - Android: Settings › Model providers › a provider › Edit, or its “Computers” row (`android/feature/settings/src/main/kotlin/persona/feature/settings/ProviderEditScreens.kt`, the form in `ProviderScopeState.kt`); a new provider's “Computers” is under “Advanced” (“More options” on the key step). Grouped by harness in the list.
 
+## This computer's CLI (local launchers, #4406)
+
+Some launchers are a script or binary of the owner's that signs in and reaches its gateway by itself, and that the probe below cannot read (it execs claude by path, say). Its owner can register it as **the computer's own CLI** (`local: true`): Persona runs the program and leaves the rest to it. Only the registration says so: no launcher is recognized by its name, and one that is neither registered nor recognized is refused as before.
+
+**What is registered** (`POST` / `PUT /api/v1/launchers`, `server/internal/assistant/models/models_launchers_local.go`):
+
+| Field | Meaning |
+| --- | --- |
+| `name` | The launcher's name. It may be that of a launcher in a computer's shell rc file or on its PATH, which it then stands in for on the computers in scope; not one already stored, reserved, or a runtime's |
+| `program` | The file to run: a name on PATH, an absolute path or a `~/` path; `""` is `claude`. Never a shell function or alias, and not a command line |
+| `args`, `env`, `model`, `display_name` | Optional. `args` start with `-`; `model` is passed as `--model` when neither the session nor `args` name one; `env` is added to the shell's environment |
+| `share`, `scope_machines` | Required on a new one: `all`, or `selected` with computers |
+| `agent` | Claude Code only |
+
+A gateway or credential field (`base_url`, `api_key`, key references, `headers`, `auth` other than the default, proxies, per-computer addresses or keys, `via_machine`, `preset`) is refused, as is `own_service: skip`, and `local` cannot be changed later. A `PUT` without `local` or `program`, from an app that does not know them, keeps both.
+
+**On the web** (Settings › Model providers, `web/src/views/settings/ProviderLocal.tsx`, `web/src/lib/local-launcher.ts`): **Add provider › This computer's CLI** asks only for the fields above, and the computers have no default. A Claude Code launcher found in an rc file or on PATH also offers **Register as local launcher**, which keeps its name and computers and starts the program as that name; one from an rc file is likely a shell function, so the form says by the program field that it has to be a file. A registration's page has no quota or gateway rows; **Test** runs on the online computers in its scope, and a computer whose node is too old is asked to update Persona. The page asks for the list with `?same_name=1` (below), so it has both launchers of one name, and the computer's own offers no hide there.
+
+**Where it applies.** Only on the computers in its scope: elsewhere the name is that computer's own launcher, as if nothing were stored, so one name can stand for two launchers (`?machine=` on `GET /api/v1/launchers/{name}` picks). `GET /api/v1/launchers` and model configuration’s `providers` show such a name once, as the registration: apps key a launcher by its name and hide it by deleting that name, which would remove the registration. The list shows both only when asked (`?same_name=1`). A computer's node must announce `local_launchers_v1`; one that is connected and does not is refused with `node_outdated` (update Persona there), never started as a gateway launcher and never replaced by another launcher. An offline computer is asked again once it is back.
+
+**How it runs** (`node/managed.go` `Launch`, `node/assistant_start.go`): `personad launch <name>` finds the program on the start's PATH and execs it in the shell's environment plus `env`. Persona writes no gateway, key or model tiers and no managed settings file (its `--settings`, when it passes one, holds its own hooks and switches, merged with the `--settings` in `args`), does not rewrite model aliases, keeps the shell's proxies, and never puts the cache proxy in between. A resume passes `--model` only when the registration names one, so what the script chooses stands. On a computer with a registration, a call that runs a launcher waits after a (re)connect until the node has been sent it, so a restarting node does not run the shell launcher of the same name; other computers do not wait. The program has to pass every argument it is given on to Claude Code unchanged, as what keeps a visitor's session apart from the owner's is among them. Editing the script needs no new registration. A conversation started on the same name before it was registered resumes where its record is, and switching between launchers treats a local one as a shell launcher.
+
+**A script with its own `--settings`.** Claude Code reads only the last `--settings`, and Persona cannot see the one a script passes, so Persona's replaces it, with whatever gateway or key it holds, whenever Persona passes one:
+
+- the main chat, on every start;
+- an Agent in a terminal (and herdr's resume of it) when Claude Code cannot load hooks as a plugin (too old, or its version unknown), in fast mode, for a task with a Space workspace, and for a guest or visitor;
+- “Test”, the sign-in check, the model list and background model runs on the launcher.
+
+Have such a script set environment variables instead, or register the file in `args` (`--settings=<file>`), which Persona merges with its own.
+
+**What a start checks**, since only running the program tells what it is:
+
+| Case | Result |
+| --- | --- |
+| The program is missing or cannot be run | `launcher_missing`, naming the launcher and the program |
+| It is not Claude Code, or does not pass its arguments on | Before the main chat's first message the node sends `initialize` and waits 30 seconds; without an answer it stops the process group and sends nothing |
+| Its script sets `CLAUDE_CONFIG_DIR` over the chosen one | A new conversation's first turn ends with an error naming the chosen directory; a resume fails in Claude Code's own words |
+| Its script sets a `--model` of its own | “Test” names the selected (else registered) model and fails with the model that answered; an alias such as `opus` answered by a model that is not Claude's passes only when the run used none of Claude's |
+
+Persona never upgrades its CLI and never sends a repair agent to it (the health check only reports), and it has no quota, model discovery or connection test against a gateway. A script that does something before claude does it on every start, and Persona cannot undo that.
+
+**An MCP allowlist** whose servers are defined at user level needs `CLAUDE_CONFIG_DIR` (an absolute path) in `env`: Persona cannot tell which config directory the script uses, and without it reads no user-level definitions. Claude Code then reads `.claude.json` inside that directory, so the definitions have to be there.
+
+A manager from before local launchers would treat the record as a gateway launcher: delete local registrations before going back to one.
+
 ## Parameters on the launcher page (`node/launcherprobe.go`)
 
 Reading only the text of a ~/.zshrc function cannot reveal what helpers such as `_claude_proxy URL TOKEN MODEL WINDOW` or local variables ultimately set. node therefore actually runs the launcher in a
@@ -541,8 +586,22 @@ form and by name: an inline `--settings '{…}'` is shown as `{…}`, a header v
 
 A function or alias may forward to the file of its own name (`function mycc { command mycc "$@"; }`). On macOS and Linux the `command` stub reports that file
 with the arguments and environment it was given instead of running it (#40403). The file is read as above, with those arguments in place of `"$@"` (none, if
-the function passed none) and the script's own values over the function's environment. A file the node cannot read is still "not seen". `command` runs any
-other name as usual, since a launcher may need it first (a token). Another name, an absolute path or `exec` is not intercepted.
+the function passed none) and the script's own values over the function's environment. A file the node cannot read is still
+"not seen".
+
+The file, and the helper it `exec`s, are read statement by statement up to the command that starts the agent, for what they take out of that environment:
+`unset`, and `env -u`, `env -i` or `exec -c` on the agent's command or on the `exec` that hands over to the helper. Such a variable is not shown from the
+function, and is listed as unset when the shell had it, unless a later assignment or `export` with a value brings it back. Only what certainly runs is listed:
+a variable taken out in a branch, after `&&` or `||`, in a subshell or a pipeline is left out and marks the environment as not fully known, and a sourced file
+or `eval` leaves nothing listed, since a variable listed as unset makes callers read the default config directory. Assigning a variable the file was handed a
+value the parsers do not read (without `export`, `declare`, `+=`) keeps the value shown and marks the environment as not fully known; what `read`,
+`printf -v` or a `for` loop's variable changes is not seen. Nothing is read past a construct the parser does not follow.
+
+`command -p`, `command --` and `command command`, and `env`, are read the same way, for the launcher's own name, the agents and `env`; `command -v` and `-V`
+are the shell's own lookups. With `-p` the file is looked for on the system's default path, and if there is none the call fails instead of reaching the
+builtin. `command` runs any other name as usual, since a launcher may need it first (a token). When the launcher captures the output of a call of its own
+name (`x=$(command mycc url)`, a pipe), the file is neither run nor reported and the call fails: a report carries the shell's environment, keys included, and
+would end up in the launcher's variables. Another name, an absolute path, `exec` or `builtin command` is not intercepted.
 
 **Launchers that cannot be intercepted** (#1489): If a function calls another script that then `exec …/claude` by absolute path, stub functions cannot replace it, and the probe does not observe the Agent starting.
 - The page says “This launcher's gateway and model could not be detected… It still works normally,” rather than treating it as broken.
@@ -573,9 +632,9 @@ Persona-managed entries swipe to “Delete,” removing the stored key too, with
 | API | Purpose |
 | --- | --- |
 | `GET /api/v1/launchers` | All entries plus the built-in `claude`; a last-seen snapshot answers at once while one background refresh runs (the first-ever list synchronizes, at most 10 seconds per computer); `sync` is each computer's latest known sync state |
-| `GET /api/v1/launchers/{name}` | One entry; ~/.zshrc entries include `definitions` (redacted functions per computer) and `details` (parameters from running once) |
-| `POST /api/v1/launchers/{name}/check?machine=` | Test availability |
-| `POST /api/v1/launchers` | Add `{name, base_url, model, small_model?, subagent_model?, custom_model?, custom_model_name?, custom_model_description?, args?, api_key, api_key_reference?, auth?, preset?, display_name?, assign?, share?, scope_machines?, delivery?, own_service?, machine_keys?, machine_key_references?, remote_base_url?, machine_base_urls?}` (scope fields: “Device scope and on-demand delivery”; a key that is a reference to a provider extension's secret, such as `op://…`: `docs/extensions/secret-providers.md` “Launcher keys”); `auth` is `api_key` (default) or `bearer`. With `preset`, missing values are filled from the preset, and `name` may be empty (see “Built-in presets” and “Adding from extensions” below); without `preset`, `name` may be empty too when the hub lists `launcher_auto_name`: the hub makes the ID from `display_name` or the host (“Display names” below); with `assign`, returns `{launcher, assigned, kept}` |
+| `GET /api/v1/launchers/{name}?machine=` | One entry; ~/.zshrc entries include `definitions` (redacted functions per computer) and `details` (parameters from running once). With `machine`, a local launcher not registered there gives way to that computer's own entry of the name (“This computer's CLI”) |
+| `POST /api/v1/launchers/{name}/check?machine=` | Test availability. Without `machine`, on the hub’s assistant computer; a local launcher not registered there is tested on the first online computer it is registered for (400 when there is none) |
+| `POST /api/v1/launchers` | Add `{name, base_url, model, small_model?, subagent_model?, custom_model?, custom_model_name?, custom_model_description?, args?, api_key, api_key_reference?, auth?, preset?, display_name?, assign?, share?, scope_machines?, delivery?, own_service?, machine_keys?, machine_key_references?, remote_base_url?, machine_base_urls?, local?, program?}` (`local` and `program`: “This computer's CLI”; scope fields: “Device scope and on-demand delivery”; a key that is a reference to a provider extension's secret, such as `op://…`: `docs/extensions/secret-providers.md` “Launcher keys”); `auth` is `api_key` (default) or `bearer`. With `preset`, missing values are filled from the preset, and `name` may be empty (see “Built-in presets” and “Adding from extensions” below); without `preset`, `name` may be empty too when the hub lists `launcher_auto_name`: the hub makes the ID from `display_name` or the host (“Display names” below); with `assign`, returns `{launcher, assigned, kept}` |
 | `GET /api/v1/launchers/presets` | Provider presets: built-ins (`plugin: "builtin"`) plus extensions (`docs/extensions/extensions.md`, “Model providers”), sorted by request language. Old hubs return 404; the app treats this as none |
 | `PUT /api/v1/launchers/{name}` | Edit (`api_key` / `api_key_reference` unchanged if omitted; either replaces the other); Persona-managed only. Fields under “Provider model and gateway parameters” below retain their old values if omitted; so do `display_name` (`""` clears it) and the scope fields (“Device scope and on-demand delivery”). The rest is the provider as `POST` takes it and is sent in full: `base_url` and `model` are required on every `PUT` (a body of `{"own_service":"use"}` alone is refused for its missing Base URL), so a client changes one setting by sending the provider as `GET` returned it with that field changed. The ID is the path's: `name` in the body is ignored |
 | `POST /api/v1/launchers/test` | Test connection (without node, see below): `{name?, base_url?, api?, auth?, api_key?, headers?, model, preset?}` → `{ok, ms, model, error?, code?, auth?}` (`model_not_found` means the gateway is reachable but the selected model is missing or unavailable to this key, unlike a missing endpoint's `not_found`; `quota_exhausted` means HTTP 402 used up the key's budget / quota; `region_blocked` means Anthropic blocked the region and changing keys will not help, see `docs/protocol/protocol.md`). With `preset`, missing address, protocol and model use preset defaults. `auth` is `api_key`, `bearer` or `auto`, and only that header is sent; the answer's `auth` is the method `auto` found (“Authentication method” above) |

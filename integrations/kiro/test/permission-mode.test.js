@@ -51,6 +51,7 @@ async function setup(t) {
 
 test('an assistant conversation keeps Full access across a companion restart for a send without a mode', async (t) => {
   const f = await setup(t)
+  f.node.tools.push({ name: 'ask_user' })
   const { session } = await f.call('session.start', { cwd: f.assistantCwd, assistant: true })
   const id = session.session_id
   await f.ask(id, { text: 'hello', assistant: true, mode: 'bypassPermissions' }, 'echo: hello')

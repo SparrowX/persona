@@ -6,12 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
-	"strings"
-	"time"
 
-	"github.com/nwverse/persona/server/internal/compaction"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -76,21 +72,7 @@ func (c assistantCompaction) value() assistant.CompactPolicy {
 	return assistant.CompactPolicy{Window: c.window, Capacity: c.capacity, Pin: c.pin, PinWindow: c.pinWindow}
 }
 
-// idleThreshold: an idle conversation is compacted at 75% of its window, below where the agent compacts on its own
-// (Claude Code about 33K short of the window) and early enough to be worth it while the cache is warm.
-func idleThreshold(window int) int { return assistant.IdleThreshold(window) }
-
-func smallerCapacity(a, b int) int { return assistant.SmallerCapacity(a, b) }
-func contextLimit(s string) int    { return assistant.ContextLimit(s) }
-
-func providerCapacity(l proto.ManagedLauncher, model string) int {
-	return assistant.ProviderCapacity(l, model)
-}
-
-// settingsCompaction is what a Claude settings file's env declares: the auto-compact window and the context window.
-func settingsCompaction(arg, cwd, home string) (window, capacity int) {
-	return assistant.SettingsCompaction(arg, cwd, home, nodeSettingsEnvReader)
-}
+func smallerCapacity(a, b int) int { return nodeassistant.SmallerCapacity(a, b) }
 
 // nodeSettingsEnvReader stringifies a settings file's env object for the
 // node-free policy core, keeping the typed map at the JSON boundary. Numeric
@@ -103,12 +85,7 @@ func nodeSettingsEnvReader(arg, cwd, home string) (map[string]string, error) {
 	env, _ := s["env"].(map[string]any)
 	out := map[string]string{}
 	for k, v := range env {
-		switch n := v.(type) {
-		case float64:
-			out[k] = strconv.Itoa(max(int(n), 0))
-		default:
-			out[k] = fmt.Sprint(v)
-		}
+		out[k] = nodeassistant.EnvValueString(v)
 	}
 	return out, nil
 }
@@ -118,175 +95,46 @@ func nodeSettingsEnvReader(arg, cwd, home string) (map[string]string, error) {
 // manager sent with it (capWindow). Several declarations of one value: the smallest counts (the conservative reading
 // where a profile, the environment and settings disagree).
 func (n *Node) assistantCompactionPolicy(launcher, cwd, settings string, execution modelExecution) assistantCompaction {
-	var c assistantCompaction
-	c.origin, c.originKnown = execution.Origin, execution.OriginKnown
-	declare := func(window, capacity int) {
-		c.window, c.capacity = smallerCapacity(c.window, window), smallerCapacity(c.capacity, capacity)
+	deps := &w12CompactionDeps{n: n}
+	req := nodeassistant.NewCompactionRequest(
+		execution.Origin, execution.OriginKnown, execution.ConfigDir,
+		execution.Model, execution.MainCompactWindow)
+	got := nodeassistant.CompactionPolicy(deps, launcher, cwd, settings, req)
+	c := assistantCompaction{
+		origin:        execution.Origin,
+		originKnown:   execution.OriginKnown,
+		window:        got.Window(),
+		capacity:      got.Capacity(),
+		pin:           got.Pin(),
+		ownSettings:   got.OwnSettings(),
+		profile:       got.Profile(),
+		endpoint:      got.Endpoint(),
+		endpointKnown: got.EndpointKnown(),
+		ownToolSearch: got.OwnToolSearch(),
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	agent, agentErr := n.assistantAgent(ctx, launcher)
-	isCodex := agentErr == nil && agent == "codex"
-	configDir, codexHome := os.Getenv("CLAUDE_CONFIG_DIR"), os.Getenv("CODEX_HOME")
-	if execution.ConfigDir != "" {
-		configDir = n.assistantConfigPath(execution.ConfigDir)
-	} else if dir := n.claudeStartDir.Load(); dir != nil && *dir != "" {
-		configDir = proto.ExpandHome(*dir, n.home)
+	if got.ProbeAttached() && deps.probe != nil {
+		c.probe = deps.probe
 	}
-	if l, managed := n.managedLauncher(launcher); managed {
-		c.pin = true
-		if isCodex {
-			declare(l.CompactWindow, providerCapacity(l, execution.Model))
-			for _, kv := range launcherEnvVars(l.Env) {
-				if kv[0] == "CODEX_HOME" {
-					codexHome = kv[1]
-				}
-			}
-		} else {
-			// What the launch itself would set (CompactWindow, else the model's window; its env last), and its settings.
-			env := providerEnv(l, execution.Model, "", true)
-			declare(contextLimit(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]), providerCapacity(l, execution.Model))
-			c.ownSettings = settingsArg(l.Args)
-			declare(settingsCompaction(c.ownSettings, cwd, n.home))
-			// Its gateway is pinned in the start's settings (mergeManagedSettings): no other layer moves it.
-			c.endpoint, c.endpointKnown = managedBaseURL(l), true
-			for _, kv := range launcherEnvVars(l.Env) {
-				c.ownToolSearch = c.ownToolSearch || kv[0] == toolSearchEnv
-			}
-		}
-	} else {
-		p, probeErr := n.keptProbe(ctx, launcher)
-		if probeErr == nil { // the probe the message's checks just read (#9097)
-			declare(contextLimit(p.Env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]), contextLimit(p.Env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]))
-			declare(0, compaction.CodexCapacity(p.Args))
-			c.ownSettings = settingsArg(p.Args)
-			declare(settingsCompaction(c.ownSettings, cwd, n.home))
-			if dir := p.Env["CLAUDE_CONFIG_DIR"]; dir != "" && execution.ConfigDir == "" {
-				configDir = dir
-			}
-			if dir := p.Env["CODEX_HOME"]; dir != "" {
-				codexHome = dir
-			}
-		}
-		if !isCodex {
-			declare(contextLimit(os.Getenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW")), contextLimit(os.Getenv("CLAUDE_CODE_MAX_CONTEXT_TOKENS")))
-			if configDir == "" {
-				configDir = filepath.Join(n.home, ".claude")
-			}
-			declare(settingsCompaction(filepath.Join(configDir, "settings.json"), cwd, n.home))
-			for _, file := range []string{"settings.json", "settings.local.json"} {
-				declare(settingsCompaction(filepath.Join(cwd, ".claude", file), cwd, n.home))
-			}
-			if probeErr == nil {
-				probeCopy := p
-				c.probe = &probeCopy
-				c.endpoint, c.ownToolSearch = claudeEndpoint(p, c.ownSettings, configDir, cwd, n.home)
-				c.endpointKnown = true
-			}
-		}
-	}
-	c.profile = configDir
-	if isCodex {
-		if codexHome == "" {
-			codexHome = n.codexHome()
-		}
-		if b, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil {
-			declare(0, compaction.CodexCapacity([]string{string(b)}))
-		}
-	}
-	declare(settingsCompaction(settings, cwd, n.home))
-	if c.window > 0 && c.capacity > 0 && c.capacity < c.window {
-		c.window = c.capacity // no compaction window past the context window
-	}
-	c.capWindow(execution, canCapMainCompactWindow(c.pin, launcher, agent, agentErr))
+	c.capWindow(execution, got.CapEligible())
 	return c
 }
 
 // claudeEndpoint is where a claude a launcher starts sends its requests (an ANTHROPIC_BASE_URL, "" Anthropic's own
-// API), and whether the launcher sets ENABLE_TOOL_SEARCH itself, read as Claude Code reads them: a settings env wins
-// over the process environment, the administrator's managed settings first (claudeManagedEnvLayers, above everything),
-// then the launcher's --settings (own), the project's local and shared settings in cwd and the user settings of its
-// config directory; then what the launcher exports (p.Env), then the shell's environment unless the launcher unset it
-// (the node's own when the probe did not see it). The first layer that names the variable counts, an empty value too
-// (Anthropic's own API). A value the shell has only because the node has it is not the launcher's own; a managed one
-// counts as the launcher's (nothing Persona writes would win over it).
+// API), and whether the launcher sets ENABLE_TOOL_SEARCH itself, read as Claude Code reads them.
 func claudeEndpoint(p Probe, own, configDir, cwd, home string) (endpoint string, ownToolSearch bool) {
-	layers, shell := claudeEnvLayers(p, own, configDir, cwd, home)
-	base, set := "", false
-	for _, layer := range layers {
-		if v, ok := layer["ANTHROPIC_BASE_URL"]; ok && !set {
-			base, set = v, true
-		}
-		if _, ok := layer[toolSearchEnv]; ok {
-			ownToolSearch = true
-		}
-	}
-	if !set {
-		base = shell["ANTHROPIC_BASE_URL"]
-	}
-	if v, ok := shell[toolSearchEnv]; ok && p.Shell != nil && os.Getenv(toolSearchEnv) != v {
-		ownToolSearch = true
-	}
-	return base, ownToolSearch
+	return nodeassistant.ClaudeEndpoint(w12ProbeEnv(p), own, configDir, cwd, home,
+		toolSearchEnv, w12ClaudeStringEnv, claudeManagedEnvLayers)
 }
 
-// claudeEffectiveEnv reads key using the same precedence as claudeEndpoint (settings env layers over launcher env and
-// shell env). Returns "" when unset.
+// claudeEffectiveEnv reads key using the same precedence as claudeEndpoint. Returns "" when unset.
 func claudeEffectiveEnv(p Probe, own, configDir, cwd, home, key string) string {
-	layers, shell := claudeEnvLayers(p, own, configDir, cwd, home)
-	for _, layer := range layers {
-		if v, ok := layer[key]; ok {
-			return v
-		}
-	}
-	return shell[key]
+	return nodeassistant.ClaudeEffectiveEnv(w12ProbeEnv(p), own, configDir, cwd, home,
+		toolSearchEnv, key, w12ClaudeStringEnv, claudeManagedEnvLayers)
 }
 
 func claudeEnvLayers(p Probe, own, configDir, cwd, home string) ([]map[string]string, map[string]string) {
-	read := func(arg string) map[string]string {
-		if arg == "" {
-			return nil
-		}
-		s, err := readLauncherSettings(arg, cwd, home)
-		if err != nil {
-			return nil
-		}
-		env, _ := s["env"].(map[string]any)
-		out := map[string]string{}
-		for k, v := range env {
-			out[k] = fmt.Sprint(v) // a string, or a JSON true Claude Code takes as "true"
-		}
-		return out
-	}
-	var layers []map[string]string
-	for _, f := range claudeManagedEnvLayers() {
-		layers = append(layers, read(f))
-	}
-	layers = append(layers, read(own), read(filepath.Join(cwd, ".claude", "settings.local.json")),
-		read(filepath.Join(cwd, ".claude", "settings.json")), read(filepath.Join(configDir, "settings.json")), p.Env)
-	shell := map[string]string{}
-	if p.Shell == nil {
-		for _, kv := range os.Environ() {
-			if k, v, ok := strings.Cut(kv, "="); ok {
-				shell[k] = v
-			}
-		}
-	} else {
-		for k, v := range p.Shell {
-			if !slices.Contains(p.Unset, k) {
-				shell[k] = v
-			}
-		}
-	}
-	return layers, shell
-}
-
-// canCapMainCompactWindow reports whether a start on launcher may apply assistant.main_compact_window:
-// every managed launcher (Claude Code and Codex) and every unmanaged native Claude Code launcher (plain claude,
-// shell functions/aliases, PATH wrapper scripts). Unmanaged Codex, TRAE, runtimes and external adapters keep their
-// own compaction behaviour.
-func canCapMainCompactWindow(managed bool, launcher, agent string, agentErr error) bool {
-	return assistant.CanCapMainCompactWindow(managed, launcher, agent, agentErr)
+	return nodeassistant.ClaudeEnvLayers(w12ProbeEnv(p), own, configDir, cwd, home,
+		w12ClaudeStringEnv, claudeManagedEnvLayers)
 }
 
 // capWindow holds an eligible conversation (a managed launcher or an unmanaged native Claude launcher) to the window
@@ -305,48 +153,15 @@ func (c *assistantCompaction) capWindow(execution modelExecution, eligible bool)
 
 // mainWindowOn is the window the manager sent with a conversation's start (window: the main conversation's or a leader
 // conversation's) as that start on launcher carries it (modelExecution.MainCompactWindow): managed launchers and
-// unmanaged native Claude launchers apply it (capWindow); anywhere else it is 0, so it does not change the fingerprint,
-// restart the conversation, or miss the spare warmed for it for nothing. assistantSend, assistantWarm and
-// assistantCompact all read it, so the main chat's spare and cold compaction match its next start.
+// unmanaged native Claude launchers apply it (capWindow); anywhere else it is 0.
 func (n *Node) mainWindowOn(launcher string, window int) int {
-	if window <= 0 {
-		return 0
-	}
-	if _, managed := n.managedLauncher(launcher); managed {
-		return window
-	}
-	if proto.IsExternalLauncher(launcher) {
-		return 0
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	agent, err := n.assistantAgent(ctx, launcher)
-	if canCapMainCompactWindow(false, launcher, agent, err) {
-		return window
-	}
-	return 0
+	return nodeassistant.MainWindowOn(&w12CompactionDeps{n: n}, launcher, window)
 }
 
-// claudeModelUsage is one model's entry in a stream-json result's modelUsage: what this process read with it and the
-// context window Claude Code holds it to. The node-free shape and window rule live in sessionexec/assistant.
-type claudeModelUsage = assistant.ModelUsage
-
-// reportedWindow is the context window Claude Code holds the conversation's model to, 0 when it reports none: the
-// entry of model (the model of the conversation's last reply), else the entry that read the most context (a subagent
-// or a helper model reads less than the conversation).
-func reportedWindow(usage map[string]claudeModelUsage, model string) int {
-	return assistant.ReportedWindow(usage, model)
-}
-
-// followWindow sets the idle threshold from the window the agent reports for the conversation's model: 75% of it, or of
-// the declared window when that is smaller. It reports whether the threshold changed; p.mu is held.
+// followWindow sets the idle threshold from the window the agent reports for the conversation's model. p.mu is held.
 func (p *assistantProc) followWindow(reported int) bool {
-	window := smallerCapacity(p.declaredWindow, reported)
-	if window <= 0 {
-		return false
-	}
-	idle := idleThreshold(window)
-	if idle == p.compactIdleAt {
+	idle, changed := nodeassistant.FollowWindow(p.declaredWindow, p.compactIdleAt, reported)
+	if !changed {
 		return false
 	}
 	p.compactIdleAt = idle
@@ -357,26 +172,199 @@ func (p *assistantProc) followWindow(reported int) bool {
 func (c assistantCompaction) env() []string { return c.value().Env() }
 
 func (n *Node) assistantCompactionSettings(id, cwd, settings string, c assistantCompaction) (string, error) {
+	settingsArg := nodeassistant.NewCompactionSettings(
+		c.ownSettings, c.env(), c.toolSearchOff,
+		c.cacheProxyBase, c.cacheProxyNoProxyUpper, c.cacheProxyNoProxyLower,
+		c.direct, c.profile, c.origin, c.originKnown)
+	return nodeassistant.BuildCompactionSettings(&w12CompactionSettingsDeps{n: n}, id, cwd, settings, settingsArg)
+}
+
+// w12ProbeEnv projects the root Probe fields the env-layer core reads.
+func w12ProbeEnv(p Probe) nodeassistant.ProbeEnv {
+	return nodeassistant.NewProbeEnv(p.Args, p.Env, p.Shell, p.Unset)
+}
+
+// w12ClaudeStringEnv stringifies a settings file's env object with the
+// historical fmt.Sprint coercion used by the endpoint layers.
+func w12ClaudeStringEnv(arg, cwd, home string) (map[string]string, error) {
+	s, err := readLauncherSettings(arg, cwd, home)
+	if err != nil {
+		return nil, err
+	}
+	env, _ := s["env"].(map[string]any)
+	out := map[string]string{}
+	for k, v := range env {
+		out[k] = fmt.Sprint(v)
+	}
+	return out, nil
+}
+
+// ---- W12-2 adapters merged from assistant_w12_2_compaction_policy_forward.go ----
+
+// Wave 12-2 root adapters for the compaction-policy extraction. The moved
+// cores live in internal/node/assistant behind strongly typed ports; these
+// adapters bridge them to the node's fields, methods and root-owned
+// launcher-settings helpers. The root keeps the assistantCompaction shell and
+// every method signature white-box tests call.
+
+// w12CompactionDeps adapts Node state to nodeassistant.CompactionDeps.
+type w12CompactionDeps struct {
+	n     *Node
+	probe *Probe // the full kept probe from KeptProbe, retained for c.probe
+}
+
+func (d *w12CompactionDeps) Home() string { return d.n.home }
+
+func (d *w12CompactionDeps) AssistantAgent(ctx context.Context, launcher string) (string, error) {
+	return d.n.assistantAgent(ctx, launcher)
+}
+
+func (d *w12CompactionDeps) ClaudeConfigPath(dir string) string { return d.n.assistantConfigPath(dir) }
+
+func (d *w12CompactionDeps) ClaudeStartDir() (string, bool) {
+	dir := d.n.claudeStartDir.Load()
+	if dir == nil {
+		return "", false
+	}
+	return *dir, true
+}
+
+func (d *w12CompactionDeps) ManagedLauncher(launcher string) (proto.ManagedLauncher, bool) {
+	return d.n.managedLauncher(launcher)
+}
+
+func (d *w12CompactionDeps) LauncherEnvVars(env string) [][2]string { return launcherEnvVars(env) }
+
+func (d *w12CompactionDeps) ProviderEnv(l proto.ManagedLauncher, model, effort string, mainConversation bool) map[string]string {
+	return providerEnv(l, model, effort, mainConversation)
+}
+
+func (d *w12CompactionDeps) SettingsArg(args []string) string { return settingsArg(args) }
+
+func (d *w12CompactionDeps) ManagedBaseURL(l proto.ManagedLauncher) string { return managedBaseURL(l) }
+
+func (d *w12CompactionDeps) KeptProbe(ctx context.Context, launcher string) (nodeassistant.ProbeEnv, bool) {
+	p, err := d.n.keptProbe(ctx, launcher)
+	if err != nil {
+		return nodeassistant.ProbeEnv{}, false
+	}
+	probe := p
+	d.probe = &probe
+	return nodeassistant.NewProbeEnv(p.Args, p.Env, p.Shell, p.Unset), true
+}
+
+func (d *w12CompactionDeps) CodexHome() string { return d.n.codexHome() }
+
+func (d *w12CompactionDeps) CompactionEnvReader() nodeassistant.SettingsEnvReader {
+	return nodeSettingsEnvReader
+}
+
+func (d *w12CompactionDeps) StringEnvReader() nodeassistant.SettingsEnvReader {
+	return w12ClaudeStringEnv
+}
+
+func (d *w12CompactionDeps) ManagedEnvLayers() nodeassistant.ManagedEnvLayers {
+	return claudeManagedEnvLayers
+}
+
+// w12SettingsDoc implements nodeassistant.SettingsDoc over the root untyped
+// settings map. The JSON map stays on the node side.
+type w12SettingsDoc struct {
+	n *Node
+	s map[string]any
+}
+
+func (d *w12SettingsDoc) EnsureEnv() {
+	env, _ := d.s["env"].(map[string]any)
+	if env == nil {
+		env = map[string]any{}
+		d.s["env"] = env
+	}
+}
+
+func (d *w12SettingsDoc) SetEnv(key, value string) {
+	env, _ := d.s["env"].(map[string]any)
+	if env == nil {
+		env = map[string]any{}
+		d.s["env"] = env
+	}
+	env[key] = value
+}
+
+func (d *w12SettingsDoc) EnvString(key string) (string, bool) {
+	env, _ := d.s["env"].(map[string]any)
+	v, ok := env[key]
+	if !ok {
+		return "", false
+	}
+	s, _ := settingsEnvString(v)
+	return s, true
+}
+
+func (d *w12SettingsDoc) DisablePlugins(names []string) {
+	plugins, _ := d.s["enabledPlugins"].(map[string]any)
+	if plugins == nil {
+		plugins = map[string]any{}
+	}
+	for _, name := range names {
+		plugins[name] = false
+	}
+	d.s["enabledPlugins"] = plugins
+}
+
+func (d *w12SettingsDoc) SetSkillOverrides(names []string) {
+	overrides, _ := d.s["skillOverrides"].(map[string]any)
+	if overrides == nil {
+		overrides = map[string]any{}
+	}
+	for _, name := range names {
+		overrides[name] = "off"
+	}
+	d.s["skillOverrides"] = overrides
+}
+
+func (d *w12SettingsDoc) Delete(key string) { delete(d.s, key) }
+
+func (d *w12SettingsDoc) SetString(key, value string) { d.s[key] = value }
+
+func (d *w12SettingsDoc) UserSetup(cwd, profile string) {
+	d.n.assistantUserSetup(d.s, cwd, profile)
+}
+
+func (d *w12SettingsDoc) Marshal() ([]byte, error) { return json.Marshal(d.s) }
+
+// w12CompactionSettingsDeps adapts Node state to
+// nodeassistant.CompactionSettingsDeps.
+type w12CompactionSettingsDeps struct {
+	n *Node
+}
+
+func (d *w12CompactionSettingsDeps) LoadSettings(arg, cwd string) (nodeassistant.SettingsDoc, error) {
 	s := map[string]any{}
-	if settings != "" {
+	if arg != "" {
 		var err error
-		s, err = readLauncherSettings(settings, cwd, n.home)
+		s, err = readLauncherSettings(arg, cwd, d.n.home)
 		if err != nil {
 			if !os.IsNotExist(err) {
-				return "", err
+				return nil, err
 			}
 			s = map[string]any{}
 		}
 	}
-	// The launcher's own --settings goes under ours. A launcher that writes it to a temporary file for each start and
-	// removes it when claude exits left the probe a path that is gone by now: there is nothing of its own to merge,
-	// the start goes on with ours, and the launcher writes its file again when it runs claude.
-	var theirs map[string]any
-	if c.ownSettings != "" {
-		var err error
-		if theirs, err = readLauncherSettings(c.ownSettings, cwd, n.home); err != nil && !os.IsNotExist(err) {
-			return "", err
-		}
+	return &w12SettingsDoc{n: d.n, s: s}, nil
+}
+
+func (d *w12CompactionSettingsDeps) MergeOwnSettings(doc nodeassistant.SettingsDoc, ownSettings, cwd string) error {
+	if ownSettings == "" {
+		return nil
+	}
+	rootDoc, ok := doc.(*w12SettingsDoc)
+	if !ok {
+		return nil
+	}
+	theirs, err := readLauncherSettings(ownSettings, cwd, d.n.home)
+	if err != nil && !os.IsNotExist(err) {
+		return err
 	}
 	if theirs != nil {
 		mergedEnv := map[string]any{}
@@ -385,93 +373,41 @@ func (n *Node) assistantCompactionSettings(id, cwd, settings string, c assistant
 				mergedEnv[k] = v
 			}
 		}
-		if env, ok := s["env"].(map[string]any); ok {
+		if env, ok := rootDoc.s["env"].(map[string]any); ok {
 			for k, v := range env {
 				mergedEnv[k] = v
 			}
 		}
-		s = mergeClaudeSettings(theirs, s)
-		s["env"] = mergedEnv
+		rootDoc.s = mergeClaudeSettings(theirs, rootDoc.s)
+		rootDoc.s["env"] = mergedEnv
 	}
-	env, _ := s["env"].(map[string]any)
-	if env == nil {
-		env = map[string]any{}
-	}
-	for _, kv := range c.env() {
-		k, v, _ := strings.Cut(kv, "=")
-		env[k] = v
-	}
-	if c.toolSearchOff { // the endpoint refused tool search: over the provider's, the launcher's and the user's (#10365)
-		env[toolSearchEnv] = "false"
-	}
-	if c.cacheProxyBase != "" {
-		env["ANTHROPIC_BASE_URL"] = c.cacheProxyBase
-		// The refresh replays only requests that declare a one-hour cache (cachewarm.Replay). Claude Code declares
-		// one only for a subscriber or with this switch; on an API key or a gateway it sends a bare five-minute
-		// ephemeral marker, so nothing was ever retained to refresh.
-		env[promptCaching1hEnv] = "1"
-		upper, lower := c.cacheProxyNoProxyUpper, c.cacheProxyNoProxyLower
-		if upper == "" && lower == "" {
-			upper, lower = addNoProxy(cacheProxyLoopbackNoProxy, func(k string) string {
-				if v, ok := env[k]; ok {
-					s, _ := settingsEnvString(v)
-					return s
-				}
-				return os.Getenv(k)
-			})
-		}
-		env["NO_PROXY"] = upper
-		env["no_proxy"] = lower
-	}
-	s["env"] = env
+	return nil
+}
 
-	// Keep the assistant's project/user instructions, data skills and auto-memory. Only the development workflows and
-	// providers it does not use are hidden; bundled-skill and per-skill switches preserve explicitly enabled integrations.
-	if !c.direct {
-		env["CLAUDE_CODE_DISABLE_BUNDLED_SKILLS"] = "1"
-	}
-	plugins, _ := s["enabledPlugins"].(map[string]any)
-	if plugins == nil {
-		plugins = map[string]any{}
-	}
-	for _, name := range []string{
-		"feature-dev@claude-plugins-official", "frontend-design@claude-plugins-official",
-		"mattpocock-skills@claude-plugins-official", "gopls-lsp@claude-plugins-official",
-		"context7@claude-plugins-official", "claude-hud@claude-hud",
-	} {
-		plugins[name] = false
-	}
-	s["enabledPlugins"] = plugins
-	overrides, _ := s["skillOverrides"].(map[string]any)
-	if overrides == nil {
-		overrides = map[string]any{}
-	}
-	if !c.direct {
-		for _, name := range []string{"design", "doctor", "plugin-authoring", "ui-ux-pro-max"} {
-			overrides[name] = "off"
-		}
-	}
-	s["skillOverrides"] = overrides
-	n.assistantUserSetup(s, cwd, c.profile) // a private profile: ~/.claude's instructions out, the user's skill switches in
-	// Inbox AI-twin conversations never use shared auto-memory (CLAUDE_CODE_DISABLE_AUTO_MEMORY=1, no
-	// autoMemoryDirectory) so untrusted external messages cannot pollute memory or trigger approval cards (#21454).
-	if c.origin == originInbox || (!c.originKnown && n.assistantOrigin(id) == originInbox) || n.isVisitorSession(id) || (oneMemory(cwd) && n.assistantLark(context.Background()).AutoMemoryOff) {
-		delete(s, "autoMemoryDirectory")
-		env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
-		s["env"] = env
-	} else if dir := n.conversationMemoryDir(id, cwd); dir != "" {
-		// One memory whichever profile the conversation runs in (memory_merge.go): Claude Code takes the directory from
-		// --settings before the profile's own settings. A guest keeps none (guestSettingsFile turns auto memory off).
-		s["autoMemoryDirectory"] = dir
-	}
+func (d *w12CompactionSettingsDeps) Origin(id string) string { return d.n.assistantOrigin(id) }
 
-	b, err := json.Marshal(s)
-	if err != nil {
-		return "", err
-	}
-	dir := n.dir
+func (d *w12CompactionSettingsDeps) Visitor(id string) bool { return d.n.isVisitorSession(id) }
+
+func (d *w12CompactionSettingsDeps) OneMemory(cwd string) bool { return oneMemory(cwd) }
+
+func (d *w12CompactionSettingsDeps) LarkAutoMemoryOff() bool {
+	return d.n.assistantLark(context.Background()).AutoMemoryOff
+}
+
+func (d *w12CompactionSettingsDeps) ConversationMemoryDir(id, cwd string) string {
+	return d.n.conversationMemoryDir(id, cwd)
+}
+
+func (d *w12CompactionSettingsDeps) InboxOrigin() string { return originInbox }
+
+func (d *w12CompactionSettingsDeps) AddNoProxy(base string, lookup func(string) string) (string, string) {
+	return addNoProxy(base, lookup)
+}
+
+func (d *w12CompactionSettingsDeps) Write(id string, b []byte) (string, error) {
+	dir := d.n.dir
 	if dir == "" {
-		dir = filepath.Join(n.home, ".persona")
+		dir = filepath.Join(d.n.home, ".persona")
 	}
 	return writeSettings(dir, "assistant-compact-"+id+".json", b)
 }

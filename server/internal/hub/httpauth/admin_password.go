@@ -139,4 +139,5 @@ func IsMasterToken(r *http.Request, token string, loopback bool) bool {
 	return loopback && tok != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(token)) == 1
 }
 
-var errNoDatabase = errors.New("no database")
+// ErrNoDatabase classifies a route operation that needs the hub's store while none is configured.
+var ErrNoDatabase = errors.New("no database")

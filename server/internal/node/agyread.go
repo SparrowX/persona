@@ -66,11 +66,6 @@ type agyPaneSnapshotState struct {
 
 func sameAgyExport(a, b os.FileInfo) bool { return agytranscript.SameExport(a, b) }
 
-// agyNewPaneFiles builds a primary-only stat set for root white-box tests.
-func agyNewPaneFiles(source string, info os.FileInfo, screen int) *agyPaneFiles {
-	return agytranscript.NewPaneFiles(source, info, nil, nil, nil, nil, nil, screen)
-}
-
 func agyExportReusable(info os.FileInfo, now time.Time) bool {
 	return agytranscript.ExportReusable(info, now)
 }
@@ -129,7 +124,7 @@ func (n *Node) agyReadSnapshot(root *os.Root, key, conversation string, previous
 	if fullFile != nil && !fullFile.Mode().IsRegular() {
 		fullFile = nil
 	}
-	screenErrs, screenVersion := n.agyScreenErrorSteps(conversation)
+	screenErrs, screenVersion := n.agyScreenErrs.Steps(conversation)
 	files := agytranscript.NewPaneFiles(source, info, fullFile, receiptsFile, noticesFile, steeredFile, retriesFile, screenVersion)
 	now := time.Now()
 	if previous.Reusable(files, now) {

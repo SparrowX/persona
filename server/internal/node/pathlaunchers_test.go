@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 const scriptKey = "sk-test-0123456789abcdefghij"
@@ -209,9 +210,10 @@ cc_fn() { echo not claude; }
 func TestProbeReadsAForwardedScript(t *testing.T) {
 	skipPOSIXOnWindows(t, "the launcher probe in bash and zsh login shells")
 	home := t.TempDir()
-	writeScript(t, filepath.Join(home, "bin", "claude"), "#!/bin/sh\nexit 0\n", 0o755) // never a real one
-	writeScript(t, filepath.Join(home, "bin", "mycc"), "#!/bin/sh\ntouch \"$HOME/ran\"\nexport ANTHROPIC_MODEL=m-script\nexec claude \"$@\"\n", 0o755)
-	rc := "export PATH=\"$HOME/bin:$PATH\"\nmycc() { ANTHROPIC_BASE_URL=https://gw.example.com ANTHROPIC_MODEL=m-fn command mycc --fn; }\n"
+	_ = os.Mkdir(filepath.Join(home, "bin"), 0o700)
+	fakeexe.Write(t, filepath.Join(home, "bin", "claude"), "#!/bin/sh\nexit 0\n") // never a real one
+	fakeexe.Write(t, filepath.Join(home, "bin", "mycc"), "#!/bin/sh\ntouch \"$HOME/ran\"\nexport ANTHROPIC_MODEL=m-script\nunset CLAUDE_CONFIG_DIR\nexec claude \"$@\"\n")
+	rc := "export PATH=\"$HOME/bin:$PATH\"\nmycc() { CLAUDE_CONFIG_DIR=/p ANTHROPIC_BASE_URL=https://gw.example.com ANTHROPIC_MODEL=m-fn command mycc --fn; }\n"
 	writeFile(t, filepath.Join(home, ".bashrc"), rc)
 	writeFile(t, filepath.Join(home, ".zshrc"), rc)
 	t.Setenv("HOME", home)
@@ -219,11 +221,9 @@ func TestProbeReadsAForwardedScript(t *testing.T) {
 	t.Setenv("PATH", "/usr/bin:/bin")
 	withScripts(t, nil) // the list does not have mycc: the function is what the shell runs
 	p, err := (&Node{home: home, dir: filepath.Join(home, ".persona")}).launcherProbe(context.Background(), "mycc", "--model", "m-1")
-	if err != nil || p.Agent != "claude" || !slices.Equal(p.Args, []string{"--fn"}) {
+	if err != nil || p.Agent != "claude" || !slices.Equal(p.Args, []string{"--fn"}) ||
+		p.Env["ANTHROPIC_BASE_URL"] != "https://gw.example.com" || p.Env["ANTHROPIC_MODEL"] != "m-script" || p.Env["CLAUDE_CONFIG_DIR"] != "" {
 		t.Fatalf("probe %+v (%v)", p, err)
-	}
-	if p.Env["ANTHROPIC_BASE_URL"] != "https://gw.example.com" || p.Env["ANTHROPIC_MODEL"] != "m-script" {
-		t.Errorf("env %v", p.Env)
 	}
 	if _, err := os.Stat(filepath.Join(home, "ran")); err == nil {
 		t.Error("the probe ran the script")

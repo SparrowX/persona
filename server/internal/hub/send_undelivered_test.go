@@ -23,7 +23,7 @@ import (
 type keepManager struct {
 	mu             sync.Mutex
 	kept           []assistantwire.KeepUndeliveredParams
-	ahead          bool
+	ahead          atomic.Bool
 	noKeep         bool
 	keepReply      json.RawMessage
 	approvalTarget string
@@ -59,7 +59,7 @@ func undeliveredHub(t *testing.T, send func(context.Context) error) (*Hub, *Mach
 		defer k.mu.Unlock()
 		switch method {
 		case assistantwire.MethodSendParams:
-			if k.ahead {
+			if k.ahead.Load() {
 				return nil, &rpc.Error{Code: assistantwire.CodeUndeliveredAhead, Message: "older ones wait"}
 			}
 			var p assistantwire.SendParams
@@ -88,8 +88,11 @@ func undeliveredHub(t *testing.T, send func(context.Context) error) (*Hub, *Mach
 	return h, m, k
 }
 
-func sendAs(h *Hub, m *Machine, body string) *httptest.ResponseRecorder {
+func sendAs(h *Hub, m *Machine, body string, who ...principal) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, sendPath, strings.NewReader(body))
+	if len(who) > 0 {
+		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, who[0]))
+	}
 	r.SetPathValue("sid", "s1")
 	w := httptest.NewRecorder()
 	h.sendMessage(w, r, m)
@@ -106,37 +109,8 @@ func TestSendToAnAssistantThatCannotStartIsKept(t *testing.T) {
 		return errors.New("the launcher did not start in time, the message was not delivered")
 	})
 	c := sendSubscriber(h, "box", "s1")
-	w := sendAs(h, m, `{"text":"check the backup job","client_msg_id":"keep-1"}`)
-	var out struct {
-		Delivered   string                    `json:"delivered"`
-		Undelivered *proto.UndeliveredMessage `json:"undelivered"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusAccepted || out.Delivered != sendLater ||
-		out.Undelivered == nil || out.Undelivered.ID != "keep-1" {
-		t.Fatalf("answer: %d %s", w.Code, w.Body)
-	}
-	kept := k.keeps()
-	if len(kept) != 1 || kept[0].Params["text"] != "check the backup job" || kept[0].Params["client_msg_id"] != "keep-1" ||
-		kept[0].Params["live_snapshot"] != nil || kept[0].MachineID != "box" || kept[0].SessionID != "s1" {
-		t.Fatalf("kept %+v", kept)
-	}
-	if event := nextSendState(t, c); event.State != proto.MessageSendProcessing {
-		t.Fatalf("first state %+v", event)
-	}
-	if event := nextSendState(t, c); event.State != proto.MessageSendKept {
-		t.Fatalf("final state %+v", event)
-	}
-	if again := sendAs(h, m, `{"text":"check the backup job","client_msg_id":"keep-1"}`); again.Code != http.StatusAccepted ||
-		!strings.Contains(again.Body.String(), `"delivered":"later"`) {
-		t.Fatalf("retry: %d %s", again.Code, again.Body)
-	}
-	h.sends = sendLog{} // Only the persistent receipt survives a restart.
-	if again := sendAs(h, m, `{"text":"check the backup job","client_msg_id":"keep-1"}`); again.Code != http.StatusAccepted {
-		t.Fatalf("retry after a restart: %d %s", again.Code, again.Body)
-	}
-	if tries.Load() != 1 || len(k.keeps()) != 1 {
-		t.Fatalf("tries=%d keeps=%d, want one each", tries.Load(), len(k.keeps()))
-	}
+	clientoptest.CheckKeptOnStartFailure(t, func(body string) *httptest.ResponseRecorder { return sendAs(h, m, body) }, k.keeps, tries.Load,
+		func() proto.MessageSendState { return nextSendState(t, c) }, func() { h.sends = sendLog{} })
 }
 
 func openSendRefusal(t *testing.T, refusal error) (func(string) *httptest.ResponseRecorder, func() []assistantwire.KeepUndeliveredParams) {
@@ -193,20 +167,15 @@ func TestSendToUnreadableConversationIsNotKept(t *testing.T) {
 	clientoptest.CheckSendToUnreadableConversationIsNotKept(t, openSendRefusal)
 }
 
-// Older owner messages to the conversation are kept: the manager refuses to prepare a newer one, and the hub keeps it
-// behind them without typing anything.
 func TestSendBehindKeptMessagesIsKeptToo(t *testing.T) {
-	var tries atomic.Int32
-	h, m, k := undeliveredHub(t, func(context.Context) error { tries.Add(1); return nil })
-	k.mu.Lock()
-	k.ahead = true
-	k.mu.Unlock()
-	if w := sendAs(h, m, `{"text":"second","client_msg_id":"keep-2"}`); w.Code != http.StatusAccepted {
-		t.Fatalf("answer: %d %s", w.Code, w.Body)
-	}
-	if kept := k.keeps(); len(kept) != 1 || kept[0].Code != assistantwire.CodeUndeliveredAhead || tries.Load() != 0 {
-		t.Fatalf("kept %+v, tries %d", kept, tries.Load())
-	}
+	clientoptest.CheckSendBehindAndMigrateKept(t, func(t *testing.T, ahead bool, refusal error) (clientoptest.SendAsPrincipal, func() []assistantwire.KeepUndeliveredParams, func() int32) {
+		var tries atomic.Int32
+		h, m, k := undeliveredHub(t, func(context.Context) error { tries.Add(1); return refusal })
+		k.ahead.Store(ahead)
+		return func(dev, ext, body string) *httptest.ResponseRecorder {
+			return sendAs(h, m, body, principal{ID: dev, Role: roleFull, Extension: ext})
+		}, k.keeps, tries.Load
+	})
 }
 
 func TestKeepUndeliveredCarriesAuthenticatedDeviceCredential(t *testing.T) {
@@ -271,9 +240,7 @@ func TestSendRefusedCompactingIsKeptWithAttachmentsAndFIFO(t *testing.T) {
 		t.Fatalf("first answer: %d %s, want 202 delivered:later", w1.Code, w1.Body)
 	}
 	// Once the first message is kept, manager reports undelivered_ahead for subsequent messages.
-	k.mu.Lock()
-	k.ahead = true
-	k.mu.Unlock()
+	k.ahead.Store(true)
 	w2 := sendAs(h, m, `{"text":"follow-up during compaction","client_msg_id":"compact-2"}`)
 	if w2.Code != http.StatusAccepted || !strings.Contains(w2.Body.String(), `"delivered":"later"`) {
 		t.Fatalf("second answer: %d %s, want 202 delivered:later", w2.Code, w2.Body)
@@ -301,4 +268,27 @@ func TestSendRefusedCompactingIsKeptWithAttachmentsAndFIFO(t *testing.T) {
 
 func TestSendRefusedBackgroundTasksForwardsBlockerAndTasksToKept(t *testing.T) {
 	clientoptest.CheckSendRefusedBackgroundTasksForwardsBlockerAndTasksToKept(t, openSendRefusal)
+}
+
+func TestHubOrdersOwnerInputAndStop(t *testing.T) {
+	h, m, _ := undeliveredHub(t, func(context.Context) error { return nil })
+	clientoptest.CheckOwnerInputAndStop(t, func(reply rpc.Handler) {
+		pipeNodeRPC(t, h, "box", reply)
+	}, func(w http.ResponseWriter, r *http.Request, stop bool) {
+		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: roleFull, ID: "owner"}))
+		if stop {
+			h.interruptSession(w, r, m)
+		} else {
+			h.sendMessage(w, r, m)
+		}
+	})
+}
+
+func TestHubKeepsOwnerInputTime(t *testing.T) {
+	h, m, k := undeliveredHub(t, func(context.Context) error { return nil })
+	k.ahead.Store(true)
+	clientoptest.CheckKeptInputTime(t, func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: roleFull, ID: "owner"}))
+		h.sendMessage(w, r, m)
+	}, k.keeps)
 }

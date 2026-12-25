@@ -501,3 +501,29 @@ func TestKBDocDeleteOnlyCommitPurgesSearch(t *testing.T) {
 		t.Fatal("a delete that removed no file must not request a purge")
 	}
 }
+
+// A recap saved through a commit is found by its words, as one the module's writer saved; one without words leaves none.
+func TestKBDocRecapWritesItsWords(t *testing.T) {
+	e := kbdocTestEngine(t)
+	c2aSeed(t, e)
+	save := func(recap string) {
+		t.Helper()
+		snap, err := e.KBDoc().ReadSnapshot(context.Background(), kbdoc.DomainID(recID), kbdoc.DocMeta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.KBDoc().CommitDomain(context.Background(), kbdoc.Commit{DomainID: kbdoc.DomainID(recID), BaseRevision: snap.Revision,
+			Docs: []kbdoc.DocPart{{Kind: kbdoc.DocRecap, Content: []byte(recap)}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := e.Store.Path(KindRecording, recID, "recap.md")
+	save(`{"summary":"s","markdown":"# Day recap\n\nThey kept the cap.\n\n"}`)
+	if got, err := os.ReadFile(path); err != nil || string(got) != "# Day recap\n\nThey kept the cap.\n" {
+		t.Fatalf("recap.md %q %v", got, err)
+	}
+	save(`{"summary":""}`)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("recap.md of a recap without words: %v", err)
+	}
+}

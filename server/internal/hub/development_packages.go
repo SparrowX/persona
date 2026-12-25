@@ -30,7 +30,7 @@ func (u *updater) confirmedDevelopment() (*devicewire.DevelopmentTarget, bool) {
 		return nil, false
 	}
 	installed := devicewire.DevelopmentBuild(u.h.build.Commit, u.h.version, u.h.build.Number)
-	if !u.confirmed || !u.loaded || !installed.Valid() || slices.Contains(u.settings.DevelopmentBad, installed.Commit) {
+	if !u.confirmed.Load() || !u.loaded || !installed.Valid() || slices.Contains(u.settings.DevelopmentBad, installed.Commit) {
 		return nil, true
 	}
 	if receipt := u.settings.ConfirmedDevelopment; receipt != nil && *receipt == installed {

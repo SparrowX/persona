@@ -80,12 +80,14 @@ var HubOwn = []string{"cmd/persona-hub", "internal/hub", "internal/hubcli", "int
 // causaltrace is the stdlib-only bounded causal tracing, sanitized slog adapter, and atomic bus counter leaf library shared across hub, manager, and node.
 // timelinewire is the source-neutral timeline display metadata contract shared by manager projections and the hub's session-cache transport.
 // db/settingmap is internal/db's shared setting-map SQL helper (#35891).
+// osproc/sandboxinit holds the existing launcher shared through extension/sandbox.
+// On Linux its only local dependency is acceptloop. Other systems use osproc for platform-specific operations.
 var Shared = []string{"internal/acceptloop", "internal/agentdesc", "internal/agentviewwire", "internal/aiwire", "internal/apierr", "internal/approval", "internal/assistantwire",
 	"internal/bgjobwire", "internal/breakerreg", "internal/browsersite", "internal/bus", "internal/buswire", "internal/captureswire", "internal/causaltrace", "internal/changelogwire", "internal/channel", "internal/clitext", "internal/compat", "internal/connectorwire", "internal/conversationlog",
 	"internal/conversationlog/logread", "internal/conversationlog/logwire", "internal/cronrule", "internal/db", "internal/db/settingmap",
 	"internal/devicewire", "internal/dialogwire", "internal/errreport", "internal/extension/negotiation", "internal/extwire", "internal/hubclient", "internal/i18n",
 	"internal/identity", "internal/kbwire", "internal/larkmeetingwire", "internal/larksyncwire", "internal/lazyre", "internal/link", "internal/linkwire", "internal/mailwire", "internal/managerconf", "internal/meetingwire", "internal/memtrim", "internal/modapi", "internal/modelretry", "internal/netaddr",
-	"internal/netproxy", "internal/nodegraphwire", "internal/nodeproto", "internal/operations/backup", "internal/osproc", "internal/pgdocker", "internal/preview", "internal/procinfo", "internal/procs", "internal/prompts",
+	"internal/netproxy", "internal/nodegraphwire", "internal/nodeproto", "internal/operations/backup", "internal/osproc", "internal/osproc/sandboxinit", "internal/pgdocker", "internal/preview", "internal/procinfo", "internal/procs", "internal/prompts",
 	"internal/proto", "internal/recordingwire", "internal/repositorywire", "internal/rpc", "internal/screen", "internal/secretkey", "internal/secretref", "internal/sessionhandoff", "internal/sessionhistory",
 	"internal/sessionhistory/historyread", "internal/sessionhistory/historywire", "internal/sessionhost", "internal/sessionlist", "internal/sessionorigin", "internal/sessionsearch", "internal/streams",
 	"internal/telemetry", "internal/textfmt", "internal/timelinewire", "internal/tokenuse", "internal/toolfold", "internal/toolschema", "internal/transcript", "internal/transcript/diskindex", "internal/update", "internal/upgrade", "internal/usagemeter", "internal/wireids", "internal/workspaceboard"}

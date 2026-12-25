@@ -302,8 +302,8 @@ func (slot *Installation) dispatch(out http.ResponseWriter, req *http.Request, p
 	if programs.runtimeAt(row.ID) != runtime || programs.reg.SettingsMoved(row.ID, slot.epoch) || !slot.matchesRun(runtime) {
 		return storage.ErrStale
 	}
-	if forward.Context().Value(healthCompatInternalKey{}) == nil {
-		// The Health bridge forwards no caller identity; its own marker was set from the trusted context above.
+	if forward.Context().Value(internalHTTPKey{}) == nil {
+		// Ordinary extension requests retain the authenticated caller; the trusted internal bridge supplies none.
 		slot.host.setCallerHeaders(forward)
 	}
 	runtime.serveExtensionHTTP(out, forward)
@@ -330,35 +330,27 @@ func (manager *Manager) installationRequest(req *http.Request, path string) (*ht
 	}
 	ctx := context.WithValue(withPrincipal(req.Context(), caller), installationHTTP{}, true)
 	forward := req.Clone(ctx)
-	// Only the Manager's Health compatibility bridge may open the plugin's internal command surface. A client can
-	// never supply this marker through the ordinary extension HTTP route.
-	forward.Header.Del(healthCompatHeader)
-	if req.Context().Value(healthCompatInternalKey{}) != nil {
-		forward.Header.Set(healthCompatHeader, "1")
-	}
+	internalRequest, internal := ctx.Value(internalHTTPKey{}).(internalHTTP)
 	forward.URL = &url.URL{Path: path}
-	if ctx.Value(healthCompatInternalKey{}) != nil {
-		// The closed Health route table rebuilds only its allowlisted query keys. Ordinary extension dispatch keeps
-		// its previous path handling.
+	if internal {
+		// A trusted internal route table has already rebuilt its allowlisted query keys. Ordinary extension dispatch
+		// keeps its previous path handling.
 		forward.URL.RawQuery = req.URL.RawQuery
 	}
 	forward.RequestURI = path
 	lang := manager.requestLang(forward)
-	healthCompat := ctx.Value(healthCompatInternalKey{}) != nil
 	forward.Header = make(http.Header)
 	forward.Header.Set("Content-Type", "application/json")
 	forward.Header.Set("Accept-Language", string(lang))
-	if healthCompat {
-		// The internal bridge carries only these explicit protocol headers, never the caller's identity or arbitrary
-		// end-to-end headers. The marker cannot be supplied through a public extension request.
-		for _, key := range []string{"Content-Type", "Content-Encoding", "X-Health-Workout-Task", "X-Health-Water-Storage-Key", "X-Health-Water-Installed", "X-Health-Water-Enabled"} {
-			if value := req.Header.Get(key); value != "" {
-				forward.Header.Set(key, value)
+	if internal {
+		// The trusted bridge supplied this explicit protocol header set in its context. Raw request headers, including
+		// client identity, are never copied in internal mode.
+		for key, values := range internalRequest.header {
+			if len(values) > 0 {
+				forward.Header[key] = slices.Clone(values)
 			}
 		}
-		forward.Header.Set(healthCompatHeader, "1")
-	}
-	if condition := req.Header.Get("If-Match"); condition != "" && !healthCompat {
+	} else if condition := req.Header.Get("If-Match"); condition != "" {
 		forward.Header.Set("If-Match", condition)
 	}
 	forward.Trailer = nil

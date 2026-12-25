@@ -621,6 +621,17 @@ printf 'catalog placeholders preserved in all languages\n'
             self.assertIn('the node service stays on personad', result.stderr)
             self.assertTrue((home / '.persona/bin/persona-node').exists())
 
+    def test_linux_installs_sandbox_init_beside_the_server_or_node(self):
+        for role in ('hub', 'node'):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                result = self.run_install(home, system='Linux', programs=['persona-sandbox-init'],
+                                          extra={'PERSONA_ROLE': role}, node=True, link=LINK_FIXTURE)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                directory = home / '.persona/bin'
+                self.assertTrue(os.access(directory / 'persona-sandbox-init', os.X_OK))
+                self.assertTrue((directory / ('personad' if role == 'hub' else 'persona-node')).is_file())
+
     def test_hub_gets_its_own_programs_with_personad(self):
         # The computer that runs the hub gets persona-hub and persona-manager with personad, the same release, on a new
         # install and on every upgrade; hub setup runs after all three are in place.

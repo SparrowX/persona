@@ -2,9 +2,12 @@ package proto
 
 // CodexConfig is the non-secret inventory remembered by the hub. Live owners and connection generations are never persisted.
 type CodexConfig struct {
-	BlockedIDs []string          `json:"blocked_ids,omitempty"`
-	Discovery  *bool             `json:"discovery,omitempty"`
-	Homes      []string          `json:"homes,omitempty"`
+	BlockedIDs []string `json:"blocked_ids,omitempty"`
+	Discovery  *bool    `json:"discovery,omitempty"`
+	Homes      []string `json:"homes,omitempty"`
+	// AutoHomes are the Homes only process discovery added, which the node may retire once idle. A home in Homes alone
+	// is configured or of unknown origin (a node or hub from before this field) and is never retired.
+	AutoHomes  []string          `json:"auto_homes,omitempty"`
 	LegacyHome string            `json:"legacy_home,omitempty"`
 	Servers    []CodexServer     `json:"servers,omitempty"`
 	Joined     map[string]string `json:"joined,omitempty"` // public session id -> stable instance id
@@ -48,6 +51,10 @@ type SessionCapabilities struct {
 	AnswerQuestions bool `json:"answer_questions,omitempty"`
 	// EditInPlace explicitly advertises in-place message editing with collapsed read-only history branches (#18238).
 	EditInPlace bool `json:"edit_in_place,omitempty"`
+	// RewindAnyPoint: session.rewind takes any item of the conversation as target_item_id, whoever wrote it, stops a running
+	// turn when asked (stop), and answers what a rewind would do first (session.rewind_preview). Absent on older nodes, which
+	// take only the owner's own messages of an idle conversation.
+	RewindAnyPoint bool `json:"rewind_any_point,omitempty"`
 	// IdleCompactIfFull permits a checked compaction before input on this live idle session only.
 	IdleCompactIfFull bool `json:"idle_compact_if_full,omitempty"`
 	// ModelQueue permits queuing an in-place model change while the session works.

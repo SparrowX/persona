@@ -117,6 +117,7 @@ func (m *Meta) turnSaid(t string) {
 
 // turnTool notes a tool call in the latest turn: the words before it may be narration.
 func (m *Meta) turnTool() {
+	m.QuietEnd = false // it went on after all
 	if n := len(m.turnParts); n > 0 {
 		m.turnParts[n-1].BeforeTool = true
 	}

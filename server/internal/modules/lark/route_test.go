@@ -14,7 +14,7 @@ func TestRunDestination(t *testing.T) {
 		{
 			name: "topic",
 			ext:  map[string]string{"chat": "oc_topic", "thread": "omt_topic"},
-			want: feishuTarget{ChatID: "oc_topic", InThread: true},
+			want: feishuTarget{ChatID: "oc_topic", InThread: true, NoDetour: true},
 		},
 		{
 			name: "group read takes precedence over topic",

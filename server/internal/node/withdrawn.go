@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -225,7 +226,7 @@ func (n *Node) withdrawn(id string, f *transcript.File, w withdrawnTurn) bool {
 
 // claudeAtRestOnScreen: no work line above Claude's input box, and no "esc to interrupt" under it.
 func claudeAtRestOnScreen(ansi string) bool {
-	if _, working := parseClaudeStatus(ansi); working {
+	if _, working := claude.ParseStatus(ansi); working {
 		return false
 	}
 	lines := strings.Split(screen.Plain(ansi), "\n")

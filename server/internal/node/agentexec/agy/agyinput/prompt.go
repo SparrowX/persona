@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,8 +61,8 @@ const (
 // TaskRe matches agy's task-N log names.
 var TaskRe = lazyre.New(`^task-[0-9]+$`)
 
-// TaskDescRe is the description line of a task's start step.
-var TaskDescRe = lazyre.New(`(?m)^Task Description: (.+)$`)
+// taskDescRe is the description line of a task's start step.
+var taskDescRe = lazyre.New(`(?m)^Task Description: (.+)$`)
 
 // taskEndRe matches the task-end announcement in a message's first line. It is
 // the same rule the transcript background engine uses (W9-A3); kept local so
@@ -74,19 +73,6 @@ var taskEndRe = lazyre.New(`(?i)\bTask id "([^"\n]+)" (?:was )?(finished|failed|
 func CommandID(conversation, task string, size int64) string {
 	sum := sha256.Sum256([]byte(conversation + "\x00" + task + "\x00" + strconv.FormatInt(size, 10)))
 	return proto.CommandInputPrefix + hex.EncodeToString(sum[:])[:16]
-}
-
-// WaitingTask is a task stopped at a prompt.
-type WaitingTask = waitingTask
-
-type waitingTask struct {
-	Conversation string
-	Task         string
-	Path         string // the task's log
-	Size         int64  // the log's size at the prompt
-	Prompt       string
-	Output       string
-	Secret       bool
 }
 
 // LogPrompt reads the end of a task log of size bytes: the prompt its output
@@ -115,15 +101,15 @@ func LogPrompt(path string, size int64) (prompt, output string, secret, ok bool)
 	if strings.HasSuffix(text, "\n") {
 		return "", "", false, false // a newline after the last line: not at a prompt
 	}
-	before, last, _ := CutLast(text, "\n")
+	before, last, _ := cutLast(text, "\n")
 	if prompt, secret, ok = proto.CommandPrompt(last); !ok {
 		return "", "", false, false
 	}
 	return prompt, LastLines(before, OutputLines, proto.CommandInputMaxOutput), secret, true
 }
 
-// CutLast is strings.Cut at sep's last occurrence.
-func CutLast(s, sep string) (before, after string, found bool) {
+// cutLast is strings.Cut at sep's last occurrence.
+func cutLast(s, sep string) (before, after string, found bool) {
 	if i := strings.LastIndex(s, sep); i >= 0 {
 		return s[:i], s[i+len(sep):], true
 	}
@@ -142,8 +128,8 @@ func LastLines(s string, lines, limit int) string {
 	return strings.Join(rows, "\n")
 }
 
-// Clip cuts s to at most n runes, marking the cut with an ellipsis.
-func Clip(s string, n int) string {
+// clip cuts s to at most n runes, marking the cut with an ellipsis.
+func clip(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {
 		return s
@@ -177,8 +163,8 @@ func TaskCommandAt(r io.ReaderAt, size int64, conversation, task string) string 
 		if !strings.Contains(step.Content, string(mark)+"\n") { // task-7, not task-70
 			continue
 		}
-		if m := TaskDescRe.FindStringSubmatch(step.Content); m != nil {
-			return Clip(strings.TrimSpace(m[1]), 300)
+		if m := taskDescRe.FindStringSubmatch(step.Content); m != nil {
+			return clip(strings.TrimSpace(m[1]), 300)
 		}
 	}
 	return ""
@@ -198,17 +184,4 @@ func LoopbackAddress(addr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
-}
-
-// TaskLogDir is the task-log directory of a conversation under root.
-func TaskLogDir(root, conversation string) string {
-	return filepath.Join(root, "brain", conversation, ".system_generated", "tasks")
-}
-
-// MessageDir is the message directory of a conversation under root. The
-// message-file reader itself lives beside the task-end patterns in
-// node/agentexec/agy/taskmessage.go (ReadTaskMessage), added by the parallel
-// companion-reclaim slice.
-func MessageDir(root, conversation string) string {
-	return filepath.Join(root, "brain", conversation, ".system_generated", "messages")
 }

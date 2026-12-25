@@ -156,6 +156,72 @@ func TestAfterSeqStoreMergesAndTracksEnd(t *testing.T) {
 	}
 }
 
+// A catch-up can bring a line from far before it again (a call that has ended now). The cache does not hold what lies
+// between, so no page it serves has the line right before the ones after it.
+func TestAfterSeqLinesWrittenAgainLeaveNoHole(t *testing.T) {
+	k := keyOf("m", "s")
+	s := Session{listed: true, rev: 2}
+	again := Page{items: []proto.Item{assistantItem(40, "built"), userItem(101, "q"), assistantItem(102, "a")}, committedToSeq: ptr(102),
+		span: Span{history: "h", fromSeq: ptr(100), toSeq: ptr(102)}}
+	page := func(c *Cache, q Query) string {
+		got, ok := c.Lookup(k, s, q)
+		if !ok {
+			return "asks the computer"
+		}
+		var seqs []int
+		for _, it := range got.Items() {
+			seqs = append(seqs, it.Seq)
+		}
+		return fmt.Sprint(seqs, got.HasMore())
+	}
+	var c Cache
+	c.Store(k, s, Query{after: true, afterSeq: 100}, again)
+	for _, tc := range []struct {
+		q    Query
+		want string
+	}{
+		{Query{turns: 1}, "[101 102] true"},
+		{Query{limit: 2}, "[101 102] true"},
+		{Query{limit: 3}, "asks the computer"},
+		{Query{limit: 1, beforeSeq: 101}, "asks the computer"},
+	} {
+		if got := page(&c, tc.q); got != tc.want {
+			t.Errorf("read alone, %+v: %s, want %s", tc.q, got, tc.want)
+		}
+	}
+	// Joined to a page the cache has: a line inside it is renewed, one before it is not taken.
+	for _, tc := range []struct {
+		first int
+		want  string
+	}{{40, "[40 100 101 102] true"}, {91, "[91 100 101 102] true"}} {
+		var c Cache
+		c.Store(k, s, Query{turns: 2}, Page{items: []proto.Item{assistantItem(tc.first, "building"), assistantItem(100, "b")}, hasMore: true,
+			committedToSeq: ptr(100), span: Span{history: "h", toSeq: ptr(100)}})
+		c.Store(k, s, Query{after: true, afterSeq: 100}, again)
+		if got := page(&c, Query{limit: 4}); got != tc.want {
+			t.Errorf("after a page from %d: %s, want %s", tc.first, got, tc.want)
+		}
+		if got, _ := c.Lookup(k, s, Query{limit: 4}); tc.first == 40 && got.Items()[0].Text != "built" {
+			t.Errorf("the line written again is %q", got.Items()[0].Text)
+		}
+	}
+}
+
+// The same of a pushed frame.
+func TestPushedLinesWrittenAgainLeaveNoHole(t *testing.T) {
+	var c Cache
+	k, s := keyOf("m", "s"), Session{listed: true, rev: 2}
+	c.Store(k, s, Query{limit: 2}, Page{items: []proto.Item{assistantItem(99, "a"), assistantItem(100, "building")}, hasMore: true, span: Span{history: "h", toSeq: ptr(100)}})
+	c.ApplyPush(k, s, Span{history: "h", fromSeq: ptr(100), toSeq: ptr(103)}, false, []proto.Item{assistantItem(40, "far"), assistantItem(100, "built"), assistantItem(103, "b")})
+	got, ok := c.Lookup(k, s, Query{limit: 3})
+	if !ok || len(got.Items()) != 3 || got.Items()[0].Seq != 99 || got.Items()[1].Text != "built" || got.Items()[2].Seq != 103 {
+		t.Fatalf("served %v: %+v", ok, got.Items())
+	}
+	if _, ok := c.Lookup(k, s, Query{limit: 4}); ok {
+		t.Fatal("a page that goes back past what the cache has came from it")
+	}
+}
+
 func TestPushWriteThroughAndRewriteInvalidation(t *testing.T) {
 	var c Cache
 	k := keyOf("m", "s")

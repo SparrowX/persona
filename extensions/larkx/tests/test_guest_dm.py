@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_agent
 from test_connector import ME, Backend, message
 
+from larkx_persona.guest_rules import GuestRules
 from larkx_persona.connector import AGENT_EMPTY, AGENT_PREFIX, AGENT_SUFFIX, AGENT_SUFFIX_MOST, Connector, HOOK_KEY
 from larkx_persona.store import Store
 from larkx_persona.wire import RpcError
@@ -53,6 +54,7 @@ class GuestDMTest(unittest.TestCase):
         self.c._ready.set()
         self.backend.poll = "done"
         self.assertTrue(self.c.login_step({"step": "scan"})["done"])
+        self.c.guest_rules = GuestRules({"guest_dm_mode": "all_confirm"})
         self.c.guest_dm_enabled = True
         self.c.guest_dm_allowed_senders = frozenset((GUEST,))
         self.addCleanup(self.c.close)
@@ -78,6 +80,103 @@ class GuestDMTest(unittest.TestCase):
         p = {"ref": ref, "text": "answer", "kind": "answer", "reply_to": "g1"}
         p.update(changes)
         return self.c.channel_send(p)
+
+    def test_personal_scope_and_group_intersection(self):
+        self.c.guest_dm_allowed_senders = {GUEST, OTHER, "third"}
+        self.c.guest_rules = GuestRules({
+            "guest_dm_mode": "all_confirm",
+            "guest_sender_rules": [
+                {"sender_id": GUEST, "dm_plain": "true", "mode": "auto",
+                 "group_scope": "all_except", "excluded_groups": "private, restricted"},
+                {"sender_id": OTHER, "group_scope": "off", "dm_plain": False}],
+            "guest_group_rules": [
+                {"chat_id": CHAT, "allowed_senders": [GUEST, OTHER], "mode": "shadow"},
+                {"chat_id": "other", "allowed_senders": OTHER},
+                {"chat_id": "closed", "mode": "off"}]})
+        group = dict(owner_mention(), chat_kind="group")
+        plain = guest_message(text="Question?")
+        for sender in (OTHER, "third", "outsider"):
+            self.assertIsNone(self.c._guest_request(dict(group, sender=sender), ME))
+            self.assertIsNone(self.c._guest_request(dict(plain, sender=sender), ME))
+        self.assertEqual(self.c._guest_request(plain, ME)[0], "plain")
+        self.assertEqual(self.c._guest_request(dict(group, chat="new"), ME)[0], "mention")
+        self.assertEqual(self.c.guest_rules.mode_for(GUEST, CHAT, True), "shadow")
+        self.assertEqual(self.c.guest_rules.mode_for(GUEST, CHAT, False), "auto")
+        for chat in ("private", "restricted", "other", "closed"):
+            self.assertIsNone(self.c._guest_request(dict(group, chat=chat), ME))
+        self.c.guest_excluded_groups = {"new"}
+        self.assertIsNone(self.c._guest_request(dict(group, chat="new"), ME))
+        self.c.guest_dm_plain = True
+        self.assertIsNone(self.c._guest_request(dict(plain, sender=OTHER), ME))
+        self.c._on_live(group)
+        self.assertEqual(self.handed()["guest"]["version"], 3)
+
+    def test_personal_restrictions_fail_closed(self):
+        self.c.guest_group_scope = "all_except"
+        group = dict(owner_mention(), chat_kind="group")
+        for fields in ({"group_scope": "off"}, {"mode": "off"}, {"mode": "bad"},
+                       {"group_scope": "allowlist", "groups": "another"},
+                       {"excluded_groups": "one,,two"}, {"dm_plain": None}, {"typo": "off"}):
+            self.c.guest_rules = GuestRules({"guest_dm_mode": "auto",
+                                             "guest_sender_rules": [dict(fields, sender_id=GUEST)]})
+            self.assertTrue(self.c._guarded_guest(group))
+            self.assertIsNone(self.c._guest_request(group, ME))
+        rule = {"sender_id": GUEST, "mode": "auto"}
+        for mode, rows in (("off", [rule]), ("auto", [rule, rule])):
+            self.c.guest_rules = GuestRules({"guest_dm_mode": mode, "guest_sender_rules": rows})
+            self.assertIsNone(self.c._guest_request(group, ME))
+
+    def test_plain_is_opt_in_and_never_reacts_before_admission(self):
+        m = guest_message(text="When is the next class?")
+        self.assertIsNone(self.c._guest_request(m, ME))
+        self.c.guest_dm_plain = True
+        with mock.patch.object(self.c, "_maybe_auto_react") as react:
+            self.c._on_live(m)
+            react.assert_not_called()
+        got = self.handed()
+        self.assertEqual(got["guest"]["trigger"], "plain")
+        self.assertEqual(got["guest"]["version"], 2)
+        self.assertEqual(got["text"], m["text"])
+
+    def test_group_topic_mention_beats_trusted_and_replies_at_positive_position(self):
+        from larkx_persona.agent_trusted import normalize_agent_trusted_rules
+        self.c.trusted_rules = normalize_agent_trusted_rules(
+            [{"sender_id": GUEST, "scope": "group", "allow_mention": True}], suffix=self.c.suffix)
+        self.c.guest_groups = {CHAT}
+        m = dict(owner_mention("g1"), chat_kind="group", in_topic=True, root="topic", position=2)
+        self.c._on_live(m)
+        got = self.handed()
+        self.assertEqual((got["topic_root"], got["chat_kind"], got["guest"]["trigger"]),
+                         ("topic", "group", "mention"))
+        self.assertFalse(got["owner"])
+        self.assertIsNone(self.store.trusted_request("g1"))
+        self.answer()
+        sent = self.backend.sent_calls[-1]
+        self.assertEqual((sent["chat"], sent["root"], sent["reply_in_thread"]), (CHAT, "topic", True))
+
+    def test_group_scope_and_structured_mentions(self):
+        m = dict(owner_mention("g1"), chat_kind="group")
+        self.assertIsNone(self.c._guest_request(m, ME))
+        self.c.guest_group_scope = "all_except"
+        self.c.guest_excluded_groups = {CHAT}
+        self.assertIsNone(self.c._guest_request(m, ME))
+        self.c.guest_excluded_groups = {OTHER_CHAT}
+        for changes in ({"sender": OTHER}, {"mentions": []}, {"at_all": True}, {"sender_type": "bot"},
+                        {"chat_kind_unknown": True}, {"in_topic": True}, {"recalled": True},
+                        {"mentions": [{"id": "all"}]}, {"text": "/agent help", "mentions": []}):
+            self.assertIsNone(self.c._guest_request(dict(m, **changes), ME), changes)
+        self.c._on_live(m)
+        self.assertEqual(self.handed()["topic_root"], "g1")
+        self.answer()
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "g1")
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+
+    def test_gate_ignore_does_not_retry_register_or_send(self):
+        with mock.patch.object(self.hub, "call", side_effect=RpcError("topic_miss", "guest_topic_ignored")) as call:
+            self.c._hand_over_guest(guest_message(), {})
+            call.assert_called_once()
+        self.assertIsNone(self.store.guest_request("g1"))
+        self.assertEqual(self.backend.sent_calls, [])
 
     def test_default_off_and_empty_sender_list_do_not_report(self):
         self.c.guest_dm_enabled = False
@@ -135,6 +234,134 @@ class GuestDMTest(unittest.TestCase):
         self.hub.got.clear()
         self.c._on_live(owner_mention("g2", OWNER_LABEL))
         self.assertEqual(self.handed()["text"], AGENT_EMPTY % AGENT_PREFIX)
+
+    def seed_quote_chain(self, root="q_root", parent="q_parent", chat=CHAT):
+        """A quoted main-stream message and its root in the same DM, as kept by on_message."""
+        self.c.on_message(message(root, chat, 1413, sender=ME, text="old root message"))
+        self.c.on_message(message(parent, chat, 1414, sender=ME, root=root, parent=root, text="old answer"))
+
+    def _fake_mention(self, mid):
+        m = self.quoted_guest(mid, "@" + OWNER_LABEL + " hi")
+        label = "@" + OWNER_LABEL
+        m["mentions"] = [{"id": "u_someone", "start": 0, "end": len(label), "label": label}]
+        return m
+
+    def quoted_guest(self, mid="g1", text="/agent follow up", **kwargs):
+        kwargs.setdefault("position", 1420)
+        kwargs.setdefault("root", "q_root")
+        kwargs.setdefault("parent", "q_parent")
+        kwargs.setdefault("in_topic", False)
+        return guest_message(mid, text, **kwargs)
+
+    def test_plain_mode_keeps_verified_quotes_explicit_and_group_quotes_closed(self):
+        self.c.guest_dm_plain = True
+        self.c.guest_groups = {CHAT}
+        self.seed_quote_chain()
+        self.assertIsNone(self.c._guest_request(self.quoted_guest(text="ordinary quote"), ME))
+        self.assertIsNone(self.c._guest_request(self.quoted_guest(root="missing"), ME))
+        mention = dict(owner_mention("quoted"), root="q_root", parent="q_parent", position=1420)
+        self.assertIsNone(self.c._guest_request(dict(mention, chat_kind="group"), ME))
+        self.c._on_live(mention)
+        got = self.handed()
+        self.assertEqual(got["guest"]["trigger"], "mention")
+        self.assertEqual(got["guest"]["version"], 2)
+        self.assertNotIn("topic_root", got)
+
+    def test_guest_dm_main_stream_quote_mention(self):
+        self.seed_quote_chain()
+        m = owner_mention("g1", OWNER_LABEL + " what does it say?")
+        m.update(position=1420, root="q_root", parent="q_parent", in_topic=False)
+        self.c._on_live(m)
+        got = self.handed()
+        self.assertEqual(got["guest"]["trigger"], "mention")
+        self.assertEqual(got["guest"]["request_id"], "g1")
+        self.answer(reply_to="g1")
+        sent = self.backend.sent_calls[-1]
+        self.assertEqual(sent["chat"], CHAT)
+        self.assertEqual(sent["root"], "g1")
+        self.assertFalse(sent["reply_in_thread"])
+
+    def test_guest_dm_main_stream_quote_agent_prefix(self):
+        self.seed_quote_chain()
+        self.c._on_live(self.quoted_guest("g1", "/agent follow up"))
+        got = self.handed()
+        self.assertEqual(got["text"], "follow up")
+        self.assertEqual(got["guest"]["trigger"], "agent")
+        self.answer(reply_to="g1")
+        sent = self.backend.sent_calls[-1]
+        self.assertEqual(sent["root"], "g1")
+        self.assertFalse(sent["reply_in_thread"])
+
+    def test_guest_dm_quote_requires_verified_scope(self):
+        self.seed_quote_chain()
+        self.c.on_message(message("q_other", OTHER_CHAT, 9, sender=ME, text="other chat"))
+        cases = [
+            ("plain_quote", self.quoted_guest("g_plain", "just quoting")),
+            ("fake_mention", self._fake_mention("g_fake")),
+            ("cross_chat", self.quoted_guest("g_cross", root="q_other", parent="q_other")),
+            ("missing_chain", self.quoted_guest("g_missing", root="q_gone", parent="q_gone")),
+            ("other_sender", self.quoted_guest("g_other", sender=OTHER)),
+            ("group_quote", self.quoted_guest("g_group", kind="group")),
+            ("stale_quote", self.quoted_guest("g_old", at=time.time() - 3600)),
+            ("topic_flag", self.quoted_guest("g_topic", in_topic=True)),
+            ("self_root", self.quoted_guest("g_self", root="g_self", parent="g_self")),
+        ]
+        for name, m in cases:
+            with self.subTest(name=name):
+                self.c._on_live(m)
+        self.nothing_handed()
+        for _, m in cases:
+            self.assertIsNone(self.store.guest_request(m["id"]))
+
+    def test_guest_dm_quote_not_handed_over_when_newer_human_reply_already_stored(self):
+        # Out-of-order delivery: the owner's reply in the same chain is already in the store when the request arrives.
+        self.seed_quote_chain()
+        self.c.on_message(message("h1", CHAT, 1421, sender=ME, text="I already answered",
+                                  root="q_root", parent="q_parent"))
+        self.c._on_live(self.quoted_guest("g1", position=1420))
+        self.nothing_handed()
+        self.assertIsNone(self.store.guest_request("g1"))
+
+    def test_guest_reply_yields_to_newer_human_reply_in_same_chain(self):
+        self.seed_quote_chain()
+        self.c._on_live(self.quoted_guest("g1"))
+        self.handed()
+        # The owner answers manually in the same quote chain while the guest turn is running.
+        self.c.on_message(message("h1", CHAT, 1421, sender=ME, text="I already answered this",
+                                  root="q_root", parent="g1"))
+        out = self.answer(reply_to="g1")
+        self.assertEqual(out, {"suppressed": True})
+        self.assertEqual(self.backend.sent_calls, [])
+
+    def test_guest_reply_still_sends_for_other_chain_old_reply_and_own_echo(self):
+        self.seed_quote_chain()
+        # A manual reply on a different Feishu root does not suppress this request.
+        self.c._on_live(self.quoted_guest("g1"))
+        self.handed()
+        self.c.on_message(message("h_other", CHAT, 1421, sender=ME, text="other thread",
+                                 root="other_root", parent="other_root"))
+        self.assertEqual(self.answer(reply_to="g1"), {"message_id": "m_new"})
+        self.assertEqual(len(self.backend.sent_calls), 1)
+
+        # A manual reply older than the request (previous round on the old root) is not a newer answer.
+        self.hub.received.clear()
+        self.hub.got.clear()
+        self.c._on_live(self.quoted_guest("g2", position=1430))
+        self.handed()
+        self.c.on_message(message("h_old", CHAT, 1412, sender=ME, text="previous round",
+                                  root="q_root", parent="q_parent"))
+        self.assertEqual(self.answer(ref="r2", reply_to="g2"), {"message_id": "m_new"})
+        self.assertEqual(len(self.backend.sent_calls), 2)
+
+        # Persona's own send echo in the same chain is not a manual reply.
+        self.hub.received.clear()
+        self.hub.got.clear()
+        self.c._on_live(self.quoted_guest("g3", position=1440))
+        self.handed()
+        self.c.on_message(message("echo1", CHAT, 1441, sender=ME,
+                                 text="answer\n\n" + self.c.guest_suffix, root="g3", parent="g3"))
+        self.assertEqual(self.answer(ref="r3", reply_to="g3"), {"message_id": "m_new"})
+        self.assertEqual(len(self.backend.sent_calls), 3)
 
     def test_group_history_old_topic_quote_and_plain_messages_do_not_report(self):
         topic = {"position": -3, "root": "topic_root", "parent": "topic_root", "in_topic": True}
@@ -273,6 +500,31 @@ class GuestDMTest(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.answer()
 
+    def test_retry_after_lost_receipt_registers_target_on_idempotent_ack(self):
+        # The first receive starts the turn but its response is lost; the hub answers the same id with an
+        # idempotent success. The retry must register the answer target exactly once.
+        calls = []
+
+        def lose_first_then_ack(method, params):
+            calls.append(params)
+            if len(calls) == 1:
+                raise OSError("response lost")
+            return {}
+
+        self.hub.call = lose_first_then_ack
+        m = guest_message()
+        self.store.add_message(m, "", False)
+        with mock.patch("larkx_persona.connector.AGENT_RETRY_SECONDS", [0, 0, 0]):
+            self.c._hand_over_guest(m, {"id": m["id"]})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([c["message"]["id"] for c in calls], ["g1", "g1"])
+        row = self.store.guest_request("g1")
+        self.assertIsNotNone(row)
+        self.assertEqual((row["chat"], row["sender"]), (CHAT, GUEST))
+        self.answer()
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "g1")
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+
     def hand_over_refused(self, m, error):
         calls = []
 
@@ -368,6 +620,13 @@ class GuestReplySuffixTest(unittest.TestCase):
             (CHAT, "answer\n\nOwner AI", "owner"),
             ("c_me", "update\n\nOwner AI", None),
         ])
+
+    def test_guest_answer_already_ending_with_guest_suffix_is_not_duplicated(self):
+        self.initialize({"agent_reply_suffix": "Owner AI", "guest_dm_reply_suffix": "Guest AI"})
+        self.c.on_message(guest_message())
+        self.c.store.register_guest_request("g1", CHAT, GUEST, time.time())
+        self.c.channel_send({"ref": "guest_dup", "reply_to": "g1", "text": "answer\n\nGuest AI", "kind": "answer"})
+        self.assertEqual(self.backend.sent, [(CHAT, "answer\n\nGuest AI", "g1")])
 
     def test_guest_suffix_inherits_or_trims_to_the_same_limits(self):
         long = "A" * AGENT_SUFFIX_MOST

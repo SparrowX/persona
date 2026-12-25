@@ -1,4 +1,4 @@
 {
-  "spawned_agents": "派生した Agent {count} 件",
+  "spawned_agents_other": "派生した Agent {count} 件",
   "secretary": "書記官"
 }

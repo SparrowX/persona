@@ -2,10 +2,12 @@ package hooks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -64,6 +66,60 @@ func TestAskOnceWithoutHubKeepsResumableCardAlive(t *testing.T) {
 	}
 }
 
+// An ask that ends because the node stops is not given up: its card is not withdrawn, and whoever asked asks the next
+// node. One its own caller ends is withdrawn. A card that cannot be asked for again is, in both cases.
+func TestAskOfAStoppingNodeKeepsItsCard(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		resumable, stopped bool
+		kept               bool
+	}{
+		{"the node stops", true, true, true},
+		{"the caller goes", true, false, false},
+		{"the node stops, no stable id", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hubEnd, nodeEnd := net.Pipe()
+			hub, node := rpc.New("h", hubEnd), rpc.New("n", nodeEnd)
+			asked, withdrawn := make(chan struct{}), make(chan struct{}, 1)
+			hub.OnRequest = func(ctx context.Context, _ string, _ json.RawMessage) (any, error) {
+				close(asked)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			hub.OnEvent = func(string, json.RawMessage) { withdrawn <- struct{}{} }
+			go func() { _ = hub.Serve(t.Context(), hubEnd) }()
+			go func() { _ = node.Serve(t.Context(), nodeEnd) }()
+			life, stop := context.WithCancel(t.Context())
+			ctx, end := context.WithCancel(WithNodeLife(life, life))
+			defer end()
+			go func() {
+				<-asked
+				if tc.stopped {
+					stop()
+				} else {
+					end()
+				}
+			}()
+			_, ok, err := (&Authorizer{}).Authorize(ctx, node, proto.Interaction{ID: "ix", Resumable: tc.resumable, ExpiresAt: time.Now().Add(time.Hour)}, "")
+			if ok || errors.Is(err, ErrDisconnected) != tc.kept {
+				t.Fatalf("the ask ended with %v, %v", ok, err)
+			}
+			select {
+			case <-withdrawn: // written before Authorize returned
+				if tc.kept {
+					t.Fatal("the card was withdrawn")
+				}
+			case <-time.After(map[bool]time.Duration{true: 50 * time.Millisecond, false: 10 * time.Second}[tc.kept]):
+				if !tc.kept {
+					t.Fatal("the card was not withdrawn")
+				}
+			}
+			stop()
+		})
+	}
+}
+
 func TestWithdrawalClearsActiveCardBeforeRPCReturns(t *testing.T) {
 	var asks ActiveAsks
 	ix := proto.Interaction{SessionID: "session", ToolUseID: "call", Kind: proto.IxQuestion}
@@ -79,5 +135,48 @@ func TestWithdrawalClearsActiveCardBeforeRPCReturns(t *testing.T) {
 	first, finish := asks.Enter(t.Context(), ix)
 	if !first || done() || !asks.Active(ix.SessionID) || !finish() || finish() {
 		t.Fatal("late completion changed replacement card")
+	}
+}
+
+func TestAuthorizeWaitingCallbackReportsOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		noHub    bool
+		reply    proto.Resolution
+		wantUp   bool
+		wantAns  bool
+		wantDisc bool
+	}{
+		{"answered", false, proto.Resolution{Allow: proto.Bool(true)}, true, true, false},
+		{"dismissed", false, proto.Resolution{Dismiss: true}, true, false, false},
+		{"disconnected without hub", true, proto.Resolution{}, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var peer *rpc.Peer
+			if !tc.noHub {
+				hubEnd, nodeEnd := net.Pipe()
+				hub, node := rpc.New("h", hubEnd), rpc.New("n", nodeEnd)
+				hub.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
+					return tc.reply, nil
+				}
+				go func() { _ = hub.Serve(t.Context(), hubEnd) }()
+				go func() { _ = node.Serve(t.Context(), nodeEnd) }()
+				t.Cleanup(func() { _ = hubEnd.Close(); _ = nodeEnd.Close() })
+				peer = node
+			}
+			var gotUp, gotOver, gotAns bool
+			var gotErr error
+			ctx := WithWaiting(t.Context(), func() { gotUp = true }, func(answered bool, err error) {
+				gotOver, gotAns, gotErr = true, answered, err
+			})
+			_, _, _ = (&Authorizer{}).Authorize(ctx, peer, proto.Interaction{
+				ID:        "ix-wait",
+				Resumable: true,
+				ExpiresAt: time.Now().Add(time.Hour),
+			}, "")
+			if gotUp != tc.wantUp || !gotOver || gotAns != tc.wantAns || errors.Is(gotErr, ErrDisconnected) != tc.wantDisc {
+				t.Fatalf("callbacks: up=%v over=%v ans=%v err=%v", gotUp, gotOver, gotAns, gotErr)
+			}
+		})
 	}
 }

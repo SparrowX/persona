@@ -182,46 +182,46 @@ type runtimeWorkspaceDeletion struct {
 // inspectRuntimeDeletion reads what deleting runtime h's workspace id would do: only a worktree the runtime made, as
 // its own checkout's top level (never a main checkout, a folder, or a worktree someone else made, which the runtime
 // would only archive and leave on the disk), with its changes counted, and nothing at work in it (runtimeAtWork).
-func (n *Node) inspectRuntimeDeletion(ctx context.Context, h *runtimeConn, kind, id string) (*composerDeletion, int, error) {
+func (n *Node) inspectRuntimeDeletion(ctx context.Context, h *runtimeConn, kind, id string) (*runtimeWorkspaceDeletion, localws.WorktreeDeleteSnapshot, error) {
+	var zero localws.WorktreeDeleteSnapshot
 	w, ok := h.workspaceByID(id)
 	if !ok {
-		return nil, 0, composerError(ctx, "preview_stale")
+		return nil, zero, localws.ComposerError(ctx, "preview_stale")
 	}
 	engine := i18n.Args{"engine": h.label()}
 	switch {
 	case w.Kind == workspaceCheckout:
-		return nil, 0, composerError(ctx, "main_checkout")
+		return nil, zero, localws.ComposerError(ctx, "main_checkout")
 	case w.Kind != workspaceWorktree:
-		return nil, 0, composerError(ctx, "runtime_folder_kept", engine)
+		return nil, zero, localws.ComposerError(ctx, "runtime_folder_kept", engine)
 	case !w.Owned:
-		return nil, 0, composerError(ctx, "runtime_not_owned", engine)
+		return nil, zero, localws.ComposerError(ctx, "runtime_not_owned", engine)
 	}
 	path := w.Cwd
 	if err := runtimeWorktreeTop(ctx, h, path); err != nil {
-		return nil, 0, err
+		return nil, zero, err
 	}
 	if err := n.runtimeAtWork(ctx, h, w); err != nil {
-		return nil, 0, err
+		return nil, zero, err
 	}
-	entry, dirty, err := inspectWorktreeDeletion(ctx, path, false)
+	snap, err := localws.InspectWorktreeDeletion(ctx, path, false)
 	if err != nil {
-		return nil, 0, err
+		return nil, zero, err
 	}
 	branch, err := git(ctx, path, "branch", "--show-current")
 	if err != nil {
-		return nil, 0, err
+		return nil, zero, err
 	}
 	common, err := localws.AbsGit(ctx, path, "--git-common-dir")
 	if err != nil {
-		return nil, 0, err
+		return nil, zero, err
 	}
 	h.mu.Lock()
 	instance := h.hello.Instance
 	h.mu.Unlock()
-	entry.node = n
-	entry.runtime = &runtimeWorkspaceDeletion{kind: kind, instance: instance, workspace: w,
+	target := &runtimeWorkspaceDeletion{kind: kind, instance: instance, workspace: w,
 		sessions: strings.Join(h.workspaceSessions(id), "\n"), branch: strings.TrimSpace(branch), common: common}
-	return entry, dirty, nil
+	return target, snap, nil
 }
 
 // runtimeWorktreeTop says why path, the folder of a worktree runtime h lists, is not a worktree's top level to delete
@@ -254,11 +254,10 @@ func (n *Node) runtimeAtWork(ctx context.Context, h *runtimeConn, w runtimeWorks
 // sameRuntimeDeletion: nothing a preview showed has changed since: the same runtime process lists the same workspace
 // (its identity: a new title or a moved branch name is still it) with the same sessions, and the checkout is the same
 // one, on the same branch, with the same changes.
-func sameRuntimeDeletion(a, b *composerDeletion) bool {
-	x, y := a.runtime, b.runtime
+func sameRuntimeDeletion(x *runtimeWorkspaceDeletion, xSnap localws.WorktreeDeleteSnapshot, y *runtimeWorkspaceDeletion, ySnap localws.WorktreeDeleteSnapshot) bool {
 	return x != nil && y != nil && x.kind == y.kind && x.instance == y.instance && sameRuntimeWorkspace(x.workspace, y.workspace) &&
 		x.sessions == y.sessions && x.branch == y.branch && x.common == y.common &&
-		os.SameFile(a.pathInfo, b.pathInfo) && os.SameFile(a.gitInfo, b.gitInfo) && a.dirtyState == b.dirtyState
+		xSnap.SameCheckout(ySnap)
 }
 
 // sameRuntimeWorkspace: a and b are the same workspace of the runtime's: id, folder, kind, the runtime's ownership and
@@ -273,23 +272,26 @@ func sameRuntimeWorkspace(a, b runtimeWorkspace) bool {
 // its folder) is left to the runtime's own app.
 func (n *Node) runtimeWorktreeDelete(ctx context.Context, kind, id string, in workspaceDeletionInput) (any, error) {
 	if in.CloseOnly {
-		return nil, composerError(ctx, "close_unsupported")
+		return nil, localws.ComposerError(ctx, "close_unsupported")
 	}
-	var prior *composerDeletion
+	ws := n.localWorkspace()
+	var prior *localws.DeletePreviewEntry
+	var priorTarget *runtimeWorkspaceDeletion
 	if !in.Preview {
-		composerDeletions.Lock()
-		prior = composerDeletions.previews[in.Token]
-		dispatched := prior != nil && prior.dispatched
-		composerDeletions.Unlock()
-		if prior == nil || prior.node != n || prior.runtime == nil || prior.runtime.kind != kind || prior.runtime.workspace.ID != id ||
-			time.Since(prior.created) > 24*time.Hour {
-			return nil, composerError(ctx, "preview_required")
+		var dispatched bool
+		prior, dispatched = ws.LookupDeletePreview(in.Token)
+		var ok bool
+		if prior != nil {
+			priorTarget, ok = prior.Payload().(*runtimeWorkspaceDeletion)
+		}
+		if prior == nil || !ok || priorTarget == nil || priorTarget.kind != kind || priorTarget.workspace.ID != id {
+			return nil, localws.ComposerError(ctx, "preview_required")
 		}
 		if in.Reconcile { // read only, whether or not the runtime is connected now
-			return n.reconcileRuntimeDeletion(prior), nil
+			return n.reconcileRuntimeDeletion(priorTarget), nil
 		}
 		if dispatched {
-			return nil, composerError(ctx, "delete_dispatched")
+			return nil, localws.ComposerError(ctx, "delete_dispatched")
 		}
 	}
 	h, _, err := n.worktreeRuntime(ctx, kind)
@@ -299,38 +301,35 @@ func (n *Node) runtimeWorktreeDelete(ctx context.Context, kind, id string, in wo
 	// One deadline for the checks and the runtime's archive together, inside the hub's 150 s.
 	ctx, cancel := context.WithTimeout(ctx, runtimeWorktreeDeadline)
 	defer cancel()
-	current, dirty, err := n.inspectRuntimeDeletion(ctx, h, kind, id)
+	target, snap, err := n.inspectRuntimeDeletion(ctx, h, kind, id)
 	if err != nil {
 		return nil, err
 	}
-	if err := n.localWorkspace().GuardBackendDeletion(n.catalogDir(current.runtime.workspace.Cwd)); err != nil {
+	if err := ws.GuardBackendDeletion(n.catalogDir(target.workspace.Cwd)); err != nil {
 		return nil, err
 	}
+	dirty := snap.Dirty()
 	if in.Preview {
-		token, err := rememberWorkspaceDeletion(current)
+		token, err := ws.RememberDeletePreview(snap, "", target)
 		if err != nil {
 			return nil, err
 		}
-		return proto.WorktreeDeletePreview{WorkspaceID: proto.PaneWorkspaceID(id), Kind: proto.WorktreeDeletePreviewKind(kind), HostID: "local", InstanceID: proto.WorktreeInstanceID(current.runtime.instance),
-			Path: n.catalogDir(current.runtime.workspace.Cwd), Branch: current.runtime.branch, Dirty: dirty, PreviewToken: token}, nil
+		return proto.WorktreeDeletePreview{WorkspaceID: proto.PaneWorkspaceID(id), Kind: proto.WorktreeDeletePreviewKind(kind), HostID: "local", InstanceID: proto.WorktreeInstanceID(target.instance),
+			Path: n.catalogDir(target.workspace.Cwd), Branch: target.branch, Dirty: dirty, PreviewToken: token}, nil
 	}
-	if time.Since(prior.created) > 10*time.Minute || !sameRuntimeDeletion(prior, current) {
-		return nil, composerError(ctx, "preview_stale")
+	if !ws.PreviewFresh(prior) || !sameRuntimeDeletion(priorTarget, prior.Snapshot(), target, snap) {
+		return nil, localws.ComposerError(ctx, "preview_stale")
 	}
 	if dirty > 0 && !in.Force {
-		return nil, composerError(ctx, "dirty")
+		return nil, localws.ComposerError(ctx, "dirty")
 	}
-	composerDeletions.Lock()
-	if prior.dispatched {
-		composerDeletions.Unlock()
-		return nil, composerError(ctx, "delete_dispatched")
+	if err := ws.ClaimDeleteDispatch(ctx, prior); err != nil {
+		return nil, err
 	}
-	prior.dispatched = true
-	composerDeletions.Unlock()
 
 	err = h.peer.Call(ctx, "workspace.archive", map[string]any{"workspace_id": id}, nil)
 	if err != nil {
-		if result := n.reconcileRuntimeDeletion(prior); result.Removed {
+		if result := n.reconcileRuntimeDeletion(priorTarget); result.Removed {
 			return result, nil
 		}
 		if !isRPCError(err) || ctx.Err() != nil {
@@ -340,9 +339,9 @@ func (n *Node) runtimeWorktreeDelete(ctx context.Context, kind, id string, in wo
 		return nil, runtimeErr(h, err)
 	}
 	h.dropWorkspace(id)
-	result := n.reconcileRuntimeDeletion(prior)
-	if result.Removed && in.DeleteBranch && prior.runtime.branch != "" {
-		_, err = git(ctx, prior.runtime.common, "branch", "-d", prior.runtime.branch)
+	result := n.reconcileRuntimeDeletion(priorTarget)
+	if result.Removed && in.DeleteBranch && priorTarget.branch != "" {
+		_, err = git(ctx, priorTarget.common, "branch", "-d", priorTarget.branch)
 		result.BranchDeleted = err == nil
 	}
 	return result, nil
@@ -391,8 +390,7 @@ func (n *Node) runtimeAgentWorktreeRemove(ctx context.Context, h *runtimeConn, s
 // reconcileRuntimeDeletion says what became of a runtime worktree a confirmed deletion was sent for: removed once the
 // runtime connected now no longer lists it (having said its list) and its folder is gone; present while it lists it;
 // unknown otherwise (the runtime away, or archived with its folder left on the disk).
-func (n *Node) reconcileRuntimeDeletion(prior *composerDeletion) proto.WorktreeDeleteResult {
-	target := prior.runtime
+func (n *Node) reconcileRuntimeDeletion(target *runtimeWorkspaceDeletion) proto.WorktreeDeleteResult {
 	result := proto.WorktreeDeleteResult{WorkspaceID: proto.PaneWorkspaceID(target.workspace.ID), State: proto.WorktreeDeleteResultStateUnknown}
 	h, _, ok := n.runtimeEngine(target.kind)
 	if !ok || h == nil || !h.makesWorkspaces() || !h.listsWorkspaces() {

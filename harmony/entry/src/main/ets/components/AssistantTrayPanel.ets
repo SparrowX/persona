@@ -38,6 +38,7 @@ import { ClientModel } from '../models/ClientModel';
 import { AssistantFeedModel, DecisionImageFetchResult } from '../models/AssistantFeed';
 import { ResourceRow, Wire } from '../models/Wire';
 import { Tokens } from '../design/Tokens';
+import { plainPreview } from '../core/AgentRowPreview';
 import { Colors } from '../design/Colors';
 import { PhoneStyle } from '../design/PhoneStyle';
 import { Motion } from '../design/Motion';
@@ -1019,17 +1020,17 @@ export struct AssistantTrayPanel {
         return startFailureRowLine(rawErr, startFailureStrings());
       }
       if (todoIsHeldDelivery(entry.data) && entry.note) {
-        return entry.note;
+        return plainPreview(entry.note);
       }
       const headline = this.todoDecisionHeadline(entry.data);
-      if (headline) return headline;
+      if (headline) return plainPreview(headline);
       if (entry.bucket === 'progress') {
-        const detail = entry.waitingForOwner ? tr('tray_waiting_answer') : entry.note;
+        const detail = entry.waitingForOwner ? tr('tray_waiting_answer') : plainPreview(entry.note);
         const stepsLine = formatRowStepsLine(this.rowStepsFor(entry), detail);
         if (stepsLine) return stepsLine;
       }
     }
-    return entry.waitingForOwner ? tr('tray_waiting_answer') : entry.note;
+    return entry.waitingForOwner ? tr('tray_waiting_answer') : plainPreview(entry.note);
   }
   private trayDetail(entry: TaskTrayRow): string {
     const state=entry.kind==='message' ? tr('tray_draft_reply') : entry.status==='needs_you' ? tr('needs_you') : this.rowState(entry);
@@ -1204,7 +1205,7 @@ export struct AssistantTrayPanel {
                 .fontColor(Colors.needs)
                 .width('100%')
               if (this.feed.decisionBlocker(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at')))?.dialog) {
-                Text(this.feed.decisionBlocker(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at')))!.dialog)
+                Text(this.feed.decisionBlocker(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at')))?.dialog || '')
                   .fontSize(Tokens.typeSize('label', this.environment.isCompactSlab))
                   .minFontScale(Tokens.typeMinScale('label'))
                   .maxFontScale(Tokens.typeMaxScale('label'))
@@ -1333,7 +1334,7 @@ export struct AssistantTrayPanel {
             .fontColor(Colors.ink)
             .width('100%')
           if (parseAcceptanceRecheck(todo)) {
-            Text(tr(acceptanceRecheckDetailKey(parseAcceptanceRecheck(todo)!.queued)))
+            Text(tr(acceptanceRecheckDetailKey(parseAcceptanceRecheck(todo)?.queued === true)))
               .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
               .minFontScale(Tokens.typeMinScale('caption'))
               .maxFontScale(Tokens.typeMaxScale('caption'))
@@ -1669,8 +1670,8 @@ export struct AssistantTrayPanel {
             if (this.trayBucket === 'summary') {
               if (this.summaryProgressView()) {
                 Column({ space: Tokens.spaceS }) {
-                  if (this.summaryProgressView()!.status) {
-                    Text(this.summaryProgressView()!.status)
+                  if (this.summaryProgressView()?.status) {
+                    Text(this.summaryProgressView()?.status || '')
                       .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
                       .minFontScale(Tokens.typeMinScale('caption'))
                       .maxFontScale(Tokens.typeMaxScale('caption'))
@@ -1679,14 +1680,14 @@ export struct AssistantTrayPanel {
                       .padding({ left: 12, right: 12, top: 2 })
                       .id('action-tray.summary-status')
                   }
-                  ForEach([this.summaryProgressView()!], (summaryView: PinnedProgressView) => {
+                  ForEach(this.summaryProgressView() ? [this.summaryProgressView()!] : [], (summaryView: PinnedProgressView) => {
                     this.summaryStrip(summaryView, this.trayOwner)
                   }, (summaryView: PinnedProgressView): string => this.summarySnapshotKey(summaryView, this.trayOwner))
                   AssistantViewCard({
                     model: this.model,
                     feed: this.feed,
-                    item: summaryEnvelopeItem(this.summaryProgressView()!),
-                    cardKey: this.summaryProgressView()!.id,
+                    item: summaryEnvelopeItem(this.summaryProgressView()),
+                    cardKey: this.summaryProgressView()?.id || '',
                     active: this.active && this.trayOpen && this.trayBucket === 'summary',
                     showTitle: false,
                     stripLeadingStatus: true,

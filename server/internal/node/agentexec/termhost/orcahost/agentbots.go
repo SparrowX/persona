@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
+	"fmt"
+	"path"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/agents"
 	"github.com/nwverse/persona/server/internal/orcart"
+	"github.com/nwverse/persona/server/internal/orcart/journalwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // acceptedResult is agentbot.send's {"accepted":true} receipt (agents.BotSendReceipt).
@@ -25,7 +28,7 @@ type acceptedResult struct {
 func HandleAgentBot(ctx context.Context, method string, raw json.RawMessage, orcaClient func() *Runtime) (any, error) {
 	switch method {
 	case "agentbot.roster":
-		return agentBotRoster(ctx, orcaClient())
+		return new(BotRoster).Read(ctx, orcaClient(), nil, nil) // the node's own answer remembers and names sessions (roster.go)
 	case "agentbot.items":
 		var req struct {
 			BotID    string                 `json:"bot_id"`
@@ -116,55 +119,6 @@ func agentBotHome(ctx context.Context, c *orcart.Client, botID string) (string, 
 	return string(home), nil
 }
 
-// agentBotRoster lists the computer's bots (bots.roster) with each one's open Home Chat (bots.chats), home folder (the
-// worktree its Home Chat runs in, worktree.ps) and open items (bots.items.list). Orca not running is no bots, not a
-// failure; an Orca that has no bots (an older one) lists none. A bot whose chats or items cannot be read is listed
-// without them.
-func agentBotRoster(ctx context.Context, c *orcart.Client) (*proto.OrcaBotRoster, error) {
-	bots, err := c.Bots(ctx)
-	switch {
-	case errors.Is(err, orcart.ErrNotRunning):
-		return &proto.OrcaBotRoster{Running: false, Bots: []proto.OrcaBot{}}, nil
-	case orcart.IsCode(err, "method_not_found") || orcart.IsCode(err, "method_not_supported"):
-		return &proto.OrcaBotRoster{Running: true, Bots: []proto.OrcaBot{}}, nil
-	case err != nil:
-		return nil, agentBotRosterError(err)
-	}
-	folders := map[string]string{} // Orca session → the local worktree its row is in
-	if trees, _, _, err := c.Worktrees(ctx, ""); err == nil {
-		for _, w := range trees {
-			if w.HostID != "" && w.HostID != "local" {
-				continue
-			}
-			for _, a := range w.Agents {
-				if id, ok := orcart.SessionOf(a.PaneKey); ok {
-					folders[id] = w.Path
-				}
-			}
-		}
-	}
-	for i := range bots {
-		b := &bots[i]
-		if home, title, active, err := c.BotHome(ctx, b.BotID); err == nil {
-			b.HomeSessionID, b.HomeTitle, b.LastActiveMs = home, title, active
-			b.Folder = folders[string(home)]
-		}
-		if items, err := c.BotItems(ctx, b.BotID); err == nil {
-			for _, it := range items.Items {
-				if it.Status == proto.OrcaItemDone || it.Status == proto.OrcaItemCanceled {
-					continue
-				}
-				b.Open++
-				if it.Status == proto.OrcaItemNeedsYou {
-					b.NeedsYou++
-				}
-			}
-		}
-	}
-	slices.SortStableFunc(bots, func(a, b proto.OrcaBot) int { return strings.Compare(a.Name, b.Name) })
-	return &proto.OrcaBotRoster{Running: true, Bots: bots}, nil
-}
-
 func agentBotRosterError(err error) error {
 	switch {
 	case orcart.IsCode(err, "bot_not_found"):
@@ -213,29 +167,170 @@ func agentBotRead(ctx context.Context, c *orcart.Client, sessionID, cursor strin
 	if err != nil {
 		return nil, err
 	}
-	page := &agentBotPageWithFence{BotPage: agents.BotPage{CanSend: true, Working: history.Working,
-		Messages: []agents.Message{}, HasMore: history.HasOlder, NextCursor: history.NextCursor, SessionID: sessionID},
-		Fence: history.Fence}
-	page.RankTimeMs = bound.UpdatedAt
-	for _, item := range history.Items {
-		if item.Body.Kind != "message" || item.ItemID == "" {
-			continue
+	rows, older, next := ownRows(history.Items), history.HasOlder, history.NextCursor
+	// The bot's steps are told with the words before them, and a change with its call, so a page goes back to those.
+	for reads := 1; limit > 1 && reads < agentBotReads && older && (!startsWithWords(rows) || lacksCallOf(rows, nil)); reads++ {
+		more, err := c.History(ctx, sessionID, next, limit)
+		if err != nil {
+			return nil, err
 		}
-		m := agents.Message{ExternalID: item.ItemID, Role: item.Body.Role, CreateTimeMs: item.ObservedAt, Position: item.Sequence,
-			Blocks: make([]agents.Block, 0, len(item.Body.Blocks))}
-		for _, block := range item.Body.Blocks {
-			m.Blocks = append(m.Blocks, agents.Block{Type: block.Type, Text: block.Text, Name: block.Name, Status: block.State,
-				Summary: block.Summary, Input: block.Input})
-			if block.Type == "tool-result" {
-				m.Blocks[len(m.Blocks)-1].Text = block.Output
-			}
-		}
-		page.Messages = append(page.Messages, m)
-		if item.ObservedAt > page.RankTimeMs {
-			page.RankTimeMs = item.ObservedAt
-		}
+		rows, older, next = append(ownRows(more.Items), rows...), more.HasOlder, more.NextCursor
+	}
+	page := &agentBotPageWithFence{BotPage: agents.BotPage{CanSend: true, Working: history.Working, RankTimeMs: bound.UpdatedAt,
+		Messages: botMessages(rows, older), HasMore: older, NextCursor: next, SessionID: sessionID}, Fence: history.Fence}
+	for _, m := range page.Messages {
+		page.RankTimeMs = max(page.RankTimeMs, m.CreateTimeMs)
 	}
 	return page, nil
+}
+
+const (
+	agentBotReads = 5   // the most reads one page of a bot's chat takes
+	agentBotSteps = 100 // the most steps a line of them lists
+)
+
+// startsWithWords: the first of rows Agents → Bots shows is something said, not a step of the bot's work.
+func startsWithWords(rows []orcart.JournalItem) bool {
+	for _, row := range rows {
+		if _, words := botWords(row.Body); len(words) > 0 {
+			return true
+		}
+		if len(botSteps(row, false)) > 0 {
+			return false
+		}
+	}
+	return false
+}
+
+// botMessages are a chat's rows as Agents → Bots shows them: what the owner and the bot said, and the bot's work between
+// one and the next as a single line the apps keep closed. Everything else stays in the chat itself: thinking, Orca's
+// notes, and what a schedule, another agent or anyone else but the owner wrote to the bot, which would stand there as the
+// owner's words. older: the chat goes on before rows, so work before their first words began on the page before.
+func botMessages(rows []orcart.JournalItem, older bool) []agents.Message {
+	out := []agents.Message{}
+	var steps []botStep
+	// The line goes with the bot's words before it, else on its own under the id of the owner's: work that goes on renews it.
+	line := func() {
+		var said agents.Message
+		if len(out) > 0 {
+			said = out[len(out)-1]
+		}
+		switch {
+		case len(steps) == 0 || said.ExternalID == "" && older:
+		case said.Role == journalwire.RoleAssistant:
+			out[len(out)-1].Blocks = append(said.Blocks, botLine(steps))
+		default:
+			out = append(out, agents.Message{ExternalID: "steps:" + said.ExternalID, Role: journalwire.RoleAssistant,
+				CreateTimeMs: steps[len(steps)-1].at, Position: steps[0].place, Blocks: []agents.Block{botLine(steps)}})
+		}
+		steps = nil
+	}
+	rows = ownRows(rows)
+	_, taken := callChanges(rows)
+	for i, row := range rows {
+		if role, words := botWords(row.Body); len(words) > 0 && row.ItemID != "" {
+			line()
+			out = append(out, agents.Message{ExternalID: row.ItemID, Role: role, CreateTimeMs: row.ObservedAt, Position: row.Sequence, Blocks: words})
+		}
+		steps = append(steps, botSteps(row, taken[i])...)
+	}
+	line()
+	return out
+}
+
+// botWords are who says a message and its words, as blocks every app draws: none for a message of anyone but the owner
+// and the bot, nor for a reply that only says there is nothing to say.
+func botWords(body orcart.JournalBody) (role string, blocks []agents.Block) {
+	ofBot := body.Role == journalwire.RoleAssistant
+	if body.Kind != journalwire.KindMessage || !ofBot && (body.Role != journalwire.RoleUser || !fromOwner(body)) ||
+		body.Command != nil && body.Command.Idle {
+		return "", nil
+	}
+	for _, b := range body.Blocks {
+		switch b.Type {
+		case journalwire.BlockText:
+			var text string
+			if ofBot {
+				words, pages := transcript.OrcaVisuals(b.Text)
+				words, _ = transcript.ReadOrcaReply(words)
+				text = words
+				if len(pages) > 0 {
+					text = strings.TrimSpace(words + "\n\n" + visualNames(pages))
+				}
+			} else {
+				text = rowInput(body, b.Text).Text
+			}
+			if strings.TrimSpace(text) != "" {
+				blocks = append(blocks, agents.Block{Type: b.Type, Text: text})
+			}
+		case journalwire.BlockImage:
+			blocks = append(blocks, agents.Block{Type: "attachment", Name: path.Base(firstOf(b.Path, b.URL))})
+		}
+	}
+	return body.Role, blocks
+}
+
+// botStep is one tool call: the tool, how far it is, what it is about, and where it stands.
+type botStep struct {
+	tool, about string
+	state       journalwire.CallState
+	place, at   int64
+}
+
+// botSteps are the tool calls a row holds, or the changes it does (taken: the call that made them tells of them).
+func botSteps(row orcart.JournalItem, taken bool) (steps []botStep) {
+	add := func(tool, about string, state journalwire.CallState) {
+		steps = append(steps, botStep{tool: tool, about: firstLine(about), state: state, place: row.Sequence, at: row.ObservedAt})
+	}
+	call := func(name string, input journalwire.CallInput, mcp *journalwire.JournalMCP, state journalwire.CallState) {
+		tool, in := chatCall(name, input, mcp)
+		add(tool, in.text("command", "file_path", "url", "query", "pattern", "description", "prompt", "path"), state)
+	}
+	switch body := row.Body; body.Kind {
+	case journalwire.KindToolCall:
+		call(body.Name, body.Input, body.MCP, body.State)
+	case journalwire.KindDiff:
+		if !taken {
+			for _, c := range changesOf(body) {
+				add(toolEdit, c.path, journalwire.CallCompleted)
+			}
+		}
+	case journalwire.KindMessage:
+		for _, b := range body.Blocks {
+			if b.Type == journalwire.BlockToolCall && b.Name != codexAsyncQuestion {
+				call(b.Name, b.Input, nil, journalwire.CallState(b.State))
+			}
+		}
+	}
+	return steps
+}
+
+// botLine is some work as one step the apps draw closed: which tools how often, how far the last one is, and what each
+// was about.
+func botLine(steps []botStep) agents.Block {
+	var tools, list []string
+	times := map[string]int{}
+	last := steps[len(steps)-1]
+	state := last.state
+	for _, s := range steps {
+		if times[s.tool]++; times[s.tool] == 1 {
+			tools = append(tools, s.tool)
+		}
+		if s.state == journalwire.CallRunning {
+			state = s.state
+		}
+		list = append(list, strings.TrimSuffix(s.tool+": "+s.about, ": "))
+	}
+	for i, tool := range tools {
+		if times[tool] > 1 {
+			tools[i] = fmt.Sprintf("%s ×%d", tool, times[tool])
+		}
+	}
+	b := agents.Block{Type: journalwire.BlockToolCall, Name: strings.Join(tools, ", "), Status: string(state), Summary: last.about}
+	if len(steps) > 1 {
+		b.Input, _ = json.Marshal(list[max(0, len(list)-agentBotSteps):])
+	}
+	return b
 }
 
 func agentBotRPCError(code, message string) *rpc.Error {

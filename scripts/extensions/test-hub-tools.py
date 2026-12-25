@@ -91,6 +91,79 @@ class RulesTests(unittest.TestCase):
                   {'contributes': {'mcp_tools': [{'description': 'no id'}, 'x', None]}}):
             self.assertEqual(hub_tools.check_manifest('x', m, HUB), [], m)
 
+    HEALTH_NAMES = ('health_devices_query', 'health_tell_list', 'health_tell_receive',
+                    'health_workout_receipt', 'health_workout_report')
+
+    def test_host_owner_may_declare_its_reserved_family(self):
+        # The hub's own health_intake reserves health_; the claimed health extension owns the host-managed device
+        # offers, so its manifest may declare the same names for older managers.
+        tools = ['health_intake', 'health_strength']
+        owners = {'health': list(self.HEALTH_NAMES)}
+        self.assertEqual(
+            hub_tools.check_manifest('health', with_tools('health', *self.HEALTH_NAMES), tools, owners), [])
+
+    def test_host_owner_still_cannot_declare_an_unowned_family_member(self):
+        owners = {'health': list(self.HEALTH_NAMES)}
+        bad = hub_tools.check_manifest('health', with_tools('health', 'health_evil'), ['health_intake'], owners)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("'health_evil' starts like the hub's own tools (health_intake)", bad[0])
+        # Ownership explains the prefix collision, so the generic "the id must change" line must not be raised.
+        self.assertFalse(any('must change' in line for line in bad), bad)
+
+    def test_host_owner_exemption_does_not_cross_extension_ids(self):
+        owners = {'health': list(self.HEALTH_NAMES)}
+        bad = hub_tools.check_manifest('ask', with_tools('ask', 'ask_more'), ['ask_user'], owners)
+        self.assertTrue(any("'ask_more' starts like the hub's own tools (ask_user)" in b for b in bad), bad)
+
+    def test_host_owner_still_must_obey_the_prefix_rule(self):
+        owners = {'health': list(self.HEALTH_NAMES)}
+        bad = hub_tools.check_manifest('health', with_tools('health', 'other_find'), ['health_intake'], owners)
+        self.assertTrue(any("'other_find' must start with the extension prefix health_" in b for b in bad), bad)
+
+    def test_without_owners_the_reserved_family_rule_is_unchanged(self):
+        bad = hub_tools.check_manifest('health', with_tools('health', *self.HEALTH_NAMES), ['health_intake'])
+        self.assertEqual(len(bad), 6, bad)
+        self.assertIn('the extension id must change', bad[0])
+
+
+class HostOwnersTests(unittest.TestCase):
+    def write(self, data):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        p = d / 'hub-host-tools.json'
+        p.write_text(json.dumps(data))
+        return str(p)
+
+    def test_the_committed_owner_list(self):
+        owners = hub_tools.load_host_tools()
+        self.assertEqual(owners['health'], ['health_devices_query', 'health_tell_list', 'health_tell_receive',
+                                           'health_workout_receipt', 'health_workout_report'])
+        with open(hub_tools.HOST_TOOLS_PATH, encoding='utf-8') as f:
+            data = json.load(f)
+        self.assertEqual(set(data), {'source', 'owners'})
+        self.assertIn('healthhost', data['source'])
+
+    def test_owner_file_is_validated(self):
+        good = {'source': 'test offers', 'owners': {'health': ['health_a', 'health_b']}}
+        self.assertEqual(hub_tools.load_host_tools(self.write(good)),
+                         {'health': ['health_a', 'health_b']})
+        bad_files = (
+            dict(good, extra=1),
+            {'source': 'x'},
+            {'source': '', 'owners': {'health': ['health_a']}},
+            {'source': 'x', 'owners': {}},
+            {'source': 'x', 'owners': {'Health': ['health_a']}},
+            {'source': 'x', 'owners': {'health': []}},
+            {'source': 'x', 'owners': {'health': ['health_b', 'health_a']}},
+            {'source': 'x', 'owners': {'health': ['health_a', 'health_a']}},
+            {'source': 'x', 'owners': {'health': ['bad-name']}},
+            {'source': 'x', 'owners': {'health': ['other_a']}},
+            {'source': 'x', 'owners': {'health': 'health_a'}},
+        )
+        for bad in bad_files:
+            with self.assertRaises(ValueError, msg=bad):
+                hub_tools.load_host_tools(self.write(bad))
+
 
 class ListTests(unittest.TestCase):
     def write(self, data):
@@ -173,10 +246,10 @@ class RepositoryTests(unittest.TestCase):
         self.addCleanup(setattr, manifest, 'ROOT', old)
 
     def test_every_extension_here_passes(self):
-        tools = hub_tools.load()
+        tools, owners = hub_tools.load(), hub_tools.load_host_tools()
         for extension_id in manifest.ids():
-            self.assertEqual(hub_tools.check_manifest(extension_id, manifest.load(extension_id), tools), [],
-                             extension_id)
+            self.assertEqual(
+                hub_tools.check_manifest(extension_id, manifest.load(extension_id), tools, owners), [], extension_id)
 
     def test_manifest_check_refuses_a_hub_family(self):
         # What #1807 merged: scripts/manifest.py check (run by scripts/ci.sh) now fails on it.

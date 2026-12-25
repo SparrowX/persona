@@ -9,6 +9,23 @@
 
 For example, list with `{"action":"list","category":"notifications","query":"low_distraction"}` and read with `{"action":"get","key":"notifications.low_distraction"}`. After reading, use `set` with the key and its documented `value` for a requested change. Report the value after the tool confirms it. If the owner catalog is unavailable, say what you could read and leave unverified values alone.
 
+## Control counts
+
+`appearance.ui_placements_usage` is a read-only aggregate key, the same kind of bounded usage read as
+`assistant.capability_usage`. Call it when the owner asks which controls they use or wants counts to discuss a
+layout change:
+`{"action":"get","key":"appearance.ui_placements_usage","value":{"owner":"hub_public","scope":"web:regular","window":"30d"}}`.
+Use `web:compact` for compact Web controls and `7d` for the past seven UTC dates including today (the default is
+`30d`). Use `assistant_private` for this assistant's saved-prompt counts. Keep the owner and scope the request
+names; do not substitute another owner or scope.
+
+Each row is only the raw aggregate columns `id`, `direct`, `overflow` and `total` (the sum). Only controls with
+observations appear; collection can be incomplete, so an absent entry does not mean zero. Narrow with
+`region_id`, and page with the opaque `cursor` returned on the previous page. The envelope reports the scope,
+window and UTC date range. Report the counts as facts and discuss any layout change first. Reading counts never
+authorizes an edit: use `appearance.ui_placements` and its existing Interface Layout approval flow for a
+separately requested change.
+
 ## Layout entries
 
 First call `persona_settings` with `{"action":"list","query":"ui_placements"}`, then `{"action":"get","key":"appearance.ui_placements"}`. Find the requested layout in `locations` and the matching surface in `surfaces`. Copy its `scope` and `region_id` and the entry's exact `id`. Compare the effective and recommended states and use only the listed choices.

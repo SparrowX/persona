@@ -158,7 +158,7 @@ class PermissionsCommandShotsTest {
         rule.onNodeWithText("/permissions").performClick()
         rule.waitForIdle()
         // the five modes, the current one checked, Full access offered with its restart note; nothing sent
-        for (w in listOf("Default permissions", "Auto accept edits", "Plan mode", "Auto-review", "Full access")) assertTrue("menu: $w", has(w))
+        for (w in listOf("Ask per request", "Auto accept edits", "Plan mode", "Auto-review", "Full access")) assertTrue("menu: $w", has(w))
         assertTrue(has(restart))
         assertFalse(has("only when starting a new one"))
         assertTrue(sent.isEmpty() && actions.asked.isEmpty())
@@ -245,7 +245,7 @@ class PermissionsCommandShotsTest {
         assertEquals("$style $key requests the picker once", 1, openRequests)
         val picker = if (style == AppStyle.Glass) isPopup() else isDialog()
         rule.onNode(picker).assertIsDisplayed()
-        rule.onNode(hasText("Default permissions") and hasAnyAncestor(picker), useUnmergedTree = true).assertIsDisplayed()
+        rule.onNode(hasText("Ask per request") and hasAnyAncestor(picker), useUnmergedTree = true).assertIsDisplayed()
         if (style != AppStyle.Glass) {
             rule.onNode(hasText("Chat mode") and hasAnyAncestor(picker), useUnmergedTree = true).assertIsDisplayed()
         }

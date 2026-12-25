@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -367,15 +368,14 @@ func TestUnhandledAskGoesUp(t *testing.T) {
 // last rung, back to the leader, never to the user.
 func TestAskHoldWaitsForABusySupervisor(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
-	oldHold, oldBusy := askHoldFor, askBusyMax
-	askHoldFor, askBusyMax = time.Minute, 10*time.Minute
-	t.Cleanup(func() { askHoldFor, askBusyMax = oldHold, oldBusy })
-	e.raise(askQuestion("ix1", "worker-1"))
+	ix := askQuestion("ix1", "worker-1")
+	ix.ExpiresAt = ix.CreatedAt.Add(2 * askBusyMax)
+	e.raise(ix)
 	e.noticeWith("lead1", "interaction_id=ix1")
 	start := time.Now()
 	e.supervisorState(proto.StatusIdle, proto.StatusWorking) // the leader is on a long turn
-	e.s.askTick(start.Add(2 * time.Minute))
-	e.s.askTick(start.Add(5 * time.Minute))
+	e.s.askTick(start.Add(2 * askHoldFor))
+	e.s.askTick(start.Add(3 * askHoldFor))
 	e.settle()
 	if got := e.f.noticesTo("conv1"); len(got) != 0 {
 		t.Fatalf("the card climbed while its leader worked: %q", got)
@@ -384,10 +384,10 @@ func TestAskHoldWaitsForABusySupervisor(t *testing.T) {
 		t.Fatal("the card left its leader")
 	}
 	e.supervisorState(proto.StatusIdle, proto.StatusIdle) // the turn ended: the hold starts now
-	e.s.askTick(start.Add(6*time.Minute + 30*time.Second))
+	e.s.askTick(start.Add(4 * askHoldFor))
 	e.noticeWith("conv1", "interaction_id=ix1")              // its time was up: the main conversation has it
 	e.supervisorState(proto.StatusWorking, proto.StatusIdle) // and it is on a long turn too
-	e.s.askTick(start.Add(8 * time.Minute))
+	e.s.askTick(start.Add(5 * askHoldFor))
 	e.settle()
 	if got := e.pushesOf("ix1"); got != 0 {
 		t.Fatalf("the card reached the user while the main conversation worked (%d)", got)
@@ -395,7 +395,7 @@ func TestAskHoldWaitsForABusySupervisor(t *testing.T) {
 	if _, ok := e.s.routedTo("ix1", "conv1", true); !ok {
 		t.Fatal("the card left the main conversation")
 	}
-	e.s.askTick(start.Add(17 * time.Minute)) // busy for longer than askBusyMax: stuck, not working: back to the leader
+	e.s.askTick(start.Add(5*askHoldFor + askBusyMax)) // busy for longer than askBusyMax: stuck, not working: back to the leader
 	e.noticeWith("lead1", "再交给你处理")
 	e.settle()
 	if got := e.pushesOf("ix1"); got != 0 {
@@ -412,9 +412,6 @@ func TestSupervisorDecidesAnApprovalWithoutADeadline(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			database := todoTestDB(t)
 			e := newRouteEnv(t, database, true)
-			oldHold, oldBusy := askHoldFor, askBusyMax
-			askHoldFor, askBusyMax = 5*time.Minute, time.Hour
-			t.Cleanup(func() { askHoldFor, askBusyMax = oldHold, oldBusy })
 			ix := askPermission("ix1", "worker-1")
 			ix.CanAttachReceipt = true
 			if kind == proto.IxPlan {
@@ -1445,6 +1442,7 @@ func TestAskSideConversationFallbacksAndEdgeCases(t *testing.T) {
 	markArchived := func(e *routeEnv, id string) {
 		e.s.archived.mu.Lock()
 		e.s.archived.loaded = true
+		e.s.archived.m = maps.Clone(e.s.archived.m) // Readers may still hold the previous archive snapshot.
 		if e.s.archived.m == nil {
 			e.s.archived.m = map[string]*convArchived{}
 		}

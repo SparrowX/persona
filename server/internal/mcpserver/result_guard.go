@@ -31,6 +31,9 @@ func configuredMCPMaxResultBytes() int {
 }
 
 func skipResultGuard(toolName string) bool {
+	if plain() {
+		return true
+	}
 	switch toolName {
 	case "persona_tools_search", workSearchName:
 		return true

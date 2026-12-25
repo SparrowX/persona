@@ -320,6 +320,13 @@ export function feedNotice(it: FeedItem): string | undefined {
   return field(it, "text")?.trim() || undefined;
 }
 
+/** Whether the feed already says that a restart cut off the turn `user` started. It is asked only about the last turn, so
+ *  a restart notice from after the message is that turn's. */
+export function hasRestartNotice(feed: readonly FeedItem[], user: { ts?: string } | undefined): boolean {
+  const sent = Date.parse(user?.ts ?? "");
+  return feed.some((it) => it.kind === "notice" && field(it, "cause") === "restart" && Date.parse(it.at) >= sent);
+}
+
 /** `routed`: Persona wrote it to the task's agent (agent_send with a task, agent_interrupt's then, a rework; #1542), so
  *  it is drawn folded as Persona's (`SentLine`), never as the user's bubble. What the user sent has no `from`. */
 export function sentByPersona(it: FeedItem): boolean {
@@ -1141,12 +1148,25 @@ export function startFailure(todo: Todo, plans: Record<string, TaskPlan>): strin
  */
 export function startInFlight(todo: Todo, plans: Record<string, TaskPlan>): boolean {
   if (todo.done_at || todo.start_error || startFailure(todo, plans)) return false;
-  if (!todo.view && todo.phase !== undefined) {
+  if (todo.view) return todo.view.reason === "starting";
+  if (todo.phase !== undefined) {
     if (todo.phase !== "working") return false;
     if (todo.working) return todo.working.reason === "starting";
   }
-  if (todo.plan_id) return true;
-  return Object.values(plans).some((p) => p.state !== "dismissed" && p.tasks.some((t) => t.todo_id === todo.id && !t.error));
+  const agents = todo.agents ?? [];
+  if (agents.some((a) => !a.released_at)) return false;
+  if (!agents.length && todo.plan_id) return true;
+  return Object.values(plans).some((p) => {
+    if (p.state === "dismissed" || !p.tasks.some((t) => t.todo_id === todo.id && !t.error)) return false;
+    if (!agents.length) return true;
+    // A legacy takeover keeps released links. Only a later dispatch can be starting again.
+    if (p.state !== "started" || p.id === todo.plan_id) return false;
+    const createdAt = timeNs(p.created_at);
+    return createdAt !== null && agents.every((a) => {
+      const linkedAt = timeNs(a.linked_at);
+      return linkedAt !== null && linkedAt < createdAt;
+    });
+  });
 }
 
 export function routeTodoId(route: FeedState["routes"][string] | undefined): string | undefined {

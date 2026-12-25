@@ -171,7 +171,7 @@ func (b agyBackgroundTasks) apply(s *proto.Session) {
 	if !BackgroundStopped(s.Status) {
 		s.Background = b.running
 	}
-	s.SetBackgroundEnded(RecentEnded(b.ended))
+	s.SetBackgroundEnded(recentEnded(b.ended))
 }
 
 type agyTaskRecord struct {

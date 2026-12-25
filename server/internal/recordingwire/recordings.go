@@ -236,6 +236,9 @@ type Recording struct {
 	SummarizedRev   int64     `json:"summarized_rev,omitempty"`
 	SummarizedFinal bool      `json:"summarized_final,omitempty"`
 	Updated         time.Time `json:"updated"`
+	// DocCommits counts the KBDoc saves that left the content as it was (kb/kbdoc_revision.go). Revision numbers the
+	// content alone: the upload's own number, which the phone compares with its own.
+	DocCommits int64 `json:"doc_commits,omitempty"`
 	// Meeting minutes (minutes.go). Kind and Calendar are the phone's, replaced by every upload; the rest is the hub's.
 	Kind     RecordingKind      `json:"kind,omitempty"`
 	Calendar *RecordingCalendar `json:"calendar,omitempty"`

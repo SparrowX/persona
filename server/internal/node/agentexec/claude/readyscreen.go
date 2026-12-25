@@ -80,10 +80,10 @@ func TrustKeys(screen string) []string {
 // ThemePickerQuestion is the first-run style picker's prompt.
 const ThemePickerQuestion = "Choose the text style that looks best with your terminal"
 
-// FirstRunKeys returns the keys that get past one of Claude Code's first-run
+// firstRunKeys returns the keys that get past one of Claude Code's first-run
 // screens the node can answer by itself: the style picker, then the security
 // notes.
-func FirstRunKeys(screen string) []string {
+func firstRunKeys(screen string) []string {
 	if keys := ThemePickerKeys(screen); keys != nil {
 		return keys
 	}
@@ -103,7 +103,7 @@ func ThemePickerKeys(screen string) []string {
 		if question < 0 {
 			continue // above the picker: the shell's own prompt may draw a ❯
 		}
-		if top < 0 && StyleChoice(l) != "" {
+		if top < 0 && styleChoice(l) != "" {
 			top = i
 		}
 		if strings.Contains(l, "❯") {
@@ -150,10 +150,10 @@ func Unframed(screen string) string {
 	return b.String()
 }
 
-// StyleChoice is the option text of one line of the picker, or "" when the line
+// styleChoice is the option text of one line of the picker, or "" when the line
 // is not one. The picker may be drawn inside a box, so the choice is found
 // anywhere in the line.
-func StyleChoice(line string) string {
+func styleChoice(line string) string {
 	t := strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "│|"))
 	for i := 0; i < len(t); i++ {
 		if t[i] < '0' || t[i] > '9' {
@@ -216,10 +216,10 @@ func BypassConfirmKeys(screen string) []string {
 	return append(keys, "enter")
 }
 
-// FirstRunScreen names the first-run screen the node cannot complete on its own,
+// firstRunScreen names the first-run screen the node cannot complete on its own,
 // or "" when the screen is not one. These wait for a person, so the caller
 // reports them at once instead of polling until the timeout.
-func FirstRunScreen(screen string) string {
+func firstRunScreen(screen string) string {
 	switch {
 	case strings.Contains(screen, "WARNING: Claude Code running in Bypass Permissions mode") && strings.Contains(screen, "Yes, I accept"):
 		return "Claude Code is waiting for its first Bypass Permissions confirmation: choose default permission mode, " +
@@ -232,9 +232,9 @@ func FirstRunScreen(screen string) string {
 	return ""
 }
 
-// GoneLooks counts consecutive looks whose pane host reported the pane as gone.
+// goneLooks counts consecutive looks whose pane host reported the pane as gone.
 // gone is whether this look's error is the host's no-such-pane error.
-func GoneLooks(n int, gone bool) int {
+func goneLooks(n int, gone bool) int {
 	if gone {
 		return n + 1
 	}
@@ -252,8 +252,8 @@ func NewStalled(err error) *Stalled { return &Stalled{err: err} }
 func (e *Stalled) Error() string { return e.err.Error() }
 func (e *Stalled) Unwrap() error { return e.err }
 
-// IsStalled reports whether err is a Stalled start error.
-func IsStalled(err error) bool {
+// isStalled reports whether err is a Stalled start error.
+func isStalled(err error) bool {
 	var s *Stalled
 	return errors.As(err, &s)
 }

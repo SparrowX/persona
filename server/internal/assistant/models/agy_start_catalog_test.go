@@ -21,7 +21,7 @@ func TestAgyPickerAndExplicitTurnsUseRuntimeIDs(t *testing.T) {
 	ctx := context.WithValue(WithLauncherPurpose(t.Context(), "assistant"), ManagedSnapshotKey{}, []StoredLauncher{alias})
 	c, h, _ := modelService(t)
 	h.launcherList = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "builtin", Assistant: true, BuiltinCompanion: true}}
-	if !c.managedChannelOffersModel(ctx, name, extra) {
+	if !c.managedChannelOffersModel(ctx, "", name, extra) {
 		t.Fatal("fixture must advertise the gateway-only model")
 	}
 	var calls []bool

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -710,20 +710,17 @@ func (h *Hub) kindLive(mid, kind string) {
 	h.broadcastMachines() // and the mesh record
 }
 
-// adminLinkSwitchRoutes forwards the authenticated admin request to the machine's manager.
+// adminLinkSwitchRoutes is the white-box registration seam tests call directly; the relay HTTP
+// mechanics live in hub/httpauth behind adminLinkSwitchDeps.
 func (h *Hub) adminLinkSwitchRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/v1/admin/machines/{mid}/link-switch", func(w http.ResponseWriter, r *http.Request) {
-		mid := r.PathValue("mid")
-		owner := h.machineOwner(mid)
-		_ = h.waitDevicesFor(r.Context(), owner) // the hub just started: the manager is on its way (bounded), and its machines
-		if h.localMachine(mid) == nil {
-			writeErr(w, http.StatusNotFound, i18n.Err("devices-api.unknown_machine"))
-			return
-		}
-		r = r.Clone(r.Context())
-		r.URL.Path = "/api/v1/machines/" + mid + "/link-switch"
-		r.URL.RawPath = "/api/v1/machines/" + url.PathEscape(mid) + "/link-switch"
-		r.Header.Del("X-Persona-CSRF") // the admin session's own, not the manager's business
-		h.forwardAdminHTTP(w, r, owner)
-	})
+	httpauth.RegisterAdminLinkSwitchRoute(mux, h.adminLinkSwitchDeps())
+}
+
+func (h *Hub) adminLinkSwitchDeps() httpauth.AdminLinkSwitchDeps {
+	return httpauth.AdminLinkSwitchDeps{
+		Owner:          h.machineOwner,
+		WaitForDevices: h.waitDevicesFor,
+		LocalMachine:   func(mid string) bool { return h.localMachine(mid) != nil },
+		Forward:        h.forwardAdminHTTP,
+	}
 }

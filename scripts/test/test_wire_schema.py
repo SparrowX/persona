@@ -449,6 +449,16 @@ def ui_placements():
             yield definition, f"{case['name']}.input.{key}", case["input"][key]
 
 
+def ui_placement_usage():
+    for c in cases("ui-placements/usage.json"):
+        for key, definition in (
+            ("policy", "UIPlacementUsagePolicy"),
+            ("bucket", "UIPlacementUsageBucket"),
+            ("batch", "UIPlacementUsageBatch"),
+        ):
+            yield definition, f"{c['name']}.input.{key}", c["input"][key]
+
+
 SAMPLES = {"agent-engine-switch.schema.json": agent_engine_switch,
            "assistant-timeline.schema.json": assistant_timeline,
            "capabilities-catalog.schema.json": capabilities_catalogs,
@@ -480,6 +490,7 @@ SAMPLES = {"agent-engine-switch.schema.json": agent_engine_switch,
            "todo-external-run.schema.json": todo_external_runs,
            "todo-view.schema.json": todo_views, "todo-wait.schema.json": todo_waits,
            "ui-placements.schema.json": ui_placements,
+           "ui-placement-usage.schema.json": ui_placement_usage,
            "voice-lint.schema.json": voice_lint_values,
            "weekly-review.schema.json": weekly_reviews}
 

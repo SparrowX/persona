@@ -49,3 +49,28 @@ test('ToastCenter manages typed toasts, replaces active toast cleanly, and suppo
   center.info('   ');
   assert.equal(center.current, undefined);
 });
+
+test('ToastCenter dismissAction dismisses only the toast carrying that exact action', (t) => {
+  const center = new ToastCenter();
+  t.after(() => center.dismiss());
+  const firstAction = () => {};
+  const secondAction = () => {};
+  center.success('Archived', 'Undo', firstAction);
+  const firstId = center.current?.id;
+
+  // An unrelated action never closes the visible toast.
+  center.dismissAction(undefined);
+  center.dismissAction(secondAction);
+  assert.equal(center.current?.id, firstId, 'a different action leaves the toast visible');
+
+  // A newer toast with its own action is not closed by the old action.
+  center.success('Pinned');
+  const secondId = center.current?.id;
+  center.dismissAction(firstAction);
+  assert.equal(center.current?.id, secondId, 'an invalidated older action never closes a newer toast');
+
+  // The toast's own exact action dismisses it.
+  center.success('Archived', 'Undo', secondAction);
+  center.dismissAction(secondAction);
+  assert.equal(center.current, undefined, 'the matching action dismisses its own toast');
+});

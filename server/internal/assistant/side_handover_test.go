@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -29,12 +30,20 @@ func TestReviewLeftWaitingByASideConversationGoesToTheMainConversation(t *testin
 	if got := supervisor(); got != "side1" {
 		t.Fatalf("handed to %q after 10 minutes: the side conversation still has time to review", got)
 	}
+	setSettings(t, s, func(v *Settings) {
+		v.PinnedConversations = []assistantwire.ConversationPin{{ConversationID: "side1", MachineID: "server"}}
+	})
+	listSide(f, proto.StatusIdle)
+	s.superviseWatch(ctx, time.Now().Add(time.Hour))
+	if got := supervisor(); got != "side1" {
+		t.Fatalf("handed pinned side conversation to %q", got)
+	}
+	setSettings(t, s, func(v *Settings) { v.PinnedConversations = nil })
 	listSide(f, proto.StatusWorking)
 	s.superviseWatch(ctx, time.Now().Add(time.Hour))
 	if got := supervisor(); got != "side1" {
 		t.Fatalf("handed to %q while the side conversation is in a turn", got)
 	}
-
 	listSide(f, proto.StatusIdle)
 	s.superviseWatch(ctx, time.Now().Add(time.Hour))
 	got := todoNow(s, todo.ID)
@@ -51,7 +60,6 @@ func TestReviewLeftWaitingByASideConversationGoesToTheMainConversation(t *testin
 	if !strings.Contains(told, "待逐项复核，不代表完成") || !strings.Contains(told, "转给你验收") {
 		t.Fatalf("the main conversation is not told that the review is handed to it, and why:\n%s", told)
 	}
-
 	// Repeated passes before the review reminder must leave the handover notification at one.
 	s.superviseWatch(ctx, time.Now().Add(90*time.Minute))
 	s.superviseWatch(ctx, time.Now().Add(105*time.Minute))

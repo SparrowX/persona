@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -333,6 +334,8 @@ type config struct {
 	maxWrites       int
 	maxInputBytes   int
 	extraBlocked    map[string]struct{}
+	writeTargets    targetSet
+	planTargets     targetSet
 	defaultMaxCalls int
 }
 
@@ -375,6 +378,43 @@ func WithMaxInputResultBytes(n int) Option {
 	return func(c *config) {
 		c.maxInputBytes = normalizeInt(n, DefaultMaxInputResultBytes, MinInputResultBytes, MaxInputResultBytesCap)
 	}
+}
+
+// WithWriteTargets sets the closed set of tools the host supports through
+// requestWrite. Static write intents outside this set fail before the script
+// runs. Without it, the host keeps the runtime-only hook check.
+func WithWriteTargets(names ...string) Option {
+	return func(c *config) { c.writeTargets = newTargetSet(names) }
+}
+
+// WithPlanTargets sets the closed set of tools the host can put in a plan. It is
+// separate from WithWriteTargets because a host may accept a tool as a single
+// write and still be unable to prepare it as a plan item.
+func WithPlanTargets(names ...string) Option {
+	return func(c *config) { c.planTargets = newTargetSet(names) }
+}
+
+// targetSet is a list of tool names a host announced. The zero value means the
+// host announced nothing, which differs from announcing an empty list.
+type targetSet struct {
+	known bool
+	names []string
+}
+
+func newTargetSet(names []string) targetSet {
+	clean := make([]string, 0, len(names))
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			clean = append(clean, name)
+		}
+	}
+	slices.Sort(clean)
+	return targetSet{known: true, names: slices.Compact(clean)}
+}
+
+func (t targetSet) has(name string) bool {
+	_, found := slices.BinarySearch(t.names, name)
+	return found
 }
 
 // WithBlockedTools adds extra tool names that must never be invoked from inside the sandbox.

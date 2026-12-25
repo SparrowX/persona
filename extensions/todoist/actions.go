@@ -90,6 +90,16 @@ func (in createArgs) body() map[string]any {
 	return out
 }
 
+// request is the create body as Todoist takes it: body with priority on the API's scale (see flipPriority). body
+// stays on the shown scale, which is what the write receipt records.
+func (in createArgs) request() map[string]any {
+	out := in.body()
+	if in.Priority > 0 {
+		out["priority"] = flipPriority(in.Priority)
+	}
+	return out
+}
+
 func validID(id string) error {
 	if len(id) == 0 || len(id) > 128 || strings.TrimSpace(id) != id || strings.ContainsAny(id, "\x00\r\n/") {
 		return errors.New("task, project or section ID is invalid")
@@ -291,7 +301,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		keyData, _ := json.Marshal(map[string]any{"action": name, "args": in.body()})
 		key = string(keyData)
 		fn = func() (string, error) {
-			item, err := a.client.create(ctx, in.body())
+			item, err := a.client.create(ctx, in.request())
 			if err != nil {
 				return "", err
 			}
@@ -312,7 +322,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		keyData, _ := json.Marshal(map[string]any{"action": name, "id": in.ID, "patch": patch})
 		key = string(keyData)
 		fn = func() (string, error) {
-			item, err := a.client.update(ctx, in.ID, patch)
+			item, err := a.client.update(ctx, in.ID, patch.request())
 			if err != nil {
 				return "", err
 			}

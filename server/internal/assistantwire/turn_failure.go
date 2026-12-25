@@ -7,6 +7,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -60,9 +61,6 @@ func containsAny(s string, words []string) bool {
 // case: matched against lower-cased text.
 var toolSearchWords = []string{"toolsearch is not supported", "defer_loading", "tool_reference", "tool_search", "tool search"}
 
-// badRequest is an HTTP 400 in an error's words. Compiled on first use (see usageLimitLine).
-var badRequest = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`\b400\b`) })
-
 // ToolSearchRefused: text, the words of a turn that failed, is an endpoint refusing Claude Code's tool search (#10365):
 // a 400, or a gateway's "not representable", that names it, as "API Error: 400 request is not representable on this
 // edge: ToolSearch is not supported on this endpoint (defer_loading:true, tool_search_*, tool_reference)" or "400
@@ -70,7 +68,7 @@ var badRequest = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompil
 // The node resends such a turn once with every tool loaded; the hub gives what is left its own code.
 func ToolSearchRefused(text string) bool {
 	t := strings.ToLower(text)
-	if !strings.Contains(t, "not representable") && !badRequest().MatchString(t) {
+	if !strings.Contains(t, "not representable") && !httpstatus.Has(t, "400") {
 		return false
 	}
 	return containsAny(t, toolSearchWords)
@@ -108,10 +106,23 @@ var inlineMediaBudgetCanonicalLineRe = sync.OnceValue(func() *regexp.Regexp {
 // InlineMediaBudgetErrorText reports whether a failed turn's error text describes an inline media budget failure (#32515).
 func InlineMediaBudgetErrorText(text string) bool {
 	t := strings.TrimSpace(text)
-	if t == "" {
-		return false
+	// Every alternative holds "media" (whose letters fold only within ASCII), so most texts never reach the matcher.
+	return hasFoldASCII(t, "media") && inlineMediaBudgetRe().MatchString(t)
+}
+
+// hasFoldASCII reports whether text holds the lowercase ASCII word, in either case, without lowering a copy of text.
+func hasFoldASCII(text, lower string) bool {
+	for i := 0; i+len(lower) <= len(text); i++ {
+		if text[i]|0x20 == lower[0] && strings.EqualFold(text[i:i+len(lower)], lower) {
+			return true
+		}
 	}
-	return inlineMediaBudgetRe().MatchString(t)
+	return false
+}
+
+// startsFoldASCII reports whether text starts with one of the lowercase ASCII letters, in either case.
+func startsFoldASCII(text, letters string) bool {
+	return text != "" && strings.IndexByte(letters, text[0]|0x20) >= 0
 }
 
 // InlineMediaBudgetCanonicalLine reports whether text is a bare (or API Error:-prefixed) inline media budget error line rather than prose.
@@ -122,7 +133,8 @@ func InlineMediaBudgetCanonicalLine(text string) bool {
 	} else if rest, ok := strings.CutPrefix(t, "API 错误："); ok { // i18n-ignore: hub notice prefix
 		t = strings.TrimSpace(rest)
 	}
-	return inlineMediaBudgetCanonicalLineRe().MatchString(t)
+	// A match starts with "pre-invocation hook:", "resolving message[", "mediaresolve:" or "request inline media".
+	return startsFoldASCII(t, "prm") && inlineMediaBudgetCanonicalLineRe().MatchString(t)
 }
 
 // UserTurnErrorText reports whether text describes a user-actionable non-transient turn error
@@ -263,7 +275,8 @@ var contextTooLongCanonicalLineRe = sync.OnceValue(func() *regexp.Regexp {
 // APIErrorMarkers prefix entry this is anchored and case-insensitive, so an ordinary explanation sentence that
 // starts with the same words is not an error line.
 func ContextTooLongCanonicalLine(text string) bool {
-	return contextTooLongCanonicalLineRe().MatchString(strings.TrimSpace(text))
+	t := strings.TrimSpace(text)
+	return startsFoldASCII(t, "p") && contextTooLongCanonicalLineRe().MatchString(t)
 }
 
 // ContextTooLongErrorText reports whether a failed turn's error text says the conversation's INPUT exceeds the

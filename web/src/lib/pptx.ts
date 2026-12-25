@@ -6,7 +6,7 @@
 // puts it in a script-less sandboxed frame anyway. Pure: the XML parser is passed in (DOMParser in the browser).
 import type { DocumentParts } from "./document-archive";
 import { DOCUMENT_BYTES, DocumentPreviewLimit } from "./document-preview-limits";
-import { t } from "../i18n";
+import { formatNumber, t } from "../i18n";
 
 export const EMU_PER_PX = 9525;
 
@@ -761,7 +761,7 @@ function shapeHTML(s: Shape): string {
   return `<div class="s" style="${box}${look ? ";" + look : ""}">${text}</div>`;
 }
 
-const fmtNum = (v: number) => (Math.abs(v) >= 10000 ? new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 }).format(v) : String(Math.round(v * 100) / 100));
+const fmtNum = (v: number) => (Math.abs(v) >= 10000 ? formatNumber(v, { notation: "compact", maximumFractionDigits: 1 }) : String(Math.round(v * 100) / 100));
 
 /** A tick step near range / 4 that is 1, 2 or 5 times a power of ten. */
 function niceStep(range: number): number {
@@ -833,11 +833,14 @@ export function chartSVG(c: Chart, w: number, h: number): string {
   const min = Math.floor(lo / step) * step;
   const max = Math.max(min + step, Math.ceil(Math.max(...all, 0) / step) * step);
   const horizontal = c.kind === "bar";
-  const left = horizontal ? Math.min(w * 0.3, (12 + Math.max(0, ...c.cats.map((x) => x.length)) * 11) * k) : (14 + Math.max(...[min, max].map((v) => fmtNum(v).length)) * 7) * k;
+  const ticks: number[] = [];
+  for (let v = min; v <= max + step / 2; v += step) ticks.push(v);
+  // room for the widest value label: a tick between the ends can be the longest ("500M" under "1B", "5000万" under "1亿")
+  const left = horizontal ? Math.min(w * 0.3, (12 + Math.max(0, ...c.cats.map((x) => x.length)) * 11) * k) : (14 + Math.max(...ticks.map((v) => fmtNum(v).length)) * 7) * k;
   const plot = { x: left, y: top, w: Math.max(10, w - left - 14), h: Math.max(10, bottom - top - 20 * k) };
   const scale = (v: number) => (v - min) / (max - min);
   // grid and value labels
-  for (let v = min; v <= max + step / 2; v += step) {
+  for (const v of ticks) {
     if (horizontal) {
       const x = plot.x + scale(v) * plot.w;
       out.push(`<line x1="${x.toFixed(1)}" y1="${plot.y}" x2="${x.toFixed(1)}" y2="${plot.y + plot.h}" stroke="#d9d9d9"/>`, label(x, plot.y + plot.h + 15 * k, fmtNum(v), { size: 11 }));

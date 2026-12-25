@@ -12,9 +12,6 @@ import (
 // Node method; the node still owns the state directory (n.dir) and the
 // test-overridable attendance probe.
 
-// desktopSeenStore is the process-local, file-backed seen-attended book.
-type desktopSeenStore = desktop.SeenStore
-
 // claudeAppAttended is the attendance probe. A variable so tests set it; the
 // default is the platform probe in the desktop package.
 var claudeAppAttended = desktop.AttendedNow

@@ -15,24 +15,21 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A "Please verify" card that does not go out when the ask is made (the bot's status unreadable, the send failed or timed
-// out) is kept as an ask without a card yet, listed like a card-less one, and posted by a later tick of acceptLoop
-// (retryAcceptance), under the round's own key, within acceptPostWindow, never for a round that has ended.
+// A "Please verify" card that does not go out when the ask is made (the bot's status unreadable, the send failed or timed out) is kept as an ask without a card yet, listed like a card-less one, and posted by a later tick of acceptLoop (retryAcceptance), under the round's own key, within acceptPostWindow, never for a round that has ended.
 
 // botReady is feishu.status with the bot paired and its task reports on.
 var botReady = FeishuStatus{Ready: true, Enabled: true, Owner: "ou_me", Features: FeishuFeatures{Main: true, Cards: true, Reports: true}}
 
-// acceptSend is how one "Please verify" send ends: err without lost did not land; lost landed, but its answer was lost
-// (a timeout), and err is what the caller sees. during, when set, runs while the send is under way (the book unlocked).
+var errLarkDown = errors.New("feishu: 503")
+
+// acceptSend is how one "Please verify" send ends: err without lost did not land; lost landed, but its answer was lost (a timeout), and err is what the caller sees. during, when set, runs while the send is under way (the book unlocked).
 type acceptSend struct {
 	err    error
 	lost   bool
 	during func()
 }
 
-// acceptLark answers feishu.post as Feishu does for a send with a key (uuid): a card whose key already landed does not
-// land again, and the answer is the first one's id. The "Please verify" sends (or those of the cards it was made for,
-// newCardLark) end as next says, in order, then land.
+// acceptLark answers feishu.post as Feishu does for a send with a key (uuid): a card whose key already landed does not land again, and the answer is the first one's id. The "Please verify" sends (or those of the cards it was made for, newCardLark) end as next says, in order, then land.
 type acceptLark struct {
 	mu     sync.Mutex
 	next   []acceptSend
@@ -101,8 +98,6 @@ func (l *acceptLark) sent() (cards, keys []string) {
 	return append([]string(nil), l.cards...), append([]string(nil), l.keys...)
 }
 
-var errLarkDown = errors.New("feishu: 503")
-
 // retryService is cardlessService with the bot ready and Feishu as given; the task is working on box/s1.
 func retryService(t *testing.T, next ...acceptSend) (*Service, *fakeHub, *acceptLark, string) {
 	t.Helper()
@@ -110,8 +105,7 @@ func retryService(t *testing.T, next ...acceptSend) (*Service, *fakeHub, *accept
 	return s, f, newAcceptLark(f, next...), id
 }
 
-// waitingForCard checks a's ask waits for its card: asked, no card, not card-less, and listed by the board, the
-// snapshot and the briefing as a card-less one is.
+// waitingForCard checks a's ask waits for its card: asked, no card, not card-less, and listed by the board, the snapshot and the briefing as a card-less one is.
 func waitingForCard(t *testing.T, s *Service, id string) *acceptAsk {
 	t.Helper()
 	ctx := context.Background()
@@ -133,8 +127,7 @@ func waitingForCard(t *testing.T, s *Service, id string) *acceptAsk {
 	return a
 }
 
-// The repro: the first card fails to go out; the ask is kept, and the next tick posts its one card, under the same key.
-// Later ticks post nothing more, and the card passes the task as one sent at once does.
+// The repro: the first card fails to go out; the ask is kept, and the next tick posts its one card, under the same key. Later ticks post nothing more, and the card passes the task as one sent at once does.
 func TestAcceptanceCardRetriedAfterAFailedSend(t *testing.T) {
 	needsLarkLayer(t)
 	ctx := context.Background()
@@ -162,8 +155,7 @@ func TestAcceptanceCardRetriedAfterAFailedSend(t *testing.T) {
 	}
 }
 
-// A send that timed out may have landed: the retry goes under the same key, which Feishu takes as the same send, so the
-// ask gets that card's id and there is still one card.
+// A send that timed out may have landed: the retry goes under the same key, which Feishu takes as the same send, so the ask gets that card's id and there is still one card.
 func TestAcceptanceRetryAfterATimeoutPostsOneCard(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, lark, id := retryService(t, acceptSend{err: context.DeadlineExceeded, lost: true})
@@ -182,8 +174,7 @@ func TestAcceptanceRetryAfterATimeoutPostsOneCard(t *testing.T) {
 	}
 }
 
-// Every try is bounded by acceptPostWindow from the ask: within it a failing send waits for the next tick; past it no
-// send is made and the ask is kept card-less (NoCard), still listed. An unreadable status the whole time ends the same.
+// Every try is bounded by acceptPostWindow from the ask: within it a failing send waits for the next tick; past it no send is made and the ask is kept card-less (NoCard), still listed. An unreadable status the whole time ends the same.
 func TestAcceptanceRetryIsBounded(t *testing.T) {
 	needsLarkLayer(t)
 	t.Run("sends that keep failing", func(t *testing.T) {
@@ -237,8 +228,7 @@ func cardlessAndListed(t *testing.T, s *Service, id string) {
 	}
 }
 
-// The bot found off (or its reports off) when the card is tried again: no card is due, so the ask is card-less (NoCard),
-// as one made with the bot off is, and nothing is sent.
+// The bot found off (or its reports off) when the card is tried again: no card is due, so the ask is card-less (NoCard), as one made with the bot off is, and nothing is sent.
 func TestAcceptanceRetryWithTheBotOffIsCardless(t *testing.T) {
 	needsLarkLayer(t)
 	for _, c := range []struct {
@@ -265,10 +255,7 @@ func TestAcceptanceRetryWithTheBotOffIsCardless(t *testing.T) {
 	}
 }
 
-// The round guards: a retry never posts an ask from before the task's latest reopen or one whose task ended without the
-// hub's judge (both are dropped); a task the judge closed is the normal state and gets its card. The rounds before keep
-// their cards dead (Earlier) through a failed send and its retry, and a new round asked while a sweep looks is not
-// posted as the old one.
+// The round guards: a retry never posts an ask from before the task's latest reopen or one whose task ended without the hub's judge (both are dropped); a task the judge closed is the normal state and gets its card. The rounds before keep their cards dead (Earlier) through a failed send and its retry, and a new round asked while a sweep looks is not posted as the old one.
 func TestAcceptanceRetryRoundGuards(t *testing.T) {
 	needsLarkLayer(t)
 	ctx := context.Background()
@@ -393,9 +380,7 @@ func TestAcceptanceRetryRoundGuards(t *testing.T) {
 	})
 }
 
-// After a restart the book is what was stored: a claim saved mid-flight (no time) and a null entry are dropped on load,
-// never dereferenced, and no longer keep their task from being asked; an ask waiting for its card is posted by the
-// next tick; one with its card is left alone.
+// After a restart the book is what was stored: a claim saved mid-flight (no time) and a null entry are dropped on load, never dereferenced, and no longer keep their task from being asked; an ask waiting for its card is posted by the next tick; one with its card is left alone.
 func TestAcceptanceReloadedAsks(t *testing.T) {
 	needsLarkLayer(t)
 	ctx := context.Background()

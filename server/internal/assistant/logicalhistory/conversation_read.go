@@ -164,7 +164,7 @@ func (s *Component) persistedItems(ctx context.Context, st ports.LogicalConversa
 }
 
 func storedPage(ctx context.Context, store durablehistory.PageStore, logical *db.LogicalConversation, seg logwire.Segment, history string, after, through, limit int) ([]proto.Item, int, int, error) {
-	rows, err := store.ConversationItems(ctx, seg.MachineID, seg.SessionID, history, after, through, limit, true)
+	rows, err := store.ConversationItems(logread.WithHistoryPageSource(ctx, logread.HistoryPageSourceConversationRead()), seg.MachineID, seg.SessionID, history, after, through, limit, true)
 	if err != nil {
 		return nil, 0, 0, err
 	}

@@ -46,6 +46,7 @@ type handler struct {
 	// assistant.main_background_folded setting. Nil in unit tests and deployments without the
 	// assistant profile seam; the catalog and generic placement behavior still work without it.
 	backgroundActivity *BackgroundActivityBridge
+	usagePool          func(context.Context) context.Context
 }
 
 // RouteOption configures optional handler seams.
@@ -70,9 +71,16 @@ func Routes(bind func(string, http.HandlerFunc), manager string, store func() St
 	bind(assistantwire.RouteUIPlacementsPatch, h.serve)
 	bind(assistantwire.RoutePrivatePlacementsGet, h.serve)
 	bind(assistantwire.RoutePrivatePlacementsPatch, h.serve)
+	for _, pattern := range assistantwire.UIPlacementUsageRoutes() {
+		bind(pattern, func(w http.ResponseWriter, r *http.Request) { h.resource(w, r, true) })
+	}
 }
 
 func (h handler) serve(w http.ResponseWriter, r *http.Request) {
+	h.resource(w, r, false)
+}
+
+func (h handler) resource(w http.ResponseWriter, r *http.Request, usageRequest bool) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	if !requestrole.Full(r) {
 		apierr.Write(w, http.StatusForbidden, requestrole.ErrAnswerOnly)
@@ -103,6 +111,10 @@ func (h handler) serve(w http.ResponseWriter, r *http.Request) {
 	st := h.store()
 	if owner.HubScope == "" || st == nil {
 		unavailable(w)
+		return
+	}
+	if usageRequest {
+		h.serveUsage(w, r, owner, st)
 		return
 	}
 	view := placementView{recommendation: h.public}

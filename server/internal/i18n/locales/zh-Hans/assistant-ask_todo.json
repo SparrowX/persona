@@ -9,6 +9,7 @@
   "overdue_title": "过了截止还在等你决定",
   "option_recommended_default": "推荐 · {when} 前没回复就按这个执行",
   "option_recommended_irreversible": "推荐 · 截止 {when}（撤不回，到期不会自动执行）",
+  "option_recommended_grant": "推荐 · 截止 {when}（放行要你亲手选，到期不会自动执行）",
   "followup_title": "查看 Persona 未处理的卡片回答",
   "followup_title_question": "Persona 未处理你的回答：{question}",
   "followup_reviewed": "已查看",

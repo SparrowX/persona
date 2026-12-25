@@ -633,15 +633,14 @@ export class ConversationMessages {
     const result = extractSessionContextDiagnostic(source.data());
     // The composer already owns the context meter. Preserve cache diagnostics without repeating its counts.
     if (!result || this.viewingHistory) return result;
-    return result.cacheHitPercent !== null || result.cacheExpired ? result : null;
+    return result.cacheHitPercent !== null ? result : null;
   }
 
   sessionDiagnosticText(): string {
     const data = this.sessionDiagnostics;
     if (!data) return '';
     const context = this.viewingHistory ? contextMeter(data.contextTokens, data.contextWindow, tr) : '';
-    const cache = data.cacheHitPercent !== null ? tr('context_cache_hit').replace('{rate}', String(data.cacheHitPercent)) :
-      (data.cacheExpired ? tr('context_cache_expired') : '');
+    const cache = data.cacheHitPercent !== null ? tr('context_cache_hit').replace('{rate}', String(data.cacheHitPercent)) : '';
     return [context, cache].filter((part: string): boolean => !!part).join(' · ');
   }
 

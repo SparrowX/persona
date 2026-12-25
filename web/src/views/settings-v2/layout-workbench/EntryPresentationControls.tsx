@@ -20,6 +20,7 @@ const ENTRY_VARIANT_KEYS: Readonly<Record<string, Readonly<Record<string, string
   },
   "core/composer.model": {
     full: "settings-ui-layout.entry_var_model_full",
+    model: "settings-ui-layout.entry_var_model_only",
     compact: "settings-ui-layout.entry_var_model_compact",
   },
   "core/composer.status-quota": {
@@ -194,25 +195,43 @@ export function EntryDestinationPicker({
   const destinations = entryDestinationsFor(entry);
   if (!destinations.length) return null;
   const active = activeDestinationOf(entry);
-  const segClass = surface === "float" ? "uil-float-seg uil-float-seg-wrap" : "uil-seg uil-seg-compact uil-seg-wrap";
-  const btnClass = surface === "float" ? "uil-float-seg-btn" : "uil-seg-btn";
+  const ariaLabel = `${t(entry.item.titleKey)} · ${t("settings-ui-layout.entry_dest_label")}`;
+
+  if (surface === "editor" || surface === "popover") {
+    return (
+      <select
+        className="uil-dest-select"
+        disabled={disabled}
+        data-dest-select={surface === "editor" ? entry.item.id : undefined}
+        data-rpop-dest-select={surface === "popover" ? entry.item.id : undefined}
+        aria-label={ariaLabel}
+        value={active}
+        onClick={(e) => e.stopPropagation()}
+        onChange={(e) => onSelect(e.target.value as ComposerDestination)}
+      >
+        {destinations.map((dest) => (
+          <option key={dest} value={dest}>
+            {destinationLabelFor(dest)}
+          </option>
+        ))}
+      </select>
+    );
+  }
 
   return (
     <div
-      className={segClass}
+      className="uil-float-seg"
       data-disabled={disabled ? "true" : undefined}
       role="group"
-      aria-label={`${t(entry.item.titleKey)} · ${t("settings-ui-layout.entry_dest_label")}`}
+      aria-label={ariaLabel}
     >
       {destinations.map((dest) => (
         <button
           key={dest}
           type="button"
-          className={btnClass}
+          className="uil-float-seg-btn"
           disabled={disabled}
-          data-popover-dest={surface === "float" ? dest : undefined}
-          data-dest-btn={surface === "editor" ? `${entry.item.id}:${dest}` : undefined}
-          data-rpop-dest={surface === "popover" ? `${entry.item.id}:${dest}` : undefined}
+          data-popover-dest={dest}
           aria-pressed={active === dest}
           onClick={() => onSelect(dest)}
         >
@@ -238,7 +257,7 @@ export function EntryVisibilityPicker({
 }) {
   const modes = entryVisibilityModesFor(region, entry);
   if (!modes.length) return null;
-  const segClass = surface === "float" ? "uil-float-seg uil-float-seg-wrap" : "uil-seg uil-seg-compact uil-seg-wrap";
+  const segClass = surface === "float" ? "uil-float-seg" : "uil-seg uil-seg-compact";
   const btnClass = surface === "float" ? "uil-float-seg-btn" : "uil-seg-btn";
 
   return (
@@ -258,7 +277,10 @@ export function EntryVisibilityPicker({
           data-vis-btn={surface === "editor" ? `${entry.item.id}:${mode}` : undefined}
           data-rpop-vis={surface === "popover" ? `${entry.item.id}:${mode}` : undefined}
           aria-pressed={entry.visibility === mode}
-          onClick={() => onSelect(mode)}
+          onClick={(e) => {
+            if (surface === "editor") e.stopPropagation();
+            onSelect(mode);
+          }}
         >
           {visibilityLabelFor(region, mode, entry.item.id)}
         </button>
@@ -283,7 +305,7 @@ export function EntryVariantPicker({
   const activeVariant =
     entry.variant && variants.includes(entry.variant) ? entry.variant : variants[0];
   const isContextMeter = entry.item.id === "core/composer.context-meter";
-  const segClass = surface === "float" ? "uil-float-seg uil-float-seg-wrap" : "uil-seg uil-seg-compact uil-seg-wrap";
+  const segClass = surface === "float" ? "uil-float-seg" : "uil-seg uil-seg-compact";
   const btnClass = surface === "float" ? "uil-float-seg-btn uil-entry-var-btn" : "uil-seg-btn uil-entry-var-btn";
 
   return (
@@ -303,7 +325,10 @@ export function EntryVariantPicker({
           data-entry-variant-btn={surface === "editor" ? `${entry.item.id}:${variantId}` : undefined}
           data-rpop-entry-variant={surface === "popover" ? `${entry.item.id}:${variantId}` : undefined}
           aria-pressed={activeVariant === variantId}
-          onClick={() => onSelect(variantId)}
+          onClick={(e) => {
+            if (surface === "editor") e.stopPropagation();
+            onSelect(variantId);
+          }}
         >
           {isContextMeter && <ContextMeterVariantGlyph variantId={variantId} />}
           <span>{entryVariantLabelFor(entry.item.id, variantId)}</span>

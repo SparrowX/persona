@@ -252,8 +252,8 @@ func ReconnectWaitExpiry(hasAttempt bool, key proto.StartIdempotencyKey, now tim
 	return issued.Add(proto.StartIdempotencyKeep), true
 }
 
-func TodoWaitsForStart(origin, startError string, done, cancelled, hasActive bool, reopenedAt *time.Time, since time.Time) bool {
-	return !since.IsZero() && origin != "" && !done && !cancelled && startError == "" &&
+func TodoWaitsForStart(origin, startError string, done, cancelled, putOff, hasActive bool, reopenedAt *time.Time, since time.Time) bool {
+	return !since.IsZero() && origin != "" && !done && !cancelled && !putOff && startError == "" &&
 		!hasActive && (reopenedAt == nil || !reopenedAt.After(since))
 }
 

@@ -106,3 +106,32 @@ func FormatDecisionPushLink(l i18n.Lang, lk Link) string {
 	}
 	return i18n.T(l, "assistant-reports.decision_push_link", i18n.Args{"url": lk.URL})
 }
+
+// VerificationDetails is what a verification ask tells the owner besides its verdict: the first summary there is, unless
+// it only repeats the verdict, and the first link that is a deliverable, not the to-do's or its agent session's own page.
+func VerificationDetails(summaries, links []string, verdict, web, todoID, machineID, sessionID string) (summary, link string) {
+	for _, s := range summaries {
+		if summary = strings.TrimSpace(s); summary != "" {
+			break
+		}
+	}
+	if summary == strings.TrimSpace(verdict) {
+		summary = ""
+	}
+	for _, raw := range links {
+		link = AskEvidenceLink(raw, web, todoID)
+		if link == "" {
+			continue
+		}
+		u, _ := url.Parse(link) // AskEvidenceLink has validated it.
+		if strings.TrimRight(u.EscapedPath(), "/") == "/todos" && u.Query().Get("id") == todoID {
+			continue // An older hub linked to a task with a query parameter.
+		}
+		u.RawQuery, u.Fragment, u.ForceQuery = "", "", false
+		if IsSelfTodoLink(strings.TrimRight(u.String(), "/"), web, todoID) || isSelfSessionLink(link, web, machineID, sessionID) {
+			continue
+		}
+		return summary, link
+	}
+	return summary, ""
+}

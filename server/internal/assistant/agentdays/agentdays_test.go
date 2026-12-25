@@ -57,6 +57,8 @@ func TestTurnsOfADay(t *testing.T) {
 		"waiting: the owner's go-ahead\n</closeout>"
 	errorItem := reply(41, at(16, 1), "API Error: overloaded")
 	errorItem.IsError = true
+	quiet := reply(47, at(17, 5), "Nothing to report.")
+	quiet.CodexHeartbeatQuiet = true
 	items := []proto.Item{
 		user(1, at(-1, 0), "Yesterday's request."),
 		reply(2, at(-1, 5), "Yesterday's answer."),
@@ -78,6 +80,10 @@ func TestTurnsOfADay(t *testing.T) {
 		user(40, at(16, 0), "Try again."),
 		errorItem,
 		turnEnd(42, at(16, 2)),
+		user(45, at(17, 0), "Scheduled check."),
+		reply(46, at(17, 1), "Reading the inbox."),
+		quiet,
+		turnEnd(48, at(17, 6)),
 		user(50, at(23, 50), "Late request."),
 		reply(51, at(23, 55), "Answered  in\n\nseveral   lines."),
 		turnEnd(52, at(24, 5)), // tomorrow

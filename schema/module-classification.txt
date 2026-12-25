@@ -107,6 +107,7 @@ go server/cmd/persona-link core
 go server/cmd/persona-manager core
 go server/cmd/persona-memory-eval core
 go server/cmd/persona-node core
+go server/cmd/persona-sandbox-init core
 go server/cmd/personad core
 go server/cmd/second-opinion second-opinion
 go server/cmd/voicelint core
@@ -258,6 +259,8 @@ go server/internal/assistant/devupdate core
 go server/internal/assistant/dictationsocket core
 go server/internal/assistant/directionidle core
 go server/internal/assistant/directionwake core
+go server/internal/assistant/directionwake/daemonalert core
+go server/internal/assistant/directionwake/daemonalert/integration core
 go server/internal/assistant/dispatchcap core
 go server/internal/assistant/dispatch/dispatchcontrol core
 go server/internal/assistant/dispatch/dispatchcontrol/plancheck core
@@ -282,6 +285,7 @@ go server/internal/assistant/externalbinding/externalbindingadapt core
 go server/internal/assistant/externalsources core
 go server/internal/assistant/externalsourcestore core
 go server/internal/assistant/exttools core
+go server/internal/assistant/exttools/exttoolstest core
 go server/internal/assistant/exttranscribe core
 go server/internal/assistant/factbooks core
 go server/internal/assistant/featurechannel core
@@ -373,6 +377,7 @@ go server/internal/assistant/livesnapshot/snapshottest core
 go server/internal/assistant/localimage core
 go server/internal/assistant/localreport core
 go server/internal/assistant/logicalhistory core
+go server/internal/assistant/logicalhistory/contextbudget core
 go server/internal/assistant/logicalhistory/logicalhistorytest core
 go server/internal/assistant/logicalrow core
 go server/internal/assistant/machinehandoff core
@@ -386,6 +391,7 @@ go server/internal/assistant/mcpdiscovery core
 go server/internal/assistant/mcpdiscovery/mcpdiscoverytest core
 go server/internal/assistant/mcpwaitreport core
 go server/internal/assistant/meetingbook core
+go server/internal/assistant/meetingbook/meetingbooktest core
 go server/internal/assistant/meetingtools core
 go server/internal/assistant/memoryapp core
 go server/internal/assistant/memorycontrols core
@@ -516,6 +522,8 @@ go server/internal/assistant/segmentrotate core
 go server/internal/assistant/selfcheck core
 go server/internal/assistant/selfcheck/integration core
 go server/internal/assistant/sessionauth core
+go server/internal/assistant/sessionauth/sessionprofile core
+go server/internal/assistant/sessionauth/sessionprofile/integration core
 go server/internal/assistant/sessionreview core
 go server/internal/assistant/sessionspatch core
 go server/internal/assistant/settingcard core
@@ -525,6 +533,7 @@ go server/internal/assistant/settings/doneclose core
 go server/internal/assistant/settings/idlecompact core
 go server/internal/assistant/settings/integration core
 go server/internal/assistant/settings/modelprose core
+go server/internal/assistant/settings/rolefield core
 go server/internal/assistant/settingsmeta core
 go server/internal/assistant/setuproutes core
 go server/internal/assistant/sharedelegation core
@@ -565,6 +574,8 @@ go server/internal/assistant/task/afterwake core
 go server/internal/assistant/task/events core
 go server/internal/assistant/task/events/eventsadapt core
 go server/internal/assistant/task/gates core
+go server/internal/assistant/task/lifecycleapi core
+go server/internal/assistant/task/lifecycleapi/integration core
 go server/internal/assistant/task/links core
 go server/internal/assistant/task/links/linksadapt core
 go server/internal/assistant/task/permconfirm core
@@ -590,12 +601,15 @@ go server/internal/assistant/titleguard core
 go server/internal/assistant/titlelang core
 go server/internal/assistant/todo/boardview core
 go server/internal/assistant/todo/categories core
+go server/internal/assistant/todo/closeguard core
+go server/internal/assistant/todo/closeguard/closeguardadapt core
 go server/internal/assistant/todo/conflict core
 go server/internal/assistant/todo/duegroups core
 go server/internal/assistant/todo/mergetrain core
 go server/internal/assistant/todo/journey core
 go server/internal/assistant/todo/journey/integration core
 go server/internal/assistant/todo/projection core
+go server/internal/assistant/todo/projection/integration core
 go server/internal/assistant/todo/projecttodo core
 go server/internal/assistant/todo/queuedplans core
 go server/internal/assistant/todo/roundread core
@@ -641,6 +655,7 @@ go server/internal/assistant/turnresume core
 go server/internal/assistant/uiplacements core
 go server/internal/assistant/uiplacements/uiplacementsadapt core
 go server/internal/assistant/uiplacements/uiplacementshttp core
+go server/internal/assistant/uiplacements/usage core
 go server/internal/assistant/undelivered core
 go server/internal/assistant/undeliveredbg core
 go server/internal/assistant/urgentcall core
@@ -766,11 +781,13 @@ go server/internal/githubwire core
 go server/internal/guestworkspace core
 go server/internal/imessagewire core
 go server/internal/healthhost core
+go server/internal/healthhost/history core
 go server/internal/herdr core
 go server/internal/herdrcore core
 go server/internal/host core
 go server/internal/hub core
 go server/internal/hub/artifactrules core
+go server/internal/hub/artifacts/app core
 go server/internal/hub/clientop core
 go server/internal/hub/clientop/clientoptest core
 go server/internal/hub/extterminal core
@@ -779,12 +796,15 @@ go server/internal/hub/extterminal/extsocket/extsockettest core
 go server/internal/hub/federation core
 go server/internal/hub/federation/integration core
 go server/internal/hub/federation/tunneltest core
+go server/internal/hub/files/archivehttp core
+go server/internal/hub/files/archivehttp/archivetest core
 go server/internal/hub/files/servemime core
 go server/internal/hub/httpauth core
 go server/internal/hub/httpauth/healthstatus core
 go server/internal/hub/hubttft core
 go server/internal/hub/inboxdelta core
 go server/internal/hub/inboxdelta/deltatest core
+go server/internal/hub/jsoncut core
 go server/internal/hub/keptentry core
 go server/internal/hub/lookupload core
 go server/internal/hub/machinecards core
@@ -811,8 +831,10 @@ go server/internal/hub/storeguard core
 go server/internal/hub/swarmhttp core
 go server/internal/hub/swarmhttptest core
 go server/internal/hub/taskcaps core
+go server/internal/hub/taskcaps/phonefallback core
 go server/internal/hub/todoids core
 go server/internal/hub/transcripttext core
+go server/internal/hub/uiplacements/usagetest core
 go server/internal/hub/updateprogram core
 go server/internal/hub/updateprogram/upgradetest core
 go server/internal/hubcli core
@@ -866,6 +888,7 @@ go server/internal/memorybridge core
 go server/internal/memtrim core
 go server/internal/modapi core
 go server/internal/modelhttp core
+go server/internal/modelhttp/sourceproxy core
 go server/internal/modelname core
 go server/internal/modelretry core
 go server/internal/moduleswitch core
@@ -944,6 +967,9 @@ go server/internal/node/agysubagent core
 go server/internal/node/agyswarm core
 go server/internal/node/agyswarmtest core
 go server/internal/node/agytranscripttest core
+go server/internal/node/assistant core
+go server/internal/node/assistant/tuisubmit core
+go server/internal/node/assistant/turnend core
 go server/internal/node/assistantrecovery core
 go server/internal/node/checkpointrewind core
 go server/internal/node/clipshare core
@@ -955,6 +981,8 @@ go server/internal/node/codexspare core
 go server/internal/node/compactbeforeinput core
 go server/internal/node/compactliveness core
 go server/internal/node/computerport core
+go server/internal/node/cursoracptest core
+go server/internal/node/daemonalerttest core
 go server/internal/node/echomatch core
 go server/internal/node/engineport core
 go server/internal/node/execpolicy core
@@ -986,10 +1014,12 @@ go server/internal/node/mcpcatalog core
 go server/internal/node/modelrunreg core
 go server/internal/node/netdiag core
 go server/internal/node/nodekit core
+go server/internal/node/nodekit/systemprompttest core
 go server/internal/node/peerrelaytest core
 go server/internal/node/planstarttest core
 go server/internal/node/preview/local core
 go server/internal/node/resident core
+go server/internal/node/resumesignintest core
 go server/internal/node/runtimeextras core
 go server/internal/node/runtimerelay core
 go server/internal/node/screenport core
@@ -1009,7 +1039,6 @@ go server/internal/node/subagentlife/integration core
 go server/internal/node/taskworkspace/local core
 go server/internal/node/taskworkspace/local/managedworkspace core
 go server/internal/node/transcriptindex core
-go server/internal/node/tuisubmit core
 go server/internal/node/turnresume core
 go server/internal/node/usagezst core
 go server/internal/node/usagezst/zsttest core
@@ -1032,9 +1061,11 @@ go server/internal/operations/dr core
 go server/internal/operations/profileexport core
 go server/internal/operations/recovery core
 go server/internal/orcart core
+go server/internal/orcart/journalwire core
 go server/internal/orcart/orcarttest core
 go server/internal/osproc core
 go server/internal/osproc/osproctest core
+go server/internal/osproc/sandboxinit core
 go server/internal/outboxcli core
 go server/internal/outboundcompose core
 go server/internal/outboundhook core
@@ -1112,6 +1143,7 @@ go server/internal/telemetry/webindex core
 go server/internal/terminalmaintenance core
 go server/internal/testhome core
 go server/internal/testkit core
+go server/internal/testkit/decisioncard core
 go server/internal/testkit/fakeexe core
 go server/internal/textfmt core
 go server/internal/textlang core
@@ -1306,6 +1338,8 @@ web web/src/lib/testdata core
 web web/src/modules core
 web web/src/pages core
 web web/src/pages/background-ai core
+web web/src/pages/direction-outline core
+web web/src/pages/related-tasks core
 web web/src/pages/staged-new-agent core
 web web/src/sharing core
 web web/src/showcase core

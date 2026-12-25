@@ -546,6 +546,14 @@ Pitfalls in the new multi-module Android App (`android/`, `docs/android/android.
 
 - `activity-alias` does not inherit its target Activity's metadata (2026-11-03, #758). After retaining the old launcher alias, reading `componentName` returned empty alias metadata, so the DEBUG launch adapter did not load and mock hub, style, and light / dark arguments were ignored. Query canonical `MainActivity` metadata, retaining the original key and single launcher; Release still must not register the DEBUG adapter. Screenshot scripts must verify pairing, actual mock requests, and every subprocess exit code. A welcome page or a successful later `printf` exit is not screenshot acceptance.
 
+- **An `AndroidView` with the focus must give it up before it leaves a lazy list's row** (#41216, #41468). Android looks for the next
+  view to focus the moment such a view is taken out. In touch mode only a text field qualifies, so the search ends in the
+  list, which measures itself at once for rows beyond its edge while the row is still losing the view, and the next frame
+  throws "LayoutNode should be attached to an owner" (Compose 1.12.1). Where it does not throw, the composer gets the focus
+  and the keyboard opens. Turn the view's `isFocusable` off in an effect and leave the view out one composition later
+  (`RowView` in `feature/settings/ReplyHtmlPage.kt`, for a reply's pages and an assistant's HTML cards). A test sees the crash only with the view focused, a level deeper in
+  its row than the row's own root, and `setInTouchMode(true)` before the window is made (`RowViewTest`); the same view in a
+  plain scrolling column passes.
 - Android's `AndroidView` does not clip to its layout bounds. A View calling `drawColor` in `onDraw` covers siblings above it (the terminal toolbar was entirely covered by the background); add `Modifier.clipToBounds()`.
 - A full-page Compose `Dialog(usePlatformDefaultWidth = false)` does not extend under system bars by default, leaving gray strips at the status bar and gesture bar (the scrim behind it).
   After adding `decorFitsSystemWindows = false`, the dialog's status-bar icons still do not follow the Activity and remain white on a light page (seen on historical sessions). Hence `JFullScreen`; the token baseline's `dialog` category counts direct `Dialog` calls in pages.
@@ -1278,3 +1286,19 @@ visible peers only. Test both window sizes and a menu with an unranked navigatio
   result with `aapt2 dump badging` (`uses-feature-not-required`) and `build/outputs/logs/manifest-merger-*-report.txt`.
 - **`:spacepro` treats a dropped must-use result as a compile error** (`configureReturnValueChecks()`): a `runCatching { … }`
   statement or `list.add(x)` at the end of a `Unit` lambda fails the build; write `val _ = …`.
+
+## A row keeps its height only if its lines do, in every script (#41195)
+
+A row whose second line goes from a state's word to a message in another language grows or shrinks by a few dp, and
+everything under it moves: a single line takes the height of the fonts it falls back to, about 1.17 times the text size for
+Latin and 1.45 for Chinese and Japanese. A `lineHeight` below that does not hold it, not even with
+`LineHeightStyle.Trim.None`: Compose pads the first and last line back to the font's own height so that nothing is cut. Give
+the line its place in layout instead (`Modifier.evenLine` in `AgentBots.kt`: measure the text freely, report a height taken
+from its size, center it). Test it under `@GraphicsMode(NATIVE)` by the place of what comes after the rows, with words in
+Latin, Chinese and Japanese, and none.
+
+## `JsonCodec` parses an HTML page (#41195)
+
+The app's codec is lenient, so `parseToJsonElement("<html>…")` is a string, not an error, and `as? JsonObject` makes it look
+like an answer without the list: a proxy's sign-in page answered with 200 would empty a page. Where an empty list
+replaces rows, throw unless the body is a JSON object (`AgentBot.decodeList`), so the caller keeps what it had.

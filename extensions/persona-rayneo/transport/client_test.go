@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -236,5 +239,77 @@ func TestSessionReset(t *testing.T) {
 	}
 	if n != 8 {
 		t.Fatal("missing exchanges")
+	}
+}
+
+func TestListCanceledContextWithHTTPTest(t *testing.T) {
+	var hits atomic.Int32
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	target, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var rtErr atomic.Value
+	rewrite := fakeTransport(func(r *http.Request) (*http.Response, error) {
+		cloned := r.Clone(r.Context())
+		cloned.URL.Scheme = target.Scheme
+		cloned.URL.Host = target.Host
+		cloned.Host = target.Host
+		resp, err := srv.Client().Transport.RoundTrip(cloned)
+		if err != nil {
+			rtErr.Store(err)
+		}
+		return resp, err
+	})
+
+	// Pre-canceled context returns immediately without dialing the blocking server.
+	c := newFake(t, rewrite)
+	preCtx, preCancel := context.WithCancel(context.Background())
+	preCancel()
+	_, err = c.List(preCtx, 1, nil)
+	checkFailure(t, err, "canceled")
+	if hits.Load() != 0 {
+		t.Fatalf("pre-canceled request hit server %d time(s), want 0", hits.Load())
+	}
+
+	// In-flight cancellation aborts the real HTTP round-trip with context.Canceled.
+	inFlightCtx, inFlightCancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.List(inFlightCtx, 1, nil)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		inFlightCancel()
+		t.Fatal("server did not receive in-flight request")
+	}
+	inFlightCancel()
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("List did not return promptly after context cancellation")
+	}
+	checkFailure(t, err, "canceled")
+	gotRTErr, _ := rtErr.Load().(error)
+	if !errors.Is(gotRTErr, context.Canceled) {
+		t.Fatalf("round-trip err = %v, want context.Canceled", gotRTErr)
 	}
 }

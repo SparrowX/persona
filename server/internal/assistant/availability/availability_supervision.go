@@ -70,7 +70,7 @@ func (s *Component) SupervisorRuns(ctx context.Context, id, role string) (model,
 	purpose := ""
 	switch role {
 	case SupervisorMain:
-		purpose = "assistant"
+		purpose = models.PurposeMain
 	case SupervisorBackground:
 		purpose = models.PurposeSupervise
 	}

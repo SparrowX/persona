@@ -55,6 +55,51 @@ struct AnsweredTests {
         #expect(partialLines[1].answer == "（未回答）")
     }
 
+    @Test func markdownQuestionAnswerLinesUsePlainWordsAndMatchRawKey() {
+        let raw = "**Publish the 2.4 notes**\n\nThe notes are drafted in `CHANGELOG.md`.\n\nPublish the 2.4 notes today?"
+        let plain = "Publish the 2.4 notes The notes are drafted in CHANGELOG.md. Publish the 2.4 notes today?"
+        let q1 = Question(question: raw, header: nil, multiSelect: false, options: [])
+        let q2 = Question(question: "Notify *team*?", header: nil, multiSelect: false, options: [])
+        let ix = Interaction(id: "ix-md", machineID: "m", sessionID: "s", kind: .question,
+                             questions: [q1, q2], format: "markdown")
+        let r = Resolution(answers: [raw: "Wait for Monday", "Notify *team*?": "Yes"])
+        #expect(Answered.answerLines(ix, r) == [
+            AnswerLine(label: plain, answer: "Wait for Monday"),
+            AnswerLine(label: "Notify team?", answer: "Yes")
+        ])
+
+        let marksOnly = Interaction(id: "ix-md-marks", machineID: "m", sessionID: "s", kind: .question,
+                                    questions: [Question(question: "---", header: nil, multiSelect: false, options: [])],
+                                    format: "markdown")
+        #expect(Answered.answerLines(marksOnly, Resolution(answers: ["---": "OK"])) == [
+            AnswerLine(label: "---", answer: "OK")
+        ])
+    }
+
+    @Test(arguments: [nil, "ansi"] as [String?])
+    func nonMarkdownQuestionAnswerLinesKeepTextAsWritten(_ format: String?) {
+        let raw = "Keep **marks** and `code` literally?"
+        let q = Question(question: raw, header: nil, multiSelect: false, options: [])
+        let ix = Interaction(id: "ix-plain", machineID: "m", sessionID: "s", kind: .question,
+                             questions: [q], format: format)
+        #expect(Answered.answerLines(ix, Resolution(answers: [raw: "Yes"])) == [
+            AnswerLine(label: raw, answer: "Yes")
+        ])
+    }
+
+    @Test func plainMarkdownStripsMarkupAndPreservesCodeAndLiteralTokens() {
+        #expect(Answered.plainMarkdown("## Summary\nCheck **release** notes") == "Summary Check release notes")
+        #expect(Answered.plainMarkdown("> Quote ~~drop~~ *em* _too_\n- [x] Done\n1. Next") == "Quote drop em too Done Next")
+        #expect(Answered.plainMarkdown("Run `a_b_c` and `**kw`") == "Run a_b_c and **kw")
+        #expect(Answered.plainMarkdown("```swift\nlet x = 1\n```") == "let x = 1")
+        #expect(Answered.plainMarkdown("foo__bar__baz ~/my__dir/a~~b __init__.py ~14~16 ms")
+                == "foo__bar__baz ~/my__dir/a~~b __init__.py ~14~16 ms")
+        #expect(Answered.plainMarkdown("See [PR](https://example.com/1) and <https://example.com>")
+                == "See PR and https://example.com")
+        #expect(Answered.plainMarkdown("| a | b |\n| - | - |\n| 1 | 2 |\n\n---\nEnd") == "a · b 1 · 2 End")
+        #expect(Answered.plainMarkdown("---") == "")
+    }
+
     @Test func cancellingAQuestionYieldsTheAndroidWording() {
         let q = Question(question: "发吗？", header: nil, multiSelect: false, options: [])
         let ix = Interaction(id: "ix-cancel", machineID: "m", sessionID: "s", kind: .question, questions: [q])

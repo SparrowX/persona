@@ -173,7 +173,7 @@ func ClearRuntimePipeHandover(handoverDir string) {
 // process closes its handle, using go-winio's FILE_FLAG_FIRST_PIPE_INSTANCE so a squatted pipe is never joined. Only
 // this account may open it or add an instance, remote clients are refused (go-winio sets PIPE_REJECT_REMOTE_CLIENTS),
 // and the handles are not inheritable, so no process the node starts keeps a connection open (#7765). The other end's
-// process stays unknown (peerPID), as on the socket here. Without the pipe, runtimes are told the socket, as before.
+// process is identified by peerPID (GetNamedPipeClientProcessId). Without the pipe, runtimes are told the socket.
 func (rh *RuntimeHost) listenPipe(ctx context.Context) {
 	sd, err := currentUserOnlySDDL()
 	if err != nil {

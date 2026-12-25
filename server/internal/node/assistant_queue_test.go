@@ -9,13 +9,14 @@ import (
 	"strings"
 	"testing"
 
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func queuedNow(p *assistantProc) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return queuedTexts(p.queuedLocked())
+	return nodeassistant.W122QueueTexts(p.queuedLocked())
 }
 
 // Claude Code notes a queued message without its words in the transcript; the node lists what it wrote and claude

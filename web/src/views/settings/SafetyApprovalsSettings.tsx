@@ -14,6 +14,7 @@ import { RolePermissionSettings } from "./RolePermissionSettings";
 import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
 import { Group, Row } from "./SettingsParts";
 import { DisclosureSection } from "../../ui/DisclosureSection";
+import { normalizePermissionTier, selectablePermissionTiers, UnifiedPermissionTierControl, type UnifiedPermissionTier } from "./UnifiedPermissionTierControl";
 
 let managerGeneration = 0;
 const twinNotice = onDemand(() => import("../inbox/InboxTwinNotice"));
@@ -59,8 +60,16 @@ function SafetyApprovalsForContext({ manager, owner, context, approvalRouting }:
   const [openId, setOpenId] = useState<string | null>(null);
   const [globalBusy, setGlobalBusy] = useState(false);
   const [codingBusy, setCodingBusy] = useState(false);
+  const [tierBusy, setTierBusy] = useState(false);
   const rolesEnabled = useStore(({ features, assistant }) => Boolean(manager) && features.includes(MODEL_ROLES_FEATURE)
     && assistant?.collaboration_roles === true && sameManager(assistant.manager, manager));
+  const assistantPermissionTier = useStore(({ assistant }) => (sameManager(assistant?.manager, manager) ? assistant?.permission_tier : undefined));
+  const assistantPermissionTierExplicit = useStore(({ assistant }) => (sameManager(assistant?.manager, manager) ? assistant?.permission_tier_explicit : undefined));
+  const assistantPermissionTiers = useStore(({ assistant }) => (sameManager(assistant?.manager, manager) ? assistant?.permission_tiers : undefined));
+  const [assistantTierLoaded, setAssistantTierLoaded] = useState<string | undefined>(undefined);
+  const [assistantTierExplicitLoaded, setAssistantTierExplicitLoaded] = useState<boolean | undefined>(undefined);
+  const [assistantHasExplicitFieldLoaded, setAssistantHasExplicitFieldLoaded] = useState(false);
+  const [assistantTiersLoaded, setAssistantTiersLoaded] = useState<string[] | undefined>(undefined);
   const loads = useRef(0);
   const current = () => credentialOwner() === owner && profileContext() === context;
   const load = async (fresh = false) => {
@@ -68,9 +77,27 @@ function SafetyApprovalsForContext({ manager, owner, context, approvalRouting }:
     if (fresh) invalidateInFlightGets("/model-config");
     if (!current()) return false;
     try {
-      const next = await modelInheritanceConfiguration(manager);
+      const [next, profile] = await Promise.all([
+        modelInheritanceConfiguration(manager),
+        manager
+          ? api<{ manager?: string; permission_tier?: string; permission_tier_explicit?: boolean; permission_tiers?: string[] }>("/assistant", {
+              headers: { [MANAGER_HEADER]: manager },
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       if (!current() || at !== loads.current) return false;
       setData(next);
+      if (profile && profile.manager === manager && typeof profile.permission_tier === "string" && profile.permission_tier !== "") {
+        setAssistantTierLoaded(profile.permission_tier);
+        setAssistantTierExplicitLoaded(profile.permission_tier_explicit === true || (typeof next.permission_tier === "string" && next.permission_tier !== ""));
+        setAssistantHasExplicitFieldLoaded(typeof profile.permission_tier_explicit === "boolean");
+        setAssistantTiersLoaded(Array.isArray(profile.permission_tiers) && profile.permission_tiers.length > 0 ? profile.permission_tiers : undefined);
+      } else {
+        setAssistantTierLoaded(undefined);
+        setAssistantTierExplicitLoaded(undefined);
+        setAssistantHasExplicitFieldLoaded(false);
+        setAssistantTiersLoaded(undefined);
+      }
       setError("");
       return true;
     } catch (e) {
@@ -79,6 +106,50 @@ function SafetyApprovalsForContext({ manager, owner, context, approvalRouting }:
     }
   };
   useEffect(() => { void load(true); }, [manager]);
+  const saveUnifiedTier = async (nextTier: UnifiedPermissionTier, confirmFullAccess: boolean) => {
+    if (tierBusy || !manager || !current()) return;
+    setTierBusy(true);
+    setError("");
+    try {
+      const body: Record<string, unknown> = { permission_tier: nextTier };
+      if (confirmFullAccess) body.confirm_autonomous = true;
+      const r = await api<{
+        manager?: string;
+        permission_tier?: string;
+        default_permission_mode?: string;
+        orchestration_policy?: string;
+        auto_approve_reversible_settings?: boolean;
+      }>("/assistant", {
+        method: "PUT",
+        json: body,
+        headers: { [MANAGER_HEADER]: manager },
+      });
+      if (!current()) return;
+      if (r.manager !== manager || r.permission_tier !== nextTier) {
+        throw new Error(t("settings-agent-permissions.unified_unconfirmed"));
+      }
+      if (getState().assistant?.manager === manager) {
+        patchAssistant({
+          permission_tier: r.permission_tier,
+          permission_tier_explicit: true,
+          auto_approve_reversible_settings: r.auto_approve_reversible_settings,
+        });
+      }
+      setAssistantTierLoaded(r.permission_tier);
+      setAssistantTierExplicitLoaded(true);
+      setData((previous) => previous && {
+        ...previous,
+        permission_tier: r.permission_tier,
+        default_permission_mode: r.default_permission_mode ?? nextTier,
+      });
+      toast(t("settings-agent-permissions.unified_saved"), "ok");
+      await load(true);
+    } catch (e) {
+      if (current()) setError(errorText(e));
+    } finally {
+      if (current()) setTierBusy(false);
+    }
+  };
   const saveGlobalDefault = async (mode: string) => {
     if (globalBusy || !mode || !manager) return;
     setGlobalBusy(true);
@@ -131,6 +202,18 @@ function SafetyApprovalsForContext({ manager, owner, context, approvalRouting }:
   const codingProvider = providers.find((provider) => provider.id === coding?.effective?.provider);
   const selected = editable.find((p) => p.id === openId);
   const globalMode = data?.default_permission_mode ?? "";
+  const modelConfigHasTier = typeof data?.permission_tier === "string" && data.permission_tier !== "";
+  const rawPermissionTier = modelConfigHasTier
+    ? data!.permission_tier
+    : (assistantTierLoaded ?? (typeof assistantPermissionTier === "string" && assistantPermissionTier !== "" ? assistantPermissionTier : undefined));
+  const unifiedTierSupported = Boolean(rawPermissionTier);
+  const unifiedTierExplicit = modelConfigHasTier || assistantTierExplicitLoaded === true || assistantPermissionTierExplicit === true;
+  const unifiedTier = normalizePermissionTier(rawPermissionTier);
+  const hasExplicitField = assistantHasExplicitFieldLoaded || typeof assistantPermissionTierExplicit === "boolean";
+  const unifiedTiers = selectablePermissionTiers(assistantTiersLoaded ?? assistantPermissionTiers, {
+    currentTier: unifiedTier,
+    hasExplicitField,
+  });
   const saveCodingDefault = async (purpose: ModelPurpose, mode: string) => {
     if (codingBusy || !manager || !current()) return;
     setCodingBusy(true);
@@ -162,127 +245,156 @@ function SafetyApprovalsForContext({ manager, owner, context, approvalRouting }:
 
   return (
     <div data-testid="safety-approvals" className="mb-5">
-      {(coding || (!data && !error)) && (
-        <Group anchor={CODING_AGENT_PERMISSION_ANCHOR} title={t("settings-agent-permissions.manual_title")}>
-          {coding ? <CodingAgentPermission
-            key={coding.revision}
-            purpose={coding}
-            modeOptions={permissionModesForSafety(coding, codingProvider, providerAgent(codingProvider, coding.effective?.provider))}
-            busy={codingBusy || !manager}
-            onSave={(mode) => void saveCodingDefault(coding, mode)}
-            onMore={() => void openPurpose(coding)}
-          /> : <Loading />}
-        </Group>
-      )}
-      {approvalRouting}
-      {rolesEnabled && data && manager && <RolePermissionSettings manager={manager} owner={owner} providers={providers} isCurrent={current}
-        defaultMode={coding ? (coding.effective_permission ? coding.effective_permission.mode : coding.effective?.permission_mode) || undefined : undefined} />}
-      <Group title={t("settings-modelconfiguration.safety_approvals_title")} footer={t("settings-modelconfiguration.safety_approvals_hint")} anchor="safety-approvals">
-        {error && (
-          <div className="px-4 py-3">
-            <p role="alert" className="mb-2 text-label text-red">{error}</p>
-            <Button tone="secondary" size="sm" onClick={() => void load(true)}>{t("settings-modelconfiguration.retry")}</Button>
-          </div>
-        )}
-        {data && (
-          // Persona's own default sits folded under its current mode, so the page leads with the one Agent default;
-          // it opens by itself while unset, so the warning is never hidden.
-          <DisclosureSection
-            testId="safety-global-default"
-            headerTestId="safety-global-default-toggle"
-            defaultOpen={!globalMode}
-            bodyId="safety-global-default-body"
-            chevron="end"
-            chevronClassName="text-ink-3"
-            headerClassName="flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11"
-            header={<>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-meta text-ink">{t("settings-modelconfiguration.global_default_title")}</span>
-                <span className="mt-0.5 block whitespace-normal break-words text-submeta leading-snug text-ink-3">{t("settings-modelconfiguration.global_default_hint")}</span>
-              </span>
-              <span data-safety-global-default-summary className="shrink-0 text-submeta text-ink-2">
-                {globalMode ? agentApprovalModeTitle(globalMode) : t("settings-modelconfiguration.global_default_unset")}
-              </span>
-            </>}
-          >
-            <Row
-              label={t("settings-modelconfiguration.global_default_title")}
-              hint={
-                !globalMode ? (
-                  <span data-testid="safety-global-default-warning" className="text-red">
-                    {t("settings-modelconfiguration.global_default_unset_warning")}
+      {unifiedTierSupported ? (
+        <>
+          <Group anchor={CODING_AGENT_PERMISSION_ANCHOR} title={t("settings-agent-permissions.unified_title")}>
+            {error && (
+              <div className="px-4 py-3">
+                <p role="alert" className="mb-2 text-label text-red">{error}</p>
+                <Button tone="secondary" size="sm" onClick={() => void load(true)}>{t("settings-modelconfiguration.retry")}</Button>
+              </div>
+            )}
+            <UnifiedPermissionTierControl
+              tier={unifiedTier}
+              tiers={unifiedTiers}
+              explicit={unifiedTierExplicit}
+              busy={tierBusy || !manager}
+              onSave={(nextTier, confirmFullAccess) => void saveUnifiedTier(nextTier, confirmFullAccess)}
+            />
+          </Group>
+          {approvalRouting}
+          {manager && (
+            <Group title={t("settings-modelconfiguration.safety_approvals_title")} anchor="safety-approvals">
+              <ApprovalSwitch manager={manager} isCurrent={current} field="approval_plain_explain"
+                label={t("approval-action.setting_title")} hint={t("approval-action.setting_hint")} />
+            </Group>
+          )}
+        </>
+      ) : (
+        <>
+          {(coding || (!data && !error)) && (
+            <Group anchor={CODING_AGENT_PERMISSION_ANCHOR} title={t("settings-agent-permissions.manual_title")}>
+              {coding ? <CodingAgentPermission
+                key={coding.revision}
+                purpose={coding}
+                modeOptions={permissionModesForSafety(coding, codingProvider, providerAgent(codingProvider, coding.effective?.provider))}
+                busy={codingBusy || !manager}
+                onSave={(mode) => void saveCodingDefault(coding, mode)}
+                onMore={() => void openPurpose(coding)}
+              /> : <Loading />}
+            </Group>
+          )}
+          {approvalRouting}
+          {rolesEnabled && data && manager && <RolePermissionSettings manager={manager} owner={owner} providers={providers} isCurrent={current}
+            defaultMode={coding ? (coding.effective_permission ? coding.effective_permission.mode : coding.effective?.permission_mode) || undefined : undefined} />}
+          <Group title={t("settings-modelconfiguration.safety_approvals_title")} footer={t("settings-modelconfiguration.safety_approvals_hint")} anchor="safety-approvals">
+            {error && (
+              <div className="px-4 py-3">
+                <p role="alert" className="mb-2 text-label text-red">{error}</p>
+                <Button tone="secondary" size="sm" onClick={() => void load(true)}>{t("settings-modelconfiguration.retry")}</Button>
+              </div>
+            )}
+            {data && (
+              // Persona's own default sits folded under its current mode, so the page leads with the one Agent default;
+              // it opens by itself while unset, so the warning is never hidden.
+              <DisclosureSection
+                testId="safety-global-default"
+                headerTestId="safety-global-default-toggle"
+                defaultOpen={!globalMode}
+                bodyId="safety-global-default-body"
+                chevron="end"
+                chevronClassName="text-ink-3"
+                headerClassName="flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11"
+                header={<>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-meta text-ink">{t("settings-modelconfiguration.global_default_title")}</span>
+                    <span className="mt-0.5 block whitespace-normal break-words text-submeta leading-snug text-ink-3">{t("settings-modelconfiguration.global_default_hint")}</span>
                   </span>
-                ) : undefined
-              }
-              wrapHint
-              stackOnNarrow
-              indented
-            >
-              <select
-                data-testid="safety-global-default-select"
-                aria-label={t("settings-modelconfiguration.global_default_title")}
-                className="min-w-0 max-w-full rounded-control bg-field px-3 py-1.5 text-meta text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60"
-                value={globalMode}
-                disabled={globalBusy || !manager}
-                onChange={(event) => void saveGlobalDefault(event.target.value)}
+                  <span data-safety-global-default-summary className="shrink-0 text-submeta text-ink-2">
+                    {globalMode ? agentApprovalModeTitle(globalMode) : t("settings-modelconfiguration.global_default_unset")}
+                  </span>
+                </>}
               >
-                <option value="" disabled>{t("settings-modelconfiguration.global_default_unset")}</option>
-                {permissionModes().map((mode) => (
-                  <option key={mode.id} value={mode.id}>{agentApprovalModeTitle(mode.id)}</option>
-                ))}
-              </select>
-            </Row>
-          </DisclosureSection>
-        )}
-        {manager && <>
-          <ApprovalSwitch manager={manager} isCurrent={current} field="approval_plain_explain"
-            label={t("approval-action.setting_title")} hint={t("approval-action.setting_hint")} />
-          <ApprovalSwitch manager={manager} isCurrent={current} field="auto_approve_reversible_settings"
-            label={t("settings-modelconfiguration.reversible_settings_title")} hint={t("settings-modelconfiguration.reversible_settings_hint")} />
-        </>}
-        {data && editable.length === 0 && (
-          <p className="px-4 py-3 text-label text-ink-3">{t("settings-modelconfiguration.safety_approvals_empty")}</p>
-        )}
-        {editable.filter((p) => p.id !== "agent.new").map((p) => {
-          const ep = p.effective_permission;
-          const currentMode = ep ? ep.mode : permissionModeInEffect(p);
-          const displayText = currentMode ? agentApprovalModeTitle(currentMode) : (ep?.source_label || t("settings-modelconfiguration.follow_default"));
-          const label = p.id === "assistant" ? t("settings-modelconfiguration.overview_assistant_default") : p.name;
-          const showSource = ep && (Boolean(currentMode) || ep.implicit_bypass || displayText !== ep.source_label);
-          const showParentBroken = ep && ep.source_kind !== "explicit" && ep.parent_broken && ep.broken_parent_name;
-          const hint = (showSource || showParentBroken) ? (
-            <>
-              {showSource && <span data-safety-source className={ep.implicit_bypass ? "text-red" : undefined}>{ep.source_label}</span>}
-              {showParentBroken && (
-                <span data-safety-parent-broken className="mt-0.5 block text-orange">
-                  {t("settings-modelconfiguration.safety_parent_broken", { parent: ep.broken_parent_name! })}
-                </span>
-              )}
-            </>
-          ) : undefined;
-          return (
-            <div key={p.id} data-safety-purpose={p.id}>
-              <Row label={label} hint={hint} wrapHint onClick={() => void openPurpose(p)} wrapValue>
-                <span data-safety-current-mode className={currentMode === BYPASS_MODE ? "font-medium text-red" : undefined}>
-                  {displayText}
-                </span>
-              </Row>
-            </div>
-          );
-        })}
-      </Group>
-      {selected && data && (
-        <SafetyPurposeEditor
-          key={selected.id}
-          manager={manager}
-          purpose={selected}
-          purposes={purposes}
-          providers={data.providers}
-          defaultPermissionMode={globalMode}
-          onChanged={() => { if (current()) void load(true); }}
-          isCurrent={current}
-          onClose={() => setOpenId(null)}
-        />
+                <Row
+                  label={t("settings-modelconfiguration.global_default_title")}
+                  hint={
+                    !globalMode ? (
+                      <span data-testid="safety-global-default-warning" className="text-red">
+                        {t("settings-modelconfiguration.global_default_unset_warning")}
+                      </span>
+                    ) : undefined
+                  }
+                  wrapHint
+                  stackOnNarrow
+                  indented
+                >
+                  <select
+                    data-testid="safety-global-default-select"
+                    aria-label={t("settings-modelconfiguration.global_default_title")}
+                    className="min-w-0 max-w-full rounded-control bg-field px-3 py-1.5 text-meta text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60"
+                    value={globalMode}
+                    disabled={globalBusy || !manager}
+                    onChange={(event) => void saveGlobalDefault(event.target.value)}
+                  >
+                    <option value="" disabled>{t("settings-modelconfiguration.global_default_unset")}</option>
+                    {permissionModes().map((mode) => (
+                      <option key={mode.id} value={mode.id}>{agentApprovalModeTitle(mode.id)}</option>
+                    ))}
+                  </select>
+                </Row>
+              </DisclosureSection>
+            )}
+            {manager && <>
+              <ApprovalSwitch manager={manager} isCurrent={current} field="approval_plain_explain"
+                label={t("approval-action.setting_title")} hint={t("approval-action.setting_hint")} />
+              <ApprovalSwitch manager={manager} isCurrent={current} field="auto_approve_reversible_settings"
+                label={t("settings-modelconfiguration.reversible_settings_title")} hint={t("settings-modelconfiguration.reversible_settings_hint")} />
+            </>}
+            {data && editable.length === 0 && (
+              <p className="px-4 py-3 text-label text-ink-3">{t("settings-modelconfiguration.safety_approvals_empty")}</p>
+            )}
+            {editable.filter((p) => p.id !== "agent.new").map((p) => {
+              const ep = p.effective_permission;
+              const currentMode = ep ? ep.mode : permissionModeInEffect(p);
+              const displayText = currentMode ? agentApprovalModeTitle(currentMode) : (ep?.source_label || t("settings-modelconfiguration.follow_default"));
+              const label = p.id === "assistant" ? t("settings-modelconfiguration.overview_assistant_default") : p.name;
+              const showSource = ep && (Boolean(currentMode) || ep.implicit_bypass || displayText !== ep.source_label);
+              const showParentBroken = ep && ep.source_kind !== "explicit" && ep.parent_broken && ep.broken_parent_name;
+              const hint = (showSource || showParentBroken) ? (
+                <>
+                  {showSource && <span data-safety-source className={ep.implicit_bypass ? "text-red" : undefined}>{ep.source_label}</span>}
+                  {showParentBroken && (
+                    <span data-safety-parent-broken className="mt-0.5 block text-orange">
+                      {t("settings-modelconfiguration.safety_parent_broken", { parent: ep.broken_parent_name! })}
+                    </span>
+                  )}
+                </>
+              ) : undefined;
+              return (
+                <div key={p.id} data-safety-purpose={p.id}>
+                  <Row label={label} hint={hint} wrapHint onClick={() => void openPurpose(p)} wrapValue>
+                    <span data-safety-current-mode className={currentMode === BYPASS_MODE ? "font-medium text-red" : undefined}>
+                      {displayText}
+                    </span>
+                  </Row>
+                </div>
+              );
+            })}
+          </Group>
+          {selected && data && (
+            <SafetyPurposeEditor
+              key={selected.id}
+              manager={manager}
+              purpose={selected}
+              purposes={purposes}
+              providers={data.providers}
+              defaultPermissionMode={globalMode}
+              onChanged={() => { if (current()) void load(true); }}
+              isCurrent={current}
+              onClose={() => setOpenId(null)}
+            />
+          )}
+        </>
       )}
     </div>
   );

@@ -9,8 +9,71 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestRuntimeUnreadReminders(t *testing.T) {
+	at := time.Now()
+	s := proto.Session{SourceKind: proto.SourceRuntime, Status: proto.StatusDone, UpdatedAt: at,
+		Hierarchy: &proto.SessionHierarchy{RuntimeReadTurn: "turn", RuntimeMarkedUnread: true}}
+	seen := at.Add(time.Minute)
+	check := func(want string) {
+		t.Helper()
+		if got := fleetstate.AgentState(s, seen); got != want {
+			t.Fatalf("got %s, want %s", got, want)
+		}
+	}
+	check(proto.StateUnread)
+	s.PendingInteractions = 1
+	check(proto.StateNeedsYou)
+	s.PendingInteractions = 0
+	s.Archived = true
+	check(proto.StateIdle)
+	s.Archived = false
+	s.Status = proto.StatusWorking
+	check(proto.StateWorking)
+	s.Status = proto.StatusDone
+	s.SetQuietEnd(true, time.Time{}) // the turn had nothing to say: there is no result to be reminded of
+	check(proto.StateIdle)
+	s.Hierarchy = nil
+	check(proto.StateIdle)
+}
+
+// What an agent said was read in the runtime's own app, which Persona's receipts do not know. A turn after it that ended
+// with nothing to say has a turn reference nobody has read, and does not bring that answer back as unread.
+func TestQuietEndAfterAReadInTheRuntime(t *testing.T) {
+	said := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		readAt, seen time.Time
+		want         string
+	}{
+		"read there":                   {said.Add(time.Minute), time.Time{}, proto.StateIdle},
+		"read there before it was":     {said.Add(-time.Minute), time.Time{}, proto.StateUnread},
+		"read in Persona":              {time.Time{}, said.Add(time.Minute), proto.StateIdle},
+		"read nowhere":                 {time.Time{}, time.Time{}, proto.StateUnread},
+		"both looked before it was":    {said.Add(-time.Minute), said.Add(-time.Hour), proto.StateUnread},
+		"read there as it was written": {said, time.Time{}, proto.StateIdle},
+	} {
+		s := proto.Session{SourceKind: proto.SourceRuntime, Status: proto.StatusDone, UpdatedAt: said.Add(time.Hour),
+			Hierarchy: &proto.SessionHierarchy{RuntimeReadTurn: "next", RuntimeReadAt: c.readAt}}
+		s.SetQuietEnd(true, said)
+		if got := fleetstate.AgentState(s, c.seen); got != c.want {
+			t.Errorf("%s: %s, want %s", name, got, c.want)
+		}
+		s.SetQuietEnd(false, time.Time{})
+		if got := fleetstate.AgentState(s, c.seen); got != proto.StateUnread {
+			t.Errorf("%s, the turn said something: %s, want it unread", name, got)
+		}
+	}
+}
+
 func TestAgentState(t *testing.T) {
 	now := time.Now()
+	quiet := func(said time.Duration) proto.Session { // its last turn ended now with nothing to say; 0: nothing known from before
+		s := proto.Session{Status: proto.StatusDone, UpdatedAt: now}
+		s.SetQuietEnd(true, now.Add(said))
+		if said == 0 {
+			s.SetQuietEnd(true, time.Time{})
+		}
+		return s
+	}
 	cases := []struct {
 		s    proto.Session
 		seen time.Time
@@ -23,6 +86,10 @@ func TestAgentState(t *testing.T) {
 		{proto.Session{Status: proto.StatusDone, UpdatedAt: now}, now.Add(-time.Minute), proto.StateUnread},
 		{proto.Session{Status: proto.StatusDone, UpdatedAt: now}, now.Add(time.Second), proto.StateIdle},
 		{proto.Session{Status: proto.StatusDone, Archived: true, UpdatedAt: now}, time.Time{}, proto.StateIdle},
+		{quiet(0), time.Time{}, proto.StateIdle},
+		{quiet(-time.Hour), time.Time{}, proto.StateUnread},
+		{quiet(-time.Hour), now.Add(-2 * time.Hour), proto.StateUnread},
+		{quiet(-time.Hour), now.Add(-time.Hour), proto.StateIdle}, // what stands was read, though the turn ended since
 		{proto.Session{Status: proto.StatusIdle, UpdatedAt: now}, time.Time{}, proto.StateIdle},
 		{proto.Session{Status: proto.StatusOffline}, time.Time{}, proto.StateOffline},
 		{proto.Session{Status: proto.StatusUnknown}, time.Time{}, proto.StateUnknown},

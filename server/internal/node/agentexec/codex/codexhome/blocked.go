@@ -1,0 +1,43 @@
+package codexhome
+
+import "github.com/nwverse/persona/server/internal/proto"
+
+// HomeBlocker decides whether a Codex home matches the node's blocked-directory
+// patterns (#24650). The node owns home canonicalization (including its list-pass
+// cache) and the real home path; the decision itself is node-free.
+type HomeBlocker struct {
+	home         string
+	realHome     func() string
+	canonicalize func(raw string) string
+}
+
+// NewHomeBlocker builds the blocker. realHome resolves the node home's real
+// path lazily, only once matching is reached, and canonicalize maps a raw
+// CODEX_HOME to its canonical form; it is called only when the caller did not
+// already supply one.
+func NewHomeBlocker(home string, realHome func() string, canonicalize func(raw string) string) HomeBlocker {
+	return HomeBlocker{home: home, realHome: realHome, canonicalize: canonicalize}
+}
+
+// Blocked reports whether raw/canon match any pattern. The default and legacy
+// homes are never blocked, and the result is evaluated against both the raw and
+// canonical paths so a symlinked home cannot evade the list.
+func (b HomeBlocker) Blocked(raw, canon, def, legacy string, patterns []string) bool {
+	if len(patterns) == 0 || (raw == "" && canon == "") {
+		return false
+	}
+	if canon == "" {
+		canon = b.canonicalize(raw)
+	}
+	if IsDefaultHome(canon, def, legacy) {
+		return false
+	}
+	if raw != "" && IsDefaultHome(b.canonicalize(raw), def, legacy) {
+		return false
+	}
+	real := b.realHome()
+	if raw != "" && proto.DirPatternMatchedOn(raw, b.home, real, patterns) != "" {
+		return true
+	}
+	return canon != "" && proto.DirPatternMatchedOn(canon, b.home, real, patterns) != ""
+}

@@ -380,6 +380,8 @@ func (c *Component) Assess(ctx context.Context, probe bool, wait time.Duration) 
 		computer = c.readinessStep(lang, StepComputer, StepProblem, CodeNodeUnreachable, d.Name, launcher, "wake_computer")
 	case d.Version != "" && !d.ModelConfiguration: // a node from before Model configuration cannot run the main conversation's model
 		computer = c.readinessStep(lang, StepComputer, StepProblem, codeNodeOutdated, d.Name, launcher, "")
+	case models.LocalNodeRefused(c.host.Models().LauncherScopeErr(ctx, d.ID, launcher)): // too old for a local launcher
+		computer = c.readinessStep(lang, StepComputer, StepProblem, codeNodeOutdated, d.Name, launcher, "")
 	}
 	if has {
 		out.Machine = &ReadinessMachine{ID: d.ID, Name: d.Name}
@@ -481,6 +483,7 @@ func Blocks(st ReadinessStep) bool {
 			st.Code != proto.TurnErrorToolSearchUnsupported && // the node already loads every tool there: a retry works
 			st.Code != proto.TurnErrorImagesTooLarge && // conversation pictures are over the limit, not a model-setup issue
 			st.Code != proto.TurnErrorContextStalled &&
+			st.Code != proto.TurnErrorForegroundUnconfirmed && // unconfirmed result, not a model-setup issue (#39600)
 			st.Code != proto.TurnErrorMediaBudgetExceeded && // conversation inline media exceeded the runtime limit, not a model-setup issue
 			st.Code != proto.TurnErrorContextTooLong && // the conversation is over the context limit; compact in the chat, not setup
 			st.Code != proto.TurnErrorUpstreamUnavailable && // temporary upstream outage: never lock the composer (#13372)
@@ -612,9 +615,11 @@ func (c *Component) readinessModel(ctx, rpcCtx context.Context, lang i18n.Lang, 
 	}
 	if newest != nil {
 		code := newest.code
-		if code == proto.TurnErrorRuntimeStepDesync || code == proto.TurnErrorUpstreamInvalidArgument {
-			// The runtime cancelled its own tool steps (#18239), or the service refused one request with its bare 400:
-			// nothing about the model's setup. A 400's words say nothing more about it either.
+		if code == proto.TurnErrorRuntimeStepDesync || code == proto.TurnErrorUpstreamInvalidArgument ||
+			code == proto.TurnErrorForegroundUnconfirmed {
+			// The runtime cancelled its own tool steps (#18239), the service refused one request with its bare 400, or
+			// the Antigravity foreground deadline left the result unconfirmed (#39600): nothing about the model's
+			// setup. A 400's words say nothing more about it either.
 			code = ""
 		}
 		if code == "" && newest.code != proto.TurnErrorUpstreamInvalidArgument {
@@ -789,7 +794,8 @@ func (c *Component) readinessFirst(ctx context.Context, lang i18n.Lang, d assist
 	if hasMain && main.TurnErrorCode != "" {
 		action := "test_assistant"
 		if main.TurnErrorCode == proto.TurnErrorModelFallbackUnavailable || main.TurnErrorCode == proto.TurnErrorImagesTooLarge ||
-			main.TurnErrorCode == proto.TurnErrorMediaBudgetExceeded || main.TurnErrorCode == proto.TurnErrorContextStalled || main.TurnErrorCode == proto.TurnErrorContextTooLong {
+			main.TurnErrorCode == proto.TurnErrorMediaBudgetExceeded || main.TurnErrorCode == proto.TurnErrorContextStalled ||
+			main.TurnErrorCode == proto.TurnErrorContextTooLong || main.TurnErrorCode == proto.TurnErrorForegroundUnconfirmed {
 			action = ""
 		}
 		return c.toolSearchWords(lang, d, c.readinessStep(lang, StepFirstMessage, StepProblem, main.TurnErrorCode, d.Name, "", action))
@@ -992,7 +998,7 @@ func (c *Component) readinessLauncher(ctx context.Context, machine, launcher str
 	// A managed launcher runs Claude Code through personad launch, and so does a direct API provider speaking Messages
 	// (its gateway, #2455); other direct API protocols cannot start Claude.
 	if i := slices.IndexFunc(c.host.Models().StoredLaunchers(ctx), func(l models.StoredLauncher) bool {
-		return l.Name == launcher && !(l.Kind == "api" && !models.MessagesAPI(l.API))
+		return l.Name == launcher && !(l.Kind == "api" && !models.MessagesAPI(l.API)) && c.host.Models().RegisteredOn(l, machine)
 	}); i >= 0 {
 		if c.host.Models().ScopeReason(c.host.Models().StoredLaunchers(ctx)[i], machine) != "" {
 			return "", launcherGone // out of this computer's device scope (models_launchers_scope.go): it does not run here

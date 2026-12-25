@@ -1734,6 +1734,7 @@ struct AssistantNotesView: View {
             } footer: {
                 Text("This is added to the end of Persona's instructions and applies to new chats. You might note where your code lives, which skills you use, which machines or folders to leave alone, and how you like to get updates.")
             }
+            SettingsConversationNotesSection()
         }
         .themedPage()
         .pageTitle(String(localized: "About Me"))

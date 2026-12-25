@@ -183,7 +183,7 @@ func (n *Service) RunWorktreeCacheSweepLoop(ctx context.Context) {
 
 // SweepWorktreeCaches enforces toggle-off purge, 7-day TTL, 1 entry per kind per repo, and disk-aware byte budget.
 func (n *Service) SweepWorktreeCaches(ctx context.Context, now time.Time) {
-	n.SweepWorktreeCachesWithBudget(ctx, now, -1)
+	n.sweepWorktreeCachesWithBudget(ctx, now, -1)
 }
 
 func (n *Service) triggerWorktreeCacheSweepAsync(ctx context.Context) {
@@ -201,7 +201,7 @@ func (n *Service) triggerWorktreeCacheSweepAsync(ctx context.Context) {
 	}()
 }
 
-func (n *Service) SweepWorktreeCachesWithBudget(ctx context.Context, now time.Time, budgetOverride int64) {
+func (n *Service) sweepWorktreeCachesWithBudget(ctx context.Context, now time.Time, budgetOverride int64) {
 	if n == nil {
 		return
 	}
@@ -371,7 +371,7 @@ func (n *Service) PruneOrphanWorktreeCacheByCommon(ctx context.Context, commonDi
 		return
 	}
 
-	mainCheckout := WorktreeMainCheckout(cctx, filepath.Clean(commonDir))
+	mainCheckout := worktreeMainCheckout(cctx, filepath.Clean(commonDir))
 	enabled := n.state.buildCache.Load()
 	warmCargo := warmCargoBuckets(mainCheckout)
 	mainWarmNode := mainCheckout != "" && hasAnyWarmNodeModules(mainCheckout)

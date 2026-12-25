@@ -42,7 +42,8 @@ func TestFeishuPrivateRunKeepsCardOnlyByDefault(t *testing.T) {
 	}
 }
 
-// dm_cot opens an agent message under the owner's message, with no chat and no thread, and the progress card stays.
+// dm_cot opens an agent message under the owner's message, suppresses the redundant progress card while active, and
+// posts the final answer as a full Card 2.0 without duplicating the folded process panel.
 func TestFeishuPrivateRunOpensAgentMessageWithDMCot(t *testing.T) {
 	s, posts, _ := cotHub(t, false)
 	cotFeatures(s, "dm_cot")
@@ -56,11 +57,19 @@ func TestFeishuPrivateRunOpensAgentMessageWithDMCot(t *testing.T) {
 	if got["reply_to"] != "om_m1" || got["chat_id"] != nil || got["in_thread"] != nil {
 		t.Fatalf("creation = %v, want reply_to om_m1 and no chat or thread", got)
 	}
-	if len(*posts) != 1 {
-		t.Fatalf("progress posts = %v, want the card beside the agent message", *posts)
+	if len(*posts) != 0 {
+		t.Fatalf("progress posts = %v, want no redundant progress card while native CoT is active", *posts)
+	}
+	// Even past the grace window, an open native agent message keeps suppressing the progress card.
+	topicCotProgress(t, s, r, 12*time.Second, []string{"运行 `ls`"}, "")
+	if len(*posts) != 0 {
+		t.Fatalf("progress posts past grace = %v, want none while native CoT is open", *posts)
 	}
 	finishTopicCot(t, s, r, &channel.Result{Answer: "结论在这里"})
-	card := lastCard(t, r, *posts)
+	if len(*posts) != 1 {
+		t.Fatalf("posts after finish = %v, want one final answer card", *posts)
+	}
+	card := postedAnswer(t, *posts, "结论在这里")
 	if !strings.Contains(card, "结论在这里") || strings.Contains(card, "collapsible_panel") {
 		t.Fatalf("answer card = %s", card)
 	}
@@ -91,14 +100,21 @@ func TestFeishuPrivateTextOnlyTurnCreatesNoAgentMessage(t *testing.T) {
 	}
 }
 
-// A refused creation marks the run and leaves the card, process panel included, to carry the answer.
+// A refused creation marks the run on the first look and immediately falls back to the progress card on the next.
 func TestFeishuPrivateAgentMessageRefusalFallsBack(t *testing.T) {
 	s, posts, _ := cotHub(t, true)
 	cotFeatures(s, "dm_cot")
 	r, _ := cotRun(s)
 	topicCotProgress(t, s, r, time.Second, []string{"运行 `ls`"}, "")
-	if r.Ext["cot_off"] == "" || len(*posts) != 1 {
-		t.Fatalf("refusal not recorded: ext %v, posts %d", r.Ext, len(*posts))
+	if r.Ext["cot_off"] == "" || len(*posts) != 0 {
+		t.Fatalf("first look refusal not recorded cleanly: ext %v, posts %d", r.Ext, len(*posts))
+	}
+	topicCotProgress(t, s, r, 2*time.Second, []string{"运行 `ls`"}, "")
+	if len(*posts) != 1 || r.Ext["card"] == "" {
+		t.Fatalf("second look did not fall back to progress card: ext %v, posts %d", r.Ext, len(*posts))
+	}
+	if (*posts)[0]["no_detour"] != nil {
+		t.Fatalf("private DM fallback card set no_detour: %v", (*posts)[0])
 	}
 	finishTopicCot(t, s, r, &channel.Result{Answer: "结论在这里"})
 	card := lastCard(t, r, *posts)

@@ -109,7 +109,7 @@ func (c *Component) serveExtensionModelCatalog(w http.ResponseWriter, r *http.Re
 	providers := c.ModelProviders(ctx)
 	out := extensionModelCatalogView{
 		Purposes: []extensionCatalogPurpose{}, Tiers: []extensionModelTier{},
-		Providers: extensionModelCatalogProviders(providers),
+		Providers: extensionModelCatalogProviders(c.shownProviders(ctx, providers)),
 	}
 	for _, id := range ModelConfigIDs {
 		p, err := c.ModelPurpose(ctx, id, providers)

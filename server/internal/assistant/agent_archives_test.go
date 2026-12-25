@@ -141,43 +141,39 @@ func TestFleetReadsPersistArchiveActivityRestore(t *testing.T) {
 }
 
 func TestAgentSessionArchiveUnanswerableClaudeBg(t *testing.T) {
-	for _, activity := range []string{"working", "timestamp"} {
-		t.Run(activity, func(t *testing.T) {
-			ft, rows := archiveTestService(t)
-			row := rows[0]
-			row.SourceKind, row.Status, row.State = proto.SourceClaudeBg, proto.StatusBlocked, proto.StateNeedsYou
-			row.Capabilities = &proto.SessionCapabilities{Read: true}
-			ft.d.setSessions("mac", []proto.Session{row})
-			if w := archiveRequest(ft.s, "mac", row.SessionID, roleFull, true); w.Code != http.StatusOK {
-				t.Fatalf("archive: %d %s", w.Code, w.Body)
-			}
-			for range 2 {
+	for _, src := range []string{proto.SourceClaudeBg, proto.SourceClaudeTerminal} {
+		for _, activity := range []string{"working", "timestamp"} {
+			t.Run(src+"/"+activity, func(t *testing.T) {
+				ft, rows := archiveTestService(t)
+				row := rows[0]
+				row.SourceKind, row.Status, row.State = src, proto.StatusBlocked, proto.StateNeedsYou
+				row.Capabilities = &proto.SessionCapabilities{Read: true, Close: proto.Bool(src == proto.SourceClaudeTerminal)}
 				ft.d.setSessions("mac", []proto.Session{row})
-				if got := ft.s.decorated("mac"); len(got) != 1 || !got[0].Archived {
-					t.Fatalf("unchanged blocked poll restored archive: %+v", got)
+				if w := archiveRequest(ft.s, "mac", row.SessionID, roleFull, true); w.Code != http.StatusOK {
+					t.Fatalf("archive: %d %s", w.Code, w.Body)
 				}
-				if got := archiveRows(t, ft.s); len(got) != 1 || !got[0].Archived {
-					t.Fatalf("unchanged blocked archive missing: %+v", got)
+				for range 2 {
+					ft.d.setSessions("mac", []proto.Session{row})
+					if got, arch := ft.s.decorated("mac"), archiveRows(t, ft.s); len(got) != 1 || !got[0].Archived || len(arch) != 1 || !arch[0].Archived {
+						t.Fatalf("unchanged blocked poll broke archive: got=%+v arch=%+v", got, arch)
+					}
 				}
-			}
-			if activity == "working" {
-				row.Status, row.State = proto.StatusWorking, proto.StateWorking
-			} else {
-				row.UpdatedAt = row.UpdatedAt.Add(time.Minute)
-			}
-			ft.d.setSessions("mac", []proto.Session{row})
-			if got := ft.s.decorated("mac"); len(got) != 1 || got[0].Archived {
-				t.Fatalf("new activity still archived: %+v", got)
-			}
-			if got := archiveRows(t, ft.s); len(got) != 0 {
-				t.Fatalf("new activity still in archives: %+v", got)
-			}
-			row.Status, row.State = proto.StatusBlocked, proto.StateNeedsYou
-			ft.d.setSessions("mac", []proto.Session{row})
-			if got := ft.s.decorated("mac"); len(got) != 1 || got[0].Archived {
-				t.Fatalf("restored session archived again: %+v", got)
-			}
-		})
+				if activity == "working" {
+					row.Status, row.State = proto.StatusWorking, proto.StateWorking
+				} else {
+					row.UpdatedAt = row.UpdatedAt.Add(time.Minute)
+				}
+				ft.d.setSessions("mac", []proto.Session{row})
+				if got, arch := ft.s.decorated("mac"), archiveRows(t, ft.s); len(got) != 1 || got[0].Archived || len(arch) != 0 {
+					t.Fatalf("new activity still archived: got=%+v arch=%+v", got, arch)
+				}
+				row.Status, row.State = proto.StatusBlocked, proto.StateNeedsYou
+				ft.d.setSessions("mac", []proto.Session{row})
+				if got := ft.s.decorated("mac"); len(got) != 1 || got[0].Archived {
+					t.Fatalf("restored session archived again: %+v", got)
+				}
+			})
+		}
 	}
 }
 
@@ -227,10 +223,11 @@ func TestAgentSessionArchiveValidation(t *testing.T) {
 		{proto.Session{SessionID: "legacy", Status: proto.StatusOffline}, 200},
 		{proto.Session{SessionID: "working", Agent: "claude", Status: proto.StatusWorking}, 409},
 		{proto.Session{SessionID: "blocked", Agent: "claude", Status: proto.StatusBlocked}, 409},
-		{proto.Session{SessionID: "bg-approval", Agent: "claude", SourceKind: proto.SourceClaudeBg,
-			Status: proto.StatusBlocked, Capabilities: &proto.SessionCapabilities{Approve: true}}, 409},
-		{proto.Session{SessionID: "bg-terminal", Agent: "claude", SourceKind: proto.SourceClaudeBg,
-			Status: proto.StatusBlocked, Capabilities: &proto.SessionCapabilities{Terminal: true}}, 409},
+		{proto.Session{SessionID: "bg-approval", Agent: "claude", SourceKind: proto.SourceClaudeBg, Status: proto.StatusBlocked, Capabilities: &proto.SessionCapabilities{Approve: true}}, 409},
+		{proto.Session{SessionID: "bg-terminal", Agent: "claude", SourceKind: proto.SourceClaudeBg, Status: proto.StatusBlocked, Capabilities: &proto.SessionCapabilities{Terminal: true}}, 409},
+		{proto.Session{SessionID: "cli-unanswerable", Agent: "claude", SourceKind: proto.SourceClaudeTerminal, Status: proto.StatusBlocked, State: proto.StateNeedsYou, Capabilities: &proto.SessionCapabilities{Read: true, Close: proto.Bool(true)}}, 200},
+		{proto.Session{SessionID: "cli-approval", Agent: "claude", SourceKind: proto.SourceClaudeTerminal, Status: proto.StatusBlocked, Capabilities: &proto.SessionCapabilities{Read: true, Approve: true}}, 409},
+		{proto.Session{SessionID: "cli-terminal", Agent: "claude", SourceKind: proto.SourceClaudeTerminal, Status: proto.StatusBlocked, Capabilities: &proto.SessionCapabilities{Read: true, Terminal: true}}, 409},
 	} {
 		ft.d.setSessions("mac", []proto.Session{variant.row})
 		if w := archiveRequest(ft.s, "mac", variant.row.SessionID, roleFull, true); w.Code != variant.want {

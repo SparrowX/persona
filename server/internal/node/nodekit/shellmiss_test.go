@@ -134,3 +134,18 @@ func TestMissingFromOtherShells(t *testing.T) {
 		}
 	}
 }
+
+func TestMayHaveShellMiss(t *testing.T) {
+	// The screen is read again for such a line: one a shell prefixes, not a prompt or Claude's output.
+	for screen, want := range map[string]bool{
+		"$ cc\nbash: 行 1: cc: 未找到命令\n$ ": true,
+		"$ cc\n-bash：cc：未找到命令":           true,
+		"user@host:~$ cc":                false,
+		"  ⎿  bash: x\n":                 false,
+		"bash-5.3$ cc":                   false,
+	} {
+		if got := MayHaveShellMiss(screen); got != want {
+			t.Errorf("MayHaveShellMiss(%q) = %v, want %v", screen, got, want)
+		}
+	}
+}

@@ -148,7 +148,7 @@ func readTurnPass(ctx context.Context, src ItemSource, r *Run, startAfter int, r
 	if !rescan && r.Held && !named && unrelated {
 		return Reading{Found: true, Last: after, History: history, Unrelated: true}, firstTo, true, nil
 	}
-	answer, tail, all, bounded := runAnswerTail(r, kept)
+	answer, tail, all, bounded, turns := runAnswerTail(r, kept)
 	if !found || !all {
 		return Reading{Last: after, History: history, Rescanned: rescan}, firstTo, false, nil
 	}
@@ -170,7 +170,7 @@ func readTurnPass(ctx context.Context, src ItemSource, r *Run, startAfter int, r
 			lastTurn = tail[start:]
 		}
 		if (bounded || why != "" || hasTurnDuration(lastTurn)) && !retrying(lastTurn) && !tail[0].Queued {
-			if _, _, all, _ := runAnswerTail(r, notQueued(kept)); all {
+			if _, _, all, _, _ := runAnswerTail(r, notQueued(kept)); all {
 				rd.Found, rd.Stopped = true, why
 				return rd, firstTo, true, nil
 			}
@@ -195,6 +195,17 @@ func readTurnPass(ctx context.Context, src ItemSource, r *Run, startAfter int, r
 		return rd, firstTo, allFound, nil
 	}
 	rd.Found, rd.Answer = true, strings.Join(out, "\n\n")
+	if len(answer) > 0 {
+		rd.Requests = r.requestTexts(kept)
+		tagged := r.tagsOwn(kept)
+		for _, turn := range turns {
+			mixed, open := r.mixedSpan(kept, turn[0], turn[1], tagged)
+			rd.Mixed = rd.Mixed || mixed
+			if open && tagged {
+				rd.openSeq = kept[0].Seq
+			}
+		}
+	}
 	rd.Stopped, rd.Words, rd.Completed = Stopped(tail), words, completed
 	rd.InFlight, rd.LastItemAt = inFlight(tail), lastItemAt(tail)
 	return rd, firstTo, true, nil
@@ -366,25 +377,27 @@ func RunAnswer(r *Run, items []proto.Item) ([]proto.Item, bool) {
 		start = turnInputGroupStart(items, start)
 		items = items[start:]
 	}
-	answer, _, all, _ := runAnswerTail(r, items)
+	answer, _, all, _, _ := runAnswerTail(r, items)
 	return answer, all
 }
 
 // runAnswerTail returns the answer and its final turn's span, whether all of r's messages are present, and whether
-// a later request bounded the final span. The boundary also closes a turn that ended without words.
-func runAnswerTail(r *Run, items []proto.Item) (answer, tail []proto.Item, all, bounded bool) {
+// a later request bounded the final span. The boundary also closes a turn that ended without words. turns are the spans
+// of items (start, end) the answer comes from.
+func runAnswerTail(r *Run, items []proto.Item) (answer, tail []proto.Item, all, bounded bool, turns [][2]int) {
+	skipped := 0
 	if len(r.MsgIDs) < 2 && !(r.Head && len(r.MsgIDs) == 1) {
 		if r.Head {
 			// It started the conversation without a client message ID. Its first input is at the head.
 			if start := slices.IndexFunc(items, isTurnInput); start >= 0 {
-				items = items[start:]
+				items, skipped = items[start:], start
 			}
 		}
 		if r.Head || len(r.MsgIDs) == 1 || r.Probe != "" {
 			tail := trimRunPart(items, !r.FollowContinuations)
-			return Answer(tail), tail, true, len(tail) < len(items)
+			return Answer(tail), tail, true, len(tail) < len(items), [][2]int{{skipped, skipped + len(tail)}}
 		}
-		return Answer(items), items, true, false
+		return Answer(items), items, true, false, nil
 	}
 	ours := map[string]bool{}
 	for _, id := range r.MsgIDs {
@@ -410,20 +423,24 @@ func runAnswerTail(r *Run, items []proto.Item) (answer, tail []proto.Item, all, 
 	}
 	if !ids {
 		tail := trimRunPart(items, false)
-		return Answer(tail), tail, true, len(tail) < len(items)
+		return Answer(tail), tail, true, len(tail) < len(items), [][2]int{{0, len(tail)}}
 	}
 	if len(seen) < len(ours) {
-		return nil, nil, false, false // one of its messages is not in the conversation yet
+		return nil, nil, false, false, nil // one of its messages is not in the conversation yet
 	}
+	next := 0
 	for i, p := range parts {
+		start := next
+		next += len(p)
 		tail = trimRunPart(p, r.ReceiptPending)
 		bounded = len(tail) < len(p)
 		if i < len(parts)-1 && !endsInWords(tail) {
 			continue
 		}
 		answer = append(answer, Answer(tail)...)
+		turns = append(turns, [2]int{start, start + len(tail)})
 	}
-	return answer, tail, true, bounded
+	return answer, tail, true, bounded, turns
 }
 
 // UnrelatedHeldTurn reports whether items contain ordinary user input. A held run already answered its only channel

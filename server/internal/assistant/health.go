@@ -11,7 +11,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/trackdispatch"
+	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistant/workouts"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"path"
@@ -31,7 +33,7 @@ func (s *Service) healthTell() *healthtell.Component {
 	if c := s.healthTells.Load(); c != nil {
 		return c
 	}
-	s.healthTells.CompareAndSwap(nil, assembly.NewHealthTell(s, s, assembly.HealthTellPorts{
+	s.healthTells.CompareAndSwap(nil, assembly.NewHealthTell(s, s, s, assembly.HealthTellPorts{
 		AnswerOnly: func(r *http.Request) bool { return r.Header.Get(RoleHeader) == roleAnswer },
 		ClaudeHealthStart: func(ctx context.Context, machine string) bool {
 			return trackdispatch.IsClaudeHealthStart(ctx, s.models(), machine, s.spaceConversationDispatch(ctx, SpaceHealth))
@@ -62,14 +64,23 @@ func (s *Service) healthTell() *healthtell.Component {
 func (s *Service) workouts() *workouts.Component {
 	return assembly.NewWorkouts(s, s, assembly.WorkoutsPorts{
 		HealthWorkoutReceived: s.healthWorkoutReceived,
-		HealthWorkoutReport:   s.healthWorkoutReport,
+		HealthWorkoutReport:   s.healthTell().WorkoutReport,
 		HealthClaimed:         s.healthClaimed,
 		HealthWorkoutsBlocked: func(ctx context.Context) bool { return healthhost.WorkoutsBlocked(s.healthProjection(ctx, false)) },
-		HealthExtensions:      s.ext,
+		HealthExtensions:      healthhost.NewClaimedWorkouts(s.ext),
 		LockedSchedule:        func(ctx context.Context) (*schedule.Schedule, error) { return s.schedule().LockedSchedule(ctx) },
 		SaveLocked:            func(sc *schedule.Schedule, tasks []schedule.Task) error { return s.schedule().SaveLocked(sc, tasks) },
 	})
 }
+
+// healthBridge builds the CLAIMED plugin's host-action bridge on demand; it owns no Service field.
+func (s *Service) healthBridge() *healthtell.Bridge {
+	return healthtell.NewBridge(s.healthTell(), s.workouts(), func(ctx context.Context) assistantwire.HealthStateResult {
+		hello := s.hello(ctx)
+		return assistantwire.HealthStateResult{Enabled: s.healthOn(), Claimed: s.healthClaimed(ctx), Standby: hello.Assistant.Standby, Quiet: hello.QuietPush, Timezone: s.settings(ctx).Timezone}
+	})
+}
+
 func (s *Service) healthTrainingChatOpen(ctx context.Context, machine, session string, ongoing bool) bool {
 	if s.conversationAvailable(ctx, machine, session) != nil {
 		return false
@@ -592,4 +603,32 @@ func (s *Service) outboundSummary(ctx context.Context, l i18n.Lang, space, what 
 		return i18n.T(l, "assistant-health.outbound", i18n.Args{"what": what})
 	}
 	return i18n.T(l, "assistant-health.sensitive_outbound", i18n.Args{"what": what})
+}
+
+func (s *Service) Claimed(ctx context.Context) bool { return s.healthClaimed(ctx) }
+func (s *Service) ClaimSpaceKnown(ctx context.Context, m, n string) (string, bool) {
+	return s.callerSpaceKnown(ctx, m, n, false)
+}
+func (s *Service) ClaimGuest(ctx context.Context, m, n string) (bool, error) {
+	_, g, e := s.guestOf(ctx, m, n)
+	return g, e
+}
+func (s *Service) ClaimVisitor(ctx context.Context, m, n string) string { return s.visitor(ctx, m, n) }
+func (s *Service) ClaimViewStore() views.ViewStore                      { st, _ := s.store().(views.ViewStore); return st }
+func (s *Service) ClaimToolSource() any                                 { return s.ext }
+func (s *Service) ClaimConversationEvent(ctx context.Context, c string, ev assistantwire.AssistantViewEvent) {
+	s.conversationEvent(ctx, c, ev)
+}
+func (s *Service) ClaimCardShown(ctx context.Context, card assistantwire.StrengthCard) {
+	healthHost{s: s}.CardShown(ctx, card)
+}
+func (s *Service) LegacyHealthOn(ctx context.Context) bool { return s.legacyHealthOn() }
+func (s *Service) LegacyTool(ctx context.Context, call healthhost.ToolCall) (string, error) {
+	return s.healthMod.Tool(ctx, call)
+}
+func (s *Service) LegacyWorkoutReport(ctx context.Context, id, language string) (assistantwire.StrengthReportPrompt, bool, error) {
+	return s.healthMod.WorkoutReport(ctx, id, language)
+}
+func (s *Service) LegacyCardAction(ctx context.Context, in healthhost.CardAction) (healthhost.CardResult, error) {
+	return s.healthMod.CardAction(ctx, in)
 }

@@ -3,10 +3,14 @@
 // cookie stripping, response framing, WebSocket/HTML request predicates, the master-token hash
 // and the self-contained session-token envelope.
 //
-// The Hub root package keeps the isolated-origin HTTP handler, key derivation, device/session state and routing,
-// and calls these rules. The signed-in machine preview API (servers/start/connect) is registered by routes.go in
-// this package, with the root adapting machine state and relay accounting through Deps. Keeping the rules here
-// makes the security boundary independently testable and shrinks the Hub root package.
+// The signed-in machine preview API (servers/start/connect) is registered by routes.go in this
+// package, and runtime.go holds the origin runtime: redemption-code and device-activity state,
+// key derivation orchestration, grant and Host dispatch, auth/proxy handlers and the port.dial
+// stream tunnel. The Hub root package supplies the Hub-bound ports through OriginDeps (secret-box
+// and legacy seed, token-store and revocation checks, machine lookup and stream dialing, relay
+// accounting), keeps the route constants and adapts the call sites through thin forwarders.
+// Keeping the rules and runtime here makes the security boundary independently testable and
+// shrinks the Hub root package.
 //
 //persona:layer library
 package previeworigin
@@ -262,4 +266,15 @@ func OpenToken(key []byte, label, token string) ([]byte, bool) {
 		return nil, false
 	}
 	return plain, true
+}
+
+// SealSession seals a marshalled preview session with key, binding it to label via AAD. It is the
+// session-domain name for the token envelope; the actual cryptographic call stays in SealToken.
+func SealSession(key []byte, label string, plain []byte) (string, error) {
+	return SealToken(key, label, plain)
+}
+
+// OpenSession verifies and opens a preview session token bound to label.
+func OpenSession(key []byte, label, token string) ([]byte, bool) {
+	return OpenToken(key, label, token)
 }

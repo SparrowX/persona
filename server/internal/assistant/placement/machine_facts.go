@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -272,12 +273,15 @@ func marshalJSON(v any) ([]byte, error) {
 
 // ConnectionReason follows the same categories as the machine page; unknown errors are not guessed.
 func ConnectionReason(err string) string {
+	if httpstatus.Has(err, "401", "403") {
+		return "authentication"
+	}
 	t := strings.ToLower(err)
 	for _, group := range []struct {
 		name  string
 		terms []string
 	}{
-		{"authentication", []string{"permission denied", "publickey", "authentication", "unauthorized", "unauthorised", "invalid token", "invalid_token", "forbidden", "host key verification", "access denied", "401", "403"}},
+		{"authentication", []string{"permission denied", "publickey", "authentication", "unauthorized", "unauthorised", "invalid token", "invalid_token", "forbidden", "host key verification", "access denied"}},
 		{"version", []string{"version mismatch", "protocol version", "unknown method", "incompatible"}},
 		{"timeout", []string{"timed out", "timeout", "deadline exceeded", "no pong"}},
 		{"unreachable", []string{"refused", "no route", "unreachable", "could not resolve", "no such host", "network is", "connection reset", "connection closed", "connection lost", "broken pipe", "eof", "node exited", "waiting for", "lookup ", "dial "}},

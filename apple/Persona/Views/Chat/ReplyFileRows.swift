@@ -44,6 +44,7 @@ nonisolated struct ReplyFileSplit: Equatable {
 struct ReplyFileRows: View {
     @Environment(AppModel.self) private var model
     @Environment(\.fileScope) private var scope
+    @Environment(\.chatPin) private var pin
     var chips: [String]
     var documents: [String]
     var open: (String) -> Void
@@ -52,7 +53,7 @@ struct ReplyFileRows: View {
 
     var body: some View {
         if let scope {
-            let there = { (path: String) in model.filePresence.linkable(path, in: scope) }
+            let there = { (path: String) in model.filePresence.shows(path, in: scope, on: pin) }
             let split = ReplyFileSplit(chips: chips.filter(there), documents: documents.filter(there), failed: failed)
             if !split.isEmpty {
                 VStack(alignment: .leading, spacing: Theme.Space.sm) {

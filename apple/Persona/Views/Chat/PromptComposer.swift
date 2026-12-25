@@ -359,7 +359,7 @@ enum PromptItems {
             let name = (rel as NSString).lastPathComponent
             let dir = (rel as NSString).deletingLastPathComponent
             return PromptSource(id: "file:" + path, name: name, detail: dir.isEmpty ? String(localized: "Used in this session") : dir,
-                                icon: .symbol(Theme.Icon.document), insert: "@\(rel) ")
+                                icon: .symbol(FileViewer.symbol(for: name)), insert: "@\(rel) ")
         }
     }
 

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -364,6 +365,9 @@ func (c *Controller) rollback(ctx context.Context, p Plan, cause error) (Receipt
 		return c.blockGuardianRollback(ctx, p, managerCutover{state: managerInstallState(p.Dir)}, cause)
 	}
 	if e := c.restoreManagerProgram(ctx, p, cutover, r.Controlled); e != nil {
+		return r, errors.Join(cause, e)
+	}
+	if e := extension.RevertRuntimeReusedToolsToLegacy(p.Dir); e != nil {
 		return r, errors.Join(cause, e)
 	}
 	if r.Controlled {

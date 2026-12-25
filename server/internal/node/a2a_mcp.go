@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -90,7 +91,7 @@ func (n *Node) scopedA2AMCP(ctx context.Context, req sockRequest) any {
 		if owner == nil {
 			session = ""
 		}
-		res, err := n.discoverMCP(ctx, mcpToolsParams(req.Input, session, false, guest))
+		res, err := n.discoverMCP(ctx, localext.Query(req.Input, session, false, guest))
 		if err != nil || res.Error != "" {
 			return map[string]any{"error": "A2A is temporarily unavailable"}
 		}

@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -177,7 +178,7 @@ internal fun KnowledgeSelectionPage(
                         JRow(
                             title = item.name.ifBlank { item.id.id },
                             subtitle = itemModeTitle(item).let { mode -> "${item.id.source} · $mode" },
-                            value = item.days?.let { stringResource(R.string.settings_knowledge_selection_days_value, it) },
+                            value = item.days?.let { pluralStringResource(R.plurals.settings_knowledge_selection_days_value, it, it) },
                             enabled = state.editable,
                             onClick = { itemEditor = ItemEditor(item, isNew = false) },
                             modifier = Modifier.testTag("knowledge-item-${item.id.id}"),
@@ -235,7 +236,7 @@ internal fun KnowledgeSelectionPage(
                                     subtitleLines = 1,
                                     value = when {
                                         !rule.on -> stringResource(R.string.settings_knowledge_selection_off)
-                                        rule.days != null -> stringResource(R.string.settings_knowledge_selection_days_value, rule.days!!)
+                                        rule.days != null -> pluralStringResource(R.plurals.settings_knowledge_selection_days_value, rule.days!!, rule.days!!)
                                         else -> stringResource(R.string.settings_knowledge_selection_on)
                                     },
                                     enabled = state.editable,
@@ -446,8 +447,8 @@ internal fun KnowledgeChatPickerContent(
                                     "personal" -> R.string.settings_knowledge_selection_read_personal
                                     else -> R.string.settings_knowledge_selection_read_none
                                 }))
-                                if (candidate.estimate > 0) add(stringResource(R.string.settings_knowledge_selection_estimate, candidate.estimate))
-                                if (candidate.days > 0) add(stringResource(R.string.settings_knowledge_selection_days_value, candidate.days))
+                                if (candidate.estimate > 0) add(pluralStringResource(R.plurals.settings_knowledge_selection_estimate, candidate.estimate, candidate.estimate))
+                                if (candidate.days > 0) add(pluralStringResource(R.plurals.settings_knowledge_selection_days_value, candidate.days, candidate.days))
                             }
                             JRow(candidate.name, subtitle = details.joinToString(" · "), subtitleLines = Int.MAX_VALUE, enabled = enabled,
                                 onClick = { onCandidate(candidate) }, modifier = Modifier.testTag("knowledge-candidate-${candidate.id}"))

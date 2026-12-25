@@ -57,7 +57,7 @@ OFFERS = {
     "meeting_not_found": (False, "none"), "meeting_unavailable": (False, "none"), "password_attempts": (False, "none"),
     "security_blocked": (False, "none"), "not_allowed": (False, "none"), "not_started_timeout": (False, "none"),
     "bot_busy": (True, "none"), "meeting_full": (True, "none"), "meeting_locked": (True, "none"),
-    "agents_not_allowed": (True, "none"), "rate_limited": (True, "none"), "join_failed": (True, "none"),
+    "agents_not_allowed": (True, "none"), "ai_summary_off": (True, "none"), "rate_limited": (True, "none"), "join_failed": (True, "none"),
 }
 # A refusal's code -> (HTTP status, its words' key in the hub's catalog)
 REFUSALS = {

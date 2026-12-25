@@ -48,7 +48,7 @@ nonisolated enum AgentViewFallback {
     /// counted unless it is muted, a quiet task's, directory-hidden or one of the assistant's.
     static func ownRow(_ s: Session, muted: Bool = false) -> Row {
         guard s.state == .needsYou else { return .noRow }
-        let counted = !muted && !s.assistant && !s.quiet && s.hiddenByDirectory != true
+        let counted = !muted && !s.assistant && !s.quiet && s.hiddenByDirectory != true && s.hiddenInAgents != true
         return s.pendingInteractions > 0 ? .cards(n: s.pendingInteractions, held: false, counted: counted) : .dialog(counted: counted)
     }
 

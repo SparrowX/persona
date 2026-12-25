@@ -408,7 +408,7 @@ func CutOff(answer string) bool {
 	}
 	return startsWithAny(answer, APIErrorMarkers) || startsWithAny(answer, refusalMarkers) ||
 		UsageLimitText(answer) || ContextTooLongCanonicalLine(answer) || InlineMediaBudgetCanonicalLine(answer) ||
-		unsupportedAccountModel().MatchString(answer)
+		strings.HasPrefix(answer, "The '") && unsupportedAccountModel().MatchString(answer)
 }
 
 func startsWithAny(s string, prefixes []string) bool {

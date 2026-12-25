@@ -10,6 +10,7 @@ import persona.core.contracts.generated.AgentView
 import persona.core.contracts.generated.VoiceLintEditReason
 import persona.core.contracts.generated.VoiceLintReport
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.Transient
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.json.Json
@@ -736,6 +737,11 @@ data class Session(
     @SerialName("requested_model") val requestedModel: String? = null,
     @SerialName("permission_mode") val permissionMode: String? = null,
     /**
+     * Queued permission mode change waiting for a safe boundary (docs/protocol/protocol.md "Session mode changes"):
+     * carried separately from [permissionMode] (the effective mode). Never implies a grant; omitted once resolved.
+     */
+    @SerialName("pending_permission_mode") val pendingPermissionMode: String? = null,
+    /**
      * The agent's process can take Allow Everything while it runs (its start flags put the mode in its cycle, read off the
      * process by the node; #1379, #3957). False while unknown and from older hubs: then Allow Everything is a start's choice.
      */
@@ -754,6 +760,8 @@ data class Session(
     @SerialName("assistant") val assistant: Boolean = false,
     /** The hub says the session matches an Agent directory hide rule. Older hubs leave this out. */
     @SerialName("hidden_by_directory") val hiddenByDirectory: Boolean = false,
+    /** Conversation-dispatched Agent hidden from the Agents list while remaining under its owning conversation (#40686). */
+    @SerialName("hidden_in_agents") val hiddenInAgents: Boolean = false,
     /** A conversation put away in the archive (kept, not listed in active history). */
     @SerialName("archived") val archived: Boolean = false,
     /** When archive state last changed; absent on older hubs. */
@@ -988,6 +996,8 @@ data class Session(
     @SerialName("execution_machine_id") val executionMachineId: String? = null,
     /** Optional driver capability descriptor for this session's family; omitted by older hubs. */
     @SerialName("driver") val driver: DriverDescriptorWire? = null,
+    /** Read-only history returned by /info. Local to an open page, never a list row or a wire flag. */
+    @Transient val unlisted: Boolean = false,
 ) {
     val key: SessionKey get() = SessionKey(machineId, sessionId)
     /** True for an archived non-assistant Agent session kept outside the active list. */
@@ -1160,7 +1170,7 @@ data class Session(
      * "Delete conversation" is offered: not running (offline, finished, seen or unknown), not still starting, not the assistant's (those
      * archive). The hub accepts and then hides exactly these (server/internal/hub/deleted_sessions.go `stillDeleted`).
      */
-    val canDelete: Boolean get() = !assistant && !starting && status in setOf("offline", "done", "idle", "unknown", "interrupted")
+    val canDelete: Boolean get() = !unlisted && !assistant && !starting && status in setOf("offline", "done", "idle", "unknown", "interrupted")
     val updated: Instant? get() = parseTime(updatedAt)
     /**
      * Its workflows still running, newest first. On a summary row (`summary=1`, one with [waiting]) its [workflowProgress],
@@ -1292,7 +1302,7 @@ data class Item(
     @SerialName("seq") val seq: Int = 0,
     @WireTime @SerialName("ts") val ts: String? = null,
     @SerialName("role") val role: String = "",
-    @WireEnum("text", "thinking", "tool_use", "tool_result", "notice", "recap", "image", "fold", "turn_duration", "unknown")
+    @WireEnum("text", "thinking", "tool_use", "tool_result", "notice", "recap", "image", "fold", "turn_duration", "visualization", "unknown")
     @SerialName("kind") val kind: String = "unknown",
     @SerialName("text") val text: String? = null,
     @SerialName("tool_use_id") val toolUseId: String? = null,
@@ -1364,7 +1374,29 @@ data class Item(
     @SerialName("branch_group") val branchGroup: BranchGroup? = null,
     /** Durable-copy completeness marker for an oversized/truncated history row (#36137); absent when complete. */
     @SerialName("stored") val stored: StoredItem? = null,
+    /** On a `visualization` item: the HTML page the reply shows there. */
+    val visualization: Visualization? = null,
 )
+
+/** The `client_hello` / `X-Persona-Features` feature that says this app draws a reply's HTML pages ([Visualization]). */
+const val VisualizationsFeature = "visualizations"
+
+/**
+ * An HTML page a reply shows (`proto.Visualization`, docs/android/android.md "Pages in a reply (#41216)"): the page's
+ * file on the session's computer. The page itself is read when it is drawn (`ChatRepository.loadVisualization`).
+ * [mode] is the room it was made for, `regular` when the wire names none; the chat gives every page its own width.
+ */
+@Serializable
+data class Visualization(
+    val path: String = "",
+    @WireEnum("regular", "wide", "unknown") val mode: String = "regular",
+    val title: String? = null,
+) {
+    /** What the page is called: its title on one line, else its file name. */
+    val name: String get() = title.orEmpty().trim().replace(blankRuns, " ").ifEmpty { path.substringAfterLast('/').substringAfterLast('\\') }
+}
+
+private val blankRuns = Regex("\\s+")
 
 /**
  * Wire `proto.StoredItem`: [complete] is false when the persisted row is truncated, so its arguments cannot prove an

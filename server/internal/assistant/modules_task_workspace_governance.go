@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 	"github.com/nwverse/persona/server/internal/assistant/task/workspace"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -82,7 +83,7 @@ func (p workspaceGovernancePort) AnswerDecision(ctx context.Context, in modapi.W
 	if item.ExpectedAskID == "" || item.ExpectedAskedAt == "" {
 		return reject(http.StatusBadRequest, assistantwire.WorkspaceDecisionFenceRequired, i18n.Err("assistant-tasks.workspace_decision_fence_required"))
 	}
-	if err := validateBatchDecisionReply(item); err != nil {
+	if err := decisionformat.CheckReply(item.Option, item.Reply, decisionTextMax); err != nil {
 		return reject(http.StatusBadRequest, "", err)
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {

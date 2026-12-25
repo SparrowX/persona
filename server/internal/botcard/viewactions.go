@@ -1,6 +1,7 @@
 package botcard
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/hmac"
@@ -454,8 +455,8 @@ func PVactRun(ctx context.Context, a *CardAction, host PVactHost, binding PVactB
 		return "error", i18n.T(l, "assistant-feishu_cards.press_not_sent", i18n.Args{"error": clipViewActionError(err)})
 	}
 	// Durable one-shot claim immediately before the side-effectful delivery (SendParams/approval detach/run start).
-	// Once taken it stays: even a failed StartRun must not let a replay re-run those side effects (the stable client id
-	// and the hub send guard cover the uncertain delivery). Duplicates get already_handled.
+	// On success or any ambiguous/in-flight failure the claim stays sticky so replays never duplicate side effects;
+	// only a confirmed pre-delivery error (IsInboundNotDelivered) rolls the claim back so the owner can retry.
 	claimed, err := claimPVact(ctx, host, clientID)
 	if err != nil {
 		return "error", i18n.T(l, "assistant-feishu_cards.press_not_sent", i18n.Args{"error": clipViewActionError(err)})
@@ -465,6 +466,9 @@ func PVactRun(ctx context.Context, a *CardAction, host PVactHost, binding PVactB
 	}
 	if err := host.StartRun(ctx, rt, target, clientID, ref.Reply, nil, "", "",
 		map[string]string{PVactReplyToExt: cardMessageID}, nil); err != nil {
+		if IsInboundNotDelivered(err) {
+			releasePVactClaim(ctx, host, clientID)
+		}
 		return "error", i18n.T(l, "assistant-feishu_cards.press_not_sent", i18n.Args{"error": clipViewActionError(err)})
 	}
 	return "success", i18n.T(l, "assistant-feishu_cards.view_action_sent")
@@ -515,6 +519,315 @@ func claimPVact(ctx context.Context, host PVactHost, id string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// releasePVactClaim rolls back id's durable claim after StartRun returns a confirmed pre-delivery error
+// (IsInboundNotDelivered). Any storage error fails closed (the claim remains sticky) rather than risking replay.
+func releasePVactClaim(ctx context.Context, host PVactHost, id string) {
+	pvactClaimMu.Lock()
+	defer pvactClaimMu.Unlock()
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	var claims pvactClaims
+	ok, err := host.Setting(rctx, PVactClaimSetting, &claims)
+	if err != nil || !ok || claims == nil {
+		return
+	}
+	if _, exists := claims[id]; !exists {
+		return
+	}
+	delete(claims, id)
+	_ = host.PutSetting(rctx, PVactClaimSetting, claims)
+}
+
+type pvactFreezeEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	pvactFreezeMapMu sync.Mutex
+	pvactFreezeLocks = map[string]*pvactFreezeEntry{}
+)
+
+// LockPVactFreeze serializes card read-modify-write updates for one card message so concurrent presses of distinct
+// pvact buttons on the same card cannot overwrite each other's frozen state.
+func LockPVactFreeze(cardMessageID string) func() {
+	key := strings.TrimSpace(cardMessageID)
+	if key == "" {
+		return func() {}
+	}
+	pvactFreezeMapMu.Lock()
+	entry := pvactFreezeLocks[key]
+	if entry == nil {
+		entry = &pvactFreezeEntry{}
+		pvactFreezeLocks[key] = entry
+	}
+	entry.refs++
+	pvactFreezeMapMu.Unlock()
+
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			pvactFreezeMapMu.Lock()
+			entry.refs--
+			if entry.refs == 0 {
+				delete(pvactFreezeLocks, key)
+			}
+			pvactFreezeMapMu.Unlock()
+		})
+	}
+}
+
+// FreezePVactCard reads the pressed persona-view card via call (feishu.messages with user_card_content=true) and
+// patches it in place (feishu.update_card) so the clicked button becomes read-only. Concurrent updates for the same
+// card message are serialized via LockPVactFreeze. Any read-back or PATCH failure is logged and ignored so the
+// durable claim stays intact and the run is never replayed.
+func FreezePVactCard(
+	ctx context.Context,
+	a *CardAction,
+	l i18n.Lang,
+	call func(ctx context.Context, method string, params, out any) error,
+	logf func(format string, args ...any),
+) {
+	if a == nil || call == nil {
+		return
+	}
+	mid := strings.TrimSpace(a.Context.MessageID)
+	if mid == "" {
+		return
+	}
+	unlock := LockPVactFreeze(mid)
+	defer unlock()
+	var res struct {
+		Items []Item `json:"items"`
+	}
+	if err := call(ctx, assistantwire.FeishuMessages, map[string]any{"message_id": mid, "user_card_content": true}, &res); err != nil {
+		if logf != nil {
+			logf("bots: pvact freeze read %s: %v", mid, err)
+		}
+		return
+	}
+	frozen, ok := FreezeViewActionCardItems(res.Items, a, l)
+	if !ok {
+		return
+	}
+	if err := call(ctx, assistantwire.FeishuUpdateCard, map[string]any{"message_id": mid, "card": frozen}, nil); err != nil && logf != nil {
+		logf("bots: pvact freeze update %s: %v", mid, err)
+	}
+}
+
+// FreezeViewActionCardItems locates the pressed interactive card message in items and freezes only the matching
+// pvact button into a read-only sent indicator, preserving charts, tables, prose, and other non-pvact buttons.
+// It returns ("", false) when the message is missing, deleted, non-interactive, belongs to another chat, or does
+// not carry a Card JSON 2.0 payload with the pressed button.
+func FreezeViewActionCardItems(items []Item, a *CardAction, l i18n.Lang) (string, bool) {
+	if a == nil || len(items) == 0 {
+		return "", false
+	}
+	cardMessageID := strings.TrimSpace(a.Context.MessageID)
+	if cardMessageID == "" {
+		return "", false
+	}
+	ref, ok := decodeViewActionCard(a)
+	if !ok {
+		return "", false
+	}
+	var target *Item
+	for i := range items {
+		id := strings.TrimSpace(items[i].MessageID)
+		if id == cardMessageID {
+			target = &items[i]
+			break
+		}
+		if id == "" && target == nil && len(items) == 1 {
+			target = &items[i]
+		}
+	}
+	if target == nil || target.Deleted {
+		return "", false
+	}
+	if target.MsgType != "" && target.MsgType != TypeInteractive {
+		return "", false
+	}
+	expectedChat := strings.TrimSpace(a.Context.ChatID)
+	itemChat := strings.TrimSpace(target.ChatID)
+	if expectedChat != "" && itemChat != "" && itemChat != expectedChat {
+		return "", false
+	}
+	return FreezeViewActionCard(target.Body.Content, ref.Action, ref.Sig, ref.Reply, l)
+}
+
+// FreezeViewActionCard updates a Card JSON 2.0 payload (or a Feishu user_card_content user_dsl wrapper) by replacing
+// the exact pressed pvact button (matching actionID and HMAC sig) with a read-only localized "Sent" notation.
+// Non-pvact elements (charts, tables, images, prose, link buttons) and any other unpressed buttons stay intact.
+// It returns ("", false) when cardJSON is not Card JSON 2.0 or contains no matching pvact button.
+func FreezeViewActionCard(cardJSON, actionID, sig, fallbackLabel string, l i18n.Lang) (string, bool) {
+	cardJSON = strings.TrimSpace(cardJSON)
+	actionID = strings.TrimSpace(actionID)
+	sig = strings.TrimSpace(sig)
+	if cardJSON == "" || actionID == "" || sig == "" {
+		return "", false
+	}
+	root, ok := decodeCardJSONObject(cardJSON)
+	if !ok {
+		return "", false
+	}
+	if dsl, ok := root["user_dsl"].(string); ok && strings.TrimSpace(dsl) != "" {
+		root, ok = decodeCardJSONObject(dsl)
+		if !ok {
+			return "", false
+		}
+	}
+	if anyString(root["schema"]) != "2.0" {
+		return "", false
+	}
+	body, ok := root["body"].(map[string]any)
+	if !ok {
+		return "", false
+	}
+	els, ok := body["elements"].([]any)
+	if !ok || len(els) == 0 {
+		return "", false
+	}
+	next, changed := freezePVactInElements(els, actionID, sig, fallbackLabel, l)
+	if !changed {
+		return "", false
+	}
+	body["elements"] = next
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(root); err != nil {
+		return "", false
+	}
+	return strings.TrimSuffix(b.String(), "\n"), true
+}
+
+func decodeCardJSONObject(raw string) (map[string]any, bool) {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return nil, false
+	}
+	return obj, true
+}
+
+func freezePVactInElements(els []any, actionID, sig, fallbackLabel string, l i18n.Lang) ([]any, bool) {
+	changed := false
+	out := make([]any, 0, len(els))
+	for _, raw := range els {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			out = append(out, raw)
+			continue
+		}
+		if label, matched := matchPVactButton(m, actionID, sig, fallbackLabel); matched {
+			changed = true
+			out = append(out, pvactSentNote(l, label))
+			continue
+		}
+		switch m["tag"] {
+		case "column_set":
+			cols, _ := m["columns"].([]any)
+			keptCols := make([]any, 0, len(cols))
+			var frozenLabels []string
+			setChanged := false
+			for _, rawCol := range cols {
+				col, ok := rawCol.(map[string]any)
+				if !ok {
+					keptCols = append(keptCols, rawCol)
+					continue
+				}
+				colEls, _ := col["elements"].([]any)
+				keptEls := make([]any, 0, len(colEls))
+				colChanged := false
+				for _, rawEl := range colEls {
+					elMap, isMap := rawEl.(map[string]any)
+					if isMap {
+						if label, matched := matchPVactButton(elMap, actionID, sig, fallbackLabel); matched {
+							colChanged = true
+							frozenLabels = append(frozenLabels, label)
+							continue
+						}
+					}
+					keptEls = append(keptEls, rawEl)
+				}
+				if colChanged {
+					setChanged = true
+					if len(keptEls) == 0 {
+						continue
+					}
+					col["elements"] = keptEls
+				}
+				keptCols = append(keptCols, col)
+			}
+			if setChanged {
+				changed = true
+				if len(keptCols) > 0 {
+					m["columns"] = keptCols
+					out = append(out, m)
+				}
+				for _, label := range frozenLabels {
+					out = append(out, pvactSentNote(l, label))
+				}
+				continue
+			}
+		case "collapsible_panel", "form", "interactive_container":
+			if sub, ok := m["elements"].([]any); ok {
+				if nextSub, subChanged := freezePVactInElements(sub, actionID, sig, fallbackLabel, l); subChanged {
+					changed = true
+					m["elements"] = nextSub
+				}
+			}
+		}
+		out = append(out, m)
+	}
+	return out, changed
+}
+
+func matchPVactButton(m map[string]any, actionID, sig, fallbackLabel string) (string, bool) {
+	if m["tag"] != "button" {
+		return "", false
+	}
+	behs, _ := m["behaviors"].([]any)
+	for _, raw := range behs {
+		b, ok := raw.(map[string]any)
+		if !ok || b["type"] != "callback" {
+			continue
+		}
+		val, ok := b["value"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if anyString(val[pvactKeyKind]) != PVactKind {
+			continue
+		}
+		if strings.TrimSpace(anyString(val[pvactKeyAction])) != actionID {
+			continue
+		}
+		if strings.TrimSpace(anyString(val[pvactKeySig])) != sig {
+			continue
+		}
+		label := cmp.Or(strings.TrimSpace(plainContent(m["text"])), strings.TrimSpace(fallbackLabel), actionID)
+		return sanitizeViewActionLabel(label), true
+	}
+	return "", false
+}
+
+func pvactSentNote(l i18n.Lang, label string) map[string]any {
+	return map[string]any{
+		"tag": "div",
+		"text": map[string]any{
+			"tag":        "plain_text",
+			"content":    i18n.T(l, "assistant-feishu_cards.view_action_frozen", i18n.Args{"label": sanitizeViewActionLabel(label)}),
+			"text_size":  "notation",
+			"text_color": "grey",
+		},
+	}
 }
 
 func clipViewActionError(err error) string {

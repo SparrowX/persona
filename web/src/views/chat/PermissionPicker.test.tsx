@@ -22,6 +22,8 @@ vi.mock("../../lib/store", async (importOriginal) => ({ ...(await importOriginal
 const askConfirm = vi.hoisted(() => vi.fn(async (_request: { title: string; message?: string; confirmLabel: string }) => false));
 vi.mock("../../ui/confirm", () => ({ askConfirm }));
 
+import { ComposerLayout } from "../shell/chat/composer-layout/host";
+import { resolveComposerLayout } from "./composer-layout/resolve";
 import { SessionChangeStatus } from "./SessionChangeStatus";
 import { PermissionPicker, usePlanMode, type PlanMode } from "./PermissionPicker";
 import { requestPermissionPicker } from "../../lib/permissions-command";
@@ -74,8 +76,12 @@ describe("the chip (#5324)", () => {
     ]);
     for (const m of permissionModes()) {
       const html = renderToStaticMarkup(<PermissionPicker session={{ ...session, permission_mode: m.id }} assistant />);
+      const expectedDetail = m.id === "bypassPermissions" ? t("lib-session-actions.bypass_warning") : m.detail;
+      const expectedTitle = expectedDetail
+        ? (expectedDetail.startsWith(m.title) ? expectedDetail : `${m.title} · ${expectedDetail}`)
+        : m.title;
       expect(html).toContain(`aria-label="${t("chat-sessiondialogs.header_mode", { mode: m.title })}"`);
-      expect(html).toContain(`title="${m.id === "bypassPermissions" ? t("lib-session-actions.bypass_warning") : m.detail}"`);
+      expect(html).toContain(`title="${expectedTitle}"`);
       if (m.id === "default") {
         expect(html).toContain(`>${m.title}<`);
         expect(html.match(/<svg/g)).toHaveLength(2);
@@ -101,12 +107,59 @@ describe("the chip (#5324)", () => {
     const bypass = renderToStaticMarkup(<PermissionPicker session={{ ...session, permission_mode: "bypassPermissions" }} assistant />);
     expect(bypass).toMatch(/data-testid="permission-picker"[^>]*class="[^"]*bg-field/);
     expect(bypass).not.toMatch(/data-testid="permission-picker"[^>]*class="[^"]*text-red/);
-    expect(bypass).toContain(`title="${t("lib-session-actions.bypass_warning")}"`);
+    const bypassTitle = t("lib-session-actions.bypass_warning").startsWith(label("bypassPermissions"))
+      ? t("lib-session-actions.bypass_warning")
+      : `${label("bypassPermissions")} · ${t("lib-session-actions.bypass_warning")}`;
+    expect(bypass).toContain(`title="${bypassTitle}"`);
     const pending = renderToStaticMarkup(<PermissionPicker session={{ ...session, permission_mode: "default", bypass_pending: true }} assistant />);
     expect(pending).toMatch(/data-testid="permission-picker"[^>]*class="[^"]*text-red/);
     const words = chip().querySelector("span")!;
     expect(words.className).toContain("truncate");
-    expect(words.className).toContain("@max-[300px]/composer:hidden");
+    expect(words.className).toContain("@max-[600px]/composer:hidden");
+  });
+
+  it("renders icon-only in compact variant and degrades at narrow composer widths for ALL modes including Full access", () => {
+    const compactPlan = {
+      ...resolveComposerLayout(undefined, "regular"),
+      variants: { "core/composer.permission-mode": "compact" },
+    };
+    for (const mode of ["default", "acceptEdits", "auto", "bypassPermissions"]) {
+      const html = renderToStaticMarkup(
+        <ComposerLayout.Provider value={compactPlan}>
+          <PermissionPicker session={{ ...session, permission_mode: mode }} assistant />
+        </ComposerLayout.Provider>,
+      );
+      expect(html).toContain('data-variant="compact"');
+      // the icon alone: as wide as the chip is tall, so the round ends make a circle
+      const cls = html.match(/<button[^>]*class="([^"]*)"/)![1].split(/\s+/);
+      expect(cls).toEqual(expect.arrayContaining(["aspect-square", "justify-center", "px-0!"]));
+      expect(html).not.toContain(`>${label(mode)}<`);
+      expect(html.match(/<svg/g)).toHaveLength(1);
+      expect(html).toContain(`aria-label="${t("chat-sessiondialogs.header_mode", { mode: label(mode) })}"`);
+      expect(html).toContain(`title="${label(mode)}`);
+      if (mode === "bypassPermissions") {
+        expect(html).toContain(drawn("warning"));
+        expect(html).toContain("bg-orange-tint");
+        expect(html).toContain("text-orange");
+        expect(html).toContain(t("lib-session-actions.bypass_warning"));
+      }
+    }
+    // Pending state also honors compact icon-only with danger tint
+    const pendingCompact = renderToStaticMarkup(
+      <ComposerLayout.Provider value={compactPlan}>
+        <PermissionPicker session={{ ...session, permission_mode: "acceptEdits", bypass_pending: true }} assistant />
+      </ComposerLayout.Provider>,
+    );
+    expect(pendingCompact).not.toContain(`>${label("acceptEdits")}<`);
+    expect(pendingCompact).toContain("bg-danger-wash");
+    expect(pendingCompact).toContain("text-red");
+
+    // Default label variant degrades Full access too at narrow composer width, with warning tint surface
+    const bypassLabel = renderToStaticMarkup(<PermissionPicker session={{ ...session, permission_mode: "bypassPermissions" }} assistant />);
+    expect(bypassLabel).toContain("@max-[600px]/composer:hidden");
+    expect(bypassLabel).toContain("@max-[600px]/composer:aspect-square");
+    expect(bypassLabel).toContain("@max-[600px]/composer:bg-orange-tint");
+    expect(bypassLabel).toContain("@max-[600px]/composer:text-orange");
   });
 
   it("shows Plan mode while the session plans, which has no row of its own", () => {
@@ -387,7 +440,7 @@ describe("/permissions (#6476)", () => {
 
   it("says the restart waits once picked, on the chip's hover and on the row", () => {
     show(agent({ permission_mode: "acceptEdits", bypass_pending: true }));
-    expect(chip().title).toBe(t("chat-sessiondialogs.bypass_pending"));
+    expect(chip().title).toBe(`${label("acceptEdits")} · ${t("chat-sessiondialogs.bypass_pending")}`);
     expect(chip().dataset.pending).toBe("bypassPermissions");
     expect(chip().textContent).toBe(label("acceptEdits")); // the mode it still runs in
     act(() => void requestPermissionPicker("mac/c1"));
@@ -492,7 +545,7 @@ describe("a session that lists its modes (#8261)", () => {
   it("names its own approval, offers it and Full access alone, and switches", async () => {
     act(() => root.render(<PermissionPicker session={grok()} />));
     expect(chip().textContent).toBe(t("lib-session-actions.mode_launcher_default"));
-    expect(chip().getAttribute("title")).toBe(t("lib-session-actions.mode_launcher_default_detail"));
+    expect(chip().getAttribute("title")).toBe(`${t("lib-session-actions.mode_launcher_default")} · ${t("lib-session-actions.mode_launcher_default_detail")}`);
     expect(chip().dataset.mode).toBe("default");
     open();
     expect(rows().map((r) => r.textContent)).toEqual([
@@ -510,7 +563,12 @@ describe("a session that lists its modes (#8261)", () => {
     expect(chip().textContent).toBe(t("lib-session-actions.mode_bypass_permissions"));
     expect(chip().className).toContain("bg-field");
     expect(chip().className).not.toContain("text-red");
-    expect(chip().getAttribute("title")).toBe(t("lib-session-actions.bypass_warning"));
+    const bypassWarn = t("lib-session-actions.bypass_warning");
+    expect(chip().getAttribute("title")).toBe(
+      bypassWarn.startsWith(t("lib-session-actions.mode_bypass_permissions"))
+        ? bypassWarn
+        : `${t("lib-session-actions.mode_bypass_permissions")} · ${bypassWarn}`,
+    );
   });
 
   it("opens its listed-modes menu when invoked via /permissions", () => {

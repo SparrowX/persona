@@ -62,6 +62,7 @@ type fakeHost struct {
 	blockers      map[string][]db.TodoBlockerRow
 	blockersErr   error
 	waitingSince  map[string]time.Time
+	cannotWaiting map[string]bool
 	askReadFailed bool
 	lastTaskFull  bool
 	lastAskFull   bool
@@ -145,11 +146,11 @@ func (h *fakeHost) RunSessions(_ context.Context, machine string, _ map[string]b
 	return nil, nil
 }
 
-func (h *fakeHost) AskWaiting(_ context.Context, task TraceTask, full bool) (bool, time.Time, *assistantwire.TodoStoryPendingDecision, bool) {
+func (h *fakeHost) AskWaiting(_ context.Context, task TraceTask, full bool) (bool, time.Time, *assistantwire.TodoStoryPendingDecision, bool, bool) {
 	h.note("ask " + task.ID())
 	h.lastAskFull = full
 	at, ok := h.waitingSince[task.ID()]
-	return ok, at, nil, !h.askReadFailed
+	return ok, at, nil, !h.askReadFailed, ok && h.cannotWaiting[task.ID()]
 }
 
 func (h *fakeHost) Neighbors(task TraceTask) []TraceTask {

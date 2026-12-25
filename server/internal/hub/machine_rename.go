@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -136,32 +137,10 @@ func (h *Hub) nameAfterSystem(ctx context.Context, id, system string) {
 	}
 }
 
-// mayRename: whether a computer may be renamed by p's request (a full device, not a pairing code's stand-in, or the
-// master token), as for confirming one.
-func mayRename(p principal) bool { return mayTrust(p) }
-
-// machineRenameRoutes: a signed-in full device renames a computer (the apps' machine details).
+// machineRenameRoutes is the white-box registration seam; the device route's HTTP mechanics live in hub/httpauth
+// behind MachineDeps, while the rename state machine and the link bus handler stay in the root.
 func (h *Hub) machineRenameRoutes(api *http.ServeMux) {
-	api.HandleFunc("PUT /api/v1/machines/{id}/name", func(w http.ResponseWriter, r *http.Request) {
-		p := principalOf(r.Context())
-		if !mayRename(p) {
-			writeErrCode(w, http.StatusForbidden, "forbidden", i18n.Err("hub-machine_rename.forbidden"))
-			return
-		}
-		var in struct {
-			Name string `json:"name"`
-		}
-		if err := decodeJSONBody(w, r, &in, 4<<10); err != nil {
-			writeBodyErr(w, err, err)
-			return
-		}
-		name, err := h.renameMachine(r.Context(), r.PathValue("id"), in.Name, trustActor(p), "device")
-		if err != nil {
-			writeAddMachineErr(w, err)
-			return
-		}
-		writeJSON(w, map[string]any{"ok": true, "name": name})
-	})
+	httpauth.RegisterMachineRenameRoute(api, h.machineDeps())
 }
 
 func init() {

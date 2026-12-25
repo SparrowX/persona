@@ -21,6 +21,8 @@
   "fallback_badge": "Walkie-talkie fallback",
   "fallback_reply_placeholder": "Type a quick reply…",
   "fallback_send": "Send",
+  "fallback_send_failed": "Couldn't send your reply: {error}",
+  "fallback_send_unconfirmed": "Couldn't confirm that your reply was sent. Check the conversation before sending it again.",
   "fallback_hangup": "Hang Up",
   "feedback_question": "Was this call worth ringing for?",
   "feedback_worth_it": "Worth it",

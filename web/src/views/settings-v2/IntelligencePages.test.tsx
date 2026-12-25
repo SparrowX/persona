@@ -547,7 +547,7 @@ describe("Settings v2 MemoryPage", () => {
     const rail = host.querySelector('[data-settings-toc="rail"]');
     expect(rail).not.toBeNull();
     const tocItems = [...rail!.querySelectorAll("button")].map((b) => b.textContent);
-    expect(tocItems).toEqual(["About me", "Memory", "Automatic Memory", "Long-term memory quality", "Direction notes"]);
+    expect(tocItems).toEqual(["About me", "Memory", "Automatic Memory", "Long-term memory quality", "Conversation & direction notes"]);
 
     // Toggle dreaming switch after one outer click sends PUT /assistant
     await expandSettingsGroup("memory-dreaming");

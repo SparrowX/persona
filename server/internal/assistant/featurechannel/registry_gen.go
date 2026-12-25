@@ -260,7 +260,7 @@ func RegistryAll() Registry {
 		NewEntry(FeatureSwitchReferenceHandoff(), StageDev()),
 		NewEntry(FeatureCoveredByTask(), StageBeta()),
 		NewEntry(FeatureHealthStrengthAtlas(), StageBeta()).NeedingModule(ModuleHealth()),
-		NewEntry(FeatureSidebarDerivedNav(), StageBeta()),
+		NewEntry(FeatureSidebarDerivedNav(), StageRemoved(ToggleOn())),
 		NewEntry(FeatureIntelligentUIV1(), StageBeta()),
 		NewEntry(FeatureVisualAnswersLane2B(), StageDev()),
 		NewEntry(FeatureTerminalWebGL(), StageRemoved(ToggleOn())),

@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -157,22 +158,6 @@ func later(a, b time.Time) time.Time {
 	return a
 }
 
-// claudeMessageText keeps a message from activating Claude Code's local shell
-// mode. A leading space preserves the model-facing words, as in tuiMessageText.
-func claudeMessageText(text string) string {
-	if strings.HasPrefix(text, "!") {
-		return " " + text
-	}
-	return text
-}
-
-// localInput: a line Claude Code runs itself instead of sending it to the model (a slash command, an unescaped `!`
-// shell line), which the transcript never takes as a prompt. claudeMessageText's leading space makes ! model input.
-func localInput(text string) bool {
-	t := strings.TrimLeft(text, " \t")
-	return strings.HasPrefix(t, "/") || strings.HasPrefix(text, "!")
-}
-
 // stuckPromptMessage: the prompt stayed in Claude's input box, Enter pressed (ensureSubmitted).
 const stuckPromptMessage = "消息已经打进电脑上 Claude 的输入框，但按了回车还停在框里，没进对话：在电脑上按回车发出去，或者清掉它再重发。"
 
@@ -313,7 +298,7 @@ func (w *promptWatch) usable() bool { return w != nil && !w.lost }
 
 // watchPrompt starts watching id's transcript for text, nil when there is none to watch or the text is local input.
 func (n *Node) watchPrompt(id, text string) *promptWatch {
-	if localInput(text) {
+	if claude.IsLocalInput(text) {
 		return nil
 	}
 	p := n.transcriptPath(id)

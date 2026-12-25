@@ -30,7 +30,9 @@ shared product truth and must keep every client deriving the same answer.
   switched off. Extensions never import `server/internal` or sibling extensions.
 
 For new or changed invariants in these packages or in hub/node state machines, require negative
-fail-closed and boundary tests, not only happy-path coverage.
+fail-closed and boundary tests, not only happy-path coverage. A new concurrency protocol or critical UX
+state machine, or added transitions or invariants on one, also needs a matching executable verification
+artifact in the same PR (root `REVIEW.md`, section 1, New-FSM anti-rot); review-rule only, no new hosted CI.
 
 ## Extension-First smuggling check
 

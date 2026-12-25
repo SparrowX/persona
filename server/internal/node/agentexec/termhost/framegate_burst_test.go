@@ -115,7 +115,7 @@ func TestFrameGateWhileTheLinkIsBusy(t *testing.T) {
 		// None of these may wait for the link.
 		g.Put(host.Frame{Data: b("ab")})
 		g.Put(host.Frame{Data: b("cd")})
-		big := strings.Repeat("x", GateBudget)
+		big := strings.Repeat("x", gateBudget)
 		g.Put(host.Frame{Data: b(big)}) // past the budget: one refresh
 		g.Put(host.Frame{Data: b(big)})
 		g.Put(host.Frame{Full: true, Data: b("WHOLE")}) // herdr's answer drops the diffs it covers

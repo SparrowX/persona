@@ -32,11 +32,13 @@ import (
 // so end-to-end direction handoff integration tests run both with and without Postgres.
 type memTodoStore struct {
 	g.CompositeStore
-	tmu    sync.Mutex
-	todos  map[string]db.TodoRow
-	agents []db.TodoAgentRow
-	sups   map[string]db.TodoSupervisionRow
-	feeds  []db.FeedRow
+	tmu       sync.Mutex
+	todos     map[string]db.TodoRow
+	agents    []db.TodoAgentRow
+	sups      map[string]db.TodoSupervisionRow
+	feeds     []db.FeedRow
+	afterEdit func(id string, e db.TodoEdit)
+	onSetting func(key string) error
 }
 
 func newMemTodoStore() *memTodoStore {
@@ -47,6 +49,14 @@ func newMemTodoStore() *memTodoStore {
 }
 
 func (m *memTodoStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	m.tmu.Lock()
+	hook := m.onSetting
+	m.tmu.Unlock()
+	if hook != nil {
+		if err := hook(key); err != nil {
+			return false, err
+		}
+	}
 	return m.CompositeStore.Setting(ctx, key, out)
 }
 func (m *memTodoStore) PutSetting(ctx context.Context, key string, v any) error {
@@ -150,9 +160,9 @@ func (m *memTodoStore) GetTodo(_ context.Context, id string) (*db.TodoRow, error
 }
 func (m *memTodoStore) EditTodo(_ context.Context, id string, e db.TodoEdit, updatedAt time.Time) (*db.TodoRow, error) {
 	m.tmu.Lock()
-	defer m.tmu.Unlock()
 	r, ok := m.todos[id]
 	if !ok {
+		m.tmu.Unlock()
 		return nil, db.ErrTodoNotFound
 	}
 	if e.Origin != nil {
@@ -167,6 +177,11 @@ func (m *memTodoStore) EditTodo(_ context.Context, id string, e db.TodoEdit, upd
 	}
 	r.UpdatedAt = updatedAt
 	m.todos[id] = r
+	hook := m.afterEdit
+	m.tmu.Unlock()
+	if hook != nil {
+		hook(id, e)
+	}
 	return &r, nil
 }
 func (m *memTodoStore) LinkTodoAgentWithSource(_ context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time, _ ...*db.TodoRun) ([]string, error) {

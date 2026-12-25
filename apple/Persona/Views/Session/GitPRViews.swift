@@ -257,7 +257,7 @@ struct GitPRSheet: View {
         let i = th.id
         return VStack(alignment: .leading, spacing: Theme.Space.s) {
             HStack(spacing: Theme.Space.sm) {
-                ThemedIcon(Theme.Icon.document).font(Theme.Font.label).foregroundStyle(.secondary)
+                ThemedIcon(FileViewer.symbol(for: th.path)).font(Theme.Font.label).foregroundStyle(FileGlyph(th.path).tint ?? Color.secondary)
                 Text(GitPRText.place(th)).font(Theme.Font.code).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                 if th.outdated == true { Chip(text: String(localized: "Outdated"), compact: true) }
             }

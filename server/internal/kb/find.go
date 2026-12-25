@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -221,9 +222,21 @@ func (e *Engine) isUntitledDocStub(rel string) bool {
 // isUntitledDocStubContent checks the already-loaded content of rel for an untitled docs/<id>.json stub,
 // avoiding an extra disk read during content scanning. Non-JSON fixtures return false.
 func isUntitledDocStubContent(rel, raw string) bool {
+	var decoded hitJSON
+	return isUntitledDocStubContentDecoded(rel, raw, &decoded)
+}
+
+// isUntitledDocStubContentDecoded shares the matched file's single Item decode. The narrow struct fallback keeps the
+// old answer when an unrelated field prevents a full Item decode.
+func isUntitledDocStubContentDecoded(rel, raw string, decoded *hitJSON) bool {
 	kind, _, ok := entryOf(rel)
 	if !ok || kind != KindDoc {
 		return false
+	}
+	if decoded != nil {
+		if it, fullOK := decoded.decode(raw); fullOK {
+			return it.ID != "" && strings.TrimSpace(it.Title) == ""
+		}
 	}
 	var it struct {
 		ID    string `json:"id"`
@@ -243,14 +256,42 @@ func (e *Engine) Find(query string, limit int) []Result {
 // FindContext is Find with foreground admission and cancellation. A context that ends while queued for a scan slot
 // or for the directory-walk lock returns no result; cancellation during the file scan stops at the next boundary.
 func (e *Engine) FindContext(ctx context.Context, query string, limit int) []Result {
+	out, _, _ := e.FindContextOutcome(ctx, query, limit)
+	return out
+}
+
+// FindContextOutcome is FindContext with the observed stop outcome and cause for the default ranked HTTP search and
+// its slow-search log. Unlike the tiered tool path, its hit count is the number of displayable result entries.
+func (e *Engine) FindContextOutcome(ctx context.Context, query string, limit int) (out []Result, reason, cause string) {
+	runStats := newSearchRunStats()
+	ctx = contextWithSearchStats(ctx, runStats)
 	release, err := e.beginSearch(ctx)
 	if err != nil {
-		return nil
+		reason, cause = classifySearchAdmission(err)
+		e.logSlowSearch(runStats, 0, 0, reason, cause)
+		return nil, reason, cause
 	}
 	defer release()
+	defer func() {
+		if reason == "" {
+			reason, cause = classifySearchStop(ctx.Err(), runStats.interrupted.Load(), len(out), false)
+		}
+		hitLines := 0
+		for i := range out {
+			hitLines += len(out[i].Hits)
+		}
+		e.logSlowSearch(runStats, hitLines, hitLines, reason, cause)
+	}()
+	stopped := func() bool {
+		if ctx.Err() == nil {
+			return false
+		}
+		runStats.noteInterrupted()
+		return true
+	}
 	match := matcher(query)
 	if match == nil || limit <= 0 {
-		return nil
+		return nil, "", ""
 	}
 	recording := e.Store.recordingSearchSourceContext(ctx)
 	ws := words(query)
@@ -274,10 +315,18 @@ func (e *Engine) FindContext(ctx context.Context, query string, limit int) []Res
 	// (search_index.go) rules out the files that cannot hold every word, as long as they are as it read them; the
 	// others are read, through findCache (the app searches as the user types, so a file unchanged since the last
 	// search is not read again). Without an index, or for the files it does not have, that is every file.
+	walkStart := time.Now()
 	walk := e.filesContext(ctx)
-	if walk == nil || ctx.Err() != nil {
-		return nil
+	walkFiles := 0
+	if walk != nil {
+		walkFiles = len(walk.all)
 	}
+	runStats.walkDone(walkStart, walkFiles)
+	if stopped() || walk == nil {
+		return nil, "", ""
+	}
+	scanStart := time.Now()
+	defer runStats.scanDone(scanStart)
 	all := walk.all
 	filter := e.searchFilterContext(ctx, ws)
 	gen := e.find.begin()
@@ -297,7 +346,7 @@ func (e *Engine) FindContext(ctx context.Context, query string, limit int) []Res
 	// unread: a file that is there was not read, so its cached text was not seen by this search.
 	var unread atomic.Bool
 	each(len(all), workers, func(i int) {
-		if ctx.Err() != nil {
+		if stopped() {
 			return
 		}
 		f := all[i]
@@ -306,7 +355,9 @@ func (e *Engine) FindContext(ctx context.Context, query string, limit int) []Res
 		}
 		path := f.fullPath(e.Store.Dir)
 		if recordingViewFile(f.rel) {
-			c, st, ok := e.searchText(path, gen, recording)
+			readStart := time.Now()
+			c, st, ok := e.searchTextObserved(path, gen, recording, runStats)
+			runStats.readDone(readStart, ok)
 			stats[i], state[i] = st, findDone
 			if ok {
 				var fh fileHits
@@ -317,18 +368,20 @@ func (e *Engine) FindContext(ctx context.Context, query string, limit int) []Res
 			return
 		}
 		st := statFile(path)
+		runStats.noteStat()
 		if !st.ok {
 			return
 		}
 		stats[i] = fileStat{path: path, mod: st.mod, size: st.size}
 		if filter != nil && filter.skip(f.rel, st) {
+			runStats.noteIndexExcluded()
 			unread.Store(true)
 			return
 		}
 		state[i] = findRead
 	})
-	if ctx.Err() != nil {
-		return nil
+	if stopped() {
+		return nil, "", ""
 	}
 	// The entries the lists show depend only on the JSON files (meta.json, docs/<id>.json): kept while none changed.
 	var metas []fileStat
@@ -354,8 +407,8 @@ func (e *Engine) FindContext(ctx context.Context, query string, limit int) []Res
 		e.logf("find: known entry snapshot (%d entries) exceeded %d-byte cap; skipping retention (override via %s)",
 			len(known), e.find.knownLimit(), findKnownCacheEnvBytes)
 	}
-	if ctx.Err() != nil {
-		return nil // do not prune or publish a partial read/entry view after cancellation
+	if stopped() {
+		return nil, "", "" // do not prune or publish a partial read/entry view after cancellation
 	}
 	// The files to read, by entry and in file order, so the lines kept for an entry are its profile's first, then
 	// the newest days'. Files of an entry the lists do not show (a doc without a title yet) are not read: there
@@ -413,8 +466,8 @@ func (e *Engine) FindContext(ctx context.Context, query string, limit int) []Res
 	var tasks []task
 	var hits []fileHits
 	for len(order) > 0 {
-		if ctx.Err() != nil {
-			return nil
+		if stopped() {
+			return nil, "", ""
 		}
 		tasks = tasks[:0]
 		for _, g := range order {
@@ -424,7 +477,7 @@ func (e *Engine) FindContext(ctx context.Context, query string, limit int) []Res
 		}
 		hits = append(hits[:0], make([]fileHits, len(tasks))...)
 		each(len(tasks), workers, func(n int) {
-			if ctx.Err() != nil {
+			if stopped() {
 				return
 			}
 			i := tasks[n].i
@@ -434,12 +487,15 @@ func (e *Engine) FindContext(ctx context.Context, query string, limit int) []Res
 				}
 				return
 			}
-			if c, ok := e.find.textAt(stats[i].path, gen, stats[i]); ok {
+			readStart := time.Now()
+			c, ok := e.find.textAtObserved(stats[i].path, gen, stats[i], runStats)
+			runStats.readDone(readStart, ok)
+			if ok {
 				hits[n].found, hits[n].count = read(c, all[i].rel)
 			}
 		})
-		if ctx.Err() != nil {
-			return nil // before seen/prune: partial rounds leave the cache's prior generation intact
+		if stopped() {
+			return nil, "", "" // before seen/prune: partial rounds leave the cache's prior generation intact
 		}
 		n := 0
 		left := order[:0]
@@ -478,7 +534,7 @@ func (e *Engine) FindContext(ctx context.Context, query string, limit int) []Res
 			by[key].InName = true
 		}
 	}
-	out := make([]Result, 0, len(by))
+	out = make([]Result, 0, len(by))
 	for _, r := range by {
 		r.Hits = sortHits(r.Hits)
 		out = append(out, *r)
@@ -511,7 +567,7 @@ func (e *Engine) FindContext(ctx context.Context, query string, limit int) []Res
 	if len(out) > limit {
 		out = out[:limit]
 	}
-	return out
+	return out, "", ""
 }
 
 // files lists the profile files (summaries, metadata, timelines) and the message days, newest day first. What it
@@ -568,6 +624,7 @@ func (e *Engine) walkLocked() *dirWalk {
 	sort.SliceStable(w.days, func(i, j int) bool { return w.days[i].name > w.days[j].name })
 	w.all = append(slices.Clip(w.files), w.days...)
 	c.walk, c.walked = w, !changed
+	c.accountWalkLocked()
 	return w
 }
 
@@ -615,6 +672,7 @@ func (e *Engine) searchFilesContext(ctx context.Context) *searchOrder {
 	sort.Slice(o.days, func(i, j int) bool { return o.days[i].name > o.days[j].name })
 	sort.Slice(o.moments, func(i, j int) bool { return o.moments[i].rel > o.moments[j].rel }) // newer post ids first
 	w.search = o
+	c.accountWalkLocked()
 	return o
 }
 

@@ -11,11 +11,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A turn of an Agent on a supervised task sends neither the phone's "finished" push nor the Lark card, whoever
-// supervises it (#8270): its supervisor follows the stop up and tells the owner what is theirs. The to-dos are not
-// quiet, so before the fix every one of these posted a card and pushed.
+// A turn of an Agent on a supervised task sends neither the phone's "finished" push nor the Lark card, whoever supervises it (#8270): its supervisor follows the stop up and tells the owner what is theirs. The to-dos are not quiet, so before the fix every one of these posted a card and pushed.
 func TestSupervisedAgentFinishIsNotPushed(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -60,8 +59,46 @@ func TestSupervisedAgentFinishIsNotPushed(t *testing.T) {
 	}
 }
 
-// An Agent nobody supervises (on no to-do, or on a to-do the user made, which has no ledger) is pushed and gets its
-// Lark card as before, and the card that lands is logged with its kind, computer and session.
+// Worker-only state and story churn never becomes an owner alert: the supervisor follows up and uses the existing conclusion path only when the task reaches an owner-material outcome.
+func TestSupervisedWorkerChurnStaysSilent(t *testing.T) {
+	runSupervisedBubble(t, "blocked, reply, failure and normal worker turns", true, func(t *testing.T, e *supervisedEnv) {
+		todo := e.task("conv1", "conv1")
+		e.holdDone()
+		turns := []struct {
+			name  string
+			apply func(*proto.Session)
+		}{
+			{"blocked", func(s *proto.Session) {
+				s.Work = &proto.WorkState{Phase: proto.WorkBlocked, Line: "Waiting for a worker-only resource"}
+			}},
+			{"awaiting reply", func(s *proto.Session) {
+				s.AwaitsReply, s.State, s.LastText = true, proto.StateNeedsYou, "Which worker branch should I use?"
+			}},
+			{"failure", func(s *proto.Session) { s.TurnError = "worker process failed" }},
+			{"normal", func(s *proto.Session) { s.LastText = "Worker finished one step" }},
+		}
+		for i, turn := range turns {
+			sess := supAgentSession()
+			turn.apply(&sess)
+			driveAgentDone(e.fleetTest, sess)
+			e.finishNow()
+			e.s.todos.mu.Lock()
+			if current := e.s.todos.todos[todo.ID]; current != nil {
+				current.StateRevision++
+				current.Notes = fmt.Sprintf("worker-only story change %d: %s", i, turn.name)
+			}
+			e.s.todos.mu.Unlock()
+		}
+		if got := e.agentDoneCards(); len(got) != 0 {
+			t.Fatalf("worker churn posted %d cards, want none: %+v", len(got), got)
+		}
+		if got := e.donePushes(); len(got) != 0 {
+			t.Fatalf("worker churn pushed %d notifications, want none: %+v", len(got), got)
+		}
+	})
+}
+
+// An Agent nobody supervises (on no to-do, or on a to-do the user made, which has no ledger) is pushed and gets its Lark card as before, and the card that lands is logged with its kind, computer and session.
 func TestUnsupervisedAgentFinishStillPushed(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	for _, tc := range []struct {
@@ -83,10 +120,7 @@ func TestUnsupervisedAgentFinishStillPushed(t *testing.T) {
 	}
 }
 
-// A supervised task closed while its Agent's last turn waited for the push's delay (accepted, as the done judge or the
-// supervisor may do at once, or cancelled) is that turn's all the same: no card and no push for the turn that ended it.
-// A cancelled task stays closed when its Agent works again, so the Agent's next turn, started after the close, is its
-// own again and is pushed.
+// A supervised task closed while its Agent's last turn waited for the push's delay (accepted, as the done judge or the supervisor may do at once, or cancelled) is that turn's all the same: no card and no push for the turn that ended it. A cancelled task stays closed when its Agent works again, so the Agent's next turn, started after the close, is its own again and is pushed.
 func TestSupervisedTaskClosedWhileThePushWaits(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	for _, accepted := range []bool{true, false} {
@@ -120,8 +154,7 @@ func TestSupervisedTaskClosedWhileThePushWaits(t *testing.T) {
 	}
 }
 
-// notify_user's Lark copy is not a finished turn's: the supervisor's notice reaches the phone and Lark as before while
-// its task's Agent finishes unpushed.
+// notify_user's Lark copy is not a finished turn's: the supervisor's notice reaches the phone and Lark as before while its task's Agent finishes unpushed.
 func TestSupervisorNotifyUserStillCopiedToLark(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	e := newSupervisedEnv(t, true)

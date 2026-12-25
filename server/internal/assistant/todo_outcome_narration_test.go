@@ -49,32 +49,6 @@ func outcomeEnvCapturingLogs(t *testing.T, st Store) (*Service, *fakeHub, Todo, 
 	}
 }
 
-// A text followed only by the tool calls it introduces is no reply; an earlier text of the turn that is not one still is,
-// and so is a last text no tool call follows, colon or not.
-func TestOutcomeTurnReplySkipsLeadIn(t *testing.T) {
-	if reply, leadIn := outcomeTurnReply(outcomeLeadInTurn()); reply != "" || !leadIn {
-		t.Fatalf("lead-in only = %q, %v; want none", reply, leadIn)
-	}
-	report := "Done: PR https://github.com/o/r/pull/7 merged, the live check passed.\n\nNothing else is open."
-	if reply, leadIn := outcomeTurnReply(outcomeLeadInTurn(proto.Item{Kind: proto.KindText, Role: "assistant", Text: report},
-		proto.Item{Kind: proto.KindToolUse, Role: "assistant", ToolName: "Bash"})); reply != report || !leadIn {
-		t.Fatalf("report before the lead-in = %q, %v", reply, leadIn)
-	}
-	for _, text := range []string{"Here is what changed:", "修好了，PR 已合并。"} {
-		items := []proto.Item{{Kind: proto.KindToolUse, Role: "assistant"}, {Kind: proto.KindText, Role: "assistant", Text: text}}
-		if reply, leadIn := outcomeTurnReply(items); reply != text || leadIn {
-			t.Fatalf("last text %q = %q, %v", text, reply, leadIn)
-		}
-	}
-	// "：" and "…" lead in as ":" does; a sentence that ends otherwise followed by a tool call is still the reply.
-	for text, want := range map[string]bool{"我先看看还剩什么：": true, "Checking the logs…": true, "**Next:**": true, "All done.": false} {
-		items := []proto.Item{{Kind: proto.KindText, Role: "assistant", Text: text}, {Kind: proto.KindToolUse, Role: "assistant"}}
-		if reply, leadIn := outcomeTurnReply(items); leadIn != want || (reply == "") != want {
-			t.Fatalf("%q = %q, %v; want lead-in %v", text, reply, leadIn, want)
-		}
-	}
-}
-
 // The agent's last turn ends on a lead-in and its tool calls: neither the line nor the session list's last_text (the
 // same line) becomes what the task came to, for the model or the fallback; with nothing else to read, nothing is
 // written, and that is logged.

@@ -25,6 +25,7 @@ from larkx_persona.agent_trusted import (  # noqa: E402
     normalize_agent_trusted_rules,
 )
 from larkx_persona.command_routes import normalize_command_threads  # noqa: E402
+from larkx_persona.guest_rules import GuestRules
 from larkx_persona.connector import AGENT_EMPTY, AGENT_PREFIX, AGENT_SUFFIX, Connector  # noqa: E402
 from larkx_persona.fixture import FixtureBackend  # noqa: E402
 from larkx_persona.hooks import Hooks  # noqa: E402
@@ -470,6 +471,7 @@ class TrustedAgentRuntimeTest(unittest.TestCase):
         self.assertIn("所有私聊（dm）", got["forward"])
 
     def test_guest_dm_fallback_and_precedence(self):
+        self.c.guest_rules = GuestRules({"guest_dm_mode": "all_confirm"})
         self.c.guest_dm_enabled = True
         self.c.guest_dm_allowed_senders = frozenset((TRUSTED, OTHER))
         self.set_rules([{"sender_id": TRUSTED, "scope": "dm", "prefixes": "/agent", "allow_mention": False}])
@@ -722,6 +724,7 @@ class TrustedAgentRuntimeTest(unittest.TestCase):
         self.assertEqual(self.handed()["text"], "grp both ok")
 
         # Plain @me in DM under require_mention=True falls back cleanly to guest_dm_* when enabled.
+        self.c.guest_rules = GuestRules({"guest_dm_mode": "all_confirm"})
         self.c.guest_dm_enabled = True
         self.c.guest_dm_allowed_senders = frozenset((TRUSTED,))
         self.set_rules([{"sender_id": TRUSTED, "scope": "all", "prefixes": "/agent", "require_mention": True}])
@@ -756,6 +759,7 @@ class TrustedAgentRuntimeTest(unittest.TestCase):
         c._account_id = ME
         c._own_chats = {ME: "c_me"}
         c.mention = True
+        c.guest_rules = GuestRules({"guest_dm_mode": "all_confirm"})
         c.guest_dm_enabled = True
         c.guest_dm_allowed_senders = frozenset((TRUSTED,))
         c.trusted_rules = normalize_agent_trusted_rules(

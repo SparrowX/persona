@@ -209,15 +209,15 @@ func TestPluginIdentityRejectsForeignSlotAndLateRun(t *testing.T) {
 // demo.echo, demo.secrets (what initialize brought), demo.env; "broken" exits at once.
 func runTestPlugin(mode string) {
 	if mode == "broken" {
-		os.Exit(3)
+		exitNodeTest(3)
 	}
 	if mode == "http" { // no protocol: HTTP on its socket (/health for the host, / for a relayed request)
 		ln, err := net.Listen("unix", os.Getenv("PERSONA_PLUGIN_SOCKET"))
 		if err != nil {
-			os.Exit(4)
+			exitNodeTest(4)
 		}
 		_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("notes on " + r.URL.Path)) }))
-		os.Exit(0)
+		exitNodeTest(0)
 	}
 	if mode == "imessage" { // the installed package taking over the built-in imessage program (plugins_handoff_test.go)
 		publicID := os.Getenv("PERSONA_PLUGIN_ID")
@@ -241,7 +241,7 @@ func runTestPlugin(mode string) {
 				return nil, serve.UnknownMethod("connector." + method)
 			}},
 		})
-		os.Exit(0)
+		exitNodeTest(0)
 	}
 	var init extension.InitializeParams
 	publicID := os.Getenv("PERSONA_PLUGIN_ID")
@@ -265,7 +265,7 @@ func runTestPlugin(mode string) {
 			}
 			return nil, nil
 		}}})
-	os.Exit(0)
+	exitNodeTest(0)
 }
 
 // pluginTestNode is a node with its own directory, its events kept; the returned func reads them, one per line.

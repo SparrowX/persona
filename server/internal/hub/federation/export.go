@@ -35,6 +35,7 @@ var (
 	ErrNoTLS           = errNoTLS
 	ErrPeerPin         = errPeerPin
 	ErrPlainNotAllowed = errPlainNotAllowed
+	ErrCenterOffline   = errCenterOffline
 	ErrMeshElection    = errMeshElection
 
 	PeerHelloMethod  = peerHelloMethod

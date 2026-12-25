@@ -21,6 +21,24 @@ func fixture(t *testing.T, name string) []byte {
 	return b
 }
 
+func TestBootTimeMatchesReadSystem(t *testing.T) {
+	bt := BootTime()
+	sys := ReadSystem(context.Background())
+	if sys.BootTime <= 0 {
+		if !bt.IsZero() {
+			t.Fatalf("BootTime = %v, want zero when ReadSystem has no boot time", bt)
+		}
+		return
+	}
+	if bt.IsZero() || bt.After(time.Now().Add(time.Minute)) {
+		t.Fatalf("BootTime = %v, out of range", bt)
+	}
+	diff := bt.Unix() - sys.BootTime
+	if diff < -5 || diff > 5 {
+		t.Fatalf("BootTime=%d ReadSystem.BootTime=%d differ by %ds", bt.Unix(), sys.BootTime, diff)
+	}
+}
+
 func TestProcStatCPU(t *testing.T) {
 	all0, cores0, boot := parseProcStat(fixture(t, "proc_stat"))
 	all1, cores1, _ := parseProcStat(fixture(t, "proc_stat_later"))

@@ -133,7 +133,7 @@ export function TaskStoryDiagram({
         "flex size-full min-w-0 flex-col rounded-control border bg-canvas px-2.5 py-2 text-left",
         "transition-[box-shadow,border-color] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
         node.state === "not_started" && "border-dashed",
-        node.state === "needs_you" && "shadow-[inset_2px_0_0_var(--status-needs)]",
+        node.state === "needs_you" && "shadow-edge-needs",
         nodeBorder(node), selected && "ring-2 ring-accent",
       )}>
       {model.kind === "text" ? <>

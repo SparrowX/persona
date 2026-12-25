@@ -239,42 +239,6 @@ func isRegularFile(dir *os.Root, name string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// ReadWorkers reads the compact backward-compatible worker roster for session.info.
-func ReadWorkers(openBrain func(string) (*os.Root, error), conversation string) []proto.SwarmWorker {
-	if openBrain == nil || !ValidConversationID(conversation) {
-		return nil
-	}
-	brain, err := openBrain(conversation)
-	if err != nil {
-		return nil
-	}
-	defer brain.Close()
-	swarmRoot, err := openSwarmRoot(brain)
-	if err != nil {
-		return nil
-	}
-	defer swarmRoot.Close()
-	raw, exists, oversized := readRegularCapped(swarmRoot, swarmMembersFile, swarmMembersMaxBytes)
-	if !exists || oversized {
-		return nil
-	}
-	var roster rawSwarmRoster
-	if json.Unmarshal(raw, &roster) != nil {
-		return nil
-	}
-	var workers []proto.SwarmWorker
-	for _, name := range slices.Sorted(maps.Keys(roster.Members)) {
-		member := roster.Members[name]
-		if member.Role == "worker" && strings.TrimSpace(name) != "" {
-			workers = append(workers, proto.SwarmWorker{
-				Name:  name,
-				State: MemberState(member.Phase, member.WakeMode, member.Killed),
-			})
-		}
-	}
-	return workers
-}
-
 // ReadInfo reads both the backward-compatible swarm_workers list and the lightweight SwarmSummary
 // for session.info without scanning plan.json or board.jsonl.
 func ReadInfo(openBrain func(string) (*os.Root, error), conversation string) ([]proto.SwarmWorker, *proto.SwarmSummary) {

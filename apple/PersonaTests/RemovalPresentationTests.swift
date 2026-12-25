@@ -221,6 +221,41 @@ struct RemovalPresentationTests {
         #expect(agent.canDelete)
     }
 
+    @Test func pinnedConversationsAndActiveDirectionsAreProtectedUntilUnpinned() async throws {
+        let f = try fixture()
+        f.model.link("")?.received(HubHello(features: [RemovalRules.conversationFeature]))
+        let pinnedStateJSON = #"""
+        {"machine_id":"box","main":"main","background_supervisor":"bg","launcher":"claude","cwd":"/work",
+         "leaders":["dir-1"],"conversation_pins_supported":true,"conversation_pins_orthogonal":true,
+         "pinned_conversations":[{"conversation_id":"pin-1","machine_id":"box"}],
+         "conversations":[],"timezone_picked":true}
+        """#
+        let unpinnedStateJSON = #"""
+        {"machine_id":"box","main":"main","background_supervisor":"bg","launcher":"claude","cwd":"/work",
+         "leaders":["dir-1"],"conversation_pins_supported":true,"conversation_pins_orthogonal":true,
+         "pinned_conversations":[],
+         "conversations":[],"timezone_picked":true}
+        """#
+        f.hub.on("GET", "/api/v1/assistant", json: pinnedStateJSON)
+        f.hub.on("DELETE", "/api/v1/assistant/conversations/pin-1/pin",
+                 json: #"{"conversation_id":"pin-1","pinned":false,"changed":true}"#)
+        await f.model.refreshAssistant()
+
+        let ordinary = try row("side-1", fields: #","title":"Side Chat""#)
+        let pinned = try row("pin-1", fields: #","title":"Pinned Chat""#)
+        let leader = try row("dir-1", fields: #","title":"Active Direction""#)
+
+        #expect(f.model.canDeleteAssistantConversation(ordinary))
+        #expect(!f.model.canDeleteAssistantConversation(pinned))
+        #expect(!f.model.canDeleteAssistantConversation(leader))
+
+        // Unpinning restores delete eligibility immediately while active directions remain protected.
+        f.hub.on("GET", "/api/v1/assistant", json: unpinnedStateJSON)
+        await f.model.unpinConversation("pin-1")
+        #expect(f.model.canDeleteAssistantConversation(pinned))
+        #expect(!f.model.canDeleteAssistantConversation(leader))
+    }
+
     @Test func conversationDeleteConfirmsAfterDialogDismissAndFallsBackToRoutedMain() async throws {
         let f = try fixture()
         f.model.link("")?.received(HubHello(features: [RemovalRules.conversationFeature]))

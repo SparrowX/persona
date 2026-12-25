@@ -75,6 +75,8 @@ class HttpHubPreferencesTransport(
     override suspend fun setRowStyle(rowStyle: AgentsDisplayRowStyle) = putDisplayField("row_style", rowStyle.wire)
     override suspend fun setHideAgentIntroducedUnread(enabled: Boolean) = JsonCodec.decodeFromString<AgentsDisplaySettings>(
         request("PUT", displayPath, """{"hide_agent_introduced_unread":$enabled}"""))
+    override suspend fun setHideDispatchedAgents(enabled: Boolean) = JsonCodec.decodeFromString<AgentsDisplaySettings>(
+        request("PUT", displayPath, """{"hide_dispatched_agents":$enabled}"""))
 
     private suspend fun putDisplayField(key: String, value: String): AgentsDisplaySettings {
         val payload = buildJsonObject { put(key, value) }.toString()

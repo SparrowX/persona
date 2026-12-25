@@ -21,7 +21,7 @@ import {
   sourceOfAutoConversation
 } from '../core/AutoConversations';
 import { phoneWhenText } from '../core/PhoneDate';
-import { AllChatActions, ChatActionTarget } from '../models/AllChatActions';
+import { AllChatActions, ChatActionTarget, FilingUndo, UndoOutcome } from '../models/AllChatActions';
 import { assistantChatState, sidebarConversationTitle, SidebarTaskHistory } from '../models/AssistantRecentChats';
 import { ClientModel } from '../models/ClientModel';
 import { segment } from '../models/HubRepository';
@@ -51,6 +51,8 @@ export struct AutoConversationsSheet {
   @Local private clock: number = Date.now();
   @Local private paneWidth: number = 0;
   @Local private directionSheetTarget: ChatActionTarget | undefined = undefined;
+  private archiveUndoEntry: FilingUndo | undefined = undefined;
+  private archiveUndoAction: (() => void) | undefined = undefined;
   private clockTimer: number = -1;
 
   @Computed get isCompact(): boolean { return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
@@ -70,6 +72,7 @@ export struct AutoConversationsSheet {
       this.clockTimer = -1;
     }
     this.actions.close();
+    this.clearArchiveUndoToast();
   }
 
   @Monitor('model', 'model.profile', 'model.connectionGeneration')
@@ -77,10 +80,26 @@ export struct AutoConversationsSheet {
     this.filter = 'all';
     this.busyKeys = [];
     this.directionSheetTarget = undefined;
+    this.clearArchiveUndoToast();
     this.actions.bind(this.model);
     if (this.history) {
       this.history.refresh(this.model, true).catch(() => undefined);
     }
+  }
+
+  // A newer write clears actions.undo; dismiss only this archive's toast when its own Undo action is invalidated.
+  @Monitor('actions.undo')
+  onUndoChanged(): void {
+    if (!this.archiveUndoAction) return;
+    if (this.actions.undo === this.archiveUndoEntry) return;
+    this.clearArchiveUndoToast();
+  }
+
+  private clearArchiveUndoToast(): void {
+    const action = this.archiveUndoAction;
+    this.archiveUndoEntry = undefined;
+    this.archiveUndoAction = undefined;
+    if (action) toastCenter.dismissAction(action);
   }
 
   @Monitor('model.connected', 'model.conversations', 'model.sidebarConfig', 'model.features')
@@ -274,28 +293,43 @@ export struct AutoConversationsSheet {
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
     this.busyKeys = this.busyKeys.concat([busyKey]);
-    owner.setConversationArchived?.(row.machine, sid, true);
-    let ok = false;
     try {
-      await owner.repo().call(path, 'POST', {}, '', () => owner === this.model && owner.owns(generation, scope));
+      const undoEntry = await this.actions.archive(this.targetOf(row));
       if (owner !== this.model || !owner.owns(generation, scope)) return;
-      owner.conversations = owner.conversations.filter((item: ResourceRow) =>
-        !(this.rowSessionId(item) === sid && item.machine === row.machine)
-      );
-      ok = true;
-      Haptics.success();
-      toastCenter.success(tr('phone_chat_archived'));
-    } catch (err) {
-      if (owner === this.model && owner.owns(generation, scope)) {
-        owner.setConversationArchived?.(row.machine, sid, false);
+      if (this.actions.failure && this.actions.notice) {
         Haptics.error();
-        toastCenter.error(trError((err as Error).message || 'failed'));
+        toastCenter.error(this.actions.notice === 'from_hub' ? this.actions.detail : trError(this.actions.notice));
+      } else if (undoEntry) {
+        if (this.actions.undo !== undoEntry || this.actions.notice !== 'phone_chat_archived') return;
+        Haptics.success();
+        const undoAction = (): void => {
+          if (owner !== this.model || !owner.owns(generation, scope)) return;
+          this.actions.undoEntry(undoEntry).then((outcome: UndoOutcome) => {
+            if (owner !== this.model || !owner.owns(generation, scope)) return;
+            if (!outcome.current) return;
+            if (outcome.succeeded) {
+              Haptics.success();
+              toastCenter.success(tr(this.actions.notice));
+            } else if (this.actions.failure && this.actions.notice) {
+              Haptics.error();
+              toastCenter.error(this.actions.notice === 'from_hub' ? this.actions.detail : trError(this.actions.notice));
+            }
+          }).catch(() => {
+            if (owner === this.model && owner.owns(generation, scope)) {
+              Haptics.error();
+              toastCenter.error(trError('failed'));
+            }
+          });
+        };
+        this.archiveUndoEntry = undoEntry;
+        this.archiveUndoAction = undoAction;
+        toastCenter.success(tr('phone_chat_archived'), tr('phone_chat_undo'), undoAction);
+      } else if (this.actions.notice === 'phone_chat_archived') {
+        Haptics.success();
+        toastCenter.success(tr('phone_chat_archived'));
       }
     } finally {
       this.busyKeys = this.busyKeys.filter((entry: string) => entry !== busyKey);
-    }
-    if (ok && owner === this.model && owner.owns(generation, scope)) {
-      owner.refresh().catch(() => {});
     }
   }
 

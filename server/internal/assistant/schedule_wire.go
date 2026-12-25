@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/routinecheck"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistantskills"
@@ -23,32 +23,19 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The scheduler reaches the rest of the assistant through its Host (#23799). The root pairs data from sibling
-// components, such as a workout report and the Health conversation for the day the workout started.
-
-// schedule is the Service's schedule component (internal/assistant/schedule). A Service gets it at its first use, a
-// Service a test builds as a literal too, with the empty books the Service's own fields had before the move (#23799).
+// schedule is the Service's schedule component (internal/assistant/schedule, #23799).
 func (s *Service) schedule() *schedule.Component {
 	if c := s.backgroundComponents.schedule.Load(); c != nil {
 		return c
 	}
-	c := schedule.NewWithFeatures(scheduleHost{s, s, s, s, s}, scheduleBriefing{s}, s.pageRoutine(), s.pushRoutine)
+	c := schedule.NewWithFeatures(scheduleHost{s, s, s, s, s}, scheduleBriefing{s}, s.pageRoutine(), s.pushRoutine, schedule.WithOwnedSlotResolver(schedule.OwnedSlotResolver(&s.moduleRuntime)))
 	c.SetParkWake(s.listParkWakeOns, s.applyParkWakeOn)
-	c.SetFleetAutonomy(
-		func(ctx context.Context, callerMachine, callerSession, targetMachine string) bool {
-			_, historyOK := s.fleetStore().(resolvedInteractionInserter)
-			return historyOK && s.trustedInternalCaller(ctx, callerMachine, callerSession) && s.confirmedFleetMachine(ctx, targetMachine)
-		},
-		func(ctx context.Context, machine, session, toolName, op, setting, summary string, before, after json.RawMessage, restoreTool string, restoreArgs json.RawMessage, save func(context.Context) error) error {
-			return s.auditFleetAutonomy(ctx, machine, session, toolName, op, setting, summary, before, after, restoreTool, restoreArgs, proto.DecisionDirection, save)
-		},
-	)
+	c.SetScriptNodeCapable(func(m string) bool { return routinecheck.ScheduledScriptCapable(m, s.devs) })
 	s.backgroundComponents.schedule.CompareAndSwap(nil, c)
 	return s.backgroundComponents.schedule.Load()
 }
 
-// scheduleHost is the schedule component's Host: the Service it forwards to, held in a field (platform_host.go says
-// why).
+// scheduleHost forwards the schedule component's Host to Service.
 type scheduleHost struct {
 	platform.Base
 	platform.Routes
@@ -92,8 +79,11 @@ func (h scheduleHost) DefaultPermissionMode(ctx context.Context) string {
 func (h scheduleHost) DeviceWithErr(ctx context.Context, id string) (assistantwire.Device, bool, error) {
 	return h.s.deviceWithErr(ctx, id)
 }
-func (h scheduleHost) DirectionClearInProgress(ctx context.Context, machine string, id string) bool {
-	return h.s.logicalHistory().DirectionClearInProgress(ctx, machine, id)
+func (h scheduleHost) RunWaits(ctx context.Context, machine string, id string, due bool) bool {
+	if !due {
+		return h.s.logicalHistory().DirectionClearInProgress(ctx, machine, id)
+	}
+	return h.s.refusalStops(ctx, machine, id)
 }
 func (h scheduleHost) DirectionTaskPrompt(ctx context.Context, t schedule.Task, due time.Time, now time.Time, loc *time.Location, manual bool, kb bool) string {
 	return h.s.directionTaskPrompt(ctx, t, due, now, loc, manual, kb)
@@ -371,10 +361,6 @@ func (h scheduleHost) ValidateTaskSelections(ctx context.Context, machine string
 
 func (h scheduleHost) WaitKey(machine string, session string, c proto.Session) string {
 	return h.s.waitKey(machine, session, c)
-}
-
-func (h scheduleHost) WaitPreparedCard(ctx context.Context, ix proto.Interaction, op approvalops.Operation) (approvalops.Outcome, error) {
-	return h.s.waitPreparedCard(ctx, ix, op)
 }
 
 func (h scheduleHost) WorkEntry(k [2]string) (db.SessionWork, bool) { return h.s.workEntry(k) }

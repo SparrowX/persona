@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"testing"
@@ -233,18 +234,25 @@ func TestVisibleWriteContractBuiltinConnectors(t *testing.T) {
 }
 
 // TestVisibleWriteContractPhoneTools enforces that every confirmed or foreground built-in phone tool
-// declared in internal/hub/hub.go (phoneConfirmedTools, phoneOnScreenTools) plus phone_notify has an
+// declared for the hub (phonefallback.ConfirmedTools, OnScreenTools) plus phone_notify has an
 // explicit visiblewrite.LookupBuiltin classification, and no confirmed/write phone tool is read_only.
-// It inspects hub.go via go/parser so internal/hub stays uncoupled from extmgr and untouched under
+// It inspects the sources via go/parser so internal/hub stays uncoupled from extmgr and untouched under
 // the hub root-size ratchet.
 func TestVisibleWriteContractPhoneTools(t *testing.T) {
-	hubPath := filepath.Join("..", "hub", "hub.go")
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, hubPath, nil, 0)
+	hubPath, listPath := filepath.Join("..", "hub", "hub.go"), filepath.Join("..", "hub", "taskcaps", "phonefallback", "fallback.go")
+	file, err := parser.ParseFile(token.NewFileSet(), listPath, nil, 0)
 	if err != nil {
-		t.Fatalf("parse %s: %v", hubPath, err)
+		t.Fatalf("parse %s: %v", listPath, err)
+	}
+	hubSource, err := os.ReadFile(hubPath)
+	if err != nil {
+		t.Fatal(err)
 	}
 	extractMapKeys := func(varName string) []string {
+		// The hub asks by these lists (#40946), so they are the ones to check.
+		if !regexp.MustCompile(`(?m)^\s+phone` + varName + `\s+= phonefallback\.` + varName + `$`).Match(hubSource) {
+			t.Fatalf("%s no longer takes phone%s from phonefallback.%s", hubPath, varName, varName)
+		}
 		var keys []string
 		for _, decl := range file.Decls {
 			gen, ok := decl.(*ast.GenDecl)
@@ -280,32 +288,32 @@ func TestVisibleWriteContractPhoneTools(t *testing.T) {
 		return keys
 	}
 
-	confirmed := extractMapKeys("phoneConfirmedTools")
+	confirmed := extractMapKeys("ConfirmedTools")
 	if len(confirmed) == 0 {
-		t.Fatalf("failed to find phoneConfirmedTools entries in %s", hubPath)
+		t.Fatalf("failed to find ConfirmedTools entries in %s", listPath)
 	}
 	for _, name := range confirmed {
 		pol, ok := visiblewrite.LookupBuiltin(name)
 		if !ok {
-			t.Errorf("phoneConfirmedTools entry %q lacks explicit visiblewrite.LookupBuiltin policy", name)
+			t.Errorf("ConfirmedTools entry %q lacks explicit visiblewrite.LookupBuiltin policy", name)
 			continue
 		}
 		if !pol.Valid() {
-			t.Errorf("phoneConfirmedTools entry %q has invalid visiblewrite policy", name)
+			t.Errorf("ConfirmedTools entry %q has invalid visiblewrite policy", name)
 			continue
 		}
 		if pol.Audience() == visiblewrite.AudienceReadOnly {
-			t.Errorf("phoneConfirmedTools entry %q must never be classified as AudienceReadOnly", name)
+			t.Errorf("ConfirmedTools entry %q must never be classified as AudienceReadOnly", name)
 		}
 	}
 
-	onScreen := extractMapKeys("phoneOnScreenTools")
+	onScreen := extractMapKeys("OnScreenTools")
 	if len(onScreen) == 0 {
-		t.Fatalf("failed to find phoneOnScreenTools entries in %s", hubPath)
+		t.Fatalf("failed to find OnScreenTools entries in %s", listPath)
 	}
 	for _, name := range onScreen {
 		if pol, ok := visiblewrite.LookupBuiltin(name); !ok || !pol.Valid() {
-			t.Errorf("phoneOnScreenTools entry %q lacks explicit valid visiblewrite policy", name)
+			t.Errorf("OnScreenTools entry %q lacks explicit valid visiblewrite policy", name)
 		}
 	}
 

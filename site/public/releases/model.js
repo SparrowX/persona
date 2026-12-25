@@ -47,12 +47,12 @@ export function webGuideFor(lang = "zh") {
 export const GETTING_STARTED = "https://github.com/nwverse/persona/blob/main/docs/operations/getting-started.md";
 
 const ARCH = {
-  macos: { arm64: "Apple 芯片", amd64: "Intel 芯片" },
+  macos: { universal: "通用版", arm64: "Apple 芯片", amd64: "Intel 芯片" },
   windows: { amd64: "x64", arm64: "ARM" },
   linux: { amd64: "x86-64", arm64: "ARM64" },
 };
 const ARCH_EN = {
-  macos: { arm64: "Apple silicon", amd64: "Intel" },
+  macos: { universal: "Universal", arm64: "Apple silicon", amd64: "Intel" },
   windows: { amd64: "x64", arm64: "ARM" },
   linux: { amd64: "x86-64", arm64: "ARM64" },
 };
@@ -111,7 +111,21 @@ function matches(asset, platform, arch) {
   if (!isDirectDownload(asset)) return false;
   if (platform === "android" || platform === "harmony") return asset.kind === "app" && asset.platform === platform;
   if (platform === "web") return asset.kind === "web";
-  return asset.kind === "computer" && asset.platform === platform && asset.arch === arch;
+  if (asset.kind !== "computer" || asset.platform !== platform) return false;
+  return asset.arch === arch || (platform === "macos" && asset.arch === "universal");
+}
+
+function preferredAsset(found, platform, arch) {
+  if (platform === "macos") {
+    return found.find((a) => a.arch === arch && /\.dmg$/.test(a.name))
+      || found.find((a) => /\.dmg$/.test(a.name))
+      || found.find((a) => a.arch === arch)
+      || found[0];
+  }
+  if (platform === "windows") {
+    return found.find((a) => /\.exe$/.test(a.name)) || found[0];
+  }
+  return found[0];
 }
 
 export function latestRelease(data) {
@@ -126,13 +140,36 @@ export function downloadFor(data, platform, arch) {
   if (!latest) return null;
   const stable = data.releases.filter((r) => !r.prerelease).sort((a, b) => compareVersions(b.version, a.version));
   for (const r of stable) {
-    // A Windows release may carry both the desktop installer (.exe) and the older CLI archive (.zip): the installer
-    // is what the Windows card describes, so it goes first.
+    // A release may carry both a desktop installer (.dmg on macOS, .exe on Windows) and an older CLI archive
+    // (.tar.gz / .zip): offer the desktop installer first, preferring an exact-arch .dmg over a universal .dmg.
     const found = r.assets.filter((a) => matches(a, platform, arch));
-    const asset = found.find((a) => /\.exe$/.test(a.name)) || found[0];
+    const asset = preferredAsset(found, platform, arch);
     if (asset) return { asset, tag: r.tag, current: r.tag === latest.tag };
   }
   return null;
+}
+
+// downloadsForDevice: each architecture's download for a device, preferred architecture first. When multiple
+// architectures resolve to the same file (such as a macOS universal .dmg), collapse them into a single entry with that
+// file's own architecture so callers draw one download button instead of duplicates.
+export function downloadsForDevice(data, dev, preferredArch = "") {
+  if (!dev || !Array.isArray(dev.arches)) return [];
+  const arches = preferredArch
+    ? dev.arches.slice().sort((a, b) => (a === preferredArch ? -1 : b === preferredArch ? 1 : 0))
+    : dev.arches.slice();
+  const out = [];
+  const seen = new Set();
+  for (const arch of arches) {
+    const d = downloadFor(data, dev.id, arch);
+    if (d) {
+      if (seen.has(d.asset.url)) continue;
+      seen.add(d.asset.url);
+      out.push({ arch: d.asset.arch || arch, d });
+    } else {
+      out.push({ arch, d: null });
+    }
+  }
+  return out;
 }
 
 // compareVersions: numeric x.y.z order; enough for picking among stable releases.

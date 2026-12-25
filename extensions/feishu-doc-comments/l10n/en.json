@@ -1,0 +1,65 @@
+{
+  "configuration": {
+    "documents": {
+      "title": "Documents",
+      "description": "One Feishu or Lark wiki/docx URL or token per entry."
+    },
+    "authors": {
+      "title": "Trusted commenters",
+      "description": "One open_id per entry. Only trust people allowed to trigger your assistant. Your own comments are ignored."
+    },
+    "trigger": {
+      "title": "Trigger",
+      "description": "Checks the latest reply in each open thread.",
+      "choices": {
+        "mention": "Mentions of me",
+        "all": "All allowed comments"
+      }
+    },
+    "mode": {
+      "title": "Reply mode",
+      "description": "Observe records matches locally. Automatic posts as you.",
+      "choices": {
+        "observe": "Observe only",
+        "confirm": "Review first",
+        "auto": "Automatic"
+      }
+    },
+    "approval": {
+      "title": "Approve one draft",
+      "description": "After reviewing drafts.json in extension data, paste its one-time code within 15 minutes."
+    },
+    "interval": {
+      "title": "Poll interval (seconds)",
+      "description": "Delay between scans."
+    },
+    "skip_history": {
+      "title": "Skip existing threads",
+      "description": "Applies on the first complete scan per account and document."
+    },
+    "background": {
+      "title": "Background file",
+      "description": "Optional absolute path to a UTF-8 text file on the Hub. Its content goes to the assistant."
+    },
+    "profile": {
+      "title": "Lark CLI profile",
+      "description": "Blank uses the active signed-in user profile."
+    },
+    "launcher": {
+      "title": "Launcher",
+      "description": "Blank inherits assistant defaults."
+    },
+    "model": {
+      "title": "Model",
+      "description": "Optional override on each turn."
+    },
+    "effort": {
+      "title": "Reasoning effort",
+      "description": "Optional effort supported by the selected model."
+    },
+    "tier": {
+      "title": "Profile tier",
+      "description": "Optional profile tier for new conversations. Explicit selections take precedence."
+    }
+  }
+}

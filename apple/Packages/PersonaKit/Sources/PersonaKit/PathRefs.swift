@@ -180,10 +180,19 @@ public nonisolated enum PathLinkURL {
         let path = url.path(percentEncoded: false)
         return path.isEmpty ? nil : path
     }
+
+    /// The file and the line such a destination names: `/work/a.ts:12` and `/work/a.ts#L12`, as the web opens them.
+    public static func local(_ url: URL) -> (path: String, line: Int?)? {
+        guard let written = localPath(url) else { return nil }
+        let path = PathMarkdown.withoutLine(written)
+        let line = path.count < written.count ? written.dropFirst(path.count + 1) : url.fragment()?.hasPrefix("L") == true ? url.fragment()!.dropFirst() : ""
+        return (path, Int(line.prefix { $0.isASCII && $0.isNumber }))
+    }
 }
 
 /// An answer's Markdown, ready to have its paths linked (`linked`): where the paths are in it, outside code blocks,
-/// formulas and links (written or bare), and the code spans that are a whole path (the span is the link).
+/// formulas and links (written or bare), and the code spans that are a whole path (the span is the link). Linking them changes
+/// no bold, italics or strikethrough (`keepingEmphasis`).
 public nonisolated struct PathMarkdown: Sendable {
     public struct Spot: Sendable {
         public var range: NSRange
@@ -192,19 +201,41 @@ public nonisolated struct PathMarkdown: Sendable {
         public var code: Bool
     }
 
+    /// A link the answer writes itself (`[label](/work/notes.md)`, or `[label][name]` with the name defined) to a file on the computer.
+    public struct Written: Sendable {
+        /// Where its label starts, past the `[`.
+        public var label: Int
+        public var path: String
+    }
+
+    /// Goes before a linked file's name, and holds the place its icon is drawn in: two figure spaces, a little wider than the
+    /// text is high. No line breaks after one, so an icon never ends a line with its name on the next (it would after an EM
+    /// QUAD). It is part of the link, so a tap on the icon opens the file.
+    public static let mark = "\u{2007}\u{2007}"
+
     public let source: String
     public let spots: [Spot]
-    /// Each path once, for asking the machine.
+    public let written: [Written]
+    /// Each path named in the words once, for asking the machine.
     public let paths: [String]
+    /// The ones that may read as their file's name: not those written only as the value of a command's option.
+    public let nameable: [String]
+    /// The paths of the links the answer writes itself, for asking too.
+    public var writtenPaths: [String] { written.map(\.path) }
+    /// Every path to ask the machine about, once.
+    public var asked: [String] { PathRefs.unique(paths + writtenPaths, limit: 40) }
 
     public init(_ source: String, limit: Int = 40) {
         self.source = source
         // One budget for the whole answer, however many lines it has (#9108).
         let deadline = BoundedRegex.deadline()
         var spots: [Spot] = []
+        var written: [Written] = []
         var fence: MarkdownFence?
         var at = 0
-        for line in source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let references = Self.references(in: lines)
+        for line in lines {
             defer { at += (line as NSString).length + 1 }
             let t = line.trimmingCharacters(in: .whitespaces)
             if let f = fence {
@@ -219,27 +250,59 @@ public nonisolated struct PathMarkdown: Sendable {
                 s.ref.range.location += at
                 spots.append(s)
             }
+            if written.count < limit {
+                written += Self.written(in: line, references: references).map { Written(label: $0.label + at, path: $0.path) }
+            }
             if spots.count >= limit { break }
         }
-        self.spots = Array(spots.prefix(limit))
+        self.spots = Self.keepingEmphasis(Array(spots.prefix(limit)), in: source)
+        self.written = Array(written.prefix(limit))
         paths = PathRefs.unique(self.spots.map(\.ref))
+        let ns = source as NSString
+        nameable = PathRefs.unique(self.spots.filter { !Self.isOptionValue(ns, before: $0.range.location) }.map(\.ref))
     }
 
     /// The source with the paths `linkable` says yes to as links, and which paths those are. `plainCode`: a whole code
     /// span is linked as its words (Markdown's marks escaped), not as code: where code is drawn in the body's color
-    /// (iOS, #2984), a path that opens keeps the link's.
-    public func linked(plainCode: Bool = false, _ linkable: (String) -> Bool) -> (markdown: String, paths: Set<String>) {
+    /// (iOS, #2984), a path that opens keeps the link's. `names`: the paths written as their file's name (`names(of:)`),
+    /// with the line they had; the value of a command's option stays as written. `marks`: the paths
+    /// that get `mark`, before their words or before the label of a link the answer writes itself. `asCode`: the paths whose code
+    /// span stays one, `plainCode` or not: the same letters in the same font as before it was a link.
+    public func linked(plainCode: Bool = false, names: [String: String] = [:], marks: (String) -> Bool = { _ in false },
+                       asCode: (String) -> Bool = { _ in false },
+                       _ linkable: (String) -> Bool) -> (markdown: String, paths: Set<String>) {
         let ns = source as NSString
         var out = ""
         var at = 0
         var linked: Set<String> = []
+        func mark(_ path: String) -> String { marks(path) ? Self.mark : "" }
+        var pending = written.filter { marks($0.path) }[...]
+        func copy(to end: Int) { // the words as they are, with a mark in the labels on the way
+            while let w = pending.first, w.label <= end {
+                pending = pending.dropFirst()
+                guard w.label >= at, linkable(w.path) else { continue }
+                out += ns.substring(with: NSRange(location: at, length: w.label - at)) + mark(w.path)
+                at = w.label
+                linked.insert(w.path)
+            }
+            out += ns.substring(with: NSRange(location: at, length: end - at))
+            at = end
+        }
         for s in spots where s.range.location >= at && linkable(s.ref.path) {
             guard let url = PathLinkURL.make(s.ref.path, line: s.ref.line) else { continue }
-            out += ns.substring(with: NSRange(location: at, length: s.range.location - at))
-            out += "[" + (s.code && plainCode ? Self.words(of: ns.substring(with: s.range)) : ns.substring(with: s.range)) + "](" + url.absoluteString + ")"
+            copy(to: s.range.location)
+            let whole = ns.substring(with: s.range)
+            let plain = plainCode && !asCode(s.ref.path)
+            var words = s.code && plain ? Self.words(of: whole) : whole
+            if let name = names[s.ref.path], !Self.isOptionValue(ns, before: s.range.location) {
+                let short = name + ns.substring(with: s.ref.range).dropFirst(s.ref.path.count)
+                words = s.code && !plain ? "`" + short + "`" : Self.escaped(short)
+            }
+            out += "[" + mark(s.ref.path) + words + "](" + url.absoluteString + ")"
             at = NSMaxRange(s.range)
             linked.insert(s.ref.path)
         }
+        if !pending.isEmpty { copy(to: ns.length) }
         guard !linked.isEmpty else { return (source, []) }
         out += ns.substring(from: at)
         return (out, linked)
@@ -254,10 +317,153 @@ public nonisolated struct PathMarkdown: Sendable {
         if text.count > 2, text.hasPrefix(" "), text.hasSuffix(" "), !text.allSatisfy({ $0 == " " }) {
             text = String(text.dropFirst().dropLast())
         }
-        return text.reduce(into: "") { out, c in
+        return escaped(text)
+    }
+
+    /// Words as Markdown text: the marks Markdown reads inside a line escaped.
+    static func escaped(_ text: String) -> String {
+        text.reduce(into: "") { out, c in
             if "\\`*_[]()<>!|~#$".contains(c) { out.append("\\") }
             out.append(c)
         }
+    }
+
+    /// Each path as its file's name, with as many of its folders as tell it from the others that end alike; the web's rule
+    /// (`web/src/lib/path-labels.ts`, `pathNames`). The separators stay as written.
+    public static func names(of paths: [String]) -> [String: String] {
+        let all = PathRefs.unique(paths, limit: paths.count).map { ($0, Array($0.replacing("\\", with: "/"))) }
+        var out: [String: String] = [:]
+        for (path, letters) in all {
+            var at = (letters.lastIndex(of: "/") ?? -1) + 1
+            while at > 0, all.contains(where: { $0.0 != path && ("/" + $0.1).hasSuffix("/" + letters[at...]) }) {
+                at = at > 1 ? (letters[..<(at - 1)].lastIndex(of: "/") ?? -1) + 1 : 0
+            }
+            out[path] = String(path.dropFirst(at))
+        }
+        return out
+    }
+
+    /// Whether what follows is the value of a command's option (`--out /work/a.log`, `-o=`): it means something as written.
+    public static func isOptionValue(_ source: NSString, before end: Int) -> Bool {
+        let start = max(0, end - 64)
+        var words = Array(source.substring(with: NSRange(location: start, length: end - start)))
+        if let q = words.last, "\"'`".contains(q) { words.removeLast() }
+        if words.last == "=" { words.removeLast() } else {
+            let spaced = words.count
+            while let c = words.last, c.isWhitespace { words.removeLast() }
+            guard words.count < spaced else { return false }
+        }
+        var name: [Character] = []
+        while let c = words.last, c.isASCII, c.isLetter || c.isNumber || c == "-" || c == "_" { name.insert(words.removeLast(), at: 0) }
+        let dashes = name.prefix { $0 == "-" }.count
+        guard (1...2).contains(dashes), name.count > dashes, name[dashes].isLetter else { return false }
+        return words.last?.isWhitespace ?? (start == 0)
+    }
+
+    /// The links to a file on the computer that a line writes itself, `[label](path)` or `[label][name]` with the name defined
+    /// in `references`: where each label starts, and the path, without its line (`PathLinkURL.local`).
+    static func written(in line: String, references: [String: String] = [:]) -> [(label: Int, path: String)] {
+        guard line.contains("](") || line.contains("][") && !references.isEmpty else { return [] }
+        let u = Array(line.utf16)
+        let code = codeSpans(u)
+        return protectedRanges(in: line).compactMap { r in
+            guard u[r.location] == 0x5B, !code.contains(where: { NSIntersectionRange($0.whole, r).length == r.length }) else { return nil }
+            let escapes = u[..<r.location].reversed().prefix { $0 == 0x5C }.count
+            guard escapes % 2 == 0, let close = u[r.location...].firstIndex(of: 0x5D), close + 1 < u.count else { return nil }
+            if u[close + 1] == 0x5B { // not `[name][]`: a mark in its label would be part of the name
+                return references[Self.reference(String(decoding: u[(close + 2)..<(NSMaxRange(r) - 1)], as: UTF16.self))].map { (r.location + 1, $0) }
+            }
+            guard u[close + 1] == 0x28, let path = destination(u, from: close + 2).flatMap(Self.file) else { return nil }
+            return (r.location + 1, path)
+        }
+    }
+
+    /// The file on the computer a written link's destination names; nil for any other.
+    private static func file(_ destination: String) -> String? {
+        guard let url = URL(string: destination), let path = PathLinkURL.local(url)?.path else { return nil }
+        return path.contains("/") || path.contains(".") ? path : nil
+    }
+
+    /// The files the text's reference definitions name (`[name]: /work/a.md "Title"`), by name; the first of a name counts. Only a
+    /// definition where one may stand, outside a code block and not going on with a paragraph's words.
+    private static func references(in lines: [String]) -> [String: String] {
+        guard lines.contains(where: { $0.contains("]:") }) else { return [:] }
+        var out: [String: String] = [:], seen: Set<String> = []
+        var fence: MarkdownFence?, may = true
+        for line in lines {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if let f = fence {
+                if f.isClosed(by: t) { fence = nil }
+                may = true
+                continue
+            }
+            if let f = MarkdownFence.opening(t) { fence = f; continue }
+            guard may, !t.isEmpty, line.prefix(4) != "    ", !line.hasPrefix("\t") else { may = t.isEmpty; continue }
+            let u = Array(t.utf16)
+            guard u[0] == 0x5B, let close = u.firstIndex(of: 0x5D), close > 1, close + 1 < u.count, u[close + 1] == 0x3A,
+                  let to = destination(u, from: close + 2, inLink: false) else { may = t.hasPrefix("#") && [" ", nil].contains(t.drop { $0 == "#" }.first); continue }
+            let name = reference(String(decoding: u[1..<close], as: UTF16.self))
+            guard !name.isEmpty else { may = false; continue }
+            if seen.insert(name).inserted { out[name] = file(to) }
+        }
+        return out
+    }
+
+    /// A reference's name as CommonMark compares it: in any case, a run of spaces as one.
+    private static func reference(_ name: String) -> String {
+        name.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    }
+
+    /// A link's destination, from past its `(`, as CommonMark reads it: in angle brackets, or without spaces and with its
+    /// parentheses in pairs; then a title, if any, and the `)`; not `inLink`, a definition's, which ends its line. nil when it is
+    /// neither.
+    private static func destination(_ u: [UInt16], from start: Int, inLink: Bool = true) -> String? {
+        let space: Set<UInt16> = [0x20, 0x09], escape: UInt16 = 0x5C, paren: UInt16 = 0x28, closeParen: UInt16 = 0x29
+        var i = start, out: [UInt16] = []
+        func skip() { while i < u.count, space.contains(u[i]) { i += 1 } }
+        /// Past an escaped mark, which stands for itself.
+        func escaped() -> Bool {
+            guard u[i] == escape, i + 1 < u.count, u[i + 1] < 0x80, let c = Unicode.Scalar(u[i + 1]), CharacterSet.punctuationCharacters.union(.symbols).contains(c) else { return false }
+            out.append(u[i + 1])
+            i += 2
+            return true
+        }
+        skip()
+        guard i < u.count else { return nil }
+        if u[i] == 0x3C {
+            i += 1
+            while i < u.count, u[i] != 0x3E {
+                if u[i] == 0x3C { return nil }
+                if !escaped() { out.append(u[i]); i += 1 }
+            }
+            guard i < u.count else { return nil }
+            i += 1
+        } else {
+            var depth = 0
+            while i < u.count, !space.contains(u[i]) {
+                if escaped() { continue }
+                if u[i] == closeParen, depth == 0 { break }
+                depth += u[i] == paren ? 1 : u[i] == closeParen ? -1 : 0
+                out.append(u[i])
+                i += 1
+            }
+            guard depth == 0 else { return nil }
+        }
+        let bare = i
+        skip()
+        if i < u.count, i > bare, let end = [0x22: 0x22, 0x27: 0x27, 0x28: 0x29][u[i]] as UInt16? { // a title
+            i += 1
+            while i < u.count, u[i] != end { i += u[i] == escape ? 2 : 1 }
+            guard i < u.count else { return nil }
+            i += 1
+            skip()
+        }
+        return (inLink ? i < u.count && u[i] == closeParen : i >= u.count && !out.isEmpty) ? String(decoding: out, as: UTF16.self) : nil
+    }
+
+    /// `path` without the line at its end (`:12`, `:12:5`, `:12-20`), as the web's `PATH_LINE_END`.
+    public static func withoutLine(_ path: String) -> String {
+        path.replacingOccurrences(of: #":\d{1,7}(?::\d{1,5})?(?:[-–]\d{1,7})?(?:,\d{1,7}(?:[-–]\d{1,7})?)*$"#, with: "", options: .regularExpression)
     }
 
     /// Links written ([text](url), images: the formulas are `![tex](persona-math:…)`), reference links, and <autolinks>
@@ -328,16 +534,188 @@ public nonisolated struct PathMarkdown: Sendable {
             links.contains { NSIntersectionRange($0, r).length > 0 } || code.contains { NSIntersectionRange($0.whole, r).length > 0 }
         }
         var out: [Spot] = []
-        for c in code where !links.contains(where: { NSIntersectionRange($0, c.whole).length > 0 }) {
+        for c in code where !links.contains(where: { NSIntersectionRange($0, c.whole).length > 0 }) && !afterBang(c.whole.location, in: ns) {
             guard var r = PathRefs.codePathRef(ns.substring(with: c.inner), until: deadline) else { continue }
             r.range.location += c.inner.location
             out.append(Spot(range: c.whole, ref: r, code: true))
         }
-        for r in PathRefs.textRefs(in: line, until: deadline) where !covered(r.range) {
+        for r in PathRefs.textRefs(in: line, until: deadline) where !covered(r.range) && !afterBang(r.range.location, in: ns) {
             out.append(Spot(range: r.range, ref: r, code: false))
         }
         return out.sorted { $0.range.location < $1.range.location }
     }
+
+    /// The spots whose links leave the text's bold, italics and strikethrough as they are. Markdown opens and closes emphasis by the
+    /// characters on both sides of its marks, and a link has a bracket where the path had a letter: `**see /work/a.md**x` would
+    /// show its asterisks. No rule of ours says which marks pair up: the parser reads the paragraph with the links and without,
+    /// and a path whose link changes anything stays words.
+    ///
+    /// Most paths with a mark beside them need no reading: with a space on the marks' far side, or a sign at the path's edge
+    /// (`/work/…`), the marks read as before; nor does a paragraph whose marks are all alike (`pairedMarks`). What is read is counted (`weight`), not timed (a streaming reply does this on the
+    /// main thread): the same words always have the same links. A path there was no room for stays words with
+    /// a letter beyond its marks, where a link would undo them, and is a link with a sign there, where it hardly ever does.
+    private static func keepingEmphasis(_ spots: [Spot], in source: String) -> [Spot] {
+        let ns = source as NSString, limit = 1000, room = 2 * limit
+        /// What reading a stretch costs, in characters: marks, code, links and lines cost the parser more than plain words.
+        func weight(_ r: NSRange) -> Int { ns.substring(with: r).utf8.reduce(r.length) { $0 + ("*_~`[<\n".utf8.contains($1) ? 15 : 0) } }
+        /// The code point the parser sees at `at`, right after a mark or (`last`) right before one.
+        func scalar(_ at: Int, last: Bool = false) -> Unicode.Scalar? {
+            guard at >= 0, at < ns.length else { return nil }
+            let scalars = ns.substring(with: ns.rangeOfComposedCharacterSequence(at: at)).unicodeScalars
+            return last ? scalars.last : scalars.first
+        }
+        func mark(_ at: Int) -> Bool { at >= 0 && at < ns.length && "*_~".utf16.contains(ns.character(at: at)) }
+        /// Neither a space nor a sign, as the parser tells them.
+        func letter(_ at: Int, last: Bool = false) -> Bool {
+            scalar(at, last: last).map { $0.isASCII ? CharacterSet.alphanumerics.contains($0) : $0.properties.generalCategory != .spaceSeparator && !CharacterSet.punctuationCharacters.contains($0) } ?? false
+        }
+        func space(_ at: Int) -> Bool { scalar(at).map { "\t\n\u{0C}\r".unicodeScalars.contains($0) || $0.properties.generalCategory == .spaceSeparator } ?? true }
+        /// The far sides of the marks beside a path that a link there may make read otherwise: whether each is a letter.
+        func far(_ s: Spot) -> [Bool] {
+            var before = s.range.location - 1, after = NSMaxRange(s.range)
+            if mark(before) { let c = ns.character(at: before); while before >= 0, ns.character(at: before) == c { before -= 1 } }
+            if mark(after) { let c = ns.character(at: after); while after < ns.length, ns.character(at: after) == c { after += 1 } }
+            return (before < s.range.location - 1 && letter(s.range.location) && !space(before) ? [letter(before, last: true)] : [])
+                + (after > NSMaxRange(s.range) && letter(NSMaxRange(s.range) - 1) && !space(after) ? [letter(after)] : [])
+        }
+        func asks(_ s: Spot) -> Bool { !s.code && (!far(s).isEmpty || mark(s.range.location) || mark(NSMaxRange(s.range) - 1)) }
+        guard spots.contains(where: asks) else { return spots }
+        var out: [Spot] = [], rest = spots[...], left = room, read = 0
+        while let first = rest.first {
+            guard asks(first) else { out.append(first); rest = rest.dropFirst(); continue }
+            let block = paragraph(around: first.range.location, in: ns, limit: limit, weight: weight)
+            let cost = weight(block) + 50
+            let here = rest.prefix { NSLocationInRange($0.range.location, block) }
+            rest = rest.dropFirst(here.count)
+            let asked = here.filter(asks)
+            // The room is for all the lines up to a blank one, which is as much as a streaming reply finishes at a time.
+            if ns.substring(with: NSRange(location: read, length: max(0, block.location - read))).split(separator: "\n", omittingEmptySubsequences: false)
+                .dropLast().contains(where: { $0.allSatisfy(\.isWhitespace) }) { left = room }
+            read = NSMaxRange(block)
+            /// The paragraph's words with `links` made in it, each stretch after what it is: bold, italic, struck through.
+            func emphasis(_ links: [Spot]) -> String? {
+                left -= cost
+                guard left >= 0 else { return nil }
+                let text = NSMutableString(string: ns.substring(with: block))
+                for s in links.reversed() {
+                    text.replaceCharacters(in: NSRange(location: s.range.location - block.location, length: s.range.length),
+                                           with: "[" + ns.substring(with: s.range) + "](" + PathLinkURL.scheme + ":a)")
+                }
+                guard let words = try? AttributedString(markdown: SingleTildeEscape.apply(text as String), options: .init(interpretedSyntax: .full)) else { return nil }
+                var out = "", last: InlinePresentationIntent?
+                for run in words.runs {
+                    let kind = (run.inlinePresentationIntent ?? []).intersection([.stronglyEmphasized, .emphasized, .strikethrough])
+                    if kind != last { out += "\u{0}\(kind.rawValue)"; last = kind }
+                    out += String(words.characters[run.range])
+                }
+                return out
+            }
+            var kept: [Spot] = []
+            if let paired = pairedMarks(asked, in: ns, block: block) {
+                kept = paired
+            } else if 2 * cost <= left, let written = emphasis([]) {
+                // Marks with a path on both sides: either file may be missing on the computer, so each is tried without the other.
+                let shared = zip(asked, asked.dropFirst()).contains { a, b in (NSMaxRange(a.range)..<max(NSMaxRange(a.range), b.range.location)).allSatisfy(mark) }
+                if !shared, emphasis(asked) == written {
+                    kept = asked
+                } else if shared || asked.count > 1 {
+                    for s in asked {
+                        guard left >= cost else { if !far(s).contains(true) { kept.append(s) }; continue }
+                        if (!shared || emphasis([s]) == written) && emphasis(kept + [s]) == written { kept.append(s) }
+                    }
+                }
+            } else {
+                kept = asked.filter { !far($0).contains(true) }
+            }
+            out += here.filter { s in !asks(s) || kept.contains { $0.range == s.range } }
+        }
+        return out
+    }
+
+    /// The paths of `asked` whose links undo nothing, for a paragraph whose marks are all the same run of asterisks (`**`), every
+    /// first of two able to open and every second to close. Markdown then pairs them in that order and no other way, whatever else
+    /// they are able to do, so a link is fine where the marks beside it still can what they did. nil: the marks are not so plain.
+    private static func pairedMarks(_ asked: [Spot], in ns: NSString, block: NSRange) -> [Spot]? {
+        let text = ns.substring(with: block), u = Array(text.utf16)
+        guard !u.contains(0x5C), !u.contains(0x3C) else { return nil } // an escape, a tag
+        let code = codeSpans(u).map(\.whole), links = protectedRanges(in: text)
+        enum Side { case space, sign, letter }
+        /// What is beside a mark; `last`: before it, where the parser sees the last code point of a character (an emoji's selector).
+        func side(_ at: Int, last: Bool = false) -> Side {
+            guard at >= 0, at < u.count else { return .space }
+            let scalars = (text as NSString).substring(with: (text as NSString).rangeOfComposedCharacterSequence(at: at)).unicodeScalars
+            guard let c = last ? scalars.last : scalars.first else { return .space }
+            if c.isASCII { return c.properties.isWhitespace ? .space : CharacterSet.alphanumerics.contains(c) ? .letter : .sign }
+            return c.properties.generalCategory == .spaceSeparator ? .space : CharacterSet.punctuationCharacters.contains(c) ? .sign : .letter
+        }
+        func opens(_ before: Side, _ after: Side) -> Bool { after == .letter || after == .sign && before != .letter }
+        var runs: [NSRange] = [], i = 0
+        while i < u.count {
+            if let span = code.first(where: { $0.location == i }) { i = NSMaxRange(span); continue }
+            guard "*_~".utf16.contains(u[i]) else { i += 1; continue }
+            if u[i] == 0x5F, side(i - 1, last: true) == .letter, side(i + 1) == .letter { i += 1; continue } // `a_b` is a word
+            if u[i] == 0x2A, i + 1 < u.count, [0x20, 0x09].contains(u[i + 1]), u[..<i].reversed().prefix(while: { $0 != 0x0A }).allSatisfy({ $0 == 0x20 }) { i += 1; continue } // a bullet
+            guard u[i] == 0x2A, !links.contains(where: { NSLocationInRange(i, $0) }) else { return nil }
+            let start = i
+            while i < u.count, u[i] == 0x2A { i += 1 }
+            runs.append(NSRange(location: start, length: i - start))
+            guard runs[0].length == i - start, i == u.count || !"_~".utf16.contains(u[i]), start == 0 || !"_~".utf16.contains(u[start - 1]) else { return nil }
+        }
+        /// Whether run `n` still does its part, with a link's bracket on the sides given.
+        func works(_ n: Int, before: Side? = nil, after: Side? = nil) -> Bool {
+            let b = before ?? side(runs[n].location - 1, last: true), a = after ?? side(NSMaxRange(runs[n]))
+            return n % 2 == 0 ? opens(b, a) : opens(a, b)
+        }
+        guard runs.count % 2 == 0, runs.indices.allSatisfy({ works($0) }) else { return nil }
+        return asked.filter { s in
+            let start = s.range.location - block.location, end = NSMaxRange(s.range) - block.location
+            return runs.indices.allSatisfy { n in
+                NSMaxRange(runs[n]) == start ? works(n, after: .sign) : runs[n].location == end ? works(n, before: .sign) : true
+            }
+        }
+    }
+
+    /// The lines around `at` that emphasis may go through: up to a blank one, a list's next item, a code block or a formula on each
+    /// side; a table's row by itself. When they weigh more than `limit`, the line alone.
+    private static func paragraph(around at: Int, in ns: NSString, limit: Int, weight: (NSRange) -> Int) -> NSRange {
+        func line(_ at: Int) -> NSRange { ns.lineRange(for: NSRange(location: at, length: 0)) }
+        func words(_ line: NSRange) -> Substring { ns.substring(with: line).drop(while: \.isWhitespace) }
+        /// A numbered item's number.
+        func number(_ words: Substring) -> Substring? {
+            let digits = words.prefix { $0.isASCII && $0.isNumber }, rest = words.dropFirst(digits.count)
+            return !digits.isEmpty && (rest.hasPrefix(". ") || rest.hasPrefix(") ")) ? digits : nil
+        }
+        // Four spaces in, a marker may be more of a paragraph's words, and so may a number but 1 under words that are no item.
+        func item(_ own: NSRange) -> Bool {
+            let whole = ns.substring(with: own), w = whole.drop { $0 == " " }
+            guard whole.count - w.count < 4 else { return false }
+            if ["- ", "* ", "+ "].contains(w.prefix(2)) { return true }
+            guard let n = number(w) else { return false }
+            guard n != "1", own.location > 0 else { return true }
+            let above = line(own.location - 1) // the item before it, or more of that item's words
+            return number(words(above)) != nil || ns.substring(with: above).hasPrefix("  ")
+        }
+        func outside(_ line: NSRange) -> Bool { let w = words(line); return w.isEmpty || ["```", "~~~", "$$", "\\[", "\\]"].contains { w.hasPrefix($0) } }
+        let own = line(at)
+        var first = own, out = own, sum = weight(own) + 50
+        if words(own).hasPrefix("|") { return own }
+        while out.location > 0, !item(first), sum <= limit {
+            first = line(out.location - 1)
+            if outside(first) { break }
+            out = NSUnionRange(first, out)
+            sum += weight(first)
+        }
+        while NSMaxRange(out) < ns.length, sum <= limit {
+            let next = line(NSMaxRange(out))
+            if outside(next) || item(next) { break }
+            out = NSUnionRange(out, next)
+            sum += weight(next)
+        }
+        return sum <= limit ? out : own
+    }
+
+    /// Whether an exclamation mark stands right before `at`: with a link there Markdown would read a picture (`![a.ts](…)`).
+    static func afterBang(_ at: Int, in line: NSString) -> Bool { at > 0 && line.character(at: at - 1) == 0x21 }
 
     /// A line's code spans: a run of backticks to the next run of the same length (the span, and what is in it).
     static func codeSpans(_ u: [UInt16]) -> [(whole: NSRange, inner: NSRange)] {

@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 // What the sidebar's Agents block draws, as Forward to reads it (#28723, lib/sidebar-order.ts): the page's order of its
 // rows and its groups' marks, a folded group's Agents after its drawn rows, and the order kept once the block is gone.
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
+import { SidebarOrderMark, SidebarOrderScope } from "../views/SidebarOrderMark";
+import { sessionRowKey } from "./child-sessions";
 import { dropMark, noteMark, orderedReg, resetSidebarOrder, sidebarAgentsOrder } from "./sidebar-order";
+import type { Session } from "./types";
 
 afterEach(() => {
   resetSidebarOrder();
@@ -55,6 +60,29 @@ describe("the sidebar's Agents order", () => {
       { title: "Mac", keys: ["m/c", "m/a", "m/b"] },
       { title: "Box", keys: ["b/x"] },
     ]);
+  });
+
+  it("keeps the drawn order for slash-containing ids through SidebarOrderMark and orderedReg", async () => {
+    const first = { machine_id: "m/a", session_id: "s" } as Session;
+    const second = { machine_id: "m", session_id: "a/s" } as Session;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        createElement(SidebarOrderScope.Provider, { value: true },
+          createElement(SidebarOrderMark, { title: "Mac", sessions: [first, second] }),
+          createElement("a", { ref: reg(sessionRowKey("m", "a/s")) }),
+          createElement("a", { ref: reg(sessionRowKey("m/a", "s")) }),
+        ),
+      );
+    });
+    expect(sidebarAgentsOrder()).toEqual([{
+      title: "Mac",
+      keys: [sessionRowKey("m", "a/s", ""), sessionRowKey("m/a", "s", "")],
+    }]);
+    act(() => root.unmount());
+    host.remove();
   });
 
   it("keeps the order it had when the block goes, until it is drawn again", () => {

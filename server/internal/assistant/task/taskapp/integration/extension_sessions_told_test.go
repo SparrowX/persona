@@ -217,6 +217,7 @@ func TestATodoGoesByWhatItsSpaceKeepsFromExtensions(t *testing.T) {
 		mustSeedSetting(t, err)
 	})
 	hub.setSessions("box", proto.Session{SessionID: "worker", MachineID: "box", Cwd: "/code/app", Status: proto.StatusIdle, State: proto.StateIdle, Agent: "claude"})
+	svc.FleetUp(t.Context()) // what the hub's connection runs: each computer's list goes out once, with what may be named
 	edit := func(slug string, change map[string]any) {
 		t.Helper()
 		_, raw := resumeHTTPJSON(t, svc, http.MethodGet, "/api/v1/assistant/tracks", nil)
@@ -277,6 +278,7 @@ func TestATodoIsTakenBackWithTheAgentThatFollowsItUp(t *testing.T) {
 		return s
 	}
 	hub.setSessions("box", row("worker", "/code/app"), row("leader", "/code/app"))
+	svc.FleetUp(t.Context()) // what the hub's connection runs: each computer's list goes out once, with what may be named
 	owner := func(what, method, path string, body any) {
 		t.Helper()
 		if code, raw := resumeHTTPJSON(t, svc, method, path, body); code != http.StatusOK {
@@ -346,9 +348,12 @@ func TestFleetUpSeedsTodoLinksBeforeFirstSessionListPublish(t *testing.T) {
 		_, err := database.LinkTodoAgent(t.Context(), openTodo, "box", "worker-open", "Open run", "/code/app", "claude", "", now.Add(-time.Hour))
 		mustSeedSetting(t, err)
 		mustSeedSetting(t, database.CreateTodo(t.Context(), db.TodoRow{
-			ID: closedTodo, Title: "Closed task", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: doneAt, DoneAt: &doneAt, ItemType: db.ItemTypeTask,
+			ID: closedTodo, Title: "Closed task", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour), ItemType: db.ItemTypeTask,
 		}))
 		_, err = database.LinkTodoAgent(t.Context(), closedTodo, "box", "worker-closed", "Closed run", "/code/app", "claude", "", now.Add(-2*time.Hour))
+		mustSeedSetting(t, err)
+		done := true // closed after its run, as a task is: a closed one takes no agent
+		_, err = database.UpdateTodo(t.Context(), closedTodo, nil, nil, &done, doneAt)
 		mustSeedSetting(t, err)
 	})
 	hub.setSessions("box",

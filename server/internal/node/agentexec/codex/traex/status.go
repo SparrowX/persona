@@ -1,8 +1,10 @@
 package traex
 
 import (
+	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -10,10 +12,30 @@ import (
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
-// NativeStatus maps a host agent's native status onto the Persona status set,
+// paneEnvRes caches compiled pane-environment regexes per variable name.
+var paneEnvRes sync.Map // name -> *regexp.Regexp
+
+// PaneEnvRe returns the cached regex finding a host's pane variable (host.PaneEnv)
+// in a process's environment, NUL- (Linux) or space-separated (ps -E).
+func PaneEnvRe(name string) *regexp.Regexp {
+	if re, ok := paneEnvRes.Load(name); ok {
+		return re.(*regexp.Regexp)
+	}
+	re, _ := paneEnvRes.LoadOrStore(name, regexp.MustCompile(`(?:^|[\x00\s])`+regexp.QuoteMeta(name)+`=([^\x00\s]+)`))
+	return re.(*regexp.Regexp)
+}
+
+// TitleWorking reports whether a terminal title carries a leading Braille
+// spinner rune indicating an active turn.
+func TitleWorking(rawTitle string) bool {
+	r := []rune(strings.TrimSpace(rawTitle))
+	return len(r) > 0 && r[0] >= 0x2800 && r[0] <= 0x28FF
+}
+
+// nativeStatus maps a host agent's native status onto the Persona status set,
 // hiding the synthetic Idle a classic Herdr pane reports before a session exists.
-// resumeSource is the node's custom-resume source marker.
-func NativeStatus(a host.Agent, resumeSource string) string {
+// customResumeSource is the node's custom-resume source marker.
+func nativeStatus(a host.Agent, customResumeSource string) string {
 	switch a.AgentStatus {
 	case proto.StatusWorking, proto.StatusDone, proto.StatusBlocked:
 		return a.AgentStatus
@@ -21,7 +43,7 @@ func NativeStatus(a host.Agent, resumeSource string) string {
 		if host.ParsePane(a.PaneID).Kind != host.Herdr {
 			return a.AgentStatus
 		}
-		if a.AgentSession != nil && a.SessionID() != "" && a.AgentSession.Source != resumeSource {
+		if a.AgentSession != nil && a.SessionID() != "" && a.AgentSession.Source != customResumeSource {
 			return a.AgentStatus
 		}
 		return ""
@@ -30,13 +52,13 @@ func NativeStatus(a host.Agent, resumeSource string) string {
 	}
 }
 
-// AppliedStatus keeps a real foreground Idle from a distinct native reporter;
-// otherwise it falls back to NativeStatus.
-func AppliedStatus(a host.Agent, source, foregroundSource, resumeSource string) string {
-	if source == foregroundSource && a.AgentStatus == proto.StatusIdle && a.AgentSession != nil && a.AgentSession.Source != "" && a.AgentSession.Source != resumeSource {
+// appliedStatus keeps a real foreground Idle from a distinct native reporter;
+// otherwise it falls back to nativeStatus.
+func appliedStatus(a host.Agent, source, fgSource, customResumeSource string) string {
+	if source == fgSource && a.AgentStatus == proto.StatusIdle && a.AgentSession != nil && a.AgentSession.Source != "" && a.AgentSession.Source != customResumeSource {
 		return proto.StatusIdle
 	}
-	return NativeStatus(a, resumeSource)
+	return nativeStatus(a, customResumeSource)
 }
 
 var workedForRE = lazyre.New(`^\s*(?:─{2,}\s*)?Worked for \d`)
@@ -82,10 +104,10 @@ func lineage(pid int, parent func(int) (int, error)) []int {
 	return out
 }
 
-// PaneThread selects the owner thread for a pane: the preferred id wins when
+// paneThread selects the owner thread for a pane: the preferred id wins when
 // present; otherwise the root-most owner's first thread, with an empty result
 // when the process tree is incomplete and there are multiple roots.
-func PaneThread(owners map[int][]string, preferred string, parent func(int) (int, error)) string {
+func paneThread(owners map[int][]string, preferred string, parent func(int) (int, error)) string {
 	pids := make([]int, 0, len(owners))
 	for pid := range owners {
 		pids = append(pids, pid)

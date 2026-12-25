@@ -7,23 +7,23 @@ import (
 	"time"
 )
 
-// UUIDHex is a random RFC 4122 v4 id with dashes removed.
-func UUIDHex() string { return strings.ReplaceAll(MsgID(), "-", "") }
+// uuidHex is a random RFC 4122 v4 id with dashes removed.
+func uuidHex() string { return strings.ReplaceAll(msgID(), "-", "") }
 
 // BeginCompaction records the start for id, replacing an older report of that
 // session and expiring abandoned ones.
 func (r *PluginRegistry) BeginCompaction(id string, c PluginCompaction, now time.Time) {
 	r.Mu.Lock()
 	defer r.Mu.Unlock()
-	if r.Compactions == nil {
-		r.Compactions = map[string]PluginCompaction{}
+	if r.compactions == nil {
+		r.compactions = map[string]PluginCompaction{}
 	}
-	for other, old := range r.Compactions {
+	for other, old := range r.compactions {
 		if now.Sub(old.Started) >= PluginCompactionTTL {
-			delete(r.Compactions, other)
+			delete(r.compactions, other)
 		}
 	}
-	r.Compactions[id] = c
+	r.compactions[id] = c
 }
 
 // EndCompaction ends id's report when it belongs to pid; an older process
@@ -31,8 +31,8 @@ func (r *PluginRegistry) BeginCompaction(id string, c PluginCompaction, now time
 func (r *PluginRegistry) EndCompaction(id string, pid int) {
 	r.Mu.Lock()
 	defer r.Mu.Unlock()
-	if c, ok := r.Compactions[id]; ok && c.Pid == pid {
-		delete(r.Compactions, id)
+	if c, ok := r.compactions[id]; ok && c.Pid == pid {
+		delete(r.compactions, id)
 	}
 }
 
@@ -41,7 +41,7 @@ func (r *PluginRegistry) EndCompaction(id string, pid int) {
 func (r *PluginRegistry) Compaction(id string) (PluginCompaction, bool) {
 	r.Mu.Lock()
 	defer r.Mu.Unlock()
-	c, ok := r.Compactions[id]
+	c, ok := r.compactions[id]
 	return c, ok
 }
 
@@ -53,19 +53,19 @@ func (r *PluginRegistry) NotePersonaHook(sessionID string, pid int, now time.Tim
 		return
 	}
 	r.Mu.Lock()
-	if r.PersonaHooks == nil {
-		r.PersonaHooks = map[string]PluginPersonaHook{}
+	if r.personaHooks == nil {
+		r.personaHooks = map[string]pluginPersonaHook{}
 	}
-	for sid, rec := range r.PersonaHooks {
-		if now.Sub(rec.At) > PluginPersonaHookTTL {
-			delete(r.PersonaHooks, sid)
+	for sid, rec := range r.personaHooks {
+		if now.Sub(rec.At) > pluginPersonaHookTTL {
+			delete(r.personaHooks, sid)
 		}
 	}
-	prev := r.PersonaHooks[sessionID]
+	prev := r.personaHooks[sessionID]
 	if pid <= 0 {
 		pid = prev.Pid
 	}
-	r.PersonaHooks[sessionID] = PluginPersonaHook{Pid: pid, At: now}
+	r.personaHooks[sessionID] = pluginPersonaHook{Pid: pid, At: now}
 	if s := r.Sessions[sessionID]; s != nil && s.PermAuthorized && (pid <= 0 || s.Pid == pid) {
 		s.PermAuthorized = false
 		if s.Poll != nil {
@@ -83,8 +83,8 @@ func (r *PluginRegistry) NotePersonaHook(sessionID string, pid int, now time.Tim
 func (r *PluginRegistry) HasPersonaHook(sessionID string, pid int, now time.Time) bool {
 	r.Mu.Lock()
 	defer r.Mu.Unlock()
-	rec, ok := r.PersonaHooks[sessionID]
-	if !ok || now.Sub(rec.At) > PluginPersonaHookTTL {
+	rec, ok := r.personaHooks[sessionID]
+	if !ok || now.Sub(rec.At) > pluginPersonaHookTTL {
 		return false
 	}
 	return rec.Pid == 0 || pid == 0 || rec.Pid == pid
@@ -104,7 +104,7 @@ func (r *PluginRegistry) Polled(id string, pid int, version, engine string, caps
 		}
 	}
 	for qid, q := range r.Queued {
-		if now.Sub(q.At) > PluginQueuedTTL {
+		if now.Sub(q.At) > pluginQueuedTTL {
 			delete(r.Queued, qid)
 		}
 	}
@@ -240,7 +240,7 @@ func (r *PluginRegistry) QueueSettings(id, model, effort string) {
 	now := time.Now()
 	var prev PluginSettings
 	if q, ok := r.Queued[id]; ok {
-		if now.Sub(q.At) > PluginQueuedTTL {
+		if now.Sub(q.At) > pluginQueuedTTL {
 			delete(r.Queued, id)
 		} else {
 			prev = q.Settings
@@ -252,7 +252,7 @@ func (r *PluginRegistry) QueueSettings(id, model, effort string) {
 	if effort == "" {
 		effort = prev.Effort
 	}
-	upd := PluginSettings{ID: UUIDHex(), Model: model, Effort: effort}
+	upd := PluginSettings{ID: uuidHex(), Model: model, Effort: effort}
 	if s := r.Sessions[id]; s != nil && s.Caps.Settings && s.Poll != nil {
 		s.Poll <- PluginDelivery{Messages: []PluginMessage{}, Settings: &upd}
 		s.Poll, s.Done = nil, nil
@@ -275,11 +275,11 @@ func (r *PluginRegistry) MoveQueuedSettings(oldID, newID string) {
 	}
 	delete(r.Queued, oldID)
 	now := time.Now()
-	if now.Sub(q.At) > PluginQueuedTTL {
+	if now.Sub(q.At) > pluginQueuedTTL {
 		return
 	}
 	if dst, hasDst := r.Queued[newID]; hasDst {
-		if now.Sub(dst.At) > PluginQueuedTTL {
+		if now.Sub(dst.At) > pluginQueuedTTL {
 			delete(r.Queued, newID)
 		} else {
 			merged := q.Settings
@@ -300,14 +300,14 @@ func (r *PluginRegistry) MoveQueuedSettings(oldID, newID string) {
 					merged.Effort = dst.Settings.Effort
 				}
 			}
-			merged.ID = UUIDHex()
+			merged.ID = uuidHex()
 			q = pluginQueuedSettings{Settings: merged, At: at}
 		}
 	}
 	if s := r.Sessions[newID]; s != nil && s.Caps.Settings && s.Poll != nil {
 		upd := q.Settings
 		if upd.ID == "" {
-			upd.ID = UUIDHex()
+			upd.ID = uuidHex()
 		}
 		s.Poll <- PluginDelivery{Messages: []PluginMessage{}, Settings: &upd}
 		s.Poll, s.Done = nil, nil
@@ -404,68 +404,3 @@ func (r *PluginRegistry) Status(live map[string]int) []PluginStatus {
 	sort.Slice(out, func(i, j int) bool { return out[i].SessionID < out[j].SessionID })
 	return out
 }
-
-// SetEffortSeenForTest rewrites a session's effort timestamp under the lock;
-// the node white-box tests age an observation past the stale window.
-func (r *PluginRegistry) SetEffortSeenForTest(id string, at time.Time) {
-	r.Mu.Lock()
-	defer r.Mu.Unlock()
-	if s := r.Sessions[id]; s != nil {
-		s.EffortSeen = at
-	}
-}
-
-// SetSeenForTest rewrites a session's last-seen time under the lock.
-func (r *PluginRegistry) SetSeenForTest(id string, at time.Time) {
-	r.Mu.Lock()
-	defer r.Mu.Unlock()
-	if s := r.Sessions[id]; s != nil {
-		s.Seen = at
-	}
-}
-
-// ClearPollForTest clears a session's waiting poll under the lock.
-func (r *PluginRegistry) ClearPollForTest(id string) {
-	r.Mu.Lock()
-	defer r.Mu.Unlock()
-	if s := r.Sessions[id]; s != nil {
-		s.Poll = nil
-	}
-}
-
-// SeedSessionForTest installs a session row for white-box tests.
-func (r *PluginRegistry) SeedSessionForTest(id string, pid int) *PluginSession {
-	r.Mu.Lock()
-	defer r.Mu.Unlock()
-	if r.Sessions == nil {
-		r.Sessions = map[string]*PluginSession{}
-	}
-	s := &PluginSession{Pid: pid, Acks: map[string]chan PluginAck{}}
-	r.Sessions[id] = s
-	return s
-}
-
-// QueuedSettingsForTest returns the queued settings under the lock.
-func (r *PluginRegistry) QueuedSettingsForTest(id string) (PluginSettings, bool) {
-	r.Mu.Lock()
-	defer r.Mu.Unlock()
-	q, ok := r.Queued[id]
-	return q.Settings, ok
-}
-
-// HasQueuedForTest reports whether id has queued settings.
-func (r *PluginRegistry) HasQueuedForTest(id string) bool {
-	r.Mu.Lock()
-	defer r.Mu.Unlock()
-	_, ok := r.Queued[id]
-	return ok
-}
-
-// LockForTest locks the registry mutex for direct white-box field access.
-func (r *PluginRegistry) LockForTest() { r.Mu.Lock() }
-
-// UnlockForTest unlocks the registry mutex.
-func (r *PluginRegistry) UnlockForTest() { r.Mu.Unlock() }
-
-// SessionsForTest exposes the session map for white-box tests.
-func (r *PluginRegistry) SessionsForTest() map[string]*PluginSession { return r.Sessions }

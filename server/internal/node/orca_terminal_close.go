@@ -317,10 +317,6 @@ func orcaRootShell(procs map[int]proc, root int) int {
 	return orca.RootShell(hostProcs(procs), root)
 }
 
-func orcaCloseProcessTree(procs map[int]proc, shell, agent int) bool {
-	return orca.CloseProcessTree(hostProcs(procs), shell, agent)
-}
-
 // hostProcs projects the node process table onto the execution-domain hostproc value.
 func hostProcs(procs map[int]proc) map[int]hostproc.Proc {
 	out := make(map[int]hostproc.Proc, len(procs))

@@ -1,0 +1,2 @@
+{"scenario":"lock_once","seq":0,"actions":[],"state":{"gate":"open","holder":0}}
+{"scenario":"lock_once","seq":1,"actions":["Acquire"],"state":{"gate":"locked","holder":1}}

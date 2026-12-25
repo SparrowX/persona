@@ -290,7 +290,7 @@ func cmpOr(values ...string) string {
 // honor. It returns "" when the selection is allowed, otherwise the refusal
 // code and message. The classification is the verified resume protocol: the
 // transcript is imported by id and no native environment selector exists.
-func DesktopNewProjectSelectionIssue(projectID string) (code, message string) {
+func desktopNewProjectSelectionIssue(projectID string) (code, message string) {
 	if projectID == "" || strings.HasPrefix(projectID, "claude-project:") {
 		return "", ""
 	}
@@ -305,8 +305,8 @@ func DesktopNewProjectSelectionIssue(projectID string) (code, message string) {
 
 // CheckProject verifies a session directory is inside the selected directory
 // project. It returns the refusal code/message when not.
-func DesktopNewCheckProject(projectID, cwd, home string, resolveReal func(string) string) (code, message string, bad bool) {
-	if code, message = DesktopNewProjectSelectionIssue(projectID); code != "" {
+func desktopNewCheckProject(projectID, cwd, home string, resolveReal func(string) string) (code, message string, bad bool) {
+	if code, message = desktopNewProjectSelectionIssue(projectID); code != "" {
 		return code, message, true
 	}
 	if projectID == "" {
@@ -417,7 +417,7 @@ func DesktopNewScratchDir(home string, about map[string]ClaudeDesktopAbout) stri
 // AwaitIndex polls has until it reports true or the timeout/ctx expires. The
 // ordering matches the node original: check once, check the deadline, then
 // wait one poll interval. It is clock-injectable for deterministic tests.
-func DesktopNewAwaitIndex(ctx context.Context, timeout, interval time.Duration, clock DesktopClock, has func() bool) bool {
+func desktopNewAwaitIndex(ctx context.Context, timeout, interval time.Duration, clock DesktopClock, has func() bool) bool {
 	deadline := clock.Now().Add(timeout)
 	for {
 		if has() {
@@ -441,15 +441,15 @@ func (f *DesktopNewFlow) PlanReady(id string) bool {
 		return true
 	}
 	for _, c := range f.port.LiveClaudes() {
-		if (id == "" || id == c.SessionID()) && DesktopEntrypoint(c.Entrypoint()) && f.port.PermissionsCapable(c.SessionID(), c.PID()) {
+		if (id == "" || id == c.SessionID()) && desktopEntrypoint(c.Entrypoint()) && f.port.PermissionsCapable(c.SessionID(), c.PID()) {
 			return true
 		}
 	}
 	return false
 }
 
-// DesktopEntrypoint reports whether an entrypoint is the Claude desktop app.
-func DesktopEntrypoint(entrypoint string) bool {
+// desktopEntrypoint reports whether an entrypoint is the Claude desktop app.
+func desktopEntrypoint(entrypoint string) bool {
 	return strings.HasPrefix(entrypoint, "claude-desktop")
 }
 
@@ -458,7 +458,7 @@ func (f *DesktopNewFlow) NewSession(ctx context.Context, p DesktopNewRequest) (*
 	if f.port.Scoped() {
 		return nil, f.port.Refusal("desktop_scope_unavailable", "Desktop sessions are unavailable in a scoped node.")
 	}
-	if code, message, bad := DesktopNewCheckProject(p.ProjectID(), p.Cwd(), f.port.Home(), f.port.RealPath); bad {
+	if code, message, bad := desktopNewCheckProject(p.ProjectID(), p.Cwd(), f.port.Home(), f.port.RealPath); bad {
 		return nil, f.port.Refusal(code, message)
 	}
 	if !DesktopNewKeepsSessions(f.port.OpensEnabled(), f.port.Dirs(f.port.Home())) {
@@ -486,7 +486,7 @@ func (f *DesktopNewFlow) NewSession(ctx context.Context, p DesktopNewRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	id, title := f.port.NewID(), PlaceholderTitle(dir)
+	id, title := f.port.NewID(), placeholderTitle(dir)
 	s := &proto.Session{SessionID: id, Cwd: dir, Title: title, Agent: "claude", Status: proto.StatusIdle,
 		Model: model, Effort: p.Effort(), StartedByPersona: true, SourceKind: proto.SourceClaudeDesktop,
 		Capabilities: f.port.Capabilities(f.port.OpensEnabled()), UpdatedAt: f.clock.Now().UTC()}
@@ -573,7 +573,7 @@ func (f *DesktopNewFlow) EnsureImport(ctx context.Context, id string) error {
 
 // AwaitImport waits for the app's index to list session id.
 func (f *DesktopNewFlow) AwaitImport(ctx context.Context, id string) bool {
-	return DesktopNewAwaitIndex(ctx, f.port.ImportTimeout(), desktopImportPoll, f.clock, func() bool {
+	return desktopNewAwaitIndex(ctx, f.port.ImportTimeout(), desktopImportPoll, f.clock, func() bool {
 		return f.port.Index().About[id].Local != ""
 	})
 }
@@ -584,7 +584,7 @@ func (f *DesktopNewFlow) ResumeSession(ctx context.Context, p DesktopNewRequest)
 	if f.port.Scoped() || !f.port.ValidID(p.Resume()) {
 		return nil, f.port.Refusal("desktop_scope_unavailable", "This node cannot resume the desktop session.")
 	}
-	if code, message := DesktopNewProjectSelectionIssue(p.ProjectID()); code != "" {
+	if code, message := desktopNewProjectSelectionIssue(p.ProjectID()); code != "" {
 		return nil, f.port.Refusal(code, message)
 	}
 	if p.PermissionMode() == "plan" && !f.PlanReady(p.Resume()) {
@@ -608,7 +608,7 @@ func (f *DesktopNewFlow) ResumeSession(ctx context.Context, p DesktopNewRequest)
 	s := &proto.Session{SessionID: p.Resume(), Cwd: cmpOr(about.Cwd, state.Cwd()), Title: about.Title, Agent: "claude",
 		Status: proto.StatusIdle, Model: model, Effort: p.Effort(), StartedByPersona: known, SourceKind: proto.SourceClaudeDesktop,
 		Capabilities: f.port.Capabilities(f.port.OpensEnabled()), UpdatedAt: f.clock.Now().UTC()}
-	if code, message, bad := DesktopNewCheckProject(p.ProjectID(), s.Cwd, f.port.Home(), f.port.RealPath); bad {
+	if code, message, bad := desktopNewCheckProject(p.ProjectID(), s.Cwd, f.port.Home(), f.port.RealPath); bad {
 		return nil, f.port.Refusal(code, message)
 	}
 	if known && state.Launcher() == DesktopLauncherName && about.Local == "" {

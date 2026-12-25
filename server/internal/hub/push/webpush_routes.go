@@ -322,12 +322,16 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any, limit int64) 
 }
 
 // writeBodyErr mirrors the hub root: an over-limit body gets the TooLarge code; any other decode error is a plain
-// 400 carrying the decode error.
-func writeBodyErr(w http.ResponseWriter, err error) {
+// 400 carrying bad (the caller's own message, or err when omitted).
+func writeBodyErr(w http.ResponseWriter, err error, bad ...error) {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		writeErrCode(w, http.StatusRequestEntityTooLarge, proto.CodeTooLarge,
 			fmt.Errorf("request body is larger than %d bytes", tooLarge.Limit))
+		return
+	}
+	if len(bad) > 0 && bad[0] != nil {
+		writeErr(w, http.StatusBadRequest, bad[0])
 		return
 	}
 	writeErr(w, http.StatusBadRequest, err)

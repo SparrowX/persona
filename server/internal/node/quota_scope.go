@@ -3,7 +3,6 @@ package node
 import (
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -45,17 +44,7 @@ func (n *Node) withRuntimeQuotaScopes(list []proto.Launcher) []proto.Launcher {
 // Fill only configuration known to select a profile. A dynamic shell wrapper
 // stays on the older launcher-scoped path until it can identify its profile.
 func launcherQuotaScopes(list []proto.Launcher) []proto.Launcher {
-	list = slices.Clone(list)
-	for i := range list {
-		l := &list[i]
-		if l.QuotaScope != "" {
-			continue
-		}
-		if l.Agent == "" && l.BaseURL == "" {
-			l.QuotaScope = quotaProfileScope("claude", l.ConfigDir)
-		}
-	}
-	return list
+	return usagequota.LauncherQuotaScopes(list, realPath)
 }
 
 func (n *Node) setTerminalQuotaScope(s *proto.Session) {

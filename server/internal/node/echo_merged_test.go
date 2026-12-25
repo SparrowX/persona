@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/channel"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -17,7 +18,7 @@ import (
 func mergedMessageBlocks(text string, images int, midTurn bool) []map[string]any {
 	blocks := []map[string]any{{"type": "text", "text": "<persona-context>\nLive snapshot (as of this message):\n- Time: 2026-01-01 Thu 09:00\n</persona-context>"}}
 	if midTurn {
-		blocks = append(blocks, interjectNote(false))
+		blocks = append(blocks, nodeassistant.InterjectNote(false))
 	}
 	for range images {
 		blocks = append(blocks, map[string]any{"type": "image", "source": map[string]string{"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}})

@@ -14,6 +14,6 @@
   "completed_steps_other": "{count} 个已完成步骤",
   "attention_items_one": "{count} 项待处理",
   "attention_items_other": "{count} 项待处理",
-  "toggle_workers": "展开或收起 {count} 项并行工作",
+  "toggle_workers_other": "展开或收起 {count} 项并行工作",
   "workers": "并行工作"
 }

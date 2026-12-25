@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -332,7 +333,7 @@ func (n *Node) ternClaudeStatusIn(id, pane string, hasFile bool, pass *codexList
 	if !ok || f.SessionID != id {
 		return ""
 	}
-	s := claudeBgStatus[f.Status]
+	s := claude.MapBgStatus(f.Status)
 	if s == proto.StatusIdle && hasFile {
 		return proto.StatusDone
 	}

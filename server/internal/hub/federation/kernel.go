@@ -112,13 +112,13 @@ type Principal = principal
 // are no value copies and no refresh step: reassigned map headers/channels/
 // scalars stay visible because the pointer targets the meshState field itself.
 type mesh struct {
-	Mu      *sync.Mutex
-	GroupMu *sync.Mutex
+	Mu *sync.Mutex
 
 	Running *bool
 	Ctx     *context.Context
 	Epoch   *int64
-	// Group is the committed center/term value, read under Mu by the admin peer list.
+	// Group is the committed center/term value, written under peer.groupMu -> Mu
+	// and read under Mu.
 	Group *Group
 
 	CommittedPeers *map[string]string
@@ -132,7 +132,6 @@ type mesh struct {
 	SeenWake       *chan struct{}
 	SeenPending    *map[string]db.Peer
 	Dirty          *bool
-	PendingLocal   *Group
 	DialErr        *map[string]DialState
 	Ping           *[2]time.Duration
 	Proxied        *map[*context.CancelFunc]struct{}

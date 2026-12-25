@@ -14,6 +14,8 @@
 // (#5193), ① also offers "Paste a configuration" (ProviderPaste: a draft fills in this form, or opens a stored provider
 // on the same address with its models or key) and lists the rc-file aliases found on the computers, each opening the
 // import for itself. Opened from a provider import link (#5420), Add starts on that paste view with the link in it.
+// "This computer's CLI" is one step of its own (ProviderLocal.tsx, lib/local-launcher.ts): picked on ①, opened on a
+// launcher found on a computer (`register`), or editing a registration.
 import { ClaudeAPIWarning, useClaudeAPIWarning } from "./ClaudeAPIWarning";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, enc, errorText } from "../../lib/api";
@@ -90,12 +92,15 @@ import { Segmented } from "../assistant/parts";
 import { InstallClaudeHelp } from "../assistant/ReadinessHelp";
 import { Pill, Switch } from "./SettingsParts";
 import { AUTO_TEST_MS, BusyLine, CheckMark, Disclosure, FIELD, INPUT, KeyField, Labelled, LineAction, SecretField, SMALL, TextField } from "./ProviderFields";
+import { localBody, localFormFromLauncher, localFormFromView, localProblem, newLocalForm, type LocalForm, type RegisterFrom } from "../../lib/local-launcher";
+import { ProviderLocal } from "./ProviderLocal";
 import { ProviderPaste } from "./ProviderPaste";
 import { ProviderScope } from "./ProviderScope";
 import { t } from "../../i18n";
 
-type Step = "pick" | "key" | "done" | "connect" | "models" | "devices";
+type Step = "pick" | "key" | "done" | "connect" | "models" | "devices" | "local";
 const CUSTOM = "custom";
+const LOCAL = "local-cli";
 const NO_PRESET_FORM: PresetForm = { name: "", display_name: "", api_key: "", model: "" };
 /** The hub's hello feature for built-in presets, a name it makes up and assign (docs/integrations/launchers.md "Built-in presets"). */
 const BUILTIN_PRESETS_FEATURE = "builtin_presets";
@@ -111,6 +116,7 @@ const stepTitle = (s: Step) =>
     connect: t("settings-providerwizard.step_connect"),
     models: t("settings-providerwizard.step_models"),
     devices: t("settings-providerwizard.step_devices"),
+    local: t("settings-providerlocal.title"),
   })[s];
 
 /** The address field's hint: what the base is, and whether its /v1 stays. A Messages base reaches Claude Code (or
@@ -203,7 +209,7 @@ type KeyTest = { running: true } | { running: false; result: TestResult };
  *  (which goes on to test), `seq` the request it answers. */
 type Found = { n: number; error?: string; check: boolean; seq: number };
 
-export function ProviderWizard({ existing, onClose, onSaved, draft = null, link = null, found: aliases = [], onImportAlias, onEditWith }: {
+export function ProviderWizard({ existing, onClose, onSaved, draft = null, link = null, found: aliases = [], register = null, onImportAlias, onEditWith }: {
   existing: ProviderView | "new" | null;
   onClose: () => void;
   onSaved: () => void;
@@ -213,6 +219,8 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
   link?: string | null;
   /** The rc-file aliases ① lists under "Found on your computers". */
   found?: FoundAlias[];
+  /** A launcher found on the computers to register as their own CLI: Add opens on that form. */
+  register?: RegisterFrom | null;
   /** One of `found` picked: the wizard closes and the import opens for it. */
   onImportAlias?: (alias: FoundAlias) => void;
   /** A paste goes on with a stored provider: the wizard opens it with `draft`. */
@@ -287,7 +295,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
   const works = claudeWorks(readiness);
   const assign = assignSet ?? assignByDefault(works, keyTest && !keyTest.running ? keyTest.result : null);
   const preset = presets?.find((p) => p.id === choice);
-  const apiRisk = useClaudeAPIWarning(existing !== null ? { name: old?.name, base_url: step === "key" ? preset?.base_url : f.base_url, model: step === "key" ? pf.model || preset?.model : probeModel || f.model, preset: step === "key" ? preset?.id : undefined } : null);
+  const apiRisk = useClaudeAPIWarning(existing !== null && step !== "local" ? { name: old?.name, base_url: step === "key" ? preset?.base_url : f.base_url, model: step === "key" ? pf.model || preset?.model : probeModel || f.model, preset: step === "key" ? preset?.id : undefined } : null);
   // a hub with built-in presets names a provider itself and takes assign; an older one needs the name and knows no assign
   const hubNames = useStore((s) => hubHas(s.features, BUILTIN_PRESETS_FEATURE, true));
   // a hub that makes up a gateway's startup ID too: the ID waits under "More options"; an older one needs it typed
@@ -306,6 +314,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
   const fitAuth = (x: ProviderForm) => (autoAuth ? x : withoutAutoAuth(x));
   const [scope, setScope] = useState<ScopeForm>(() => newScope());
   const [devicesOpen, setDevicesOpen] = useState(false);
+  const [local, setLocal] = useState<LocalForm>(newLocalForm);
 
   // Settings keeps this component mounted when closed. A request belongs to one opening and connection,
   // even if the user later returns to the same provider or restores the same input values.
@@ -347,6 +356,8 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
     // a stored provider opened from a paste: with the models it lacks, at "Choose models", or the pasted key at "Connect"
     setF(old ? (draft ? withEditDraft(formFromView(old), draft) : formFromView(old)) : fitAuth(newForm()));
     setScope(scopeFromView(old) ?? newScope());
+    const from = isNew ? register : null;
+    setLocal(old?.local ? localFormFromView(old) : from ? localFormFromLauncher(from) : newLocalForm());
     setDevicesOpen(false);
     setMore(false);
     // a link opens Add on the paste view, read at once (ProviderPaste)
@@ -354,9 +365,9 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
     setPasting(fromLink);
     setPaste(fromLink ? { ...newPaste(), text: link!, link: true } : newPaste());
     pasteFilled.current = false;
-    setStep(old ? draft?.step ?? "connect" : "pick");
+    setStep(old?.local || from ? "local" : old ? draft?.step ?? "connect" : "pick");
     if (!isNew) return;
-    setChoice("");
+    setChoice(from ? LOCAL : "");
     setPf(NO_PRESET_FORM);
     setAssign(null);
     setKeyTest(null);
@@ -405,10 +416,11 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
   const hasLegacyChat = Object.keys(legacyChatClears(old)).length > 0;
   const canProbe = !problems.reach && !hasLegacyChat && !referencePending(f) && !!f.base_url.trim();
   // a paste goes on like the gateway typed by hand
-  const presetFlow = isNew && choice !== CUSTOM && !pasting;
+  const presetFlow = isNew && choice !== CUSTOM && choice !== LOCAL && !pasting;
+  const localFlow = !!old?.local || (isNew && choice === LOCAL);
   const presetReady = !!preset && (hubNames || !!pf.name.trim()) && !launcherNameProblem(pf.name) && !displayNameProblem(pf.display_name) && !!pf.api_key.trim() && !keyTest?.running;
   const devicesProblem = scopeOn ? scopeProblem(scope) : "";
-  const canSave = !devicesProblem && (step === "key" ? presetReady : !problems.connect && !problems.models && !problems.advanced && (!hasLegacyChat || clearLegacyChat));
+  const canSave = step === "local" ? !localProblem(local, old) : !devicesProblem && (step === "key" ? presetReady : !problems.connect && !problems.models && !problems.advanced && (!hasLegacyChat || clearLegacyChat));
 
   const pick = (id: string) => {
     setError("");
@@ -425,7 +437,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
       setMore(false);
     }
     setChoice(id);
-    setStep(id === CUSTOM ? "connect" : "key");
+    setStep(id === CUSTOM ? "connect" : id === LOCAL ? "local" : "key");
   };
 
   // Continue on a paste: a new provider fills in the gateway's form (its check then runs by itself); a stored one on the
@@ -587,7 +599,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
         setStep("done");
         void readinessChanged();
       } else {
-        const body = { ...providerBody(f, old, clearLegacyChat), ...(scopeOn ? scopeBody(scope, old, machines) : {}) };
+        const body: Record<string, unknown> = step === "local" ? localBody(local, old) : { ...providerBody(f, old, clearLegacyChat), ...(scopeOn ? scopeBody(scope, old, machines) : {}) };
         // both answer {launcher}: a new one's startup ID and display name may be the hub's (#5029)
         const r = await api<AddResult>(isNew ? "/launchers" : `/launchers/${enc(String(body.name))}`, { method: isNew ? "POST" : "PUT", json: body });
         const name = providerTitle(r?.launcher ?? { name: String(body.name), display_name: String(body.display_name) });
@@ -617,7 +629,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
   };
 
   const devices: Step[] = scopeOn ? ["devices"] : [];
-  const steps: Step[] = !isNew ? ["connect", "models", ...devices] : presetFlow ? ["pick", "key", "done"] : ["pick", "connect", "models", ...devices];
+  const steps: Step[] = localFlow ? (isNew && !register ? ["pick", "local"] : ["local"]) : !isNew ? ["connect", "models", ...devices] : presetFlow ? ["pick", "key", "done"] : ["pick", "connect", "models", ...devices];
   const at = steps.indexOf(step);
   const stepProblem = step === "connect" ? problems.connect : step === "models" ? problems.models || problems.advanced : step === "devices" ? devicesProblem : "";
   const next = () => {
@@ -668,7 +680,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
       open={existing !== null}
       onClose={() => busy || onClose()}
       width={580}
-      title={isNew ? t("settings-providerwizard.title_new") : t("settings-providerwizard.title_edit", { name: old ? providerTitle(old) : "" })}
+      title={isNew ? (register ? t("settings-providerlocal.register_title", { name: register.name }) : t("settings-providerwizard.title_new")) : t("settings-providerwizard.title_edit", { name: old ? providerTitle(old) : "" })}
       footer={
         done ? (
           <>
@@ -708,7 +720,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
                 {t("settings-providerwizard.next")}
               </Button>
             )}
-            {(step === "key" || step === "models" || step === "devices" || !isNew) && step !== "pick" && (
+            {(step === "key" || step === "models" || step === "devices" || step === "local" || !isNew) && step !== "pick" && (
               // one primary per step: once models were found, choosing them (Next) comes before saving
               <Button tone={step === "connect" && foundModels ? "secondary" : "primary"} busy={busy} disabled={!canSave} onClick={() => void save()}>
                 {t("common.save")}
@@ -723,12 +735,12 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
         className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault();
-          if (step === "key" || step === "models" || step === "devices") void save();
+          if (step === "key" || step === "models" || step === "devices" || step === "local") void save();
           else if (step === "connect") next();
         }}
       >
         <ClaudeAPIWarning warning={apiRisk.warning} />
-        <ol aria-label={t("settings-providerwizard.steps")} className="flex items-center gap-2">
+        {steps.length > 1 && <ol aria-label={t("settings-providerwizard.steps")} className="flex items-center gap-2">
           {steps.map((s, i) => (
             <li key={s} className="flex min-w-0 items-center gap-2">
               {i > 0 && <span aria-hidden className="h-px w-4 shrink-0 bg-line-strong sm:w-8" />}
@@ -746,7 +758,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
               </button>
             </li>
           ))}
-        </ol>
+        </ol>}
 
         {hasLegacyChat && <label className="flex items-start gap-2 rounded-card bg-inset p-3 text-meta leading-relaxed text-ink-2">
           <input type="checkbox" className="mt-0.5 shrink-0 accent-[var(--accent)]" checked={clearLegacyChat} onChange={(e) => setClearLegacyChat(e.target.checked)} />
@@ -754,7 +766,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
         </label>}
 
         {step === "pick" && (pasting ? <ProviderPaste paste={paste} setPaste={setPaste} /> : (
-          <PickStep presets={presets} error={presetsError} choice={choice} onPick={pick}
+          <PickStep presets={presets} error={presetsError} choice={choice} onPick={pick} local={scopeOn}
             onPaste={canPaste ? () => (setError(""), setPasting(true)) : undefined} found={canPaste ? aliases : []} onFound={(a) => onImportAlias?.(a)} />
         ))}
 
@@ -769,6 +781,8 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
         )}
 
         {step === "done" && added && <DoneStep added={added} readiness={readiness} />}
+
+        {step === "local" && <ProviderLocal form={local} setForm={setLocal} old={old} from={register} />}
 
         {step === "connect" && (
           <div className="flex flex-col gap-3">
@@ -927,11 +941,13 @@ function PickRow({ icon, title, mono, detail, meta, badge, current, onClick }: {
 /** ①: the hub's providers in its order, the gateway typed by hand last. Picking one goes on. A built-in one says who
  *  it is for, not its address (that is on ②); an extension's says its kind and host. On a hub that reads pasted
  *  settings (`onPaste`), "Paste a configuration" after them, then the aliases found on the computers, when there are any. */
-function PickStep({ presets, error, choice, onPick, onPaste, found, onFound }: {
+function PickStep({ presets, error, choice, onPick, local, onPaste, found, onFound }: {
   presets: LauncherPreset[] | null;
   error: string;
   choice: string;
   onPick: (id: string) => void;
+  /** Offer "This computer's CLI" (the hub takes a device scope, which it needs). */
+  local: boolean;
   onPaste?: () => void;
   found: FoundAlias[];
   onFound: (alias: FoundAlias) => void;
@@ -947,6 +963,7 @@ function PickStep({ presets, error, choice, onPick, onPaste, found, onFound }: {
             badge={p.plugin === BUILTIN_PLUGIN ? undefined : t("settings-providerwizard.extension_badge")} current={choice === p.id} onClick={() => onPick(p.id)} />
         ))}
         <PickRow icon="link" title={t("settings-providerwizard.custom")} detail={t("settings-providerwizard.custom_detail")} current={choice === CUSTOM} onClick={() => onPick(CUSTOM)} />
+        {local && <PickRow icon="terminal" title={t("settings-providerlocal.title")} detail={t("settings-providerlocal.pick_detail")} current={choice === LOCAL} onClick={() => onPick(LOCAL)} />}
       </ul>
       {error && <p className="text-meta text-orange">{t("settings-providerwizard.presets_failed", { error })}</p>}
       {onPaste && (

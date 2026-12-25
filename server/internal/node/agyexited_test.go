@@ -9,107 +9,17 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Which of the Antigravity companion's rows the node lists offline because their agy CLI exited (#21257): a row the
-// companion marks agy_native that is not running, whose presence lock is free, or missing with its folder gone. A held
-// lock with no pane the node knows lists any of its rows view only with the reason (#22517). Every other row keeps what
-// the companion says, and the lock is only ever read through the probe.
-func TestMarkAgyExited(t *testing.T) {
-	const id = "agy-" + agyTestID
-	here, gone := t.TempDir(), filepath.Join(t.TempDir(), "removed")
-	task := []proto.BackgroundTask{{ID: agyTestID + "/task-1", Kind: "monitor"}}
-	for _, c := range []struct {
-		name     string
-		row      proto.Session
-		native   bool         // the companion's agy_native
-		lock     agyLockState // what the probe says
-		noBrain  bool         // the conversation is not in the node's agy data directory
-		offline  bool
-		viewOnly bool // listed view only: an agy in a terminal no engine runs has it open
-	}{
-		{name: "its CLI exited", row: proto.Session{Status: proto.StatusDone, Cwd: here, Background: task}, native: true, lock: agyLockFree, offline: true},
-		{name: "idle, its CLI exited", row: proto.Session{Status: proto.StatusIdle, Cwd: here}, native: true, lock: agyLockFree, offline: true},
-		{name: "a state the companion cannot tell, its CLI exited", row: proto.Session{Status: proto.StatusUnknown, Cwd: here}, native: true, lock: agyLockFree, offline: true},
-		{name: "a CLI holds it", row: proto.Session{Status: proto.StatusDone, Cwd: here}, native: true, lock: agyLockHeld, viewOnly: true},
-		{name: "a CLI holds it in a folder that is gone", row: proto.Session{Status: proto.StatusDone, Cwd: gone}, native: true, lock: agyLockHeld, viewOnly: true},
-		{name: "a CLI holds one Persona continued", row: proto.Session{Status: proto.StatusIdle, Cwd: here}, lock: agyLockHeld, viewOnly: true},
-		{name: "a CLI holds one Persona started", row: proto.Session{Status: proto.StatusDone, Cwd: here, StartedByPersona: true}, lock: agyLockHeld, viewOnly: true},
-		{name: "a CLI holds it while it works", row: proto.Session{Status: proto.StatusWorking, Cwd: here, Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true}}, native: true, lock: agyLockHeld, viewOnly: true},
-		{name: "a CLI holds it in another data directory", row: proto.Session{Status: proto.StatusDone, Cwd: here}, native: true, lock: agyLockHeld, noBrain: true, viewOnly: true},
-		{name: "a CLI holds the assistant's", row: proto.Session{Status: proto.StatusDone, Cwd: here, Assistant: true}, native: true, lock: agyLockHeld},
-		{name: "a CLI holds one starting", row: proto.Session{Status: proto.StatusIdle, Cwd: here, Starting: true}, native: true, lock: agyLockHeld},
-		{name: "the lock cannot be read", row: proto.Session{Status: proto.StatusDone, Cwd: here}, native: true, lock: agyLockUnknown},
-		{name: "the lock cannot be read in a folder that is gone", row: proto.Session{Status: proto.StatusDone, Cwd: gone}, native: true, lock: agyLockUnknown},
-		{name: "never in a CLI, its folder there", row: proto.Session{Status: proto.StatusDone, Cwd: here}, native: true, lock: agyLockMissing},
-		{name: "never in a CLI, its folder gone", row: proto.Session{Status: proto.StatusDone, Cwd: gone}, native: true, lock: agyLockMissing, offline: true},
-		{name: "no folder at all", row: proto.Session{Status: proto.StatusDone}, native: true, lock: agyLockMissing},
-		{name: "folder gone, in another data directory", row: proto.Session{Status: proto.StatusDone, Cwd: gone}, native: true, lock: agyLockMissing, noBrain: true},
-		{name: "working", row: proto.Session{Status: proto.StatusWorking, Cwd: here}, native: true, lock: agyLockFree},
-		{name: "waiting on the user", row: proto.Session{Status: proto.StatusBlocked, Cwd: here}, native: true, lock: agyLockFree},
-		{name: "starting", row: proto.Session{Status: proto.StatusIdle, Cwd: here, Starting: true}, native: true, lock: agyLockFree},
-		{name: "Persona started it", row: proto.Session{Status: proto.StatusDone, Cwd: here, StartedByPersona: true}, native: true, lock: agyLockFree},
-		{name: "the assistant's", row: proto.Session{Status: proto.StatusDone, Cwd: here, Assistant: true}, native: true, lock: agyLockFree},
-		{name: "Persona continued it", row: proto.Session{Status: proto.StatusDone, Cwd: here}, lock: agyLockFree},
-		{name: "already stopped", row: proto.Session{Status: proto.StatusOffline, Cwd: here}, native: true, lock: agyLockFree, offline: true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			n, _, home := herdrNode(t)
-			root := filepath.Join(home, "agy")
-			t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", root)
-			if len(c.row.Background) > 0 {
-				agyTestFile(t, root, agyTestID, agyExitTestTranscript)
-			} else if !c.noBrain {
-				if err := os.MkdirAll(filepath.Join(root, "brain", agyTestID), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			withAgyExitProcesses(t, nil, nil, false)
-			var asked []string
-			withAgyLockSweep(t, c.lock, func(paths []string) { asked = append(asked, paths...) })
-
-			row := c.row
-			row.SessionID, row.Agent, row.Title = id, agyAgent, "Look at the logs"
-			h := newAgyCompanion(n)
-			extras := agyRowExtras{}
-			if c.native {
-				extras.native = map[string]bool{id: true}
-			}
-			n.runtimes.setSessionList(h, []proto.Session{row}, extras, nil)
-
-			list := []proto.Session{row}
-			n.markAgyExited(list)
-			if got := list[0].Status == proto.StatusOffline; got != c.offline {
-				t.Fatalf("offline %v (%s), want %v", got, list[0].Status, c.offline)
-			}
-			if got := list[0].ReadOnlyReason == proto.ReadOnlyAgyTerminal; got != c.viewOnly {
-				t.Fatalf("view only %v (%q), want %v", got, list[0].ReadOnlyReason, c.viewOnly)
-			}
-			if caps := list[0].Capabilities; c.viewOnly && (caps == nil || !caps.Read || caps.Send || caps.Interrupt) {
-				t.Fatalf("a view-only row's capabilities: %+v", caps)
-			} else if !c.viewOnly && caps != c.row.Capabilities {
-				t.Fatalf("capabilities changed: %+v", caps)
-			}
-			if c.row.Capabilities != nil && !c.row.Capabilities.Send {
-				t.Fatal("the companion's own row was changed")
-			}
-			if c.offline && c.row.Status != proto.StatusOffline && (list[0].Background != nil || list[0].Capabilities != nil) {
-				t.Fatalf("an exited row keeps %+v, capabilities %+v", list[0].Background, list[0].Capabilities)
-			}
-			for _, p := range asked {
-				if want := filepath.Join(root, "presence", agyTestID+".lock"); p != want {
-					t.Fatalf("probed %s, want %s", p, want)
-				}
-			}
-		})
-	}
-}
+// Pure companion-row offline / view-only projection matrix tests live in
+// server/internal/node/agentexec/agy/exited_test.go. Keep the runtimeRegistry,
+// RuntimeHost, and listed() Node integration tests and shared helpers here.
 
 // Only the companion's own rows, on its connection now: a row it no longer lists as agy_native keeps its status, though
 // its lock is read (a terminal may hold it, #22517); one another runtime lists, a daemon's and a pane's are left alone
@@ -181,7 +91,7 @@ func TestMarkAgyExitedHeldButReachable(t *testing.T) {
 	n.runtimes.setSessionList(h, []proto.Session{row(agyTestID), row(agyOtherTestID)}, agyRowExtras{}, nil)
 	seedAgents(t, n, f, agyTestAgent(agyTestPane, home, agyTestID)) // the first is open in a pane
 	n.runtimes.mu.Lock()
-	n.runtimes.agyWork = map[string]*agyCompanionTurn{agyOtherTestID: {inFlight: 1}} // the companion runs the second
+	n.runtimes.agyWork = map[string]*agy.WorkTurn{agyOtherTestID: {InFlight: 1}} // the companion runs the second
 	n.runtimes.mu.Unlock()
 
 	list := []proto.Session{row(agyTestID), row(agyOtherTestID)}
@@ -214,22 +124,25 @@ func newAgyCompanion(n *Node) *runtimeConn {
 
 func withAgyLockSweep(t *testing.T, state agyLockState, onPaths func([]string)) {
 	t.Helper()
-	old := agyPresenceLockSweep
-	agyPresenceLockSweep = func(paths []string) []agyLockState {
+	withAgyPresenceHooks(t, func(path string) agyLockState {
 		if onPaths != nil {
-			onPaths(paths)
+			onPaths([]string{path})
 		}
-		return slices.Repeat([]agyLockState{state}, len(paths))
-	}
-	t.Cleanup(func() { agyPresenceLockSweep = old })
+		return state
+	}, nil)
 }
 
 func withAgyExitProcesses(t *testing.T, procs map[int]proc, err error, acp bool) {
 	t.Helper()
-	oldProcs, oldACP := agyListProcs, agyIsACP
+	oldProcs, oldArgv := agyListProcs, processArgv
 	agyListProcs = func(context.Context) (map[int]proc, error) { return procs, err }
-	agyIsACP = func(int) bool { return acp }
-	t.Cleanup(func() { agyListProcs, agyIsACP = oldProcs, oldACP })
+	processArgv = func(int) ([]string, error) {
+		if acp {
+			return []string{"agy", "acp"}, nil
+		}
+		return []string{"agy"}, nil
+	}
+	t.Cleanup(func() { agyListProcs, processArgv = oldProcs, oldArgv })
 }
 
 func TestAgyExitedBackgroundLiveness(t *testing.T) {

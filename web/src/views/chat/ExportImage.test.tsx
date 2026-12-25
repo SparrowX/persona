@@ -22,6 +22,7 @@ import {
 import { loadSharePrefs, saveSharePrefs, SHARE_IMAGE_PREFS_KEY } from "./share-image-prefs";
 import { openShareImage, openShareMessage, openShareSelection } from "../shell/chat/share-image";
 import { REPO_URL_TEXT, ShareBrandFooter } from "./ShareImageParts";
+import { acceptCandidate } from "../../test/ime";
 
 const toBlobMock = vi.hoisted(() => vi.fn());
 const getFontEmbedCSSMock = vi.hoisted(() => vi.fn());
@@ -481,8 +482,13 @@ describe("Share-Image Studio UI (#26357)", () => {
 
     // Add custom blocked term & check persistence
     const termInput = document.querySelector<HTMLInputElement>("[data-term-input]")!;
+    act(() => setInputValue(termInput, "Neb"));
+    // the Enter that accepts an input method's candidate adds nothing
+    await acceptCandidate(termInput);
+    expect(termInput.value).toBe("Neb");
     act(() => setInputValue(termInput, "Nebula"));
-    act(() => document.querySelector<HTMLButtonElement>("[data-term-add]")!.click());
+    act(() => void termInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    expect(termInput.value).toBe("");
     expect(sheet().textContent).not.toContain("Nebula");
     expect(JSON.parse(localStorage.getItem(SHARE_REDACT_TERMS_KEY) ?? "[]")).toContain("Nebula");
 

@@ -32,22 +32,14 @@ func (s *Service) isLeader(ctx context.Context, id string) bool {
 	return id != cfg.Main && slices.Contains(cfg.Leaders, id)
 }
 
-// Validate both seat kinds, including offline supervisors. Outside directions only report.
+// Validate space leads, direction leads, and active eligible non-main assistant conversations. Outside directions only report.
 func (s *Service) validateSupervisorLead(ctx context.Context, id string) error {
-	if seat, ok := s.activeSupervisor(ctx, id); ok && seat.IsSpace() {
-		return nil
-	}
-	if !s.supervisionRoleOf(ctx, id).IsLeader() {
-		return fmt.Errorf("%s is not a leader conversation (GET /api/v1/assistant/leaders lists them)", id)
-	}
-	d, _, loaded := s.directionSnapshot(ctx, id)
-	if !loaded {
-		return errDirectionUnavailable
-	}
-	if d.Outside != nil {
-		return i18n.Err("assistant-conversations.reporting_direction_supervisor")
-	}
-	return nil
+	seat, ok := s.activeSupervisor(ctx, id)
+	d, hasDir, loaded := s.directionSnapshot(ctx, id)
+	return convpins.ValidateSupervisorTarget(
+		id, ok && seat.IsSpace(), s.supervisionRoleOf(ctx, id).IsLeader(),
+		hasDir, loaded, d.Outside != nil, s.ordinarySideEligible(ctx, id), errDirectionUnavailable,
+	)
 }
 
 // supervises: conversation id may hand out tasks rather than being a worker: the main conversation or a leader.
@@ -104,7 +96,7 @@ func (s *Service) planTaskSupervisor(ctx context.Context, conversation string, t
 			return conversation, nil
 		}
 		supervisor, _ = s.defaultPlanSupervisor(ctx, conversation, "")
-		if task.Supervisor != "" && s.supervises(ctx, task.Supervisor) {
+		if task.Supervisor != "" && (s.supervises(ctx, task.Supervisor) || s.ordinarySideEligible(ctx, task.Supervisor)) {
 			supervisor = task.Supervisor
 		}
 	}
@@ -115,8 +107,8 @@ func (s *Service) planTaskSupervisor(ctx context.Context, conversation string, t
 	if !s.runtimeWithoutSupervisionPolicy(ctx, machine, supervisor) {
 		return supervisor, nil
 	}
-	if s.supervisionRoleOf(ctx, supervisor).IsLeader() {
-		// A lead that cannot receive supervision must not silently hand its work to main.
+	if s.supervisionRoleOf(ctx, supervisor).IsLeader() || task.Supervisor != "" && supervisor == task.Supervisor {
+		// An explicitly assigned supervisor or lead that cannot receive supervision must not silently hand its work to main.
 		return "", planInvalid{i18n.Err("assistant-conversations.supervision_reviewer_required")}
 	}
 	if !s.runtimeWithoutSupervisionPolicy(ctx, cfg.mainRouteMachine(), cfg.Main) {
@@ -495,6 +487,13 @@ func (s *Service) leadersChange(ctx context.Context, cfg Settings, in []string) 
 		if _, err := s.leaderList(ctx, s.settings(ctx), in); err != nil {
 			return "", fmt.Errorf("%w: validate the approved operation against current state: %v", approvalops.ErrNotApplied, err)
 		}
+		priorEnded := convpins.PriorEndedAt(before, list, func(id string) (time.Time, bool) {
+			d, known, ok := s.directionSnapshot(ctx, id)
+			if ok && known && d.EndedAt != nil {
+				return *d.EndedAt, true
+			}
+			return time.Time{}, false
+		})
 		if _, err := s.updateProfile(ctx, func(v *Settings, write settings.ProfileEdit) error {
 			if !sameLeaders(v.Leaders, before) {
 				return fmt.Errorf("assistant.leaders changed after the card was shown, so nothing was saved: get it and set it again for a new card (%w)", approvalops.ErrStale)
@@ -502,10 +501,9 @@ func (s *Service) leadersChange(ctx context.Context, cfg Settings, in []string) 
 			if slices.Contains(list, v.Main) || slices.Contains(list, v.BackgroundSupervisor) {
 				return approvalops.ErrStale
 			}
-			if err := convpins.CheckLeaders(ctx, write, list, s.sameMachine, func(id string) string { return s.directionMachine(ctx, *v, id) }); err != nil {
+			if err := convpins.ApplyLeaders(ctx, write, &v.PinnedConversations, &v.AgentConversations, &v.Leaders, list, s.sameMachine, func(id string) string { return s.directionMachine(ctx, s.effective(ctx, *v), id) }); err != nil {
 				return fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
 			}
-			v.Leaders = list
 			return nil
 		}, profileEditOptions{}); err != nil {
 			return "", err
@@ -518,6 +516,7 @@ func (s *Service) leadersChange(ctx context.Context, cfg Settings, in []string) 
 				handed += s.handBackDirectionTasks(context.WithoutCancel(ctx), id)
 			}
 		}
+		convpins.ClaimAddedLeaders(context.WithoutCancel(ctx), before, list, priorEnded, short, s.directionTodoOps())
 		s.settingsChanged(ctx)
 		out := fmt.Sprintf("assistant.leaders is %q: a manually started Agent the owner explicitly puts under one keeps its ordinary "+
 			"supervision there. A direction lead supervises its own task_plan work, including failed starts, retry and review; "+

@@ -32,7 +32,7 @@ import (
 // answering and change nothing. When multiple cards are open, an exact option label is not settled silently: only the
 // matched cards are handed back, leaving unrelated open cards untouched.
 func (s *Service) supervisorDecisionSpoke(ctx context.Context, r SessionRef, at time.Time, text, clientMsgID string) {
-	if !supervisorOwnerText(text) {
+	if strings.TrimSpace(text) == "" || !taskapp.DecisionTextAllowed(ctx, text) {
 		return
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
@@ -66,10 +66,6 @@ func (s *Service) supervisorDecisionSpoke(ctx context.Context, r SessionRef, at 
 	if len(matched) > 0 {
 		s.handBackSupervisorReplies(ctx, r, at, matched, text)
 	}
-}
-
-func supervisorOwnerText(text string) bool {
-	return strings.TrimSpace(text) != "" && taskapp.OwnerAuthoredDecisionText(text)
 }
 
 func relevantSupervisorTodos(text string, candidates []Todo, views []ownerwords.SupervisorCandidate) []Todo {
@@ -179,7 +175,7 @@ func (s *Service) settleSupervisorChoice(ctx context.Context, key [3]string, p s
 	}
 	// Chat-typed settlement does not display the card's outbound preview; fail closed on composite grants. This is an
 	// internal delivery outcome, not a fresh owner press: a failed transport keeps the card waiting as before.
-	ctx = withSupervisorDecisionSettlement(ctx)
+	ctx = context.WithValue(ctx, supervisorDecisionSettlementKey{}, p)
 	if _, err := s.chooseOptionLocked(withoutCompositeOneShot(ctx), id, p.asked.UTC().Format(timeKeyLayout), label); err != nil {
 		s.logf("task %s: decision: deliver supervisor choice: %v", id, err)
 	}
@@ -291,6 +287,7 @@ const (
 )
 
 type supervisorSettle struct {
+	block   string // pipeline block observed when the owner spoke
 	todo    string
 	asked   time.Time // the round answered (its ask's AskedAt): it holds no other round's default and settles no other
 	at      time.Time // when the owner spoke: a round asked after it is not the one answered

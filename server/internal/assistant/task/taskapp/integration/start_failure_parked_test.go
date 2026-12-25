@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -463,6 +464,50 @@ func TestRetryAndReplanNeverBothRefuse(t *testing.T) {
 			defer e.mu.Unlock()
 			if e.key != key {
 				t.Fatalf("started again under key %q, want the same start's %q", e.key, key)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name           string
+		saved, dropped bool
+	}{
+		{"prerequisite dropped after approval", true, true},
+		{"prerequisite still required", true, false},
+		{"prerequisite added since the start", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _ := left(t, false)
+			if tc.saved {
+				e.patchTask("{0,request_gate}", `"todo_request"`)
+			}
+			now := time.Now().UTC()
+			root := db.TodoRow{ID: "todo_request", Title: "Paint the yard", Origin: "main0001",
+				RequireAcceptedAfter: true, CreatedAt: now, UpdatedAt: now}
+			if err := e.database.CreateTodo(t.Context(), root); err != nil {
+				t.Fatal(err)
+			}
+			s := e.open()
+			edit := func(id string, patch map[string]any) {
+				t.Helper()
+				if code, out := resumeHTTPJSON(t, s, http.MethodPatch, "/api/v1/todos/"+id, patch); code != http.StatusOK {
+					t.Fatalf("edit %s = %d: %s", id, code, out)
+				}
+			}
+			edit("todo_paint", map[string]any{"part_of": "todo_request"})
+			edit("todo_fence", map[string]any{"part_of": "todo_request", "after": []string{"todo_paint"}})
+			if tc.dropped {
+				edit("todo_fence", map[string]any{"after": []string{}})
+			}
+			want := i18n.Err("assistant-tasks.request_new_plan").Error()
+			if out, err := retryFence(t, s); err == nil || out != want {
+				t.Fatalf("task_retry = %q, %v, want refusal %q", out, err, want)
+			}
+			out, err := replanFence(t, s)
+			if err != nil {
+				t.Fatalf("task_plan where task_retry sends the caller: %v (%s)", err, out)
+			}
+			if !tc.dropped && (cleanupPlanID.FindString(out) == "" || e.starts() != 1) {
+				t.Fatalf("want a plan awaiting approval, got %q and %d starts", out, e.starts())
 			}
 		})
 	}

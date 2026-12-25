@@ -19,15 +19,24 @@ vi.mock("./settings/ProviderWizard", () => ({ ProviderWizard: () => null }));
 vi.mock("../lib/pwa", async (original) => ({ ...(await original<typeof import("../lib/pwa")>()), useInstall: () => "installed" }));
 const RELAY = { name: "relay-example-com", display_name: "我的中转 站", source: "persona", kind: "anthropic", model: "glm-5", base_url: "https://relay.example.com" };
 const ALIAS = { name: "cc_glm", source: "zshrc", machines: [] as string[] };
+const SOURCE_CASES = [
+  { name: "claude", source: "builtin", label: "内置启动器" },
+  { name: "custom", source: "zshrc", rc_files: ["~/.bashrc"], label: "~/.bashrc 中的函数" },
+  { name: "older", source: "zshrc", label: "~/.zshrc 中的函数" },
+  { name: "wrapper", source: "path", label: "PATH 上的脚本" },
+  { name: "future", source: "future-source", label: "未知来源" },
+  { name: "missing", source: undefined, label: "未知来源" },
+];
 const calls = vi.hoisted(() => [] as string[]);
 vi.mock("../lib/api", async (original) => ({
   ...(await original<typeof import("../lib/api")>()),
   api: (path: string, init?: { method?: string }) => {
     calls.push(`${init?.method ?? "GET"} ${path}`);
-    if (path === "/launchers") return Promise.resolve({ launchers: [RELAY, ALIAS] });
+    if (path.split("?")[0] === "/launchers") return Promise.resolve({ launchers: [RELAY, ALIAS] });
     if (path === "/launchers/relay-example-com") return Promise.resolve({ launcher: RELAY });
     if (path === "/launchers/cc_glm") return Promise.resolve({ launcher: { ...ALIAS, hidden: true } });
-    return Promise.resolve({});
+    const launcher = SOURCE_CASES.find(({ name }) => path === `/launchers/${name}`);
+    return Promise.resolve(launcher ? { launcher } : {});
   },
 }));
 const toasts = vi.hoisted(() => [] as string[]);
@@ -101,5 +110,12 @@ describe("model providers by their display names", () => {
     await flush();
     expect(toasts).toEqual(["已恢复 cc_glm"]);
     expect(forgotten.n).toBe(1);
+  });
+});
+
+describe("model provider source labels", () => {
+  it.each(SOURCE_CASES)("shows $label for $name", async ({ name, label }) => {
+    await show(name);
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(label);
   });
 });

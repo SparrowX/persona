@@ -79,7 +79,7 @@ func TestFakeCodexLockingAppServer(t *testing.T) {
 			return err == nil
 		})
 	}
-	os.Exit(0)
+	exitNodeTest(0)
 }
 
 func TestPreparedCodexSessionSendReusesWriter(t *testing.T) {

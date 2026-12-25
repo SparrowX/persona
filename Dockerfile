@@ -121,6 +121,11 @@ RUN if [ -n "$UPDATE_URL" ]; then plats="linux/$TARGETARCH"; else plats="$NODE_P
       CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -tags "$(cat build-tags.txt)" -trimpath \
         -ldflags "-s -w -X main.version=$VERSION -X main.channel=docker -X main.image=$IMAGE -X main.updateURL=$UPDATE_URL" \
         -o "/out/nodes/personad-${os}-${arch}${ext}" ./cmd/personad || exit 1; \
+      if [ "$os" = linux ]; then \
+        CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -tags "$(cat build-tags.txt)" -trimpath \
+          -ldflags "-s -w -X main.version=$VERSION" \
+          -o "/out/nodes/persona-sandbox-init-linux-$arch" ./cmd/persona-sandbox-init || exit 1; \
+      fi; \
       if [ -z "$UPDATE_URL" ]; then \
         CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -tags "$(cat build-tags.txt)" -trimpath \
           -ldflags "-s -w -X main.version=$VERSION -X main.channel=docker" \
@@ -144,7 +149,10 @@ RUN apk add --no-cache ca-certificates tzdata openssh-client su-exec bubblewrap 
 FROM sandbox-runtime
 ARG TARGETARCH
 COPY --from=build /out/nodes/ /opt/persona/nodes/
-RUN ln -s /opt/persona/nodes/personad-linux-$TARGETARCH /opt/persona/personad && /opt/persona/personad version
+RUN ln -s persona-sandbox-init-linux-$TARGETARCH /opt/persona/nodes/persona-sandbox-init \
+ && ln -s nodes/persona-sandbox-init /opt/persona/persona-sandbox-init \
+ && /opt/persona/nodes/persona-sandbox-init version \
+ && ln -s /opt/persona/nodes/personad-linux-$TARGETARCH /opt/persona/personad && /opt/persona/personad version
 # Next to the binary personad runs as (the link resolves into nodes/), where the hub looks for it.
 COPY --from=build /out/persona-hub /out/persona-manager /opt/persona/nodes/
 RUN for p in persona-hub persona-manager; do [ "$(/opt/persona/nodes/$p version -v)" = "$(/opt/persona/personad version -v)" ] || exit 1; done \

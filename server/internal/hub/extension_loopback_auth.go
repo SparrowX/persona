@@ -9,20 +9,18 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 )
 
-// extensionLoopbackAuthRoutes registers the hub's unauthenticated, loopback-only OAuth callback route for
-// same-machine Web extension sign-in. It never reflects any user, query, or extension string into HTML.
+// extensionLoopbackAuthRoutes mounts the hub's unauthenticated, loopback-only OAuth callback route
+// for same-machine Web extension sign-in in httpauth. It never reflects any user, query, or extension
+// string into HTML. The root keeps the loopback source classification and the manager dispatch.
 func (h *Hub) extensionLoopbackAuthRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/auth/extension-loopback/{token}", h.handleExtensionLoopbackCallback)
-	mux.HandleFunc("GET /api/v1/auth/oauth/callback", func(w http.ResponseWriter, r *http.Request) {
-		httpauth.OAuthCallback(w, r, h.requestLang(r), h.dispatchLoopbackAuthCallback)
+	httpauth.RegisterLoopbackAuthRoutes(mux, httpauth.LoopbackAuthDeps{
+		Lang: h.requestLang,
+		DirectLoopback: func(r *http.Request) bool {
+			_, forwarded := forwardedOf(r)
+			return !forwarded && h.sourceOf(r) == sourceLoopback
+		},
+		Dispatch: h.dispatchLoopbackAuthCallback,
 	})
-}
-
-func (h *Hub) handleExtensionLoopbackCallback(w http.ResponseWriter, r *http.Request) {
-	lang := h.requestLang(r)
-	_, forwarded := forwardedOf(r)
-	directLoopback := !forwarded && h.sourceOf(r) == sourceLoopback
-	httpauth.LoopbackCallback(w, r, lang, directLoopback, h.dispatchLoopbackAuthCallback)
 }
 
 func (h *Hub) dispatchLoopbackAuthCallback(ctx context.Context, params extwire.LoopbackAuthCallbackParams) extwire.LoopbackAuthOutcome {

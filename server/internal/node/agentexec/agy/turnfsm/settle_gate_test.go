@@ -7,7 +7,7 @@ import (
 // TestSettleGate_MatchesProductionPredicate is the cross-language对照 test.
 // Each row names the exact reject code selectForegroundCompletion /
 // evaluateForegroundSettle emits in integrations/antigravity/src/turn-lifecycle.ts
-// (and the turn-machine.ts cycle gate), and asserts the Go kernel returns the
+// (and the turn-machine-model.js cycle gate), and asserts the Go kernel returns the
 // same decision. The first rows reproduce the REPORT §4.6 predicate witness.
 func TestSettleGate_MatchesProductionPredicate(t *testing.T) {
 	// A fully due, aligned, idle-evidenced settle that must be allowed.
@@ -191,7 +191,7 @@ func TestSettleGate_MatchesProductionPredicate(t *testing.T) {
 }
 
 // TestSettleGate_TrimsStreamingTextBeforeEmpty mirrors the .trim() in
-// turn-lifecycle.ts:201 (selectForegroundCompletion) and turn-machine.ts:242
+// turn-lifecycle.ts:201 (selectForegroundCompletion) and turn-machine-model.js
 // (evaluateForegroundSettle): a whitespace-only stream is empty for the grace
 // fast path, so neither gate may treat it as a due stream.
 func TestSettleGate_TrimsStreamingTextBeforeEmpty(t *testing.T) {
@@ -225,7 +225,7 @@ func TestSettleGate_TrimsStreamingTextBeforeEmpty(t *testing.T) {
 // TestSettleGate_CycleNamesReplyUnaligned pins the one vocabulary split between
 // the two TS gates: the selector rejects the cursor miss as step_unaligned
 // (turn-lifecycle.ts:231), while the cycle gate rejects the same alignment miss
-// as reply_unaligned (turn-machine.ts:252).
+// as reply_unaligned (turn-machine-model.js).
 func TestSettleGate_CycleNamesReplyUnaligned(t *testing.T) {
 	latch := SettleLatch{foregroundAt: 0, hasLatestEnded: true, latestEndedAt: 1_000}
 	ev := SettleEvidence{

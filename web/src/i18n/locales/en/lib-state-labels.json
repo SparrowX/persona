@@ -6,6 +6,7 @@
   "offline": "Not running",
   "unknown": "Unknown",
   "waiting": "Waiting",
+  "paused": "Paused",
   "bg_waiting": "Waiting in the background",
   "awaits_reply": "Awaiting your reply",
   "just_finished": "Just finished",

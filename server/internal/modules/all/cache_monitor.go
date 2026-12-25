@@ -11,5 +11,6 @@ func init() {
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module: "cache-monitor", Subcommand: "cache-monitor", Summary: "Run the cache monitor extension",
 		Manifest: cachemonitor.Manifest, Locales: cachemonitor.Locales, Run: cachemonitor.Run,
+		AutoHandoff: true,
 	})
 }

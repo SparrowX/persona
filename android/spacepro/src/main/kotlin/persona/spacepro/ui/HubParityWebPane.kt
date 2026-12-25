@@ -131,6 +131,7 @@ internal fun PinnedHubTlsGate(
     reloadNonce: Int,
     @StringRes checkingTextRes: Int,
     modifier: Modifier = Modifier,
+    onPinStateChanged: ((HubWebPinState) -> Unit)? = null,
     content: @Composable (expectedPin: String?) -> Unit,
 ) {
     val palette = LocalSpatialPalette.current
@@ -144,6 +145,10 @@ internal fun PinnedHubTlsGate(
 
     var pinState by remember(hubUrl, pinForPreflight, allowedUrl, reloadNonce) {
         mutableStateOf(initialPinState)
+    }
+
+    LaunchedEffect(pinState, onPinStateChanged) {
+        onPinStateChanged?.invoke(pinState)
     }
 
     LaunchedEffect(hubUrl, pinForPreflight, allowedUrl, reloadNonce) {
@@ -267,6 +272,9 @@ internal fun createPinnedHubWebViewClient(
     hubFingerprint: String?,
     bootstrap: WebViewBootstrapHandoff? = null,
     onPageFinishedCallback: (WebView, String?) -> Unit = { _, _ -> },
+    onMainFrameError: () -> Unit = {},
+    onSslPinOverride: () -> Unit = {},
+    onSslErrorRejected: () -> Unit = {},
 ): WebViewClient = object : WebViewClient() {
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
         bootstrap?.interceptIfMatching(request, allowedHubUrl) ?: super.shouldInterceptRequest(view, request)
@@ -282,12 +290,25 @@ internal fun createPinnedHubWebViewClient(
         onPageFinishedCallback(view, url)
     }
 
+    override fun onReceivedError(
+        view: WebView,
+        request: WebResourceRequest,
+        error: android.webkit.WebResourceError,
+    ) {
+        if (request.isForMainFrame) {
+            onMainFrameError()
+        }
+        super.onReceivedError(view, request, error)
+    }
+
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
         val cert = error.certificate?.x509Certificate
         val pinned = cert != null && HubTlsPin.matchesSpki(cert.publicKey.encoded, hubFingerprint)
         if (pinned) {
+            onSslPinOverride()
             handler.proceed()
         } else {
+            onSslErrorRejected()
             handler.cancel()
         }
     }

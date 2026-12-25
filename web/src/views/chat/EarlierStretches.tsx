@@ -13,7 +13,8 @@ import type { VirtualTranscriptRow } from "./virtual/types";
 import { api, errorText, sessionHistoryNotFound, sessionPath } from "../../lib/api";
 import { planStretches, sameItems, splitStretches, stretchWindows, type StretchSource } from "../../lib/engine-stretches";
 import { sessionLoadError } from "../../lib/session-link";
-import { buildTaskIndex } from "../../lib/tasks";
+import { getSession, useStore } from "../../lib/store";
+import { buildSessionTaskIndex } from "../../lib/tasks";
 import { chatLines, insideFold, mergeItems, type ChatLine } from "../../lib/turns";
 import type { Item, ItemsPage } from "../../lib/types";
 import { NO_WORKFLOW_CALLS } from "../../lib/workflow-reads";
@@ -334,13 +335,14 @@ const StretchLines = memo(function StretchLines({ mid, stretch, lines, skipDays,
   const base = useChatContext();
   const actions = useChatActions();
   const { items, key, sid } = stretch;
+  const rowSession = useStore(() => getSession(mid, sid));
   // a DayLine over the first line of each day inside this stretch, its first line included (#8160); dividers for days
   // an older stretch already covered are dropped, and day-only keys stay stable as its pages load
   const dayRows = useMemo(() => withDayDividers(lines, Date.now(), { includeLeadingDay: true }).filter((row) => {
     const d = dayRowKey(row);
     return d === undefined || !skipDays?.has(d);
   }), [lines, skipDays]);
-  const tasks = useMemo(() => buildTaskIndex(items), [items]);
+  const tasks = useMemo(() => buildSessionTaskIndex(items, mid, sid, rowSession), [items, mid, sid, rowSession]);
   const ctx = useMemo<ChatContextValue>(
     () => ({ tasks, subagents: NO_SUBAGENTS, scope: `${mid}/${sid}:${key}:`, workflowCalls: NO_WORKFLOW_CALLS, lineStyle: base.lineStyle, collaborationRoles: base.collaborationRoles }),
     [tasks, mid, sid, key, base.lineStyle, base.collaborationRoles],

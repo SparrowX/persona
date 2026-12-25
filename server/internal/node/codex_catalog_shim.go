@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,7 +14,6 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexmodel"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
@@ -212,65 +209,15 @@ func (n *Node) codexCatalogOf(ctx context.Context, in codexCatalogInput) (catalo
 // probeCodexCatalog asks each of codexCatalogPaths below base at once, as Codex would ask its model_catalog_url, and
 // is the first, in that order, that answers with a catalog. With none, sure says whether every path answered (an
 // answer that is no catalog), not an error, no answer in time, a body that did not arrive whole in time or a status
-// that may pass (5xx, 408, 429).
+// that may pass (5xx, 408, 429). The HTTP core lives in codexmodel; the node supplies its proxy client and tunables.
 func probeCodexCatalog(ctx context.Context, base, key, version string, env map[string]string) (catalog string, sure bool) {
-	const (
-		none = iota
-		found
-		unsure
-	)
-	ctx, cancel := context.WithTimeout(ctx, codexCatalogTimeout)
-	defer cancel()
-	client := gatewayClient(env) // no redirect: Codex follows none for a catalog either
-	got := make([]chan int, len(codexCatalogPaths))
-	for i, path := range codexCatalogPaths {
-		got[i] = make(chan int, 1)
-		go func() {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path+"?"+url.Values{"client_version": {codexCatalogClientVersion(version)}}.Encode(), nil)
-			if err != nil {
-				got[i] <- none
-				return
-			}
-			req.Header.Set("Authorization", "Bearer "+key)
-			req.Header.Set("Accept", "application/json")
-			modelhttp.SetDefaultUserAgent(req.Header) // Persona's own request, as its other gateway requests (#8775)
-			modelhttp.SetOpenCodeSession(req.Header, req.URL.String(), env[openCodeSessionEnv])
-			resp, err := client.Do(req)
-			switch {
-			case err != nil:
-				got[i] <- unsure
-				return
-			case resp.StatusCode >= 500, resp.StatusCode == http.StatusRequestTimeout, resp.StatusCode == http.StatusTooManyRequests:
-				resp.Body.Close()
-				got[i] <- unsure
-				return
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				got[i] <- none
-				return
-			}
-			body, err := io.ReadAll(io.LimitReader(resp.Body, codexCatalogMost+1))
-			switch {
-			case err != nil: // cut off, or past the probe's time: an answer that did not arrive says nothing
-				got[i] <- unsure
-			case len(body) <= codexCatalogMost && isCodexCatalog(body):
-				got[i] <- found
-			default:
-				got[i] <- none
-			}
-		}()
-	}
-	sure = true
-	for i, path := range codexCatalogPaths {
-		switch <-got[i] {
-		case found:
-			return base + path, true
-		case unsure:
-			sure = false
-		}
-	}
-	return "", sure
+	return codexmodel.ProbeGatewayCatalog(ctx, codexmodel.CatalogProbeConfig{
+		Paths:      codexCatalogPaths,
+		Timeout:    codexCatalogTimeout,
+		MaxBytes:   codexCatalogMost,
+		SessionEnv: openCodeSessionEnv,
+		NewClient:  gatewayClient,
+	}, base, key, version, env)
 }
 
 // The catalog shape validation and Codex version comparison live in

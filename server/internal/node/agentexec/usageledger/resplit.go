@@ -29,7 +29,7 @@ type resplitStatus struct {
 // directory, in time order, with the last ten-minute boundary adjusted.
 func ResplitRequests(buckets []proto.UsageBucket, end time.Time) []Request {
 	keep := slices.DeleteFunc(slices.Clone(buckets), func(b proto.UsageBucket) bool { return b.Dir == "" })
-	out := RequestsSized(keep, end, true, BackfillChunk)
+	out := requestsSized(keep, end, true, backfillChunk)
 	step := int64(ResplitStep / time.Second)
 	for i := range out {
 		if !out[i].Done {
@@ -54,7 +54,7 @@ func FilterTemp(buckets []proto.UsageBucket, home string) []proto.UsageBucket {
 	return slices.DeleteFunc(buckets, func(b proto.UsageBucket) bool {
 		is, seen := temp[b.Dir]
 		if !seen {
-			is = TempKey(b.Dir, home)
+			is = tempKey(b.Dir, home)
 			temp[b.Dir] = is
 		}
 		return !is
@@ -86,14 +86,14 @@ func ScanHorizon(
 ) ([]proto.UsageBucket, error) {
 	m.Step, m.Until, m.Seen = step, end, map[uint64]struct{}{}
 	for i := range files {
-		if !files[i].Overlaps(start, end) {
+		if !files[i].overlaps(start, end) {
 			continue
 		}
 		var err error
 		if Host.Zst.IsZst(files[i].Path.Path) {
-			_, err = m.ScanZstSlice(ctx, &files[i], start, end, horizon, lim)
+			_, err = m.scanZstSlice(ctx, &files[i], start, end, horizon, lim)
 		} else {
-			_, err = m.ScanSlice(ctx, files[i].Path, start, end, lim)
+			_, err = m.scanSlice(ctx, files[i].Path, start, end, lim)
 		}
 		if err != nil {
 			return nil, err
@@ -112,7 +112,7 @@ func ScanHorizon(
 	for _, b := range m.Buckets {
 		out = append(out, b.UsageBucket)
 	}
-	SortBuckets(out)
+	sortBuckets(out)
 	return out, nil
 }
 

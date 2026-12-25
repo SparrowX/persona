@@ -1,23 +1,14 @@
 package node
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/node/steerrest"
-	"github.com/nwverse/persona/server/internal/proto"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/rpc"
-)
-
-const (
-	segmentConfirmationTTL = 2 * time.Minute
-	segmentInterruptWait   = 2 * time.Second
 )
 
 // segmentTurnRefusal is why a segment's turn cannot be interrupted now, a closed set with one constructor per value
@@ -25,38 +16,18 @@ const (
 // segmentNoRefusal. Its code is the reason on the wire and the refusal's RPC error code.
 type segmentTurnRefusal struct{ code string }
 
-// segmentNoRefusal is a turn that can be interrupted now.
-func segmentNoRefusal() segmentTurnRefusal { return segmentTurnRefusal{} }
-
-// segmentTurnChanged is a turn other than the confirmed one, or none.
-func segmentTurnChanged() segmentTurnRefusal { return segmentTurnRefusal{"segment_turn_changed"} }
-
-// segmentTurnUnverified is a turn whose identity the node cannot confirm.
-func segmentTurnUnverified() segmentTurnRefusal { return segmentTurnRefusal{"segment_turn_unverified"} }
-
-// segmentConfirmExpired is a confirmation past its time.
-func segmentConfirmExpired() segmentTurnRefusal {
-	return segmentTurnRefusal{"segment_confirmation_expired"}
-}
-
-// segmentInteraction is a turn waiting on an interaction.
-func segmentInteraction() segmentTurnRefusal {
-	return segmentTurnRefusal{"segment_interaction_pending"}
-}
-
-// segmentBackground is a turn with background work still running.
-func segmentBackground() segmentTurnRefusal { return segmentTurnRefusal{"segment_background_work"} }
-
 // segmentBusy is a conversation busy with something else (typing, compaction, a held write).
-func segmentBusy() segmentTurnRefusal { return segmentTurnRefusal{assistantwire.CodeConversationBusy} }
+func segmentBusy() segmentTurnRefusal {
+	return segmentTurnRefusal{code: nodeassistant.W122InterruptCodeBusy}
+}
 
 // segmentInterruptUnknown is an interrupt sent whose outcome the node could not confirm.
 func segmentInterruptUnknown() segmentTurnRefusal {
-	return segmentTurnRefusal{"segment_interrupt_unconfirmed"}
+	return segmentTurnRefusal{code: nodeassistant.W122InterruptCodeUnknown}
 }
 
 // refused reports whether r refuses the interrupt (any value but segmentNoRefusal).
-func (r segmentTurnRefusal) refused() bool { return r != segmentNoRefusal() }
+func (r segmentTurnRefusal) refused() bool { return r.code != "" }
 
 // MarshalJSON writes the reason as the wire's string.
 func (r segmentTurnRefusal) MarshalJSON() ([]byte, error) { return json.Marshal(r.code) }
@@ -72,107 +43,22 @@ func (n *Node) segmentHasInteraction(id string) bool {
 	return n.hasPendingInteraction(id) || n.activeAskTable().Active(id)
 }
 
-func runtimeRowSubagentRunning(row proto.Session) bool {
-	return slices.ContainsFunc(row.Subagents, func(s proto.Subagent) bool { return s.Running })
+func w122RootTurnState(st nodeassistant.W122InterruptTurnState) segmentTurnState {
+	return segmentTurnState{
+		Status:    st.Status(),
+		TurnID:    st.TurnID(),
+		ExpiresAt: st.ExpiresAt(),
+		Reason:    segmentTurnRefusal{code: st.Reason().Code()},
+	}
 }
 
 func (n *Node) segmentTurn(id string) (*codexConn, segmentTurnState) {
-	state := segmentTurnState{Status: proto.StatusUnknown, Reason: segmentTurnUnverified()}
-	n.mu.Lock()
-	p := n.processes.Session(id)
-	recovering := n.recoveryReg().Lookup(id) != nil
-	n.mu.Unlock()
-	var conn *codexConn
-	switch {
-	case p != nil && p.attributable():
-		p.mu.Lock()
-		state.Status = proto.StatusIdle
-		if p.workingLocked() || recovering {
-			state.Status = proto.StatusWorking
-		}
-		if p.agent == "codex" && p.cx != nil {
-			c := p.cx
-			c.mu.Lock()
-			if p.id == id && c.threadID != "" && !c.closed {
-				conn, state.TurnID = c, c.turnID
-				switch {
-				case len(c.asks) > 0:
-					state.Status, state.Reason = proto.StatusBlocked, segmentInteraction()
-				case p.compacting || p.manual || recovering || slices.ContainsFunc(p.written, p.holdsLocked):
-					state.Reason = segmentBusy()
-				case state.TurnID != "" && p.busy:
-					state.Reason = segmentNoRefusal()
-				case state.Status == proto.StatusIdle:
-					state.Reason = segmentNoRefusal()
-				}
-			}
-			c.mu.Unlock()
-		} else {
-			switch {
-			case state.Status == proto.StatusWorking:
-				state.Reason = segmentTurnUnverified()
-			case p.compacting || p.manual || slices.ContainsFunc(p.written, p.holdsLocked):
-				state.Reason = segmentBusy()
-			default:
-				state.Reason = segmentNoRefusal()
-			}
-		}
-		p.mu.Unlock()
-		if state.Status != proto.StatusBlocked && !state.Reason.refused() && !n.execution().Input().Idle(id, 0) {
-			state.Reason = segmentBusy()
-		}
-	default:
-		if runtime, _, _ := n.runtimes.belongs(id); runtime != nil {
-			row, listed := runtime.row(id)
-			switch {
-			case row.Status == proto.StatusBlocked:
-				state.Status, state.Reason = proto.StatusBlocked, segmentInteraction()
-			case row.Status == proto.StatusWorking || recovering || n.runtimes.agyTurnActive(runtime, id):
-				state.Status, state.Reason = proto.StatusWorking, segmentTurnUnverified()
-			case row.Starting || len(row.Queued) > 0 || n.runtimes.activeCompaction(id) != nil || !n.execution().Input().Idle(id, 0):
-				state.Status, state.Reason = cmp.Or(row.Status, proto.StatusUnknown), segmentBusy()
-			case len(row.Background) > 0 || runtimeRowSubagentRunning(row) || n.agySwarmWorks(id):
-				state.Status, state.Reason = cmp.Or(row.Status, proto.StatusIdle), segmentBackground()
-			case listed && steerrest.AtRest(row.Status):
-				if runtime.agent() == agyAgent {
-					if _, _, held := n.agyOpenIn(id); held {
-						break
-					}
-				}
-				state.Status, state.Reason = row.Status, segmentNoRefusal()
-			case listed && runtime.agent() == agyAgent && row.Status == proto.StatusUnknown:
-				// The Antigravity companion always marks live companion turns as working, and leaves finished turns
-				// unknown when summary metadata is behind or an idle ACP worker was reaped. With no active companion
-				// work and no external terminal holding the conversation, the session is at rest.
-				if _, _, held := n.agyOpenIn(id); !held {
-					state.Status, state.Reason = proto.StatusIdle, segmentNoRefusal()
-				}
-			}
-		} else {
-			switch {
-			case p != nil:
-				// A local process still registered in the process directory but not attributable (e.g. exiting) fails closed.
-			case recovering:
-				state.Status, state.Reason = proto.StatusWorking, segmentTurnUnverified()
-			case !n.execution().Input().Idle(id, 0):
-				state.Status, state.Reason = proto.StatusWorking, segmentBusy()
-			default:
-				if !runtimeSessionID(id) {
-					if _, ok := n.state.get(id); ok {
-						state.Status, state.Reason = proto.StatusIdle, segmentNoRefusal()
-					}
-				}
-			}
-		}
+	conn, state := nodeassistant.W122SegmentTurn(w122InterruptDeps{w122SegmentDeps{n}}, id)
+	var c *codexConn
+	if conn != nil {
+		c, _ = conn.Raw().(*codexConn)
 	}
-	if state.Status == proto.StatusBlocked || n.segmentHasInteraction(id) {
-		state.Status, state.Reason = proto.StatusBlocked, segmentInteraction()
-	}
-	if state.Status == proto.StatusWorking && state.TurnID != "" && !state.Reason.refused() {
-		expires := time.Now().UTC().Add(segmentConfirmationTTL)
-		state.ExpiresAt = &expires
-	}
-	return conn, state
+	return c, w122RootTurnState(state)
 }
 
 func (state segmentTurnState) refusal(ctx context.Context, code segmentTurnRefusal) error {
@@ -195,121 +81,102 @@ func (state segmentTurnState) refusal(ctx context.Context, code segmentTurnRefus
 // Segment interruption is independent of session.interrupt. It cannot stop a process, cancel a scheduled follow-up,
 // or clean a thread's terminals. Only a locally owned Codex thread currently exposes a native turn identity here.
 func (n *Node) assistantSegmentTurn(ctx context.Context, method string, raw json.RawMessage) (any, error) {
-	var req struct {
-		SessionID      string    `json:"session_id"`
-		ExpectedTurnID string    `json:"expected_turn_id"`
-		ExpiresAt      time.Time `json:"expires_at"`
-		Epoch          int64     `json:"segment_epoch"`
-	}
-	if json.Unmarshal(raw, &req) != nil || req.SessionID == "" {
-		return nil, errors.New("a segment session ID is required")
-	}
-	id := req.SessionID
-	if method == "assistant.segment.turn" {
-		_, state := n.segmentTurn(id)
-		return state, nil
-	}
-	if req.ExpectedTurnID == "" {
-		return nil, errors.New("a confirmed turn ID is required")
-	}
-	busy := func() (any, error) {
-		_, state := n.segmentTurn(id)
-		return nil, state.refusal(ctx, segmentBusy())
-	}
-	unlock, ok := n.execution().Writes().TryTake(id)
-	if !ok {
-		return busy()
-	}
-	defer unlock()
-	life, ok := n.assistantExec().Life().TryTake(id)
-	if !ok {
-		return busy()
-	}
-	defer life()
-	if err := n.segmentEpochRefusal(ctx, id, req.Epoch, false); err != nil {
+	value, err := nodeassistant.W122SegmentInterrupt(w122InterruptDeps{w122SegmentDeps{n}}, ctx, method, raw)
+	if err != nil {
 		return nil, err
 	}
-	if st, ok := n.state.get(id); ok && st.SegmentRetired {
-		return nil, refusal("conversation_retired", i18n.T(i18n.From(ctx), "rpc-errors.conversation_retired"), nil)
+	if state, ok := value.(nodeassistant.W122InterruptTurnState); ok {
+		return w122RootTurnState(state), nil
 	}
-	validate := func(state segmentTurnState, conn *codexConn) error {
-		now := time.Now()
-		switch {
-		case !now.Before(req.ExpiresAt) || req.ExpiresAt.After(now.Add(segmentConfirmationTTL)):
-			return state.refusal(ctx, segmentConfirmExpired())
-		case state.Reason.refused():
-			return state.refusal(ctx, state.Reason)
-		case !n.execution().Input().Idle(id, 0):
-			return state.refusal(ctx, segmentBusy())
-		case conn == nil:
-			return state.refusal(ctx, segmentTurnUnverified())
-		case state.Status != proto.StatusWorking || state.TurnID != req.ExpectedTurnID:
-			return state.refusal(ctx, segmentTurnChanged())
-		}
-		return ctx.Err()
+	return value, nil
+}
+
+// w122InterruptDeps adapts node process/runtime lookup and the root rpc refusal
+// encoding to the assistant subpackage interrupt ports.
+type w122InterruptDeps struct{ w122SegmentDeps }
+
+func (d w122InterruptDeps) W122InterruptProcess(id string) (nodeassistant.W122InterruptProc, bool) {
+	d.n.mu.Lock()
+	p := d.n.processes.Session(id)
+	recovering := d.n.recoveryReg().Lookup(id) != nil
+	d.n.mu.Unlock()
+	if p == nil {
+		return nil, recovering
 	}
-	conn, state := n.segmentTurn(id)
-	if err := validate(state, conn); err != nil {
-		return nil, err
+	return w122InterruptProc{n: d.n, p: p}, recovering
+}
+func (d w122InterruptDeps) W122InterruptRuntimeSessionID(id string) bool { return runtimeSessionID(id) }
+func (d w122InterruptDeps) W122InterruptAgyOpenHeld(id string) bool {
+	_, _, held := d.n.agyOpenIn(id)
+	return held
+}
+func (d w122InterruptDeps) W122InterruptRefusalError(ctx context.Context, state nodeassistant.W122InterruptTurnState, code nodeassistant.W122InterruptRefusal) error {
+	return w122RootTurnState(state).refusal(ctx, segmentTurnRefusal{code: code.Code()})
+}
+
+type w122InterruptProc struct {
+	n *Node
+	p *assistantProc
+}
+
+func (w w122InterruptProc) Lock()               { w.p.mu.Lock() }
+func (w w122InterruptProc) Unlock()             { w.p.mu.Unlock() }
+func (w w122InterruptProc) ID() string          { return w.p.id }
+func (w w122InterruptProc) Attributable() bool  { return w.p.attributable() }
+func (w w122InterruptProc) WorkingLocked() bool { return w.p.workingLocked() }
+func (w w122InterruptProc) Agent() string       { return w.p.agent }
+func (w w122InterruptProc) Compacting() bool    { return w.p.compacting }
+func (w w122InterruptProc) Manual() bool        { return w.p.manual }
+func (w w122InterruptProc) Busy() bool          { return w.p.busy }
+func (w w122InterruptProc) WrittenHeld() bool {
+	return slices.ContainsFunc(w.p.written, w.p.holdsLocked)
+}
+func (w w122InterruptProc) Codex() nodeassistant.W122InterruptCodex {
+	if w.p.cx == nil {
+		return nil
 	}
-	if err := n.checkLiveAssistantDir(conn.p); err != nil {
-		return nil, err
-	}
-	if tasks, err := conn.readBackgroundTasks(ctx); err != nil || len(tasks) > 0 {
-		_, current := n.segmentTurn(id)
-		return nil, current.refusal(ctx, segmentBackground())
-	}
-	// Read status without fetching turns or history. The local tracker also covers calls routed via the hub.
+	return w122InterruptCodex{n: w.n, c: w.p.cx}
+}
+
+type w122InterruptCodex struct {
+	n *Node
+	c *codexConn
+}
+
+func (h w122InterruptCodex) Raw() any               { return h.c }
+func (h w122InterruptCodex) Lock()                  { h.c.mu.Lock() }
+func (h w122InterruptCodex) Unlock()                { h.c.mu.Unlock() }
+func (h w122InterruptCodex) ThreadIDLocked() string { return h.c.threadID }
+func (h w122InterruptCodex) ClosedLocked() bool     { return h.c.closed }
+func (h w122InterruptCodex) TurnIDLocked() string   { return h.c.turnID }
+func (h w122InterruptCodex) AsksLocked() int        { return len(h.c.asks) }
+func (h w122InterruptCodex) ThreadID() string {
+	h.c.mu.Lock()
+	defer h.c.mu.Unlock()
+	return h.c.threadID
+}
+func (h w122InterruptCodex) ProcLive() error { return h.n.checkLiveAssistantDir(h.c.p) }
+func (h w122InterruptCodex) BackgroundTaskCount(ctx context.Context) (int, error) {
+	tasks, err := h.c.readBackgroundTasks(ctx)
+	return len(tasks), err
+}
+func (h w122InterruptCodex) ReadThread(ctx context.Context, threadID string) (nodeassistant.W122InterruptThreadRead, error) {
 	var native struct {
 		Thread struct {
 			ID     string
 			Status remoteThreadStatus
 		}
 	}
-	conn.mu.Lock()
-	rawThreadID := conn.threadID
-	conn.mu.Unlock()
-	if err := conn.call(ctx, "thread/read", map[string]any{"threadId": rawThreadID, "includeTurns": false}, &native); err != nil || native.Thread.ID != rawThreadID || native.Thread.Status.Type == "" {
-		_, current := n.segmentTurn(id)
-		return nil, current.refusal(ctx, segmentTurnUnverified())
-	}
-	latest, current := n.segmentTurn(id)
-	if native.Thread.Status.sessionStatus() == proto.StatusBlocked {
-		current.Status, current.Reason = proto.StatusBlocked, segmentInteraction()
-	}
-	if err := validate(current, latest); err != nil {
-		return nil, err
-	}
-	if latest != conn || native.Thread.Status.sessionStatus() != proto.StatusWorking {
-		return nil, current.refusal(ctx, segmentTurnChanged())
-	}
-	if err := n.checkLiveAssistantDir(conn.p); err != nil {
-		return nil, err
-	}
-	if err := conn.call(ctx, "turn/interrupt", map[string]string{"threadId": rawThreadID, "turnId": req.ExpectedTurnID}, nil); err != nil {
-		_, current := n.segmentTurn(id)
-		return nil, current.refusal(ctx, segmentInterruptUnknown())
-	}
-	return n.waitSegmentInterrupt(ctx, id, conn, req.ExpectedTurnID)
+	err := h.c.call(ctx, "thread/read", struct {
+		IncludeTurns bool   `json:"includeTurns"`
+		ThreadID     string `json:"threadId"`
+	}{IncludeTurns: false, ThreadID: threadID}, &native)
+	return nodeassistant.NewW122InterruptThreadRead(native.Thread.ID, native.Thread.Status.Type,
+		native.Thread.Status.sessionStatus()), err
 }
-
-func (n *Node) waitSegmentInterrupt(ctx context.Context, id string, conn *codexConn, turnID string) (any, error) {
-	ctx, cancel := context.WithTimeout(ctx, segmentInterruptWait)
-	defer cancel()
-	tick := time.NewTicker(10 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		latest, current := n.segmentTurn(id)
-		if latest == conn && current.TurnID == "" && current.Status == proto.StatusIdle {
-			return map[string]any{"settled": true, "status": current.Status}, nil
-		}
-		if latest != conn || current.TurnID != "" && current.TurnID != turnID {
-			return nil, current.refusal(ctx, segmentInterruptUnknown())
-		}
-		select {
-		case <-ctx.Done():
-			return nil, current.refusal(ctx, segmentInterruptUnknown())
-		case <-tick.C:
-		}
-	}
+func (h w122InterruptCodex) InterruptTurn(ctx context.Context, threadID, turnID string) error {
+	return h.c.call(ctx, "turn/interrupt", struct {
+		ThreadID string `json:"threadId"`
+		TurnID   string `json:"turnId"`
+	}{ThreadID: threadID, TurnID: turnID}, nil)
 }

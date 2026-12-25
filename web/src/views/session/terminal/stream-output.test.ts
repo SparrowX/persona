@@ -2,7 +2,7 @@
 import { Terminal } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalFrame } from "../../../lib/terminal";
-import { TerminalStreamOutput, type ReplayRequest } from "./stream-output";
+import { MAX_MERGE_BYTES, TerminalStreamOutput, type ReplayRequest } from "./stream-output";
 
 function frame(seq: number, data = `output ${seq}`, full = false, epoch = "first"): TerminalFrame {
   return { epoch, seq, full, cols: 80, rows: 24, data: btoa(data) };
@@ -50,11 +50,11 @@ describe("Single pane stream merge and serial xterm writes", () => {
     expect(output.local(frame(2), generation)).toBe(true);
     expect(output.retained).toEqual({ epoch: "first", seq: 3 });
     expect(output.parsed).toEqual({ epoch: "first", seq: 1 });
-    expect(writes).toEqual(["first screen", "output 2"]);
+    // The Hub frame held across the gap and the local frame now arrive as one coalesced write.
+    expect(writes).toEqual(["first screen", "output 2output 3"]);
     reply("caught_up", 3, [frame(2), frame(3)], "first");
-    parsed.shift()!();
-    parsed.shift()!();
-    expect(writes).toEqual(["first screen", "output 2", "output 3"]);
+    parsed.shift()!(); // the merged write; replay frames overlap already retained bytes
+    expect(writes).toEqual(["first screen", "output 2output 3"]);
     expect(output.parsed).toEqual(output.retained);
   });
 
@@ -81,9 +81,10 @@ describe("Single pane stream merge and serial xterm writes", () => {
     expect(output.local(frame(3, "old generation"), old)).toBe(false);
     expect(output.local(frame(3, "no Hub confirmation"), output.generation)).toBe(false);
     output.hub(frame(3));
-    parsed.shift()!();
-    parsed.shift()!();
-    expect(writes).toEqual(["screen", "output 2", "output 3"]);
+    parsed.shift()!(); // the snapshot
+    parsed.shift()!(); // the coalesced frame 2 + frame 3 write
+    expect(writes).toEqual(["screen", "output 2output 3"]);
+    expect(output.parsed).toEqual({ epoch: "first", seq: 3 });
   });
 
   it("preserves UTF-8 and VT fragments across transports and aborts a fragment for a rebuild", async () => {
@@ -180,7 +181,7 @@ describe("Single pane stream merge and serial xterm writes", () => {
     output.hub(frame(6));
     reply("full_rebuild", 5, [frame(4, "rebuild", true), frame(5)], "first");
     while (parsed.length) parsed.shift()!();
-    expect(writes).toEqual(["screen", "rebuild", "output 5", "output 6"]);
+    expect(writes).toEqual(["screen", "rebuild", "output 5output 6"]);
     expect(output.parsed?.seq).toBe(6);
   });
 
@@ -213,5 +214,160 @@ describe("Single pane stream merge and serial xterm writes", () => {
     expect(resubscribe).toHaveBeenCalledTimes(1);
     expect(output.hub(frame(7, "new baseline", true))).toBe(true);
     expect(output.retained?.seq).toBe(7);
+  });
+});
+
+describe("adjacent delta frame coalescing at the write pump", () => {
+  interface WrittenItem {
+    full: boolean;
+    epoch?: string;
+    seq?: number;
+    cols: number;
+    rows: number;
+    bytes: Uint8Array;
+  }
+
+  function harness() {
+    const items: WrittenItem[] = [];
+    const callbacks: Array<() => void> = [];
+    const output = new TerminalStreamOutput({
+      write: (item, done) => {
+        items.push(item);
+        callbacks.push(done);
+      },
+      confirmEpoch: () => {},
+      sentReplay: () => true,
+      resubscribe: () => {},
+      stopLocal: () => {},
+      dropLocal: () => {},
+    });
+    const finish = () => callbacks.shift()!();
+    return { output, items, callbacks, finish };
+  }
+
+  function sizedFrame(epoch: string, seq: number, data: string, opts: { full?: boolean; cols?: number; rows?: number } = {}): TerminalFrame {
+    return { epoch, seq, full: opts.full ?? false, cols: opts.cols ?? 80, rows: opts.rows ?? 24, data: btoa(data) };
+  }
+
+  it("coalesces same-epoch deltas behind the in-flight write and keeps the last cursor", () => {
+    const h = harness();
+    h.output.hub(sizedFrame("e1", 1, "A", { full: true }));
+    h.output.hub(sizedFrame("e1", 2, "B"));
+    h.output.hub(sizedFrame("e1", 3, "C"));
+    expect(h.items).toHaveLength(1);
+
+    h.finish();
+    expect(h.items).toHaveLength(2);
+    expect(h.items[1]!.full).toBe(false);
+    expect(h.items[1]!.epoch).toBe("e1");
+    expect(h.items[1]!.seq).toBe(3);
+    expect(Array.from(h.items[1]!.bytes)).toEqual([...new TextEncoder().encode("BC")]);
+
+    h.finish();
+    expect(h.output.parsed).toEqual({ epoch: "e1", seq: 3 });
+  });
+
+  it("coalesces a run of more than two consecutive deltas into one write", () => {
+    const h = harness();
+    h.output.hub(sizedFrame("e1", 1, "A", { full: true }));
+    for (const [seq, text] of [[2, "B"], [3, "C"], [4, "D"], [5, "E"]] as const) {
+      h.output.hub(sizedFrame("e1", seq, text));
+    }
+    h.finish();
+    expect(h.items).toHaveLength(2);
+    expect(h.items[1]!.seq).toBe(5);
+    expect(Array.from(h.items[1]!.bytes)).toEqual([...new TextEncoder().encode("BCDE")]);
+  });
+
+  it("does not merge across a cols/rows change", () => {
+    const h = harness();
+    h.output.hub(sizedFrame("e1", 1, "A", { full: true }));
+    h.output.hub(sizedFrame("e1", 2, "B", { cols: 80, rows: 24 }));
+    h.output.hub(sizedFrame("e1", 3, "C", { cols: 100, rows: 30 }));
+
+    h.finish();
+    expect(h.items).toHaveLength(2);
+    expect(h.items[1]!.seq).toBe(2);
+    expect(h.items[1]!.cols).toBe(80);
+    h.finish();
+    expect(h.items).toHaveLength(3);
+    expect(h.items[2]!.seq).toBe(3);
+    expect(h.items[2]!.cols).toBe(100);
+    expect(Array.from(h.items[2]!.bytes)).toEqual([...new TextEncoder().encode("C")]);
+  });
+
+  it("a newer full snapshot supersedes queued deltas and keeps the CAN prefix", () => {
+    const h = harness();
+    h.output.hub(sizedFrame("e1", 1, "A", { full: true }));
+    h.output.hub(sizedFrame("e1", 2, "B"));
+    h.output.hub(sizedFrame("e1", 3, "C", { full: true }));
+
+    h.finish();
+    expect(h.items).toHaveLength(2);
+    expect(h.items[1]!.full).toBe(true);
+    expect(h.items[1]!.seq).toBe(3);
+    expect(Array.from(h.items[1]!.bytes)).toEqual([0x18, ...new TextEncoder().encode("C")]);
+    expect(h.items.some((item) => item.bytes.includes(66))).toBe(false);
+  });
+
+  it("does not merge across an epoch switch", () => {
+    const h = harness();
+    h.output.hub(sizedFrame("e1", 1, "A", { full: true }));
+    h.output.hub(sizedFrame("e1", 2, "B"));
+    h.output.hub(sizedFrame("e2", 1, "X", { full: true }));
+
+    h.finish();
+    expect(h.items).toHaveLength(2);
+    expect(h.items[1]!.epoch).toBe("e2");
+    expect(h.items[1]!.full).toBe(true);
+    expect(Array.from(h.items[1]!.bytes)).toEqual([0x18, ...new TextEncoder().encode("X")]);
+  });
+
+  it("pauses the pump and writes the merged backlog on resume", () => {
+    const h = harness();
+    h.output.hub(sizedFrame("e1", 1, "A", { full: true }));
+    h.finish();
+    h.output.pause();
+    h.output.hub(sizedFrame("e1", 2, "B"));
+    h.output.hub(sizedFrame("e1", 3, "C"));
+    expect(h.items).toHaveLength(1);
+
+    h.output.resume();
+    expect(h.items).toHaveLength(2);
+    expect(h.items[1]!.seq).toBe(3);
+    expect(Array.from(h.items[1]!.bytes)).toEqual([...new TextEncoder().encode("BC")]);
+  });
+
+  it("splits a large backlog into writes no bigger than MAX_MERGE_BYTES", () => {
+    const h = harness();
+    h.output.hub(sizedFrame("e1", 1, "A", { full: true }));
+    const chunk = "x".repeat(100 * 1024);
+    for (let seq = 2; seq <= 7; seq++) h.output.hub(sizedFrame("e1", seq, chunk));
+
+    h.finish();
+    expect(h.items[1]!.bytes.length).toBeLessThanOrEqual(MAX_MERGE_BYTES);
+    expect(h.items[1]!.bytes.length).toBe(200 * 1024);
+    expect(h.items[1]!.seq).toBe(3);
+    h.finish();
+    expect(h.items[2]!.bytes.length).toBe(200 * 1024);
+    expect(h.items[2]!.seq).toBe(5);
+    h.finish();
+    expect(h.items[3]!.bytes.length).toBe(200 * 1024);
+    expect(h.items[3]!.seq).toBe(7);
+    h.finish();
+    expect(h.callbacks).toHaveLength(0);
+    expect(h.output.parsed).toEqual({ epoch: "e1", seq: 7 });
+  });
+
+  it("a polled screen overwrite clears queued deltas", () => {
+    const h = harness();
+    h.output.hub(sizedFrame("e1", 1, "A", { full: true }));
+    h.output.hub(sizedFrame("e1", 2, "B"));
+    h.output.screen("POLL", 80, 24);
+
+    h.finish();
+    expect(h.items).toHaveLength(2);
+    expect(h.items[1]!.full).toBe(true);
+    expect(Array.from(h.items[1]!.bytes)).toEqual([0x18, ...new TextEncoder().encode("POLL")]);
   });
 });

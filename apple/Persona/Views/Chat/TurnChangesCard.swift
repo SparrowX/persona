@@ -134,7 +134,7 @@ struct TurnChangesCard: View, Equatable {
                         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
                             ThemedIcon(FileViewer.symbol(for: file.path))
                                 .font(Theme.Font.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(FileGlyph(file.path).tint ?? Color.secondary)
                                 .scaledFrame(width: Theme.Size.markM, height: Theme.Size.markM)
                                 .accessibilityHidden(true)
                             Text(verbatim: file.shown)
@@ -156,7 +156,7 @@ struct TurnChangesCard: View, Equatable {
                     HStack(spacing: Theme.Space.s) {
                         ThemedIcon(FileViewer.symbol(for: file.path))
                             .font(Theme.Font.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(FileGlyph(file.path).tint ?? Color.secondary)
                             .scaledFrame(width: Theme.Size.markM, height: Theme.Size.markM)
                             .accessibilityHidden(true)
                         Text(verbatim: file.shown)

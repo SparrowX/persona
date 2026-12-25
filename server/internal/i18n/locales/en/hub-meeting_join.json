@@ -18,6 +18,8 @@
   "reason_password_attempts": "Too many wrong passwords. Check the password with the organizer and try again later.",
   "reason_agents_not_allowed": "This meeting doesn't allow AI assistants. Ask the host to turn on AI Summary and, in the meeting's Security settings, Allow agents to join meetings.",
   "reason_agents_not_allowed_organizer": "This meeting doesn't allow AI assistants yet. You organize it: turn on AI Summary and, in the meeting's Security settings, Allow agents to join meetings.",
+  "reason_ai_summary_off": "AI Summary is off in this meeting, so Persona can't join. Ask the host to turn on AI Summary in the meeting, then try again.",
+  "reason_ai_summary_off_organizer": "AI Summary is off in this meeting, so Persona can't join. You organize it: turn on AI Summary in the meeting, then try again.",
   "reason_no_permission": "The Feishu bot doesn't have permission to join meetings yet. Enable meeting permissions in its settings.",
   "reason_meeting_unavailable": "This meeting can't be joined now. It may have ended.",
   "reason_rate_limited": "Feishu asked Persona to slow down. Try again in a minute.",

@@ -292,7 +292,7 @@ func finishMachineHandoffItem(item *assistantwire.MachineHandoffItem, h *assista
 		item.Reason = assistantwire.MachineHandoffReasonSourceUnavailable
 	case "missing_workspace", "invalid_workspace", "workspace_unavailable":
 		item.Reason = assistantwire.MachineHandoffReasonWorkspaceUnavailable
-	case "machine_offline", "unknown_machine", "launcher_out_of_scope", "invalid_launcher", "launcher_unavailable", "readonly_unsupported", "unsupported_launch_modes", "launcher_unhealthy":
+	case "machine_offline", "unknown_machine", "launcher_out_of_scope", "node_outdated", "invalid_launcher", "launcher_unavailable", "readonly_unsupported", "unsupported_launch_modes", "launcher_unhealthy":
 		item.Reason = assistantwire.MachineHandoffReasonTargetUnavailable
 	default:
 		item.Reason = assistantwire.MachineHandoffReasonStartFailed

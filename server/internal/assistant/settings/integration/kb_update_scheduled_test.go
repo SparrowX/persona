@@ -300,7 +300,7 @@ func TestKBUpdateRefreshRefusesWhatOutwardConversationsSchedule(t *testing.T) {
 		}
 		takenOver(t, start(t, "edit-source", notOwners[0].p), v, owner)
 	})
-	t.Run("ChangesAnOwnersRoutineOnTheOwnersCard", func(t *testing.T) {
+	t.Run("ChangesAnOwnersRoutine", func(t *testing.T) {
 		serve(t, http.MethodPost, "/api/v1/assistant/tasks", map[string]any{"title": "owner's routine", "prompt": "Summarize the day.",
 			"repeat": "daily", "time": "09:00", "enabled": true})
 		v := task(t, "owner's routine")
@@ -308,9 +308,7 @@ func TestKBUpdateRefreshRefusesWhatOutwardConversationsSchedule(t *testing.T) {
 		if v = task(t, v.Title); v.RunSessionID != run1 {
 			t.Fatalf("routine %+v does not keep its conversation %q", v, run1)
 		}
-		if cards := takenOver(t, start(t, "edit-routine", notOwners[1].p), v, run1); cards != 1 {
-			t.Fatalf("the change of the owner's routine asked %d cards, want 1", cards)
-		}
+		takenOver(t, start(t, "edit-routine", notOwners[1].p), v, run1)
 	})
 	t.Run("Owner", func(t *testing.T) {
 		self := start(t, "sched-owner", assistant.StartParams{})

@@ -62,9 +62,9 @@ func TestPublishedPackagesArePinnedToServingHubBuild(t *testing.T) {
 		}
 		return w.Body.String()
 	}
-	h.upd.confirmed = false
+	h.upd.confirmed.Store(false)
 	request("manifest.json", token, http.StatusGone)
-	h.upd.confirmed = true
+	h.upd.confirmed.Store(true)
 	request("manifest.json", "", http.StatusUnauthorized)
 	manifest, err := update.ParseManifest([]byte(request("manifest.json", token, http.StatusOK)))
 	if err != nil || manifest.Version != version || manifest.Commit != commit || manifest.Build != number {
@@ -209,9 +209,9 @@ func TestDevelopmentPackagesRequireConfirmedAdoptionAndManagerAuth(t *testing.T)
 		get("manifest.json", token, http.StatusGone)
 		get("persona-node-linux-amd64.gz", token, http.StatusGone)
 	}
-	h.upd.confirmed = false
+	h.upd.confirmed.Store(false)
 	held()
-	h.upd.confirmed = true
+	h.upd.confirmed.Store(true)
 	journal := update.DevelopmentAdoptionPath(h.upd.dir)
 	if err := update.Save(journal, update.Pending{}); err != nil {
 		t.Fatal(err)

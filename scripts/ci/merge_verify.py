@@ -94,6 +94,7 @@ BUILD_TIMEOUT_ENV = "PERSONA_MERGE_VERIFY_BUILD_TIMEOUT"
 TEST_TIMEOUT_ENV = "PERSONA_MERGE_VERIFY_TEST_TIMEOUT"
 WEB_TIMEOUT_ENV = "PERSONA_MERGE_VERIFY_WEB_TIMEOUT"
 TOTAL_TIMEOUT_ENV = "PERSONA_MERGE_VERIFY_TIMEOUT"
+BASE_COMPARE_TIMEOUT_ENV = "PERSONA_MERGE_VERIFY_BASE_COMPARE_TIMEOUT"
 MAX_IMPORTERS_ENV = "PERSONA_MERGE_VERIFY_MAX_IMPORTERS"
 MAX_TOTAL_IMPORTERS_ENV = "PERSONA_MERGE_VERIFY_MAX_TOTAL_IMPORTERS"
 GOCACHE_ENV = "PERSONA_MERGE_VERIFY_GOCACHE"
@@ -366,6 +367,11 @@ def env_positive_float(name, default):
     if value <= 0:
         raise VerifyError(f"{name} must be a positive number of seconds, got {raw!r}")
     return value
+
+
+def base_compare_deadline(deadline, now):
+    """The shared comparison budget, with its own optional timeout but never beyond the overall deadline."""
+    return min(deadline, now + env_positive_float(BASE_COMPARE_TIMEOUT_ENV, DEFAULT_BASE_COMPARE_TIMEOUT))
 
 
 def env_nonneg_int(name, default):
@@ -2090,7 +2096,7 @@ def _compare_light_failures_on_base(
     if len(grouped) > MAX_BASE_COMPARE_PACKAGES or total_tests > MAX_BASE_COMPARE_TESTS:
         return BaseComparison()
 
-    compare_deadline = min(deadline, time.monotonic() + DEFAULT_BASE_COMPARE_TIMEOUT)
+    compare_deadline = base_compare_deadline(deadline, time.monotonic())
     mod_root = Path(tree) if mod_dir == "." else Path(tree) / mod_dir
 
     cache_dir = state_root_dir(root) / "base-failures"
@@ -2108,7 +2114,7 @@ def _compare_light_failures_on_base(
         if remaining <= 0:
             raise VerifyError(
                 f"merge verify: base comparison in {mod_dir} timed out before worktree add; merge refused "
-                f"(adjust {TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
+                f"(adjust {BASE_COMPARE_TIMEOUT_ENV}/{TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
             )
         bt = Path(temp_dir) / "base-tree"
         git(root, "worktree", "add", "-q", "--detach", str(bt), base_sha,
@@ -2123,7 +2129,7 @@ def _compare_light_failures_on_base(
         if budget <= 0:
             raise VerifyError(
                 f"merge verify: {label} timed out (base comparison budget exhausted); merge refused "
-                f"(adjust {TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
+                f"(adjust {BASE_COMPARE_TIMEOUT_ENV}/{TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
             )
         go_timeout_s = max(1, int(budget) - 5) if budget > 10 else max(1, int(budget))
         cmd = ["go", "test", "-count=1", f"-timeout={go_timeout_s}s"]
@@ -2140,14 +2146,14 @@ def _compare_light_failures_on_base(
         except TimeoutError:
             raise VerifyError(
                 f"merge verify: {label} timed out after {budget:.0f}s; merge refused "
-                f"(adjust {TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
+                f"(adjust {BASE_COMPARE_TIMEOUT_ENV}/{TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
             ) from None
         parsed = gfc.GoTestJSONRun(raw_out) if json_output else None
         text = parsed.text if parsed is not None else raw_out
         if code != 0 and gfc.is_timeout_panic(parsed.failure_text() if parsed is not None else raw_out):
             raise VerifyError(
                 f"merge verify: {label} hit internal -timeout panic; merge refused "
-                f"(adjust {TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
+                f"(adjust {BASE_COMPARE_TIMEOUT_ENV}/{TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
             )
         return code, text, parsed
 
@@ -3371,6 +3377,8 @@ def check(root, base, head, out=print):
     test_timeout = env_positive_float(TEST_TIMEOUT_ENV, DEFAULT_TEST_TIMEOUT)
     web_timeout = env_positive_float(WEB_TIMEOUT_ENV, DEFAULT_WEB_TIMEOUT)
     total_timeout = env_positive_float(TOTAL_TIMEOUT_ENV, DEFAULT_TOTAL_TIMEOUT)
+    # Validate the comparison budget at startup too, before builds or test work begin.
+    env_positive_float(BASE_COMPARE_TIMEOUT_ENV, DEFAULT_BASE_COMPARE_TIMEOUT)
     max_per_pkg = env_nonneg_int(MAX_IMPORTERS_ENV, DEFAULT_MAX_REVERSE_IMPORTERS)
     max_total = env_nonneg_int(MAX_TOTAL_IMPORTERS_ENV, DEFAULT_MAX_TOTAL_IMPORTERS)
 

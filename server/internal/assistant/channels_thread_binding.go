@@ -81,7 +81,7 @@ func (s *Service) resolveThreadBindingLocked(ctx context.Context, id string, m c
 // can then reserve the same queue even while the first delivery is waiting for the node.
 func (s *Service) resolveThreadTopicLocked(ref threadBindingRef, p channelPrefs, keys channelroute.Keys, save func(string, channelPrefs) error) (threadBindingRef, error) {
 	c := &s.chans
-	keys = channelroute.MatchingKeys(p.ThreadTopics, keys)
+	keys = channelroute.ResolveRouteKeys(p.ThreadTopics, keys, c.clock().UTC(), ref.idleTTL)
 	var primary, alias channelTopicID
 	if p.ThreadTopics != nil {
 		primary, alias = p.ThreadTopics.Aliases[keys.Primary()], p.ThreadTopics.Aliases[keys.Alias()]

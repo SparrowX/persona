@@ -23,6 +23,8 @@
     <string name="settings_card_html_fallback">这个互动页面当前无法在此设备或当前 Hub 上运行，先看卡片说明：</string>
     <string name="settings_card_html_stopped">页面已停止</string>
     <string name="settings_card_html_too_many">同时运行的页面太多，先停下了</string>
+    <string name="settings_page_cannot_run">这个页面在这台设备上打不开。</string>
+    <string name="settings_page_whole">查看完整页面</string>
     <string name="settings_card_html_stop">停止</string>
     <string name="settings_card_html_retry">重试</string>
     <string name="settings_card_html_reply_title">页面想替你回复</string>

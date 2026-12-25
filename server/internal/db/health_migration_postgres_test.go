@@ -128,6 +128,33 @@ func testStateOp() HealthMigrationSeedOp {
 	}
 }
 
+func TestAbortHealthAuthorityRejectsActiveMigrationRun(t *testing.T) {
+	f := newHealthMigrationFixture(t)
+	epoch := f.freeze(t)
+	migrationID := "health-abort-active-run-0001"
+	run := f.begin(t, migrationID)
+	if run.Epoch != epoch || run.Phase != HealthMigrationFrozen {
+		t.Fatalf("begin run = %+v", run)
+	}
+
+	if _, err := f.db.AbortHealthAuthority(f.ctx, epoch); !errors.Is(err, ErrHealthMigrationConflict) {
+		t.Fatalf("abort with active run error = %v, want %v", err, ErrHealthMigrationConflict)
+	}
+
+	authority, err := f.db.HealthAuthoritySnapshot(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if authority.State != HealthAuthorityFrozen || authority.Epoch != epoch ||
+		authority.Migration.MigrationID != migrationID {
+		t.Fatalf("authority changed after rejected abort: %+v", authority)
+	}
+	current, err := f.db.HealthMigrationRun(f.ctx, migrationID)
+	if err != nil || current.Phase != HealthMigrationFrozen {
+		t.Fatalf("active run changed after rejected abort: %+v err=%v", current, err)
+	}
+}
+
 func TestHealthMigrationSeedCrashResumeVerifyAndClaim(t *testing.T) {
 	f := newHealthMigrationFixture(t)
 	var sourceSeq int64
@@ -758,5 +785,58 @@ func TestHealthMigrationWaterPendingDigestAndDefault(t *testing.T) {
 	}
 	if !intake.WaterPending {
 		t.Fatalf("intake input omitted water_pending: %s", read.Domains["intake"])
+	}
+}
+
+func TestHealthMigrationBatchQuotaFailureRollsBackWithoutCheckpoint(t *testing.T) {
+	f := newHealthMigrationFixture(t)
+	if _, err := f.db.pool.Exec(f.ctx, `INSERT INTO health_intake(id,kind,amount,at)
+		VALUES('22222222-2222-5222-8222-222222222222','water',250.0,'2026-12-23T01:02:03Z')`); err != nil {
+		t.Fatal(err)
+	}
+	f.freeze(t)
+	const migrationID = "health-migration-quota-0001"
+	f.begin(t, migrationID)
+	f.bindSourceAndConversion(t, migrationID)
+	if _, err := f.db.pool.Exec(f.ctx,
+		`UPDATE extension_record_heads SET used_bytes=$2 WHERE space_id=$1`,
+		testHealthMigrationSpace, extension.RecordSpaceBytes); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := f.db.SeedHealthMigrationBatch(f.ctx, HealthMigrationSeedBatch{
+		MigrationID: migrationID, Epoch: f.epoch, Index: 0, Domain: "intake", SourceRows: 1,
+		Ops: []HealthMigrationSeedOp{testStateOp()},
+	})
+	if !errors.Is(err, extension.ErrStorageQuota) {
+		t.Fatalf("quota failure error = %v, want %v", err, extension.ErrStorageQuota)
+	}
+
+	var records, batches, sourceRows int
+	var lastBatchIndex int
+	var phase string
+	if err := f.db.pool.QueryRow(f.ctx,
+		`SELECT count(*) FROM extension_records WHERE space_id=$1`, testHealthMigrationSpace).Scan(&records); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.pool.QueryRow(f.ctx,
+		`SELECT count(*) FROM health_migration_batches WHERE migration_id=$1`, migrationID).Scan(&batches); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.pool.QueryRow(f.ctx,
+		`SELECT last_batch_index, phase FROM health_migration_runs WHERE migration_id=$1`, migrationID).
+		Scan(&lastBatchIndex, &phase); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.pool.QueryRow(f.ctx, `SELECT count(*) FROM health_intake`).Scan(&sourceRows); err != nil {
+		t.Fatal(err)
+	}
+	if records != 0 || batches != 0 || lastBatchIndex != -1 || phase != HealthMigrationImporting || sourceRows != 1 {
+		t.Fatalf("quota failure leaked state: records=%d batches=%d last=%d phase=%s sourceRows=%d",
+			records, batches, lastBatchIndex, phase, sourceRows)
+	}
+	authority, err := f.db.HealthAuthoritySnapshot(f.ctx)
+	if err != nil || authority.State != HealthAuthorityFrozen || authority.Epoch != f.epoch {
+		t.Fatalf("authority after quota failure = %+v err=%v", authority, err)
 	}
 }

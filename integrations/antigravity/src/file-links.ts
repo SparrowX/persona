@@ -15,7 +15,7 @@ function decodeSafe(s: string): string {
   );
 }
 
-export function localFileURLToPath(dest: unknown): string {
+function localFileURLToPath(dest: unknown): string {
   if (typeof dest !== "string" || dest.length <= 8 || !/^file:\/\//i.test(dest) || CTRL_OR_NUL_RE.test(dest)) {
     return "";
   }

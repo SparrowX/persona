@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { AgyAcpClient } from '../lib/acp.js'
 import { toAgyId } from '../lib/map.js'
-import { createAgyRuntime } from '../lib/runtime.js'
+import { createAgyRuntime } from './fast-timing.mjs'
 import '../lib/prompt-order.js'
 
 const fake = fileURLToPath(new URL('./fake-acp-policy.mjs', import.meta.url))

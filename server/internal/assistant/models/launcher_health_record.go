@@ -135,7 +135,7 @@ type HealthResult struct {
 }
 
 // SignInChecked reports whether r is an explicit sign-in check's "signed out": the node's sign-in pre-check (a check's
-// not_logged_in flag) or a start the node refused for it by code, not a failure whose words merely say so.
+// not_logged_in flag) or a start or model.run the node refused by code, not a failure whose words merely say so.
 func (r HealthResult) SignInChecked() bool {
 	return !r.Ok && r.NotLoggedIn
 }
@@ -144,7 +144,7 @@ func (r HealthResult) SignInChecked() bool {
 const (
 	HealthSourceCheck = "check" // launchers.check, in the node's login shell
 	HealthSourceStart = "start" // an agent's start, in a terminal tab
-	// HealthSourceSession: an agent's own turn with the launcher ended on the subscription's usage limit
+	// HealthSourceSession: a native model.run sign-in result or an agent turn reaching the subscription limit
 	// (launcherLimitTurnEnded). Nothing was run for it: no check, no repair.
 	HealthSourceSession = "session"
 )
@@ -232,6 +232,9 @@ func (c *Component) persistRecheckFailure(ctx context.Context, machine, launcher
 // only folds, any other failure leaves it, and every change advances the record's rev.
 func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, r HealthResult) LauncherHealth {
 	target := c.ResolveHealthTarget(ctx, machine, launcher)
+	if r.Source == HealthSourceSession && r.NotLoggedIn && target.channelKind != proto.ChannelNative {
+		return LauncherHealth{} // a managed provider took the name while model.run was in flight
+	}
 	var pruneOpt quotaRecoveryOpt
 	var agyAliases []string
 	if r.Ok {
@@ -275,8 +278,9 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 	if agent == "" && rec != nil {
 		agent = rec.Agent
 	}
+	isAgy := agent == "agy" || proto.IsAgyAccountLauncher(launcher)
 	agyModel := ""
-	if (agent == "agy" || proto.IsAgyAccountLauncher(launcher)) && r.Model != "" {
+	if isAgy && r.Model != "" {
 		agyModel = "model:" + strings.ToLower(r.Model)
 		families = []string{agyModel}
 	}
@@ -321,11 +325,21 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 	}
 	// A native agy turn under another account (#36260: the scopes differ only by the account folded in) is as old
 	// as it is: a model success since supersedes it, and a turn of an earlier account is not this one's, whatever
-	// scope it now carries (earlierAgyAccountTurn).
-	if agyModel != "" && rec != nil && r.Source == HealthSourceSession && kind == ErrKindUsageLimit &&
-		((scopeMatches || nativeAgyScope(launcher, rec.QuotaScope) && nativeAgyScope(launcher, r.Scope)) && !at.After(rec.ModelSucceededAt[stripNUL(agyModel)]) ||
-			rec.earlierAgyAccountTurn(r.Scope, at)) {
-		return keep(false)
+	// scope it now carries (earlierAgyAccountTurn). An unmodeled agy session limit carries no model family and
+	// would fail the whole launcher, so it must also not undo a newer passing check or overwrite a newer active
+	// usage-limit record.
+	if isAgy && rec != nil && r.Source == HealthSourceSession && kind == ErrKindUsageLimit {
+		sameNative := scopeMatches || nativeAgyScope(launcher, rec.QuotaScope) && nativeAgyScope(launcher, r.Scope)
+		switch {
+		case rec.earlierAgyAccountTurn(r.Scope, at):
+			return keep(false)
+		case agyModel != "":
+			if sameNative && !at.After(rec.ModelSucceededAt[stripNUL(agyModel)]) {
+				return keep(false)
+			}
+		case sameNative && !at.After(rec.CheckedAt) && (rec.State == HealthOK && rec.Source != "" || rec.Kind == ErrKindUsageLimit && rec.Failing()):
+			return keep(false)
+		}
 	}
 	if o := r.Observed; o != nil {
 		stale := false
@@ -831,7 +845,8 @@ func (c *Component) RecordTestPassed(ctx context.Context, machine, launcher stri
 // of it now.
 func launcherSetupChanged(old, saved StoredLauncher) bool {
 	return old.KeySealed != saved.KeySealed || old.BaseURL != saved.BaseURL || old.Auth != saved.Auth || old.Model != saved.Model ||
-		old.HeadersSealed != saved.HeadersSealed || old.EnvSealed != saved.EnvSealed || old.ViaMachine != saved.ViaMachine
+		old.HeadersSealed != saved.HeadersSealed || old.EnvSealed != saved.EnvSealed || old.ViaMachine != saved.ViaMachine ||
+		old.Program != saved.Program
 }
 
 // forgetLauncherFailures drops launcher's failure records on every machine after its setup changed (#1838): it counts
@@ -1060,7 +1075,7 @@ var startRequestErr = lazyre.New(`^directory .* does not exist$|^invalid launche
 var startRefusalCodes = []string{"bad_request", "codex_needs_prompt", "codex_resume", "codex_read_only", "orca_resume", "open_elsewhere", "runtime_session",
 	"native_archive_failed", "native_archive_busy", "native_archive_live",
 	proto.CodeResumeUnknown, "identity_conflict", "ultracode_unsupported", "readonly_unsupported", proto.CodeDirectoryUntypable, proto.CodeDirectoryMissing, proto.CodeDirectoryUnavailable, proto.CodeNodeOutdated,
-	"visitor_ownership_unavailable", "visitor_unsupported", "visitor_session_mismatch", "visitor_start_unconfirmed",
+	"visitor_ownership_unavailable", "visitor_unsupported", "visitor_system_unsupported", "visitor_session_mismatch", "visitor_start_unconfirmed",
 	proto.CodeLauncherKindMissing, proto.CodeLauncherIncompatible, proto.CodeAgyCompanionOffline,
 	proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout,
 	proto.CodeWorkspaceStartInFlight, proto.CodeWorkspaceSessionActive}

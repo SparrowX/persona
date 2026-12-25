@@ -158,6 +158,7 @@ func Handler(o Options) (http.Handler, error) {
 			answerManagerOffline(w)
 			return
 		}
+		_ = http.NewResponseController(w).EnableFullDuplex()
 		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), connKey{}, connAt{conn})))
 	}), nil
 }

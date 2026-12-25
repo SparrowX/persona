@@ -5,6 +5,7 @@
 // 3. Trend chart bucket points
 // 4. Individual event deltas
 // Also derives independent business, data-freshness, and collection status states for Scenario D.
+import { formatNumber } from "../../../i18n";
 import type {
   OkrAttributionEntry,
   OkrAttributionState,
@@ -85,9 +86,7 @@ export function formatOkrValue(value: number, unit?: string): string {
   if (!Number.isFinite(value)) return "—";
   const abs = Math.abs(value);
   const maxFrac = abs >= 100 || Number.isInteger(value) ? 0 : abs >= 10 ? 1 : 2;
-  const formatted = new Intl.NumberFormat(undefined, {
-    maximumFractionDigits: maxFrac,
-  }).format(value);
+  const formatted = formatNumber(value, { maximumFractionDigits: maxFrac });
   if (!unit) return formatted;
   if (unit === "%") return `${formatted}%`;
   return `${formatted} ${unit}`;
@@ -102,9 +101,7 @@ export function formatOkrDelta(delta: number, unit?: string): string {
   const sign = delta > 0 ? "+" : "−";
   const abs = Math.abs(delta);
   const maxFrac = abs >= 100 || Number.isInteger(abs) ? 0 : abs >= 10 ? 1 : 2;
-  const formatted = new Intl.NumberFormat(undefined, {
-    maximumFractionDigits: maxFrac,
-  }).format(abs);
+  const formatted = formatNumber(abs, { maximumFractionDigits: maxFrac });
   if (!unit) return `${sign}${formatted}`;
   if (unit === "%") return `${sign}${formatted}%`;
   return `${sign}${formatted} ${unit}`;

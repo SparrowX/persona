@@ -26,7 +26,7 @@ func TestWorktreeTargetCacheToggleOffIsNoOp(t *testing.T) {
 
 	wt2 := filepath.Join(t.TempDir(), "wt2")
 	runGitTest(t, repo, "worktree", "add", "-b", "feat/two", wt2)
-	n.CopyLocalFiles(t.Context(), repo, wt2)
+	n.copyLocalFiles(t.Context(), repo, wt2)
 
 	commonDir, _, err := ResolveWorktreeGitInfo(t.Context(), repo)
 	if err != nil {
@@ -200,7 +200,7 @@ func TestWorktreeTargetCacheCowClonePrecedenceAndChtimes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n.CopyLocalFiles(t.Context(), repo, wt2)
+	n.copyLocalFiles(t.Context(), repo, wt2)
 
 	libInfo, err := os.Stat(filepath.Join(wt2, "target", targetCacheMarker))
 	if err != nil {
@@ -226,7 +226,7 @@ func TestWorktreeTargetCacheCowClonePrecedenceAndChtimes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "target", "from-worktreeclone"), []byte("yes\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	n.CopyLocalFiles(t.Context(), repo, wt3)
+	n.copyLocalFiles(t.Context(), repo, wt3)
 	if _, err := os.Stat(filepath.Join(wt3, "target", "from-worktreeclone")); err != nil {
 		t.Fatalf("expected .worktreeclone target/ to win: %v", err)
 	}
@@ -263,7 +263,7 @@ func TestWorktreeTargetCacheExt4HardlinkRoAndEvictionAndRollback(t *testing.T) {
 	// Seed wt2 from harvested ext4 cache.
 	wt2 := filepath.Join(t.TempDir(), "wt-ext4-2")
 	runGitTest(t, repo, "worktree", "add", "-b", "feat/ext4-2", wt2)
-	n.CopyLocalFiles(t.Context(), repo, wt2)
+	n.copyLocalFiles(t.Context(), repo, wt2)
 
 	// Assert 3rd-party rlib shares the same inode, is read-only (no write bits), deps/ is 0755,
 	// build script retains exec bit (0555), .fingerprint/ is writable, and workspace crates were NOT seeded.
@@ -416,7 +416,7 @@ func TestWorktreeTargetCacheNestedCargoWorkspaceAndLiveProtectAndLRU(t *testing.
 
 	wt1 := filepath.Join(checkouts, "wt-nested-1")
 	runGitTest(t, repo, "worktree", "add", "-b", "feat/nested-1", wt1)
-	n.CopyLocalFiles(t.Context(), repo, wt1)
+	n.copyLocalFiles(t.Context(), repo, wt1)
 
 	commonDir, _, err := ResolveWorktreeGitInfo(t.Context(), repo)
 	if err != nil {
@@ -457,7 +457,7 @@ func TestWorktreeTargetCacheNestedCargoWorkspaceAndLiveProtectAndLRU(t *testing.
 
 	wt2 := filepath.Join(checkouts, "wt-nested-2")
 	runGitTest(t, repo, "worktree", "add", "-b", "feat/nested-2", wt2)
-	n.CopyLocalFiles(t.Context(), repo, wt2)
+	n.copyLocalFiles(t.Context(), repo, wt2)
 
 	wt2RlibPath := filepath.Join(wt2, filepath.FromSlash(wsRel), "target", "debug", "deps", "libext_dep-0123456789abcdef.rlib")
 	wt2Info, err := os.Stat(wt2RlibPath)
@@ -621,7 +621,7 @@ mod tests {
 	// wt2 is seeded from cache, edits workspace src/lib.rs, and runs cargo build/test --offline.
 	wt2 := filepath.Join(checkoutsDir, "wt2")
 	runGitTest(t, repo, "worktree", "add", "-b", "feat/e2e-2", wt2)
-	n.CopyLocalFiles(t.Context(), repo, wt2)
+	n.copyLocalFiles(t.Context(), repo, wt2)
 	if _, err := os.Stat(filepath.Join(wt2, "target", targetCacheMarker)); err != nil {
 		t.Fatalf("expected seeded target cache in wt2: %v\nlogs:\n%s", err, logBuf.String())
 	}

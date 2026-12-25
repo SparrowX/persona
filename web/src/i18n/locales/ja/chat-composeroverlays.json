@@ -31,9 +31,17 @@
   "too_many_files": "1件のメッセージに添付できるファイルは{max}個までです",
   "drop_here": "画像やファイルをここにドロップ",
   "file_waiting": "待機中",
+  "file_compressing": "圧縮中 {percent}%",
   "file_failed": "失敗 · クリックして再試行",
   "file_cancel": "{name}のアップロードをキャンセル",
+  "file_cancel_compress": "{name}の圧縮をキャンセル",
   "file_retry": "{name}を再試行",
   "file_reselect": "ファイルデータを解放しました · もう一度選択してください",
+  "video_compress_unsupported_browser": "このブラウザでは200 MBを超える動画をローカルで圧縮できません。",
+  "video_compress_unsupported_format": "{name}を読み込んで圧縮できませんでした。一般的なMP4またはWebM動画をお試しください。",
+  "video_compress_audio_unsupported": "{name}の圧縮時に音声を保持できなかったため、アップロードを中止しました。",
+  "video_compress_too_long": "{name}は長すぎるため200 MB以内に圧縮できません。先にトリミングしてください。",
+  "video_compress_too_large": "{name}を200 MB以内に圧縮できませんでした。",
+  "video_compress_failed": "{name}の圧縮に失敗しました。",
   "long_image_partial": "長い画像が 1 件のメッセージに収まりません。{total} 枚のうち最初の {count} 枚だけ送信します。"
 }

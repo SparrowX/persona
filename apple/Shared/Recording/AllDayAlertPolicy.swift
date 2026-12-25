@@ -239,7 +239,7 @@ nonisolated enum AllDayAlertPolicy {
     static func state(after halt: RecordingDayHalt) -> AllDaySnapshot.State {
         switch halt {
         case .interrupted, .resumeFailed, .microphoneChanged: .interrupted
-        case .audioReset, .lowBattery, .lowStorage, .writeFailed, .crashed: .stopped
+        case .audioReset, .lowBattery, .lowStorage, .writeFailed, .crashed, .moduleOff: .stopped
         }
     }
 

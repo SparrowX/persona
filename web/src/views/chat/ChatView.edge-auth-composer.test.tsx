@@ -90,7 +90,7 @@ const { configureMessageFeedback, resetMessageFeedback } = await import("../../l
 const { addContext, getContexts, newContext, removeContext } = await import("../../lib/links");
 const { getComposerFiles, removeFile, restoreFiles } = await import("../../lib/composer-files");
 const { addComposerPasted, getComposerPasted, removeComposerPasted } = await import("../../lib/composer-pasted");
-const { addQuote, getQuotes, setQuotes, storeDraft } = await import("../../lib/drafts");
+const { addQuote, setQuotes, storeDraft } = await import("../../lib/drafts");
 
 configureMessageFeedback({ getSession, send, onHubEvent, subscribe, receiptsAllowed: () => true });
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -249,7 +249,7 @@ describe("ChatView + real Composer edge-auth recovery", () => {
       preExistingDraft: "",
       quote: "",
       expectedDraft: "Check the logs   ",
-      expectedQuote: null as string | null,
+      expectOutbox: false,
     },
     {
       label: "pre-existing stored draft",
@@ -257,18 +257,26 @@ describe("ChatView + real Composer edge-auth recovery", () => {
       preExistingDraft: "Draft written meanwhile",
       quote: "",
       expectedDraft: "First unsent prompt\nDraft written meanwhile",
-      expectedQuote: null as string | null,
+      expectOutbox: false,
+    },
+    {
+      label: "whitespace-only stored draft",
+      typed: "Recovered after sign-in expiry",
+      preExistingDraft: "   \n\t",
+      quote: "",
+      expectedDraft: "Recovered after sign-in expiry",
+      expectOutbox: false,
     },
     {
       label: "quoted message",
       typed: "Reply to the quoted passage",
       preExistingDraft: "",
       quote: "Original quoted passage",
-      expectedDraft: "Reply to the quoted passage",
-      expectedQuote: "Original quoted passage",
+      expectedDraft: null as string | null,
+      expectOutbox: true,
     },
   ])("recovers once without duplicating when switching away mid-flight on edge auth ($label)", async ({
-    typed, preExistingDraft, quote, expectedDraft, expectedQuote,
+    typed, preExistingDraft, quote, expectedDraft, expectOutbox,
   }) => {
     let answerPost!: (res: Response) => void;
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
@@ -297,10 +305,17 @@ describe("ChatView + real Composer edge-auth recovery", () => {
     await act(async () => { answerPost(new Response(null, { status: 302 })); });
     await flush();
 
-    expect(localStorage.getItem("draft:hub/c1")).toBe(expectedDraft);
-    expect(getState().outbox["hub/c1"] ?? []).toEqual([]);
-    if (expectedQuote) {
-      expect(getQuotes("hub/c1").list.map((q) => q.text)).toEqual([expectedQuote]);
+    const outboxRows = getState().outbox["hub/c1"] ?? [];
+    if (expectOutbox) {
+      // A quote is structured payload: it stays one retryable outbox message, not a lossy plain-text draft.
+      expect(localStorage.getItem("draft:hub/c1")).toBeNull();
+      expect(outboxRows).toHaveLength(1);
+      expect(outboxRows[0]).toMatchObject({ state: "failed", code: "edge_auth_required", newId: false });
+      expect(outboxRows[0].text).toContain(quote);
+      expect(outboxRows[0].text).toContain(typed);
+    } else {
+      expect(localStorage.getItem("draft:hub/c1")).toBe(expectedDraft);
+      expect(outboxRows).toEqual([]);
     }
   });
 

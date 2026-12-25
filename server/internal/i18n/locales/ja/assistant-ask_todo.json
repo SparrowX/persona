@@ -9,6 +9,7 @@
   "overdue_title": "期限を過ぎても判断待ちです",
   "option_recommended_default": "おすすめ · {when} までに返信がなければこれで進めます",
   "option_recommended_irreversible": "おすすめ · 期限 {when}（取り消せないため自動では実行しません）",
+  "option_recommended_grant": "おすすめ · 期限 {when}（許可はご本人の操作が必要なため自動では実行しません）",
   "followup_title": "Personaが対応しなかった回答を確認する",
   "followup_title_question": "Personaが回答を未処理のままです：{question}",
   "followup_reviewed": "確認済み",

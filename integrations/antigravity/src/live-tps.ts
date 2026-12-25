@@ -1,5 +1,5 @@
-export const DEFAULT_LIVE_THROTTLE_MS = 600;
-export const DEFAULT_LIVE_HEARTBEAT_MS = 5000;
+const DEFAULT_LIVE_THROTTLE_MS = 600;
+const DEFAULT_LIVE_HEARTBEAT_MS = 5000;
 
 export interface LiveStepLike {
   type?: string;

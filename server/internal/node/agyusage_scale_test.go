@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // A node with many Antigravity conversations (hundreds on a long-lived computer) sweeps every one of them on each
@@ -68,20 +67,5 @@ func BenchmarkAgyTranscriptMetaSweep(b *testing.B) {
 				b.Fatal("unread")
 			}
 		}
-	}
-}
-
-// BenchmarkAgyTranscriptParse is one cache miss: a whole transcript of system messages, tool output and planner
-// turns read into its summary and background work.
-func BenchmarkAgyTranscriptParse(b *testing.B) {
-	raw := []byte(agyScaleTranscript(300, "A"))
-	id := agyScaleID(1)
-	now := time.Now()
-	b.ReportAllocs()
-	b.SetBytes(int64(len(raw)))
-	for b.Loop() {
-		steps, _ := parseAgySteps(raw, id)
-		_ = extractAgyUsage(steps)
-		_ = agyBackgroundAt(steps, id, "", nil, now)
 	}
 }

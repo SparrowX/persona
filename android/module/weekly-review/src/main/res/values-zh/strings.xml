@@ -12,7 +12,9 @@
     <string name="weekly_review_pages_label">页面</string>
     <string name="weekly_review_rhythm_label">你每天各时段给 Persona 发的消息</string>
     <string name="weekly_review_rhythm_day_empty">%1$s：无消息</string>
-    <string name="weekly_review_rhythm_day_busy">%1$s：%2$d 条消息，%3$s 最多</string>
+    <plurals name="weekly_review_rhythm_day_busy">
+        <item quantity="other">%1$s：%2$d 条消息，%3$s 最多</item>
+    </plurals>
     <string name="weekly_review_load_failed">没能加载：%1$s</string>
     <string name="weekly_review_save_failed">没能保存：%1$s</string>
     <string name="weekly_review_start_failed">没能开始回顾：%1$s</string>

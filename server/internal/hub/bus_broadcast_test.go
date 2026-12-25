@@ -194,7 +194,7 @@ func managerSentTypes(t *testing.T) []string {
 		}
 		return "", false
 	}
-	for _, pkg := range []string{"assistant", "assistant/saved", "assistant/knowledge", "assistant/settings", "assistant/models", "assistant/views", "assistant/schedule", "assistant/urgentcall", "assistant/topics", "assistant/sharedresources", "modules/recording", "modules/health", "extmgr", "devices"} {
+	for _, pkg := range []string{"assistant", "assistant/saved", "assistant/knowledge", "assistant/settings", "assistant/models", "assistant/views", "assistant/schedule", "assistant/urgentcall", "assistant/topics", "assistant/sharedresources", "assistant/healthtell", "modules/recording", "modules/health", "extmgr", "devices"} {
 		for name, f := range goFiles(t, filepath.Join("..", pkg)) {
 			for _, d := range f.Decls {
 				fn, ok := d.(*ast.FuncDecl)
@@ -239,8 +239,8 @@ func managerSentTypes(t *testing.T) []string {
 							pkg == "assistant/schedule" || pkg == "assistant/urgentcall" || pkg == "assistant/sharedresources") &&
 							sel.Sel.Name == "Event" && len(call.Args) == 2,
 						// the views and topics components send a conversation's events through their Host's
-						// ConversationEvent (#23800, #28116)
-						(pkg == "assistant/views" || pkg == "assistant/topics") && sel.Sel.Name == "ConversationEvent" && len(call.Args) == 3,
+						// ConversationEvent (#23800, #28116), Health's claimed cards through ClaimConversationEvent (#40855)
+						((pkg == "assistant/views" || pkg == "assistant/topics") && sel.Sel.Name == "ConversationEvent" || pkg == "assistant/healthtell" && sel.Sel.Name == "ClaimConversationEvent") && len(call.Args) == 3,
 						// The settings component sends its Labs receipts through its Host (assistant/settings/labs_seen.go).
 						pkg == "assistant/settings" && sel.Sel.Name == "BroadcastLabsSeen" && len(call.Args) == 2,
 						// These modules send through their Host the same way (their event, as the assistant's).
@@ -248,9 +248,9 @@ func managerSentTypes(t *testing.T) []string {
 						(pkg == "extmgr" || pkg == "devices") && sel.Sel.Name == "broadcast" && len(call.Args) == 1:
 						if typ, ok := typeOf(call.Args[len(call.Args)-1], fn.Body); ok {
 							add(typ)
-						} else if fn.Name.Name != "apiBroadcast" && fn.Name.Name != "broadcastExtension" &&
-							// platform.Base's forwarders pass on the event they were handed; the types their
-							// callers send are read at those call sites instead.
+						} else if fn.Name.Name != "apiBroadcast" && fn.Name.Name != "broadcastExtension" && fn.Name.Name != "ClaimConversationEvent" &&
+							// platform.Base's forwarders and Health's pass on the event they were handed; the types
+							// their callers send are read at those call sites instead.
 							!(pkg == "assistant" && filepath.Base(name) == "platform_host.go") {
 							t.Errorf("%s %s: a message whose type the test cannot read: use a literal with its event type", name, fn.Name.Name)
 						}

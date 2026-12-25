@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -17,9 +18,26 @@ type readSettings struct {
 	Manual bool `json:"manual"`
 }
 
+// readSettingsRoutes mounts the read-settings routes in httpauth at the same point in
+// registerAPIRoutes as before. The root keeps the setting store, the read decision and the change
+// broadcast.
 func (h *Hub) readSettingsRoutes(api *http.ServeMux) {
-	api.HandleFunc("GET /api/v1/read-settings", h.getReadSettings)
-	api.HandleFunc("PUT /api/v1/read-settings", h.putReadSettings)
+	httpauth.RegisterReadSettingsRoutes(api, h.readSettingsDeps())
+}
+
+func (h *Hub) readSettingsDeps() httpauth.ReadSettingsDeps {
+	return httpauth.ReadSettingsDeps{
+		IsFull:         func(r *http.Request) bool { return principalOf(r.Context()).Role == roleFull },
+		StoreAvailable: func() bool { return h.store != nil },
+		ReadManual:     h.manualRead,
+		SaveManual:     h.saveManualRead,
+	}
+}
+
+// putReadSettings is the white-box seam manual_read_test.go calls directly; the HTTP behavior lives
+// in httpauth.
+func (h *Hub) putReadSettings(w http.ResponseWriter, r *http.Request) {
+	httpauth.PutReadSettings(w, r, h.readSettingsDeps())
 }
 
 func (h *Hub) manualRead(ctx context.Context) (bool, error) {
@@ -44,44 +62,12 @@ func (h *Hub) allowSeen(ctx context.Context, explicit bool) bool {
 	return !manual
 }
 
-func (h *Hub) getReadSettings(w http.ResponseWriter, r *http.Request) {
-	manual, err := h.manualRead(r.Context())
-	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, err)
-		return
-	}
-	writeJSON(w, proto.ReadSettingsResponse{Manual: manual, CanWrite: principalOf(r.Context()).Role == roleFull})
-}
-
 func (h *Hub) saveManualRead(ctx context.Context, manual bool) error {
 	if err := h.store.PutSetting(ctx, readSettingsKey, readSettings{Manual: manual}); err != nil {
 		return err
 	}
 	h.broadcast(proto.NewReadSettingsEvent(manual))
 	return nil
-}
-
-func (h *Hub) putReadSettings(w http.ResponseWriter, r *http.Request) {
-	if principalOf(r.Context()).Role != roleFull {
-		writeErr(w, http.StatusForbidden, errors.New("a device that may only answer cannot change how items are marked read"))
-		return
-	}
-	if h.store == nil {
-		writeErr(w, http.StatusServiceUnavailable, errors.New("the read setting needs the database"))
-		return
-	}
-	var body struct {
-		Manual *bool `json:"manual"`
-	}
-	if err := decodeJSONBody(w, r, &body, 4<<10); err != nil || body.Manual == nil {
-		writeBodyErr(w, err, errors.New("manual is required"))
-		return
-	}
-	if err := h.saveManualRead(r.Context(), *body.Manual); err != nil {
-		writeErr(w, http.StatusServiceUnavailable, err)
-		return
-	}
-	writeJSON(w, proto.ReadSettingsResponse{Manual: *body.Manual, CanWrite: true})
 }
 
 func (h *Hub) postSeen(w http.ResponseWriter, r *http.Request, _ *Machine) {

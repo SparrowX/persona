@@ -15,6 +15,15 @@ import (
 
 type cursorPermModeHost struct {
 	*launcherDefaultsHost
+	tierOverride string
+}
+
+func (h *cursorPermModeHost) Settings(ctx context.Context) SettingsView {
+	sv := h.launcherDefaultsHost.Settings(ctx)
+	if h.tierOverride != "" {
+		sv = sv.WithPermissionTier(h.tierOverride)
+	}
+	return sv
 }
 
 func (*cursorPermModeHost) DeviceLayer() DeviceLayer         { return nil }
@@ -112,5 +121,24 @@ func TestCursorDefaultPermissionMode(t *testing.T) {
 	h.mux.ServeHTTP(badW, badReq)
 	if badW.Code != http.StatusBadRequest {
 		t.Fatalf("PUT invalid mode = %d %s, want 400", badW.Code, badW.Body.String())
+	}
+
+	// Unified global permission_tier overrides the legacy per-launcher setting deterministically:
+	// default -> default, acceptEdits -> acceptEdits, auto -> default (never bypass), bypassPermissions -> bypassPermissions.
+	h.tierOverride = "acceptEdits"
+	if got := c.CursorDefaultPermissionMode(t.Context()); got != "acceptEdits" {
+		t.Fatalf("CursorDefaultPermissionMode with tier=acceptEdits = %q, want acceptEdits", got)
+	}
+	h.tierOverride = "auto"
+	if got := c.CursorDefaultPermissionMode(t.Context()); got != proto.ModeDefault {
+		t.Fatalf("CursorDefaultPermissionMode with tier=auto = %q, want default", got)
+	}
+	h.tierOverride = proto.ModeBypass
+	if got := c.CursorDefaultPermissionMode(t.Context()); got != proto.ModeBypass {
+		t.Fatalf("CursorDefaultPermissionMode with tier=bypassPermissions = %q, want bypassPermissions", got)
+	}
+	h.tierOverride = proto.ModeDefault
+	if got := c.CursorDefaultPermissionMode(t.Context()); got != proto.ModeDefault {
+		t.Fatalf("CursorDefaultPermissionMode with tier=default = %q, want default", got)
 	}
 }

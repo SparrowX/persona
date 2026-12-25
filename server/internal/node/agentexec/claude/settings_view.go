@@ -45,8 +45,8 @@ func (v SettingView) Value() any { return v.value }
 // IgnoredValue is the stored value Claude Code ignores (e.g. legacy effort "max"), "" otherwise.
 func (v SettingView) IgnoredValue() string { return v.ignoredValue }
 
-// SettingSpecByKey returns the catalog entry for key.
-func SettingSpecByKey(key string) (SettingSpec, bool) {
+// settingSpecByKey returns the catalog entry for key.
+func settingSpecByKey(key string) (SettingSpec, bool) {
 	for _, s := range SettingsCatalog() {
 		if s.key == key {
 			return s, true
@@ -64,9 +64,9 @@ func SettingWriteValue(key string, value any) any {
 	return value
 }
 
-// RawSettingValue reads key's value from a settings document decoded as RawMessages: a dotted key names a leaf inside
+// rawSettingValue reads key's value from a settings document decoded as RawMessages: a dotted key names a leaf inside
 // an object. A missing parent, a JSON null or a non-object parent yields nil, matching the node's generic-map read.
-func RawSettingValue(raw map[string]json.RawMessage, key string) any {
+func rawSettingValue(raw map[string]json.RawMessage, key string) any {
 	obj, leaf, nested := strings.Cut(key, ".")
 	var msg json.RawMessage
 	if nested {
@@ -100,7 +100,7 @@ func SettingViews(b []byte, lang i18n.Lang) ([]SettingView, error) {
 	catalog := SettingsCatalog()
 	out := make([]SettingView, len(catalog))
 	for i, spec := range catalog {
-		view := SettingView{spec: spec, value: RawSettingValue(raw, spec.key), title: spec.title, detail: spec.detail}
+		view := SettingView{spec: spec, value: rawSettingValue(raw, spec.key), title: spec.title, detail: spec.detail}
 		if spec.key == proto.ClaudeDefaultModeSetting {
 			view.title = i18n.T(lang, "claude-settings.default_mode_title")
 			view.detail = i18n.T(lang, "claude-settings.default_mode_detail")
@@ -108,7 +108,7 @@ func SettingViews(b []byte, lang i18n.Lang) ([]SettingView, error) {
 		if spec.key == "effortLevel" {
 			view.title = i18n.T(lang, "claude-settings.effort_title")
 			view.detail = i18n.T(lang, "claude-settings.effort_detail")
-			if ignored, isMax := EffortMaxIgnored(view.value); isMax {
+			if ignored, isMax := effortMaxIgnored(view.value); isMax {
 				// Reading must not rewrite the file or present an ignored default as applied.
 				view.value = nil
 				view.ignoredValue = ignored
@@ -154,11 +154,11 @@ func WriteSettingsFile(path string, data []byte, defMode os.FileMode) error {
 
 // ValidateSettingWrite is the catalog lookup plus value validation for one edit; the returned spec is the catalog row.
 func ValidateSettingWrite(key string, value any) (SettingSpec, error) {
-	spec, ok := SettingSpecByKey(key)
+	spec, ok := settingSpecByKey(key)
 	if !ok {
 		return SettingSpec{}, fmt.Errorf("setting %q is not editable from the app", key)
 	}
-	if err := ValidateSettingValue(key, spec.typ, spec.options, value); err != nil {
+	if err := validateSettingValue(key, spec.typ, spec.options, value); err != nil {
 		return SettingSpec{}, err
 	}
 	return spec, nil

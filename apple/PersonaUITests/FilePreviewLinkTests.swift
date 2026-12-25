@@ -52,7 +52,7 @@ final class FilePreviewLinkTests: XCTestCase {
 
     @MainActor func testConversationFileLinkOpensAbovePreview() throws {
         let app = launch(["-tab", "dev"])
-        let path = app.links["/Users/me/code/weather/README.md"].firstMatch // linked in the message's text (#1706)
+        let path = app.links.matching(NSPredicate(format: "identifier BEGINSWITH %@", "persona-path:/Users/me/code/weather/README.md")).firstMatch // linked in the message's text (#1706), as its name (#40074)
         XCTAssertTrue(path.waitForExistence(timeout: 20), app.debugDescription)
         path.tap()
         XCTAssertTrue(app.buttons["file-close"].waitForExistence(timeout: 20), app.debugDescription)

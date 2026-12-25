@@ -128,6 +128,25 @@ func LinkAutonomousFull(resolved *assistantwire.ResolvedLaunchWire, levelOf Leve
 	return levelOf(resolved.Capability, resolved.LegacyMode) == "full"
 }
 
+// SessionOverride resolves any custody or link level override for a dispatched session's interaction.
+// Full autonomous sessions auto-exit self-entered plan mode; owner-initiated plan mode stays gated.
+func SessionOverride(ix proto.Interaction, sessionMode, origin string, raw []byte, link *assistantwire.ResolvedLaunchWire, levelOf LevelOf) (mode string, readonly, ok bool) {
+	if link == nil && len(raw) != 0 {
+		var w assistantwire.ResolvedLaunchWire
+		if json.Unmarshal(raw, &w) == nil {
+			link = &w
+		}
+	}
+	if LinkPromotesReadonly(origin, link, levelOf) {
+		return "", true, true
+	}
+	allowFull := ix.Kind != proto.IxPlan || ix.PlanSelfEntered || sessionMode != proto.ModePlan
+	if allowFull && LinkAutonomousFull(link, levelOf) {
+		return proto.ModeBypass, false, true
+	}
+	return "", false, false
+}
+
 // ExplicitCallerPermission reports whether a task carries a non-blank caller-named permission pointer (X3/G20): the
 // caller named a mode, so the settlement must not absorb it into an allow-all default. Read-only tasks leave the
 // pointer empty and keep the readonly ceiling settlement.

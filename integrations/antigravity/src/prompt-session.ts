@@ -184,7 +184,7 @@ export class PromptSession {
   }
 }
 import { setTimeout as delay } from "node:timers/promises";
-import { contextWrapped, findContextBlocks, findLeadingContextBlocks, hasContextKind } from "../../runtime-sdk/lib/compat.js";
+import { contextWrapped, findContextBlocks, findLeadingContextBlocks, hasContextKind, stripViewErrors } from "../../runtime-sdk/lib/compat.js";
 import { inspectImage } from "./media-guard.js";
 import { cleanUserText, completedReply, isCompactCommand } from "./map.js";
 import { explicitInput, lastRelevantStep } from "./turn-lifecycle.js";
@@ -192,7 +192,8 @@ import type { TurnStep } from "./turn-lifecycle.js";
 
 export const EMPTY_RESPONSE = "No response returned. Please try again.";
 
-interface PromptSource { text?: string; context?: string }
+/** mark: one more context block for the record, beside the message (BORROWED_MODEL_CONTEXT). */
+interface PromptSource { text?: string; context?: string; mark?: string }
 interface ImageInput { mime: string; data: string }
 interface PromptImage { type: "image"; mimeType: string; data: string }
 type PromptBlock = PromptImage | { type: "text"; text: string } |
@@ -218,10 +219,11 @@ const DURABLE_REQUEST_CONTEXT_KINDS = [
   "workspace",
 ] as const;
 
-export function buildPromptBlocks({ context, text }: PromptSource, images: readonly ImageInput[]): PromptBlock[] {
+export function buildPromptBlocks({ context, text, mark }: PromptSource, images: readonly ImageInput[]): PromptBlock[] {
   const blocks: PromptBlock[] = [];
+  const resource = (uri: string, text: string) => blocks.push({ type: "resource", resource: { uri, mimeType: "text/plain", text } });
+  if (mark) resource("persona-context:///typed.txt", mark);
   if (typeof context === "string" && context.trim()) {
-    const resource = (uri: string, text: string) => blocks.push({ type: "resource", resource: { uri, mimeType: "text/plain", text } });
     // Keep only durable request/provenance records in USER_REQUEST; keep ephemeral typed context
     // alongside the live snapshot in the virtual whole-file buffer.
     const remaining: string[] = [];
@@ -240,7 +242,8 @@ export function buildPromptBlocks({ context, text }: PromptSource, images: reado
     // agy copies non-file resources into USER_REQUEST and then into every checkpoint.
     // A whole-file URI puts the supplied editor buffer in ADDITIONAL_METADATA. No file is written.
     if (snapshot) {
-      const wrapped = contextWrapped(snapshot) || findLeadingContextBlocks(snapshot).end === snapshot.length;
+      const { end } = findLeadingContextBlocks(snapshot);
+      const wrapped = end > 0 && !stripViewErrors(snapshot.slice(end)).trim();
       resource("file:///.persona-snapshot", wrapped ? snapshot : `<persona-context>\n${snapshot}\n</persona-context>`);
     }
   }

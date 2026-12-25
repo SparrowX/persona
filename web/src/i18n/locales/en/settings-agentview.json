@@ -1,0 +1,6 @@
+{
+  "label": "Default Agent view",
+  "hint": "Which view opens first on an Agent's page when no explicit view was saved for that Agent. Applies to this browser only.",
+  "chat": "Chat",
+  "term": "Terminal"
+}

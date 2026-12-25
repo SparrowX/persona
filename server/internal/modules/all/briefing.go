@@ -11,5 +11,6 @@ func init() {
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module: "briefing", Subcommand: "briefing", Summary: "Run the daily briefing extension",
 		Manifest: briefing.Manifest, Locales: briefing.Locales, Run: briefing.Run, EnabledByDefault: true,
+		AutoHandoff: true,
 	})
 }

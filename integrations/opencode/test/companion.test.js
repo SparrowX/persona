@@ -122,6 +122,7 @@ class FakeAcpClient extends EventEmitter {
   }
   async resumeSession(params) {
     this.calls.push(['resumeSession', params])
+    await this.onResume?.(params)
     this.loadedSessions.add(params.sessionId)
     return { configOptions: [
       { id: 'mode', category: 'mode', currentValue: 'build', options: [{ value: 'build' }, { value: 'plan' }] },
@@ -170,7 +171,7 @@ function createTestCompanion(options) {
   return createOpencodeCompanion({ ...options, assistantAcpFactory: () => {
     const child = new FakeAcpClient()
     child.calls = parent.calls
-    for (const key of ['nextId', 'onPrompt', 'onNewSession', 'failModeSet', 'configModels']) {
+    for (const key of ['nextId', 'onPrompt', 'onNewSession', 'onResume', 'failModeSet', 'configModels']) {
       Object.defineProperty(child, key, { get: () => parent[key], set: (value) => { parent[key] = value } })
     }
     child.newSession = async (params) => {
@@ -357,10 +358,11 @@ test('companion assistant mode wires HTTP MCP end-to-end, hides context, enforce
   const db = fakeV1Db()
   const acp = new FakeAcpClient()
   let mcpEndpoint
-  acp.onNewSession = async ({ mcpServers }) => {
+  acp.onResume = async ({ mcpServers }) => {
     mcpEndpoint = mcpServers[0]
+    if (!mcpEndpoint.url) return // a program that does not say it has listed the tools
     const hdrs = Object.fromEntries(mcpEndpoint.headers.map((h) => [h.name, h.value]))
-    // Simulate opencode acp connecting to our HTTP MCP server during session/new (before session.start returns).
+    // Simulate opencode acp connecting to our HTTP MCP server while it loads the session (before session.start returns).
     const listRes = await fetch(mcpEndpoint.url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...hdrs },
@@ -1525,7 +1527,7 @@ test('assistant pre-prompt interrupt/close guards: ensureGateRules, mcpProxy.all
     releaseAlloc()
     await s.tail.catch(() => {})
     assert.equal(pausedRouteReleased, 1, 'allocated mcpRoute must be released when session closed during allocate')
-    assert.equal(acp.calls.filter((c) => c[0] === 'resumeSession').length, 0)
+    assert.equal(acp.calls.filter((c) => c[0] === 'resumeSession' && c[1].mcpServers[0].url).length, 0)
     assert.equal(acp.calls.filter((c) => c[0] === 'prompt').length, 0)
   }
 

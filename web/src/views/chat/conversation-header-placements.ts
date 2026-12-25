@@ -39,6 +39,7 @@ export const CONVERSATION_DELETE = "core/conversation.delete" satisfies WebUIPla
 export const CONVERSATION_MOVE_DIRECTION = "core/conversation.move-direction" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_BACKGROUND_ACTIVITY = "core/conversation.background-activity" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_DIRECTION_HANDOFF = "core/conversation.direction-handoff" satisfies WebUIPlacementEntryID;
+export const CONVERSATION_REWIND_LIST = "core/conversation.rewind-list" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_CHAT_WIDTH = "core/conversation.chat-width" satisfies WebUIPlacementEntryID;
 export const chatWidthControl = onDemand(() => import("./ChatWidthToggle"));
 
@@ -73,6 +74,7 @@ export const conversationHeaderPlacementBinding = {
     [CONVERSATION_MOVE_DIRECTION]: [() => t("agentmenus.move_to_direction"), "folder"],
     [CONVERSATION_BACKGROUND_ACTIVITY]: [() => t("chat-chatview.background_activity"), "list"],
     [CONVERSATION_DIRECTION_HANDOFF]: [() => t("assistant-assistantchat.direction_handoff_ellipsis"), "arrowLeftRight"],
+    [CONVERSATION_REWIND_LIST]: [() => t("chat-rewind-list.menu"), "undo"],
     [CONVERSATION_CHAT_WIDTH]: [() => chatWidthControl.now()?.chatWidthLabel() ?? t("common.loading"), "columns"],
   },
 } as const;
@@ -111,6 +113,7 @@ export function isHeaderPlacementID(id: string): id is PlacementID {
  */
 function bundledHeaderVisibility(id: PlacementID, formFactor: UIPlacementFormFactor): UIPlacementVisibility {
   switch (id) {
+    case CONVERSATION_REWIND_LIST:
     case CONVERSATION_DIRECTION_HANDOFF:
     case CONVERSATION_CHAT_WIDTH:
     case CONVERSATION_GROUP:

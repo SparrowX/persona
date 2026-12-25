@@ -1,0 +1,46 @@
+{
+  "name": "LockGate",
+  "spec": "LockGate.tla",
+  "configs": {
+    "normal": "cfg/normal.cfg",
+    "fault": "cfg/fault.cfg",
+    "deadlock": "cfg/deadlock.cfg",
+    "graph": "cfg/graph.cfg"
+  },
+  "invariants": ["I1_Exclusive", "I2_OpenFree"],
+  "required_actions": ["Acquire", "Release"],
+  "probes": [
+    {
+      "name": "Locked",
+      "cfg": "cfg/probe_Locked.cfg",
+      "invariant": "ProbeLocked",
+      "target": {"gate": "locked"}
+    }
+  ],
+  "ablation": {
+    "cfg": "cfg/ablate.cfg",
+    "expect_invariant": "AllSafe"
+  },
+  "invariant_cfg": "CONSTANTS Strict = TRUE\nINIT Init\nNEXT Next\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n",
+  "mutants": [
+    {
+      "id": "M1_acquire_without_holder",
+      "old": "  /\\ holder' = IF Strict THEN 1 ELSE 0",
+      "new": "  /\\ holder' = 0",
+      "target": "I1_Exclusive"
+    },
+    {
+      "id": "M2_release_leaks_holder",
+      "old": "  /\\ holder' = 0",
+      "new": "  /\\ holder' = 1",
+      "target": "I2_OpenFree"
+    }
+  ],
+  "traces": [
+    "traces/trace_lock_release.jsonl",
+    "traces/trace_lock_once.jsonl"
+  ],
+  "workers": 1,
+  "timeout": 60,
+  "java_args": ["-XX:+UseParallelGC", "-XX:TieredStopAtLevel=1"]
+}

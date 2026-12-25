@@ -1,4 +1,5 @@
 import Foundation
+import PersonaKit
 import Testing
 @testable import Persona
 import PersonaWire
@@ -305,6 +306,8 @@ struct TextLookupWordsTests {
         let lr = (long as NSString).range(of: "target")
         let c = TextLookupWords.context(in: long, around: lr)
         #expect(c.contains("target") && c.count <= TextLookupWords.contextLimit + 10)
+        let file = "We put \(PathMarkdown.mark)/work/data there to deploy it."
+        #expect(TextLookupWords.context(in: file, around: (file as NSString).range(of: "deploy")) == "We put /work/data there to deploy it.")
     }
 
     @Test func savedWordsAreFoundAsWholeWords() {

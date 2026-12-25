@@ -17,9 +17,31 @@ CATALOG = ROOT / "persona-extensions.json"
 APPROVED_PUBLIC_KEY = "ed25519:+J+9FsfWHflg/wLLB3FYK32UGGNBUDPwSb64LtprtZ4="
 APPROVED_KEY_ID = "3cce0f471911a1cf"
 SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
-FINAL_REPOSITORY = "nwverse/persona-extensions"
-CLEANED_REPOSITORY_ID = 1449704212
+# Source and distribution identities are intentionally different: source commits and icon URLs
+# belong to the monorepo, while the signed index, Releases and OCI namespace remain on the
+# distribution repository so installed Hubs keep working.
+SOURCE_REPOSITORY = "nwverse/persona"
+SOURCE_REPOSITORY_ID = 1448423533
+DISTRIBUTION_REPOSITORY = "nwverse/persona-extensions"
+DISTRIBUTION_REPOSITORY_ID = 1449704212
+# Names retained for reading historical catalogs and older callers.
+FINAL_REPOSITORY = DISTRIBUTION_REPOSITORY
+CLEANED_REPOSITORY_ID = DISTRIBUTION_REPOSITORY_ID
+CATALOG_REPOSITORIES = (
+    (SOURCE_REPOSITORY, SOURCE_REPOSITORY_ID),
+    (DISTRIBUTION_REPOSITORY, DISTRIBUTION_REPOSITORY_ID),
+)
 BOOTSTRAP_ENTRY_COUNT = 14
+# Generation provenance fields; deferred_extensions is optional and omitted when every extension
+# published successfully so a healthy release payload stays byte-for-byte unchanged.
+GENERATION_FIELDS = frozenset({
+    "repository", "repository_id", "base_catalog_hash", "source_commit",
+    "source_inventory_hash", "mode",
+})
+DEFERRED_EXTENSIONS_FIELD = "deferred_extensions"
+# Baseline marker for an extension that has never been published (no prior catalog entry).
+DEFERRED_INITIAL_BASELINE = ""
+FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
 VERSION_MOST = 96
 PACKAGE_MOST = 200 * 1024 * 1024
 RELEASE_MOST = 16
@@ -51,6 +73,96 @@ def version_key(version):
     core, dash, prerelease = version.partition("-")
     identifiers = tuple((0, int(p)) if p.isdigit() else (1, p) for p in prerelease.split("."))
     return tuple(int(p) for p in core.split(".")), not dash, identifiers
+
+
+def next_patch_version(version):
+    """The next core patch after a published version.
+
+    The repository manifest is the minimum desired version, so an automatic release never reuses a
+    prerelease identifier: `1.2.3` (and `1.2.3-rc.1`) becomes `1.2.4`. Version ordering still comes
+    from version_key/valid_version above, never from a second parser.
+    """
+    if not valid_version(version):
+        raise ValueError(f"version {version!r} is not MAJOR.MINOR.PATCH")
+    major, minor, patch = (int(part) for part in version.split("-", 1)[0].split("."))
+    return f"{major}.{minor}.{patch + 1}"
+
+
+def manifest_core(manifest):
+    """Manifest content covered by source_inventory_hash, without the monotonic version field.
+
+    The version is a minimum desired version: an automatic patch may publish a higher market version
+    while the tracked manifest stays at its current value, so version differences alone are not a
+    content change.
+    """
+    return {key: value for key, value in manifest.items() if key != "version"}
+
+
+def metadata_changed(owned, previous):
+    """Source-only entry fields (tags/icon/replaces) that update the catalog without a new archive."""
+    return (owned.get("tags", []) != previous.get("tags", [])
+            or owned.get("replaces", "") != previous.get("replaces", "")
+            or owned.get("icon", "") != previous.get("icon", ""))
+
+
+def resolve_release(owned, previous, tree_changed):
+    """Deterministically resolve the target release for one source entry.
+
+    `tree_changed` is None when git history is unavailable (caller degrades to manifest comparison),
+    True/False for whether publishable files changed since the last published source commit.
+
+    Returns `(kind, target_manifest)` where kind is one of "new", "manual", "patch" or "metadata",
+    or None when the extension is unchanged and the catalog entry must be left as published.
+    """
+    source = owned["manifest"]
+    source_version = source.get("version")
+    if not valid_version(source_version):
+        raise ValueError(f"version {source_version!r} is not MAJOR.MINOR.PATCH")
+    if previous is None:
+        return "new", dict(source)
+    current = current_release(previous)
+    published = current["manifest"]["version"]
+    if not valid_version(published):
+        raise ValueError(f"published version {published!r} is not MAJOR.MINOR.PATCH")
+    if version_key(source_version) > version_key(published):
+        # A manual minor/major (or any explicitly higher) version wins.
+        return "manual", dict(source)
+    core_changed = canonical_json(manifest_core(source)) != canonical_json(manifest_core(current["manifest"]))
+    # The manifest file itself is excluded from tree_changed by the caller: its content is compared
+    # above and tags/icon/replaces are source-only metadata handled separately.
+    content_changed = core_changed or bool(tree_changed)
+    forced_metadata = len(previous.get("releases", ())) > 1
+    if not content_changed and not metadata_changed(owned, previous) and not forced_metadata:
+        return None
+    if content_changed:
+        target_version = next_patch_version(published)
+        return "patch", dict(source, version=target_version)
+    # Tags/icon/replaces (or release-history pruning) reuse the immutable archive at its published version.
+    return "metadata", dict(source, version=published)
+
+
+def expected_catalog_inventory(inventory, prior, changed_ids):
+    """The complete source-owned inventory a catalog must carry after deterministic resolution.
+
+    `changed_ids` is None when git history is unavailable; an unchanged extension keeps its signed
+    prior inventory (including an automatically bumped version not yet reflected in the source file).
+    """
+    result = []
+    for owned in inventory:
+        extension_id = owned["manifest"]["id"]
+        previous = prior.get(extension_id)
+        tree_changed = None if changed_ids is None else extension_id in changed_ids
+        resolved = resolve_release(owned, previous, tree_changed)
+        if resolved is None:
+            if previous is None:
+                raise ValueError(f"{extension_id}: resolved unchanged without a prior entry")
+            result.append(entry_inventory(previous))
+            continue
+        _, target_manifest = resolved
+        entry = dict(owned)
+        entry["manifest"] = target_manifest
+        result.append(entry_inventory(entry))
+    return sorted(result, key=lambda item: item["manifest"]["id"])
 
 
 def persona_floor(manifest):
@@ -184,10 +296,16 @@ def valid_icon_path(value):
         r"assets/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:png|svg)", value) is not None
 
 
-def icon_url(extension_id, icon, commit):
+def icon_url(extension_id, icon, commit, repository=SOURCE_REPOSITORY):
+    if repository not in (SOURCE_REPOSITORY, DISTRIBUTION_REPOSITORY):
+        raise ValueError("unknown icon source repository")
     if not valid_extension_id(extension_id) or not valid_icon_path(icon) or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("unsafe immutable icon URL input")
-    return f"https://raw.githubusercontent.com/{FINAL_REPOSITORY}/{commit}/extensions/{extension_id}/{icon}"
+    return f"https://raw.githubusercontent.com/{repository}/{commit}/extensions/{extension_id}/{icon}"
+
+
+def known_repository_id(repository_id):
+    return any(str(repository_id) == str(accepted) for _, accepted in CATALOG_REPOSITORIES)
 
 
 def validate_downloads_timestamp(value):
@@ -232,19 +350,85 @@ def inventory_hash(inventory):
     return payload_hash(canonical_json(inventory))
 
 
+def validate_deferred_extensions(generation):
+    """Strictly validate the optional deferred_extensions map in a signed generation.
+
+    A deferred id maps to the earliest source commit at which its unpublished change was observed,
+    or the empty initial marker when the extension has never been in the catalog. Bootstrap is the
+    frozen migration and must never carry pending failures.
+    """
+    if DEFERRED_EXTENSIONS_FIELD not in generation:
+        return {}
+    value = generation[DEFERRED_EXTENSIONS_FIELD]
+    if generation.get("mode") == "bootstrap":
+        raise ValueError("bootstrap generation must not carry deferred_extensions")
+    if not isinstance(value, dict):
+        raise ValueError("deferred_extensions must be an object keyed by extension id")
+    for extension_id, baseline in value.items():
+        if not valid_extension_id(extension_id):
+            raise ValueError("deferred_extensions key is not a valid extension id")
+        if not isinstance(baseline, str) or (
+            baseline != DEFERRED_INITIAL_BASELINE and not FULL_SHA_RE.fullmatch(baseline)
+        ):
+            raise ValueError("deferred_extensions baseline must be a full commit SHA or the initial marker")
+    return value
+
+
+def deferred_extensions(generation):
+    """Return the validated deferred map of a generation, or an empty dict when absent."""
+    if not isinstance(generation, dict):
+        return {}
+    value = generation.get(DEFERRED_EXTENSIONS_FIELD)
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def deferred_baseline(prior_generation, extension_id, previous_entry):
+    """Earliest baseline for an extension that failed this run.
+
+    A baseline already recorded by the signed predecessor is inherited unchanged so consecutive
+    partial publishes keep the original retry window. A newly failed, already published extension
+    anchors at the predecessor's source_commit; a never-published one uses the initial marker.
+    """
+    prior = prior_generation.get(DEFERRED_EXTENSIONS_FIELD) if isinstance(prior_generation, dict) else None
+    if isinstance(prior, dict) and extension_id in prior:
+        return prior[extension_id]
+    if previous_entry is None:
+        return DEFERRED_INITIAL_BASELINE
+    source_commit = prior_generation.get("source_commit") if isinstance(prior_generation, dict) else None
+    if not isinstance(source_commit, str) or not FULL_SHA_RE.fullmatch(source_commit):
+        raise ValueError("cannot derive a deferred baseline without the predecessor source_commit")
+    return source_commit
+
+
+def build_deferred_extensions(failed_ids, prior_entries, prior_generation):
+    """Resolve the generation.deferred_extensions map for exactly this run's failed extensions."""
+    result = {}
+    for extension_id in sorted(set(failed_ids)):
+        if not valid_extension_id(extension_id):
+            raise ValueError("failed extension id is not valid")
+        result[extension_id] = deferred_baseline(
+            prior_generation, extension_id, prior_entries.get(extension_id))
+    return result
+
+
 def validate_generation(generation):
-    fields = {"repository", "repository_id", "base_catalog_hash", "source_commit", "source_inventory_hash", "mode"}
-    if not isinstance(generation, dict) or set(generation) != fields:
+    allowed_fields = GENERATION_FIELDS | {DEFERRED_EXTENSIONS_FIELD}
+    if (not isinstance(generation, dict)
+            or not GENERATION_FIELDS <= set(generation)
+            or not set(generation) <= allowed_fields):
         raise ValueError("new catalog requires signed generation provenance")
-    if generation["repository"] != FINAL_REPOSITORY or generation["repository_id"] != CLEANED_REPOSITORY_ID:
+    if not any(generation["repository"] == repository and
+               generation["repository_id"] == repository_id
+               for repository, repository_id in CATALOG_REPOSITORIES):
         raise ValueError("generation repository identity mismatch")
-    if not isinstance(generation["source_commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", generation["source_commit"]):
+    if not isinstance(generation["source_commit"], str) or not FULL_SHA_RE.fullmatch(generation["source_commit"]):
         raise ValueError("generation source_commit must be a full SHA")
     for name in ("base_catalog_hash", "source_inventory_hash"):
         if not isinstance(generation[name], str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", generation[name]):
             raise ValueError("invalid generation hash")
     if generation["mode"] not in ("bootstrap", "versions"):
         raise ValueError("invalid generation mode")
+    validate_deferred_extensions(generation)
     return generation
 
 
@@ -325,13 +509,19 @@ def validate_payload(payload):
         if "icon" in entry and not valid_icon_path(entry["icon"]):
             raise ValueError("invalid extension icon path")
         if "icon_url" in entry:
-            prefix = f"https://raw.githubusercontent.com/{FINAL_REPOSITORY}/"
             value = entry["icon_url"]
-            if not isinstance(value, str) or not value.startswith(prefix):
+            for repository, _ in CATALOG_REPOSITORIES:
+                prefix = f"https://raw.githubusercontent.com/{repository}/"
+                if not isinstance(value, str) or not value.startswith(prefix):
+                    continue
+                parts = value[len(prefix):].split("/", 3)
+                if (len(parts) != 4 or parts[1] != "extensions" or
+                        value != icon_url(entry["manifest"]["id"], entry.get("icon"), parts[0],
+                                         repository=repository)):
+                    raise ValueError("icon_url must match the extension icon at a full commit SHA")
+                break
+            else:
                 raise ValueError("icon_url must be an immutable official HTTPS URL")
-            parts = value[len(prefix):].split("/", 3)
-            if len(parts) != 4 or parts[1] != "extensions" or value != icon_url(entry["manifest"]["id"], entry.get("icon"), parts[0]):
-                raise ValueError("icon_url must match the extension icon at a full commit SHA")
         if ranked or "downloads" in entry:
             if type(entry.get("downloads")) is not int or entry["downloads"] < 0:
                 raise ValueError("downloads must be a nonnegative integer")

@@ -6,10 +6,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n";
 import type { LarkMessage } from "../../lib/inbox";
 import { draftKey } from "../../lib/lark-chat";
 
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
+import { plainHTTPClipboard } from "../../test/plain-http-clipboard";
 import { toast } from "../../ui/atoms";
 import { LarkThread, type LarkChatRef } from "./LarkThread";
 
@@ -89,6 +91,18 @@ afterEach(() => {
 });
 
 describe("飞书会话页的交互", () => {
+  it("copies a message on a page opened over plain HTTP", async () => {
+    route = (url) => (url.includes("/conversations/f1/messages") ? ok({ messages: [msg("m1")] }) : undefined);
+    await render({ feed: "f1", title: "示例" });
+    const plain = plainHTTPClipboard();
+    try {
+      await act(async () => host.querySelector<HTMLButtonElement>(`button[title="${t("inbox-larkthread.copy")}"]`)!.click());
+      expect(plain.copied).toEqual(["消息 m1"]);
+    } finally {
+      plain.restore();
+    }
+  });
+
   it("表情回复被 hub 拒绝时退回原样并提示", async () => {
     route = (url, init) => {
       if (url.includes("/conversations/f1/messages")) return ok({ messages: [msg("m1", { reactions: [{ key: "OK", count: 1, users: ["示例同事"] }] })] });

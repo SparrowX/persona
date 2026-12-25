@@ -119,33 +119,33 @@ func (c *client) page(ctx context.Context, path, cursor string, query url.Values
 	return envelope.NextCursor, nil
 }
 
-func (c *client) tasks(ctx context.Context, projectID, query string, pages int) ([]task, error) {
+const maxTaskPages = 6
+
+// tasks reports whether another cursor remains after the requested pages.
+func (c *client) tasks(ctx context.Context, projectID string, pages int) ([]task, bool, error) {
+	q := url.Values{}
+	if projectID != "" {
+		q.Set("project_id", projectID)
+	}
 	var out []task
 	cursor, seen := "", map[string]bool{}
-	for n := 0; n < max(1, min(pages, 6)); n++ {
-		q := url.Values{}
-		if projectID != "" {
-			q.Set("project_id", projectID)
-		}
-		if query != "" {
-			q.Set("query", query)
-		}
+	for n := 0; n < max(1, min(pages, maxTaskPages)); n++ {
 		var batch []task
 		var err error
 		cursor, err = c.page(ctx, "/tasks", cursor, q, &batch)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		out = append(out, batch...)
-		if cursor == "" || len(batch) == 0 {
-			break
+		if cursor == "" {
+			return out, false, nil
 		}
 		if seen[cursor] {
-			return nil, errors.New("Todoist repeated its pagination cursor")
+			return nil, false, errors.New("Todoist repeated its pagination cursor")
 		}
 		seen[cursor] = true
 	}
-	return out, nil
+	return out, true, nil
 }
 
 func (c *client) context(ctx context.Context) (contextData, error) {

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -38,7 +39,7 @@ func TestDirectPromptPrepareTracksTheProfile(t *testing.T) {
 	delete(params, "prompt_profile")
 	prepare(params)
 	main := modelExecution{IsMain: true, SupervisionRole: assistantwire.SupervisionRoleMain, SupervisionInstructions: "the complete policy", StyleInstructions: testToneCard}
-	if n.preparedPrompt(cwd).direct || n.localSystemLayer(cwd, main) != joinInstructionRemainderAndPolicy(prompts.RenderGuidedSupervisionPointer(), testToneCard) {
+	if n.preparedPrompt(cwd).direct || n.localSystemLayer(cwd, main) != nodeassistant.JoinInstructionRemainderAndPolicy(prompts.RenderGuidedSupervisionPointer(), testToneCard) {
 		t.Fatal("guided prepare must shorten the main policy without enabling direct tools")
 	}
 	inbox, side, leader := main, main, main

@@ -280,7 +280,7 @@ func ParseSteps(raw []byte, conversation string) ([]AgyStep, AgyRevision) {
 // parseAgyStepsMeta parses steps for metadata/usage/subagent inspection without full hashes or revision digests.
 func ParseStepsMeta(raw []byte, conversation string) []AgyStep {
 	f := AgyFold{conversation: conversation}
-	f.AddWithMode(raw, true)
+	f.addWithMode(raw, true)
 	return f.steps
 }
 
@@ -294,10 +294,10 @@ type AgyFold struct {
 
 // add folds raw's lines in, raw starting at a line.
 func (f *AgyFold) Add(raw []byte) {
-	f.AddWithMode(raw, false)
+	f.addWithMode(raw, false)
 }
 
-func (f *AgyFold) AddWithMode(raw []byte, metaOnly bool) {
+func (f *AgyFold) addWithMode(raw []byte, metaOnly bool) {
 	Steps, rev := f.steps, AgyRevision{branch: f.branch, native: f.native}
 	conversation := f.conversation
 	defer func() { f.steps, f.branch, f.native = Steps, rev.branch, rev.native }()
@@ -440,7 +440,7 @@ func (s AgyStep) WakeKey() string {
 	return Digest(strings.Join([]string{index, s.typ, identity, fallback}, "\n"))
 }
 
-func ExportedWork(step AgyStep) bool {
+func exportedWork(step AgyStep) bool {
 	if step.typ == "GENERIC" || step.typ == "CHECKPOINT" || len(step.toolCalls) > 0 {
 		return true
 	}
@@ -460,7 +460,7 @@ func StepIndex(step AgyStep) int {
 
 // agyFilterRetriedInputs mirrors the companion's withoutRetriedInputs using persisted automatic-retry markers.
 // Without a marker, a repeated prompt is never hidden: deliberate user resends stay visible.
-func FilterRetriedInputs(Steps []AgyStep, retries *agyinput.Retries) []AgyStep {
+func filterRetriedInputs(Steps []AgyStep, retries *agyinput.Retries) []AgyStep {
 	if retries == nil || len(retries.Markers()) == 0 {
 		return Steps
 	}
@@ -500,7 +500,7 @@ func FilterRetriedInputs(Steps []AgyStep, retries *agyinput.Retries) []AgyStep {
 				First = true
 				continue
 			}
-			if ExportedWork(step) {
+			if exportedWork(step) {
 				break
 			}
 			// As in the companion's withoutRetriedInputs: a non-401 error between the owner and the retried
@@ -529,7 +529,7 @@ func PrepareInputs(Steps []AgyStep, steered *agyinput.Steered, retrySets ...*agy
 	if len(retrySets) > 0 {
 		retries = retrySets[0]
 	}
-	Steps = FilterRetriedInputs(Steps, retries)
+	Steps = filterRetriedInputs(Steps, retries)
 	out := make([]AgyStep, 0, len(Steps))
 	ordinal, changed := 0, false
 	for _, step := range Steps {
@@ -658,6 +658,8 @@ func MapHistory(Steps []AgyStep, fallback time.Time, receipts map[string]bool) A
 				if !steered {
 					flushPendingNotice(lastSeq)
 					silentFinish.reset()
+				} else {
+					silentFinish.noteSteeredInput()
 				}
 				delivered, notified = "", false
 				if compact {

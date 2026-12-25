@@ -34,7 +34,7 @@ func TestCursorApprovalCardAndAnswer(t *testing.T) {
 	id := otherSession(host.Agent{Agent: cursorAgent, PaneID: pane})
 	approval := cursorApprovalScreen(t)
 	f.screenSteps(pane, func(c herdrCall) bool { return c.Method == "pane.send_keys" }, approval, "  → Add a follow-up\n")
-	t.Cleanup(setCursorApprovalWaitForTest(2 * time.Second))
+	t.Cleanup(cursor.SetApprovalWaitForTest(2 * time.Second))
 
 	// The hook said which command; the card carries it.
 	cursorHook(t, n, pane, "beforeShellExecution", cursorPaneConv, &cursorHookExtra{Command: "git status"})
@@ -43,7 +43,7 @@ func TestCursorApprovalCardAndAnswer(t *testing.T) {
 		t.Fatalf("cards = %+v", cards)
 	}
 	ix := cards[0]
-	if !strings.HasPrefix(ix.ID, cursor.ECursorApprovalPrefix) || ix.SessionID != id || ix.Kind != proto.IxPermission ||
+	if !strings.HasPrefix(ix.ID, cursor.ApprovalPrefix) || ix.SessionID != id || ix.Kind != proto.IxPermission ||
 		ix.ToolName != "Bash" || ix.Summary != "git status" || ix.Reason != "Not in allowlist: git status" ||
 		ix.AlwaysLabel == "" || ix.Agent != cursorAgent {
 		t.Fatalf("card = %+v", ix)

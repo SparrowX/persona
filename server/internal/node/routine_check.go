@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/machineops/machinesexec"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -29,6 +30,12 @@ func init() {
 	})
 	nodeRPC(proto.MethodRoutineCheck, func(_ *Node, ctx context.Context, raw json.RawMessage) (proto.RoutineCheckResult, error) {
 		return routineCheck(ctx, raw)
+	})
+	nodeRPC(proto.MethodScheduledScript, func(n *Node, ctx context.Context, raw json.RawMessage) (proto.ScheduledScriptResult, error) {
+		n.mu.Lock()
+		machine := n.machineID
+		n.mu.Unlock()
+		return machinesexec.RunScheduledScript(ctx, raw, machine)
 	})
 }
 
@@ -59,9 +66,7 @@ func executeRoutineCheck(ctx context.Context, raw json.RawMessage, watch bool) (
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(p.Timeout)*time.Second)
 	defer cancel()
 
-	// Keep rc functions, aliases and PATH, but separate shell initialization from the check's output (#8876).
-	// The subshell preserves the command's status without interactive bash printing its own "exit" afterward.
-	// This unattended check needs no job control: keep its children in the group cancellation owns.
+	// Separate shell initialization from check output (#8876); keep children in the cancel group.
 	marker := "\x1epersona-routine-" + rand.Text() + "\x1f"
 	script := "set +m; builtin printf '%s' " + shellQuote(marker) + "; ( builtin eval " + shellQuote(p.Command) + " )"
 	if runtime.GOOS == "windows" {
@@ -72,10 +77,7 @@ func executeRoutineCheck(ctx context.Context, raw json.RawMessage, watch bool) (
 	killGroupOnCancel(cmd)
 	output := routineCheckOutput{marker: []byte(marker)}
 	if watch {
-		output.digest = sha256.New()
-		output.match = []byte(p.Match)
-		output.matchAny = p.MatchAny
-		output.regex = re
+		output.digest, output.match, output.matchAny, output.regex = sha256.New(), []byte(p.Match), p.MatchAny, re
 		for _, literal := range p.MatchAny {
 			output.matchTail = max(output.matchTail, len(literal)-1)
 		}
@@ -109,10 +111,7 @@ func executeRoutineCheck(ctx context.Context, raw json.RawMessage, watch bool) (
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) && !errors.As(err, &exit) {
 		return proto.RoutineCheckResult{}, err
 	}
-	result := proto.RoutineCheckResult{
-		ExitCode: cmd.ProcessState.ExitCode(),
-		Reason:   strings.TrimSpace(strings.ToValidUTF8(string(output.reason()), "")),
-	}
+	result := proto.RoutineCheckResult{ExitCode: cmd.ProcessState.ExitCode(), Reason: strings.TrimSpace(strings.ToValidUTF8(string(output.reason()), ""))}
 	if watch {
 		if !output.started {
 			return proto.RoutineCheckResult{}, errors.New("watch shell exited before command started")
@@ -123,15 +122,12 @@ func executeRoutineCheck(ctx context.Context, raw json.RawMessage, watch bool) (
 		if output.regex != nil {
 			output.matched = proto.WatchRegexMatch(output.regex, output.regexOutput)
 		}
-		result.Matched = output.matched
-		result.OutputHash = hex.EncodeToString(output.digest.Sum(nil))
-		result.Summary = strings.ToValidUTF8(string(output.summary), "")
+		result.Matched, result.OutputHash, result.Summary = output.matched, hex.EncodeToString(output.digest.Sum(nil)), strings.ToValidUTF8(string(output.summary), "")
 	}
 	return result, nil
 }
 
-// Both streams share one pipe, so the shell's marker precedes all command output, including stderr.
-// Retain only enough startup bytes to recognize a split marker and the first line if startup fails before it.
+// Both streams share one pipe, so the marker precedes command output and stderr.
 type routineCheckOutput struct {
 	marker, pending  []byte
 	startup, command routineCheckLine

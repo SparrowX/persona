@@ -26,9 +26,9 @@ var (
 	tokensRE     = lazyre.New(`^([↓↑])\s*([\d.,]+)\s*([kKmM]?)\s*tokens?$`)
 )
 
-// NotSpinner are the column-0 marks Claude draws that are not a spinner: its
+// notSpinner are the column-0 marks Claude draws that are not a spinner: its
 // replies, the prompt, quotes, tool output.
-const NotSpinner = "⏺❯>⎿│|─━╭╰"
+const notSpinner = "⏺❯>⎿│|─━╭╰"
 
 // ParseStatus finds the status line above Claude Code's input box and reads it.
 // Rows are taken from the box's top rule upwards: blank and indented rows are
@@ -41,14 +41,14 @@ func ParseStatus(text string) (proto.SessionLive, bool) {
 		if l == "" || l[0] == ' ' || l[0] == '\t' {
 			continue
 		}
-		return ParseStatusLine(l)
+		return parseStatusLine(l)
 	}
 	return proto.SessionLive{}, false
 }
 
-// ParseStatusLine parses one column-0 status row.
-func ParseStatusLine(line string) (proto.SessionLive, bool) {
-	if live, ok := ParseRetryStatusLine(line); ok {
+// parseStatusLine parses one column-0 status row.
+func parseStatusLine(line string) (proto.SessionLive, bool) {
+	if live, ok := parseRetryStatusLine(line); ok {
 		return live, true
 	}
 	m := StatusLineRE.FindStringSubmatch(line)
@@ -56,7 +56,7 @@ func ParseStatusLine(line string) (proto.SessionLive, bool) {
 		return proto.SessionLive{}, false
 	}
 	spin, _ := utf8.DecodeRuneInString(m[1])
-	if unicode.IsLetter(spin) || unicode.IsDigit(spin) || strings.ContainsRune(NotSpinner, spin) {
+	if unicode.IsLetter(spin) || unicode.IsDigit(spin) || strings.ContainsRune(notSpinner, spin) {
 		return proto.SessionLive{}, false
 	}
 	live := proto.SessionLive{Verb: strings.TrimSpace(m[2])}
@@ -77,28 +77,28 @@ func ParseStatusLine(line string) (proto.SessionLive, bool) {
 		if strings.HasPrefix(part, "thinking") {
 			live.Thinking = true
 		} else if d, ok := strings.CutPrefix(part, "thought for "); ok {
-			live.ThoughtS, _ = ParseDuration(d)
+			live.ThoughtS, _ = parseDuration(d)
 		} else if t := tokensRE.FindStringSubmatch(part); t != nil {
 			if t[1] == "↓" { // ↑ is the input sent so far, not what it wrote
-				live.TokensDown = ParseCount(t[2], t[3])
+				live.TokensDown = parseCount(t[2], t[3])
 			}
-		} else if s, ok := ParseDuration(part); ok {
+		} else if s, ok := parseDuration(part); ok {
 			live.ElapsedS = s
 		} // anything else ("esc to interrupt", hints) is not ours
 	}
 	return live, true
 }
 
-// ParseRetryStatusLine reads the retry banner Claude draws above the input box:
+// parseRetryStatusLine reads the retry banner Claude draws above the input box:
 // "✻ 429 … · retrying in 4s · attempt 5/10". The countdown is deliberately
 // left out; a new attempt is what changes the value.
-func ParseRetryStatusLine(line string) (proto.SessionLive, bool) {
+func parseRetryStatusLine(line string) (proto.SessionLive, bool) {
 	m := retryLineRE.FindStringSubmatch(line)
 	if m == nil {
 		return proto.SessionLive{}, false
 	}
 	spin, _ := utf8.DecodeRuneInString(m[1])
-	if unicode.IsLetter(spin) || unicode.IsDigit(spin) || strings.ContainsRune(NotSpinner, spin) {
+	if unicode.IsLetter(spin) || unicode.IsDigit(spin) || strings.ContainsRune(notSpinner, spin) {
 		return proto.SessionLive{}, false
 	}
 	attempt, attemptErr := strconv.Atoi(m[3])
@@ -110,8 +110,8 @@ func ParseRetryStatusLine(line string) (proto.SessionLive, bool) {
 	return proto.SessionLive{RetryError: message, RetryAttempt: attempt, RetryMax: maxAttempts}, true
 }
 
-// ParseDuration reads "2s", "1m 5s", "1h 2m 3s" (and "2m", "1h") as seconds.
-func ParseDuration(s string) (int, bool) {
+// parseDuration reads "2s", "1m 5s", "1h 2m 3s" (and "2m", "1h") as seconds.
+func parseDuration(s string) (int, bool) {
 	m := durationRE.FindStringSubmatch(strings.TrimSpace(s))
 	if m == nil || m[1]+m[2]+m[3] == "" {
 		return 0, false
@@ -122,8 +122,8 @@ func ParseDuration(s string) (int, bool) {
 	return h*3600 + mi*60 + sec, true
 }
 
-// ParseCount reads "22.8" "k" as 22800 ("1,234" as 1234).
-func ParseCount(num, unit string) int {
+// parseCount reads "22.8" "k" as 22800 ("1,234" as 1234).
+func parseCount(num, unit string) int {
 	f, err := strconv.ParseFloat(strings.ReplaceAll(num, ",", ""), 64)
 	if err != nil {
 		return 0
@@ -147,14 +147,14 @@ func SameLive(a, b *proto.SessionLive) bool {
 	return x == y
 }
 
-// MergeLive applies the retry-banner carry-over and the change/end gate of the
+// mergeLive applies the retry-banner carry-over and the change/end gate of the
 // node's live watch. A retry banner has no counters of its own, so while it is
 // on screen the last ordinary metrics are kept; the current thinking state is
 // not carried over. It returns the line to emit and whether to emit it at all:
 // false when the watch has ended or the line is unchanged from prev. A nil line
 // with true is a line that went away: it goes out as live: null. The caller owns
 // the ordering lock and stores the returned line as the last one.
-func MergeLive(prev, l *proto.SessionLive, ended bool) (*proto.SessionLive, bool) {
+func mergeLive(prev, l *proto.SessionLive, ended bool) (*proto.SessionLive, bool) {
 	if l != nil && l.RetryError != "" && prev != nil {
 		if l.Verb == "" {
 			l.Verb = prev.Verb

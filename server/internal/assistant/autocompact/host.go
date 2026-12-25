@@ -57,11 +57,19 @@ type Host interface {
 type View struct {
 	policy maincompact.Policy
 	role   func(machine, sid string) string
+	window func(machine, sid string) (int, bool)
 }
 
 // NewView is the settings with policy, and with role telling a conversation's role.
 func NewView(policy maincompact.Policy, role func(machine, sid string) string) View {
 	return View{policy: policy, role: role}
+}
+
+// WithWindow returns a copy that resolves a per-conversation main_compact_window override
+// (when present) before computing the policy threshold.
+func (v View) WithWindow(window func(machine, sid string) (int, bool)) View {
+	v.window = window
+	return v
 }
 
 // Component is automatic compaction on a Host and the Service's book. It holds no state of its own, so the root makes

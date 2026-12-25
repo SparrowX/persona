@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
+	"github.com/nwverse/persona/server/internal/node/codexrewrite"
 )
 
 // Herdr names the raw thread. A running process identifies its home; without one
@@ -47,7 +48,7 @@ func (n *Node) codexPaneOwner(a host.Agent, reported, bound string) (home string
 			}
 		}
 	}
-	_, _, titleNamed := codexTitleName(a.Title)
+	_, _, titleNamed := codexrewrite.TitleName(a.Title)
 	decision := codexhome.ResolveHerdrOwner(codexhome.NewHerdrOwnerFacts(
 		paneHome, boundHome, boundOK, boundUsable, matches, reported == "",
 		len(r.config.Homes) > 1, titleNamed, n.codexHome()))
@@ -136,7 +137,7 @@ func (n *Node) codexPaneIdentity(a host.Agent, bound string, waiting bool, taken
 			return codexPaneMatch{}, false
 		}
 	}
-	if _, _, ok := codexTitleName(a.Title); ok || (q.reported != "" && n.hasCodexRewriteCandidate(q.home, q.reported, q.hook, q.bound)) {
+	if _, _, ok := codexrewrite.TitleName(a.Title); ok || (q.reported != "" && n.hasCodexRewriteCandidate(q.home, q.reported, q.hook, q.bound)) {
 		q.taken = strings.Join(slices.Sorted(maps.Keys(taken)), "\x00")
 	}
 	if n.codices == nil {

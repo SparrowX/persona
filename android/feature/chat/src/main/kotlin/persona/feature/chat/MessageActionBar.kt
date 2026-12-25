@@ -36,6 +36,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -370,6 +371,8 @@ private fun QuickActionRow(
     onUsage: () -> Unit = {},
 ) {
     val copy = rememberCopy()
+    val rowActions = LocalChatRowActions.current
+    val resources = LocalResources.current
     var copied by remember(target.id) { mutableStateOf(false) }
     var copiedTick by remember(target.id) { mutableIntStateOf(0) }
     LaunchedEffect(copiedTick) {
@@ -413,7 +416,7 @@ private fun QuickActionRow(
                     tag = "$tagPrefix-${action?.name?.lowercase() ?: button.placement?.name?.lowercase()}",
                     onClick = {
                         when (action) {
-                            QuickAction.Copy -> if (copy(copyText, "")) {
+                            QuickAction.Copy -> if (copy(rowActions?.withPages(copyText, target, resources) ?: copyText, "")) {
                                 copied = true
                                 copiedTick++
                             }

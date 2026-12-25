@@ -88,7 +88,8 @@ import kotlinx.coroutines.withContext
 /**
  * A message to share as a picture (iOS `ShareMessage`, Share in the message menu): its words, whether they are yours,
  * where it was said ("space › tab"), when, and the agent who answers there ([agent], drawn with [mark]; none for Persona's
- * own conversations).
+ * own conversations). [sharedText] is what Share Text sends (the words with any pages the reply shows named after them);
+ * the picture draws [text] alone.
  */
 @Immutable
 internal data class MessagePicture(
@@ -98,6 +99,7 @@ internal data class MessagePicture(
     val time: Instant? = null,
     val agent: String = "Claude",
     val mark: AgentMarkSpec? = null,
+    val sharedText: String = text,
 ) {
     /** The words the card draws: a very long answer is cut (a picture of ten screens helps nobody). */
     val cardText: String get() = shareCardText(text)
@@ -396,7 +398,7 @@ internal fun MessageShareContent(message: MessagePicture, onDismiss: () -> Unit,
                         }, enabled = !busy, raised = false)
                     }
                     JIconButton(PersonaIcons.fileText, stringResource(R.string.chat_share_card_share_text), {
-                        if (!shareText(context, message.text)) toast.show(failed(R.string.chat_menu_no_share))
+                        if (!shareText(context, message.sharedText)) toast.show(failed(R.string.chat_menu_no_share))
                     }, raised = false)
                 }
             }

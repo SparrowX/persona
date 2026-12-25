@@ -44,6 +44,14 @@
 #   Android  a source set of tests under a project: a directory named test, androidTest, testFixtures or *Test(s)
 #            (src/test, src/androidTest, src/testFixtures, src/integrationTest, ... or beside src/)
 #   Apple  a path with a directory named *Tests (PersonaTests, PersonaUITests), or a file *Tests.swift / *Test.swift
+#   Rust   under native/app-core only: a *.rs file in a Cargo integration-test directory
+#          (native/app-core/tests/**/*.rs or native/app-core/crates/<crate>/tests/**/*.rs, tests and their helpers), or
+#          native/app-core/src/**/tests.rs or native/app-core/crates/<crate>/src/**/tests.rs (a module declared
+#          `#[cfg(test)] mod tests;`; test_core_paths.py proves every tracked one is, ignoring comments and strings).
+#          Everything else stays tier core, including Cargo.toml, Cargo.lock, build.rs, production .rs files (src/lib.rs,
+#          src/foo.rs, src/foo_test_helper.rs), tests/ directories under src/, scripts/, examples/ or benches/, the C ABI
+#          smoke test native/app-core/tests/c_abi_smoke.c, non-Rust files and the packaging test scripts
+#          native/app-core/scripts/test_*.py.
 # unless a `guard` line names the path. Fixtures a test reads sit in these places too (testdata/, test directories).
 
 classified core go server sdk/go

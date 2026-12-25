@@ -316,7 +316,7 @@ func TestExplainerDefaultOffToggleDedupAndEmptySkip(t *testing.T) {
 				LiveExplainerSupported: true,
 				LiveExplainerEnabled:   false,
 				PrivateAskSupported:    true,
-				PrivateAskEnabled:      true,
+				PrivateAskEnabled:      sessionport.OptionalBoolOf(true),
 				PrivateAskMode:         "direct",
 			}, nil
 		},
@@ -461,7 +461,7 @@ func TestExplainerAndDirectPrivateAskRunTrulyInParallel(t *testing.T) {
 				LiveExplainerSupported: true,
 				LiveExplainerEnabled:   true,
 				PrivateAskSupported:    true,
-				PrivateAskEnabled:      true,
+				PrivateAskEnabled:      sessionport.OptionalBoolOf(true),
 				PrivateAskMode:         "direct",
 			}, nil
 		},
@@ -538,7 +538,7 @@ func TestPrivateAskDisabledAndFollowUpRefAndMainChatMode(t *testing.T) {
 	policy := sessionport.PolicySnapshot{
 		LiveExplainerSupported: true,
 		PrivateAskSupported:    true,
-		PrivateAskEnabled:      false,
+		PrivateAskEnabled:      sessionport.OptionalBoolOf(false),
 		PrivateAskMode:         "direct",
 	}
 	app := &runtimeApp{
@@ -562,7 +562,7 @@ func TestPrivateAskDisabledAndFollowUpRefAndMainChatMode(t *testing.T) {
 	policy = sessionport.PolicySnapshot{
 		LiveExplainerSupported: true,
 		PrivateAskSupported:    true,
-		PrivateAskEnabled:      true,
+		PrivateAskEnabled:      sessionport.OptionalBoolOf(true),
 		PrivateAskMode:         "direct",
 	}
 	req2 := httptest.NewRequest(http.MethodPost, recordingAPIPrefix+"/"+httpContractID+"/just-me",
@@ -581,7 +581,7 @@ func TestPrivateAskDisabledAndFollowUpRefAndMainChatMode(t *testing.T) {
 		Main:                   &sessionport.PolicySessionRef{MachineID: "m1", SessionID: "s-main"},
 		LiveExplainerSupported: true,
 		PrivateAskSupported:    true,
-		PrivateAskEnabled:      true,
+		PrivateAskEnabled:      sessionport.OptionalBoolOf(true),
 		PrivateAskMode:         "main_chat",
 	}
 	app.rooms = meetingroom.New(
@@ -642,7 +642,7 @@ func TestJustMeCompatibilityNegotiationAndFailClosedPolicy(t *testing.T) {
 		Main:                   &sessionport.PolicySessionRef{MachineID: "m1", SessionID: "s-main"},
 		LiveExplainerSupported: true,
 		PrivateAskSupported:    true,
-		PrivateAskEnabled:      true,
+		PrivateAskEnabled:      sessionport.OptionalBoolOf(true),
 		PrivateAskMode:         "direct",
 	}
 	legacyReq := httptest.NewRequest(http.MethodPost, recordingAPIPrefix+"/"+httpContractID+"/just-me",
@@ -689,6 +689,27 @@ func TestJustMeCompatibilityNegotiationAndFailClosedPolicy(t *testing.T) {
 	handler.ServeHTTP(putOldRec, putOldReq)
 	if putOldRec.Code != http.StatusNotImplemented || decodeAPIError(t, putOldRec).Code != "explainer_unsupported" {
 		t.Fatalf("older manager PUT /explainer = %d %s", putOldRec.Code, putOldRec.Body.String())
+	}
+
+	// 2b. N-1 Manager that predates private_ask_supported but explicitly emits private_ask_enabled=false:
+	// MUST honor explicit false on both POST /just-me (403) and GET /live (private_ask_enabled=false).
+	var nMinusOneSnap sessionport.PolicySnapshot
+	if err := json.Unmarshal([]byte(`{"main":{"machine_id":"m1","session_id":"s-main"},"private_ask_enabled":false,"private_ask_mode":"direct"}`), &nMinusOneSnap); err != nil {
+		t.Fatalf("unmarshal N-1 manager snapshot: %v", err)
+	}
+	policy = nMinusOneSnap
+	nMinusOneReq := httptest.NewRequest(http.MethodPost, recordingAPIPrefix+"/"+httpContractID+"/just-me",
+		strings.NewReader(`{"id":"bbbbbbbb-1111-4222-8333-444444444449","text":"Must be refused","accept_direct":true}`))
+	nMinusOneRec := httptest.NewRecorder()
+	handler.ServeHTTP(nMinusOneRec, nMinusOneReq)
+	if nMinusOneRec.Code != http.StatusForbidden || decodeAPIError(t, nMinusOneRec).Code != "private_ask_disabled" {
+		t.Fatalf("N-1 manager explicit false not honored on /just-me: %d %s", nMinusOneRec.Code, nMinusOneRec.Body.String())
+	}
+	nMinusOneLiveReq := httptest.NewRequest(http.MethodGet, recordingAPIPrefix+"/"+httpContractID+"/live?parts=private_asks", nil)
+	nMinusOneLiveRec := httptest.NewRecorder()
+	handler.ServeHTTP(nMinusOneLiveRec, nMinusOneLiveReq)
+	if nMinusOneLiveRec.Code != http.StatusOK || !strings.Contains(nMinusOneLiveRec.Body.String(), `"private_ask_enabled":false`) {
+		t.Fatalf("N-1 manager explicit false not honored on GET /live: %d %s", nMinusOneLiveRec.Code, nMinusOneLiveRec.Body.String())
 	}
 
 	// 3. Transient PolicySnapshot read failure MUST fail closed on POST /just-me and PUT /explainer,

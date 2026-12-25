@@ -75,6 +75,9 @@ type Devices struct {
 	selectionMu     sync.Mutex
 	selection       DeviceSelectionStore
 	selectionLoaded bool
+
+	toolsMu sync.Mutex
+	tools   *Tools
 }
 
 var (
@@ -141,6 +144,17 @@ func (d *Devices) Feature() healthapi.Feature {
 
 // TellInbox exposes receive/deliver/execute orchestration.
 func (d *Devices) TellInbox() *HealthTell { return d.tells }
+
+// ToolDispatcher returns the process-wide mcp_tools dispatcher bound to this
+// Devices instance. Its per-request write dedupe map must survive across calls.
+func (d *Devices) ToolDispatcher() *Tools {
+	d.toolsMu.Lock()
+	defer d.toolsMu.Unlock()
+	if d.tools == nil {
+		d.tools = NewTools(d)
+	}
+	return d.tools
+}
 
 // BindQuickInstallation pins the authenticated quick-action generation independently of the stable record ref.
 func (d *Devices) BindQuickInstallation(installation string) error {

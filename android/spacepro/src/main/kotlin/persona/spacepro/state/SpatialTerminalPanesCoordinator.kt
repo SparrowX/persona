@@ -1,8 +1,12 @@
 package persona.spacepro.state
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -16,6 +20,8 @@ import persona.core.contracts.api.NewPaneTab
 import persona.core.contracts.api.PANE_CWD_FEATURE
 import persona.core.contracts.api.PANE_HOME_SPACE_FEATURE
 import persona.core.contracts.api.PaneAbilities
+import persona.core.contracts.api.PaneGitOp
+import persona.core.contracts.api.PaneGitResult
 import persona.core.contracts.api.PaneHost
 import persona.core.contracts.api.PaneItem
 import persona.core.contracts.api.PaneSpace
@@ -39,6 +45,18 @@ data class SpatialTerminalPaneFeedback(
     val seq: Long,
 )
 
+/** Redacted receipt from a Wave 47 `POST /api/v1/machines/{mid}/panes/git` operation. */
+data class SpatialTerminalGitReceipt(
+    val op: PaneGitOp,
+    val outcome: String,
+    val message: String,
+    val outputPreview: String,
+    val seq: Long,
+) {
+    override fun toString(): String =
+        "SpatialTerminalGitReceipt(op=$op, outcome=$outcome, seq=$seq, hasMessage=${message.isNotEmpty()}, hasOutput=${outputPreview.isNotEmpty()})"
+}
+
 /** One tab bucket with all panes belonging to it (including synthetic buckets for unlisted tab IDs). */
 data class GroupedTerminalTab(
     val tab: PaneTab,
@@ -51,6 +69,22 @@ data class GroupedTerminalSpace(
     val tabs: List<GroupedTerminalTab>,
     val isSyntheticEmpty: Boolean = false,
 )
+
+/** Shared Wave 47 per-pane terminal display preferences and off-UI-thread search projection. */
+data class SpatialTerminalViewPrefs(
+    val fontZoom: Float = SpatialTerminalV2Model.DEFAULT_FONT_ZOOM,
+    val searchOpen: Boolean = false,
+    val searchQuery: String = "",
+    val activeMatchIndex: Int = -1,
+    val matches: List<TerminalSearchMatch> = emptyList(),
+    val matchesByLine: Map<Int, List<TerminalSearchMatch>> = emptyMap(),
+    val matchedSnapshotLinesRef: List<String>? = null,
+    // P2-04(R17): Monotonic sequence bumped only on explicit user search navigation (query change / Next / Prev).
+    val searchNavigationSeq: Long = 0L,
+) {
+    val activeMatch: TerminalSearchMatch?
+        get() = matches.getOrNull(activeMatchIndex)
+}
 
 /**
  * Spatial state for Wave 16 native standalone terminal panes browser & Home Shell:
@@ -69,9 +103,15 @@ data class SpatialTerminalPanesState(
     val busyMachines: Set<String> = emptySet(),
     val errorsByMachine: Map<String, String> = emptyMap(),
     val feedbackByMachine: Map<String, SpatialTerminalPaneFeedback> = emptyMap(),
+    val gitReceiptByMachine: Map<String, SpatialTerminalGitReceipt> = emptyMap(),
     val finishedPreviewByMachine: Map<String, FinishedPanes> = emptyMap(),
+    // P2-05(R19): Mirror coordinator pending-launch pane IDs so UI disables/hides Run Agent until reconciled.
+    val pendingLaunchPanesByMachine: Map<String, Set<String>> = emptyMap(),
+    val viewPrefsByPane: Map<SessionKey, SpatialTerminalViewPrefs> = emptyMap(),
     val feedbackCounter: Long = 0L,
 ) {
+    fun viewPrefsFor(key: SessionKey): SpatialTerminalViewPrefs =
+        viewPrefsByPane[key] ?: SpatialTerminalViewPrefs()
     fun isLoading(machineId: String): Boolean = machineId in loadingMachines
 
     fun isBusy(machineId: String): Boolean = machineId in busyMachines
@@ -81,6 +121,8 @@ data class SpatialTerminalPanesState(
     fun errorFor(machineId: String): String? = errorsByMachine[machineId]
 
     fun feedbackFor(machineId: String): SpatialTerminalPaneFeedback? = feedbackByMachine[machineId]
+
+    fun gitReceiptFor(machineId: String): SpatialTerminalGitReceipt? = gitReceiptByMachine[machineId]
 
     fun finishedPreviewFor(machineId: String): FinishedPanes? = finishedPreviewByMachine[machineId]
 
@@ -107,10 +149,17 @@ object SpatialTerminalPanesModel {
     const val FEEDBACK_TAB_CLOSED = "tab_closed"
     const val FEEDBACK_FINISHED_CLOSED = "finished_closed"
     const val FEEDBACK_NO_FINISHED = "no_finished"
+    const val FEEDBACK_GIT_OK = "git_ok"
+    const val FEEDBACK_AGENT_STARTED = "agent_started"
 
     const val ERROR_HOME_NODE_OUTDATED = "__terminal_home_node_outdated__"
     const val ERROR_HOME_FORBIDDEN = "__terminal_home_forbidden__"
     const val ERROR_INVALID_TAB_LABEL = "__terminal_invalid_tab_label__"
+    const val ERROR_INVALID_LAUNCHER = "__terminal_invalid_launcher__"
+    const val ERROR_LAUNCHER_UNSUPPORTED = "__terminal_launcher_unsupported__"
+    const val ERROR_PUSH_TARGET_CHANGED = "__terminal_push_target_changed__"
+    const val ERROR_GIT_TARGET_CHANGED = "__terminal_git_target_changed__"
+    const val ERROR_GIT_UNAVAILABLE = "__terminal_git_unavailable__"
     const val ERROR_READ_ONLY = "__terminal_read_only__"
 
     /** Whether a computer can browse standalone terminal panes on the active Persona server. */
@@ -359,7 +408,7 @@ internal class SpatialTerminalPanesCoordinator(
     private val activeDemoHubLocked: () -> DemoHub?,
     private val isCurrentHubGen: (Long) -> Boolean,
     private val advanceNavTokenLocked: () -> Long = { 0L },
-    private val onOpenAgentTerminal: (hubGen: Long, sessionKey: SessionKey) -> Unit,
+    private val onOpenAgentTerminal: (hubGen: Long, sessionKey: SessionKey, expectedNavigationToken: Long?) -> Unit,
     private val onOpenStandaloneTerminal: (
         hubGen: Long,
         paneKey: SessionKey,
@@ -373,24 +422,74 @@ internal class SpatialTerminalPanesCoordinator(
         expectedNavigationToken: Long?,
     ) -> Unit,
     private val onCloseStandaloneTerminals: (hubGen: Long, paneKeys: Set<SessionKey>) -> Unit,
+    private val onEnsureLaunchersLoaded: (machineId: String, hubGen: Long, forceRefresh: Boolean) -> Unit = { _, _, _ -> },
+    private val onEnsureHostLaunchersLoaded: (machineId: String, host: String, hubGen: Long, forceRefresh: Boolean) -> Unit = { _, _, _, _ -> },
+    private val searchDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val onOpenAgentTerminalIfValid: (
+        hubGen: Long,
+        sessionKey: SessionKey,
+        expectedNavigationToken: Long?,
+        canProceedLocked: () -> Boolean,
+    ) -> Unit = { g, k, n, ok -> if (ok()) onOpenAgentTerminal(g, k, n) },
+    private val onOpenStandaloneTerminalIfValid: (
+        hubGen: Long,
+        paneKey: SessionKey,
+        title: String,
+        hostKind: String?,
+        workspaceId: String?,
+        tabId: String?,
+        paneId: String,
+        isHomeSpace: Boolean,
+        onlyIfStillOnMachinesOrTerminal: Boolean,
+        expectedNavigationToken: Long?,
+        canProceedLocked: () -> Boolean,
+    ) -> Unit = { g, k, t, hk, ws, tab, p, home, only, n, ok ->
+        if (ok()) onOpenStandaloneTerminal(g, k, t, hk, ws, tab, p, home, only, n)
+    },
+    private val verifyLiveGitBranch: (suspend (hubGen: Long, machineId: String, cwd: String) -> String?)? = null,
 ) {
     internal var terminalPanesOverride: TerminalPanes? = null
 
     private var cachedPanesGen: Long = -1L
     private var cachedPanesApi: TerminalPanes? = null
+    // P2-05(R4): Monotonic epoch bumped whenever terminal_panes is invalidated or hub state resets.
+    private var capabilityEpoch: Long = 0L
     private val loadSeqByMachine = HashMap<String, Long>()
+    // P2-05(R7): Track machine error sequence so older inventory refreshes never erase newer Git/mutation errors.
+    private val errorSeqByMachine = HashMap<String, Long>()
     private val loadJobsByMachine = HashMap<String, Job>()
     private val mutationJobsByMachine = HashMap<String, Job>()
+    private val searchJobsByPane = HashMap<SessionKey, Job>()
+    private val searchSeqByPane = HashMap<SessionKey, Long>()
+    // P2-08(R5): Retain preferred match index across overlapping replacement snapshot recomputations.
+    private val searchPreferredIndexByPane = HashMap<SessionKey, Int>()
+    // P2-03(R18): Retain outstanding explicit user search navigation across background snapshot replacements.
+    private val searchPendingExplicitNavByPane = HashSet<SessionKey>()
+    // P2-04(R20): Track launched sessionId plus pre-launch stopped agentSession to handle omitted session IDs.
+    private data class PendingLaunch(
+        val sessionId: String,
+        val priorAgentSession: String?,
+    )
+    // P2-04(R16) / P2-03(R17): Retain per-pane pending occupancy until authoritative inventory reconciles it.
+    private val pendingLaunchedPanes = HashMap<Pair<String, String>, PendingLaunch>()
     private val demoPanesByMachine = HashMap<String, PanesResponse>()
     private var demoPaneCounter: Int = 10
 
     /** Cancels all in-flight pane requests and resets internal state. Caller MUST hold [hubStorageLock]. */
     fun clearLocked() {
+        capabilityEpoch += 1L
         loadJobsByMachine.values.forEach { it.cancel() }
         loadJobsByMachine.clear()
         mutationJobsByMachine.values.forEach { it.cancel() }
         mutationJobsByMachine.clear()
+        searchJobsByPane.values.forEach { it.cancel() }
+        searchJobsByPane.clear()
+        searchSeqByPane.clear()
+        searchPreferredIndexByPane.clear()
+        searchPendingExplicitNavByPane.clear()
+        pendingLaunchedPanes.clear()
         loadSeqByMachine.clear()
+        errorSeqByMachine.clear()
         demoPanesByMachine.clear()
         demoPaneCounter = 10
         cachedPanesGen = -1L
@@ -417,6 +516,7 @@ internal class SpatialTerminalPanesCoordinator(
                 else -> conn?.currentHello?.value?.hello?.readOnly != true
             }
             if (!available) {
+                capabilityEpoch += 1L
                 loadJobsByMachine.values.forEach { it.cancel() }
                 loadJobsByMachine.clear()
                 mutationJobsByMachine.values.forEach { it.cancel() }
@@ -489,16 +589,80 @@ internal class SpatialTerminalPanesCoordinator(
         }
     }
 
+    /**
+     * Reconciles pending launch markers against authoritative inventory and returns remaining pending pane IDs
+     * for [machineId]. Caller MUST hold [hubStorageLock].
+     */
+    private fun reconcilePendingLaunchedPanesLocked(machineId: String, response: PanesResponse): Set<String> {
+        val allPanes = response.hosts.flatMap { it.panes }.associateBy { it.pane }
+        pendingLaunchedPanes.entries.removeAll { (key, launched) ->
+            val (m, p) = key
+            m == machineId && allPanes[p].let { item ->
+                val observedStopped = item?.agentSession?.trim()?.takeIf(String::isNotEmpty)
+                item == null ||
+                    !item.agent.isNullOrBlank() ||
+                    !item.sessionId.isNullOrBlank() ||
+                    (launched.sessionId.isNotEmpty() && observedStopped == launched.sessionId) ||
+                    (launched.sessionId.isEmpty() && observedStopped != null && observedStopped != launched.priorAgentSession)
+            }
+        }
+        return pendingLaunchedPanes.keys.asSequence()
+            .filter { it.first == machineId }
+            .map { it.second }
+            .toSet()
+    }
+
+    /** Clears stale agent launch success feedback and publishes a synchronous error. Caller MUST hold [hubStorageLock]. */
+    private fun rejectAgentLaunchSynchronouslyLocked(machineId: String, errorCode: String) {
+        errorSeqByMachine[machineId] = (errorSeqByMachine[machineId] ?: 0L) + 1L
+        state.update { current ->
+            val tp = current.terminalPanes
+            val cleared = if (tp.feedbackByMachine[machineId]?.code == SpatialTerminalPanesModel.FEEDBACK_AGENT_STARTED) {
+                tp.feedbackByMachine - machineId
+            } else {
+                tp.feedbackByMachine
+            }
+            current.copy(
+                terminalPanes = tp.copy(feedbackByMachine = cleared).withMachineError(machineId, errorCode),
+            )
+        }
+    }
+
+    /** Clears stale Git success state and publishes a synchronous Push rejection. Caller MUST hold [hubStorageLock]. */
+    private fun rejectPushSynchronouslyLocked(machineId: String, errorCode: String) {
+        errorSeqByMachine[machineId] = (errorSeqByMachine[machineId] ?: 0L) + 1L
+        state.update { current ->
+            val tp = current.terminalPanes
+            val clearedFeedback = if (tp.feedbackByMachine[machineId]?.code == SpatialTerminalPanesModel.FEEDBACK_GIT_OK) {
+                tp.feedbackByMachine - machineId
+            } else {
+                tp.feedbackByMachine
+            }
+            current.copy(
+                terminalPanes = tp.copy(
+                    gitReceiptByMachine = tp.gitReceiptByMachine - machineId,
+                    feedbackByMachine = clearedFeedback,
+                ).withMachineError(machineId, errorCode),
+            )
+        }
+    }
+
     fun refreshMachinePanes(machineId: String, expectedHubGen: Long? = null) {
         val cleanId = machineId.trim()
         if (cleanId.isEmpty()) return
         val hubGen: Long
+        val myEpoch: Long
         val seq: Long
+        val capturedErrorSeq: Long
         val api: TerminalPanes?
         val activeScope: CoroutineScope
+        val capturedPanesRef: PanesResponse?
+        val capturedLoadSeq: Long
         synchronized(hubStorageLock) {
             if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
+            myEpoch = capabilityEpoch
+            capturedErrorSeq = errorSeqByMachine[cleanId] ?: 0L
             val ui = state.value
             val machine = ui.machines.firstOrNull { it.id == cleanId }
             if (!SpatialTerminalPanesModel.canBrowseMachine(machine, ui.terminalPanes)) return
@@ -522,44 +686,70 @@ internal class SpatialTerminalPanesCoordinator(
             }
         }
         val liveApi = api ?: return
+        // P1-01(R3) / P2-06(R4): Force-refresh machine launcher catalog when opening/refreshing Terminals.
+        onEnsureLaunchersLoaded(cleanId, hubGen, true)
         val job = activeScope.launch {
             val result = runCatching { liveApi.panes(cleanId) }
             val err = result.exceptionOrNull()
             if (err is CancellationException) throw err
+            var hostKindsToHydrate: List<String> = emptyList()
             synchronized(hubStorageLock) {
-                if (!isCurrentHubGen(hubGen) || loadSeqByMachine[cleanId] != seq) return@launch
+                if (!isCurrentHubGen(hubGen) || capabilityEpoch != myEpoch || loadSeqByMachine[cleanId] != seq) return@launch
                 loadJobsByMachine.remove(cleanId)
                 state.update { current ->
                     val tp = current.terminalPanes
                     if (result.isSuccess) {
                         val response = result.getOrThrow()
+                        // P2-04(R16) / P2-03(R17) / P2-02(R18) / P2-05(R19): Shared authoritative pending-launch reconciliation.
+                        val remainingPending = reconcilePendingLaunchedPanesLocked(cleanId, response)
+                        val nextPendingMap = if (remainingPending.isEmpty()) {
+                            tp.pendingLaunchPanesByMachine - cleanId
+                        } else {
+                            tp.pendingLaunchPanesByMachine + (cleanId to remainingPending)
+                        }
+                        hostKindsToHydrate = response.hosts.mapNotNull { h -> h.kind.trim().takeIf(String::isNotEmpty) }.distinct()
+                        // P2-05(R7): Preserve any newer error written while this inventory refresh was in flight.
+                        val preserveError = (errorSeqByMachine[cleanId] ?: 0L) != capturedErrorSeq
                         current.copy(
                             terminalPanes = tp.copy(
                                 panesByMachine = tp.panesByMachine + (cleanId to response),
                                 hostAbilities = tp.hostAbilities.remember(cleanId, response),
                                 loadingMachines = tp.loadingMachines - cleanId,
-                                errorsByMachine = tp.errorsByMachine - cleanId,
+                                errorsByMachine = if (preserveError) tp.errorsByMachine else tp.errorsByMachine - cleanId,
                                 finishedPreviewByMachine = tp.finishedPreviewByMachine - cleanId,
+                                pendingLaunchPanesByMachine = nextPendingMap,
                                 canWrite = liveApi.canWrite(cleanId),
                             ),
                         )
                     } else {
+                        // P2-07(R8) / P2-05(R18): Do not overwrite newer errors, and redact diagnostics on failure.
+                        val preserveError = (errorSeqByMachine[cleanId] ?: 0L) != capturedErrorSeq
+                        val clearedLoading = tp.copy(loadingMachines = tp.loadingMachines - cleanId)
                         current.copy(
-                            terminalPanes = tp.copy(
-                                loadingMachines = tp.loadingMachines - cleanId,
-                            ).withMachineError(
-                                cleanId,
-                                SpatialErrorFormatting.formatUserFacingError(err!!, current.selectedLanguageTag),
-                            ),
+                            terminalPanes = if (preserveError) {
+                                clearedLoading
+                            } else {
+                                clearedLoading.withMachineError(
+                                    cleanId,
+                                    SpatialTerminalV2Model.sanitizeDiagnostic(
+                                        SpatialErrorFormatting.formatUserFacingError(err!!, current.selectedLanguageTag),
+                                        SpatialTerminalV2Model.MAX_GIT_MESSAGE_LENGTH,
+                                    ),
+                                )
+                            },
                         )
                     }
                 }
             }
+            // P2-04(R18): Hydrate host-specific launcher catalogs for multi-host computers.
+            hostKindsToHydrate.forEach { kind ->
+                onEnsureHostLaunchersLoaded(cleanId, kind, hubGen, true)
+            }
         }
         synchronized(hubStorageLock) {
-            if (isCurrentHubGen(hubGen) && loadSeqByMachine[cleanId] == seq && job.isActive) {
+            if (isCurrentHubGen(hubGen) && capabilityEpoch == myEpoch && loadSeqByMachine[cleanId] == seq && job.isActive) {
                 loadJobsByMachine[cleanId] = job
-            } else if (!isCurrentHubGen(hubGen) || loadSeqByMachine[cleanId] != seq) {
+            } else if (!isCurrentHubGen(hubGen) || capabilityEpoch != myEpoch || loadSeqByMachine[cleanId] != seq) {
                 job.cancel()
             }
         }
@@ -586,7 +776,7 @@ internal class SpatialTerminalPanesCoordinator(
         val target = SpatialTerminalPanesModel.targetKeyForPane(cleanId, pane)
         val sid = pane.sessionId?.trim().orEmpty()
         if (sid.isNotEmpty()) {
-            onOpenAgentTerminal(hubGen, target)
+            onOpenAgentTerminal(hubGen, target, null)
         } else {
             onOpenStandaloneTerminal(
                 hubGen,
@@ -623,6 +813,7 @@ internal class SpatialTerminalPanesCoordinator(
             val machine = ui.machines.firstOrNull { it.id == cleanId }
             if (!SpatialTerminalPanesModel.canOpenHomeShell(machine, ui.terminalPanes, kind)) {
                 if (SpatialTerminalPanesModel.canBrowseMachine(machine, ui.terminalPanes) && !ui.terminalPanes.canWrite) {
+                    errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
                     state.update { it.copy(terminalPanes = it.terminalPanes.withMachineError(cleanId, SpatialTerminalPanesModel.ERROR_READ_ONLY)) }
                 }
                 return
@@ -670,10 +861,18 @@ internal class SpatialTerminalPanesCoordinator(
                 activeScope = activeScopeLocked() ?: defaultScope
                 startNavToken = advanceNavTokenLocked()
                 state.update { current ->
+                    val tp = current.terminalPanes
+                    // P2-01(R14): Clear stale FEEDBACK_AGENT_STARTED so dismissing a failed launch never restores it!
+                    val clearedFeedback = if (tp.feedbackByMachine[cleanId]?.code == SpatialTerminalPanesModel.FEEDBACK_AGENT_STARTED) {
+                        tp.feedbackByMachine - cleanId
+                    } else {
+                        tp.feedbackByMachine
+                    }
                     current.copy(
-                        terminalPanes = current.terminalPanes.copy(
-                            busyMachines = current.terminalPanes.busyMachines + cleanId,
-                            errorsByMachine = current.terminalPanes.errorsByMachine - cleanId,
+                        terminalPanes = tp.copy(
+                            busyMachines = tp.busyMachines + cleanId,
+                            errorsByMachine = tp.errorsByMachine - cleanId,
+                            feedbackByMachine = clearedFeedback,
                         ),
                     )
                 }
@@ -702,6 +901,8 @@ internal class SpatialTerminalPanesCoordinator(
                         }
                         current.copy(terminalPanes = tp.withMachineFeedback(cleanId, SpatialTerminalPanesModel.FEEDBACK_HOME_SHELL_OPENED))
                     } else {
+                        // P2-01(R12): Bump errorSeqByMachine on Home Shell failures so older refreshes cannot clear them.
+                        errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
                         current.copy(
                             terminalPanes = tp.withMachineError(
                                 cleanId,
@@ -818,10 +1019,18 @@ internal class SpatialTerminalPanesCoordinator(
                 activeScope = activeScopeLocked() ?: defaultScope
                 startNavToken = advanceNavTokenLocked()
                 state.update { current ->
+                    val tp = current.terminalPanes
+                    // P2-01(R14): Clear stale FEEDBACK_AGENT_STARTED so dismissing a failed launch never restores it!
+                    val clearedFeedback = if (tp.feedbackByMachine[cleanId]?.code == SpatialTerminalPanesModel.FEEDBACK_AGENT_STARTED) {
+                        tp.feedbackByMachine - cleanId
+                    } else {
+                        tp.feedbackByMachine
+                    }
                     current.copy(
-                        terminalPanes = current.terminalPanes.copy(
-                            busyMachines = current.terminalPanes.busyMachines + cleanId,
-                            errorsByMachine = current.terminalPanes.errorsByMachine - cleanId,
+                        terminalPanes = tp.copy(
+                            busyMachines = tp.busyMachines + cleanId,
+                            errorsByMachine = tp.errorsByMachine - cleanId,
+                            feedbackByMachine = clearedFeedback,
                         ),
                     )
                 }
@@ -854,6 +1063,7 @@ internal class SpatialTerminalPanesCoordinator(
                         openedToLaunch = result.getOrThrow()
                         current.copy(terminalPanes = tp.withMachineFeedback(cleanId, SpatialTerminalPanesModel.FEEDBACK_TAB_OPENED))
                     } else {
+                        errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
                         current.copy(
                             terminalPanes = tp.withMachineError(
                                 cleanId,
@@ -896,6 +1106,7 @@ internal class SpatialTerminalPanesCoordinator(
         val cleanPane = pane.trim()
         if (cleanId.isEmpty() || cleanPane.isEmpty()) return
         val hubGen: Long
+        val myAgentEpoch: Long
         var startNavToken: Long? = null
         val api: TerminalPanes?
         val activeScope: CoroutineScope
@@ -903,6 +1114,7 @@ internal class SpatialTerminalPanesCoordinator(
         synchronized(hubStorageLock) {
             if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
+            myAgentEpoch = capabilityEpoch
             val ui = state.value
             val machine = ui.machines.firstOrNull { it.id == cleanId }
             if (!SpatialTerminalPanesModel.canBrowseMachine(machine, ui.terminalPanes) || !ui.terminalPanes.canWrite) return
@@ -936,10 +1148,18 @@ internal class SpatialTerminalPanesCoordinator(
                 activeScope = activeScopeLocked() ?: defaultScope
                 startNavToken = advanceNavTokenLocked()
                 state.update { current ->
+                    val tp = current.terminalPanes
+                    // P2-01(R14): Clear stale FEEDBACK_AGENT_STARTED so dismissing a failed launch never restores it!
+                    val clearedFeedback = if (tp.feedbackByMachine[cleanId]?.code == SpatialTerminalPanesModel.FEEDBACK_AGENT_STARTED) {
+                        tp.feedbackByMachine - cleanId
+                    } else {
+                        tp.feedbackByMachine
+                    }
                     current.copy(
-                        terminalPanes = current.terminalPanes.copy(
-                            busyMachines = current.terminalPanes.busyMachines + cleanId,
-                            errorsByMachine = current.terminalPanes.errorsByMachine - cleanId,
+                        terminalPanes = tp.copy(
+                            busyMachines = tp.busyMachines + cleanId,
+                            errorsByMachine = tp.errorsByMachine - cleanId,
+                            feedbackByMachine = clearedFeedback,
                         ),
                     )
                 }
@@ -962,41 +1182,108 @@ internal class SpatialTerminalPanesCoordinator(
         }
         val liveApi = api ?: return
         val expectedNavToken = startNavToken
-        val job = activeScope.launch {
-            val result = runCatching { liveApi.splitPane(cleanId, cleanPane, direction) }
-            val err = result.exceptionOrNull()
-            if (err is CancellationException) throw err
+        val job = activeScope.launch(start = CoroutineStart.LAZY) {
+            val selfJob = currentCoroutineContext()[Job]
+            var finishedCleanly = false
             var openedKey: SessionKey? = null
             var openedPaneId = ""
-            synchronized(hubStorageLock) {
-                if (!isCurrentHubGen(hubGen)) return@launch
-                mutationJobsByMachine.remove(cleanId)
-                state.update { current ->
-                    val tp = current.terminalPanes.copy(busyMachines = current.terminalPanes.busyMachines - cleanId)
-                    if (result.isSuccess) {
-                        val split = result.getOrThrow()
-                        val raw = split.terminal.trim().ifEmpty { split.pane.trim() }
-                        if (raw.isNotEmpty()) {
-                            openedKey = TerminalAddress.key(cleanId, raw)
-                            openedPaneId = split.pane.ifBlank { raw.removePrefix(TerminalAddress.PREFIX) }
+            try {
+                // P2-02(R25): Revalidate write permission, current host split capability, and ownership before dispatch.
+                val splitRejected = synchronized(hubStorageLock) {
+                    if (!isCurrentHubGen(hubGen) || capabilityEpoch != myAgentEpoch || mutationJobsByMachine[cleanId] !== selfJob) {
+                        return@launch
+                    }
+                    val latestUi = state.value
+                    val latestResp = latestUi.terminalPanes.responseFor(cleanId)
+                    val latestHost = latestResp?.hosts?.firstOrNull { h ->
+                        (hostKind == null || h.kind == hostKind) && h.panes.any { it.pane == cleanPane }
+                    }
+                    val code: String? = when {
+                        !latestUi.terminalPanes.canWrite || !liveApi.canWrite(cleanId) ->
+                            SpatialTerminalPanesModel.ERROR_READ_ONLY
+                        latestHost == null || !HostAbilities.of(latestHost).split ->
+                            ""
+                        else -> null
+                    }
+                    if (code != null) {
+                        mutationJobsByMachine.remove(cleanId)
+                        finishedCleanly = true
+                        if (code.isNotEmpty()) {
+                            errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
                         }
-                        current.copy(terminalPanes = tp.withMachineFeedback(cleanId, SpatialTerminalPanesModel.FEEDBACK_PANE_SPLIT))
+                        state.update { current ->
+                            val nextTp = current.terminalPanes.copy(
+                                busyMachines = current.terminalPanes.busyMachines - cleanId,
+                            )
+                            current.copy(
+                                terminalPanes = if (code.isNotEmpty()) nextTp.withMachineError(cleanId, code) else nextTp,
+                            )
+                        }
+                        true
                     } else {
-                        current.copy(
-                            terminalPanes = tp.withMachineError(
-                                cleanId,
-                                SpatialErrorFormatting.formatUserFacingError(err!!, current.selectedLanguageTag),
-                            ),
-                        )
+                        false
+                    }
+                }
+                if (splitRejected) return@launch
+                val result = runCatching { liveApi.splitPane(cleanId, cleanPane, direction) }
+                val err = result.exceptionOrNull()
+                if (err is CancellationException) throw err
+                synchronized(hubStorageLock) {
+                    if (!isCurrentHubGen(hubGen) || capabilityEpoch != myAgentEpoch || mutationJobsByMachine[cleanId] !== selfJob) {
+                        return@launch
+                    }
+                    mutationJobsByMachine.remove(cleanId)
+                    finishedCleanly = true
+                    state.update { current ->
+                        val tp = current.terminalPanes.copy(busyMachines = current.terminalPanes.busyMachines - cleanId)
+                        if (result.isSuccess) {
+                            val split = result.getOrThrow()
+                            val raw = split.terminal.trim().ifEmpty { split.pane.trim() }
+                            if (raw.isNotEmpty()) {
+                                openedKey = TerminalAddress.key(cleanId, raw)
+                                openedPaneId = split.pane.ifBlank { raw.removePrefix(TerminalAddress.PREFIX) }
+                            }
+                            current.copy(terminalPanes = tp.withMachineFeedback(cleanId, SpatialTerminalPanesModel.FEEDBACK_PANE_SPLIT))
+                        } else {
+                            current.copy(
+                                terminalPanes = tp.withMachineError(
+                                    cleanId,
+                                    SpatialErrorFormatting.formatUserFacingError(err!!, current.selectedLanguageTag),
+                                ).also { errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L },
+                            )
+                        }
+                    }
+                }
+            } finally {
+                if (!finishedCleanly) {
+                    synchronized(hubStorageLock) {
+                        if (isCurrentHubGen(hubGen) && capabilityEpoch == myAgentEpoch && mutationJobsByMachine[cleanId] === selfJob) {
+                            mutationJobsByMachine.remove(cleanId)
+                            state.update { current ->
+                                current.copy(
+                                    terminalPanes = current.terminalPanes.copy(
+                                        busyMachines = current.terminalPanes.busyMachines - cleanId,
+                                    ),
+                                )
+                            }
+                        }
                     }
                 }
             }
             openedKey?.let { key ->
-                onOpenStandaloneTerminal(hubGen, key, "zsh", hostKind, null, null, openedPaneId, false, true, expectedNavToken)
-                refreshMachinePanes(cleanId, expectedHubGen = hubGen)
+                // P2-05(R6): Evaluate capabilityEpoch atomically inside the standalone navigation lock.
+                onOpenStandaloneTerminalIfValid(hubGen, key, "zsh", hostKind, null, null, openedPaneId, false, true, expectedNavToken) {
+                    isCurrentHubGen(hubGen) && capabilityEpoch == myAgentEpoch
+                }
+                val stillValid = synchronized(hubStorageLock) {
+                    isCurrentHubGen(hubGen) && capabilityEpoch == myAgentEpoch
+                }
+                if (stillValid) {
+                    refreshMachinePanes(cleanId, expectedHubGen = hubGen)
+                }
             }
         }
-        registerMutationJob(hubGen, cleanId, job)
+        startTrackedMutationJob(hubGen, myAgentEpoch, cleanId, job)
     }
 
     fun renameTab(
@@ -1013,6 +1300,7 @@ internal class SpatialTerminalPanesCoordinator(
         if (!SpatialTerminalPanesModel.isValidTabLabel(normalized)) {
             synchronized(hubStorageLock) {
                 if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+                errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
                 state.update { it.copy(terminalPanes = it.terminalPanes.withMachineError(cleanId, SpatialTerminalPanesModel.ERROR_INVALID_TAB_LABEL)) }
             }
             return
@@ -1020,6 +1308,8 @@ internal class SpatialTerminalPanesCoordinator(
         val hubGen: Long
         val api: TerminalPanes?
         val activeScope: CoroutineScope
+        val capturedPanesRef: PanesResponse?
+        val capturedLoadSeq: Long
         synchronized(hubStorageLock) {
             if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
@@ -1066,6 +1356,7 @@ internal class SpatialTerminalPanesCoordinator(
                         succeeded = true
                         current.copy(terminalPanes = tp.withMachineFeedback(cleanId, SpatialTerminalPanesModel.FEEDBACK_TAB_RENAMED))
                     } else {
+                        errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
                         current.copy(
                             terminalPanes = tp.withMachineError(
                                 cleanId,
@@ -1153,6 +1444,7 @@ internal class SpatialTerminalPanesCoordinator(
                         succeeded = true
                         current.copy(terminalPanes = tp.withMachineFeedback(cleanId, SpatialTerminalPanesModel.FEEDBACK_PANE_CLOSED))
                     } else {
+                        errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
                         current.copy(
                             terminalPanes = tp.withMachineError(
                                 cleanId,
@@ -1247,6 +1539,7 @@ internal class SpatialTerminalPanesCoordinator(
                         succeeded = true
                         current.copy(terminalPanes = tp.withMachineFeedback(cleanId, SpatialTerminalPanesModel.FEEDBACK_TAB_CLOSED))
                     } else {
+                        errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
                         current.copy(
                             terminalPanes = tp.withMachineError(
                                 cleanId,
@@ -1271,6 +1564,8 @@ internal class SpatialTerminalPanesCoordinator(
         val hubGen: Long
         val api: TerminalPanes?
         val activeScope: CoroutineScope
+        val capturedPanesRef: PanesResponse?
+        val capturedLoadSeq: Long
         synchronized(hubStorageLock) {
             if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             hubGen = currentGenLocked()
@@ -1347,6 +1642,7 @@ internal class SpatialTerminalPanesCoordinator(
                             )
                         }
                     } else {
+                        errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
                         current.copy(
                             terminalPanes = tp.withMachineError(
                                 cleanId,
@@ -1449,6 +1745,7 @@ internal class SpatialTerminalPanesCoordinator(
                             ),
                         )
                     } else {
+                        errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
                         current.copy(
                             terminalPanes = tp.withMachineError(
                                 cleanId,
@@ -1489,6 +1786,927 @@ internal class SpatialTerminalPanesCoordinator(
                     ),
                 )
             }
+        }
+    }
+
+    fun dismissGitReceipt(machineId: String, expectedHubGen: Long? = null) {
+        synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            state.update { current ->
+                current.copy(
+                    terminalPanes = current.terminalPanes.copy(
+                        gitReceiptByMachine = current.terminalPanes.gitReceiptByMachine - machineId,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Runs `POST /api/v1/machines/{mid}/panes/git` (`fetch` / `pull` / `push`) gated by `abilities.git`,
+     * `canWrite`, and per-machine busy serialization. Redacts all diagnostics before storing in state.
+     */
+    fun gitPaneAction(
+        machineId: String,
+        op: PaneGitOp,
+        pane: String? = null,
+        workspaceId: String? = null,
+        hostKind: String? = null,
+        expectedBranch: String? = null,
+        expectedCwd: String? = null,
+        expectedHubGen: Long? = null,
+    ) {
+        val cleanId = machineId.trim()
+        val cleanPane = pane?.trim()?.takeIf(String::isNotEmpty)
+        val cleanWorkspace = workspaceId?.trim()?.takeIf(String::isNotEmpty)
+        if (cleanId.isEmpty() || (cleanPane == null && cleanWorkspace == null)) return
+        val hubGen: Long
+        val myEpoch: Long
+        val api: TerminalPanes?
+        val activeScope: CoroutineScope
+        val capturedPanesRef: PanesResponse?
+        val capturedLoadSeq: Long
+        val capturedTargetCwd: String?
+        val capturedTargetBranch: String?
+        synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            hubGen = currentGenLocked()
+            myEpoch = capabilityEpoch
+            val ui = state.value
+            val machine = ui.machines.firstOrNull { it.id == cleanId }
+            if (!SpatialTerminalPanesModel.canBrowseMachine(machine, ui.terminalPanes)) return
+            if (!ui.terminalPanes.canWrite) {
+                // P2-01(R19) / P2-02(R20): Clear stale Git success and surface ERROR_READ_ONLY for Fetch, Pull, and Push.
+                rejectPushSynchronouslyLocked(cleanId, SpatialTerminalPanesModel.ERROR_READ_ONLY)
+                return
+            }
+            if (!ui.terminalPanes.hostAbilities.forHost(cleanId, hostKind).git) return
+            if (cleanId in ui.terminalPanes.busyMachines) return
+            // P1-01(R6) / P2-09(R5) / P2-01(R18): Require workspace target + non-blank branch & cwd for live Push.
+            if (op == PaneGitOp.Push && !isDemoModeLocked()) {
+                val space = cleanWorkspace?.let { wsId ->
+                    ui.terminalPanes.responseFor(cleanId)
+                        ?.hosts
+                        ?.firstOrNull { h -> hostKind == null || h.kind == hostKind }
+                        ?.workspaces
+                        ?.firstOrNull { it.id == wsId }
+                }
+                val hasCompleteExpectation = cleanWorkspace != null &&
+                    !expectedBranch.isNullOrBlank() && !expectedCwd.isNullOrBlank()
+                if (!hasCompleteExpectation || space == null || space.branch != expectedBranch || space.cwd != expectedCwd) {
+                    rejectPushSynchronouslyLocked(cleanId, SpatialTerminalPanesModel.ERROR_PUSH_TARGET_CHANGED)
+                    return
+                }
+            }
+            if (isDemoModeLocked()) {
+                val outcome = when (op) {
+                    PaneGitOp.Fetch -> PaneGitResult.OUTCOME_FETCHED
+                    PaneGitOp.Pull -> PaneGitResult.OUTCOME_UP_TO_DATE
+                    PaneGitOp.Push -> PaneGitResult.OUTCOME_NOTHING_TO_PUSH
+                }
+                state.update { current ->
+                    val tp = current.terminalPanes.withMachineFeedback(cleanId, SpatialTerminalPanesModel.FEEDBACK_GIT_OK)
+                    val receipt = SpatialTerminalGitReceipt(
+                        op = op,
+                        outcome = outcome,
+                        message = "",
+                        outputPreview = "",
+                        seq = tp.feedbackCounter,
+                    )
+                    current.copy(
+                        terminalPanes = tp.copy(
+                            gitReceiptByMachine = tp.gitReceiptByMachine + (cleanId to receipt),
+                        ),
+                    )
+                }
+                return
+            }
+            val live = activePanesApiLocked(hubGen) ?: return
+            if (!live.canWrite(cleanId)) {
+                // P2-01(R19) / P2-02(R20): Clear stale Git success and surface ERROR_READ_ONLY for Fetch, Pull, and Push.
+                rejectPushSynchronouslyLocked(cleanId, SpatialTerminalPanesModel.ERROR_READ_ONLY)
+                return
+            }
+            api = live
+            activeScope = activeScopeLocked() ?: defaultScope
+            capturedPanesRef = state.value.terminalPanes.panesByMachine[cleanId]
+            capturedLoadSeq = loadSeqByMachine[cleanId] ?: 0L
+            // P2-02(R23) / P2-01(R25): Capture initial workspace cwd and branch so queued Fetch/Pull reject
+            // target removal, repo replacement, or branch switches before dispatch.
+            val capturedSpace = cleanWorkspace?.let { wsId ->
+                capturedPanesRef?.hosts
+                    ?.firstOrNull { h -> hostKind == null || h.kind == hostKind }
+                    ?.workspaces
+                    ?.firstOrNull { it.id == wsId }
+            }
+            capturedTargetCwd = capturedSpace?.cwd
+            capturedTargetBranch = capturedSpace?.branch
+            state.update { current ->
+                val tp = current.terminalPanes
+                // P2-09(R2): Clear stale FEEDBACK_GIT_OK alongside its receipt so dismissing an error never restores it!
+                val clearedFeedback = if (tp.feedbackByMachine[cleanId]?.code == SpatialTerminalPanesModel.FEEDBACK_GIT_OK) {
+                    tp.feedbackByMachine - cleanId
+                } else {
+                    tp.feedbackByMachine
+                }
+                current.copy(
+                    terminalPanes = tp.copy(
+                        busyMachines = tp.busyMachines + cleanId,
+                        errorsByMachine = tp.errorsByMachine - cleanId,
+                        gitReceiptByMachine = tp.gitReceiptByMachine - cleanId,
+                        feedbackByMachine = clearedFeedback,
+                    ),
+                )
+            }
+        }
+        val liveApi = api ?: return
+        // P1-04(R2): Register LAZY job BEFORE starting so immediate CancellationException cannot race cleanup!
+        val job = activeScope.launch(start = CoroutineStart.LAZY) {
+            val selfJob = currentCoroutineContext()[Job]
+            var finishedCleanly = false
+            try {
+                val result = runCatching {
+                    // P1-01(R5) / P2-01(R18): Re-verify write permission and authoritative target for EVERY live Push.
+                    if (op == PaneGitOp.Push) {
+                        if (cleanWorkspace == null) {
+                            synchronized(hubStorageLock) {
+                                if (!isCurrentHubGen(hubGen) || capabilityEpoch != myEpoch || mutationJobsByMachine[cleanId] !== selfJob) {
+                                    return@launch
+                                }
+                                mutationJobsByMachine.remove(cleanId)
+                                finishedCleanly = true
+                                errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
+                                val rejectCode = if (!state.value.terminalPanes.canWrite || !liveApi.canWrite(cleanId)) {
+                                    SpatialTerminalPanesModel.ERROR_READ_ONLY
+                                } else {
+                                    SpatialTerminalPanesModel.ERROR_PUSH_TARGET_CHANGED
+                                }
+                                state.update { current ->
+                                    val tp = current.terminalPanes
+                                    val clearedFeedback = if (tp.feedbackByMachine[cleanId]?.code == SpatialTerminalPanesModel.FEEDBACK_GIT_OK) {
+                                        tp.feedbackByMachine - cleanId
+                                    } else {
+                                        tp.feedbackByMachine
+                                    }
+                                    current.copy(
+                                        terminalPanes = tp.copy(
+                                            busyMachines = tp.busyMachines - cleanId,
+                                            loadingMachines = tp.loadingMachines - cleanId,
+                                            gitReceiptByMachine = tp.gitReceiptByMachine - cleanId,
+                                            feedbackByMachine = clearedFeedback,
+                                        ).withMachineError(cleanId, rejectCode),
+                                    )
+                                }
+                            }
+                            return@launch
+                        }
+                        val fresh = liveApi.panes(cleanId)
+                        val freshHost = fresh.hosts
+                            .firstOrNull { h -> hostKind == null || h.kind == hostKind }
+                        val freshSpace = freshHost?.workspaces?.firstOrNull { it.id == cleanWorkspace }
+                        // P2-05(R10) / P2-03(R11) / P2-05(R12) / P1-01(R15): Report capability withdrawal distinctly
+                        // AND verify the live repo branch via SessionFiles.status() to bypass the node's 3s panes cache!
+                        val freshGitAllowed = freshHost != null && HostAbilities.of(freshHost).git
+                        var pushAbortCode = when {
+                            !freshGitAllowed -> SpatialTerminalPanesModel.ERROR_GIT_UNAVAILABLE
+                            freshSpace == null ||
+                                freshSpace.branch.isNullOrBlank() ||
+                                freshSpace.cwd.isNullOrBlank() ||
+                                freshSpace.branch != expectedBranch ||
+                                freshSpace.cwd != expectedCwd -> SpatialTerminalPanesModel.ERROR_PUSH_TARGET_CHANGED
+                            else -> null
+                        }
+                        if (pushAbortCode == null && verifyLiveGitBranch != null && !expectedCwd.isNullOrBlank()) {
+                            val liveBranch = verifyLiveGitBranch(hubGen, cleanId, expectedCwd)
+                                ?.trim()
+                                ?.takeIf(String::isNotEmpty)
+                            if (liveBranch != expectedBranch) {
+                                pushAbortCode = SpatialTerminalPanesModel.ERROR_PUSH_TARGET_CHANGED
+                            }
+                        }
+                        // P1-01(R16) / P2-02(R17): Re-validate write permission, latest cached workspace, capabilities,
+                        // and mutation ownership atomically under hubStorageLock immediately before dispatching Push!
+                        val dispatchRejectedCode: String? = synchronized(hubStorageLock) {
+                            if (!isCurrentHubGen(hubGen) || capabilityEpoch != myEpoch || mutationJobsByMachine[cleanId] !== selfJob) {
+                                return@launch
+                            }
+                            val writeAllowed = state.value.terminalPanes.canWrite && liveApi.canWrite(cleanId)
+                            when {
+                                !writeAllowed -> SpatialTerminalPanesModel.ERROR_READ_ONLY
+                                pushAbortCode != null -> pushAbortCode
+                                else -> {
+                                    val latestResp = state.value.terminalPanes.responseFor(cleanId)
+                                    val latestHost = latestResp?.hosts?.firstOrNull { h -> hostKind == null || h.kind == hostKind }
+                                    val latestSpace = latestHost?.workspaces?.firstOrNull { it.id == cleanWorkspace }
+                                    val latestGitAllowed = latestHost != null && HostAbilities.of(latestHost).git
+                                    when {
+                                        !latestGitAllowed -> SpatialTerminalPanesModel.ERROR_GIT_UNAVAILABLE
+                                        latestSpace == null ||
+                                            latestSpace.branch.isNullOrBlank() ||
+                                            latestSpace.cwd.isNullOrBlank() ||
+                                            latestSpace.branch != expectedBranch ||
+                                            latestSpace.cwd != expectedCwd -> SpatialTerminalPanesModel.ERROR_PUSH_TARGET_CHANGED
+                                        else -> null
+                                    }
+                                }
+                            }
+                        }
+                        if (dispatchRejectedCode != null) {
+                            var hostKindsToHydrate: List<String> = emptyList()
+                            synchronized(hubStorageLock) {
+                                if (!isCurrentHubGen(hubGen) || capabilityEpoch != myEpoch || mutationJobsByMachine[cleanId] !== selfJob) {
+                                    return@launch
+                                }
+                                mutationJobsByMachine.remove(cleanId)
+                                finishedCleanly = true
+                                // P2-01(R17): Fence preflight inventory publication against intervening refreshes.
+                                val hasNewerInventory = (loadSeqByMachine[cleanId] ?: 0L) != capturedLoadSeq ||
+                                    state.value.terminalPanes.panesByMachine[cleanId] !== capturedPanesRef
+                                if (!hasNewerInventory) {
+                                    loadSeqByMachine[cleanId] = (loadSeqByMachine[cleanId] ?: 0L) + 1L
+                                    loadJobsByMachine.remove(cleanId)?.cancel()
+                                }
+                                errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
+                                state.update { current ->
+                                    val tp = current.terminalPanes
+                                    val clearedFeedback = if (tp.feedbackByMachine[cleanId]?.code == SpatialTerminalPanesModel.FEEDBACK_GIT_OK) {
+                                        tp.feedbackByMachine - cleanId
+                                    } else {
+                                        tp.feedbackByMachine
+                                    }
+                                    val nextBase = if (pushAbortCode != null && !hasNewerInventory) {
+                                        // P2-02(R18) / P2-03(R19) / P2-04(R19): Reconcile pending launches, invalidate
+                                        // Close Finished preview, and hydrate discovered host launcher catalogs.
+                                        val remainingPending = reconcilePendingLaunchedPanesLocked(cleanId, fresh)
+                                        val nextPendingMap = if (remainingPending.isEmpty()) {
+                                            tp.pendingLaunchPanesByMachine - cleanId
+                                        } else {
+                                            tp.pendingLaunchPanesByMachine + (cleanId to remainingPending)
+                                        }
+                                        hostKindsToHydrate = fresh.hosts
+                                            .mapNotNull { h -> h.kind.trim().takeIf(String::isNotEmpty) }
+                                            .distinct()
+                                        tp.copy(
+                                            panesByMachine = tp.panesByMachine + (cleanId to fresh),
+                                            hostAbilities = tp.hostAbilities.remember(cleanId, fresh),
+                                            finishedPreviewByMachine = tp.finishedPreviewByMachine - cleanId,
+                                            pendingLaunchPanesByMachine = nextPendingMap,
+                                        )
+                                    } else {
+                                        tp
+                                    }
+                                    current.copy(
+                                        terminalPanes = nextBase.copy(
+                                            busyMachines = nextBase.busyMachines - cleanId,
+                                            // P2-02(R21): Preserve loading marker when a newer refresh retains ownership.
+                                            loadingMachines = if (hasNewerInventory) nextBase.loadingMachines else nextBase.loadingMachines - cleanId,
+                                            gitReceiptByMachine = nextBase.gitReceiptByMachine - cleanId,
+                                            feedbackByMachine = clearedFeedback,
+                                        ).withMachineError(cleanId, dispatchRejectedCode),
+                                    )
+                                }
+                            }
+                            hostKindsToHydrate.forEach { kind ->
+                                onEnsureHostLaunchersLoaded(cleanId, kind, hubGen, true)
+                            }
+                            return@launch
+                        }
+                    }
+                    // P2-01(R21) / P2-02(R22) / P2-02(R23): Revalidate write permission, target existence, Git capability,
+                    // and workspace cwd (rejecting missing host/workspace and repo replacement) before queued Fetch/Pull.
+                    if (op != PaneGitOp.Push) {
+                        val rejectCode: String? = synchronized(hubStorageLock) {
+                            if (!isCurrentHubGen(hubGen) || capabilityEpoch != myEpoch || mutationJobsByMachine[cleanId] !== selfJob) {
+                                return@launch
+                            }
+                            val latestResp = state.value.terminalPanes.responseFor(cleanId)
+                            val latestHost = latestResp?.hosts?.firstOrNull { h -> hostKind == null || h.kind == hostKind }
+                            val latestSpace = cleanWorkspace?.let { wsId ->
+                                latestHost?.workspaces?.firstOrNull { it.id == wsId }
+                            }
+                            val code = when {
+                                !state.value.terminalPanes.canWrite || !liveApi.canWrite(cleanId) ->
+                                    SpatialTerminalPanesModel.ERROR_READ_ONLY
+                                latestHost == null || !HostAbilities.of(latestHost).git ->
+                                    SpatialTerminalPanesModel.ERROR_GIT_UNAVAILABLE
+                                cleanWorkspace != null && (latestSpace == null ||
+                                    (!capturedTargetCwd.isNullOrBlank() && latestSpace.cwd != capturedTargetCwd) ||
+                                    (!capturedTargetBranch.isNullOrBlank() && latestSpace.branch != capturedTargetBranch)) ->
+                                    SpatialTerminalPanesModel.ERROR_GIT_TARGET_CHANGED
+                                cleanPane != null && latestHost.panes.none { it.pane == cleanPane } ->
+                                    SpatialTerminalPanesModel.ERROR_GIT_TARGET_CHANGED
+                                else -> null
+                            }
+                            if (code != null) {
+                                mutationJobsByMachine.remove(cleanId)
+                                finishedCleanly = true
+                                errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
+                                state.update { current ->
+                                    val tp = current.terminalPanes
+                                    val clearedFeedback = if (tp.feedbackByMachine[cleanId]?.code == SpatialTerminalPanesModel.FEEDBACK_GIT_OK) {
+                                        tp.feedbackByMachine - cleanId
+                                    } else {
+                                        tp.feedbackByMachine
+                                    }
+                                    current.copy(
+                                        terminalPanes = tp.copy(
+                                            busyMachines = tp.busyMachines - cleanId,
+                                            gitReceiptByMachine = tp.gitReceiptByMachine - cleanId,
+                                            feedbackByMachine = clearedFeedback,
+                                        ).withMachineError(cleanId, code),
+                                    )
+                                }
+                            }
+                            code
+                        }
+                        if (rejectCode != null) return@launch
+                    }
+                    liveApi.gitPaneAction(
+                        machineId = cleanId,
+                        op = op,
+                        pane = cleanPane,
+                        workspaceId = cleanWorkspace,
+                        kind = hostKind?.trim()?.takeIf(String::isNotEmpty),
+                    )
+                }
+                val err = result.exceptionOrNull()
+                if (err is CancellationException) throw err
+                synchronized(hubStorageLock) {
+                    if (!isCurrentHubGen(hubGen) || capabilityEpoch != myEpoch || mutationJobsByMachine[cleanId] !== selfJob) {
+                        return@launch
+                    }
+                    mutationJobsByMachine.remove(cleanId)
+                    finishedCleanly = true
+                    state.update { current ->
+                        val tp = current.terminalPanes.copy(busyMachines = current.terminalPanes.busyMachines - cleanId)
+                        if (result.isSuccess) {
+                            val gitRes = result.getOrThrow()
+                            val updatedTp = tp.withMachineFeedback(cleanId, SpatialTerminalPanesModel.FEEDBACK_GIT_OK)
+                            val receipt = SpatialTerminalGitReceipt(
+                                op = op,
+                                outcome = SpatialTerminalV2Model.normalizeOutcome(op, gitRes),
+                                message = SpatialTerminalV2Model.sanitizeDiagnostic(
+                                    gitRes.message,
+                                    SpatialTerminalV2Model.MAX_GIT_MESSAGE_LENGTH,
+                                ),
+                                outputPreview = SpatialTerminalV2Model.sanitizeDiagnostic(
+                                    gitRes.output,
+                                    SpatialTerminalV2Model.MAX_GIT_OUTPUT_PREVIEW_LENGTH,
+                                ),
+                                seq = updatedTp.feedbackCounter,
+                            )
+                            current.copy(
+                                terminalPanes = updatedTp.copy(
+                                    gitReceiptByMachine = updatedTp.gitReceiptByMachine + (cleanId to receipt),
+                                ),
+                            )
+                        } else {
+                            // P1-04(R1) & P2-01(R9): Mark newer error sequence and sanitize formatted failure diagnostics!
+                            errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
+                            val sanitizedErr = SpatialTerminalV2Model.sanitizeDiagnostic(
+                                SpatialErrorFormatting.formatUserFacingError(err!!, current.selectedLanguageTag),
+                                SpatialTerminalV2Model.MAX_GIT_MESSAGE_LENGTH,
+                            )
+                            current.copy(
+                                terminalPanes = tp.withMachineError(cleanId, sanitizedErr),
+                            )
+                        }
+                    }
+                }
+            } finally {
+                // P2-06(R1) & P1-04(R2) & P2-05(R4): Clear mutation job & busy lock only if still owner & epoch.
+                if (!finishedCleanly) {
+                    synchronized(hubStorageLock) {
+                        if (isCurrentHubGen(hubGen) && capabilityEpoch == myEpoch && mutationJobsByMachine[cleanId] === selfJob) {
+                            mutationJobsByMachine.remove(cleanId)
+                            state.update { current ->
+                                current.copy(
+                                    terminalPanes = current.terminalPanes.copy(
+                                        busyMachines = current.terminalPanes.busyMachines - cleanId,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        startTrackedMutationJob(hubGen, myEpoch, cleanId, job)
+    }
+
+    /**
+     * Runs `POST /api/v1/machines/{mid}/panes/agent` to start an agent inside an existing plain-shell pane,
+     * gated by `abilities.runHere`, per-launcher `AgentLauncher.canRunHere`, `canWrite`, and plain-shell check.
+     */
+    fun runAgentInPane(
+        machineId: String,
+        pane: String,
+        launcher: String,
+        hostKind: String? = null,
+        expectedHubGen: Long? = null,
+    ) {
+        val cleanId = machineId.trim()
+        val cleanPane = pane.trim()
+        val cleanLauncher = launcher.trim()
+        if (cleanId.isEmpty() || cleanPane.isEmpty()) return
+        val hubGen: Long
+        val myAgentEpoch: Long
+        var startNavToken: Long? = null
+        val api: TerminalPanes?
+        val activeScope: CoroutineScope
+        var priorAgentSession: String?
+        var demoOpened: Triple<SessionKey, String, PaneItem>? = null
+        synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            hubGen = currentGenLocked()
+            myAgentEpoch = capabilityEpoch
+            val ui = state.value
+            val machine = ui.machines.firstOrNull { it.id == cleanId }
+            if (!SpatialTerminalPanesModel.canBrowseMachine(machine, ui.terminalPanes)) return
+            if (!ui.terminalPanes.canWrite || (!isDemoModeLocked() && activePanesApiLocked(hubGen)?.canWrite(cleanId) == false)) {
+                // P2-02(R20): Clear stale launch success and surface ERROR_READ_ONLY before target/launcher checks.
+                rejectAgentLaunchSynchronouslyLocked(cleanId, SpatialTerminalPanesModel.ERROR_READ_ONLY)
+                return
+            }
+            if (cleanId in ui.terminalPanes.busyMachines) return
+            // P1-02(R1) / P1-01(R2) / P2-04(R18) / P2-02(R19) / P2-01(R20): Resolve target host from complete inventory
+            // FIRST so runHere capability and launcher catalog checks always match the pane's actual host!
+            val currentResponse = ui.terminalPanes.responseFor(cleanId)
+            val targetHost = currentResponse?.hosts?.firstOrNull { h ->
+                (hostKind == null || h.kind == hostKind) && h.panes.any { it.pane == cleanPane }
+            } ?: return
+            if (!HostAbilities.of(targetHost).runHere) return
+            if (!SpatialTerminalV2Model.isValidLauncher(cleanLauncher)) {
+                rejectAgentLaunchSynchronouslyLocked(cleanId, SpatialTerminalPanesModel.ERROR_INVALID_LAUNCHER)
+                return
+            }
+            val resolvedHostKind = hostKind?.trim()?.takeIf(String::isNotEmpty)
+                ?: targetHost.kind.trim().takeIf(String::isNotEmpty)
+            val hostCount = currentResponse.hosts.size
+            val advertisedLaunchers = if (hostCount > 1) {
+                resolvedHostKind?.let { ui.agentModes.launchersFor(cleanId, it) }
+                    ?: if (isDemoModeLocked()) SpatialAgentModesModel.demoLaunchers() else null
+            } else {
+                ui.agentModes.launchersFor(cleanId, resolvedHostKind)
+                    ?: ui.agentModes.launchersFor(cleanId, null)
+                    ?: if (isDemoModeLocked()) SpatialAgentModesModel.demoLaunchers() else null
+            }
+            if (!SpatialTerminalV2Model.isLauncherAllowed(cleanLauncher, advertisedLaunchers)) {
+                // P2-01(R15): Clear stale FEEDBACK_AGENT_STARTED on synchronous rejection too!
+                rejectAgentLaunchSynchronouslyLocked(cleanId, SpatialTerminalPanesModel.ERROR_LAUNCHER_UNSUPPORTED)
+                return
+            }
+            val targetPane = targetHost.panes.firstOrNull { it.pane == cleanPane }
+            if (targetPane == null ||
+                !targetPane.agent.isNullOrBlank() ||
+                !targetPane.sessionId.isNullOrBlank() ||
+                (cleanId to cleanPane) in pendingLaunchedPanes
+            ) {
+                return
+            }
+            priorAgentSession = targetPane.agentSession?.trim()?.takeIf(String::isNotEmpty)
+            if (isDemoModeLocked()) {
+                val current = ensureDemoPanesLocked(cleanId)
+                val host = current.hosts.firstOrNull { h ->
+                    (hostKind == null || h.kind == hostKind) && h.panes.any { it.pane == cleanPane }
+                } ?: return
+                val source = host.panes.first { it.pane == cleanPane }
+                demoPaneCounter += 1
+                // P2-07(R4): Keep sessionId=null so reopening routes back to the exact same `pane:` terminal,
+                // while clearing `agentSession` and setting `agent`/`status` so Close Finished preserves it.
+                val updatedPane = source.copy(
+                    agent = cleanLauncher,
+                    status = "working",
+                    title = cleanLauncher,
+                    foreground = null,
+                    agentSession = null,
+                    sessionId = null,
+                )
+                val updatedHost = host.copy(
+                    panes = host.panes.map { if (it.pane == cleanPane) updatedPane else it },
+                )
+                val updated = current.copy(hosts = current.hosts.map { if (it === host) updatedHost else it })
+                publishDemoPanesLocked(cleanId, updated, SpatialTerminalPanesModel.FEEDBACK_AGENT_STARTED)
+                demoOpened = Triple(TerminalAddress.key(cleanId, updatedPane.terminal.ifBlank { updatedPane.pane }), host.kind, updatedPane)
+                api = null
+                activeScope = defaultScope
+            } else {
+                val live = activePanesApiLocked(hubGen) ?: return
+                if (!live.canWrite(cleanId)) {
+                    // P2-02(R20): Clear stale launch success and surface ERROR_READ_ONLY.
+                    rejectAgentLaunchSynchronouslyLocked(cleanId, SpatialTerminalPanesModel.ERROR_READ_ONLY)
+                    return
+                }
+                api = live
+                activeScope = activeScopeLocked() ?: defaultScope
+                startNavToken = advanceNavTokenLocked()
+                state.update { current ->
+                    val tp = current.terminalPanes
+                    // P2-01(R14): Clear stale FEEDBACK_AGENT_STARTED so dismissing a failed launch never restores it!
+                    val clearedFeedback = if (tp.feedbackByMachine[cleanId]?.code == SpatialTerminalPanesModel.FEEDBACK_AGENT_STARTED) {
+                        tp.feedbackByMachine - cleanId
+                    } else {
+                        tp.feedbackByMachine
+                    }
+                    current.copy(
+                        terminalPanes = tp.copy(
+                            busyMachines = tp.busyMachines + cleanId,
+                            errorsByMachine = tp.errorsByMachine - cleanId,
+                            feedbackByMachine = clearedFeedback,
+                        ),
+                    )
+                }
+            }
+        }
+        demoOpened?.let { (paneKey, kind, updatedPane) ->
+            onOpenStandaloneTerminal(
+                hubGen,
+                paneKey,
+                SpatialTerminalPanesModel.paneDisplayTitle(updatedPane),
+                kind,
+                updatedPane.workspaceId.takeIf(String::isNotBlank),
+                updatedPane.tabId.takeIf(String::isNotBlank),
+                updatedPane.pane,
+                false,
+                false,
+                null,
+            )
+            return
+        }
+        val liveApi = api ?: return
+        val expectedNavToken = startNavToken
+        // P1-04(R2): Register LAZY job BEFORE starting so immediate CancellationException cannot race cleanup!
+        val job = activeScope.launch(start = CoroutineStart.LAZY) {
+            val selfJob = currentCoroutineContext()[Job]
+            var finishedCleanly = false
+            var startedSessionId = ""
+            var succeeded = false
+            try {
+                // P2-01(R21) / P2-02(R22): Revalidate write permission, target host runHere capability, plain-shell
+                // eligibility, and launcher catalog immediately before dispatching queued Run Agent.
+                val preDispatchRejected = synchronized(hubStorageLock) {
+                    if (!isCurrentHubGen(hubGen) || capabilityEpoch != myAgentEpoch || mutationJobsByMachine[cleanId] !== selfJob) {
+                        return@launch
+                    }
+                    val latestUi = state.value
+                    val latestResp = latestUi.terminalPanes.responseFor(cleanId)
+                    val latestHost = latestResp?.hosts?.firstOrNull { h ->
+                        (hostKind == null || h.kind == hostKind) && h.panes.any { it.pane == cleanPane }
+                    }
+                    val latestResolvedHostKind = hostKind?.trim()?.takeIf(String::isNotEmpty)
+                        ?: latestHost?.kind?.trim()?.takeIf(String::isNotEmpty)
+                    val latestHostCount = latestResp?.hosts?.size ?: 0
+                    val latestLaunchers = if (latestHostCount > 1) {
+                        latestResolvedHostKind?.let { latestUi.agentModes.launchersFor(cleanId, it) }
+                    } else {
+                        latestUi.agentModes.launchersFor(cleanId, latestResolvedHostKind)
+                            ?: latestUi.agentModes.launchersFor(cleanId, null)
+                    }
+                    val latestPane = latestHost?.panes?.firstOrNull { it.pane == cleanPane }
+                    val paneIneligible = latestPane == null ||
+                        !latestPane.agent.isNullOrBlank() ||
+                        !latestPane.sessionId.isNullOrBlank() ||
+                        (cleanId to cleanPane) in pendingLaunchedPanes
+                    val errorCode: String? = when {
+                        !latestUi.terminalPanes.canWrite || !liveApi.canWrite(cleanId) ->
+                            SpatialTerminalPanesModel.ERROR_READ_ONLY
+                        latestHost == null || !HostAbilities.of(latestHost).runHere ->
+                            SpatialTerminalPanesModel.ERROR_LAUNCHER_UNSUPPORTED
+                        !SpatialTerminalV2Model.isLauncherAllowed(cleanLauncher, latestLaunchers) ->
+                            SpatialTerminalPanesModel.ERROR_LAUNCHER_UNSUPPORTED
+                        else -> null
+                    }
+                    if (errorCode != null || paneIneligible) {
+                        mutationJobsByMachine.remove(cleanId)
+                        finishedCleanly = true
+                        if (errorCode != null) {
+                            errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
+                        }
+                        state.update { current ->
+                            val tp = current.terminalPanes
+                            val clearedFeedback = if (errorCode != null &&
+                                tp.feedbackByMachine[cleanId]?.code == SpatialTerminalPanesModel.FEEDBACK_AGENT_STARTED
+                            ) {
+                                tp.feedbackByMachine - cleanId
+                            } else {
+                                tp.feedbackByMachine
+                            }
+                            val nextTp = tp.copy(
+                                busyMachines = tp.busyMachines - cleanId,
+                                feedbackByMachine = clearedFeedback,
+                            )
+                            current.copy(
+                                terminalPanes = if (errorCode != null) nextTp.withMachineError(cleanId, errorCode) else nextTp,
+                            )
+                        }
+                        true
+                    } else {
+                        // P2-03(R23): Refresh pre-launch stopped session identity from the validated dispatch-time pane!
+                        priorAgentSession = latestPane.agentSession?.trim()?.takeIf(String::isNotEmpty)
+                        false
+                    }
+                }
+                if (preDispatchRejected) return@launch
+                val result = runCatching { liveApi.runAgentInPane(cleanId, cleanPane, cleanLauncher) }
+                val err = result.exceptionOrNull()
+                if (err is CancellationException) throw err
+                synchronized(hubStorageLock) {
+                    if (!isCurrentHubGen(hubGen) || capabilityEpoch != myAgentEpoch || mutationJobsByMachine[cleanId] !== selfJob) {
+                        return@launch
+                    }
+                    mutationJobsByMachine.remove(cleanId)
+                    finishedCleanly = true
+                    state.update { current ->
+                        val tp = current.terminalPanes.copy(busyMachines = current.terminalPanes.busyMachines - cleanId)
+                        if (result.isSuccess) {
+                            succeeded = true
+                            startedSessionId = result.getOrThrow().sessionId.trim()
+                            pendingLaunchedPanes[cleanId to cleanPane] = PendingLaunch(
+                                sessionId = startedSessionId,
+                                priorAgentSession = priorAgentSession,
+                            )
+                            val pendingIds = pendingLaunchedPanes.keys.asSequence()
+                                .filter { it.first == cleanId }
+                                .map { it.second }
+                                .toSet()
+                            // P2-03(R20): Atomically invalidate any stale Close Finished preview on successful launch.
+                            current.copy(
+                                terminalPanes = tp.copy(
+                                    pendingLaunchPanesByMachine = tp.pendingLaunchPanesByMachine + (cleanId to pendingIds),
+                                    finishedPreviewByMachine = tp.finishedPreviewByMachine - cleanId,
+                                ).withMachineFeedback(cleanId, SpatialTerminalPanesModel.FEEDBACK_AGENT_STARTED),
+                            )
+                        } else {
+                            // P1-04(R1) & P2-01(R9): Mark newer error sequence and sanitize formatted failure diagnostics!
+                            errorSeqByMachine[cleanId] = (errorSeqByMachine[cleanId] ?: 0L) + 1L
+                            val sanitizedErr = SpatialTerminalV2Model.sanitizeDiagnostic(
+                                SpatialErrorFormatting.formatUserFacingError(err!!, current.selectedLanguageTag),
+                                SpatialTerminalV2Model.MAX_GIT_MESSAGE_LENGTH,
+                            )
+                            current.copy(
+                                terminalPanes = tp.withMachineError(cleanId, sanitizedErr),
+                            )
+                        }
+                    }
+                }
+            } finally {
+                if (!finishedCleanly) {
+                    synchronized(hubStorageLock) {
+                        if (isCurrentHubGen(hubGen) && capabilityEpoch == myAgentEpoch && mutationJobsByMachine[cleanId] === selfJob) {
+                            mutationJobsByMachine.remove(cleanId)
+                            state.update { current ->
+                                current.copy(
+                                    terminalPanes = current.terminalPanes.copy(
+                                        busyMachines = current.terminalPanes.busyMachines - cleanId,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (succeeded) {
+                if (startedSessionId.isNotEmpty()) {
+                    // P2-06(R5): Evaluate capabilityEpoch atomically inside the navigation lock.
+                    onOpenAgentTerminalIfValid(hubGen, SessionKey(cleanId, startedSessionId), expectedNavToken) {
+                        isCurrentHubGen(hubGen) && capabilityEpoch == myAgentEpoch
+                    }
+                }
+                val stillValid = synchronized(hubStorageLock) {
+                    isCurrentHubGen(hubGen) && capabilityEpoch == myAgentEpoch
+                }
+                if (stillValid) {
+                    refreshMachinePanes(cleanId, expectedHubGen = hubGen)
+                }
+            }
+        }
+        startTrackedMutationJob(hubGen, myAgentEpoch, cleanId, job)
+    }
+
+    fun updateTerminalFontZoom(key: SessionKey, fontZoom: Float, expectedHubGen: Long? = null) {
+        synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            val clamped = SpatialTerminalV2Model.clampFontZoom(fontZoom)
+            state.update { current ->
+                val prev = current.terminalPanes.viewPrefsFor(key)
+                current.copy(
+                    terminalPanes = current.terminalPanes.copy(
+                        viewPrefsByPane = current.terminalPanes.viewPrefsByPane + (key to prev.copy(fontZoom = clamped)),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun toggleTerminalSearch(key: SessionKey, expectedHubGen: Long? = null) {
+        var shouldClear = false
+        synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            state.update { current ->
+                val prev = current.terminalPanes.viewPrefsFor(key)
+                val nextOpen = !prev.searchOpen
+                shouldClear = !nextOpen
+                val next = if (nextOpen) {
+                    prev.copy(searchOpen = true)
+                } else {
+                    prev.copy(
+                        searchOpen = false,
+                        searchQuery = "",
+                        activeMatchIndex = -1,
+                        matches = emptyList(),
+                        matchesByLine = emptyMap(),
+                        matchedSnapshotLinesRef = null,
+                    )
+                }
+                current.copy(
+                    terminalPanes = current.terminalPanes.copy(
+                        viewPrefsByPane = current.terminalPanes.viewPrefsByPane + (key to next),
+                    ),
+                )
+            }
+            if (shouldClear) {
+                searchSeqByPane[key] = (searchSeqByPane[key] ?: 0L) + 1L
+                searchJobsByPane.remove(key)?.cancel()
+                searchPendingExplicitNavByPane.remove(key)
+            }
+        }
+    }
+
+    /** Computes scrollback search matches off the UI thread once and publishes them for toolbar + renderer (`P1-06(R2)`). */
+    fun updateTerminalSearchQuery(key: SessionKey, rawQuery: String, expectedHubGen: Long? = null) {
+        synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            searchPreferredIndexByPane[key] = 0
+            if (rawQuery.isBlank()) {
+                searchPendingExplicitNavByPane.remove(key)
+            } else {
+                searchPendingExplicitNavByPane.add(key)
+            }
+        }
+        updateTerminalSearchQueryInternal(
+            key,
+            rawQuery,
+            expectedHubGen = expectedHubGen,
+            preferredMatchIndex = 0,
+            isExplicitNavigation = true,
+        )
+    }
+
+    private fun updateTerminalSearchQueryInternal(
+        key: SessionKey,
+        rawQuery: String,
+        expectedHubGen: Long?,
+        preferredMatchIndex: Int,
+        isExplicitNavigation: Boolean,
+    ) {
+        val hubGen: Long
+        val seq: Long
+        val snapshotLinesRef: List<String>
+        val lines: List<String>
+        synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            hubGen = currentGenLocked()
+            seq = (searchSeqByPane[key] ?: 0L) + 1L
+            searchSeqByPane[key] = seq
+            searchJobsByPane.remove(key)?.cancel()
+            val snapshot = state.value.terminalSnapshots[key]
+            snapshotLinesRef = snapshot?.lines.orEmpty()
+            lines = snapshot?.styledLines?.takeIf { it.isNotEmpty() }?.map { it.text }
+                ?: snapshotLinesRef
+            state.update { current ->
+                val prev = current.terminalPanes.viewPrefsFor(key)
+                current.copy(
+                    terminalPanes = current.terminalPanes.copy(
+                        viewPrefsByPane = current.terminalPanes.viewPrefsByPane + (
+                            key to prev.copy(
+                                searchOpen = true,
+                                searchQuery = rawQuery,
+                                activeMatchIndex = -1,
+                                matches = emptyList(),
+                                matchesByLine = emptyMap(),
+                                matchedSnapshotLinesRef = null,
+                            )
+                            ),
+                    ),
+                )
+            }
+            if (rawQuery.isBlank()) return
+        }
+        val job = defaultScope.launch(searchDispatcher) {
+            val hits = SpatialTerminalV2Model.findScrollbackMatches(lines, rawQuery)
+            val grouped = hits.groupBy { it.lineIndex }
+            synchronized(hubStorageLock) {
+                if (!isCurrentHubGen(hubGen) || searchSeqByPane[key] != seq) return@launch
+                searchJobsByPane.remove(key)
+                val nextIndex = if (hits.isEmpty()) {
+                    -1
+                } else {
+                    (searchPreferredIndexByPane[key] ?: preferredMatchIndex).coerceIn(0, hits.lastIndex)
+                }
+                if (nextIndex >= 0) {
+                    searchPreferredIndexByPane[key] = nextIndex
+                }
+                // P2-03(R18): Preserve explicit navigation intent across background replacements until a matching result publishes.
+                val shouldBumpNav = nextIndex >= 0 && (isExplicitNavigation || key in searchPendingExplicitNavByPane)
+                if (shouldBumpNav || (isExplicitNavigation && hits.isEmpty())) {
+                    searchPendingExplicitNavByPane.remove(key)
+                }
+                state.update { current ->
+                    val prev = current.terminalPanes.viewPrefsFor(key)
+                    if (!prev.searchOpen || prev.searchQuery != rawQuery) return@update current
+                    current.copy(
+                        terminalPanes = current.terminalPanes.copy(
+                            viewPrefsByPane = current.terminalPanes.viewPrefsByPane + (
+                                key to prev.copy(
+                                    activeMatchIndex = nextIndex,
+                                    matches = hits,
+                                    matchesByLine = grouped,
+                                    matchedSnapshotLinesRef = snapshotLinesRef,
+                                    searchNavigationSeq = if (shouldBumpNav) {
+                                        prev.searchNavigationSeq + 1L
+                                    } else {
+                                        prev.searchNavigationSeq
+                                    },
+                                )
+                                ),
+                        ),
+                    )
+                }
+            }
+        }
+        synchronized(hubStorageLock) {
+            if (isCurrentHubGen(hubGen) && searchSeqByPane[key] == seq && job.isActive) {
+                searchJobsByPane[key] = job
+            }
+        }
+    }
+
+    /** Invalidates stale search offsets and recomputes matches when a searched pane publishes a new snapshot (`P2-02(R3/R4)`). */
+    fun onTerminalSnapshotPublished(key: SessionKey, snapshot: TerminalSnapshot) {
+        val activeQuery: String
+        val preservedIndex: Int
+        synchronized(hubStorageLock) {
+            val prev = state.value.terminalPanes.viewPrefsByPane[key] ?: return
+            if (!prev.searchOpen || prev.searchQuery.isBlank()) return
+            if (prev.matchedSnapshotLinesRef === snapshot.lines) return
+            // P2-02(R4): Structurally unchanged polls preserve active match navigation without resetting to 0!
+            if (prev.matchedSnapshotLinesRef != null && prev.matchedSnapshotLinesRef == snapshot.lines) return
+            activeQuery = prev.searchQuery
+            // P2-08(R5): Keep last non-transient preferred index so overlapping replacements don't capture -1.
+            preservedIndex = if (prev.activeMatchIndex >= 0) {
+                prev.activeMatchIndex.also { searchPreferredIndexByPane[key] = it }
+            } else {
+                searchPreferredIndexByPane[key] ?: 0
+            }
+        }
+        updateTerminalSearchQueryInternal(
+            key,
+            activeQuery,
+            expectedHubGen = null,
+            preferredMatchIndex = preservedIndex,
+            isExplicitNavigation = false,
+        )
+    }
+
+    fun stepTerminalSearchMatch(key: SessionKey, delta: Int, expectedHubGen: Long? = null) {
+        synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            state.update { current ->
+                val prev = current.terminalPanes.viewPrefsFor(key)
+                val nextIdx = SpatialTerminalV2Model.stepMatchIndex(prev.activeMatchIndex, prev.matches.size, delta)
+                if (nextIdx >= 0) {
+                    searchPreferredIndexByPane[key] = nextIdx
+                }
+                current.copy(
+                    terminalPanes = current.terminalPanes.copy(
+                        viewPrefsByPane = current.terminalPanes.viewPrefsByPane + (
+                            key to prev.copy(
+                                activeMatchIndex = nextIdx,
+                                searchNavigationSeq = if (nextIdx >= 0) {
+                                    prev.searchNavigationSeq + 1L
+                                } else {
+                                    prev.searchNavigationSeq
+                                },
+                            )
+                            ),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun startTrackedMutationJob(hubGen: Long, expectedEpoch: Long, machineId: String, job: Job) {
+        val shouldStart = synchronized(hubStorageLock) {
+            if (!isCurrentHubGen(hubGen) || capabilityEpoch != expectedEpoch) {
+                job.cancel()
+                false
+            } else {
+                mutationJobsByMachine[machineId] = job
+                true
+            }
+        }
+        if (shouldStart) {
+            job.start()
         }
     }
 

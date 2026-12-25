@@ -235,8 +235,6 @@ func (access *Access) Serve(w http.ResponseWriter, r *http.Request, store Store,
 	}
 	if tail == "profile" {
 		profile(w, r, store, snap, reviewer, inv)
-	} else if snap.Locked {
-		Error(w, http.StatusLocked, "locked", "Comments are locked for this review")
 	} else {
 		access.comment(w, r, store, gateway, snap, reviewer, inv, ipHash, now)
 	}

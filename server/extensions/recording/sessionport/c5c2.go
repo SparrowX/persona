@@ -288,7 +288,14 @@ func (c *Client) AssignedModel(ctx context.Context, slot string, input ModelComp
 	if input.Messages == nil {
 		input.Messages = []ModelMessage{}
 	}
-	err := c.call(ctx, pathAssignedModel, assignedModelRequest{Slot: slot, Input: input}, &out)
+	client := c.http
+	if input.TimeoutSeconds > 0 { // the host ends the call then; an ordinary request's limit cut it off long before
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(input.TimeoutSeconds)*time.Second+c.callWait)
+		defer cancel()
+		client = c.model
+	}
+	err := c.callOn(ctx, client, pathAssignedModel, assignedModelRequest{Slot: slot, Input: input}, &out)
 	return out, err
 }
 

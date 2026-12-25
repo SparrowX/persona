@@ -12,16 +12,12 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
-// supervisorRef is the direction conversation that supervises the decisionAgentReplyService
-// fixture's to-do (newSupervisedService: settings.Main = "conv1" on the assistant machine).
+// supervisorRef is the direction conversation that supervises the decisionAgentReplyService fixture's to-do (newSupervisedService: settings.Main = "conv1" on the assistant machine).
 func supervisorRef() SessionRef {
 	return SessionRef{MachineID: "server", SessionID: "conv1"}
 }
 
-// An exact option label typed in the supervisor / direction conversation settles that
-// conversation's own pending decision card and is delivered to the worker Agent, the same way
-// an answer on the card or task_decided with told_agent=false is (review P1: the record-only
-// path left the worker with no answer even though the card closed).
+// An exact option label typed in the supervisor / direction conversation settles that conversation's own pending decision card and is delivered to the worker Agent, the same way an answer on the card or task_decided with told_agent=false is (review P1: the record-only path left the worker with no answer even though the card closed).
 func TestSupervisorConversationExactChoiceSettles(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	a := askOf(s, todo.ID)
@@ -46,9 +42,7 @@ func TestSupervisorConversationExactChoiceSettles(t *testing.T) {
 	}
 }
 
-// A lone option letter in the supervisor conversation must not settle the card: that
-// conversation is the owner's main chat, where a one-letter message usually answers something
-// unrelated. It is treated as free text: the default pauses and the card is handed back.
+// A lone option letter in the supervisor conversation must not settle the card: that conversation is the owner's main chat, where a one-letter message usually answers something unrelated. It is treated as free text: the default pauses and the card is handed back.
 func TestSupervisorConversationLoneLetterDoesNotSettle(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	s.userSpokeText(context.Background(), supervisorRef(), "B")
@@ -72,8 +66,7 @@ func TestSupervisorConversationLoneLetterDoesNotSettle(t *testing.T) {
 	}
 }
 
-// Free text in the supervisor conversation pauses the default and hands the decision back to
-// that conversation's supervisor via decision_reply, without guessing an option.
+// Free text in the supervisor conversation pauses the default and hands the decision back to that conversation's supervisor via decision_reply, without guessing an option.
 func TestSupervisorConversationFreeTextHandsBack(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	s.userSpokeText(context.Background(), supervisorRef(), "let me think about the rollout risk first")
@@ -89,8 +82,7 @@ func TestSupervisorConversationFreeTextHandsBack(t *testing.T) {
 	})
 }
 
-// A provenance-marked message reaching the supervisor conversation is not the owner answering:
-// it neither settles nor withdraws the pending card.
+// A provenance-marked message reaching the supervisor conversation is not the owner answering: it neither settles nor withdraws the pending card.
 func TestSupervisorConversationProvenanceIgnored(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	before := askOf(s, todo.ID)
@@ -114,8 +106,7 @@ func TestSupervisorConversationProvenanceIgnored(t *testing.T) {
 	}
 }
 
-// A text-less spoke (a hook with no payload) cannot answer a supervisor card: there are no
-// owner words to match or hand back, so the decision is left untouched.
+// A text-less spoke (a hook with no payload) cannot answer a supervisor card: there are no owner words to match or hand back, so the decision is left untouched.
 func TestSupervisorConversationEmptyTextIgnored(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	before := askOf(s, todo.ID)
@@ -131,8 +122,7 @@ func TestSupervisorConversationEmptyTextIgnored(t *testing.T) {
 	}
 }
 
-// addSecondSupervisedTodo puts another needs_user to-do supervised by conv1 with its own decide
-// ask next to the fixture's to-do, so one message faces two open cards at once.
+// addSecondSupervisedTodo puts another needs_user to-do supervised by conv1 with its own decide ask next to the fixture's to-do, so one message faces two open cards at once.
 func addSecondSupervisedTodo(t *testing.T, s *Service) Todo {
 	t.Helper()
 	now := time.Now().UTC()
@@ -158,9 +148,7 @@ func addSecondSupervisedTodo(t *testing.T, s *Service) Todo {
 	return second
 }
 
-// When the same supervisor conversation holds several open cards, even a label that exactly
-// matches one card is not applied silently: only the matched card is handed back for an
-// explicit, unambiguous choice, while unrelated open cards stay untouched.
+// When the same supervisor conversation holds several open cards, even a label that exactly matches one card is not applied silently: only the matched card is handed back for an explicit, unambiguous choice, while unrelated open cards stay untouched.
 func TestSupervisorConversationMultipleCardsNotSilentlySettled(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	second := addSecondSupervisedTodo(t, s)
@@ -183,8 +171,7 @@ func leaderDirectionRef() SessionRef {
 	return SessionRef{MachineID: "server", SessionID: "lead1"}
 }
 
-// putLeaderDecisionTodo registers a needs_user to-do supervised by lead1 with its own decide
-// ask, mirroring a card an independent direction raised through task_plan/task_review.
+// putLeaderDecisionTodo registers a needs_user to-do supervised by lead1 with its own decide ask, mirroring a card an independent direction raised through task_plan/task_review.
 func putLeaderDecisionTodo(t *testing.T, s *Service) Todo {
 	t.Helper()
 	now := time.Now().UTC()
@@ -210,8 +197,7 @@ func putLeaderDecisionTodo(t *testing.T, s *Service) Todo {
 	return leader
 }
 
-// decisionReplyTarget reads the queued decision_reply signal's explicit To and the conversation
-// digestTo would deliver it to, so a regression cannot hide behind the pending-key alone.
+// decisionReplyTarget reads the queued decision_reply signal's explicit To and the conversation digestTo would deliver it to, so a regression cannot hide behind the pending-key alone.
 func decisionReplyTarget(t *testing.T, s *Service, id string) (to, routed string) {
 	t.Helper()
 	b := &s.supervise
@@ -224,9 +210,7 @@ func decisionReplyTarget(t *testing.T, s *Service, id string) (to, routed string
 	return g.To, s.digestTo(context.Background(), s.settings(context.Background()), g)
 }
 
-// A free-text reply in an independent direction conversation must hand the pending card back to
-// that direction, not the main conversation: the decision_reply signal names the leader
-// explicitly, so digestTo no longer falls back to Main for its needs_user card (#12430 retest).
+// A free-text reply in an independent direction conversation must hand the pending card back to that direction, not the main conversation: the decision_reply signal names the leader explicitly, so digestTo no longer falls back to Main for its needs_user card (#12430 retest).
 func TestLeaderDirectionFreeTextHandsBackToLeader(t *testing.T) {
 	s, f, _ := decisionAgentReplyService(t)
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
@@ -247,8 +231,7 @@ func TestLeaderDirectionFreeTextHandsBackToLeader(t *testing.T) {
 	}
 }
 
-// A lone letter in an independent direction is free text there (the P1 fix), and its hand-back
-// must also reach the direction that owns the card rather than the main conversation.
+// A lone letter in an independent direction is free text there (the P1 fix), and its hand-back must also reach the direction that owns the card rather than the main conversation.
 func TestLeaderDirectionLoneLetterHandsBackToLeader(t *testing.T) {
 	s, f, _ := decisionAgentReplyService(t)
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
@@ -266,8 +249,7 @@ func TestLeaderDirectionLoneLetterHandsBackToLeader(t *testing.T) {
 	}
 }
 
-// A card supervised by the main conversation keeps the legacy no-To routing, so an active
-// background supervisor still receives its hand-back the way it did before.
+// A card supervised by the main conversation keeps the legacy no-To routing, so an active background supervisor still receives its hand-back the way it did before.
 func TestMainConversationDecisionReplyKeepsLegacyRouting(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t) // settings.Main = conv1, the fixture's supervisor
 	s.userSpokeText(context.Background(), supervisorRef(), "let me think it over")
@@ -280,9 +262,7 @@ func TestMainConversationDecisionReplyKeepsLegacyRouting(t *testing.T) {
 	}
 }
 
-// An exact choice in an independent direction settles the card and reaches the worker Agent,
-// while the direction keeps no spurious hand-back signal. It reuses the standard fixture, whose
-// to-do has a live worker session, and moves its supervision to a leader first.
+// An exact choice in an independent direction settles the card and reaches the worker Agent, while the direction keeps no spurious hand-back signal. It reuses the standard fixture, whose to-do has a live worker session, and moves its supervision to a leader first.
 func TestLeaderDirectionExactChoiceDeliversToWorker(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
@@ -306,10 +286,7 @@ func TestLeaderDirectionExactChoiceDeliversToWorker(t *testing.T) {
 	}
 }
 
-// An owner reply in the task's own Agent chat keeps the shared, legacy routing even when an
-// independent leader supervises the task: its decision_reply carries no explicit To, so
-// digestTo's needs_user escalation to the main conversation and digestTarget's runtime-policy
-// handling still apply (review P1: the supervisor-conversation fix must not reroute this path).
+// An owner reply in the task's own Agent chat keeps the shared, legacy routing even when an independent leader supervises the task: its decision_reply carries no explicit To, so digestTo's needs_user escalation to the main conversation and digestTarget's runtime-policy handling still apply (review P1: the supervisor-conversation fix must not reroute this path).
 func TestAgentChatReplyOnLeaderTaskKeepsLegacyRouting(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
@@ -334,15 +311,7 @@ func TestAgentChatReplyOnLeaderTaskKeepsLegacyRouting(t *testing.T) {
 	}
 }
 
-// A supervisor-conversation hand-back must keep routing to its owning direction across a manager
-// restart. The persisted reply records its supervisor origin; the recovery sweep rebuilds the
-// explicit leader destination instead of the shared no-To signal that would escalate a
-// needs_user card back to Main.
-//
-// Both managers hold their digest (heldSuperviseTimings): the restart comes while the hand-back
-// is still untold, and the test reads what the sweep queued. With a 20 ms gather, a loaded
-// machine let the first manager's digest tell it before the restart, so the sweep rightly had
-// nothing to recover, or let the new manager's digest take the queued signal first (#17829).
+// A supervisor-conversation hand-back must keep routing to its owning direction across a manager restart. The persisted reply records its supervisor origin; the recovery sweep rebuilds the explicit leader destination instead of the shared no-To signal that would escalate a needs_user card back to Main. Both managers hold their digest (heldSuperviseTimings): the restart comes while the hand-back is still untold, and the test reads what the sweep queued. With a 20 ms gather, a loaded machine let the first manager's digest tell it before the restart, so the sweep rightly had nothing to recover, or let the new manager's digest take the queued signal first (#17829).
 func TestSupervisorHandBackRoutingSurvivesRestart(t *testing.T) {
 	st := &memStore{}
 	first, f := newQuietServiceTimed(t, st, heldSuperviseTimings())
@@ -376,8 +345,7 @@ func TestSupervisorHandBackRoutingSurvivesRestart(t *testing.T) {
 	}
 }
 
-// A change to a decision held for a briefing reaches the conversations' work counted before it (#39237): answered in
-// words, or aged out by a shorter Can wait SLA, the counted work is the fresh count, no longer the held one.
+// A change to a decision held for a briefing reaches the conversations' work counted before it (#39237): answered in words, or aged out by a shorter Can wait SLA, the counted work is the fresh count, no longer the held one.
 func TestBriefingHoldChangesReachCountedWork(t *testing.T) {
 	for _, change := range []func(*Service, Todo){
 		func(s *Service, todo Todo) {
@@ -406,9 +374,7 @@ func TestBriefingHoldChangesReachCountedWork(t *testing.T) {
 	}
 }
 
-// A can_wait decision held for a briefing has no card and the owner has never seen this round.
-// Any message in its supervisor conversation must leave the hold, the card and the ask untouched:
-// neither release it for hand-back nor settle an option label.
+// A can_wait decision held for a briefing has no card and the owner has never seen this round. Any message in its supervisor conversation must leave the hold, the card and the ask untouched: neither release it for hand-back nor settle an option label.
 func TestHeldForBriefingDecisionIgnoresSupervisorConversation(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	s.accept.mu.Lock()
@@ -440,9 +406,7 @@ func TestHeldForBriefingDecisionIgnoresSupervisorConversation(t *testing.T) {
 	}
 }
 
-// An active "Don't handle" dismissal hides the round from the supervisor reverse-lookup: neither
-// an exact option label nor free text may reopen, hand back or settle it. Undoing the dismissal
-// restores normal answering.
+// An active "Don't handle" dismissal hides the round from the supervisor reverse-lookup: neither an exact option label nor free text may reopen, hand back or settle it. Undoing the dismissal restores normal answering.
 func TestDismissedDecisionIgnoresSupervisorConversation(t *testing.T) {
 	// A real store is required: with no store, chooseOption fails on errAcceptStore before it can
 	// deliver or record, which would mask whether the dismissal gate actually blocks settlement.

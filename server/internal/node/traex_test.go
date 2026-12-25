@@ -13,104 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Exercise one host snapshot directly in the read-only adapter tests. The
-// fresh-start evidence layer that used to accompany this entry point has been
-// retired; owner/foreground identification is all the snapshot now performs.
-func (n *Node) traexAgents(ctx context.Context, panes, agents []host.Agent) []host.Agent {
-	return n.traexSnapshotAgents(ctx, panes, agents)
-}
-
-func TestTraexOwners(t *testing.T) {
-	home := t.TempDir()
-	n := &Node{home: home}
-	dir := filepath.Join(n.traexHome(), "thread-writer-locks")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	write := func(thread string, pid int) {
-		b := []byte(`{"pid":` + strconv.Itoa(pid) + `,"process_name":"TRAE CLI"}`)
-		if err := os.WriteFile(filepath.Join(dir, thread+".owner.json"), b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("0f000000-0000-4000-8000-0000000000a1", os.Getpid())
-	write("0f000000-0000-4000-8000-0000000000a2", 1<<30) // no such process
-	got := n.traexOwners()
-	if len(got) != 1 || got[os.Getpid()] != "0f000000-0000-4000-8000-0000000000a1" {
-		t.Fatalf("owners = %v", got)
-	}
-}
-
-func TestTraexScreenStatus(t *testing.T) {
-	rule := strings.Repeat("─", 76)
-	markdownReply := "◆ Audit summary:\n\n" +
-		"1. Validate configuration defaults\n" +
-		"   > Loaded default retry settings from config.yaml.\n" +
-		"   >\n" +
-		"1. Check backward compatibility\n" +
-		"   > 1. Legacy v1 route stays disabled by default\n" +
-		"   > 2. Existing v2 clients continue without changes\n\n" +
-		"2. Run test suite\n" +
-		"   > All 42 unit tests passed.\n\n" +
-		"3. Rollout plan\n" +
-		"   > Keep staged canary enabled before full rollout.\n"
-
-	negatives := map[string]string{
-		"numbered list above short rule": "◆ Build and vet passed.\n\n1. First step\n2. Second step\n─────\n❯ Run /review on my current changes\n",
-		"markdown numbered sections and blockquotes with plain Worked for": markdownReply + "\n" +
-			"  Worked for 18s • 3:37 PM\n" + rule + "\n" +
-			"❯ Summarize recent commits\n" +
-			"  model · ~/demo · Context 12% left\n",
-		"markdown numbered sections and blockquotes with Worked for rule": markdownReply + "\n" +
-			"── Worked for 18s " + strings.Repeat("─", 58) + "\n\n" + rule + "\n" +
-			"❯ Summarize recent commits\n" +
-			"  model · ~/demo · Context 12% left\n",
-		"user numbered prompt in scrollback above idle composer": "❯ 1. Summarize recent commits and list risks\n\n" +
-			markdownReply + "\n  Worked for 12s • 3:37 PM\n" + rule + "\n" +
-			"❯ Summarize recent commits\n" +
-			"  model · ~/demo · Context 12% left\n",
-		"numbered draft inside idle composer": markdownReply + "\n" + rule + "\n" +
-			"❯ 1. Draft follow-up item\n" +
-			"  model · ~/demo · Context 12% left\n",
-		"mid-stream markdown blockquote numbered items": markdownReply,
-	}
-	for name, screen := range negatives {
-		t.Run("negative/"+name, func(t *testing.T) {
-			if got := traexScreenStatus(screen); got != proto.StatusDone {
-				t.Fatalf("traexScreenStatus(%s) = %q, want %q", name, got, proto.StatusDone)
-			}
-		})
-	}
-
-	positives := map[string]string{
-		"codex-style command approval": "Would you like to run the following command?\n\n  $ go test ./...\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n",
-		"traex command approval under markdown reply": markdownReply + "\n" +
-			"  Would you like to run the following command?\n\n  $ go test ./...\n\n" +
-			"❯ 1. Yes, proceed (y)\n  2. No, and tell TRAE CLI what to do differently (esc)\n\n" +
-			"  Press enter to confirm or esc to cancel\n",
-		"folder access prompt": "  Folder access\n  /path/to/workspace\n\n" +
-			"  Do you trust the contents of this directory? Working with untrusted contents comes with higher risk of prompt\n" +
-			"  injection. Trusting the directory allows project-local config, hooks, and exec policies to load.\n\n" +
-			"❯ 1. Yes, continue\n  2. No, quit\n\n  enter continue  |  esc quit\n",
-		"folder access cursor on second option": "  Folder access\n  /path/to/workspace\n\n" +
-			"  Do you trust the contents of this directory?\n\n" +
-			"  1. Yes, continue\n❯ 2. No, quit\n\n  enter continue  |  esc quit\n",
-		"multi-select menu": "  Select checks to run\n\n❯ [ ] 1. Unit tests\n  [x] 2. Lint checks\n\n  Enter to select · Esc to cancel\n",
-		"question overlay with esc hint": "  Question 1/2 (2 unanswered)\n  Which target environment should we use?\n\n" +
-			"  › 1. Staging   isolated validation\n    2. Prod      live rollout\n\n" +
-			"  tab to add notes | enter to submit answer | esc to interrupt\n",
-		"enter to continue notice": rule + "\n  Configuration notice\n\n  Enter to continue · Esc to cancel\n",
-		"arrow-key trust dialog":   "  Accessing workspace:\n  /path/to/workspace\n\n  > Yes, I trust this folder\n    No, exit\n\n  ↑/↓ Navigate · enter Confirm\n",
-	}
-	for name, screen := range positives {
-		t.Run("positive/"+name, func(t *testing.T) {
-			if got := traexScreenStatus(screen); got != proto.StatusBlocked {
-				t.Fatalf("traexScreenStatus(%s) = %q, want %q:\n%s", name, got, proto.StatusBlocked, screen)
-			}
-		})
-	}
-}
-
 // End-to-end node check: a resting TRAE CLI pane in classic herdr (where PaneReportResume claims the pane with
 // synthetic agent_status=idle and Source=resumeSource) whose visible output combines Markdown numbered lists and `> `
 // blockquotes above the `❯` composer stays Done rather than Blocked, and accepts outgoing sends without dialog_open.
@@ -184,17 +86,6 @@ func TestTraexIdleMarkdownReplyDoesNotReportBlockedInHerdr(t *testing.T) {
 	}
 }
 
-func TestPaneOfPIDEnv(t *testing.T) {
-	env := []byte("PATH=/bin\x00HERDR_ENV=1\x00HERDR_PANE_ID=w79:p2\x00HERDR_TAB_ID=w79:t2\x00")
-	if m := herdrPaneEnvRe.FindSubmatch(env); m == nil || string(m[1]) != "w79:p2" {
-		t.Fatalf("linux environ: %q", m)
-	}
-	ps := []byte("traex HOME=/Users/x HERDR_PANE_ID=w2:p1 TERM=xterm\n")
-	if m := herdrPaneEnvRe.FindSubmatch(ps); m == nil || string(m[1]) != "w2:p1" {
-		t.Fatalf("ps -E: %q", m)
-	}
-}
-
 // writeMetaRollout writes a rollout whose first line is a session_meta shaped like a compatible CLI / Codex ones (all values made up).
 func writeMetaRollout(t *testing.T, home, id, payload string, mtime time.Time) {
 	t.Helper()
@@ -233,37 +124,6 @@ const (
 	threadOld      = "01a00000-0000-7000-8000-00000000000c"
 	threadNew      = "01a00000-0000-7000-8000-00000000000d"
 )
-
-// The guardian that reviews the compatible CLI's tool calls writes a thread of its own from the same process, with a newer owner
-// file than the conversation's; the pane runs the conversation (2026-11-01: the app showed the review).
-func TestTraexOwnersPickTheConversation(t *testing.T) {
-	now := time.Now()
-	setup := func(t *testing.T, owners ...string) *Node {
-		n := &Node{home: t.TempDir()}
-		writeMetaRollout(t, n.traexHome(), threadMain, `{"id":"`+threadMain+`","session_id":"`+threadMain+`","cwd":"/work/app","source":"cli","thread_source":"user"}`, now.Add(-time.Hour))
-		writeMetaRollout(t, n.traexHome(), threadGuardian, `{"id":"`+threadGuardian+`","session_id":"`+threadMain+`","forked_from_id":"`+threadMain+`","cwd":"/work/app","source":{"subagent":{"other":"guardian"}},"thread_source":"subagent"}`, now)
-		for i, o := range owners {
-			writeOwner(t, n, o, now.Add(time.Duration(i-len(owners))*time.Minute))
-		}
-		return n
-	}
-	if got := setup(t, threadMain, threadGuardian).traexOwners()[os.Getpid()]; got != threadMain {
-		t.Fatalf("conversation and guardian: got %s", got)
-	}
-	if got := setup(t, threadGuardian).traexOwners()[os.Getpid()]; got != threadMain {
-		t.Fatalf("only the guardian's owner file: got %s, want its conversation", got)
-	}
-
-	// a compatible CLI versions whose session_meta says nothing about subagents: the newest thread, as before.
-	n := &Node{home: t.TempDir()}
-	writeMetaRollout(t, n.traexHome(), threadOld, `{"id":"`+threadOld+`","cwd":"/work/app","source":"exec"}`, now.Add(-time.Hour))
-	writeMetaRollout(t, n.traexHome(), threadNew, `{"id":"`+threadNew+`","cwd":"/work/app","source":"exec"}`, now)
-	writeOwner(t, n, threadOld, now.Add(-time.Hour))
-	writeOwner(t, n, threadNew, now)
-	if got := n.traexOwners()[os.Getpid()]; got != threadNew {
-		t.Fatalf("legacy threads: got %s", got)
-	}
-}
 
 // Codex writes its thread_spawn subagents' rollouts next to the conversation, in the same directory and newer.
 func TestCodexSessionSkipsSubagents(t *testing.T) {

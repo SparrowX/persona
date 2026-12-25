@@ -61,14 +61,14 @@ fun readingInset(width: Dp): Dp = ((width - ReadingWidth) / 2).coerceAtLeast(0.d
  * The row a detail pane shows next to its list: a light plate and an edge in the style's accent (ink on paper).
  * Harmless in one pane, where the list is hidden while a detail is open. Brief rows have no side padding (they sit
  * on the paper's text column), so there the plate reaches out past the row and the edge lies beside its icon or
- * avatar instead of over it.
+ * avatar instead of over it; [reach] is how far for another row that starts with a picture.
  */
-fun Modifier.selectedRow(selected: Boolean, includeSemantics: Boolean = true): Modifier = if (!selected) this else composed {
+fun Modifier.selectedRow(selected: Boolean, includeSemantics: Boolean = true, reach: Dp = Tokens.Space.flush): Modifier = if (!selected) this else composed {
     val palette = PersonaTheme.palette
     val brief = PersonaTheme.style == AppStyle.Brief
     val edge = if (brief) palette.ink else palette.accent
     val plate = if (brief && LocalSidebarSurface.current) palette.surfaceStrong else palette.statusSurface
-    val outset = if (brief) 12.dp else 0.dp
+    val outset = if (brief) 12.dp else reach
     (if (includeSemantics) semantics { this.selected = true } else Modifier).drawWithContent {
         val out = outset.toPx()
         // The plate is an opaque surface: it lies behind the row's content, the edge over it.

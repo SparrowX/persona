@@ -130,7 +130,7 @@ func lifecycleAllowed(from, to lifecycleKind) bool {
 func executionAllowed(from, to executionKind) bool {
 	table := [...]uint8{
 		executionIdle:              1<<executionQueued | 1<<executionRunning | 1<<executionStartFailed | 1<<executionNeedsReview | 1<<executionWaitingOwner | 1<<executionWaitingAgentInput | 1<<executionWaitingExternal,
-		executionQueued:            1<<executionRunning | 1<<executionStartFailed | 1<<executionNeedsReview | 1<<executionWaitingOwner | 1<<executionWaitingExternal,
+		executionQueued:            1<<executionIdle | 1<<executionRunning | 1<<executionStartFailed | 1<<executionNeedsReview | 1<<executionWaitingOwner | 1<<executionWaitingExternal,
 		executionRunning:           1<<executionIdle | 1<<executionWaitingAgentInput | 1<<executionNeedsReview | 1<<executionWaitingExternal | 1<<executionStartFailed | 1<<executionQueued | 1<<executionWaitingOwner,
 		executionWaitingAgentInput: 1<<executionRunning | 1<<executionQueued | 1<<executionNeedsReview | 1<<executionWaitingOwner | 1<<executionWaitingExternal | 1<<executionWaitingAgentInput | 1<<executionStartFailed,
 		executionWaitingOwner:      1<<executionRunning | 1<<executionNeedsReview | 1<<executionIdle | 1<<executionQueued | 1<<executionWaitingExternal | 1<<executionWaitingOwner | 1<<executionStartFailed,

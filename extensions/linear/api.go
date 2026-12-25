@@ -19,7 +19,21 @@ var (
 	errUnavailable = errors.New("Linear could not be reached; try again later")
 	errNotFound    = errors.New("Linear could not find that item")
 	errRateLimited = errors.New("Linear rate limit reached; try again later")
+	// errRejected is a definite refusal: Linear answered and did not apply the operation.
+	errRejected = errors.New("Linear rejected the operation")
 )
+
+// notApplied reports that Linear certainly did not carry out a write: it answered and refused.
+// Any other error (a timeout, a lost or unreadable answer, a server error) leaves the outcome
+// unknown.
+func notApplied(err error) bool {
+	for _, e := range []error{errToken, errNotFound, errRateLimited, errRejected} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
 
 type client struct {
 	url, key string
@@ -66,6 +80,14 @@ func (c *client) call(ctx context.Context, query string, variables map[string]an
 		return errNotFound
 	case http.StatusTooManyRequests:
 		return errRateLimited
+	}
+	if res.StatusCode >= 400 && res.StatusCode < 500 {
+		// Linear reports a rate limit and invalid input as HTTP 400 with the usual error envelope.
+		var envelope graphResponse
+		if json.Unmarshal(body, &envelope) == nil && len(envelope.Errors) > 0 {
+			return graphError(envelope)
+		}
+		return fmt.Errorf("%w: HTTP %d", errRejected, res.StatusCode)
 	}
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("Linear returned HTTP %d", res.StatusCode)

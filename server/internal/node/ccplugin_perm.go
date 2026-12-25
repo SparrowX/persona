@@ -1,10 +1,10 @@
 package node
 
 // Permission/plan/question/elicitation bridging for Persona's Claude Code
-// plugin. The typed request id validation and interaction-id salt live in
-// node/agentexec/claude/peer; the session registry state machine and the
-// process-long resident.PermLedger are wired through ccplugin_bridge.go. This
-// file keeps the Node HTTP/ask orchestration and the argv hook detection.
+// plugin. The typed request id validation, interaction-id salt, and argv
+// persona-hook matcher live in node/agentexec/claude/peer; the session
+// registry state machine and the process-long resident.PermLedger are wired
+// through ccplugin.go. This file keeps the Node HTTP/ask orchestration.
 import (
 	"cmp"
 	"context"
@@ -13,11 +13,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/peer"
 	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/hooks/hookwire"
+	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -38,27 +39,10 @@ import (
 // cancel n.ask and withdraw the phone card immediately (recording answered_by: "terminal" for verified
 // PostToolUse approvals).
 
-const (
-	// ccPluginPermBodyMost allows large ExitPlanMode plans or Write/Edit tool_input payloads on /permission.
-	ccPluginPermBodyMost    = 4 << 20
-	ccPluginPermRequestMost = ccPluginPermBodyMost + (64 << 10)
-	// ccPluginPersonaHookTTL bounds how long a remembered persona-hooks process stays in memory.
-	ccPluginPersonaHookTTL = 24 * time.Hour
-)
-
-var (
-	// ccPluginPermTTL bounds how long a single plugin permission card may stay open.
-	// The pending/completed ledger retention and idle abandonment windows live
-	// with the process-long resident ledger (resident.PermDoneTTL/PermIdleTTL).
-	ccPluginPermTTL = nodeclient.HookTimeout
-)
-
-// ccPluginPermID scopes a plugin permission request to one live Claude process and session so two concurrent
-// processes generating the same req_id in the same millisecond never collide. The authoritative key lives in the
 // ccPluginServesPermissions reports whether claude c should bridge interactive permissions through the
 // Persona plugin: it must be served by the plugin, not an assistant session, and not managed by persona-hooks.
 func (n *Node) ccPluginServesPermissions(c claudeProc) bool {
-	if !ccPluginServes(n, c) {
+	if !n.ccPluginServes(c) {
 		return false
 	}
 	if n.isAssistantSession(c.SessionID) || n.hasPersonaHooks(c) {
@@ -68,7 +52,7 @@ func (n *Node) ccPluginServesPermissions(c claudeProc) bool {
 }
 
 func (n *Node) hasPersonaHooks(c claudeProc) bool {
-	if n.ccPlugins.hasPersonaHook(c.SessionID, c.pid) {
+	if n.ccPlugins.HasPersonaHook(c.SessionID, c.pid, time.Now()) {
 		return true
 	}
 	return n.claudeArgvHasPersonaHooks(c.pid)
@@ -86,65 +70,19 @@ func (n *Node) claudeArgvHasPersonaHooks(pid int) bool {
 	if baseDir == "" && n.home != "" {
 		baseDir = filepath.Join(n.home, ".persona")
 	}
-	if baseDir == "" {
-		return false
-	}
-	claudeHooksDir := filepath.Join(baseDir, "claude-hooks")
-	assistantHooksDir := filepath.Join(baseDir, "assistant-hooks")
-	claudeSettingsPath := filepath.Join(baseDir, "claude-settings.json")
-	assistantSettingsPath := filepath.Join(baseDir, "assistant-settings.json")
-	matchPath := func(got, want string) bool {
-		if got == "" || want == "" {
-			return false
-		}
-		if sameDir(got, want) {
-			return true
-		}
-		return sameDir(filepath.Dir(filepath.Clean(got)), filepath.Dir(filepath.Clean(want))) &&
-			filepath.Base(filepath.Clean(got)) == filepath.Base(filepath.Clean(want))
-	}
-	matchHooksDir := func(p string) bool {
-		return matchPath(p, claudeHooksDir) || matchPath(p, assistantHooksDir)
-	}
-	matchSettings := func(p string) bool {
-		return matchPath(p, claudeSettingsPath) || matchPath(p, assistantSettingsPath) ||
-			(sameDir(filepath.Dir(p), filepath.Join(baseDir, "launcher-settings")) && strings.HasPrefix(filepath.Base(p), "readonly-"))
-	}
-	for i, a := range args {
-		switch {
-		case a == "--":
-			return false
-		case a == "--plugin-dir" && i+1 < len(args):
-			if matchHooksDir(args[i+1]) {
-				return true
-			}
-		case strings.HasPrefix(a, "--plugin-dir="):
-			if matchHooksDir(strings.TrimPrefix(a, "--plugin-dir=")) {
-				return true
-			}
-		case a == "--settings" && i+1 < len(args):
-			if matchSettings(args[i+1]) {
-				return true
-			}
-		case strings.HasPrefix(a, "--settings="):
-			if matchSettings(strings.TrimPrefix(a, "--settings=")) {
-				return true
-			}
-		}
-	}
-	return false
+	return peer.ArgvHasPersonaHooks(args, baseDir, sameDir)
 }
 
 // ccPluginPermission handles /permission and /elicitation: idempotently starts one card ask per
 // (session_id, pid, req_id) and holds the HTTP request up to wait_ms (<= 25 s), returning decide, passthrough, or renew.
 func (n *Node) ccPluginPermission(ctx context.Context, pid int, claude claudeProc, body []byte, event string) (int, any) {
 	var req ccPluginPermRequest
-	if json.Unmarshal(body, &req) != nil || !validID(string(req.SessionID)) || !validCCPluginReqID(req.ReqID) ||
+	if json.Unmarshal(body, &req) != nil || !validID(string(req.SessionID)) || !peer.ValidReqID(req.ReqID) ||
 		(event == "PermissionRequest" && req.ToolName == "") {
 		return http.StatusBadRequest, map[string]any{"error": "invalid"}
 	}
 	sid := string(req.SessionID)
-	if !n.ccPluginServesPermissions(claude) || n.peer == nil || n.ccPlugins.classicPassedOver(sid, pid) {
+	if !n.ccPluginServesPermissions(claude) || n.peer == nil || n.ccPlugins.ClassicPassedOver(sid, pid, time.Now()) {
 		return http.StatusOK, map[string]any{"action": "passthrough"}
 	}
 	if sess := n.claudeProcHerdrSession(claude); n.herdrSessionBlocked(sess) && !n.isAssistantSession(sid) && !n.keptSessions()[sid] {
@@ -155,10 +93,7 @@ func (n *Node) ccPluginPermission(ctx context.Context, pid int, claude claudePro
 	if n.sessionBlocked(sid, cwd) {
 		return http.StatusOK, map[string]any{"action": "passthrough"}
 	}
-	wait := time.Duration(req.WaitMS) * time.Millisecond
-	if wait <= 0 || wait > ccPluginPollMost {
-		wait = ccPluginPollMost
-	}
+	wait := peer.ClampPollWait(req.WaitMS)
 
 	in := req.hookInput
 	in.HookEventName, in.Cwd = event, cwd
@@ -205,12 +140,13 @@ func (n *Node) ccPluginPermission(ctx context.Context, pid int, claude claudePro
 		return http.StatusOK, map[string]any{"action": "renew"}
 	}
 }
-func (n *Node) runCCPluginPermission(entry *ccPluginPerm, claude claudeProc, in hookInput) {
+func (n *Node) runCCPluginPermission(entry *resident.Perm, claude claudeProc, in hookInput) {
 	sid := entry.SessionID()
 	defer n.hookFlights.enter(sid)()
 
+	permTTL := nodeclient.HookTimeout
 	baseCtx := context.WithValue(context.Background(), terminalDecidedKey{}, entry.Decided())
-	askCtx, cancel := context.WithTimeout(baseCtx, ccPluginPermTTL)
+	askCtx, cancel := context.WithTimeout(baseCtx, permTTL)
 	defer cancel()
 	if !entry.AttachCancel(cancel) {
 		return // already cancelled before goroutine started
@@ -222,12 +158,12 @@ func (n *Node) runCCPluginPermission(entry *ccPluginPerm, claude claudeProc, in 
 	defer stopWatch()
 
 	ix := proto.Interaction{
-		ID:              hooks.InteractionID(in, ccPluginPermAttempt(entry.PID(), entry.ReqID())),
+		ID:              hooks.InteractionID(in, peer.PermAttempt(entry.PID(), entry.ReqID())),
 		SessionID:       sid,
 		Agent:           "claude",
 		Cwd:             in.Cwd,
 		CreatedAt:       entry.CreatedAt().UTC(),
-		ExpiresAt:       time.Now().Add(ccPluginPermTTL).UTC(),
+		ExpiresAt:       time.Now().Add(permTTL).UTC(),
 		ToolName:        in.ToolName,
 		ToolUseID:       string(in.ToolUseID),
 		ToolInput:       json.RawMessage(in.ToolInput),
@@ -287,11 +223,7 @@ func (n *Node) askCCPluginPermission(ctx context.Context, claude claudeProc, in 
 	}
 	switch in.ToolName {
 	case "ExitPlanMode":
-		var p struct {
-			Plan string `json:"plan"`
-		}
-		_ = json.Unmarshal(in.ToolInput, &p)
-		ix.Kind, ix.Plan, ix.PlanThen = proto.IxPlan, p.Plan, n.exitPlanThen(sid)
+		n.prepareExitPlan(sid, in.ToolInput, &ix)
 		ctx, answered, stop := n.decided.Watch(ctx, in)
 		defer stop()
 		if n.decided.Grace(ctx, answered) {
@@ -305,33 +237,10 @@ func (n *Node) askCCPluginPermission(ctx context.Context, claude claudeProc, in 
 			return nil, false
 		}
 		if !*res.Approve {
-			msg := res.ReceiptMessage
-			if msg == "" {
-				// Older manager: keep the legacy composition; current managers send the unified actor-attributed receipt.
-				msg = "用户在手机上打回了这个计划。"
-				if strings.TrimSpace(res.Feedback) != "" {
-					msg += "修改意见：" + res.Feedback
-				}
-			}
-			return map[string]any{"behavior": "deny", "message": msg}, false
+			return map[string]any{"behavior": "deny", "message": secgate.PlanDenyMessage(res)}, false
 		}
-		mode := secgate.ResolvedPlanAfterMode(ix.PlanThen, res.Mode, proto.ModeBypass, n.isDispatchReadonly(sid))
-		if desktopEntrypoint(claude.Entrypoint) {
-			mode = desktopStartMode(mode) // Desktop drops bypassPermissions, including a saved plan_then choice.
-		}
-		if n.peer != nil && res.ModeActor != nil {
-			_ = n.peer.Notify(proto.EventModeSet, proto.ModeSetEvent{SessionID: sid, From: in.PermissionMode, To: mode, Actor: res.ModeActor})
-		}
-		var input map[string]any
-		_ = json.Unmarshal(in.ToolInput, &input)
-		if input == nil {
-			input = map[string]any{}
-		}
-		return map[string]any{
-			"behavior":           "allow",
-			"updatedInput":       input,
-			"updatedPermissions": []any{map[string]any{"type": "setMode", "mode": mode, "destination": "session"}},
-		}, false
+		mode := n.resolvePlanApproval(sid, in.PermissionMode, ix, res, desktopEntrypoint(claude.Entrypoint))
+		return secgate.PlanAllowDecision(in.ToolInput, mode), false
 
 	case askTool:
 		if !hooks.QuestionInteraction(in, &ix) {

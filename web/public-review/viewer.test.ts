@@ -259,6 +259,7 @@ describe("public-review viewer controller", () => {
     const createCallInit = fetchMock.mock.calls[2][1];
     expect((createCallInit?.headers as Record<string, string>)["X-Review-Invite"]).toBe("invite_tok_999");
     expect(JSON.parse(String(createCallInit?.body))).toEqual({
+      client_id: expect.stringMatching(/^[0-9a-f]{32}$/) as string,
       section_key: "sec-2",
       parent_id: null,
       body: "Clarify target",

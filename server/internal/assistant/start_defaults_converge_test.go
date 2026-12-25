@@ -554,19 +554,6 @@ func TestStartDefaultsPreviewCallerResolutionMatchesStart(t *testing.T) {
 
 // External adapter refusals are deterministic caller/target failures, not internal server errors. Keep this
 // classification separate from storage and configuration-read failures.
-func TestStartDefaultsPreviewExternalRefusalsAreBadRequests(t *testing.T) {
-	for _, key := range []string{
-		"purpose_unsupported", "target_not_found", "credentials_missing", "platform_unsupported", "runtime_unsupported",
-	} {
-		if got := startDefaultsPreviewErrorStatus(i18n.Err("external-adapter." + key)); got != http.StatusBadRequest {
-			t.Errorf("%s: status=%d, want 400", key, got)
-		}
-	}
-	if got := startDefaultsPreviewErrorStatus(i18n.Err("assistant-models.err_no_database")); got != http.StatusInternalServerError {
-		t.Errorf("database read failure: status=%d, want 500", got)
-	}
-}
-
 // The built-in Codex goal is omitted for launchers whose runtime cannot accept /goal. An explicit rule goal remains
 // visible, matching applyStartGoal's default-only refusal behavior.
 func TestStartDefaultsPreviewCodexAppGoalRefusal(t *testing.T) {

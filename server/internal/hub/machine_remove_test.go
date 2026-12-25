@@ -153,7 +153,7 @@ func TestCompromisedNodeRevocationHubGuards(t *testing.T) {
 	h.trust.revocations.Add(machineremove.RevocationRecord{MachineID: "rev-ssh", RevokedBy: "admin"})
 
 	// 1. [P0 #1 Bug B + Pass 2 P2] Relayed spoofed hubRecord must NOT sync, while direct duplicate from Center DOES sync.
-	h.public.id, h.mesh.running, h.mesh.group, h.mesh.groupUnread = "hub-member", true, meshGroup{Center: "hub-center", Term: 5}, false
+	h.public.id, h.mesh.running, h.mesh.group = "hub-member", true, meshGroup{Center: "hub-center", Term: 5}
 	h.mesh.peers, h.mesh.records, h.mesh.seenAt, h.mesh.changed = map[string]db.Peer{"hub-rogue": {HubID: "hub-rogue"}, "hub-center": {HubID: "hub-center"}}, map[string]*hubRecord{}, map[string]time.Time{}, make(chan struct{})
 	rogue, centerPeer := &peerLink{HubID: "hub-rogue", Ctx: t.Context()}, &peerLink{HubID: "hub-center", Ctx: t.Context()}
 	h.mesh.links = map[string]*peerLink{"hub-rogue": rogue}

@@ -557,6 +557,12 @@ func TestHandleDocBriefPrepareControlledDocIntentConflictAndReadbackHTTP(t *test
 		{RawBody: "ok", CurrentRevision: "rev/1"},
 		{RawBody: "ok", WrittenContent: "bad\x00content"},
 		{RawBody: "ok", WrittenContent: "   \n\t  "},
+		{ActionID: resp1.ActionID, WrittenContent: "## Rollout Plan\nClean remote content."}, // Phase 2 without raw_body or intent
+		{ActionID: resp1.ActionID, RawBody: "   \n\t  ", WrittenContent: "## Rollout Plan\nClean remote content."},
+		{ActionID: resp1.ActionID, WrittenContent: "## Rollout Plan\nClean remote content.", Intent: &assistantwire.OutboundDocIntent{}},
+		{ActionID: connectorwire.OutboundEventID("obe_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"), WrittenContent: "## Rollout Plan\nClean remote content.", Intent: &assistantwire.OutboundDocIntent{Purpose: assistantwire.OutboundDocIntentPurposeReview, DisclosableFacts: []string{"fact"}}},
+		{Verbatim: true, WrittenContent: "## Rollout Plan\nClean remote content.", Intent: &assistantwire.OutboundDocIntent{Purpose: assistantwire.OutboundDocIntentPurposeReview, DisclosableFacts: []string{"fact"}}},
+		{UserEdited: true, WrittenContent: "## Rollout Plan\nClean remote content.", Intent: &assistantwire.OutboundDocIntent{Purpose: assistantwire.OutboundDocIntentPurposeReview, DisclosableFacts: []string{"fact"}}},
 		{Intent: &assistantwire.OutboundDocIntent{Purpose: "bogus", DisclosableFacts: []string{"fact"}}},
 		{Intent: &assistantwire.OutboundDocIntent{Purpose: assistantwire.OutboundDocIntentPurposeInform, DisclosableFacts: []string{"fact"}, Refs: tooManyEmptyRefs}},
 		{Intent: &assistantwire.OutboundDocIntent{Purpose: assistantwire.OutboundDocIntentPurposeInform, DisclosableFacts: []string{"fact"}, Refs: []assistantwire.OutboundDocIntentRef{{URL: " https://docs.example.com/a"}}}},
@@ -835,20 +841,28 @@ func TestDocBriefProductionModeShadowCoreComposeBreakerAndTelemetry(t *testing.T
 			t.Fatalf("production ModeShadow must write 0 files to disk, got entries=%v err=%v", entries, err)
 		}
 
-		// (b) ActionLedger accounting: ModelCalled=true, CoveredByPrimitive=false, ClaimCLIObserve refuses,
-		//     PaidModelCalls=1, PaidZeroRenderCount=0, BreakerState=BreakerClosed.
+		// (b) ActionLedger accounting: ModelCalled=true, CoveredByPrimitive=false, ClaimCLIObserve settles
+		//     PlatformSent idempotently across multi-block shadow writes WITHOUT inflating CoveredCount or
+		//     recording false uncovered_bypass entries; PaidModelCalls=1, PaidZeroRenderCount=0, BreakerClosed.
 		rec, ok := ledger.Get(res.ActionID())
 		if !ok || !rec.ModelCalled() || rec.CoveredByPrimitive() || rec.ComposedAdopted() ||
 			rec.EligibilityOutcome() != outboundreceipt.EligibilityEligible {
 			t.Fatalf("ModeShadow ActionReceipt mismatch: ok=%v called=%v covered=%v adopted=%v elig=%s",
 				ok, rec.ModelCalled(), rec.CoveredByPrimitive(), rec.ComposedAdopted(), rec.EligibilityOutcome())
 		}
-		if ledger.ClaimCLIObserve(res.ActionID(), true, func(ch string) bool { return ch == "doc" }) {
-			t.Fatal("ClaimCLIObserve must refuse to claim an uncovered ModeShadow receipt")
+		for i := range 3 {
+			if !ledger.ClaimCLIObserve(res.ActionID(), true, func(ch string) bool { return ch == "doc" }) {
+				t.Fatalf("ModeShadow doc claim #%d should settle PlatformSent idempotently", i+1)
+			}
+		}
+		if recAfter, _ := ledger.Get(res.ActionID()); recAfter.CoveredByPrimitive() || recAfter.PlatformOutcome() != outboundreceipt.PlatformSent {
+			t.Fatalf("ModeShadow receipt after claim mismatch: covered=%v plat=%s", recAfter.CoveredByPrimitive(), recAfter.PlatformOutcome())
 		}
 		snap := ledger.CoverageSnapshot()
-		if snap.PaidModelCalls() != 1 || snap.PaidZeroRenderCount() != 0 || snap.BreakerState() != outboundreceipt.BreakerClosed {
-			t.Fatalf("ModeShadow ledger snapshot mismatch: paid=%d zeroRender=%d breaker=%s",
+		if snap.TotalEligibleExternal() != 1 || snap.CoveredCount() != 0 || snap.UncoveredBypassCount() != 0 ||
+			snap.PaidModelCalls() != 1 || snap.PaidZeroRenderCount() != 0 || snap.BreakerState() != outboundreceipt.BreakerClosed {
+			t.Fatalf("ModeShadow ledger snapshot mismatch: total=%d covered=%d bypass=%d paid=%d zeroRender=%d breaker=%s",
+				snap.TotalEligibleExternal(), snap.CoveredCount(), snap.UncoveredBypassCount(),
 				snap.PaidModelCalls(), snap.PaidZeroRenderCount(), snap.BreakerState())
 		}
 
@@ -1169,5 +1183,26 @@ func TestDocBriefProductionModeShadowCoreComposeBreakerAndTelemetry(t *testing.T
 		if respRB.ReadbackVerdict == nil || respRB.ReadbackVerdict.Status != assistantwire.DocReadbackStatusPassed || !respRB.ReadbackVerdict.OK {
 			t.Fatalf("ModeShadow Phase-2 readback verdict = %+v, want passed/OK", respRB.ReadbackVerdict)
 		}
+
+		// (d) ModeShadow & ModeOff MUST reject explicit intent + written_content + empty raw_body
+		//     with HTTP 400 and 0 LLM calls so readback never verifies against an empty FinalDoc.
+		shadowEmptyRB, _ := json.Marshal(assistantwire.OutboundDocBriefRequest{
+			Title:          "Shadow Empty Readback",
+			WrittenContent: writtenMD,
+			ReadbackFormat: assistantwire.DocReadbackFormatMarkdown,
+			Intent: &assistantwire.OutboundDocIntent{
+				Purpose:          assistantwire.OutboundDocIntentPurposeReview,
+				DisclosableFacts: []string{"Rollout stays at 10~20ms."},
+			},
+		})
+		for _, mode := range []outboundcompose.Mode{outboundcompose.ModeShadow, outboundcompose.ModeOff} {
+			host.docBriefMode = mode
+			recBad := httptest.NewRecorder()
+			handler(recBad, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/outbound/doc-brief", bytes.NewReader(shadowEmptyRB)))
+			if recBad.Code != http.StatusBadRequest || calls.Load() != 1 {
+				t.Fatalf("mode=%s intent+written_content+empty raw_body: status=%d calls=%d body=%s", mode, recBad.Code, calls.Load(), recBad.Body.String())
+			}
+		}
+		host.docBriefMode = outboundcompose.ModeShadow
 	})
 }

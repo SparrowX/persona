@@ -6,6 +6,7 @@ import type { StagedNewAgentPageProps } from "./StagedNewAgentPage";
 
 const StagedNewAgentRoute = lazyPage(
   () => import("./staged-loader").then((m) => m.loadStagedNewAgentRoute()),
+  { page: true },
 );
 
 export function stagedNewAgentRouteNode(props: StagedNewAgentPageProps): ReactNode {

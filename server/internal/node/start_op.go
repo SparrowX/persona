@@ -9,12 +9,20 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-func init() { nodeRPC(proto.MethodStartStatus, (*Node).startStatus) }
+func init() {
+	nodeRPC(proto.MethodStartStatus, (*Node).startStatus)
+	nodeRPC(devicewire.MethodResumeSessionOnce, (*Node).resumeSessionOnce)
+}
+
+func (n *Node) resumeSessionOnce(ctx context.Context, raw json.RawMessage) (any, error) {
+	return n.switches().starts.Resume(ctx, n.dir, raw, func(raw json.RawMessage) (any, error) { return n.handleMethod(ctx, "session.start", raw) })
+}
 
 // startOpKeep is how long completed op_ids stay cached in memory (matching the 24h held-start expiry); persisted
 // sessionState.StartOpID via state.put/state.load backs reconciliation across restarts as well.

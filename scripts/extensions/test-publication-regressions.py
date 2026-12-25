@@ -18,11 +18,19 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import catalog
 import index
 import oci
-from test_support import CatalogFixture, isolated_environ
+from test_support import CatalogFixture, archive, isolated_environ
 
 spec = importlib.util.spec_from_file_location("publisher_regressions", pathlib.Path(__file__).with_name("publish-oci.py"))
 publisher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(publisher)
+
+oci_spec = importlib.util.spec_from_file_location("test_oci_regressions", pathlib.Path(__file__).with_name("test-oci.py"))
+fake_oci = importlib.util.module_from_spec(oci_spec)
+oci_spec.loader.exec_module(fake_oci)
+
+sign_spec = importlib.util.spec_from_file_location("sign_index_regressions", pathlib.Path(__file__).with_name("sign-index.py"))
+sign_index = importlib.util.module_from_spec(sign_spec)
+sign_spec.loader.exec_module(sign_index)
 
 
 def package(m, files=(), extra=()):
@@ -142,7 +150,7 @@ class InventoryRegressions(CatalogFixture, unittest.TestCase):
     def test_deleted_inventory_id_is_removed_without_registry_history_writes(self):
         self.entry["packages"][0]["url"] = "oci:ghcr.io/" + oci.repository("demo") + "@sha256:" + "1" * 64
         raw, _ = self.write_signed(self.body)
-        plan = {"repository_id": publisher.CLEANED_REPOSITORY_ID, "head_sha": "1" * 40, "mode": "versions",
+        plan = {"repository_id": publisher.SOURCE_REPOSITORY_ID, "head_sha": "1" * 40, "mode": "versions",
                 "base_payload_sha256": oci.digest(raw), "entries": [], "release_receipts": [],
                 "removed_ids": ["demo"], "catalog_update_required": True}
         with mock.patch.object(publisher.manifests, "ids", return_value=[]):
@@ -178,26 +186,26 @@ class InventoryRegressions(CatalogFixture, unittest.TestCase):
         base.write_bytes(self.catalog_path.read_bytes())
         self.entry["manifest"]["version"] = "2.0.0"
         self.write_signed(self.body)
-        self.assertFalse(index.check(self.catalog_path, base_catalog=base, repository_id=publisher.CLEANED_REPOSITORY_ID))
+        self.assertFalse(index.check(self.catalog_path, base_catalog=base, repository_id=publisher.SOURCE_REPOSITORY_ID))
 
     def test_same_raw_payload_signature_conversion_is_allowed(self):
         base = self.directory / "base.json"
         base.write_bytes(self.payload_path.read_bytes())
         sig = catalog.loads(self.catalog_path.read_bytes())["signatures"][0]
         self.assertTrue(index.check(self.catalog_path, base_catalog=base, base_signature=sig,
-                                    repository_id=publisher.CLEANED_REPOSITORY_ID))
+                                    repository_id=publisher.SOURCE_REPOSITORY_ID))
 
     def test_signed_continuation_cannot_replay_after_another_merge(self):
         base = self.directory / "base.json"
         base.write_bytes(self.catalog_path.read_bytes())
         raw = catalog.verified(base)[0]
-        self.body["generation"] = {"repository": publisher.FINAL_REPOSITORY, "repository_id": publisher.CLEANED_REPOSITORY_ID,
+        self.body["generation"] = {"repository": publisher.SOURCE_REPOSITORY, "repository_id": publisher.SOURCE_REPOSITORY_ID,
                                    "base_catalog_hash": oci.digest(raw), "source_commit": "1" * 40,
                                    "source_inventory_hash": "sha256:" + "2" * 64, "mode": "versions"}
         self.entry["manifest"]["version"] = "2.0.0"
         self.write_signed(self.body)
         with mock.patch.object(index, "check_source", return_value=None):
-            self.assertTrue(index.check(self.catalog_path, base_catalog=base, repository_id=publisher.CLEANED_REPOSITORY_ID,
+            self.assertTrue(index.check(self.catalog_path, base_catalog=base, repository_id=publisher.SOURCE_REPOSITORY_ID,
                                         base_ref="3" * 40))
             stale = self.catalog_path.read_bytes()
             base.write_bytes(stale)
@@ -206,7 +214,7 @@ class InventoryRegressions(CatalogFixture, unittest.TestCase):
             self.write_signed(self.body)
             base.write_bytes(self.catalog_path.read_bytes())
             self.catalog_path.write_bytes(stale)
-            self.assertFalse(index.check(self.catalog_path, base_catalog=base, repository_id=publisher.CLEANED_REPOSITORY_ID,
+            self.assertFalse(index.check(self.catalog_path, base_catalog=base, repository_id=publisher.SOURCE_REPOSITORY_ID,
                                          base_ref="3" * 40))
 
 
@@ -240,7 +248,7 @@ class GitContinuityRegressions(CatalogFixture, unittest.TestCase):
 
     def sign_candidate(self):
         base_raw = index.tree_catalog(self.pr_base)[0]
-        self.body["generation"] = {"repository": catalog.FINAL_REPOSITORY, "repository_id": catalog.CLEANED_REPOSITORY_ID,
+        self.body["generation"] = {"repository": catalog.SOURCE_REPOSITORY, "repository_id": catalog.SOURCE_REPOSITORY_ID,
                                    "base_catalog_hash": catalog.payload_hash(base_raw), "source_commit": self.pr_base,
                                    "source_inventory_hash": catalog.inventory_hash(index.tree_inventory(self.pr_base)), "mode": "versions"}
         self.write_signed(self.body)
@@ -251,7 +259,7 @@ class GitContinuityRegressions(CatalogFixture, unittest.TestCase):
 
     def check(self, **changes):
         return index.check(self.catalog_path, base_ref=changes.get("base_ref", self.pr_base),
-                           repository_id=changes.get("repository_id", catalog.CLEANED_REPOSITORY_ID))
+                           repository_id=changes.get("repository_id", catalog.SOURCE_REPOSITORY_ID))
 
     def test_real_pr_base_and_current_signed_catalog_pass(self):
         self.advance_source()
@@ -364,6 +372,78 @@ class GitContinuityRegressions(CatalogFixture, unittest.TestCase):
         self.pr_base = self.commit("Advance documentation only")
         self.assertTrue(self.check())
 
+    def auto_patch_candidate(self, changed_files):
+        # The published catalog is 1.2.3 and anchors change detection at the initial commit.
+        prior_body = copy.deepcopy(self.body)
+        prior_body["generation"] = {
+            "repository": catalog.SOURCE_REPOSITORY, "repository_id": catalog.SOURCE_REPOSITORY_ID,
+            "base_catalog_hash": catalog.payload_hash(catalog.encode(prior_body)),
+            "source_commit": self.original,
+            "source_inventory_hash": catalog.inventory_hash(index.tree_inventory(self.original)),
+            "mode": "versions"}
+        prior_path = self.directory / "published-1.2.3.json"
+        prior_payload, _ = self.write_signed(prior_body)
+        prior_path.write_bytes(self.catalog_path.read_bytes())
+        for relative, content in changed_files:
+            path = self.repo / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        new_sha = self.commit("Change extension source without bumping version")
+        # The tracked manifest still says 1.2.3; the signed catalog carries the deterministic patch 1.2.4.
+        candidate = copy.deepcopy(self.body)
+        candidate["extensions"][0]["manifest"]["version"] = "1.2.4"
+        candidate["generation"] = {
+            "repository": catalog.SOURCE_REPOSITORY, "repository_id": catalog.SOURCE_REPOSITORY_ID,
+            "base_catalog_hash": catalog.payload_hash(prior_payload),
+            "source_commit": new_sha,
+            "source_inventory_hash": catalog.inventory_hash(index.tree_inventory(new_sha)),
+            "mode": "versions"}
+        self.write_signed(candidate)
+        return prior_path, new_sha
+
+    def test_code_only_change_requires_and_accepts_auto_patch(self):
+        prior_path, new_sha = self.auto_patch_candidate([
+            ("extensions/demo/src/change.py", "value = 1\n"),
+        ])
+        self.assertTrue(index.check(self.catalog_path, base_catalog=prior_path, base_ref=new_sha,
+                                   repository_id=catalog.SOURCE_REPOSITORY_ID))
+
+    def test_production_spec_package_is_publishable_but_spec_test_modules_are_not(self):
+        # Bare `spec` directories hold production Go packages (e.g. whatsapp/internal/wa/spec); only
+        # the *.spec.ts/js/... file suffixes are test-only.
+        production = self.repo / "extensions/whatsapp/internal/wa/spec"
+        production.mkdir(parents=True)
+        (production / "spec.go").write_text("package spec\n")
+        (self.repo / "extensions/telegram/internal/tg/spec").mkdir(parents=True)
+        (self.repo / "extensions/telegram/internal/tg/spec/client.go").write_text("package spec\n")
+        tests = self.repo / "extensions/demo"
+        (tests / "foo.spec.ts").write_text("describe('x', () => {})\n")
+        (tests / "foo.test.js").write_text("test('x', () => {})\n")
+        (tests / "tests").mkdir(exist_ok=True)
+        (tests / "tests" / "spec_helpers.py").write_text("def test_ok():\n    pass\n")
+        new_sha = self.commit("Add production spec packages alongside spec test modules")
+        changed = index.publishable_changed_ids(self.original, new_sha)
+        self.assertEqual(changed, {"whatsapp", "telegram"})
+
+    def test_test_only_change_does_not_require_a_new_release(self):
+        prior_path, new_sha = self.auto_patch_candidate([
+            ("extensions/demo/tests/test_change.py", "def test_ok():\n    assert True\n"),
+        ])
+        # The candidate still carries 1.2.4 in this helper; a test-only change must resolve to no release,
+        # so the mismatching patch is rejected. The unchanged 1.2.3 catalog is accepted instead.
+        self.assertFalse(index.check(self.catalog_path, base_catalog=prior_path, base_ref=new_sha,
+                                    repository_id=catalog.SOURCE_REPOSITORY_ID))
+        unchanged = copy.deepcopy(self.body)
+        unchanged["generation"] = {
+            "repository": catalog.SOURCE_REPOSITORY, "repository_id": catalog.SOURCE_REPOSITORY_ID,
+            "base_catalog_hash": catalog.payload_hash(catalog.verified(prior_path)[0]),
+            "source_commit": new_sha,
+            "source_inventory_hash": catalog.inventory_hash(index.tree_inventory(new_sha)),
+            "mode": "versions"}
+        self.write_signed(unchanged)
+        self.assertTrue(index.check(self.catalog_path, base_catalog=prior_path, base_ref=new_sha,
+                                    repository_id=catalog.SOURCE_REPOSITORY_ID))
+
     def test_signed_source_inventory_cannot_be_replayed_after_source_removal(self):
         self.advance_source()
         self.candidate()
@@ -395,7 +475,7 @@ class GitContinuityRegressions(CatalogFixture, unittest.TestCase):
                                                             if k not in ('tags', 'replaces')},
                                        replaces='demo')]
         self.body['generation'] = {
-            'repository': catalog.FINAL_REPOSITORY, 'repository_id': catalog.CLEANED_REPOSITORY_ID,
+            'repository': catalog.SOURCE_REPOSITORY, 'repository_id': catalog.SOURCE_REPOSITORY_ID,
             'base_catalog_hash': catalog.payload_hash(index.tree_catalog(self.pr_base)[0]),
             'source_commit': self.pr_base,
             'source_inventory_hash': catalog.inventory_hash(index.tree_inventory(self.pr_base)),
@@ -422,6 +502,216 @@ class GitContinuityRegressions(CatalogFixture, unittest.TestCase):
         self.entry["manifest"]["version"] = "9.0.0"
         self.write_signed(self.body)
         self.assertFalse(self.check())
+
+
+class DeferredFailureContinuityRegressions(CatalogFixture, unittest.TestCase):
+    """Plan -> validate-run -> payload -> sign -> check_source across a failing plugin's retries."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.directory / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q")
+        self.start_patch(mock.patch.object(index, "ROOT", str(self.repo)))
+        self.start_patch(mock.patch.object(publisher.manifests, "ROOT", str(self.repo)))
+        # package.sh is a stub; its dist output lives under the patched catalog root.
+        self.dist = self.directory / "dist"
+        self.dist.mkdir()
+        self.start_patch(mock.patch.object(publisher.catalog, "ROOT", self.directory))
+        self.server = fake_oci.FakeRegistry()
+        self.source = {
+            "demo": {"manifest_version": 1, "id": "demo", "version": "1.0.0", "name": "Demo"},
+            "other": {"manifest_version": 1, "id": "other", "version": "2.0.0", "name": "Other"},
+        }
+        for extension_id, manifest in self.source.items():
+            path = self.repo / "extensions" / extension_id / "persona-extension.json"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(catalog.encode(manifest))
+        self.initial_sha = self.commit("Initial two-extension source")
+        self.old_descriptors = {}
+        for extension_id, manifest in self.source.items():
+            self.old_descriptors[extension_id] = self.register(manifest)
+        self.body["extensions"] = [
+            {"manifest": dict(manifest), "tags": [], "packages": [self.old_descriptors[extension_id]]}
+            for extension_id, manifest in self.source.items()
+        ]
+        self.body["generation"] = {
+            "repository": catalog.SOURCE_REPOSITORY,
+            "repository_id": catalog.SOURCE_REPOSITORY_ID,
+            "base_catalog_hash": "sha256:" + "0" * 64,
+            "source_commit": self.initial_sha,
+            "source_inventory_hash": catalog.inventory_hash(index.tree_inventory(self.initial_sha)),
+            "mode": "versions",
+        }
+        self.initial_payload, _ = self.write_signed(self.body)
+        self.initial_catalog = self.directory / "catalog-0.json"
+        self.initial_catalog.write_bytes(self.catalog_path.read_bytes())
+        self.catalog_path = self.initial_catalog
+        self.next_version = {"demo": "1.0.1", "other": "2.0.1"}
+
+    def start_patch(self, patch):
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.repo), *args], check=True,
+                              capture_output=True, timeout=30).stdout
+
+    def commit(self, message):
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=me@example.com",
+                 "commit", "-qm", message)
+        return self.git("rev-parse", "HEAD").decode().strip()
+
+    def register(self, manifest):
+        data = archive(manifest)
+        encoded = oci.manifest_bytes(oci.manifest(
+            manifest["id"], manifest["version"], oci.digest(data), len(data)))
+        ref = oci.digest(encoded)
+        self.server.blobs.update({oci.digest(data): data, oci.digest(oci.EMPTY_CONFIG): oci.EMPTY_CONFIG})
+        self.server.manifests.update({manifest["version"]: encoded, ref: encoded})
+        return {"url": oci.package_url(manifest["id"], ref),
+                "sha256": oci.digest(data)[7:], "size": len(data)}
+
+    def add_source_change(self, extension_id, marker):
+        path = self.repo / "extensions" / extension_id / "src" / "change.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(marker)
+        return self.commit("Change " + extension_id)
+
+    def run_args(self, output, catalog, head_sha, run_id):
+        return argparse.Namespace(
+            repository=publisher.SOURCE_REPOSITORY,
+            repository_id=publisher.SOURCE_REPOSITORY_ID,
+            ref="refs/heads/main", head_sha=head_sha, confirm_cutover=True, run_id=run_id,
+            mode="versions", output=str(output), catalog=str(catalog),
+            distribution_repository=publisher.DISTRIBUTION_REPOSITORY)
+
+    def push_run(self, run_number, catalog_path, head_sha, fail_id=None):
+        output = self.directory / f"push-{run_number}"
+        args = self.run_args(output, catalog_path, head_sha, str(100 + run_number))
+        env = isolated_environ(GHCR_TOKEN="synthetic-token", GITHUB_ACTOR="synthetic-user")
+        real_run = publisher.subprocess.run
+        built = []
+
+        def fake_run(cmd, *cmd_args, **kwargs):
+            if cmd and str(cmd[0]).endswith("package.sh"):
+                extension_id = cmd[1]
+                built.append(extension_id)
+                if extension_id == fail_id:
+                    raise subprocess.CalledProcessError(1, cmd)
+                version = kwargs.get("env", {}).get("PERSONA_PACKAGE_VERSION",
+                                                    self.next_version[extension_id])
+                manifest = dict(self.source[extension_id], version=version)
+                (self.dist / oci.filename(extension_id, version)).write_bytes(archive(manifest))
+                return mock.Mock(returncode=0)
+            return real_run(cmd, *cmd_args, **kwargs)
+
+        real_registry = oci.Registry
+        with mock.patch.object(publisher, "cutover_gate"), \
+                mock.patch.object(publisher.catalog_l10n, "load_registry", return_value={}), \
+                mock.patch.object(publisher.catalog_l10n, "catalog_diff_ids", return_value=[]), \
+                mock.patch.object(publisher.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(publisher.oci, "Registry",
+                                  side_effect=lambda path, token, username:
+                                  real_registry(path, token, username, transport=self.server)), \
+                mock.patch.dict(os.environ, env, clear=True):
+            publisher.push(args)
+        plan = catalog.loads((output / "plan.json").read_bytes())
+        return plan, args, built
+
+    def validate_run(self, args, head_sha):
+        run = {"repository": {"id": publisher.SOURCE_REPOSITORY_ID}, "head_sha": head_sha,
+               "head_branch": "main", "path": publisher.PUBLISH_WORKFLOW, "event": "push"}
+        jobs = {"total_count": 1, "jobs": [{
+            "name": publisher.PACKAGES_JOB_NAME, "status": "completed", "conclusion": "success"}]}
+        with mock.patch.object(publisher, "cutover_gate"), \
+                mock.patch.object(publisher, "gh",
+                                  side_effect=[catalog.encode(run), catalog.encode(jobs)]):
+            publisher.validate_run(args)
+
+    def generate_and_sign(self, run_number, plan, catalog_path, head_sha):
+        factory = lambda path: oci.Registry(path, transport=self.server)
+        with mock.patch.object(publisher.catalog_l10n, "load_registry", return_value={}), \
+                mock.patch.object(publisher.catalog_l10n, "catalog_diff_ids", return_value=[]):
+            payload = publisher.generate_payload(plan, catalog_path, head_sha, factory)
+        payload_path = self.directory / f"payload-{run_number}.json"
+        payload_path.write_bytes(payload)
+        signed_path = self.directory / f"signed-{run_number}.json"
+        with mock.patch.dict(os.environ,
+                             isolated_environ(EXTENSION_MARKET_SIGNING_KEY=self.key.read_text()),
+                             clear=True):
+            sign_index.sign(payload_path, signed_path, source_commit=head_sha,
+                            base_catalog=catalog_path)
+        self.assertTrue(index.check(signed_path, base_catalog=catalog_path, base_ref=head_sha,
+                                    repository_id=catalog.SOURCE_REPOSITORY_ID))
+        return payload, signed_path
+
+    def test_failed_plugin_keeps_earliest_baseline_and_clears_after_success(self):
+        # Run 1: both extensions changed; the healthy demo publishes, other fails at package.
+        head_1 = self.add_source_change("demo", "demo = 1\n")
+        head_1 = self.add_source_change("other", "other = 1\n")
+        plan1, args1, built1 = self.push_run(1, self.initial_catalog, head_1, fail_id="other")
+        self.assertEqual([e["manifest"]["id"] for e in plan1["entries"]], ["demo"])
+        self.assertEqual(built1, ["demo", "other"])
+        self.assertEqual([f["id"] for f in plan1["failed_extensions"]], ["other"])
+        self.validate_run(args1, head_1)
+        payload1, signed1 = self.generate_and_sign(
+            1, plan1, self.initial_catalog, head_1)
+        body1 = catalog.loads(payload1)
+        self.assertEqual(
+            body1["generation"]["deferred_extensions"], {"other": self.initial_sha})
+        versions1 = {e["manifest"]["id"]: e["manifest"]["version"] for e in body1["extensions"]}
+        self.assertEqual(versions1, {"demo": "1.0.1", "other": "2.0.0"})
+
+        # Run 2: another plugin (demo) changes and other fails again; no window is lost and the
+        # baseline stays the earliest observed failure commit, not head_1/head_2.
+        head_2 = self.add_source_change("demo", "demo = 2\n")
+        plan2, args2, built2 = self.push_run(2, signed1, head_2, fail_id="other")
+        self.assertEqual([e["manifest"]["id"] for e in plan2["entries"]], ["demo"])
+        self.assertEqual(built2, ["demo", "other"])
+        self.validate_run(args2, head_2)
+        payload2, signed2 = self.generate_and_sign(2, plan2, signed1, head_2)
+        body2 = catalog.loads(payload2)
+        self.assertEqual(
+            body2["generation"]["deferred_extensions"], {"other": self.initial_sha})
+        versions2 = {e["manifest"]["id"]: e["manifest"]["version"] for e in body2["extensions"]}
+        self.assertEqual(versions2, {"demo": "1.0.2", "other": "2.0.0"})
+
+        # Run 3: no new code for other beyond its baseline change; a retry at the same lineage publishes
+        # it, and the healthy demo is not re-resolved. The deferred map is omitted when nothing fails.
+        head_3 = self.add_source_change("other", "other = 2\n")
+        plan3, args3, built3 = self.push_run(3, signed2, head_3)
+        self.assertEqual([e["manifest"]["id"] for e in plan3["entries"]], ["other"])
+        self.assertEqual(built3, ["other"])
+        self.assertEqual(plan3["failed_extensions"], [])
+        self.validate_run(args3, head_3)
+        payload3, signed3 = self.generate_and_sign(3, plan3, signed2, head_3)
+        body3 = catalog.loads(payload3)
+        self.assertNotIn("deferred_extensions", body3["generation"])
+        versions3 = {e["manifest"]["id"]: e["manifest"]["version"] for e in body3["extensions"]}
+        self.assertEqual(versions3, {"demo": "1.0.2", "other": "2.0.1"})
+
+    def test_deferred_first_release_stays_absent_until_it_publishes(self):
+        # A brand-new extension that fails its first package has no prior catalog entry: the initial
+        # marker "" is valid and check_source keeps it out of the signed inventory.
+        head = self.add_source_change("demo", "demo = 1\n")
+        fresh = {"manifest_version": 1, "id": "fresh", "version": "0.1.0", "name": "Fresh"}
+        fresh_path = self.repo / "extensions" / "fresh" / "persona-extension.json"
+        fresh_path.parent.mkdir(parents=True)
+        fresh_path.write_bytes(catalog.encode(fresh))
+        head = self.commit("Add fresh extension")
+        self.source["fresh"] = fresh
+        plan, args, built = self.push_run(1, self.initial_catalog, head, fail_id="fresh")
+        self.assertEqual([e["manifest"]["id"] for e in plan["entries"]], ["demo"])
+        self.assertEqual(built, ["demo", "fresh"])
+        self.assertEqual([(f["id"], f["stage"]) for f in plan["failed_extensions"]],
+                         [("fresh", "package")])
+        self.validate_run(args, head)
+        payload, signed = self.generate_and_sign(1, plan, self.initial_catalog, head)
+        body = catalog.loads(payload)
+        self.assertEqual(body["generation"]["deferred_extensions"], {"fresh": ""})
+        self.assertNotIn("fresh", {e["manifest"]["id"] for e in body["extensions"]})
 
 
 class FrozenArchiveRegressions(unittest.TestCase):
@@ -454,14 +744,18 @@ class WorkflowRegressions(unittest.TestCase):
         for block in uploads:
             self.assertIn("overwrite: true", block.split("\n  anonymous:")[0].split("\n  sign:")[0])
 
-    def test_manual_only_gate_requires_confirmation_and_main(self):
+    def test_automatic_gate_uses_monorepo_identity_and_extension_paths(self):
         text = (catalog.ROOT / ".github/workflows/extensions-publish.yml").read_text()
         self.assertNotIn("PERSONA_OCI_CUTOVER_READY", text)
-        self.assertIn("on:\n  workflow_dispatch:\n", text)
-        self.assertNotIn("\n  push:", text.split("permissions:", 1)[0])
-        gate = text.split("\n  gate:\n", 1)[1].split("\n  packages:\n", 1)[0]
-        self.assertIn('[ "$CONFIRM" != "true" ]', gate)
-        self.assertIn('[ "$REF_NAME" != "main" ]', gate)
+        self.assertIn("branches: [main]", text)
+        for path in ("extensions/**", "pluginkit/**", "catalog/l10n.json", "scripts/extensions/**",
+                     ".github/workflows/extensions-publish.yml"):
+            self.assertIn(f"- '{path}'", text)
+        self.assertIn('GITHUB_REPOSITORY" != "nwverse/persona"', text)
+        self.assertIn('GITHUB_REPOSITORY_ID" != "1448423533"', text)
+        self.assertIn('GITHUB_EVENT_NAME" = "workflow_dispatch"', text)
+        self.assertIn("--base-catalog persona-extensions.json", text)
+        self.assertIn("publish-oci.py validate-run", text)
 
     def test_version_domain_and_tag_length_are_explicit(self):
         for value in ("01.2.3", "1.2.3-01", "1.2.3-..", "1.2.3+build", "1.2.3_p_linux", "1.2.3-" + "a" * 91):
@@ -473,17 +767,35 @@ class WorkflowRegressions(unittest.TestCase):
         self.assertTrue(catalog.valid_version(value))
         self.assertFalse(catalog.valid_version("1.2.3-01"))
 
-    def test_manual_gate_shell_requires_confirmation_and_main(self):
+    def test_identity_shell_allows_push_but_requires_manual_confirmation(self):
         text = (catalog.ROOT / ".github/workflows/extensions-publish.yml").read_text()
         gate = text.split("\n  gate:\n", 1)[1].split("\n  packages:\n", 1)[0]
         script = gate.split("        run: |\n", 1)[1]
-        script = "\n".join(line[10:] if line.startswith(" " * 10) else line for line in script.splitlines())
-        cases = [("true", "main", 0), ("false", "main", 1), ("", "main", 1), ("true", "feature", 1)]
-        for number, (confirm, ref_name, status) in enumerate(cases):
-            env = dict(os.environ, PATH="/usr/bin:/bin", CONFIRM=confirm, REF_NAME=ref_name)
+        next_step = script.find("\n      - ")
+        if next_step != -1:
+            script = script[:next_step]
+        script = "\n".join(line[10:] if line.startswith(" " * 10) else line
+                           for line in script.splitlines())
+        main = "refs/heads/main"
+        source = "nwverse/persona"
+        source_id = "1448423533"
+        cases = [
+            ("push", source, source_id, main, "", 0),
+            ("push", "nwverse/persona-extensions", "1449704212", main, "", 1),
+            ("push", source, "123", main, "", 1),
+            ("push", source, source_id, "refs/heads/feat/example", "", 1),
+            ("push", source, source_id, "refs/tags/main", "", 1),
+            ("workflow_dispatch", source, source_id, main, "false", 1),
+            ("workflow_dispatch", source, source_id, main, "true", 0),
+            ("workflow_dispatch", source, source_id, "refs/heads/feat/example", "true", 1),
+        ]
+        for number, (event, repository, repository_id, ref, confirm, status) in enumerate(cases):
+            env = dict(os.environ, PATH="/usr/bin:/bin", GITHUB_EVENT_NAME=event,
+                       GITHUB_REPOSITORY=repository, GITHUB_REPOSITORY_ID=repository_id,
+                       GITHUB_REF=ref, CONFIRM=confirm)
             result = subprocess.run(["/bin/bash", "-e", "-c", script], cwd=catalog.ROOT, env=env,
                                     capture_output=True, timeout=10)
-            with self.subTest(confirm=confirm, ref=ref_name, number=number):
+            with self.subTest(event=event, ref=ref, repo=repository, number=number):
                 self.assertEqual(result.returncode, status, result.stderr.decode())
 
     def test_hub_platforms_field_is_the_only_platform_field(self):
@@ -503,7 +815,7 @@ class WorkflowRegressions(unittest.TestCase):
             catalog_path = root / "persona-extensions.json"
             catalog_path.write_bytes(b"signed-envelope")
             args = argparse.Namespace(plan=str(plan), catalog=str(catalog_path), head_sha="0" * 40,
-                                      output=str(root / "out"))
+                                      refresh_metadata=False, output=str(root / "out"))
             with mock.patch.object(publisher, "cutover_gate"), \
                     mock.patch.object(publisher, "unchanged_catalog", return_value=b"signed-envelope") as unchanged, \
                     mock.patch.object(publisher.catalog, "verified", return_value=(b"raw-payload", {})), \
@@ -519,6 +831,80 @@ class WorkflowRegressions(unittest.TestCase):
         self.assertNotEqual(oci.filename("demo", "1.2.3", "linux-amd64"), oci.filename("demo", "1.2.3-linux-amd64", "any"))
         self.assertEqual(oci.version_tag("1.2.3"), "1.2.3")
         self.assertEqual(oci.filename("demo", "1.2.3"), "demo-1.2.3.tar.gz")
+
+    def test_freshness_shell_allows_non_extension_main_advances_and_blocks_stale_extension_commits(self):
+        text = (catalog.ROOT / ".github/workflows/extensions-publish.yml").read_text()
+        gate = text.split("\n  gate:\n", 1)[1].split("\n  packages:\n", 1)[0]
+        step = gate.split("Verify extension publish paths match the current main tip", 1)[1]
+        script = step.split("        run: |\n", 1)[1]
+        next_step = script.find("\n      - ")
+        if next_step != -1:
+            script = script[:next_step]
+        script = "\n".join(line[10:] if line.startswith(" " * 10) else line
+                           for line in script.splitlines())
+        with tempfile.TemporaryDirectory(prefix="freshness-gate-") as directory:
+            root = pathlib.Path(directory)
+            origin = root / "origin.git"
+            work = root / "work"
+            subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+            subprocess.run(["git", "clone", str(origin), str(work)], check=True, capture_output=True)
+            git_env = dict(os.environ, GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com",
+                           GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com")
+
+            def commit(rel, content, msg):
+                target = work / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content)
+                subprocess.run(["git", "-C", str(work), "add", rel], check=True, capture_output=True)
+                subprocess.run(["git", "-C", str(work), "commit", "-m", msg], check=True, env=git_env, capture_output=True)
+                return subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"]).decode().strip()
+
+            base = commit("extensions/demo/persona-extension.json", '{"version":"1.0.0"}\n', "base")
+            non_ext = commit("web/src/app.ts", "export const x = 1;\n", "unrelated web change")
+            ext_bump = commit("extensions/demo/persona-extension.json", '{"version":"1.0.1"}\n', "extension bump")
+            subprocess.run(["git", "-C", str(work), "push", "origin", "HEAD:main"], check=True, capture_output=True)
+
+            # Diverged commit not on main ancestry.
+            subprocess.run(["git", "-C", str(work), "checkout", "-b", "side", base], check=True, capture_output=True)
+            diverged = commit("web/src/side.ts", "export const y = 2;\n", "diverged side commit")
+
+            def run_gate(github_sha, main_sha):
+                env = dict(os.environ, GITHUB_SHA=github_sha, MAIN_SHA=main_sha)
+                return subprocess.run(["/bin/bash", "-e", "-c", script], cwd=work, env=env,
+                                      capture_output=True, text=True, timeout=15)
+
+            # Non-extension advance on main passes.
+            ok = run_gate(base, non_ext)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+
+            # Extension path change between GITHUB_SHA and main_sha fails closed.
+            stale = run_gate(base, ext_bump)
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn("extensions/demo/persona-extension.json", stale.stderr)
+
+            # Non-ancestor (diverged) commit fails closed even with no extension changes.
+            not_ancestor = run_gate(diverged, non_ext)
+            self.assertNotEqual(not_ancestor.returncode, 0)
+            self.assertIn("not an ancestor", not_ancestor.stderr)
+
+    def test_cli_exception_handler_never_prints_empty_detail_for_missing(self):
+        source = (catalog.ROOT / "scripts/extensions/publish-oci.py").read_text()
+        self.assertIn("detail = str(error) or type(error).__name__", source)
+        result = subprocess.run(
+            [sys.executable, "-I", "-c",
+             "import sys, pathlib; sys.path.insert(0, str(pathlib.Path('scripts/extensions').resolve())); "
+             "import oci; "
+             "err = oci.Missing(''); "
+             "detail = str(err) or type(err).__name__; "
+             "assert detail == 'Missing', detail; "
+             "err2 = oci.Missing(); "
+             "assert str(err2) == 'OCI resource not found', str(err2)"],
+            cwd=catalog.ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

@@ -47,7 +47,7 @@ extension AppModel {
         let store = chat(key)
         // Echo can remove the pending bubble before the HTTP response. Its acknowledgement must not disappear.
         store.settleSendFeedback(id, state: outcome.state)
-        guard let i = store.pending.firstIndex(where: { $0.id == id }) else { return nil }
+        guard let i = store.pending.firstIndex(where: { $0.id == id }) else { return settleEchoed(key, id, outcome) }
         let linkUp = outboxLinkUp(key.group)
         let wait = OutboxWait.next(outcome, since: store.pending[i].stalledSince, now: .now, linkUp: linkUp)
         store.pending[i].state = wait.outcome.state
@@ -63,8 +63,11 @@ extension AppModel {
                 store.pending[j].stalledSince = nil
             }
             toast = Toast(reason, style: .error)
+        } else if wait.gaveUp, store.pending[i].dispatched == true, store.pending[i].failure == nil {
+            store.pending[i].failure = Self.mayHaveArrived // for the hand-off sheet, where sending again is a new message
         }
         if wait.outcome == .sent { _ = completeInboxHandOff(key, store.pending[i]) }
+        if wait.outcome == .sent, store.pending[i].wordsSeen == true { store.settleSeen(id) } // its copy is in the chat
         saveOutbox()
         switch wait.outcome {
         case .sent:
@@ -84,6 +87,145 @@ extension AppModel {
         default: break
         }
         return wait.outcome
+    }
+
+    /// Changes a message on its way, also one whose bubble went meanwhile: why its send failed is still said.
+    func changeSending(_ key: SessionKey, _ id: UUID, _ edit: (inout PendingMessage) -> Void) {
+        let store = chat(key)
+        if let i = store.pending.firstIndex(where: { $0.id == id }) {
+            edit(&store.pending[i])
+        } else if let i = echoed[key]?.firstIndex(where: { $0.id == id }) {
+            edit(&echoed[key]![i])
+        }
+    }
+
+    @discardableResult func forgetEchoed(_ key: SessionKey, _ id: UUID) -> PendingMessage? {
+        guard let i = echoed[key]?.firstIndex(where: { $0.id == id }) else { return nil }
+        let message = echoed[key]!.remove(at: i)
+        if echoed[key]!.isEmpty { echoed[key] = nil }
+        return message
+    }
+
+    /// Their own copies came after all.
+    func forgetEchoed(_ key: SessionKey, copies ids: [String]) {
+        guard let messages = echoed[key] else { return }
+        for message in messages where ids.contains(where: { $0.caseInsensitiveCompare(message.id.uuidString) == .orderedSame }) { forgetEchoed(key, message.id) }
+    }
+
+    /// Before what was written after it, or in the same second: what waits behind a message was written later.
+    private static func place(of message: PendingMessage, in list: [PendingMessage]) -> Int {
+        message.createdAt.flatMap { written in list.firstIndex { $0.createdAt.map { $0 >= written } == true } } ?? list.endIndex
+    }
+
+    /// What the outbox keeps of a chat, in the order it was written. Killed before the send of an echoed one ends, the next
+    /// launch finds a waiting message that the hub is asked about first.
+    private func outboxMessages(_ key: SessionKey) -> [PendingMessage] {
+        (echoed[key] ?? []).reduce(into: chats[key]?.pending ?? []) { list, message in
+            var message = message
+            message.wordsSeen = true
+            list.insert(message, at: Self.place(of: message, in: list))
+        }
+    }
+
+    static var mayHaveArrived: String { String(localized: "It may have reached the computer already. Check the chat before sending it again.") }
+
+    /// Whether the group's hub is known to keep no operation receipts. Not before its first hello of this run: asked then.
+    func hubKeepsNoReceipts(_ group: String) -> Bool {
+        let offers = features(group)
+        return !offers.isEmpty && !offers.contains("client_ops")
+    }
+
+    /// The words of a waiting message came into the chat, and nobody knows whether they are its own
+    /// (`PendingMessage.wordsSeen`): the hub's receipt says (`GET /api/v1/ops/{id}`). It has it: the bubble goes. It never saw
+    /// it: it goes as any other, under the same id, unless the hub had said that it may have been typed. It failed there, or its
+    /// end is not known: the bubble says so, and sending it again is the user's call (`retry`). No answer, or still running: it
+    /// waits, neither gone nor sent, and is asked about again, for a minute on a link that is up (`OutboxWait`): the messages
+    /// after it wait too. Returns whether the outbox can go on.
+    private func askAboutSeen(_ key: SessionKey, _ id: UUID) async -> Bool {
+        let store = chat(key)
+        guard features(key.group).contains("client_ops") else { // it keeps no receipts: its words settle it
+            store.settleSeen(id)
+            return true
+        }
+        let state: String?
+        do { state = try await api(key.group)?.opRecord(id) } catch { state = nil }
+        // Its own copy came meanwhile, or the user sent or deleted it.
+        guard let i = store.pending.firstIndex(where: { $0.id == id }), store.pending[i].state == .waiting else { return true }
+        if state == nil || state == "pending" {
+            guard settleSend(key, id, .waiting) == .failed else { return false }
+        } else if state == "done" {
+            store.settleSeen(id)
+            return true
+        } else if state == "none", store.pending[i].mayHaveArrived != true {
+            store.pending[i].wordsSeen = nil
+            saveOutbox()
+            return true
+        }
+        changeSending(key, id) {
+            $0.state = .failed
+            if state == "failed" {
+                $0.wordsSeen = nil
+                $0.refused = true // the hub answers this id with that failure from now on
+                $0.mayHaveArrived = nil
+            } else {
+                $0.mayHaveArrived = true
+                $0.failure = Self.mayHaveArrived
+            }
+        }
+        // The bubble only has a mark: said as after a send whose end is not known (`sendPending`), since Resend is then a new message.
+        if state == "failed" { agentSwitch.clearUncertainSending(key, id: id) } else { toast = Toast(Self.mayHaveArrived, style: .error) }
+        saveOutbox()
+        return true
+    }
+
+    /// The words of a failed message came into the chat. The hub has it: they were its copy, and the bubble goes. Anything else:
+    /// the bubble stays as it is, and sending it again is the user's call (`retry`, which asks first). Asked when the words come,
+    /// and after each catch-up: the hub could not be asked, or was still at it.
+    func askAboutFailed() {
+        for (key, store) in chats where isLive(key.group) {
+            for message in store.pending where message.state == .failed && message.wordsSeen == true { Task { await askAboutFailed(key, message.id) } }
+        }
+    }
+
+    func askAboutFailed(_ key: SessionKey, _ id: UUID) async {
+        guard features(key.group).contains("client_ops"), let state = try? await api(key.group)?.opRecord(id), state == "done",
+              let store = existingChat(key), store.pending.contains(where: { $0.id == id && $0.state == .failed }) else { return }
+        store.settleSeen(id)
+    }
+
+    /// How the send of a message ended whose bubble a line with its words had taken while its request was out
+    /// (`echoed`). It went: that line, or its copy when it comes, is the message. It was refused: the bubble is back, with the
+    /// reason and its Retry. Nobody knows: the bubble is back too, waiting, and the hub is asked before anything goes. A hub that
+    /// keeps no receipts cannot say: the words settle it there. Any other error (a proxy's, say) proves neither: the bubble is
+    /// back as failed, and goes if the hub has the message.
+    private func settleEchoed(_ key: SessionKey, _ id: UUID, _ outcome: SendOutcome) -> SendOutcome? {
+        let store = chat(key)
+        guard let message = echoed[key]?.first(where: { $0.id == id }) else { return nil }
+        defer { saveOutbox() }
+        let unknown = outcome == .waiting || outcome == .failed && message.mayHaveArrived == true
+        if outcome == .sent || outcome == .kept || unknown && hubKeepsNoReceipts(key.group) {
+            forgetEchoed(key, id)
+            return nil
+        }
+        var back = forgetEchoed(key, id) ?? message
+        back.state = unknown ? .waiting : outcome.state
+        back.stalledSince = nil
+        if unknown {
+            back.wordsSeen = true
+            back.failure = nil
+        }
+        store.forgetWritten(id)
+        store.pending.insert(back, at: Self.place(of: back, in: store.pending))
+        if unknown {
+            flushOutbox() // asks at once when it can; a pass already running takes it, or tries again shortly
+            return nil
+        }
+        if outcome == .effortWaiting, outboxLinkUp(key.group) { retryOutboxSoon(key.group) }
+        if outcome == .failed, back.refused != true, !hubKeepsNoReceipts(key.group) {
+            changeSending(key, id) { $0.wordsSeen = true }
+            Task { await askAboutFailed(key, id) }
+        }
+        return outcome
     }
 
     /// Files a delivered Agent hand-off once, including one restored from disk. `filed` means the Done write was
@@ -147,7 +289,7 @@ extension AppModel {
     /// messages back nor is asked (#4704: only the hub-level group's link was looked at, so another group's messages
     /// stayed put while that one was down, and one group's dead requests held up the rest). A chat that is not open
     /// first fetches its latest messages: one that did arrive before the link broke is in the transcript and drops
-    /// out (ChatStore.apply).
+    /// out (ChatStore.apply). One that never went out stays and goes, whatever the chat says (`PendingMessage.dispatched`).
     func flushOutbox() {
         let waiting = chats.compactMap { key, store in
             outboxCanFlush(key, store) ? key : nil
@@ -166,7 +308,7 @@ extension AppModel {
                         if store.loadedOnce { await fill(key) } else { await loadInitial(key) }
                     }
                     while isLive(group), outboxCanFlush(key, store),
-                          let i = store.pending.firstIndex(where: { $0.state == .waiting }) {
+                          let i = nextWaiting(key, store) {
                         #if canImport(PersonaAgentSwitch)
                         if store.pending[i].waitsForSwitch == true {
                             guard await prepareWaitingSwitchMessage(key, at: i) else { break }
@@ -188,12 +330,15 @@ extension AppModel {
                                 }
                                 continue
                             }
-                            store.pending[i].id = UUID()
-                            store.pending[i].refused = nil
+                            store.pending[i].renewAfterRefusal()
                             #if canImport(PersonaAgentSwitch)
                             rebindSwitchIntentForRotatedID(&store.pending[i])
                             #endif
                             saveOutbox()
+                        }
+                        if store.pending[i].wordsSeen == true {
+                            guard await askAboutSeen(key, store.pending[i].id) else { break }
+                            continue
                         }
                         store.pending[i].state = .sending
                         let msg = store.pending[i]
@@ -248,10 +393,14 @@ extension AppModel {
         if changed { saveOutbox() }
     }
 
+    /// The waiting message that goes next: the oldest, or the one whose Agent switch has not ended, which the others wait for.
+    private func nextWaiting(_ key: SessionKey, _ store: ChatStore) -> Int? {
+        store.pending.firstIndex { $0.state == .waiting && !agentSwitch.blocksOutboxFlush(for: key, firstWaitingID: $0.id) }
+    }
+
     private func outboxCanFlush(_ key: SessionKey, _ store: ChatStore) -> Bool {
-        guard let firstWaiting = store.pending.first(where: { $0.state == .waiting }),
-              effortRequests[key] == nil, latest(key)?.pendingEffort == nil,
-              !agentSwitch.blocksOutboxFlush(for: key, firstWaitingID: firstWaiting.id) else { return false }
+        guard latest(key)?.unlisted != true, nextWaiting(key, store) != nil,
+              effortRequests[key] == nil, latest(key)?.pendingEffort == nil else { return false }
         return !store.pending.contains { $0.state == .sending && $0.requiredEffort != nil }
     }
 
@@ -267,7 +416,7 @@ extension AppModel {
 
     /// The first dispatch and debounced saves must reach disk in order, even for a large outbox.
     func writeOutbox() {
-        let list = chats.flatMap { key, store in store.pending.map { OutboxEntry(key: key, message: $0) } }
+        let list = Set(chats.keys).union(echoed.keys).flatMap { key in outboxMessages(key).map { OutboxEntry(key: key, message: $0) } }
         StateCache.saveIfChanged(Self.outboxName, list, in: stateFolder)
     }
 

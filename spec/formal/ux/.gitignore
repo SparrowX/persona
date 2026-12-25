@@ -1,0 +1,6 @@
+# Generated TLC graphs, state caches and trace outputs (the runner uses temp dirs).
+build/
+runs/
+states/
+*_TTrace_*.tla
+*_TTrace_*.bin

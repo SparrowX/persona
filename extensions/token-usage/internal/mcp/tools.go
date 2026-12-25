@@ -145,8 +145,12 @@ func (s *server) del(args json.RawMessage) (any, error) {
 	if err := json.Unmarshal(args, &p); err != nil {
 		return nil, fmt.Errorf("参数不是合法的 JSON")
 	}
-	if err := s.bf.Delete(p.Span, p.Model); err != nil {
+	if p.Span != budget.Daily && p.Span != budget.Weekly {
+		return nil, budget.ErrInvalidSpan
+	}
+	deleted, err := s.bf.DeleteIfPresent(p.Span, p.Model)
+	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"deleted": true}, nil
+	return map[string]any{"deleted": deleted}, nil
 }

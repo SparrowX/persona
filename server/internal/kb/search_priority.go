@@ -64,6 +64,7 @@ func (e *Engine) beginSearch(ctx context.Context) (func(), error) {
 	}
 	g := e.searchGateState()
 	bg := isBackgroundSearch(ctx)
+	stats := searchStatsFromContext(ctx)
 	start := time.Now()
 	if !bg {
 		g.last.Store(start.UnixNano())
@@ -76,6 +77,7 @@ func (e *Engine) beginSearch(ctx context.Context) (func(), error) {
 		}
 	}
 	if err := ctx.Err(); err != nil {
+		stats.waitSlotDone(start)
 		if !bg {
 			g.active.Add(-1)
 		}
@@ -84,15 +86,18 @@ func (e *Engine) beginSearch(ctx context.Context) (func(), error) {
 	select {
 	case g.slots <- struct{}{}:
 	case <-ctx.Done():
+		stats.waitSlotDone(start)
 		if !bg {
 			g.active.Add(-1)
 		}
 		return func() {}, ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
+		stats.waitSlotDone(start)
 		release()
 		return func() {}, err
 	}
+	stats.waitSlotDone(start)
 	if waited := time.Since(start); waited >= searchWaitLogAfter {
 		e.logf("search: waited %s for a foreground scan slot (active %d)", waited.Round(time.Millisecond), g.active.Load())
 	}
@@ -136,13 +141,19 @@ func (e *Engine) yieldBackground(ctx context.Context) error {
 	return e.backgroundWait(ctx)
 }
 
-func (e *Engine) logSlowSearch(start time.Time, hits int, partial bool) {
-	took := time.Since(start)
-	if took < searchSlowLogAfter {
+func (e *Engine) logSlowSearch(stats *searchRunStats, hits, matched int, reason, cause string) {
+	if stats == nil {
 		return
 	}
-	// Counts and duration only: never the query, a path or a document's text.
-	e.logf("search: took %s, returned %d hit line(s), partial=%v", took.Round(time.Millisecond), hits, partial)
+	threshold := e.searchSlowAfter
+	if threshold == 0 {
+		threshold = searchSlowLogAfter
+	}
+	if time.Since(stats.started) < threshold {
+		return
+	}
+	// Counts, durations and closed enums only: never the query, a path or a document's text.
+	e.logf("%s", stats.slowLine(hits, matched, reason, cause))
 }
 
 // logSearchPhase names a slow phase without the query, a file path or an identity. It lets an operator tell a

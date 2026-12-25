@@ -123,51 +123,6 @@ func TestLivePushKeepsOnlySmallImages(t *testing.T) {
 	}
 }
 
-// A batch of new lines carries at most pushImagesMax of image data, the newest images first.
-func TestPushImagesBudget(t *testing.T) {
-	data := strings.Repeat("A", 100<<10)
-	var items []proto.Item
-	for i := range 5 {
-		items = append(items, proto.Item{ID: fmt.Sprintf("i%d", i), Seq: i + 1, Image: &proto.Image{Mime: "image/png", Data: data}})
-	}
-	out := pushImages(items)
-	for i, it := range out {
-		whole := it.Image.Data != ""
-		if want := i >= 3; whole != want { // 2 × 100 KiB fit in 256 KiB: the newest two
-			t.Fatalf("image %d whole=%t", i, whole)
-		}
-	}
-	if items[0].Image.Data == "" {
-		t.Fatal("pushImages changed its input")
-	}
-}
-
-// pushParts cuts at whole lines, each part's span continuing the last, and keeps an empty batch whole.
-func TestPushParts(t *testing.T) {
-	old := pushBytesMax
-	pushBytesMax = 1000
-	t.Cleanup(func() { pushBytesMax = old })
-	big := strings.Repeat("x", 600)
-	items := []proto.Item{
-		{ID: "a", Seq: 3, Text: big}, {ID: "b", Seq: 3, Text: big}, // one line, never cut apart
-		{ID: "c", Seq: 4, Text: big},
-		{ID: "d", Seq: 6, Text: "short"},
-	}
-	parts := pushParts(items, transcript.Span{History: "h", From: 2, To: 7})
-	if len(parts) != 2 {
-		t.Fatalf("%d parts: %+v", len(parts), parts)
-	}
-	if len(parts[0].items) != 2 || parts[0].span.From != 2 || parts[0].span.To != 3 || parts[0].span.History != "h" {
-		t.Fatalf("first part %+v", parts[0])
-	}
-	if len(parts[1].items) != 2 || parts[1].span.From != 3 || parts[1].span.To != 7 {
-		t.Fatalf("second part %+v", parts[1])
-	}
-	if p := pushParts(nil, transcript.Span{From: 5, To: 9}); len(p) != 1 || p[0].span.From != 5 || p[0].span.To != 9 {
-		t.Fatalf("empty batch: %+v", p)
-	}
-}
-
 // The read paths share the watch catch-up order (#13677): a warm same-owner read coalesces, a cold read waits, and a
 // strict export always refreshes under the lock. Generation scoping is TestRefreshForPageScopesTryLockByGeneration.
 func TestReadLockPolicy(t *testing.T) {

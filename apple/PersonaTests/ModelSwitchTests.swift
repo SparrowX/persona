@@ -226,7 +226,7 @@ struct ModelSwitchTests {
         let hub = FakeHub()
         hub.on("POST", "/api/v1/sessions/box/s1/modes", json: #"{"ok":true,"pending_effort":"high"}"#)
         let key = SessionKey(machineID: "box", sessionID: "s1")
-        #expect(try await hub.client.setModes(key, effort: "high", queueEffort: true) == "high")
+        #expect(try await hub.client.setModes(key, effort: "high", queueEffort: true) == APIClient.ModesAnswer(pendingEffort: "high", applied: nil))
         let body = try #require(hub.sent("POST", "/api/v1/sessions/box/s1/modes").first?.body)
         #expect((try JSONSerialization.jsonObject(with: body) as? [String: Any])?["queue_effort"] as? Bool == true)
         let row = try session(#","effort":"low","pending_effort":"high","effort_change_failed":true"#)

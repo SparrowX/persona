@@ -252,6 +252,8 @@ type Meta struct {
 	Sidechain bool
 	// Codex: the file is a Codex rollout (codex.go), not a Claude transcript.
 	Codex bool
+	// OrcaRollout: a rollout of a chat Orca runs, as its first line says (orca.go). A Claude line says so itself.
+	OrcaRollout bool
 	// TurnOpen: the latest turn has started and not finished: a rollout's task_started without task_complete; a
 	// Claude prompt (or a background task waking it) without its turn_duration line or an interrupt after it.
 	TurnOpen bool
@@ -377,6 +379,9 @@ type Meta struct {
 	// LastTextAt is when the agent last wrote text, botmux's sentinel included (it ends a turn that answered in the
 	// Feishu topic): zero when it never did.
 	LastTextAt time.Time
+	// QuietEnd: the agent's latest reply was only the word that it has nothing to say (Orca's NO_REPLY, orca.go), and no
+	// words, tool call or new turn came after it. LastText is then not of that reply, but maybe of its turn.
+	QuietEnd bool
 	// LastPromptAt is when the latest message to the agent came in (typed, sent or delivered by a host), zero when
 	// none did or it had no time.
 	LastPromptAt time.Time
@@ -652,15 +657,16 @@ func ParseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		if it.Wake || it.Role == "user" && !it.Queued && it.ToolUseID == "" && (it.Kind == proto.KindText || it.Kind == proto.KindImage) {
 			// A new turn's words start afresh (TurnAnswer): a photo with no caption and a command that runs the model
 			// start one too, though they do not reach ClaudeTurnStarted.
-			meta.turnParts = nil
+			meta.turnParts, meta.QuietEnd = nil, false
 		}
 		switch {
 		case it.Wake:
 			meta.LastTurnWake = true
 		case it.Role == "user" && it.Kind == proto.KindText && !it.Queued:
 			meta.LastTurnWake = false
-			// A message to the agent: not a local command, a `! cmd` or another agent's report (localInput).
-			if it.From == "" && !meta.localInput && it.TS.After(meta.LastPromptAt) {
+			// A message to the agent: not a local command, a `! cmd` or another agent's report (localInput), nor what
+			// Orca sent on its own: a run's prompt answers no question.
+			if it.From == "" && !meta.localInput && (it.Source == nil || !meta.inOrca()) && it.TS.After(meta.LastPromptAt) {
 				meta.LastPromptAt = it.TS
 			}
 		}
@@ -681,6 +687,32 @@ func ParseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		}
 	}
 	return items
+}
+
+// noteFirst notes the first thing said in the session, which titles it: not a notice of Orca's (orca.go).
+func (m *Meta) noteFirst(items []proto.Item) {
+	if m.FirstUser == "" && len(items) > 0 && items[0].Kind == proto.KindText &&
+		(items[0].Source == nil || items[0].Source.Kind != proto.SourceNotice) {
+		m.FirstUser = items[0].Text
+	}
+}
+
+// userItems are the items of a user text, numbered from part on: a chat Orca runs without what Orca put around the
+// words (orca.go), any other as Claude Code writes it. block: the text is one block of its line, whose number all its
+// items have.
+func (m *Meta) userItems(mk func(int, string, string) proto.Item, part int, text string, block bool) []proto.Item {
+	typed := func(part int, words string) []proto.Item {
+		return userText(func(k int, role, kind string) proto.Item {
+			if block {
+				k = 0
+			}
+			return mk(part+k, role, kind)
+		}, words, m)
+	}
+	if items, ok := m.orcaItems(mk, part, text, typed); ok {
+		return items
+	}
+	return typed(part, text)
 }
 
 func (m *Meta) observeActivity(it proto.Item) {
@@ -772,7 +804,7 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 	if err := unmarshalLine(line, &e); err != nil {
 		return nil
 	}
-	meta.tree = treeLine{uuid: e.UUID, parent: e.ParentUUID, sidechain: e.IsSidechain, assistant: e.Type == "assistant",
+	meta.tree = treeLine{seq: seq, uuid: e.UUID, parent: e.ParentUUID, sidechain: e.IsSidechain, assistant: e.Type == "assistant",
 		user: e.Type == "user" && !e.IsMeta, system: e.Type == "system", turnEnd: e.Type == "system" && e.Subtype == "turn_duration",
 		compact: e.Type == "system" && e.Subtype == "compact_boundary", ts: e.Timestamp, raw: line}
 	if e.Type == "user" {
@@ -945,7 +977,7 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 				text = strings.Join(parts, "\n")
 			}
 		}
-		if strings.Contains(text, "<task-notification>") {
+		if strings.Contains(text, "<task-notification>") && !meta.orcaWrapped(text) {
 			meta.taskFinished(text, e.Timestamp)
 			return userText(mk, text, meta) // a "background task finished" notice
 		}
@@ -954,16 +986,14 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		}
 		items, paseo := paseoInput(mk, at, text)
 		if !paseo {
-			items = userText(func(k int, role, kind string) proto.Item { return mk(at+k, role, kind) }, text, meta)
+			items = meta.userItems(mk, at, text, false)
 		}
 		for i := range items {
 			if !paseo || items[i].Role == "user" { // a Paseo child's notice is a notice, as a background task's
 				items[i].Queued = true
 			}
 		}
-		if meta.FirstUser == "" && len(items) > 0 && items[0].Kind == proto.KindText {
-			meta.FirstUser = items[0].Text
-		}
+		meta.noteFirst(items)
 		return append(append(before, items...), images...) // the pictures dropped here once: the phone showed the message without them
 	case "system":
 		if strings.HasPrefix(e.Subtype, "model_refusal_") {
@@ -1091,14 +1121,12 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 			}
 			items, paseo := paseoInput(mk, 0, s)
 			if !paseo {
-				items = userText(mk, s, meta)
+				items = meta.userItems(mk, 0, s, false)
 			}
 			if paseo || strings.Contains(s, "<task-notification>") { // a notice that woke the agent
 				markWake(items)
 			}
-			if meta.FirstUser == "" && len(items) > 0 && items[0].Kind == proto.KindText {
-				meta.FirstUser = items[0].Text
-			}
+			meta.noteFirst(items)
 			return items
 		}
 		var blocks []block
@@ -1123,14 +1151,12 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 				}
 				items, paseo := paseoInput(mk, i, b.Text)
 				if !paseo {
-					items = userText(func(_ int, role, kind string) proto.Item { return mk(i, role, kind) }, b.Text, meta)
+					items = meta.userItems(mk, i, b.Text, true)
 				}
 				if paseo || strings.Contains(b.Text, "<task-notification>") {
 					markWake(items)
 				}
-				if meta.FirstUser == "" && len(items) > 0 && items[0].Kind == proto.KindText {
-					meta.FirstUser = items[0].Text
-				}
+				meta.noteFirst(items)
 				out = append(out, items...)
 			case "image":
 				if e.IsMeta {
@@ -1171,7 +1197,8 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 			return nil
 		}
 		model := e.Message.Model
-		if model == "<synthetic>" { // Claude Code's own lines (an API error, an interruption): no model wrote them
+		runtimePlaceholder := model == "<synthetic>"
+		if runtimePlaceholder { // Claude Code's own lines (an API error, an interruption): no model wrote them
 			model = ""
 		}
 		if model != "" {
@@ -1201,13 +1228,21 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 					}
 					continue
 				}
-				clean, vizRefs := SplitVisualizations(b.Text)
+				clean, vizRefs := splitVisualizations(b.Text, e.Entrypoint == orcaEntrypoint)
+				clean, quiet := meta.orcaReply(clean, len(vizRefs) > 0)
 				if clean != "" || len(vizRefs) == 0 {
 					it := mk(i, "assistant", proto.KindText)
 					it.Text = clip(clean)
 					it.Narration = e.Message.StopReason == "tool_use" && !e.IsAPIErrorMessage
-					meta.said(clean, e.Timestamp)
+					if quiet {
+						it = OrcaQuietReply(it)
+						meta.quietEnd(e.Timestamp)
+					} else {
+						meta.said(clean, e.Timestamp)
+					}
 					out = append(out, it)
+				} else {
+					meta.said(visualizationNames(vizRefs), e.Timestamp)
 				}
 				for k, ref := range vizRefs {
 					v := mk(i*100+k+1, "assistant", proto.KindVisualization)
@@ -1257,6 +1292,7 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 				out[i].AssistantRound = round
 			}
 			out[i].Model = model
+			out[i].RuntimePlaceholder = runtimePlaceholder
 		}
 		if len(out) > 0 {
 			meta.replyUsage(&e, &out[0])
@@ -1275,7 +1311,7 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 // said notes the agent writing at ts: LastText (when t has words) and what its branch said.
 func (m *Meta) said(t string, ts time.Time) {
 	if t = WithoutBotmuxSentinel(t); t != "" {
-		m.LastText = t
+		m.LastText, m.QuietEnd = t, false
 		m.tree.said = t
 		m.turnSaid(t)
 	}

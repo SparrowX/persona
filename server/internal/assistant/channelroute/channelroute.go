@@ -32,6 +32,9 @@ func For(v channel.View, configured channel.ThreadMode) Routing {
 type Keys struct {
 	primary, alias string
 	topic          string
+	// directChat is the chat id of a bare top-level direct message (no topic) resolved under the empty legacy mode,
+	// whose primary is the producer's unique per-message thread. It enables a pinned stable direct-chat route.
+	directChat string
 }
 
 // Primary is the key the message's conversation is bound by; "" sends it to the channel's target.
@@ -43,6 +46,9 @@ func (k Keys) Alias() string { return k.alias }
 // Topic is the structured topic key when the primary key or the alias is one, else "".
 func (k Keys) Topic() string { return k.topic }
 
+// DirectChat is the chat id of a bare top-level direct message under legacy routing, else "".
+func (k Keys) DirectChat() string { return k.directChat }
+
 // Keys are the route keys of the message m.
 func (r Routing) Keys(m channel.Message) Keys {
 	legacy := strings.TrimSpace(m.Thread)
@@ -53,13 +59,19 @@ func (r Routing) Keys(m channel.Message) Keys {
 	if (kind != channel.ChatKindDirect || perChat) && chatID != "" && topicID != "" {
 		topic = TopicKey(chatID, topicID)
 	}
-	var primary string
+	var primary, directChat string
 	switch r.mode {
 	case "":
 		if r.legacyThreads {
 			primary = legacy
 			if topic != "" {
 				primary = topic
+			}
+			// A bare top-level direct message (no original topic id) keeps its unique per-message thread as primary;
+			// remember its chat so a pinned stable direct-chat route can take it after MatchingKeys. A message carrying
+			// a topic id stays on its stable chat:root thread even though legacy routing renders topic as empty here.
+			if topicID == "" && chatID != "" && kind == channel.ChatKindDirect {
+				directChat = chatID
 			}
 		}
 	case channel.ThreadModePerGroupAndTopic, channel.ThreadModePerTopic:
@@ -88,7 +100,7 @@ func (r Routing) Keys(m channel.Message) Keys {
 			primary = legacy
 		}
 	}
-	keys := Keys{primary: primary}
+	keys := Keys{primary: primary, directChat: directChat}
 	if legacy != "" && topic != "" && legacy != topic {
 		switch primary {
 		case legacy:
@@ -99,6 +111,16 @@ func (r Routing) Keys(m channel.Message) Keys {
 	}
 	if keys.primary == topic || keys.alias == topic {
 		keys.topic = topic
+	}
+	if m.GuestWindowRoute && r.mode == "" && r.legacyThreads && chatID != "" && kind == channel.ChatKindDirect && keys.Primary() != "" {
+		// Full-session visitor anchor on the shipped default legacy routing: bind the stable private-chat window key
+		// as primary and the answer thread's own chat:root key as alias, so the main window and the answer topic share
+		// one conversation through the ordinary dual-key path. In per_chat_and_topic the product semantics already
+		// keep a chat window and each topic separate, so that explicit mode is left untouched. This in-process hint is
+		// set only by the guest binder and never accepted from a plugin payload.
+		keys.alias = keys.primary
+		keys.primary = DirectKey(chatID)
+		keys.directChat = ""
 	}
 	return keys
 }
@@ -114,3 +136,10 @@ func GroupKey(chatID string) string { return "v2:group:" + chatID }
 
 // DirectKey is the route key of the direct chat chatID.
 func DirectKey(chatID string) string { return "v2:direct:" + chatID }
+
+// GuestThreadMessage is the owner-style message a full-session visitor answer roots in: the answer topic root is
+// rootID (the visitor request id, or an extension-verified older topic root), so the owner's in-topic reply resolves
+// to the same keys whether the channel uses the legacy thread key or structured topic routing.
+func GuestThreadMessage(chatID, rootID string) channel.Message {
+	return channel.Message{ChatID: chatID, ChatKind: channel.ChatKindDirect, TopicID: rootID, Thread: chatID + ":" + rootID, GuestWindowRoute: true}
+}

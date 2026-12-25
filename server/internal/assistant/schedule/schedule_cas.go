@@ -42,8 +42,7 @@ func (c *Component) admitDueLocked(ctx context.Context, sc *Schedule, batch dueB
 	ready := c.scheduleNow().UTC()
 	pending := make([]DelayedWait, len(batch.due))
 	for index, item := range batch.due {
-		pending[index] = NewScheduledDispatchWait(item.t, item.due, now, ready)
-		pending[index].Dispatch.RunManual = item.manual
+		pending[index] = newOccurrenceWait(item.t, item.due, now, ready, item.manual)
 	}
 	if cas, ok := store.(admissionStore); ok {
 		writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -123,6 +122,18 @@ func mergeTasksDelta(base, target, fresh []Task) []Task {
 					merged.LastRun, merged.StatusRun, merged.LastStatus, merged.LastPhase, merged.LastError = ft.LastRun, ft.StatusRun, ft.LastStatus, ft.LastPhase, ft.LastError
 					if ft.LastSessionID != "" {
 						merged.LastSessionID = ft.LastSessionID
+					}
+				}
+				// A stale manual start and a concurrent scheduler start can each
+				// own one clock. Merge their monotone progress independently.
+				if merged.Calendar() && (tt.CalendarCursor != nil || ft.CalendarCursor != nil) {
+					through := tt.calendarThrough()
+					if ft.calendarThrough().After(through) {
+						through = ft.calendarThrough()
+					}
+					merged.CalendarCursor = nil
+					if through.Before(merged.LastRun) {
+						merged.CalendarCursor = &through
 					}
 				}
 				out = append(out, merged)

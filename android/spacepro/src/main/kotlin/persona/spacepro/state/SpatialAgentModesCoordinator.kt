@@ -729,6 +729,102 @@ internal class SpatialAgentModesCoordinator(
         }
     }
 
+    /**
+     * Ensures the launcher catalog (`host = null` for machine default, or a specific engine `host`) is hydrated
+     * for [machineId] when opening Computers -> Terminals on a fresh live connection (`P1-01(R3)` / `P2-06(R4)` / `P2-04(R18)`).
+     * When [forceRefresh] is true, bypasses cached catalogs (including empty ones) so newly enabled launchers appear.
+     */
+    fun ensureLaunchersForMachine(
+        machineId: String,
+        expectedHubGen: Long? = null,
+        forceRefresh: Boolean = false,
+        host: String? = null,
+    ) {
+        val cleanId = machineId.trim()
+        if (cleanId.isEmpty()) return
+        val normalizedHost = host?.trim()?.takeIf(String::isNotEmpty)
+        val hubGen: Long
+        val epoch: Long
+        val catalogKey = SpatialAgentModesModel.machineCatalogKey(cleanId, normalizedHost)
+        val service: AgentCreationService
+        val activeScope: CoroutineScope
+        val launcherSeq: Long
+        synchronized(hubStorageLock) {
+            if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            hubGen = currentGenLocked()
+            if (isDemoModeLocked()) {
+                val launchers = SpatialAgentModesModel.demoLaunchers()
+                state.update { current ->
+                    val am = current.agentModes
+                    if (!forceRefresh && am.launchersByMachine[catalogKey] != null) return@update current
+                    current.copy(agentModes = am.copy(launchersByMachine = am.launchersByMachine + (catalogKey to launchers)))
+                }
+                return
+            }
+            val ui = state.value
+            if (!forceRefresh && (ui.agentModes.launchersByMachine[catalogKey] != null || launcherJobs[catalogKey]?.isActive == true)) {
+                return
+            }
+            if (forceRefresh) {
+                launcherJobs.remove(catalogKey)?.cancel()
+            }
+            service = activeCreationServiceLocked(hubGen) ?: return
+            epoch = catalogEpoch
+            activeScope = activeScopeLocked() ?: defaultScope
+            launcherSeq = (launcherRequestSeq[catalogKey] ?: 0L) + 1L
+            launcherRequestSeq[catalogKey] = launcherSeq
+            state.update { current ->
+                val am = current.agentModes
+                current.copy(
+                    agentModes = am.copy(
+                        launchersLoadingMachines = am.launchersLoadingMachines + catalogKey,
+                        launchersErrorByMachine = am.launchersErrorByMachine - catalogKey,
+                    ),
+                )
+            }
+        }
+        val job = activeScope.launch {
+            val result = runCatching { service.launcherList(cleanId, normalizedHost).launchers }
+            val err = result.exceptionOrNull()
+            if (err is CancellationException) throw err
+            synchronized(hubStorageLock) {
+                if (!isCurrentHubGen(hubGen) || catalogEpoch != epoch || launcherRequestSeq[catalogKey] != launcherSeq) {
+                    return@launch
+                }
+                launcherJobs.remove(catalogKey)
+                state.update { current ->
+                    val am = current.agentModes
+                    if (result.isSuccess) {
+                        current.copy(
+                            agentModes = am.copy(
+                                launchersByMachine = am.launchersByMachine + (catalogKey to result.getOrThrow()),
+                                launchersLoadingMachines = am.launchersLoadingMachines - catalogKey,
+                                launchersErrorByMachine = am.launchersErrorByMachine - catalogKey,
+                            ),
+                        )
+                    } else {
+                        current.copy(
+                            agentModes = am.copy(
+                                launchersLoadingMachines = am.launchersLoadingMachines - catalogKey,
+                                launchersErrorByMachine = am.launchersErrorByMachine + (
+                                    catalogKey to SpatialTerminalV2Model.sanitizeDiagnostic(
+                                        SpatialErrorFormatting.formatUserFacingError(err!!, current.selectedLanguageTag),
+                                        SpatialTerminalV2Model.MAX_GIT_MESSAGE_LENGTH,
+                                    )
+                                    ),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        synchronized(hubStorageLock) {
+            if (isCurrentHubGen(hubGen) && catalogEpoch == epoch && launcherRequestSeq[catalogKey] == launcherSeq && job.isActive) {
+                launcherJobs[catalogKey] = job
+            }
+        }
+    }
+
     /** Lazily hydrates launchers and own-launcher model list for [sessionKey] when opening the modes tray. */
     fun prepareForSession(sessionKey: SessionKey, forceRefresh: Boolean = false) {
         val hubGen: Long
@@ -847,7 +943,10 @@ internal class SpatialAgentModesCoordinator(
                                 agentModes = am.copy(
                                     launchersLoadingMachines = am.launchersLoadingMachines - catalogKey,
                                     launchersErrorByMachine = am.launchersErrorByMachine + (
-                                        catalogKey to SpatialErrorFormatting.formatUserFacingError(err!!, current.selectedLanguageTag)
+                                        catalogKey to SpatialTerminalV2Model.sanitizeDiagnostic(
+                                            SpatialErrorFormatting.formatUserFacingError(err!!, current.selectedLanguageTag),
+                                            SpatialTerminalV2Model.MAX_GIT_MESSAGE_LENGTH,
+                                        )
                                     ),
                                 ),
                             )

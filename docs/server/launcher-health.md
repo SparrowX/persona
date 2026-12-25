@@ -176,7 +176,10 @@ local sign-in, nothing broken, so it is never `failing`, never repaired and neve
 an explicit sign-in check found it signed out within the last hour (`LauncherHealth.SignedOut`, `HealthSignedOutTrust`):
 the node's zero-model sign-in pre-check (`claude auth status --json`, Codex's login status, Antigravity's token file; a
 check's `not_logged_in` flag; Codex's login status only for an OpenAI model provider, since it knows nothing of a custom
-provider's `env_key` or `auth` command, #32720) or a start the node refused by code (`claude_not_logged_in`, `codex_not_logged_in`). The
+provider's `env_key` or `auth` command, #32720), a start the node refused by code (`claude_not_logged_in`, `codex_not_logged_in`),
+or a native launcher's `model.run` RPC refused by the node with `model_run_logged_out` (#41475). Model configuration
+shows this confirmed state for API purposes on that computer and launcher. A successful later run clears the sign-in
+record. Neither result supersedes a newer check, and an error inferred from answer text never confirms sign-out. The
 check's time is kept with the records (`signed_out` in the stored book), never on the wire. A `not_logged_in` read off
 an error's words alone (a turn's or a start's "Not logged in · Please run /login", an older node's check) hides nothing
 and keeps no work off the channel until such a check confirms it, and a check that cannot tell (a timeout, a CLI too old

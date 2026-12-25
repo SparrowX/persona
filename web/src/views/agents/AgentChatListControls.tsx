@@ -20,6 +20,7 @@ import { awaitsReply, justFinished, sessionSource, sourceName, type AgentMutes }
 import { activityOf, backgroundWaiting, sessionPreview, sessionTitle, stateOf, tabLabel } from "../../lib/format";
 import { rowCards } from "../../lib/supervisor-held";
 import { ownRow } from "../../lib/folded-rows";
+import { useComposition } from "../../lib/ime";
 import { machineWithHub } from "../../lib/mesh";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { openPaletteWith } from "../../lib/palette";
@@ -62,6 +63,7 @@ export function AgentFilterChips({
   plan?: SearchPlan;
 }) {
   const [editingPlan, setEditingPlan] = useState(false);
+  const planIme = useComposition();
   const publicPlacements = usePublicUIPlacements();
   const formFactor = useMedia(PHONE) ? "compact" : "regular";
   const dirPlacements = useMemo(() => projectAgentsDirectory(publicPlacements, formFactor), [publicPlacements, formFactor]);
@@ -152,8 +154,10 @@ export function AgentFilterChips({
               aria-label={t("lib-agent-filter.search_plan")}
               value={filters.customPlanCode ?? plan.code}
               onChange={(e) => onChange({ ...filters, customPlanCode: e.target.value })}
-              onBlur={() => setEditingPlan(false)}
+              {...planIme.handlers}
+              onBlur={() => { planIme.onBlur(); setEditingPlan(false); }}
               onKeyDown={(e) => {
+                if (planIme.busy(e.nativeEvent)) return;
                 if (e.key === "Enter" || e.key === "Escape") setEditingPlan(false);
               }}
               className="min-w-0 flex-1 bg-transparent font-mono text-ink outline-none"

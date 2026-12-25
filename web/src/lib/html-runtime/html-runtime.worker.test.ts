@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 /** A worker of its own (a fresh module), started on `html`; resolves once it is ready or stopped. */
-async function start(html: string, opts?: { profile?: CardInfo["profile"]; bridge?: CardInfo["bridge"]; resources?: WorkerBundleResources }) {
+async function start(html: string, opts?: { profile?: CardInfo["profile"]; bridge?: CardInfo["bridge"]; resources?: WorkerBundleResources; dark?: boolean; vars?: CardInfo["vars"] }) {
   const got: FromWorker[] = [];
   const self: Self = { postMessage: (m) => got.push(m), fetch: () => "net", XMLHttpRequest: class {}, WebSocket: class {} };
   (globalThis as Record<string, unknown>).self = self;
@@ -36,7 +36,8 @@ async function start(html: string, opts?: { profile?: CardInfo["profile"]; bridg
       height: 200,
       dpr: 1,
       lang: "en",
-      dark: false,
+      dark: opts?.dark ?? false,
+      ...(opts?.vars ? { vars: opts.vars } : {}),
       ...(opts?.profile ? { profile: opts.profile } : {}),
       ...(opts?.bridge ? { bridge: opts.bridge } : {}),
     },
@@ -166,6 +167,31 @@ describe("the card's code in QuickJS", () => {
     // the worker's own network globals are gone once QuickJS is up
     expect(w.self.fetch).toBeUndefined();
     expect(w.self.XMLHttpRequest).toBeUndefined();
+  });
+
+  it("reads a script the theme's values as a browser would: the page's :root rules over the frame's, var() filled in", async () => {
+    const vars = { "--p-ink": "#f5f5f7", "--p-surface": "#161618", "--p-accent": "#3d9aff", "--p-chart-2": "#199e70" };
+    const page = `<style>:root{--foreground:var(--p-ink);--chart-1:var(--p-chart-1,var(--p-accent));--chart-2:var(--p-chart-2,var(--p-orange));--ring:var(--p-nowhere)}</style>
+      <style>/* :root{--foreground:red} */
+        html, .page { --gap: 4px }
+        .other { --foreground: green }
+        @media (prefers-color-scheme: dark) { :root { --own: var(--foreground) } .x { color: red } }
+        @media (prefers-color-scheme: light) { :root { --own: black } }
+      </style>
+      <div style="--row: var(--gap)"><p id="o" style="color: blue"></p></div>
+      <script>
+        const root = getComputedStyle(document.documentElement), p = getComputedStyle(document.getElementById("o"));
+        const names = ["--foreground", "--chart-1", "--chart-2", "--ring", "--own", "--p-surface", "--unknown"];
+        document.getElementById("o").textContent = [...names.map((n) => root.getPropertyValue(n) || "-"), p.getPropertyValue("--row"), p.getPropertyValue("--foreground"),
+          p.color, p.getPropertyValue("color"), getComputedStyle(null).getPropertyValue("--chart-1")].join("|");
+      </script>`;
+    const w = await start(page, { dark: true, vars });
+    expect(w.got.filter((m) => m.type === "error" || m.type === "stop")).toEqual([]);
+    expect(JSON.stringify(w.ops())).toContain('"#f5f5f7|#3d9aff|#199e70|-|#f5f5f7|#161618|-|4px|#f5f5f7|blue|blue|#3d9aff"');
+    // without a theme from the page (another card), a value it does not know is empty, as before
+    vi.resetModules();
+    const bare = await start(`<p id="o"></p><script>document.getElementById("o").textContent = "[" + getComputedStyle(document.body).getPropertyValue("--p-ink") + "]"</script>`);
+    expect(JSON.stringify(bare.ops())).toContain('"[]"');
   });
 
   it("is stopped when a turn runs too long, at load or in a handler", async () => {

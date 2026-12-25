@@ -463,6 +463,7 @@ func ownerAskEqual(a, b *assistantwire.OwnerAsk) bool {
 			ap.Mode != bp.Mode ||
 			ap.Source != bp.Source ||
 			ap.Reason != bp.Reason ||
+			ap.UnverifiedCause != bp.UnverifiedCause ||
 			ap.Workspace != bp.Workspace ||
 			ap.RoleLabel != bp.RoleLabel ||
 			!slices.Equal(ap.AllowedModes, bp.AllowedModes) {

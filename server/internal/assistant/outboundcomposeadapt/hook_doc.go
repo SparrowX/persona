@@ -58,7 +58,7 @@ func (c *Component) composeDocBriefViaHook(
 		Purpose:      hookDocPurpose(req),
 		Channel:      outboundhookwire.ChannelDocument,
 		Origin:       hookEnforceOrigin(req.origin),
-		Audience:     hookEnforceAudience(env.AudienceRegister()),
+		Audience:     hookEnforceAudience(outboundcompose.MergeAudienceRegister(env.AudienceRegister(), pack.AudienceRegister())),
 		PrivacyScope: hookPrivacyScope(scope),
 		// The document provider needs the real body to run its link/precheck
 		// analysis; Core re-validates and re-assembles afterward.

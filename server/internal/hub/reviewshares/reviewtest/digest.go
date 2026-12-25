@@ -246,7 +246,7 @@ func CheckEcho(t *testing.T, fixture Fixture, labelsFor func(string) map[string]
 func CheckByteBudget(t *testing.T, fixture Fixture, snapshot db.ReviewSnapshot, comment db.ReviewComment) {
 	mem := fixture.Store
 
-	// Long multibyte CJK comments + title that would exceed notifyPayloadMost if only clipped by runes.
+	// Long multibyte comments + title that would exceed notifyPayloadMost if only clipped by runes.
 	s1, _ := fixture.Create(t, map[string]any{
 		"title":     snapshot.Title,
 		"markdown":  snapshot.Markdown,

@@ -129,6 +129,8 @@ type Manifest struct {
 	ArchiveSources []string `json:"archive_sources,omitempty"`
 	// CLI: connector.Manifest.CLI.
 	CLI string `json:"cli,omitempty"`
+	// SendsAsUser: connector.Manifest.SendsAsUser.
+	SendsAsUser bool `json:"sends_as_user,omitempty"`
 }
 
 type (
@@ -209,6 +211,16 @@ type Init struct {
 	DataDir string
 	// Timezone is the user's time zone by name (initialize's hub.timezone; "" while the hub does not know it).
 	Timezone string
+	// HubURL and HubToken are the hub HTTP API coordinates delivered by initialize (or process env).
+	HubURL   string
+	HubToken string
+	// Hub is the process-protocol RPC handle for host callbacks such as sent.record.
+	Hub *ext.Hub
+}
+
+// SettingsChecker is an optional connector interface implemented to validate settings on settings.check.
+type SettingsChecker interface {
+	CheckSettings(config json.RawMessage) error
 }
 
 // BuildWith makes the connector once the hub has sent what the program is started with; secrets is the hub's store
@@ -229,7 +241,16 @@ func Program(id, version string, manifest json.RawMessage, build BuildWith) ext.
 		cid := id
 		s.cid.Store(&cid)
 	}
-	return ext.Program{ID: id, Version: version, Manifest: manifest, Init: s.initialize, Namespaces: map[string]ext.Handler{Namespace: s.handle}}
+	return ext.Program{
+		ID:       id,
+		Version:  version,
+		Manifest: manifest,
+		Init:     s.initialize,
+		Namespaces: map[string]ext.Handler{
+			Namespace:  s.handle,
+			"settings": s.handleSettings,
+		},
+	}
 }
 
 // MainWith serves build's connector on in / out until the hub closes them (the program then exits) or ctx ends. What
@@ -472,13 +493,53 @@ func (s *server) handle(ctx context.Context, method string, params json.RawMessa
 	return nil, ext.UnknownMethod(InPlugin(method))
 }
 
+// handleSettings answers the settings namespace (settings.check).
+func (s *server) handleSettings(_ context.Context, method string, params json.RawMessage) (any, error) {
+	if method != "check" {
+		return nil, ext.UnknownMethod("settings." + method)
+	}
+	var p wire.SettingsCheckParams
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	c := s.c
+	s.mu.Unlock()
+	if checker, ok := c.(SettingsChecker); ok {
+		if err := checker.CheckSettings(p.Config); err != nil {
+			return wire.SettingsCheckResult{Ok: false, Error: err.Error()}, nil
+		}
+	}
+	return wire.SettingsCheckResult{Ok: true}, nil
+}
+
 // initialize builds the connector (the SDK's Init: once, before any other call) and contributes it.
 func (s *server) initialize(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 	s.ctx, s.hub = ctx, hub
 	if ids := in.Active["connectors"]; len(ids) == 1 {
 		s.cid.Store(&ids[0])
 	}
-	m, err := s.init(Init{Config: in.InitializeParams.Config, Declared: in.Secrets, DataDir: in.Info().DataDir, Timezone: in.Hub.Timezone})
+	hubURL, hubToken := strings.TrimSpace(in.Hub.URL), strings.TrimSpace(in.Hub.Token)
+	if hubURL == "" || hubToken == "" {
+		env := ext.Env()
+		if hubURL == "" {
+			hubURL = strings.TrimSpace(env.HubURL)
+		}
+		if hubToken == "" {
+			hubToken = strings.TrimSpace(env.HubToken)
+		}
+	}
+	m, err := s.init(Init{
+		Config:   in.InitializeParams.Config,
+		Declared: in.Secrets,
+		DataDir:  in.Info().DataDir,
+		Timezone: in.Hub.Timezone,
+		HubURL:   hubURL,
+		HubToken: hubToken,
+		Hub:      hub,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -489,7 +550,7 @@ func (s *server) initialize(ctx context.Context, in *ext.Init, hub *ext.Hub) (ma
 func ItemOf(m Manifest) wire.ConnectorItem {
 	return wire.ConnectorItem{ID: m.ID, Name: m.Name, Capabilities: m.Capabilities, Hosts: m.Hosts, AgentTools: m.AgentTools,
 		Unlisted: m.Unlisted, ConfirmAlways: m.ConfirmAlways, PollSeconds: m.PollSeconds, Kinds: m.Kinds, KindDescriptions: m.KindDescriptions,
-		ArchiveSources: m.ArchiveSources, CLI: m.CLI}
+		ArchiveSources: m.ArchiveSources, CLI: m.CLI, SendsAsUser: m.SendsAsUser}
 }
 
 // init builds the connector the first time and starts its Run and Watch; a second init answers the same.
@@ -606,7 +667,7 @@ func ManifestOf(c connector.Connector) Manifest {
 	cm := c.Manifest()
 	m := Manifest{Protocol: Protocol, ID: c.ID(), Name: c.Name(), Capabilities: []string{}, Hosts: cm.Hosts, AgentTools: cm.AgentTools,
 		Unlisted: cm.Unlisted, ConfirmAlways: cm.ConfirmAlways, PollSeconds: int(cm.Poll / time.Second), Kinds: cm.Kinds,
-		KindDescriptions: cm.KindDescriptions, ArchiveSources: cm.ArchiveSources, CLI: cm.CLI}
+		KindDescriptions: cm.KindDescriptions, ArchiveSources: cm.ArchiveSources, CLI: cm.CLI, SendsAsUser: cm.SendsAsUser}
 	for _, cp := range cm.Capabilities {
 		m.Capabilities = append(m.Capabilities, string(cp))
 	}
@@ -617,7 +678,7 @@ func ManifestOf(c connector.Connector) Manifest {
 func (m Manifest) Of() connector.Manifest {
 	out := connector.Manifest{Hosts: m.Hosts, AgentTools: m.AgentTools, Unlisted: m.Unlisted, ConfirmAlways: m.ConfirmAlways,
 		Poll: time.Duration(m.PollSeconds) * time.Second, Kinds: m.Kinds, KindDescriptions: m.KindDescriptions, ArchiveSources: m.ArchiveSources,
-		CLI: m.CLI, Proxy: true}
+		CLI: m.CLI, SendsAsUser: m.SendsAsUser, Proxy: true}
 	for _, cp := range m.Capabilities {
 		out.Capabilities = append(out.Capabilities, connector.Capability(cp))
 	}

@@ -7,14 +7,14 @@ import (
 )
 
 func TestMinutes(t *testing.T) {
-	for window, minutes := range map[string]int{"daily": 1440, "30m": 30, "1w": 10080, "7d": 10080, "1.5h": 90, "90s": 0, "5 h": 0, "99999999999999999999h": 0} {
-		if got := Minutes(window, ""); got != minutes {
-			t.Errorf("%q = %d minutes, want %d", window, got, minutes)
+	for window, want := range map[string]int{"daily": 1440, "30m": 30, "1w": 10080, "7d": 10080, "1.5h": 90, "90s": 0, "5 h": 0, "99999999999999999999h": 0} {
+		if got := minutes(window, ""); got != want {
+			t.Errorf("%q = %d minutes, want %d", window, got, want)
 		}
 	}
-	for id, minutes := range map[string]int{"gemini-5h": 300, "five_hour": 300, "3p-weekly": 10080, "x-7d": 10080, "other": 0} {
-		if got := Minutes("", id); got != minutes {
-			t.Errorf("bucket %q = %d minutes, want %d", id, got, minutes)
+	for id, want := range map[string]int{"gemini-5h": 300, "five_hour": 300, "3p-weekly": 10080, "x-7d": 10080, "other": 0} {
+		if got := minutes("", id); got != want {
+			t.Errorf("bucket %q = %d minutes, want %d", id, got, want)
 		}
 	}
 }
@@ -22,7 +22,7 @@ func TestMinutes(t *testing.T) {
 // usageObjects are the candidates that decode as an object naming the usage command.
 func usageObjects(out string) []string {
 	var found []string
-	for c := range Candidates([]byte(out)) {
+	for c := range candidates([]byte(out)) {
 		var v struct{ Command *struct{ Name string } }
 		if json.Unmarshal(c, &v) == nil && v.Command != nil && v.Command.Name == "usage" {
 			found = append(found, string(c))

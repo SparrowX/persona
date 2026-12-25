@@ -52,4 +52,48 @@ func TestPlanThenStateHelpers(t *testing.T) {
 			t.Fatalf("ResolvedPlanAfterMode(readonly) = %q, want %q", got, proto.ModeDefault)
 		}
 	})
+
+	t.Run("enter_plan_state_and_decisions", func(t *testing.T) {
+		then, self, changed := EnterPlanState(proto.ModeBypass, "", "", false, false)
+		if !changed || !self || then != proto.ModeBypass {
+			t.Fatalf("EnterPlanState(bypass) = (%q, %v, %v), want (%q, true, true)", then, self, changed, proto.ModeBypass)
+		}
+		then, self, changed = EnterPlanState(proto.ModePlan, "", proto.ModePlan, false, false)
+		if changed || self || then != "" {
+			t.Fatalf("EnterPlanState(already plan) = (%q, %v, %v), want (\"\", false, false)", then, self, changed)
+		}
+		if got := PlanDenyMessage(proto.Resolution{ReceiptMessage: "custom"}); got != "custom" {
+			t.Fatalf("PlanDenyMessage(receipt) = %q", got)
+		}
+		if got := PlanDenyMessage(proto.Resolution{Feedback: "shrink scope"}); !containsAll(got, "打回了这个计划", "shrink scope") {
+			t.Fatalf("PlanDenyMessage(feedback) = %q", got)
+		}
+		var ix proto.Interaction
+		PrepareExitPlan([]byte(`{"plan":"Ship"}`), &ix, proto.ModeBypass, true)
+		if ix.Kind != proto.IxPlan || ix.Plan != "Ship" || ix.PlanThen != proto.ModeBypass || !ix.PlanSelfEntered {
+			t.Fatalf("PrepareExitPlan = %+v", ix)
+		}
+		dec := PlanAllowDecision([]byte(`{"plan":"p"}`), proto.ModeBypass)
+		if dec["behavior"] != "allow" || len(dec["updatedPermissions"].([]any)) != 1 {
+			t.Fatalf("PlanAllowDecision = %+v", dec)
+		}
+	})
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if len(s) == 0 || !stringsContains(s, sub) {
+			return false
+		}
+	}
+	return true
+}
+
+func stringsContains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return len(sub) == 0
 }

@@ -1146,7 +1146,10 @@ final class RecordingDayAudioSync {
             }
 
             let answer = try? JSONDecoder().decode(RecordingDayAudioPutAnswer.self, from: data)
-            if let until = answer?.audioUntil.flatMap({ RecordingDayAudioDeadline.parse($0) }) { latestUntil = until }
+            if let until = answer?.audioUntil.flatMap({ RecordingDayAudioDeadline.parse($0) }) {
+                latestUntil = until
+                await persistPartDeadline(id: id, partNumber: part.part, hubID: part.hubID, until: until)
+            }
             if let held = answer?.held {
                 latestHeldSpans = RecordingDayAudioDecoder.sampleSpans(fromHeldSeconds: held)
             } else {
@@ -1268,6 +1271,19 @@ final class RecordingDayAudioSync {
         case .badAudio, .retry:
             return .stop(.failed)
         }
+    }
+
+    /// Persists a hub-supplied staging deadline as soon as its `PUT` succeeds so cancellation, failure, or background
+    /// time expiry on a later batch never loses the part's priority on the next pass.
+    private func persistPartDeadline(id: UUID, partNumber: Int, hubID: UUID, until: Date) async {
+        let current = await store.record(id)?.parts
+            .first(where: { $0.part == partNumber && $0.hubID == hubID })?.audioUntil
+        guard current != until else { return }
+        await store.update(id) { record in
+            guard let i = record.parts.firstIndex(where: { $0.part == partNumber && $0.hubID == hubID }) else { return }
+            record.parts[i].audioUntil = until
+        }
+        _ = await store.flush(id)
     }
 
     private func markUploaded(id: UUID, partNumber: Int, hubID: UUID, seqs: [Int], startedAt: Date?,

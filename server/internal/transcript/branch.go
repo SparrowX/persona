@@ -45,10 +45,12 @@ import (
 // Clients hold items they were already sent. A branch is abandoned when the next message or system line is written (or
 // when the node itself rewound, File.Rewound), so the history token (Span.History) carries how many abandoned branches the file has:
 // it changes then, and a client that sees it change starts over (docs/protocol/protocol.md "Continuity of items"), as it does for a
-// file that was rewritten. The token is a function of the file, so it is the same across node restarts.
+// file that was rewritten. The token is a function of the file, so it is the same across node restarts, and for a big
+// file opened by its end once the file was read whole (branch_record.go).
 
 // treeLine is what parseLine saw of a line's place in the tree.
 type treeLine struct {
+	seq          int
 	uuid, parent string
 	sidechain    bool
 	assistant    bool // the line is the assistant's (a reply, a tool call): the message it grew from was answered
@@ -71,6 +73,7 @@ type treeLine struct {
 // visible-record replay; hasOutcome is false for a structural-only skipped tool result or compact summary.
 // round: it is a supervision message sent as a round of the background supervisor (prompts.IsSuperviseRound, #7315).
 type treeRec struct {
+	seq          int // the line's number in the file (0: Tail's, which does not know it)
 	uuid, parent string
 	prompt       bool
 	reply        bool
@@ -102,8 +105,12 @@ type branchTree struct {
 	last    map[string]string   // parent → the latest message of the user's hanging from it
 	hidden  map[string]bool     // lines on abandoned branches
 	roots   map[string]bool     // where each abandoned branch starts
-	manual  map[string]bool     // roots set by File.Rewound / RewoundAt: they survive a rebuild
-	up      map[string]string   // line → its parent
+	manual  map[string]bool     // roots set by File.Rewound / RewoundAt / RewoundFrom: they survive a rebuild
+	// cuts: manual root → the last line File.RewoundFrom left out with it (rewind_point.go); openTo is the line
+	// that ends the cut the lines being added are in, "" outside one.
+	cuts   map[string]string
+	openTo string
+	up     map[string]string // line → its parent
 	// marked: the lines under a manual root when it was set (the root too). Read again (a rebuild), they are the turn
 	// that was gone back over, not Claude going on from it: only a line not among them takes the root back. It survives
 	// a rebuild with manual.
@@ -164,6 +171,23 @@ func (t *branchTree) add(r treeRec) (drop bool, newly []string) {
 	}
 	if r.system {
 		t.systems[r.uuid] = true
+	}
+	// A cut is entered at its first line, once: a resume copies lines, and a copy of that line further on is no second cut. One
+	// whose last line was read before it (a copy again) is that first line and what grew from it.
+	if last, ok := t.cuts[r.uuid]; ok && t.manual[r.uuid] && t.openTo == "" && t.index[r.uuid] == len(t.recs)-1 {
+		if at, read := t.index[last]; !read || at == len(t.recs)-1 {
+			t.openTo = last
+		}
+	}
+	if t.openTo != "" { // read again (a rebuild): every line of a cut stays out, whatever it hangs from
+		if r.uuid == t.openTo {
+			t.openTo = ""
+		}
+		t.marked[r.uuid], t.hidden[r.uuid] = true, true
+		if t.manual[r.uuid] {
+			t.roots[r.uuid] = true
+		}
+		return true, nil
 	}
 	if t.hidden[r.uuid] {
 		return true, nil // a line repeated in the file (a resume copies lines)
@@ -333,6 +357,7 @@ func (t *branchTree) prepend(older []treeRec) []string {
 	was := t.hidden
 	recs := append(append([]treeRec(nil), older...), t.recs...)
 	*t = t.kept()
+	t.endCuts(recs)
 	for _, r := range recs {
 		t.add(r)
 	}
@@ -342,6 +367,8 @@ func (t *branchTree) prepend(older []treeRec) []string {
 			t.hideFrom(u)
 		}
 	}
+	t.openTo = ""
+	t.settleCuts()
 	var newly []string
 	for u := range t.hidden {
 		if !was[u] {
@@ -353,7 +380,7 @@ func (t *branchTree) prepend(older []treeRec) []string {
 
 // kept is a new tree with what survives a rebuild: the roots the node set, and the lines that were under them then.
 func (t *branchTree) kept() branchTree {
-	return branchTree{manual: t.manual, marked: t.marked, told: t.told}
+	return branchTree{manual: t.manual, marked: t.marked, told: t.told, cuts: t.cuts}
 }
 
 // keptCopy is kept with maps of its own, for a tree built away from this one's lock (cold_scan.go): building it
@@ -362,7 +389,7 @@ func (t *branchTree) keptCopy() branchTree {
 	if t == nil {
 		return branchTree{}
 	}
-	return branchTree{manual: maps.Clone(t.manual), marked: maps.Clone(t.marked), told: maps.Clone(t.told)}
+	return branchTree{manual: maps.Clone(t.manual), marked: maps.Clone(t.marked), told: maps.Clone(t.told), cuts: maps.Clone(t.cuts)}
 }
 
 // sameKept says t keeps what k kept: nothing set a root, marked a line or told of a withdrawn message since.
@@ -370,7 +397,7 @@ func (t *branchTree) sameKept(k branchTree) bool {
 	if t == nil {
 		return len(k.manual) == 0 && len(k.marked) == 0 && len(k.told) == 0
 	}
-	return maps.Equal(t.manual, k.manual) && maps.Equal(t.marked, k.marked) && maps.Equal(t.told, k.told)
+	return maps.Equal(t.manual, k.manual) && maps.Equal(t.marked, k.marked) && maps.Equal(t.told, k.told) && maps.Equal(t.cuts, k.cuts)
 }
 
 // subtree is a line and everything that grew from it, abandoned or not.
@@ -525,6 +552,7 @@ func (tl treeLine) rec(items []proto.Item) treeRec {
 		}
 	}
 	return treeRec{
+		seq:     tl.seq,
 		uuid:    tl.uuid,
 		parent:  tl.parent,
 		prompt:  prompt,
@@ -760,7 +788,7 @@ func (t *Tail) Settle(meta *Meta) bool {
 	meta.TurnOpen, meta.TurnClosed = replay.TurnOpen, replay.TurnClosed
 	meta.turnEndedAt, meta.turnEndSeq, meta.turnEndLine = replay.turnEndedAt, replay.turnEndSeq, replay.turnEndLine
 	meta.localTurn, meta.beforeLocal = replay.localTurn, replay.beforeLocal
-	meta.LastTurnWake, meta.ModelFallback = replay.LastTurnWake, replay.ModelFallback
+	meta.LastTurnWake, meta.ModelFallback, meta.QuietEnd = replay.LastTurnWake, replay.ModelFallback, replay.QuietEnd
 	meta.turnWorked, meta.turnProgress, meta.turnSucceeded = replay.turnWorked, replay.turnProgress, replay.turnSucceeded
 	meta.turnErrorCounted, meta.upstreamStreakReset = replay.turnErrorCounted, replay.upstreamStreakReset
 	meta.UpstreamErrorStreak, meta.upstreamErrorLines = replay.UpstreamErrorStreak, replay.upstreamErrorLines
@@ -934,7 +962,7 @@ func (f *File) RewoundLines() []string {
 	var out []string
 	seen := map[string]bool{}
 	for u := range f.tree.manual {
-		for _, v := range f.tree.subtree(u) {
+		for _, v := range f.tree.cutLines(u) {
 			if !seen[v] {
 				seen[v] = true
 				out = append(out, v)
@@ -950,8 +978,17 @@ func (f *File) branchToken() string {
 		return ""
 	}
 	token := ""
-	if len(f.tree.roots) > 0 {
-		token = fmt.Sprintf(".r%d", len(f.tree.roots))
+	roots := len(f.tree.roots)
+	if f.wasReset() {
+		roots++
+	}
+	for from := range f.tree.cuts {
+		if !f.tree.roots[from] {
+			roots++ // its lines are not read yet: the token does not move when they are
+		}
+	}
+	if roots > 0 {
+		token = fmt.Sprintf(".r%d", roots)
 	}
 	return token + f.tree.withdrawnToken()
 }
@@ -985,7 +1022,7 @@ func (f *File) BranchPoints() []proto.BranchPoint {
 			SupersededUUID: proto.LineUUID(superseded),
 			ReplacedItemID: proto.ItemID(replacedID),
 			Preview:        r.preview,
-			ItemCount:      len(f.tree.subtree(r.uuid)),
+			ItemCount:      len(f.tree.cutLines(r.uuid)),
 			Manual:         f.tree.manual[r.uuid],
 			CreatedAt:      r.ts.UTC(),
 		})
@@ -1057,7 +1094,7 @@ func (f *File) BranchSubtree(rootUUID string, foldWork bool) (items []proto.Item
 		f.mu.Unlock()
 		return nil, false, fmt.Errorf("branch %s not found", rootUUID)
 	}
-	want := setOf(f.tree.subtree(rootUUID))
+	want := setOf(f.tree.cutLines(rootUUID))
 	withdrawn := maps.Clone(f.tree.withdrawn)
 	path := f.Path
 	sidechain := f.meta.Sidechain
@@ -1125,6 +1162,17 @@ type RewindPlan struct {
 	nonUser       bool
 	found         bool
 	history       string
+	// Set by PlanRewindPoint only (rewind_point.go).
+	lastUUID string     // the last line cut
+	tail     []tailLine // every line cut
+	turns    int        // how many turns start in what is cut
+	// supervision and relayed count those of the turns a delivered message started: task supervision, and a message relayed
+	// from another conversation. They are not sent again.
+	supervision, relayed int
+	moved                bool // the cut starts earlier than the point asked for
+	midTurn              bool // it starts inside a turn, whose beginning stays
+	authored             bool // the point is one of the owner's own messages: prompt is its words
+	keepCut              bool // the file alone will not tell a later reader what was cut
 }
 
 func (p RewindPlan) TargetUUID() string   { return p.targetUUID }
@@ -1136,6 +1184,16 @@ func (p RewindPlan) BeforeCompact() bool  { return p.beforeCompact }
 func (p RewindPlan) NonUser() bool        { return p.nonUser }
 func (p RewindPlan) Found() bool          { return p.found }
 func (p RewindPlan) History() string      { return p.history }
+
+// Cut is the first and the last line a plan of PlanRewindPoint leaves out; keep says that has to be remembered, since a
+// later reader of the file alone would not leave out the same.
+func (p RewindPlan) Cut() (from, last string, keep bool) { return p.targetUUID, p.lastUUID, p.keepCut }
+
+// Moved says the cut starts earlier than the point asked for; MidTurn that it starts inside a turn whose beginning stays.
+func (p RewindPlan) Moved() bool    { return p.moved }
+func (p RewindPlan) MidTurn() bool  { return p.midTurn }
+func (p RewindPlan) Authored() bool { return p.authored }
+func (p RewindPlan) Turns() int     { return p.turns }
 
 // authoredUserLine reports whether items on one transcript line constitute an editable/rewindable authored user turn.
 func authoredUserLine(items []proto.Item) (raw string, authored bool, imageOnly bool) {
@@ -1225,7 +1283,7 @@ func (f *File) PlanRewind(targetItemID, prompt string, occurrence int, promptsAf
 		if plan.targetItemID == "" {
 			plan.targetItemID = g.firstID
 		}
-		if !authored {
+		if !authored || !ownersWords(g.items) {
 			plan.nonUser = true
 			return plan
 		}

@@ -468,6 +468,7 @@ describe("the loop", () => {
     act(() => stop.click());
     act(() => [...q("[data-bg-loop-confirm]")!.querySelectorAll("button")].find((b) => b.textContent === "停止循环")!.click());
     expect(stopLoop).toHaveBeenCalledTimes(1);
+    expect(stopLoop).toHaveBeenCalledWith(expect.stringContaining("ScheduleWakeup(stop: true)"));
     expect(q("[data-bg-loop-confirm]")).toBeNull();
     act(() => take());
   });

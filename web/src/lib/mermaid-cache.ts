@@ -3,8 +3,9 @@ import { version as mermaidVersion } from "mermaid/package.json";
 import { sha256Hex } from "./text-digest";
 
 const DB = "persona-mermaid";
-// Bump when the stored shape or Persona's Mermaid rendering options change.
-const SCHEMA_VERSION = 1;
+// Bump when the stored shape or Persona's Mermaid rendering options change, or when stored diagrams were drawn wrong.
+// 2: under Reduce Motion, version 1 could hold flowcharts laid out from wrong measurements.
+const SCHEMA_VERSION = 2;
 const STORE = "svg";
 const BY_LAST_USE = "byLastUse";
 const MAX_ENTRIES = 80;

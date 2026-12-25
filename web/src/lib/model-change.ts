@@ -203,8 +203,8 @@ export function markReplyModels(
   const out = lines.slice();
   const latestEngineStart = lines.findLastIndex((line) => line.kind === "segment" && line.seg.engineSwitch);
   let agent = latestEngineStart === -1 ? replyModelAgent : undefined;
-  const eras: { pick?: string; marked: boolean; agent?: string }[] = [{ marked: false, agent }];
-  const marks: { at: number; answered: string; turnModel?: string; switched?: string; era: number; fallback: boolean }[] = [];
+  const eras: { pick?: string; marked: boolean; agent?: string; retired?: boolean }[] = [{ marked: false, agent, retired: false }];
+  const marks: { at: number; answered: string; turnModel?: string; switched?: string; era: number; fallback: boolean; retired?: boolean }[] = [];
   let pending: string | undefined;
   let previous: string | undefined;
   let fallbackTo: string | undefined;
@@ -229,7 +229,7 @@ export function markReplyModels(
     if (line.kind !== "segment") return;
     if (line.seg.engineSwitch) {
       agent = (i === latestEngineStart ? replyModelAgent : undefined) ?? line.seg.engineSwitch.to;
-      eras.push({ marked: false, agent });
+      eras.push({ marked: false, agent, retired: false });
       pending = undefined;
       previous = undefined;
       fallbackTo = undefined;
@@ -238,17 +238,24 @@ export function markReplyModels(
     const answered = item?.model;
     latestAnswered = Boolean(answered);
     if (answered) {
+      const itemRetired = Boolean(item?.retired_segment);
       let to: string | undefined;
       if (pending !== undefined) {
         to = pending || undefined;
-        eras.push({ pick: to, marked: true, agent });
+        eras.push({ pick: to, marked: true, agent, retired: itemRetired });
         pending = undefined;
+      } else if (eras.at(-1)?.retired !== itemRetired) {
+        // The answer comes from a different logical segment than the previous era: a switch retired its predecessor
+        // (#41644). Never carry the new segment's live pick or an old fallback across that boundary.
+        eras.push({ marked: false, agent, retired: itemRetired });
+        previous = undefined;
+        fallbackTo = undefined;
       } else if (previous && !sameModelId(previous, answered) && modelIdentity(previous).canonical !== modelIdentity(answered).canonical &&
           !orchestratorSelection(agent, eras.at(-1)?.pick)) {
-        eras.push({ marked: false, agent });
+        eras.push({ marked: false, agent, retired: itemRetired });
       }
       if (fallbackTo && !sameModelId(fallbackTo, answered)) fallbackTo = undefined;
-      marks.push({ at: i, answered, turnModel: item?.turn_model, switched: to, era: eras.length - 1, fallback: Boolean(fallbackTo) });
+      marks.push({ at: i, answered, turnModel: item?.turn_model, switched: to, era: eras.length - 1, fallback: Boolean(fallbackTo), retired: Boolean(item?.retired_segment) });
       previous = answered;
     }
     // a switch inside the exchange's own work applies from the next one
@@ -261,8 +268,13 @@ export function markReplyModels(
     }
   });
   const last = eras[eras.length - 1];
-  const currentReply = latestAnswered && pending === undefined;
-  const latest = currentReply && !stale ? marks.at(-1) : undefined;
+  const lastAnswer = marks.at(-1);
+  // A logical/engine switch opens a new active segment before it has a reply; the predecessor's items carry
+  // retired_segment. The new segment's asked model then describes no visible reply, so it must not be attached to the
+  // retired era's historical replies (#41644).
+  const activeSegmentAnswered = Boolean(lastAnswer && !lastAnswer.retired);
+  const currentReply = latestAnswered && pending === undefined && activeSegmentAnswered;
+  const latest = currentReply && !stale ? lastAnswer : undefined;
   const currentFallback = latest && activeModelFallback?.subtype === "model_refusal_fallback" &&
     activeModelFallback.fallback_model && sameModelId(activeModelFallback.fallback_model, latest.answered)
     ? activeModelFallback : undefined;

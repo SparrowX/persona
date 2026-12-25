@@ -39,7 +39,8 @@ const KINDS: [FileKind, string[]][] = [
     ...["mod", "sol", "nix", "csproj", "sln", "xcconfig", "pbxproj"],
   ]],
 ];
-const BY_EXT = new Map(KINDS.flatMap(([kind, exts]) => exts.map((ext) => [ext, kind] as const)));
+/** Every extension the table knows; the test holds them to the list the iPhone reads too. */
+export const BY_EXT = new Map(KINDS.flatMap(([kind, exts]) => exts.map((ext) => [ext, kind] as const)));
 
 /** The kind of a file by its name. A plain file is never wrong, so it is what an unknown extension gets, and `.key`, which
  *  is a Keynote deck or a private key. */

@@ -232,7 +232,7 @@ final class LarkAgentModelConfigurationTests: XCTestCase {
         let app = launch(scheme: scheme, entry: ["-openModelConfiguration", "YES", "-openModelPurpose", "inbox.agent"])
         let picker = app.buttons["model-config-permission"].firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 10), "no Inbox permission control")
-        XCTAssertTrue(picker.label.contains("默认权限"), "an unset AI twin must not inherit Agents Full access: \(picker.label)")
+        XCTAssertTrue(picker.label.contains("逐项确认"), "an unset AI twin must not inherit Agents Full access: \(picker.label)")
         picker.tapCenter()
         XCTAssertFalse(app.buttons["计划模式"].exists, "Plan rejects the MCP calls the Inbox needs")
         let full = app.buttons["完全访问"].firstMatch

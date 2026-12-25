@@ -3,11 +3,15 @@ package supervisequeue
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
+
+// ErrFindingsRequireOptIn is returned when a non-empty findings list is sent on an ordinary writable task.
+var ErrFindingsRequireOptIn = errors.New(`report_to_supervisor findings require a task started with multi_issue_report: true (or a read-only task); omit "findings" on ordinary writable tasks and put those details in "text" and "evidence" (example: {"kind":"done","text":"...","evidence":["..."]})`)
 
 // workerReportTime accepts an empty string only at worker-report admission.
 type workerReportTime struct{ time.Time }
@@ -20,10 +24,11 @@ func (t *workerReportTime) UnmarshalJSON(raw []byte) error {
 	return t.Time.UnmarshalJSON(raw)
 }
 
-// DecodeWorkerReport treats recognized client placeholders as omitted arguments.
+// DecodeWorkerReport treats recognized client placeholders as omitted arguments and normalizes
+// unambiguous formatting variants (enum casing and surrounding whitespace).
 func DecodeWorkerReport(raw json.RawMessage) (assistantwire.WorkerReportArgs, error) {
 	var a assistantwire.WorkerReportArgs
-	// Shadow only the two typed deadlines; keep shared wire codecs strict.
+	// Shadow only the admission-normalized fields; keep shared wire codecs strict.
 	input := struct {
 		*assistantwire.WorkerReportArgs
 		ReportedAt workerReportTime `json:"reported_at"`
@@ -35,12 +40,27 @@ func DecodeWorkerReport(raw json.RawMessage) (assistantwire.WorkerReportArgs, er
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return assistantwire.WorkerReportArgs{}, err
 	}
+	a.Kind = strings.ToLower(strings.TrimSpace(a.Kind))
+	a.Verdict = strings.ToLower(strings.TrimSpace(a.Verdict))
 	a.ReportedAt = input.ReportedAt.Time
-	if a.Phase != nil && *a.Phase == "" {
-		a.Phase = nil
+	if a.Phase != nil {
+		norm := assistantwire.TaskPhase(strings.ToLower(strings.TrimSpace(string(*a.Phase))))
+		if norm == "" {
+			a.Phase = nil
+		} else {
+			*a.Phase = norm
+		}
+	}
+	for i := range a.Criteria {
+		a.Criteria[i].State = assistantwire.CriterionReportState(strings.ToLower(strings.TrimSpace(string(a.Criteria[i].State))))
+		for j := range a.Criteria[i].Artifacts {
+			a.Criteria[i].Artifacts[j].Kind = assistantwire.CriterionArtifactKind(strings.ToLower(strings.TrimSpace(string(a.Criteria[i].Artifacts[j].Kind))))
+		}
 	}
 	var padded bool
 	if w := input.Wait; w != nil {
+		w.TaskWaitState.WaitingOn = assistantwire.WaitKind(strings.ToLower(strings.TrimSpace(string(w.WaitingOn))))
+		w.TaskWaitState.Target.Kind = assistantwire.WaitTargetKind(strings.ToLower(strings.TrimSpace(string(w.TaskWaitState.Target.Kind))))
 		w.TaskWaitState.Until = w.Until.Time
 		if (a.Phase == nil || *a.Phase != assistantwire.TaskPhaseWaiting) &&
 			(w.WaitingOn == "" || w.WaitingOn.Valid()) && (w.Target.Kind == "" || w.Target.Kind.Valid()) &&
@@ -63,15 +83,45 @@ func DecodeWorkerReport(raw json.RawMessage) (assistantwire.WorkerReportArgs, er
 	return a, nil
 }
 
+// ValidateReportKind checks the normalized report kind and returns an actionable error when invalid.
+func ValidateReportKind(kind string) error {
+	switch kind {
+	case "progress", "question", "blocked", "done":
+		return nil
+	case "":
+		return fmt.Errorf(`kind must be progress, question, blocked or done; required fields: "kind" and "text"; example: %s`, reportMinimalExample)
+	default:
+		return fmt.Errorf(`kind must be progress, question, blocked or done (got %q); example: %s`, kind, reportMinimalExample)
+	}
+}
+
+// ValidateReportText trims the report body and returns an actionable error when empty.
+func ValidateReportText(raw string) (string, error) {
+	full := strings.TrimSpace(raw)
+	if full == "" {
+		return "", fmt.Errorf(`text is empty; required fields: "kind" and non-empty "text"; example: %s`, reportMinimalExample)
+	}
+	return full, nil
+}
+
 // AdmitReportFindings checks findings after the caller has resolved the effective report kind.
 func AdmitReportFindings(a *assistantwire.WorkerReportArgs) error {
 	if a.Findings == nil || a.Handoff == nil && (a.Kind == "done" || a.Kind == "blocked") {
 		return nil
 	}
 	if len(*a.Findings) != 0 {
-		return errors.New("investigation findings are for the task’s done or blocked report")
+		return errors.New(`investigation findings are for the task's done or blocked report (not progress, question, or handoff_receipt); omit "findings" here or report them with kind "done" or "blocked"`)
 	}
 	a.Findings = nil
+	return nil
+}
+
+// AdmitInvestigationOptIn validates non-empty findings against stage readonly status and investigation opt-in.
+// Readonly stages auto-initialize Supervision.Investigation during recordInvestigationFindings.
+func AdmitInvestigationOptIn(a assistantwire.WorkerReportArgs, readonly, hasInvestigation bool) error {
+	if a.Findings != nil && len(*a.Findings) > 0 && !readonly && !hasInvestigation {
+		return ErrFindingsRequireOptIn
+	}
 	return nil
 }
 

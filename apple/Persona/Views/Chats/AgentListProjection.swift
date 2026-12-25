@@ -368,7 +368,7 @@ nonisolated struct AgentListProjection: Sendable {
             guard input.settings.runningTerminalOnly else { return true }
             return session.source == .terminal && session.state != .offline && session.state != .unknown &&
                 session.status != .offline && online.contains(session.machineRef)
-        }
+        }.filter { $0.hiddenInAgents != true }
         return ChildSessions.fold(SideFold.fold(visible, groups: input.settings.sideFold).listed, asks: input.asks)
     }
 
@@ -535,7 +535,7 @@ nonisolated struct AgentListProjection: Sendable {
             // not find it by its name or path (#7443).
             let scoped = settings.searchScope != .all && (!settings.query.isEmpty || settings.searchScope == .errors)
             let known = forest.roots.filter { !$0.assistant && $0.archived != true &&
-                ($0.hiddenByDirectory != true || settings.listQuery.includeHidden) }
+                ($0.hiddenByDirectory != true || settings.listQuery.includeHidden) }.filter { $0.hiddenInAgents != true }
             result.tree = RepoTree.build(result.unpinned.filter { $0.archived != true && ($0.state.isLive || inPinnedWorkspace($0)) }, machines: input.machines.map(\.ref),
                                          workspaces: catalog, includeEmpty: settings.filter == .all && !scoped,
                                          showEmptyWorkspaces: settings.showEmptyWorkspaces, search: scoped ? "" : settings.query,

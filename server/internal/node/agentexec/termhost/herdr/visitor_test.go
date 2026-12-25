@@ -55,6 +55,9 @@ func (stubVisitorBuildDeps) WorkAgent(string) (string, string, bool)            
 func (stubVisitorBuildDeps) WorkAgentCommand(string, string, string, string, string) string {
 	return ""
 }
+func (stubVisitorBuildDeps) VisitorCommand(_, command, _ string, _ func(string) string) string {
+	return command
+}
 func (stubVisitorBuildDeps) WorkAgentResume(string, string, string) string       { return "" }
 func (stubVisitorBuildDeps) AgyPaneLauncherQ(string, func(string) string) string { return "" }
 func (stubVisitorBuildDeps) AgyRuntimeModelEffort(string, string, string) (string, string) {

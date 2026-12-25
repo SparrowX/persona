@@ -2,11 +2,22 @@ package kb
 
 import "context"
 
+// entryCountsYieldEvery is how many chats EntryCountsWithYield scans between cooperative yields. Each chat is one
+// stamp-validated facts lookup, so this keeps cancellation and background-pressure waits prompt without yielding
+// once per chat.
+const entryCountsYieldEvery = 256
+
 // EntryCounts is len(List(kind, "")) for every kind the knowledge-base overview counts, without building, copying or
 // ranking the entries: chats through the scalar facts index (one stat each), people and projects through the entry
 // index, documents, meetings and events through the item metadata cache with List's own filters (titled, and a
 // meeting folded into its recording's once). Topics and recordings keep List's path; they are few.
 func (e *Engine) EntryCounts(ctx context.Context) (map[string]int, error) {
+	return e.EntryCountsWithYield(ctx, nil)
+}
+
+// EntryCountsWithYield is EntryCounts with a cooperative wait every 256 chats. The background stats snapshot passes
+// a yield function that gives way to foreground searches and host pressure; ordinary callers pass nil.
+func (e *Engine) EntryCountsWithYield(ctx context.Context, waitYield func(context.Context) error) (map[string]int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -22,9 +33,14 @@ func (e *Engine) EntryCounts(ctx context.Context) (map[string]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, id := range ids {
+	for i, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if i > 0 && i%entryCountsYieldEvery == 0 && waitYield != nil {
+			if err := waitYield(ctx); err != nil {
+				return nil, err
+			}
 		}
 		if _, ok := e.Store.chatFacts(id); ok {
 			out[KindChat]++

@@ -54,7 +54,7 @@ func (s *Service) ownerBackendPlan(ctx context.Context, id string, in backendSta
 			return nil, err
 		}
 		callerPermission := "" // this entry point has no permission field: the caller named none
-		task := PlanTask{Title: todo.Title, Prompt: firstNonEmpty(strings.TrimSpace(in.Prompt), todo.Notes, todo.Title), Machine: named.Source.MachineID, Launcher: in.Launcher,
+		task := PlanTask{Title: todo.Title, Prompt: firstNonEmpty(strings.TrimSpace(in.Prompt), todo.Notes, todo.Title), Machine: named.Source.MachineID, Launcher: in.Launcher, BoundaryConstraints: s.todoBoundaryConstraints(id, nil),
 			CallerPermission: &callerPermission, ReuseTodo: id, BackendStartDigest: digest, Workspace: &TaskWorkspace{Mode: workspaceBackend, Backend: &BackendWorkspaceSelection{OperationID: in.OperationID, Host: in.Host}}}
 		if err = s.resolveBackendTask(ctx, &task); err != nil {
 			return nil, err
@@ -192,7 +192,7 @@ func (s *Service) buildProposedPlanTask(ctx, checkCtx context.Context, convMachi
 	emptyPerm := ""
 	task := PlanTask{
 		Title: firstNonEmpty(req.Title, todo.Title), Prompt: firstNonEmpty(req.Prompt, todo.Notes, todo.Title), Context: req.Context, Goal: clip(oneLine(req.Goal), 300),
-		DoneWhen: cleanDoneWhen(req.DoneWhen), OutOfBounds: cleanDoneWhen(req.OutOfBounds), ExpectMinutes: req.ExpectMinutes, Cwd: req.Cwd, Machine: req.Machine, MachinePolicy: req.MachinePolicy,
+		DoneWhen: cleanDoneWhen(req.DoneWhen), OutOfBounds: cleanDoneWhen(req.OutOfBounds), BoundaryConstraints: req.BoundaryConstraints.Clone(), ExpectMinutes: req.ExpectMinutes, Cwd: req.Cwd, Machine: req.Machine, MachinePolicy: req.MachinePolicy,
 		PlacementConstraints: req.PlacementConstraints, Pool: req.Pool, Tier: req.Tier, Launcher: req.Launcher, Runtime: req.Runtime, Channel: req.Channel, Model: req.Model, Effort: req.Effort,
 		Speed: req.Speed, Host: req.Host, Readonly: req.Readonly, OwnerStep: req.OwnerStep, Role: "worker", ReuseTodo: string(req.TodoID), ReservedTodoID: string(req.TodoID), Origin: req.Origin,
 		ProposalDigest: req.Digest, CallerPermission: &emptyPerm,
@@ -255,6 +255,9 @@ func (s *Service) resolveProposedTaskMachine(ctx context.Context, conv string, t
 	fitMachine, fitOK := s.machineByName(ctx, task.Machine)
 	if fitOK && assistantWorkspace(fitMachine, task.Cwd) {
 		return i18n.Err("rpc-errors.agent_assistant_workspace")
+	}
+	if err := s.requireNodeBoundary(fitMachine, task.BoundaryConstraints); fitOK && err != nil {
+		return err
 	}
 	if err := s.preflightPlacementMachineVerdict(ctx, task, task.Machine, true); err != nil {
 		return err

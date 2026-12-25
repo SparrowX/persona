@@ -152,9 +152,9 @@ func ActiveAppConfig(dirs []string) (cfg AppConfig, fingerprint string, ok bool)
 	return cfg, fingerprint, ok
 }
 
-// StaticProfileModels maps the profile's configured inferenceModels to the
+// staticProfileModels maps the profile's configured inferenceModels to the
 // launcher model catalog when the gateway is unreachable.
-func StaticProfileModels(cfg AppConfig) []proto.AgentModel {
+func staticProfileModels(cfg AppConfig) []proto.AgentModel {
 	out := make([]proto.AgentModel, 0, len(cfg.models))
 	seen := map[string]bool{}
 	for _, m := range cfg.models {
@@ -191,11 +191,11 @@ type gatewayModelsBody struct {
 	} `json:"data"`
 }
 
-// MapGatewayModels maps a /v1/models response, its first JSON value read from r, against the active profile:
+// mapGatewayModels maps a /v1/models response, its first JSON value read from r, against the active profile:
 // it filters to configured ids when the profile lists models, applies labels
 // and reasoning levels, and marks the opus family default (or the first row).
 // It returns nil when the body is unreadable or yields no usable model.
-func MapGatewayModels(r io.Reader, cfg AppConfig) []proto.AgentModel {
+func mapGatewayModels(r io.Reader, cfg AppConfig) []proto.AgentModel {
 	var decoded gatewayModelsBody
 	if err := json.NewDecoder(r).Decode(&decoded); err != nil {
 		return nil

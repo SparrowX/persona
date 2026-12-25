@@ -56,3 +56,24 @@ func TestAskTextShowsBodyAndAnswersByQuestion(t *testing.T) {
 		t.Fatalf("channel reply did not resolve the question by its headline: %+v", answer)
 	}
 }
+
+// A card Orca alone takes the answer to is told in a channel to read: what it asks with its choices, and where to
+// answer it, never how to reply.
+func TestAskTextOfACardToRead(t *testing.T) {
+	where := i18n.T(i18n.En, "card-answer_in.orca")
+	for _, tc := range []struct {
+		ix   proto.Interaction
+		want string
+	}{
+		{proto.Interaction{Kind: proto.IxQuestion, Questions: []proto.Question{{Question: "Which branch?",
+			Options: []proto.QuestionOption{{Label: "main", Description: "the default"}, {Label: "release"}}}}}, "Which branch?\n• main — the default\n• release"},
+		{proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Summary: "rm -rf build"}, "Bash\nrm -rf build"},
+		{proto.Interaction{Kind: proto.IxPlan, Plan: "1. Read it"}, "1. Read it"},
+	} {
+		tc.ix.TerminalOnly, tc.ix.AnswerIn = true, proto.AnswerAppOrca
+		text, answerable := AskText(i18n.En, tc.ix, NewAsk("examplechat", tc.ix, time.Now()))
+		if answerable || text != tc.want+"\n\n"+where {
+			t.Errorf("%s: %v %q, want %q and where to answer", tc.ix.Kind, answerable, text, tc.want)
+		}
+	}
+}

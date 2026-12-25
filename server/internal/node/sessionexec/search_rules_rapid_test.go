@@ -48,7 +48,7 @@ func TestRapidSearchFilterInvariants(t *testing.T) {
 		project := rapid.SampledFrom([]string{"", "work", "WORK", "zzz", "/work/ab"}).Draw(rt, "project")
 		since := now.Add(-time.Duration(rapid.IntRange(0, 10000).Draw(rt, "sinceAge")) * time.Second)
 
-		got := CandidateMatchesFilters(c, project, harnessFilter, since)
+		got := candidateMatchesFilters(c, project, harnessFilter, since)
 		want := true
 		if harnessFilter != "" && c.Harness != harnessFilter {
 			want = false
@@ -75,7 +75,7 @@ func TestRapidCandidateSortNewestFirst(t *testing.T) {
 		for i := range cs {
 			cs[i] = SearchCandidate{ID: rapid.StringMatching(`[a-z0-9-]{4}`).Draw(rt, "id"), Mtime: base.Add(time.Duration(rapid.IntRange(0, 1000).Draw(rt, "m")) * time.Second)}
 		}
-		SortCandidatesNewestFirst(cs)
+		sortCandidatesNewestFirst(cs)
 		for i := 1; i < len(cs); i++ {
 			if cs[i-1].Mtime.Before(cs[i].Mtime) {
 				rt.Fatalf("not newest-first at %d: %s before %s", i, cs[i-1].Mtime, cs[i].Mtime)
@@ -100,7 +100,7 @@ func TestRapidScanTruncationAndOrder(t *testing.T) {
 		for i := range cands {
 			id := "sess-" + string(rune('a'+i/26)) + string(rune('a'+i%26))
 			cands[i] = SearchCandidate{ID: id, Harness: "claude", Mtime: base.Add(-time.Duration(i) * time.Second)}
-			bytes[id] = rapid.SampledFrom([]int{0, 1, 10, 100, SearchResultCap + 1}).Draw(rt, "bytes")
+			bytes[id] = rapid.SampledFrom([]int{0, 1, 10, 100, searchResultCap + 1}).Draw(rt, "bytes")
 		}
 		src := &rapidSearchSource{cands: cands, hitByID: bytes}
 		reply := Scan(context.Background(), src, []string{"w"}, devicewire.SessionsSearchParams{}, limit)
@@ -120,8 +120,8 @@ func TestRapidScanTruncationAndOrder(t *testing.T) {
 		for _, s := range reply.Sessions {
 			used += bytes[string(s.SessionID)]
 		}
-		if used > SearchResultCap {
-			rt.Fatalf("snippets total %d over cap %d", used, SearchResultCap)
+		if used > searchResultCap {
+			rt.Fatalf("snippets total %d over cap %d", used, searchResultCap)
 		}
 		if reply.Backend != "scan" {
 			rt.Fatalf("backend = %q, want scan", reply.Backend)

@@ -45,7 +45,7 @@ private struct WatchBook {
 /// decided off the main actor as the watch's notification delegate needs them.
 struct AllDayAlertPolicyTests {
     private static let pausing: [RecordingDayHalt] = [.interrupted, .resumeFailed, .microphoneChanged]
-    private static let stopping: [RecordingDayHalt] = [.audioReset, .lowBattery, .lowStorage, .writeFailed, .crashed]
+    private static let stopping: [RecordingDayHalt] = [.audioReset, .lowBattery, .lowStorage, .writeFailed, .crashed, .moduleOff]
     private static let running: [AllDaySnapshot.State] = [.recording, .paused, .interrupted]
 
     // MARK: - Access: the consent is the iPhone's

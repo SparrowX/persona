@@ -3,6 +3,50 @@
 
 import Foundation
 
+/// Why a row of the preview whose reason is unverified could not be verified, so its card can say what to do:
+/// agent_unknown, its computer, launcher and workspace resolved but nothing proves which agent the launcher runs;
+/// computer_offline, its computer is not connected; target_unresolved, its computer, folder, launcher or role steps
+/// could not be settled before the start. Closed: a client decodes a value a newer hub sends as unknown and shows its
+/// generic sentence.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum PlanUnverifiedCause: Codable, Hashable, Sendable {
+    case agentUnknown
+    case computerOffline
+    case targetUnresolved
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [PlanUnverifiedCause] = [.agentUnknown, .computerOffline, .targetUnresolved]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "agent_unknown": self = .agentUnknown
+        case "computer_offline": self = .computerOffline
+        case "target_unresolved": self = .targetUnresolved
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .agentUnknown: "agent_unknown"
+        case .computerOffline: "computer_offline"
+        case .targetUnresolved: "target_unresolved"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
 /// The server's proposed start permissions for one task in a plan, before any task, worktree, or session is created.
 /// A non-empty reason means this item cannot launch as requested.
 public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
@@ -15,12 +59,8 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
     public var source: String
     /// Blocking or advisory reason code when the task cannot start as requested; omitted when ready.
     public var reason: String?
-    /// Why a row whose reason is unverified could not be verified, so the card can say what to do: agent_unknown (its
-    /// computer, launcher and workspace resolved but nothing proves which agent the launcher runs), computer_offline
-    /// (its computer is not connected), target_unresolved (its computer, folder, launcher or role steps could not be
-    /// settled before the start). Omitted for any other reason; a client shows its generic sentence for a value it
-    /// does not know.
-    public var unverifiedCause: String?
+    /// Why a row whose reason is unverified could not be verified; omitted for any other reason.
+    public var unverifiedCause: PlanUnverifiedCause?
     /// True when reason is unverified only because nothing proves what agent the resolved launcher runs (a shell
     /// wrapper of Claude Code, say) while its computer, launcher, agent, host and workspace resolved: the owner may
     /// then start this task at its requested mode by confirming it explicitly (permission-start confirm_unverified).
@@ -47,7 +87,7 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
     /// Resolved model identifier, when present.
     public var model: String?
 
-    public init(requested: String = "", effective: String = "", source: String = "", reason: String? = nil, unverifiedCause: String? = nil, ownerConfirmable: Bool? = nil, revision: String = "", allowedModes: [String] = [], machine: String = "", roleId: String? = nil, role: String? = nil, workspace: String = "", launcher: String = "", host: String? = nil, agent: String = "", model: String? = nil) {
+    public init(requested: String = "", effective: String = "", source: String = "", reason: String? = nil, unverifiedCause: PlanUnverifiedCause? = nil, ownerConfirmable: Bool? = nil, revision: String = "", allowedModes: [String] = [], machine: String = "", roleId: String? = nil, role: String? = nil, workspace: String = "", launcher: String = "", host: String? = nil, agent: String = "", model: String? = nil) {
         self.requested = requested
         self.effective = effective
         self.source = source
@@ -91,7 +131,7 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
         self.effective = (try? c.decodeIfPresent(String.self, forKey: .effective)) ?? ""
         self.source = (try? c.decodeIfPresent(String.self, forKey: .source)) ?? ""
         self.reason = try? c.decodeIfPresent(String.self, forKey: .reason)
-        self.unverifiedCause = try? c.decodeIfPresent(String.self, forKey: .unverifiedCause)
+        self.unverifiedCause = try? c.decodeIfPresent(PlanUnverifiedCause.self, forKey: .unverifiedCause)
         self.ownerConfirmable = try? c.decodeIfPresent(Bool.self, forKey: .ownerConfirmable)
         self.revision = (try? c.decodeIfPresent(String.self, forKey: .revision)) ?? ""
         self.allowedModes = (try? c.decodeIfPresent([String].self, forKey: .allowedModes)) ?? []

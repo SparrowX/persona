@@ -86,6 +86,8 @@ type Facts struct {
 	ExternalRun *assistantwire.TodoExternalRun `json:"external_run,omitempty"`
 	// StateRevision is the monotonic server-owned revision advanced on every committed edit or lifecycle transition (#39867).
 	StateRevision int64 `json:"state_revision,omitempty"`
+	// Check is the latest automatic completion judgment the row carries (its check); nil until one is kept.
+	Check *assistantwire.TaskCheck `json:"check,omitempty"`
 	// Ask is the to-do's own open ask, DecisionReview its decision round and whether the owner chose Don't handle on it.
 	Ask                *Ask            `json:"ask,omitempty"`
 	DecisionReview     *DecisionReview `json:"decision_review,omitempty"`
@@ -251,9 +253,10 @@ type Review struct {
 	Recommend string    `json:"recommend,omitempty"`
 }
 
-// Progress is the moment of the task's Agent's latest report.
+// Progress is the moment of the task's Agent's latest report and its kind (progress, question, blocked, done).
 type Progress struct {
-	At time.Time `json:"at"`
+	Kind string    `json:"kind,omitempty"`
+	At   time.Time `json:"at"`
 }
 
 // Delivery is how far the finished work went out (live: deployed) and when that was judged.
@@ -304,6 +307,12 @@ const (
 	outcomeDone   = "done"
 	outcomeCannot = "cannot"
 	outcomeDecide = "decide"
+
+	// The manager's completion-check verdicts and report kinds read by the canonical placement.
+	checkVerdictDone    = "done"
+	checkVerdictWaiting = "waiting"
+	checkVerdictUnsure  = "unsure"
+	progressKindDone    = "done"
 	// deliveryBlocked: the ask's recorded answer was refused before anything was typed (#25490).
 	deliveryBlocked = "blocked"
 	defaultTaken    = "taken"

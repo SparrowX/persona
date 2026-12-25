@@ -10,10 +10,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// afterUseClock fixes agyUsageNow at a time the test moves.
+// afterUseClock fixes a node's usage clock at a time the test moves.
 type afterUseClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -31,12 +32,9 @@ func (c *afterUseClock) set(t time.Time) {
 	c.now = t
 }
 
-func useAfterUseClock(t *testing.T, start time.Time) *afterUseClock {
-	t.Helper()
+func useAfterUseClock(n *Node, start time.Time) *afterUseClock {
 	clock := &afterUseClock{now: start}
-	old := agyUsageNow
-	agyUsageNow = clock.get
-	t.Cleanup(func() { agyUsageNow = old })
+	n.usageWin.now = clock.get
 	return clock
 }
 
@@ -48,11 +46,9 @@ type afterUseProbe struct {
 	read  chan string
 }
 
-func useAfterUseProbe(t *testing.T) *afterUseProbe {
-	t.Helper()
+func useAfterUseProbe(n *Node) *afterUseProbe {
 	p := &afterUseProbe{used: 40, read: make(chan string, 16)}
-	old := agyAfterUseProbe
-	agyAfterUseProbe = func(_ *Node, _ context.Context, target agyUsageLauncher) proto.UsageNodeAccount {
+	n.usageWin.agyAfterUseProbe = func(_ context.Context, target agyUsageLauncher) proto.UsageNodeAccount {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.reads = append(p.reads, target.profileID)
@@ -64,7 +60,6 @@ func useAfterUseProbe(t *testing.T) *afterUseProbe {
 		return proto.UsageNodeAccount{UsageAccount: proto.UsageAccount{Provider: "antigravity", Name: "Antigravity", SampledAt: time.Now(),
 			Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: p.used, ResetsAt: &reset}}}}
 	}
-	t.Cleanup(func() { agyAfterUseProbe = old })
 	return p
 }
 
@@ -82,10 +77,10 @@ func (p *afterUseProbe) answer(used float64) {
 
 func TestAgyAfterUseQueuesEachProfileOnce(t *testing.T) {
 	start := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
-	clock := useAfterUseClock(t, start)
 	n := &Node{home: t.TempDir(), dir: t.TempDir()}
+	clock := useAfterUseClock(n, start)
 	n.noteAgyProfileUse("agy@work")
-	clock.set(start.Add(agyUsageAfterUseDelay / 2)) // a second use shares the first one's read
+	clock.set(start.Add(orchestrator.AgyAfterUseDelay / 2)) // a second use shares the first one's read
 	for _, launcher := range []string{"agy@work", "agy", "agy@", "agy@../escape", "claude"} {
 		n.noteAgyProfileUse(launcher)
 	}
@@ -95,19 +90,18 @@ func TestAgyAfterUseQueuesEachProfileOnce(t *testing.T) {
 	if got := q.QueuedCount(); got != 2 {
 		t.Fatalf("queue count = %d, want 2", got)
 	}
-	if due, ok := q.QueuedDueAt("agy@work"); !ok || !due.Equal(start.Add(agyUsageAfterUseDelay)) {
-		t.Fatalf("agy@work due = %v ok=%v, want %v", due, ok, start.Add(agyUsageAfterUseDelay))
+	if due, ok := q.QueuedDueAt("agy@work"); !ok || !due.Equal(start.Add(orchestrator.AgyAfterUseDelay)) {
+		t.Fatalf("agy@work due = %v ok=%v, want %v", due, ok, start.Add(orchestrator.AgyAfterUseDelay))
 	}
-	if due, ok := q.QueuedDueAt("agy@home"); !ok || !due.Equal(start.Add(agyUsageAfterUseDelay)) {
-		t.Fatalf("agy@home due = %v ok=%v, want %v", due, ok, start.Add(agyUsageAfterUseDelay))
+	if due, ok := q.QueuedDueAt("agy@home"); !ok || !due.Equal(start.Add(orchestrator.AgyAfterUseDelay)) {
+		t.Fatalf("agy@home due = %v ok=%v, want %v", due, ok, start.Add(orchestrator.AgyAfterUseDelay))
 	}
-	st := &n.usageWin
-	if launcher, wait, ok := st.takeAgyAfterUse(start); launcher != "" || wait != agyUsageAfterUseDelay || !ok {
+	if launcher, wait, ok := q.TakeDue(start); launcher != "" || wait != orchestrator.AgyAfterUseDelay || !ok {
 		t.Fatalf("before the delay: %q %v %t", launcher, wait, ok)
 	}
 	var taken []string
 	for {
-		launcher, _, ok := st.takeAgyAfterUse(start.Add(agyUsageAfterUseDelay))
+		launcher, _, ok := q.TakeDue(start.Add(orchestrator.AgyAfterUseDelay))
 		if !ok {
 			break
 		}
@@ -125,9 +119,9 @@ func TestAgyAfterUseQueuesEachProfileOnce(t *testing.T) {
 
 func TestAgyAfterUseReadKeepsTheGapAndTheBackoff(t *testing.T) {
 	start := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
-	clock := useAfterUseClock(t, start)
-	probe := useAfterUseProbe(t)
 	n := &Node{home: t.TempDir(), dir: t.TempDir()}
+	clock := useAfterUseClock(n, start)
+	probe := useAfterUseProbe(n)
 	st := &n.usageWin
 	sample := func() float64 {
 		st.mu.Lock()
@@ -147,10 +141,10 @@ func TestAgyAfterUseReadKeepsTheGapAndTheBackoff(t *testing.T) {
 	}{
 		{"an account never read is read", 0, 40, 1, 40},
 		{"a read a minute later waits for the gap", time.Minute, 50, 1, 40},
-		{"after the gap it is read again", agyUsageAfterUseGap, 91, 2, 91},
-		{"a failed read keeps the last sample", 2 * agyUsageAfterUseGap, -1, 3, 91},
-		{"no read during the error backoff", 2*agyUsageAfterUseGap + agyUsageErrorBackoff - time.Second, 20, 3, 91},
-		{"the backoff over, it is read", 2*agyUsageAfterUseGap + agyUsageErrorBackoff, 20, 4, 20},
+		{"after the gap it is read again", orchestrator.AgyAfterUseGap, 91, 2, 91},
+		{"a failed read keeps the last sample", 2 * orchestrator.AgyAfterUseGap, -1, 3, 91},
+		{"no read during the error backoff", 2*orchestrator.AgyAfterUseGap + orchestrator.AgyErrorBackoff - time.Second, 20, 3, 91},
+		{"the backoff over, it is read", 2*orchestrator.AgyAfterUseGap + orchestrator.AgyErrorBackoff, 20, 4, 20},
 	}
 	for _, step := range steps {
 		clock.set(start.Add(step.at))
@@ -166,7 +160,7 @@ func TestAgyAfterUseReadKeepsTheGapAndTheBackoff(t *testing.T) {
 	st.mu.Lock()
 	next := st.agyProbes["agy@work"]
 	st.mu.Unlock()
-	if want := start.Add(2*agyUsageAfterUseGap + agyUsageErrorBackoff + agyUsageMinInterval); next.failed || !next.next.Equal(want) {
+	if want := start.Add(2*orchestrator.AgyAfterUseGap + orchestrator.AgyErrorBackoff + orchestrator.AgyMinInterval); next.failed || !next.next.Equal(want) {
 		t.Fatalf("next scheduled read %+v, want %v", next, want)
 	}
 
@@ -188,8 +182,8 @@ func TestAgyAfterUseReadKeepsTheGapAndTheBackoff(t *testing.T) {
 
 func TestAgyAfterUseFollowsProfileTurnEnds(t *testing.T) {
 	start := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
-	useAfterUseClock(t, start)
 	n := &Node{home: t.TempDir(), dir: t.TempDir()}
+	useAfterUseClock(n, start)
 	h := &runtimeConn{hello: runtimeHello{Runtime: agyRuntimeID, Agent: agyAgent}}
 	other := &runtimeConn{hello: runtimeHello{Runtime: "agy-second", Agent: agyAgent}}
 	row := func(id, launcher, status string) proto.Session {
@@ -229,8 +223,8 @@ func TestAgyAfterUseFollowsProfileTurnEnds(t *testing.T) {
 
 func TestAgyAfterUseRunsOneReadPerUseBurst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		probe := useAfterUseProbe(t)
 		n := &Node{home: t.TempDir(), dir: t.TempDir()}
+		probe := useAfterUseProbe(n)
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() {
@@ -243,11 +237,11 @@ func TestAgyAfterUseRunsOneReadPerUseBurst(t *testing.T) {
 		if id := <-probe.read; id != "work" {
 			t.Fatalf("read %q", id)
 		}
-		if waited := time.Since(used); waited != agyUsageAfterUseDelay {
-			t.Fatalf("read %v after the use, want %v", waited, agyUsageAfterUseDelay)
+		if waited := time.Since(used); waited != orchestrator.AgyAfterUseDelay {
+			t.Fatalf("read %v after the use, want %v", waited, orchestrator.AgyAfterUseDelay)
 		}
 		n.noteAgyProfileUse("agy@work") // a use right after the read: queued, then skipped for the gap
-		<-time.After(3 * agyUsageAfterUseDelay)
+		<-time.After(3 * orchestrator.AgyAfterUseDelay)
 		synctest.Wait()
 		cancel()
 		<-done
@@ -263,8 +257,8 @@ func TestAgyAfterUseRunsOneReadPerUseBurst(t *testing.T) {
 // The two places a profile account is used queue its read: a runtime's session list in which its turn ended, and a
 // model request on it.
 func TestAgyAfterUseIsQueuedWhereProfilesAreUsed(t *testing.T) {
-	useAfterUseClock(t, time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC))
 	n, _ := testNode(t)
+	useAfterUseClock(n, time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC))
 	h := &runtimeConn{hello: runtimeHello{Runtime: agyRuntimeID, Agent: agyAgent}}
 	n.publishRuntimeList(h, nil, []proto.Session{{SessionID: "s1", Launcher: "agy@work", Agent: agyAgent, Status: proto.StatusWorking}}, nil, nil, nil)
 	n.publishRuntimeList(h, nil, []proto.Session{{SessionID: "s1", Launcher: "agy@work", Agent: agyAgent, Status: proto.StatusIdle}}, nil, nil, nil)

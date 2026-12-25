@@ -20,6 +20,9 @@ type sourcePermissionExtension struct {
 // ConnectorTool: none of its tools is a connector's.
 func (e *sourcePermissionExtension) ConnectorTool(string) bool { return false }
 
+// ToolAccess: none of its tools is an extension's, so the boundary check reads them as the hub's own.
+func (e *sourcePermissionExtension) ToolAccess(string) (known, readOnly bool) { return false, false }
+
 func (e *sourcePermissionExtension) CallTool(ctx context.Context, machine, session, name string, args json.RawMessage, assistant bool) (proto.ToolResult, bool) {
 	e.got = devicewire.SourcePermissionFrom(ctx)
 	return proto.TextResult("captured", false), true

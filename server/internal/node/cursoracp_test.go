@@ -26,7 +26,7 @@ func TestCursorACPHelperProcess(t *testing.T) {
 		return
 	}
 	runFakeCursorACPServer()
-	os.Exit(0)
+	exitNodeTest(0)
 }
 
 func waitCursorACPCondition(t *testing.T, timeout time.Duration, cond func() bool) {

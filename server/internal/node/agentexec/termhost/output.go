@@ -26,8 +26,8 @@ type OutputWatch struct {
 	revoked   bool // guarded by OutputHub.mu
 }
 
-// NewOutputWatch builds a watch record.
-func NewOutputWatch(id devicewire.TerminalOutputWatchID, machineID string, conn context.Context, epoch uint64) *OutputWatch {
+// newOutputWatch builds a watch record.
+func newOutputWatch(id devicewire.TerminalOutputWatchID, machineID string, conn context.Context, epoch uint64) *OutputWatch {
 	return &OutputWatch{id: id, machineID: machineID, conn: conn, epoch: epoch}
 }
 
@@ -92,9 +92,6 @@ type OutputHub struct {
 	// socket that reused its nonce.
 	used map[string]struct{}
 }
-
-// NewOutputHub returns an empty hub.
-func NewOutputHub() *OutputHub { return &OutputHub{} }
 
 // ReserveLocked creates a viewer for a nonce after the caller validated the watch and transport.
 func (o *OutputHub) ReserveLocked(ctx context.Context, nonce, machineID string, epoch uint64) *OutputViewer {

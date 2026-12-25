@@ -1,5 +1,11 @@
 //go:build !node_shard || node_codex
 
+// Node-free unit tests migrated to agentexec/codex subpackages (Refs #41307, W13-5D):
+//   - TestCodexListTitleLookupUsesPublishedSnapshot -> agentexec/codex/codexhistory/titles_test.go
+//   - TestRolloutScanPrunesDeletedMeta -> agentexec/codex/codexhistory/scan_test.go
+//   - TestCodexRolloutCacheContentionRequiresHealthySnapshot -> agentexec/codex/codexhome/snapshot_refresh_window_test.go
+//   - TestCodexRolloutSnapshotRequiresHealthyHomeIndex -> agentexec/codex/codexhome/snapshot_refresh_window_test.go
+
 package node
 
 import (
@@ -19,6 +25,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -90,11 +97,11 @@ func TestCodexListKeepsHistoryDuringTitleReload(t *testing.T) {
 					}
 					return os.Open(name)
 				}
-				previousOpen := openThreadTitleIndex.Swap(&openIndex)
+				restoreOpen := codexhistory.SwapOpenTitleIndex(openIndex)
 				t.Cleanup(func() {
 					unblock()
 					synctest.Wait()
-					openThreadTitleIndex.Store(previousOpen)
+					restoreOpen()
 				})
 				if reader == "index warm-up" {
 					index.mu.Lock()
@@ -128,48 +135,6 @@ func TestCodexListKeepsHistoryDuringTitleReload(t *testing.T) {
 				}
 			})
 		})
-	}
-}
-
-func TestCodexListTitleLookupUsesPublishedSnapshot(t *testing.T) {
-	home := t.TempDir()
-	const id = "bef00000-0000-4000-8000-000000000010"
-	path := filepath.Join(home, "session_index.jsonl")
-	if err := os.WriteFile(path, []byte(fmt.Sprintf("{\"id\":%q,\"thread_name\":\"Named thread\"}\n", id)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	reads := 0
-	openIndex := func(name string) (*os.File, error) {
-		if name == path {
-			reads++
-		}
-		return os.Open(name)
-	}
-	previousOpen := openThreadTitleIndex.Swap(&openIndex)
-	t.Cleanup(func() { openThreadTitleIndex.Store(previousOpen) })
-	assertTitle := func(pass *codexListPass, want string) {
-		t.Helper()
-		if got, ok := threadTitleIn(home, id, pass); got != want || !ok {
-			t.Fatalf("list title = (%q, %t), want (%q, true)", got, ok, want)
-		}
-	}
-	pass := newCodexListPass()
-	assertTitle(pass, "")
-	if reads != 0 {
-		t.Fatalf("cold list title lookup opened the index %d times", reads)
-	}
-	if got := threadTitle(home, id); got != "Named thread" || reads != 1 {
-		t.Fatalf("fresh title = %q after %d opens, want the indexed title after one open", got, reads)
-	}
-	// A newer mtime must not cause even a new list pass to open the index.
-	next := time.Now().Add(time.Minute)
-	if err := os.Chtimes(path, next, next); err != nil {
-		t.Fatal(err)
-	}
-	assertTitle(pass, "")
-	assertTitle(newCodexListPass(), "Named thread")
-	if reads != 1 {
-		t.Fatalf("list title lookup opened the changed index: %d total opens, want 1", reads)
 	}
 }
 
@@ -467,43 +432,6 @@ func TestCodexListRolloutCacheContention(t *testing.T) {
 	}
 }
 
-func TestCodexRolloutCacheContentionRequiresHealthySnapshot(t *testing.T) {
-	for _, state := range []string{"first_scan", "no_completed_snapshot", "failed", "absent", "probe", "scan_past_grace"} {
-		t.Run(state, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				home := t.TempDir()
-				if state != "no_completed_snapshot" {
-					rollouts(home)
-				}
-				scan := &codexHomeScan{ok: true}
-				index := &codexHomeIndex{homes: map[string]*codexHomeScan{home: scan}}
-				switch state {
-				case "first_scan":
-					scan.ok = false
-					scan.run = &codexHomeRun{started: time.Now()}
-				case "failed":
-					scan.ok = false
-				case "absent":
-					scan.absent = true
-				case "probe":
-					index.probes = map[string]*codexHomeRun{home: {started: time.Now()}}
-				case "scan_past_grace":
-					scan.run = &codexHomeRun{started: time.Now().Add(-rolloutRefreshGrace)}
-				}
-				cache := rolloutCacheFor(home)
-				cache.lock("test-holder")
-				defer cache.unlock()
-				pass := newCodexListPass()
-				pass.index = index
-				if _, _, ok := rolloutsWithIndexIn(home, pass); ok || !pass.homeUnavailable(home) || pass.refreshingRollouts(home) {
-					t.Fatalf("busy cache reused an ineligible snapshot: ok=%t, unavailable=%t, refreshing=%t",
-						ok, pass.homeUnavailable(home), pass.refreshingRollouts(home))
-				}
-			})
-		})
-	}
-}
-
 func TestCodexListKeepsCompletedRolloutsDuringOlderRefresh(t *testing.T) {
 	t.Setenv("CODEX_HOME", "")
 	synctest.Test(t, func(t *testing.T) {
@@ -701,70 +629,6 @@ func TestCodexListRejectsFirstRolloutRefreshWithoutSnapshot(t *testing.T) {
 	})
 }
 
-func TestCodexRolloutSnapshotRequiresHealthyHomeIndex(t *testing.T) {
-	for _, tc := range []struct {
-		name, reason               string
-		rows, scan, probe, refresh int
-	}{
-		{name: "no rollout snapshot", reason: "no_rollout_snapshot"},
-		{name: "unverified", reason: "no_home_snapshot", rows: 3},
-		{name: "failed", reason: "snapshot_failed", rows: 3},
-		{name: "absent", reason: "snapshot_absent", rows: 3},
-		{name: "expired", reason: "snapshot_expired", rows: 3},
-		{name: "stalled scan", reason: "scan_or_probe_stalled", rows: 3, scan: 100},
-		{name: "probe in progress", reason: "probe_running", rows: 3, probe: 20},
-		{name: "stalled rollout refresh", reason: "refresh_past_grace", rows: 3, refresh: 15000},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				home := t.TempDir()
-				now := time.Now()
-				var logs bytes.Buffer
-				scan := &codexHomeScan{ok: true, fresh: now.Add(time.Second)}
-				index := &codexHomeIndex{
-					homes: map[string]*codexHomeScan{home: scan},
-					logf:  log.New(&logs, "", 0).Printf,
-				}
-				started := now
-				previous := &rolloutSnapshot{rollouts: make([]codexRollout, 3)}
-				switch tc.name {
-				case "no rollout snapshot":
-					previous = nil
-				case "unverified":
-					delete(index.homes, home)
-				case "failed":
-					scan.ok, scan.fresh, scan.run = false, time.Time{}, &codexHomeRun{started: now}
-				case "absent":
-					scan.absent = true
-				case "expired":
-					scan.fresh = now.Add(-5 * time.Minute)
-				case "stalled scan":
-					scan.fresh, scan.run = time.Time{}, &codexHomeRun{started: now.Add(-codexHomeScanWait)}
-				case "probe in progress":
-					index.probes = map[string]*codexHomeRun{home: {started: now.Add(-20 * time.Millisecond)}}
-				case "stalled rollout refresh":
-					started = now.Add(-rolloutRefreshGrace)
-				}
-				pass := newCodexListPass()
-				pass.index = index
-				c := rolloutCacheFor(home)
-				c.lock("test-refresh-holder")
-				defer c.unlock()
-				c.refresh.Store(&rolloutRefresh{started: started, previous: previous})
-				defer c.refresh.Store(nil)
-				if _, _, ok := rolloutsWithIndexIn(home, pass); ok || !pass.homeUnavailable(home) {
-					t.Fatal("an unverified home returned the previous rollout snapshot")
-				}
-				want := fmt.Sprintf("codex home unavailable home=%q reason=%s snapshot_rows=%d scan_ms=%d probe_ms=%d refresh_ms=%d suppressed=0 holder=test-refresh-holder held_ms=0\n",
-					home, tc.reason, tc.rows, tc.scan, tc.probe, tc.refresh)
-				if got := logs.String(); got != want {
-					t.Fatalf("log = %q, want %q", got, want)
-				}
-			})
-		})
-	}
-}
-
 func TestCodexListUsesCachedAppReadersDuringRolloutRefresh(t *testing.T) {
 	home := t.TempDir()
 	const id = "bef00000-0000-4000-8000-000000000006"
@@ -804,38 +668,6 @@ func TestCodexListUsesCachedAppReadersDuringRolloutRefresh(t *testing.T) {
 	}
 	if tdb, ok := pass.paginatedThreadOf(src); !ok || !tdb.Paginated {
 		t.Fatal("missing cached paginated App thread")
-	}
-}
-
-// The live scan reads through the shared metadata cache and prunes it at the
-// older relist. This is the root wiring regression for codexhistory.MetaCache.
-func TestRolloutScanPrunesDeletedMeta(t *testing.T) {
-	home := t.TempDir()
-	codex := filepath.Join(home, ".codex")
-	now := time.Now()
-	const (
-		kept = "a1111111-1111-1111-1111-111111111111"
-		gone = "a2222222-2222-2222-2222-222222222222"
-	)
-	writeRollout(t, home, kept, "/w", now, now)
-	writeRollout(t, home, gone, "/w", now, now)
-	expireRollouts(codex, true)
-	if got := rollouts(codex); len(got) != 2 {
-		t.Fatalf("rollouts before deletion: %d, want 2", len(got))
-	}
-	c := rolloutCacheFor(codex)
-	if n := c.metas.MetaCount(); n != 2 {
-		t.Fatalf("metas before deletion: %d, want 2", n)
-	}
-	if err := os.Remove(rolloutPath(codex, gone)); err != nil {
-		t.Fatal(err)
-	}
-	expireRollouts(codex, true)
-	if got := rollouts(codex); len(got) != 1 || got[0].id != kept {
-		t.Fatalf("rollouts after deletion: %+v", got)
-	}
-	if n := c.metas.MetaCount(); n != 1 {
-		t.Fatalf("metas after deletion: %d, want 1", n)
 	}
 }
 

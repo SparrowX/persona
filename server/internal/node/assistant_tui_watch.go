@@ -3,63 +3,18 @@ package node
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/assistant/tuisubmit"
 	"github.com/nwverse/persona/server/internal/node/steerrest"
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
 // screenCheck is screen.CheckClaude's refusal code for typing into the box now ("" when it may).
 func screenCheck(ansi string) (string, screen.Input) { return screen.CheckClaude(ansi) }
-
-// saveTUIImage writes a message's base64 image into dir, private to the bridge, and returns its path.
-func saveTUIImage(c map[string]any, dir string, n, i int) (string, error) {
-	src, _ := c["source"].(map[string]any)
-	data, _ := src["data"].(string)
-	raw, err := base64.StdEncoding.DecodeString(data)
-	if err != nil {
-		return "", fmt.Errorf("image: %w", err)
-	}
-	ext := ".png"
-	switch src["media_type"] {
-	case "image/jpeg":
-		ext = ".jpg"
-	case "image/gif":
-		ext = ".gif"
-	case "image/webp":
-		ext = ".webp"
-	}
-	path := filepath.Join(dir, fmt.Sprintf("image-%d-%d%s", n, i, ext))
-	return path, os.WriteFile(path, raw, 0o600)
-}
-
-// tuiTranscript finds session's transcript in the profiles it may be in: the newest when there are several.
-func tuiTranscript(dirs []string, session string) string {
-	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
-		dirs = append(dirs, d)
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(dirs, filepath.Join(home, ".claude"))
-	}
-	best, bestAt := "", time.Time{}
-	for _, d := range dirs {
-		if d == "" {
-			continue
-		}
-		matches, _ := filepath.Glob(filepath.Join(d, "projects", "*", session+".jsonl"))
-		for _, m := range matches {
-			if st, err := os.Stat(m); err == nil && st.ModTime().After(bestAt) {
-				best, bestAt = m, st.ModTime()
-			}
-		}
-	}
-	return best
-}
 
 // openTranscript notes where a resumed conversation's new lines start: what is in its transcript already was said
 // before this process.
@@ -70,7 +25,7 @@ func (b *tuiBridge) openTranscript() error {
 	if !b.spec.Resume {
 		return nil
 	}
-	if b.path = tuiTranscript(b.spec.ConfigDirs, b.spec.Session); b.path != "" {
+	if b.path = tuisubmit.FindTranscript(b.spec.ConfigDirs, b.spec.Session); b.path != "" {
 		if st, err := os.Stat(b.path); err == nil {
 			b.offset = st.Size()
 		}
@@ -83,7 +38,7 @@ func (b *tuiBridge) readTranscript() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.path == "" {
-		if b.path = tuiTranscript(b.spec.ConfigDirs, b.spec.Session); b.path == "" {
+		if b.path = tuisubmit.FindTranscript(b.spec.ConfigDirs, b.spec.Session); b.path == "" {
 			return
 		}
 		if b.spec.Resume { // not there at start: only what comes from now on
@@ -112,7 +67,10 @@ func (b *tuiBridge) readTranscript() {
 	b.offset += int64(end + 1)
 	b.rowAt = time.Now()
 	for _, line := range bytes.Split(data[:end], []byte("\n")) {
-		for _, ev := range b.tr.row(line) {
+		if b.inputJournal != nil {
+			b.emitInputOutcomes(b.inputJournal.Observe(line))
+		}
+		for _, ev := range b.tr.Row(line) {
 			b.out.emit(ev)
 		}
 	}
@@ -154,8 +112,8 @@ func (b *tuiBridge) screenState(plain string) {
 	// predicate and state transition must stay under b.mu; only the emits happen outside it.
 	var idleEvents []map[string]any
 	quiet := b.interruptMark.ScreenQuiet(tuiIdleQuiet, time.Now()) // short window after Esc (#33624 R2-Q3)
-	if b.tr.busy && time.Since(b.rowAt) > quiet && inputBoxVisible(plain) && !screen.Choosing(plain) && !screen.ClaudeSpinnerRunning.MatchString(plain) {
-		idleEvents = b.tr.idle()
+	if b.tr.Busy() && time.Since(b.rowAt) > quiet && inputBoxVisible(plain) && !screen.Choosing(plain) && !screen.ClaudeSpinnerRunning.MatchString(plain) {
+		idleEvents = b.tr.Idle()
 		steerrest.BindIdleSettle(idleEvents, &b.interruptMark) // keep the short window when idle() is nil (#33624 R3-P2)
 	}
 	b.mu.Unlock()

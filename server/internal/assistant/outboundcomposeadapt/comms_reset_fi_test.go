@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/extmgr"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
@@ -401,10 +402,11 @@ func TestFI3BareIDZeroFabricatedLinksAndPreSendWarnings(t *testing.T) {
 	host := newStubHost(t)
 	host.mode = outboundcompose.ModeEnforce
 
+	const fi3CallerDraft = "Daily sync job 305108658 failed during the 06:00 run (no console link yet) — could you check if we should rerun it?"
 	rawInput, err := json.Marshal(approvaldurable.MessageSendInput{
 		Channel: "larkcli",
 		Target:  "ou_peer_human",
-		Text:    "INTERNAL SCRATCHPAD https://internal.invalid/secret/305108658",
+		Text:    fi3CallerDraft,
 		Key:     "fi3-key-1",
 		Intent: &approvaldurable.MessageSendIntent{
 			Purpose:          "ask",
@@ -478,18 +480,35 @@ func TestFI3BareIDZeroFabricatedLinksAndPreSendWarnings(t *testing.T) {
 	wireBad, prepBad, appliedBad := outboundvoice.ApplyFrozenOrDegradedMessageSendText(prepared, nil, in.Text, frozenBad.Composed(), frozenBad.DegradedExplicitIntent(), frozenBad.FinalText())
 	badComp.RecordRenderedCard(actionBad, prepBad.EditableText)
 
-	if frozenBad.Composed() || !frozenBad.Degraded() || appliedBad {
-		t.Fatalf("fabricated URL must fail closed without adoption: composed=%v degraded=%v applied=%v", frozenBad.Composed(), frozenBad.Degraded(), appliedBad)
+	if frozenBad.Composed() || !frozenBad.Degraded() || frozenBad.DegradedExplicitIntent() || appliedBad {
+		t.Fatalf("fabricated URL must fail closed without adoption or intent-dump overwrite: composed=%v degraded=%v explicit=%v applied=%v",
+			frozenBad.Composed(), frozenBad.Degraded(), frozenBad.DegradedExplicitIntent(), appliedBad)
 	}
-	if strings.Contains(wireBad, "console.example.com") || strings.Contains(wireBad, "internal.invalid") {
-		t.Fatalf("degraded card leaked fabricated or internal URL: %q", wireBad)
+	if strings.Contains(wireBad, "console.example.com") {
+		t.Fatalf("degraded card leaked fabricated URL: %q", wireBad)
 	}
-	if !strings.Contains(wireBad, "305108658") || !strings.Contains(wireBad, "no console URL available") {
-		t.Fatalf("degraded card missing plain disclosable facts: %q", wireBad)
+	if wireBad != fi3CallerDraft || prepBad.EditableText != fi3CallerDraft {
+		t.Fatalf("degraded card must preserve caller's first-person draft instead of intent dump: wire=%q editable=%q", wireBad, prepBad.EditableText)
 	}
 	recBad, _ := badComp.ActionLedger().Get(actionBad)
 	if recBad.AirlockOutcome() != outboundreceipt.AirlockRejectedFabricatedURL || recBad.ComposedAdopted() {
 		t.Fatalf("adversarial FI-3 receipt mismatch: airlock=%s adopted=%v", recBad.AirlockOutcome(), recBad.ComposedAdopted())
+	}
+
+	// (c) Pure-intent path (empty draft) still degrades cleanly to plain disclosable_facts + missing_url_reason.
+	actionPure := badComp.BeginMessageSendIngress()
+	reqPure := BuildMessageSendAsyncRequest(
+		"m1", "s1", "outbound:fi3-pure", "ix_fi3_pure", "scope:fi3-pure",
+		in.Channel, in.Target, "", "Peer", "", in.SingleAsk,
+		purpose, false, "", nil, "", false, "larkcli:bot",
+		visiblewrite.OriginMain, outboundcompose.ModeEnforce,
+		WithAsyncEventID(actionPure), WithAsyncIdentity("bot"), WithAsyncIntent(msgIntent),
+	)
+	frozenPure := badComp.ComposeSync(context.Background(), reqPure)
+	wirePure, _, appliedPure := outboundvoice.ApplyFrozenOrDegradedMessageSendText(outboundtext.Message{}, nil, "", frozenPure.Composed(), frozenPure.DegradedExplicitIntent(), frozenPure.FinalText())
+	if appliedPure || !frozenPure.DegradedExplicitIntent() || strings.Contains(wirePure, "console.example.com") ||
+		!strings.Contains(wirePure, "305108658") || !strings.Contains(wirePure, "no console URL available") {
+		t.Fatalf("pure-intent degraded fallback mismatch: applied=%v explicit=%v wire=%q", appliedPure, frozenPure.DegradedExplicitIntent(), wirePure)
 	}
 }
 
@@ -542,11 +561,12 @@ func TestFI4SingleClockTimeoutDegradationAndPaidGenZeroRenderBreaker(t *testing.
 		nil, "", "group channel", true,
 		visiblewrite.RegisterEngineer, visiblewrite.PrivacyExternalShared,
 	)
+	const fi4CallerDraft = "Canary is at 50% with steady latency — flag me if you spot any regression."
 	tActionID := comp.BeginMessageSendIngress()
 	tReq := BuildMessageSendAsyncRequest(
 		"m1", "s1", "outbound:fi4-timeout", "ix_fi4_timeout", "scope:fi4-timeout",
 		"larkcli", "oc_team_1", "", "Team",
-		"RAW INTERNAL WORK NOTES NEVER SEND", "Please let us know if you spot any regression.",
+		fi4CallerDraft, "Please let us know if you spot any regression.",
 		visiblewrite.PurposeInform, false, "", nil, "", false, "larkcli:bot",
 		visiblewrite.OriginMain, outboundcompose.ModeEnforce,
 		WithAsyncEventID(tActionID), WithAsyncIdentity("bot"), WithAsyncIntent(intent),
@@ -575,15 +595,12 @@ func TestFI4SingleClockTimeoutDegradationAndPaidGenZeroRenderBreaker(t *testing.
 	if publishCount.Load() != 1 {
 		t.Fatalf("card publisher called %d times, want strictly 1", publishCount.Load())
 	}
-	if timeoutRes.Composed() || !timeoutRes.Degraded() || !timeoutRes.DegradedExplicitIntent() {
-		t.Fatalf("expected degraded explicit-intent draft on timeout, got composed=%v degraded=%v explicit=%v",
+	if timeoutRes.Composed() || !timeoutRes.Degraded() || timeoutRes.DegradedExplicitIntent() {
+		t.Fatalf("expected fail-open caller draft preservation on timeout, got composed=%v degraded=%v explicit=%v",
 			timeoutRes.Composed(), timeoutRes.Degraded(), timeoutRes.DegradedExplicitIntent())
 	}
-	if strings.Contains(timeoutRes.FinalText(), "RAW INTERNAL WORK NOTES") || strings.Contains(timeoutRes.FinalText(), "LATE RESPONSE") {
-		t.Fatalf("timeout fallback leaked raw monologue or late response: %q", timeoutRes.FinalText())
-	}
-	if !strings.Contains(timeoutRes.FinalText(), "Canary deploy reached 50% with stable latency.") {
-		t.Fatalf("timeout fallback missing plain disclosable_facts: %q", timeoutRes.FinalText())
+	if timeoutRes.FinalText() != fi4CallerDraft || strings.Contains(timeoutRes.FinalText(), "LATE RESPONSE") {
+		t.Fatalf("timeout fallback did not preserve caller draft or leaked late response: %q", timeoutRes.FinalText())
 	}
 	recTimeout, _ := ledger.Get(tActionID)
 	if recTimeout.CallOutcome() != outboundreceipt.CallTimeout || recTimeout.ComposedAdopted() {
@@ -626,13 +643,13 @@ func TestFI4SingleClockTimeoutDegradationAndPaidGenZeroRenderBreaker(t *testing.
 		t.Fatalf("expected 1 breaker warning log, got %d", breakerLogs.Load())
 	}
 
-	// 6th send while breaker OPEN MUST burn 0 model calls and record skipped_breaker_open.
+	// 6th send while breaker OPEN MUST burn 0 model calls, record skipped_breaker_open, and preserve caller draft.
 	callsBefore := breakerCompleter.calls.Load()
 	aid6 := compBreaker.BeginMessageSendIngress()
 	req6 := BuildMessageSendAsyncRequest(
 		"m1", "s1", "outbound:fi4-open", "ix_fi4_open", "scope:fi4-open",
 		"larkcli", "oc_team_1", "", "Team",
-		"RAW NOTES", "Please let us know if you spot any regression.",
+		fi4CallerDraft, "Please let us know if you spot any regression.",
 		visiblewrite.PurposeInform, false, "", nil, "", false, "larkcli:bot",
 		visiblewrite.OriginMain, outboundcompose.ModeEnforce,
 		WithAsyncEventID(aid6), WithAsyncIdentity("bot"), WithAsyncIntent(intent),
@@ -642,8 +659,8 @@ func TestFI4SingleClockTimeoutDegradationAndPaidGenZeroRenderBreaker(t *testing.
 	if breakerCompleter.calls.Load() != callsBefore {
 		t.Fatalf("6th send while breaker OPEN burned %d model calls, want 0", breakerCompleter.calls.Load()-callsBefore)
 	}
-	if !res6.Degraded() || strings.Contains(res6.FinalText(), "RAW NOTES") {
-		t.Fatalf("6th send should fail-open cleanly to plain disclosable_facts: %q", res6.FinalText())
+	if !res6.Degraded() || res6.DegradedExplicitIntent() || res6.FinalText() != fi4CallerDraft {
+		t.Fatalf("6th send should fail-open cleanly to caller draft: degraded=%v explicit=%v text=%q", res6.Degraded(), res6.DegradedExplicitIntent(), res6.FinalText())
 	}
 	rec6, _ := ledger.Get(aid6)
 	if rec6.ModelCalled() || rec6.EligibilityOutcome() != outboundreceipt.EligibilitySkippedBreakerOpen {
@@ -677,11 +694,13 @@ func TestFI4SingleClockTimeoutDegradationAndPaidGenZeroRenderBreaker(t *testing.
 }
 
 func TestReviewHardeningMentionsNoLegacyHookPanicProbeInboxAndRouting(t *testing.T) {
-	// 1. Explicit intent + mentions preserves <at> on BOTH composed and degraded paths without leaking raw in.Text.
+	// 1. Explicit intent + mentions preserves <at> on BOTH composed and degraded paths,
+	//    keeping caller's first-person draft on fallback rather than overwriting with intent dump.
+	const mentionCallerDraft = "@Alice canary latency is steady at 42ms — can we sign off on rollout?"
 	rawWithMention, err := json.Marshal(approvaldurable.MessageSendInput{
 		Channel:  "larkcli",
 		Target:   "oc_team_mentions",
-		Text:     "INTERNAL WORK MONOLOGUE @Alice do not send",
+		Text:     mentionCallerDraft,
 		Key:      "review-mention-1",
 		Mentions: []outboundtext.Mention{{UserID: "ou_alice", Name: "Alice"}},
 		Intent: &approvaldurable.MessageSendIntent{
@@ -713,22 +732,22 @@ func TestReviewHardeningMentionsNoLegacyHookPanicProbeInboxAndRouting(t *testing
 	)
 	resM := compOK.ComposeSync(context.Background(), reqM)
 	wireOK, _, appliedOK := outboundvoice.ApplyFrozenOrDegradedMessageSendText(prepM, inM.Mentions, inM.Text, resM.Composed(), resM.DegradedExplicitIntent(), resM.FinalText())
-	if !appliedOK || !strings.Contains(wireOK, `<at user_id="ou_alice">Alice</at>`) || strings.Contains(wireOK, "INTERNAL WORK MONOLOGUE") {
+	if !appliedOK || !strings.Contains(wireOK, `<at user_id="ou_alice">Alice</at>`) {
 		t.Fatalf("composed mention path failed: applied=%v wire=%q", appliedOK, wireOK)
 	}
 
-	// Degraded path (model drops @Alice) still preserves <at> and NEVER falls back to raw in.Text!
+	// Degraded path (model drops @Alice) fails closed and preserves caller's prepared draft & <at> binding!
 	compDrop := New(host, WithCompleter(&funcCompleter{fn: func(_ context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
 		return outboundcompose.NewCompletionResponse(`{"text":"Canary latency held steady at 42ms—please sign off on the rollout."}`, false, "m1", 50, 20), nil
 	}}))
 	resDrop := compDrop.ComposeSync(context.Background(), reqM)
-	wireDeg, _, appliedDeg := outboundvoice.ApplyFrozenOrDegradedMessageSendText(prepM, inM.Mentions, inM.Text, resDrop.Composed(), resDrop.DegradedExplicitIntent(), resDrop.FinalText())
-	if appliedDeg || !resDrop.DegradedExplicitIntent() || !strings.Contains(wireDeg, `<at user_id="ou_alice">Alice</at>`) || strings.Contains(wireDeg, "INTERNAL WORK MONOLOGUE") {
-		t.Fatalf("degraded mention path leaked raw draft or dropped <at>: applied=%v deg=%v wire=%q", appliedDeg, resDrop.DegradedExplicitIntent(), wireDeg)
+	_, prepDeg, appliedDeg := outboundvoice.ApplyFrozenOrDegradedMessageSendText(prepM, inM.Mentions, inM.Text, resDrop.Composed(), resDrop.DegradedExplicitIntent(), resDrop.FinalText())
+	if appliedDeg || resDrop.DegradedExplicitIntent() || prepDeg.EditableText != mentionCallerDraft || !strings.Contains(prepDeg.WireText, `<at user_id="ou_alice">Alice</at>`) {
+		t.Fatalf("degraded mention path did not preserve caller draft and <at> binding: applied=%v deg=%v editable=%q wire=%q", appliedDeg, resDrop.DegradedExplicitIntent(), prepDeg.EditableText, prepDeg.WireText)
 	}
 
-	// 2. Production Component with WithHookProviders + nil ComposeModel NEVER falls back to 4s IPC hook
-	//    and degrades explicit intent cleanly without leaking in.Text.
+	// 2. Production Component with WithHookProviders + nil ComposeModel NEVER falls back to 4s IPC hook;
+	//    preserves caller's draft when non-empty, and degrades pure-intent (empty draft) cleanly.
 	hookProv := &hookShadowProvider{id: "legacy-ipc", prepareRes: outboundhookwire.PrepareResult{Text: "LEGACY HOOK MUST NOT RUN"}}
 	hookSrc := &hookShadowSource{}
 	hookSrc.set(hookProv)
@@ -738,11 +757,22 @@ func TestReviewHardeningMentionsNoLegacyHookPanicProbeInboxAndRouting(t *testing
 	if calls, _ := hookProv.counts(); calls != 0 {
 		t.Fatalf("production nil-model fallback invoked legacy IPC hook %d times, want 0", calls)
 	}
-	if !resNoModel.DegradedExplicitIntent() || strings.Contains(resNoModel.FinalText(), "INTERNAL WORK MONOLOGUE") {
-		t.Fatalf("nil-model explicit intent did not degrade safely: %q", resNoModel.FinalText())
+	if resNoModel.DegradedExplicitIntent() || resNoModel.FinalText() != mentionCallerDraft {
+		t.Fatalf("nil-model non-empty draft did not preserve caller draft: explicit=%v text=%q", resNoModel.DegradedExplicitIntent(), resNoModel.FinalText())
 	}
 	if recNM, _ := prodComp.ActionLedger().Get(noModelID); recNM.EligibilityOutcome() != outboundreceipt.EligibilitySkippedNoModel {
 		t.Fatalf("nil-model eligibility = %s, want skipped_no_model", recNM.EligibilityOutcome())
+	}
+	pureNoModelID := prodComp.BeginMessageSendIngress()
+	reqPureNoModel := BuildMessageSendAsyncRequest(
+		"m1", "s1", "outbound:m1-pure", "ix_m1_pure", "scope:m1-pure",
+		inM.Channel, inM.Target, "", "Team", "", inM.SingleAsk, purposeM, false, "",
+		outboundtext.PreparedMentions(prepM.Bindings), "", false, "larkcli:bot",
+		visiblewrite.OriginMain, outboundcompose.ModeEnforce, WithAsyncEventID(pureNoModelID), WithAsyncIntent(intentM),
+	)
+	resPureNoModel := prodComp.ComposeSync(context.Background(), reqPureNoModel)
+	if !resPureNoModel.DegradedExplicitIntent() || !strings.Contains(resPureNoModel.FinalText(), "@Alice") || !strings.Contains(resPureNoModel.FinalText(), "Canary latency held steady at 42ms.") {
+		t.Fatalf("nil-model pure-intent fallback mismatch: explicit=%v text=%q", resPureNoModel.DegradedExplicitIntent(), resPureNoModel.FinalText())
 	}
 
 	// 3. Panic inside Completer during HalfOpen probe releases probe cleanly (no deadlock);
@@ -1167,12 +1197,28 @@ type fi2ResolvePort struct {
 	card    *fi2ResolveCard
 }
 
-func (p *fi2ResolvePort) Hello(ctx context.Context) assistantwire.Hello { return p.base.Hello(ctx) }
-func (p *fi2ResolvePort) FleetLock()                                    { p.mu.Lock() }
-func (p *fi2ResolvePort) FleetUnlock()                                  { p.mu.Unlock() }
-func (p *fi2ResolvePort) CardCurrent(card approvaldurable.ClarifyCard) bool {
+type fi2FleetTx struct {
+	approvaldurable.FleetTx
+	card *fi2ResolveCard
+}
+
+func (tx fi2FleetTx) CardByID(id string) approvaldurable.ClarifyCard {
+	if tx.card == nil || tx.card.ix.ID != id {
+		return nil
+	}
+	return tx.card
+}
+
+func (tx fi2FleetTx) CardCurrent(card approvaldurable.ClarifyCard) bool {
 	c, ok := card.(*fi2ResolveCard)
-	return ok && c == p.card
+	return ok && c == tx.card
+}
+
+func (p *fi2ResolvePort) Hello(ctx context.Context) assistantwire.Hello { return p.base.Hello(ctx) }
+func (p *fi2ResolvePort) WithFleet(fn func(approvaldurable.FleetTx)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fn(fi2FleetTx{card: p.card})
 }
 func (p *fi2ResolvePort) PersistentOwnerProposal(proto.Interaction) bool        { return false }
 func (p *fi2ResolvePort) ClearCardNotice(string, time.Time)                     {}
@@ -1293,7 +1339,8 @@ func TestFI5ControlledDocWriteCoreComposeTildePrepRevisionConflictAndReadback(t 
 	}
 
 	// 2. Production Completer==nil with mock hook attached (NO WithLegacyHookFallbackForTest):
-	//    0 IPC hook calls, skipped_no_model, explicit intent degrades cleanly with ~ -> – normalization.
+	//    0 IPC hook calls, skipped_no_model, explicit Doc intent degrades cleanly to structured
+	//    disclosable_facts with ~ -> – normalization without leaking raw working notes.
 	host.docBriefMode = outboundcompose.ModeEnforce
 	compNoModel := New(host, WithClock(clock), WithHookProviders(hookSrc))
 	resNoModel := compNoModel.PrepareControlledDoc(context.Background(), NewDocBriefRequest(
@@ -1304,7 +1351,7 @@ func TestFI5ControlledDocWriteCoreComposeTildePrepRevisionConflictAndReadback(t 
 		t.Fatalf("production nil completer invoked legacy IPC hook %d times, want 0", calls)
 	}
 	if resNoModel.Applied() || !resNoModel.Degraded() || strings.Contains(resNoModel.FinalDoc(), "INTERNAL SCRATCHPAD") {
-		t.Fatalf("nil-model explicit intent degraded unsafely: applied=%v degraded=%v text=%q", resNoModel.Applied(), resNoModel.Degraded(), resNoModel.FinalDoc())
+		t.Fatalf("nil-model explicit Doc intent degraded unsafely: applied=%v degraded=%v text=%q", resNoModel.Applied(), resNoModel.Degraded(), resNoModel.FinalDoc())
 	}
 	if !strings.Contains(resNoModel.FinalDoc(), "10–20ms") || !strings.Contains(resNoModel.FinalDoc(), "`10~20ms`") {
 		t.Fatalf("nil-model degraded doc did not apply context-aware PrepareMarkdown: %q", resNoModel.FinalDoc())
@@ -1894,4 +1941,559 @@ func TestFI6BashLarkCLIBypassAuditGapAndActionReceiptUniversalDenominator(t *tes
 			t.Fatalf("expanded bypasses count = %d, want %d", got, beforeExp+len(expandedCmds))
 		}
 	})
+}
+
+// End-to-end P0 production regression test covering BOTH compounding Comms v3 defects:
+// (1) IM compression dropping redundant dates/internal IDs or localizing 12-18 -> 12月18日 adopts cleanly;
+// (2) ANY fallback (Airlock reject on fabricated URL / mutated ID / wrong date, timeout, provider error,
+//
+//	or circuit breaker OPEN) preserves the caller's first-person in.Text rather than overwriting the
+//	approval card with third-person disclosable_facts + requested_action;
+//
+// (3) Pure-intent (empty draft) still degrades cleanly to plain disclosable_facts + requested_action.
+func TestP0IMCompressionAndDegradedDraftStopBleedEndToEnd(t *testing.T) {
+	const callerDraft = "本周能排上区域A同步到区域B的 3 个延迟指标埋点吗？动工时告诉我，我把指标和标签基数建议同步你。" // i18n-ignore: synthetic IM regression fixture
+	rawInput, err := json.Marshal(approvaldurable.MessageSendInput{
+		Channel: "larkcli",
+		Target:  "ou_peer_bob",
+		Text:    callerDraft,
+		Key:     "p0-im-regression-1",
+		Intent: &approvaldurable.MessageSendIntent{
+			Purpose:         "ask",
+			RequestedAction: "询问Bob这周是否排得上该同步延迟指标埋点，动工时告知以便同步3个指标与标签基数建议", // i18n-ignore: synthetic IM regression fixture
+			DisclosableFacts: []string{
+				"12-18双方约定区域A通过relay_ci同步到区域B的3个延迟指标排到下周后半周（约12-25）", // i18n-ignore: synthetic IM regression fixture
+				"12-18发送方表示动工时把3个指标和标签基数建议发给Bob参考",                   // i18n-ignore: synthetic IM regression fixture
+			},
+			AudienceHint: "engineering peer",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, purpose, msgIntent, _, prepared, _, _, err := approvaldurable.DecodeAndPrepareMessageSendInput(rawInput)
+	if err != nil {
+		t.Fatalf("DecodeAndPrepareMessageSendInput: %v", err)
+	}
+
+	host := newStubHost(t)
+	host.mode = outboundcompose.ModeEnforce
+
+	buildReq := func(actionID, draft string) AsyncPublishRequest {
+		return BuildMessageSendAsyncRequest(
+			"m1", "s1", "outbound:"+actionID, "ix_"+actionID, "scope:"+actionID,
+			in.Channel, in.Target, "", "Bob", draft, in.SingleAsk, purpose,
+			false, "", nil, "", false, "lark:user",
+			visiblewrite.OriginMain, outboundcompose.ModeEnforce,
+			WithAsyncEventID(actionID), WithAsyncIdentity("user"), WithAsyncIntent(msgIntent),
+		)
+	}
+
+	// Case 1: IM compression dropping 12-18 / 12-25 / relay_ci adopts cleanly.
+	compressOut := "本周能排上区域A同步到区域B那 3 个延迟指标埋点吗？动工时叫我，我把指标和标签基数建议同步你。" // i18n-ignore: synthetic IM regression fixture
+	comp1 := New(host, WithCompleter(&funcCompleter{fn: func(_ context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+		return outboundcompose.NewCompletionResponse(`{"text":"`+compressOut+`","pre_send_warnings":[]}`, false, "im-v1", 80, 30), nil
+	}}))
+	aid1 := comp1.BeginMessageSendIngress()
+	frozen1 := comp1.ComposeSync(context.Background(), buildReq(aid1, prepared.EditableText))
+	wire1, prep1, applied1 := outboundvoice.ApplyFrozenOrDegradedMessageSendText(prepared, in.Mentions, in.Text, frozen1.Composed(), frozen1.DegradedExplicitIntent(), frozen1.FinalText())
+	if !frozen1.Composed() || !applied1 || wire1 != compressOut || prep1.EditableText != compressOut {
+		t.Fatalf("Case 1 (IM compression) failed: composed=%v applied=%v guards=%v wire=%q", frozen1.Composed(), applied1, frozen1.HookGuardCodes(), wire1)
+	}
+
+	// Case 2: IM compression localizing 12-18 -> 12月18日 adopts cleanly.
+	localizeOut := "12月18日约的区域A同步到区域B那 3 个指标埋点这周能排上吗？动工时同步我一下，我把指标和标签建议发你。" // i18n-ignore: synthetic IM regression fixture
+	comp2 := New(host, WithCompleter(&funcCompleter{fn: func(_ context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+		return outboundcompose.NewCompletionResponse(`{"text":"`+localizeOut+`","pre_send_warnings":[]}`, false, "im-v1", 80, 32), nil
+	}}))
+	aid2 := comp2.BeginMessageSendIngress()
+	frozen2 := comp2.ComposeSync(context.Background(), buildReq(aid2, prepared.EditableText))
+	wire2, prep2, applied2 := outboundvoice.ApplyFrozenOrDegradedMessageSendText(prepared, in.Mentions, in.Text, frozen2.Composed(), frozen2.DegradedExplicitIntent(), frozen2.FinalText())
+	if !frozen2.Composed() || !applied2 || wire2 != localizeOut || prep2.EditableText != localizeOut {
+		t.Fatalf("Case 2 (date localization) failed: composed=%v applied=%v guards=%v wire=%q", frozen2.Composed(), applied2, frozen2.HookGuardCodes(), wire2)
+	}
+
+	// Case 3: Forced Airlock reject (fabricated URL / mutated ID / wrong date), timeout, provider error,
+	// and circuit breaker OPEN all fail closed AND preserve callerDraft with ZERO third-person dump!
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	ledger := outboundreceipt.NewActionLedger(
+		outboundreceipt.WithLedgerClock(func() time.Time { return now }),
+		outboundreceipt.WithBreakerThreshold(2),
+	)
+	faultCases := []struct {
+		name string
+		fn   func(context.Context, outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error)
+	}{
+		{
+			name: "fabricated_url",
+			fn: func(_ context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+				return outboundcompose.NewCompletionResponse(`{"text":"看下 https://evil.example.com/metrics 这周能排吗？"}`, false, "m", 40, 20), nil // i18n-ignore: synthetic fixture
+			},
+		},
+		{
+			name: "mutated_identifier",
+			fn: func(_ context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+				return outboundcompose.NewCompletionResponse(`{"text":"other_ci 那 3 个指标这周能排上吗？"}`, false, "m", 40, 20), nil // i18n-ignore: synthetic fixture
+			},
+		},
+		{
+			name: "wrong_localized_date",
+			fn: func(_ context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+				return outboundcompose.NewCompletionResponse(`{"text":"12月19日约的那 3 个指标这周能排上吗？"}`, false, "m", 40, 20), nil // i18n-ignore: synthetic fixture
+			},
+		},
+		{
+			name: "timeout",
+			fn: func(_ context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+				return outboundcompose.CompletionResponse{}, context.DeadlineExceeded
+			},
+		},
+		{
+			name: "provider_error",
+			fn: func(_ context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+				return outboundcompose.CompletionResponse{}, errors.New("upstream 502")
+			},
+		},
+	}
+	for _, tc := range faultCases {
+		t.Run("fallback_"+tc.name, func(t *testing.T) {
+			comp := New(host, WithCompleter(&funcCompleter{fn: tc.fn}))
+			aid := comp.BeginMessageSendIngress()
+			frozen := comp.ComposeSync(context.Background(), buildReq(aid, prepared.EditableText))
+			wire, prepCard, applied := outboundvoice.ApplyFrozenOrDegradedMessageSendText(prepared, in.Mentions, in.Text, frozen.Composed(), frozen.DegradedExplicitIntent(), frozen.FinalText())
+			if frozen.Composed() || !frozen.Degraded() || frozen.DegradedExplicitIntent() || applied {
+				t.Fatalf("%s state mismatch: composed=%v degraded=%v explicit=%v applied=%v", tc.name, frozen.Composed(), frozen.Degraded(), frozen.DegradedExplicitIntent(), applied)
+			}
+			if wire != callerDraft || prepCard.EditableText != callerDraft {
+				t.Fatalf("%s overwrote caller draft: wire=%q editable=%q", tc.name, wire, prepCard.EditableText)
+			}
+			if strings.Contains(wire, "12-18双方约定") || strings.Contains(wire, "询问Bob这周是否排得上") { // i18n-ignore: synthetic regression check
+				t.Fatalf("%s leaked third-person intent dump: %q", tc.name, wire)
+			}
+		})
+	}
+
+	// Circuit breaker OPEN fallback also preserves callerDraft with 0 LLM calls.
+	for range 2 {
+		id := ledger.BeginAction("", "larkcli", "main", outboundreceipt.AudienceExternalHuman, true, outboundreceipt.EligibilityEligible)
+		ledger.RecordModelCall(id, outboundreceipt.NewModelCallRecord(true, "m", 10, 5, 10, outboundreceipt.CallTimeout, "", outboundreceipt.AirlockDegradedPlain))
+	}
+	compOpen := New(host, WithActionLedger(ledger), WithClock(func() time.Time { return now }), WithCompleter(&funcCompleter{
+		fn: func(context.Context, outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+			t.Fatal("completer must not be invoked while breaker is OPEN")
+			return outboundcompose.CompletionResponse{}, nil
+		},
+	}))
+	aidOpen := compOpen.BeginMessageSendIngress()
+	frozenOpen := compOpen.ComposeSync(context.Background(), buildReq(aidOpen, prepared.EditableText))
+	wireOpen, prepOpen, appliedOpen := outboundvoice.ApplyFrozenOrDegradedMessageSendText(prepared, in.Mentions, in.Text, frozenOpen.Composed(), frozenOpen.DegradedExplicitIntent(), frozenOpen.FinalText())
+	if appliedOpen || frozenOpen.DegradedExplicitIntent() || wireOpen != callerDraft || prepOpen.EditableText != callerDraft {
+		t.Fatalf("breaker-open fallback overwrote caller draft: applied=%v explicit=%v wire=%q", appliedOpen, frozenOpen.DegradedExplicitIntent(), wireOpen)
+	}
+
+	// Case 4: Pure-intent (empty caller draft) degrades to plain disclosable_facts + requested_action.
+	aidPure := compOpen.BeginMessageSendIngress()
+	frozenPure := compOpen.ComposeSync(context.Background(), buildReq(aidPure, ""))
+	wirePure, prepPure, appliedPure := outboundvoice.ApplyFrozenOrDegradedMessageSendText(outboundtext.Message{}, nil, "", frozenPure.Composed(), frozenPure.DegradedExplicitIntent(), frozenPure.FinalText())
+	if appliedPure || !frozenPure.DegradedExplicitIntent() || !strings.Contains(wirePure, "12-18") || !strings.Contains(prepPure.EditableText, "询问Bob这周是否排得上") { // i18n-ignore: synthetic fixture
+		t.Fatalf("pure-intent fallback mismatch: applied=%v explicit=%v wire=%q", appliedPure, frozenPure.DegradedExplicitIntent(), wirePure)
+	}
+}
+
+// True end-to-end card publication + approval payload hash + mock transport verification test:
+// (a) blank message_send.Text rejected at ingress;
+// (b) ComposeSync, RunAsyncDetachedDeduplicated (bounded wait), no-model refs-only direct baseline,
+//
+//	saturated async queue, and post-guard-rejected (applied=false) rewrite ->
+//	ApplyFrozenOrDegradedMessageSendTextForChannel -> BuildMessageSendCardArtifacts ->
+//	ResolvePreparedMessageSendDelivery -> mock transport dispatch + approved_hash == sent_hash;
+//
+// (c) localized missing-ref card notice (EN/zh-Hans/ja) with safe display label ONLY (zero raw
+//
+//	https:// URLs, zero internal snake_case codes), suppressed in shadow mode & when URL present;
+//
+// (d) non-IM (email/web_publish) & sanitized-empty <at>-only IM drafts honor degradedExplicitIntent.
+func TestP0EndToEndCardPublicationPayloadHashAndMissingRefWarning(t *testing.T) {
+	// (a) Blank message_send.Text MUST fail ingress validation.
+	blankRaw, _ := json.Marshal(approvaldurable.MessageSendInput{
+		Channel: "larkcli",
+		Target:  "oc_team_e2e",
+		Text:    "   \n\t  ",
+		Key:     "p0-blank-1",
+		Intent: &approvaldurable.MessageSendIntent{
+			Purpose:          "ask",
+			DisclosableFacts: []string{"12-18 sync confirmed."},
+		},
+	})
+	if _, _, _, _, _, _, _, err := approvaldurable.DecodeAndPrepareMessageSendInput(blankRaw); err == nil {
+		t.Fatal("blank message_send.Text must be rejected at ingress")
+	}
+
+	const specURL = "https://docs.example.com/team/spec/42?token=secret"
+	const draftNoURL = "@Bob 本周能排上区域A同步到区域B的 3 个延迟指标埋点吗？动工时告诉我。" // i18n-ignore: synthetic IM fixture
+	const draftWithURL = draftNoURL + " " + specURL
+	mentions := []outboundtext.Mention{{UserID: "ou_bob", Name: "Bob"}}
+	protoOpts, prepOpts := fi1BotDMAndOwnerDMOptions()
+	defaultSender := proto.SenderKey("larkcli:bot")
+
+	host := newStubHost(t)
+	host.mode = outboundcompose.ModeEnforce
+
+	verifyCardDelivery := func(t *testing.T, label string, in approvaldurable.MessageSendInput, prepOrig outboundtext.Message, frozen FrozenPublishResult, wantMissingRefLabel string) {
+		t.Helper()
+		_, prepCard, applied := outboundvoice.ApplyFrozenOrDegradedMessageSendTextForChannel(
+			in.Channel, prepOrig, in.Mentions, in.Text, frozen.Composed(), frozen.DegradedExplicitIntent(), frozen.FinalText(),
+		)
+		if applied {
+			t.Fatalf("%s expected fallback applied=false", label)
+		}
+		if prepCard.EditableText != prepOrig.EditableText {
+			t.Fatalf("%s editable text overwritten: got %q, want %q", label, prepCard.EditableText, prepOrig.EditableText)
+		}
+		if strings.Contains(prepCard.EditableText, "<at") || strings.Contains(prepCard.EditableText, visiblewrite.SlotOpenDelim) {
+			t.Fatalf("%s editable text leaked raw <at> or slot delimiter: %q", label, prepCard.EditableText)
+		}
+		if !strings.Contains(prepCard.WireText, `<at user_id="ou_bob">Bob</at>`) {
+			t.Fatalf("%s wire text lost structured <at> binding: %q", label, prepCard.WireText)
+		}
+		if strings.Contains(prepCard.EditableText, "12-18双方约定") { // i18n-ignore: synthetic regression check
+			t.Fatalf("%s leaked third-person intent dump: %q", label, prepCard.EditableText)
+		}
+		effWarnings := frozen.EffectivePreSendWarnings(applied)
+		if wantMissingRefLabel != "" {
+			if len(effWarnings) != 1 {
+				t.Fatalf("%s expected 1 missing-ref notice, got %#v", label, effWarnings)
+			}
+			gotLbl, ok := visiblewrite.DecodeMissingRefNotice(effWarnings[0])
+			if !ok || gotLbl != wantMissingRefLabel || strings.Contains(effWarnings[0], "https://") || strings.Contains(effWarnings[0], "token=secret") {
+				t.Fatalf("%s invalid missing-ref notice %#v (gotLbl=%q ok=%v want=%q)", label, effWarnings, gotLbl, ok, wantMissingRefLabel)
+			}
+		} else if len(effWarnings) != 0 {
+			t.Fatalf("%s expected 0 warnings, got %#v", label, effWarnings)
+		}
+
+		// Verify localized rendering in en, zh-Hans, and ja (zero raw URLs, zero snake_case codes).
+		for _, langCase := range []struct {
+			lang   i18n.Lang
+			phrase string
+		}{
+			{i18n.En, "Reference link not included in draft: " + wantMissingRefLabel},
+			{i18n.ZhHans, "草稿未包含关联参考链接：" + wantMissingRefLabel},    // i18n-ignore: verifying localized zh-Hans copy
+			{i18n.Ja, "下書きに参照リンクが含まれていません：" + wantMissingRefLabel}, // i18n-ignore: verifying localized ja copy
+		} {
+			wireReport, _, _, summary, envPrep, frozenOpts, _ := outboundvoice.BuildMessageSendCardArtifacts(
+				langCase.lang, proto.OutboundVoiceGateModeAdvisory,
+				in.Channel, in.Target, "Team Sync", "", false, "",
+				"", "bot", defaultSender, prepOpts, protoOpts, prepCard,
+				"", "ask", false, false, nil, applied, prepOrig.EditableText, false, false,
+				effWarnings...,
+			)
+			if wireReport != nil && len(wireReport.HardBlocks) != 0 {
+				t.Fatalf("%s (%s) missing-ref warning must remain non-blocking: %+v", label, langCase.lang, wireReport.HardBlocks)
+			}
+			if strings.Contains(summary, "missing_required_reference") || strings.Contains(summary, "__missing_ref__") {
+				t.Fatalf("%s (%s) card summary leaked internal diagnostic code:\n%s", label, langCase.lang, summary)
+			}
+			if wantMissingRefLabel != "" {
+				if !strings.Contains(summary, langCase.phrase) {
+					t.Fatalf("%s (%s) card summary missing localized notice %q:\n%s", label, langCase.lang, langCase.phrase, summary)
+				}
+				if strings.Contains(summary, specURL) || strings.Contains(summary, "token=secret") {
+					t.Fatalf("%s (%s) card summary leaked raw URL/query:\n%s", label, langCase.lang, summary)
+				}
+			}
+			if langCase.lang != i18n.En {
+				continue
+			}
+			if envPrep.DraftPayloadHash() == "" || len(frozenOpts) == 0 {
+				t.Fatalf("%s failed to freeze card payload/options", label)
+			}
+			chosen, err := outboundvoice.ResolveMessageSendOptionForApproval(prepOpts, defaultSender, defaultSender, false, errors.New("invalid sender"))
+			if err != nil || chosen == nil {
+				t.Fatalf("%s ResolveMessageSendOptionForApproval: %v", label, err)
+			}
+			_, _, dispatchTarget, sendText, _, _, sendMentions, rendererVer, approvedHash, _, err := outboundvoice.ResolvePreparedMessageSendDelivery(
+				false, in.Channel, in.Target, "", false, "bot", "",
+				chosen, prepCard, prepCard.EditableText, prepCard.EditableText, prepCard.WireText,
+				outboundtext.PreparedMentions(prepCard.Bindings), false, frozenOpts,
+			)
+			if err != nil {
+				t.Fatalf("%s ResolvePreparedMessageSendDelivery: %v", label, err)
+			}
+			// Mock transport dispatch check verifying dispatched bytes and approved_hash == sent_hash.
+			var dispatchedTarget, dispatchedWire string
+			mockDispatch := func(target, body string) {
+				dispatchedTarget = target
+				dispatchedWire = body
+			}
+			mockDispatch(dispatchTarget, sendText)
+			if dispatchedTarget != in.Target || dispatchedWire != prepCard.WireText || !strings.Contains(dispatchedWire, `<at user_id="ou_bob">Bob</at>`) || strings.Contains(dispatchedWire, "12-18双方约定") { // i18n-ignore: synthetic regression check
+				t.Fatalf("%s mock transport dispatched unexpected payload: target=%q wire=%q", label, dispatchedTarget, dispatchedWire)
+			}
+			sentHash := outboundvoice.ComputeMessageSendOptionPayloadHash(
+				in.Channel, chosen.Connector, chosen.OptionKey, dispatchTarget, chosen.ResolvedTarget,
+				"", false, string(chosen.Key), string(chosen.Identity), "", dispatchedWire, sendMentions, rendererVer,
+			)
+			if err := outboundvoice.VerifyApprovedPayloadHash(approvedHash, sentHash); err != nil {
+				t.Fatalf("%s approved_hash != sent_hash: %v", label, err)
+			}
+		}
+	}
+
+	makeCase := func(key, text string, refsOnly bool, refTitle string) (approvaldurable.MessageSendInput, visiblewrite.IntentPurpose, outboundcompose.OutboundIntent, outboundtext.Message) {
+		intentPayload := &approvaldurable.MessageSendIntent{
+			Purpose: "ask",
+			Refs:    []approvaldurable.MessageSendIntentRef{{Ref: "SPEC-42", Title: refTitle, URL: specURL}},
+		}
+		if !refsOnly {
+			intentPayload.RequestedAction = "询问Bob这周是否排得上该同步延迟指标埋点"                // i18n-ignore: synthetic fixture
+			intentPayload.DisclosableFacts = []string{"12-18双方约定relay_ci同步3个延迟指标"} // i18n-ignore: synthetic fixture (URL ONLY in Refs)
+		}
+		raw, err := json.Marshal(approvaldurable.MessageSendInput{
+			Channel:  "larkcli",
+			Target:   "ou_peer_human",
+			Text:     text,
+			Mentions: mentions,
+			Key:      key,
+			Intent:   intentPayload,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, purp, intent, _, prep, _, _, err := approvaldurable.DecodeAndPrepareMessageSendInput(raw)
+		if err != nil {
+			t.Fatalf("DecodeAndPrepareMessageSendInput: %v", err)
+		}
+		return in, purp, intent, prep
+	}
+
+	badModel := &funcCompleter{fn: func(_ context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+		return outboundcompose.NewCompletionResponse(`{"text":"@Bob see https://evil.example.com/fake","pre_send_warnings":["LLM_REJECTED_WARNING_MUST_NOT_LEAK"]}`, false, "bad-m", 40, 20), nil
+	}}
+	comp := New(host, WithCompleter(badModel))
+
+	// (b1) ComposeSync with URL ONLY in intent.Refs() (absent from facts & draft) -> preserves draft + safe localized notice.
+	inNoURL, purpNoURL, intentNoURL, prepNoURL := makeCase("p0-e2e-sync", draftNoURL, false, "Sync Spec")
+	aidSync := comp.BeginMessageSendIngress()
+	reqSync := BuildMessageSendAsyncRequest(
+		"m1", "s1", "outbound:e2e-sync", "ix_e2e_sync", "scope:e2e-sync",
+		inNoURL.Channel, inNoURL.Target, "", "Peer Human", prepNoURL.EditableText, inNoURL.SingleAsk, purpNoURL,
+		false, "", outboundtext.PreparedMentions(prepNoURL.Bindings), "", false, string(defaultSender),
+		visiblewrite.OriginMain, outboundcompose.ModeEnforce,
+		WithAsyncEventID(aidSync), WithAsyncIdentity("bot"), WithAsyncIntent(intentNoURL),
+	)
+	frozenSync := comp.ComposeSync(context.Background(), reqSync)
+	for _, w := range frozenSync.EffectivePreSendWarnings(false) {
+		if strings.Contains(w, "LLM_REJECTED_WARNING_MUST_NOT_LEAK") {
+			t.Fatalf("rejected LLM pre_send_warning leaked into card warnings: %#v", frozenSync.EffectivePreSendWarnings(false))
+		}
+	}
+	verifyCardDelivery(t, "compose_sync_missing_ref", inNoURL, prepNoURL, frozenSync, "Sync Spec")
+
+	// (b2) RunAsyncDetachedDeduplicated with bounded receive timeout -> identical stop-bleed, hash parity & localized notice.
+	aidAsync := comp.BeginMessageSendIngress()
+	reqAsync := BuildMessageSendAsyncRequest(
+		"m1", "s1", "outbound:e2e-async", "ix_e2e_async", "scope:e2e-async",
+		inNoURL.Channel, inNoURL.Target, "", "Peer Human", prepNoURL.EditableText, inNoURL.SingleAsk, purpNoURL,
+		false, "", outboundtext.PreparedMentions(prepNoURL.Bindings), "", false, string(defaultSender),
+		visiblewrite.OriginMain, outboundcompose.ModeEnforce,
+		WithAsyncEventID(aidAsync), WithAsyncIdentity("bot"), WithAsyncIntent(intentNoURL),
+	)
+	doneCh := make(chan FrozenPublishResult, 1)
+	if _, _, err := comp.RunAsyncDetachedDeduplicated(reqAsync, nil, func(_ context.Context, res FrozenPublishResult) {
+		doneCh <- res
+	}); err != nil {
+		t.Fatalf("RunAsyncDetachedDeduplicated: %v", err)
+	}
+	var frozenAsync FrozenPublishResult
+	select {
+	case frozenAsync = <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for RunAsyncDetachedDeduplicated callback")
+	}
+	verifyCardDelivery(t, "async_detached_missing_ref", inNoURL, prepNoURL, frozenAsync, "Sync Spec")
+
+	// (b3) Refs-only partial intent with NO configured model (direct baseline path) -> safe label via safeLinkLabel!
+	inRefsOnly, purpRefsOnly, intentRefsOnly, prepRefsOnly := makeCase("p0-e2e-refsonly", draftNoURL, true, "")
+	// Strip ID as well so safeLinkLabel ("docs.example.com/…/42") path is verified end-to-end.
+	intentRefsOnlyNoID := outboundcompose.NewOutboundIntent(
+		intentRefsOnly.Recipient(), intentRefsOnly.Purpose(),
+		outboundcompose.WithIntentRefs([]outboundcompose.IntentRef{outboundcompose.NewIntentRef("", "", specURL, "")}),
+	)
+	compNoModel := New(host)
+	aidNoModel := compNoModel.BeginMessageSendIngress()
+	reqNoModel := BuildMessageSendAsyncRequest(
+		"m1", "s1", "outbound:e2e-nomodel", "ix_e2e_nomodel", "scope:e2e-nomodel",
+		inRefsOnly.Channel, inRefsOnly.Target, "", "Peer Human", prepRefsOnly.EditableText, inRefsOnly.SingleAsk, purpRefsOnly,
+		false, "", outboundtext.PreparedMentions(prepRefsOnly.Bindings), "", false, string(defaultSender),
+		visiblewrite.OriginMain, outboundcompose.ModeEnforce,
+		WithAsyncEventID(aidNoModel), WithAsyncIdentity("bot"), WithAsyncIntent(intentRefsOnlyNoID),
+	)
+	verifyCardDelivery(t, "refs_only_no_model_direct_baseline", inRefsOnly, prepRefsOnly, compNoModel.ComposeSync(context.Background(), reqNoModel), "docs.example.com/…/42")
+
+	// (b4) Saturated async queue publishing direct baseline -> still surfaces missing-ref notice in enforce mode!
+	compSat := New(host, WithCompleter(badModel))
+	for range cap(compSat.asyncSem) {
+		compSat.asyncSem <- struct{}{}
+	}
+	defer func() {
+		for range cap(compSat.asyncSem) {
+			<-compSat.asyncSem
+		}
+	}()
+	satCh := make(chan FrozenPublishResult, 1)
+	reqSat := BuildMessageSendAsyncRequest(
+		"m1", "s1", "outbound:e2e-sat", "ix_e2e_sat", "scope:e2e-sat",
+		inNoURL.Channel, inNoURL.Target, "", "Peer Human", prepNoURL.EditableText, inNoURL.SingleAsk, purpNoURL,
+		false, "", outboundtext.PreparedMentions(prepNoURL.Bindings), "", false, string(defaultSender),
+		visiblewrite.OriginMain, outboundcompose.ModeEnforce,
+		WithAsyncIdentity("bot"), WithAsyncIntent(intentNoURL),
+	)
+	compSat.RunAsyncDetached(reqSat, func(_ context.Context, res FrozenPublishResult) { satCh <- res })
+	var frozenSat FrozenPublishResult
+	select {
+	case frozenSat = <-satCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for saturated async fallback")
+	}
+	verifyCardDelivery(t, "saturated_async_queue_baseline", inNoURL, prepNoURL, frozenSat, "Sync Spec")
+
+	// (b5) Adopted rewrite rejected at final ApplyComposedMessageSendText (applied=false when
+	//      post-guard detects dropped @Bob mention) -> suppresses discarded LLM warning and
+	//      surfaces deterministic baseline missing-ref warning!
+	adoptedDropMentionModel := &funcCompleter{fn: func(_ context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+		b, _ := json.Marshal(map[string]any{
+			"text":              "本周能排上那 3 个延迟指标埋点吗？ " + specURL, // i18n-ignore: synthetic post-guard rejection fixture (drops @Bob)
+			"pre_send_warnings": []string{"DISCARDED_LLM_WARNING_ON_POST_GUARD_REJECT"},
+		})
+		return outboundcompose.NewCompletionResponse(string(b), false, "drop-m", 40, 20), nil
+	}}
+	compPostGuard := New(host, WithCompleter(adoptedDropMentionModel))
+	aidPostGuard := compPostGuard.BeginMessageSendIngress()
+	reqPostGuard := BuildMessageSendAsyncRequest(
+		"m1", "s1", "outbound:e2e-postguard", "ix_e2e_postguard", "scope:e2e-postguard",
+		inNoURL.Channel, inNoURL.Target, "", "Peer Human", prepNoURL.EditableText, inNoURL.SingleAsk, purpNoURL,
+		false, "", nil, "", false, string(defaultSender),
+		visiblewrite.OriginMain, outboundcompose.ModeEnforce,
+		WithAsyncEventID(aidPostGuard), WithAsyncIdentity("bot"), WithAsyncIntent(intentNoURL),
+	)
+	frozenPostGuard := compPostGuard.ComposeSync(context.Background(), reqPostGuard)
+	if !frozenPostGuard.Composed() {
+		t.Fatalf("expected adopted rewrite before post-guard check, got %+v", frozenPostGuard)
+	}
+	for _, w := range frozenPostGuard.EffectivePreSendWarnings(false) {
+		if strings.Contains(w, "DISCARDED_LLM_WARNING_ON_POST_GUARD_REJECT") {
+			t.Fatalf("post-guard-rejected LLM warning leaked: %#v", frozenPostGuard.EffectivePreSendWarnings(false))
+		}
+	}
+	verifyCardDelivery(t, "post_guard_rejected_rewrite", inNoURL, prepNoURL, frozenPostGuard, "Sync Spec")
+
+	// (c) Symmetric case: caller draft ALREADY contains specURL -> 0 missing-ref warnings; shadow mode -> 0 warnings!
+	inWithURL, purpWithURL, intentWithURL, prepWithURL := makeCase("p0-e2e-hasurl", draftWithURL, false, "Sync Spec")
+	aidHasURL := comp.BeginMessageSendIngress()
+	reqHasURL := BuildMessageSendAsyncRequest(
+		"m1", "s1", "outbound:e2e-hasurl", "ix_e2e_hasurl", "scope:e2e-hasurl",
+		inWithURL.Channel, inWithURL.Target, "", "Peer Human", prepWithURL.EditableText, inWithURL.SingleAsk, purpWithURL,
+		false, "", outboundtext.PreparedMentions(prepWithURL.Bindings), "", false, string(defaultSender),
+		visiblewrite.OriginMain, outboundcompose.ModeEnforce,
+		WithAsyncEventID(aidHasURL), WithAsyncIdentity("bot"), WithAsyncIntent(intentWithURL),
+	)
+	verifyCardDelivery(t, "compose_sync_with_url", inWithURL, prepWithURL, comp.ComposeSync(context.Background(), reqHasURL), "")
+
+	// Shadow mode NEVER emits missing-ref warnings onto cards.
+	hostShadow := newStubHost(t)
+	hostShadow.mode = outboundcompose.ModeShadow
+	compShadow := New(hostShadow, WithCompleter(badModel))
+	aidShadow := compShadow.BeginMessageSendIngress()
+	reqShadow := BuildMessageSendAsyncRequest(
+		"m1", "s1", "outbound:e2e-shadow", "ix_e2e_shadow", "scope:e2e-shadow",
+		inNoURL.Channel, inNoURL.Target, "", "Peer Human", prepNoURL.EditableText, inNoURL.SingleAsk, purpNoURL,
+		false, "", outboundtext.PreparedMentions(prepNoURL.Bindings), "", false, string(defaultSender),
+		visiblewrite.OriginMain, outboundcompose.ModeShadow,
+		WithAsyncEventID(aidShadow), WithAsyncIdentity("bot"), WithAsyncIntent(intentNoURL),
+	)
+	frozenShadow := compShadow.ComposeSync(context.Background(), reqShadow)
+	if ws := frozenShadow.EffectivePreSendWarnings(false); len(ws) != 0 {
+		t.Fatalf("shadow mode must never emit card warnings: %#v", ws)
+	}
+
+	// (d) Channel & sanitized-empty alignment between freezeCoreResult and ApplyFrozenOrDegradedMessageSendTextForChannel:
+	//     - Non-IM (email, web_publish) with non-empty caller draft + explicit intent + unavailable model -> structured fallback applied;
+	//     - Malformed <at>-only IM draft + explicit intent -> structured fallback applied.
+	for _, ch := range []string{"email", "web_publish"} {
+		prepNonIM, err := outboundtext.Prepare("Short working note draft", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reqNonIM := BuildMessageSendAsyncRequest(
+			"m1", "s1", "outbound:e2e-"+ch, "ix_e2e_"+ch, "scope:e2e-"+ch,
+			ch, "peer@example.com", "", "Status Update", prepNonIM.EditableText, "", purpNoURL,
+			false, "", nil, "", false, string(defaultSender),
+			visiblewrite.OriginMain, outboundcompose.ModeEnforce,
+			WithAsyncIdentity("bot"), WithAsyncIntent(intentNoURL),
+		)
+		frozenNonIM := compNoModel.ComposeSync(context.Background(), reqNonIM)
+		if !frozenNonIM.DegradedExplicitIntent() {
+			t.Fatalf("%s expected DegradedExplicitIntent=true", ch)
+		}
+		wireNonIM, outNonIM, appliedNonIM := outboundvoice.ApplyFrozenOrDegradedMessageSendTextForChannel(
+			ch, prepNonIM, nil, prepNonIM.WireText, frozenNonIM.Composed(), frozenNonIM.DegradedExplicitIntent(), frozenNonIM.FinalText(),
+		)
+		if appliedNonIM || !strings.Contains(wireNonIM, "12-18双方约定") || !strings.Contains(outNonIM.EditableText, specURL) { // i18n-ignore: synthetic non-IM fallback check
+			t.Fatalf("%s must apply structured fallback: applied=%v wire=%q", ch, appliedNonIM, wireNonIM)
+		}
+	}
+	malformedIM := outboundtext.Message{EditableText: `<at user_id="ou_evil">Evil</at>`, WireText: `<at user_id="ou_evil">Evil</at>`}
+	reqMalformed := BuildMessageSendAsyncRequest(
+		"m1", "s1", "outbound:e2e-malformed", "ix_e2e_malformed", "scope:e2e-malformed",
+		"larkcli", "ou_peer_human", "", "Peer Human", malformedIM.EditableText, "", purpNoURL,
+		false, "", nil, "", false, string(defaultSender),
+		visiblewrite.OriginMain, outboundcompose.ModeEnforce,
+		WithAsyncIdentity("bot"), WithAsyncIntent(intentNoURL),
+	)
+	frozenMalformed := compNoModel.ComposeSync(context.Background(), reqMalformed)
+	if !frozenMalformed.DegradedExplicitIntent() {
+		t.Fatal("sanitized-empty <at>-only IM draft expected DegradedExplicitIntent=true")
+	}
+	wireMal, outMal, appliedMal := outboundvoice.ApplyFrozenOrDegradedMessageSendTextForChannel(
+		"larkcli", malformedIM, nil, malformedIM.WireText, frozenMalformed.Composed(), frozenMalformed.DegradedExplicitIntent(), frozenMalformed.FinalText(),
+	)
+	if appliedMal || !strings.Contains(wireMal, "12-18双方约定") || !strings.Contains(outMal.EditableText, specURL) { // i18n-ignore: synthetic fallback check
+		t.Fatalf("sanitized-empty <at>-only IM draft must apply structured fallback: applied=%v wire=%q", appliedMal, wireMal)
+	}
+
+	// (e) Recoverable async reservation failure helper FallbackMissingRefWarnings:
+	//     returns localized-encodable missing-ref warnings in ModeEnforce when draft omits ref URL,
+	//     and nil in ModeShadow, ModeOff, verbatim requests, or when draft already contains ref URL.
+	if ws := comp.FallbackMissingRefWarnings(reqSync); len(ws) != 1 {
+		t.Fatalf("FallbackMissingRefWarnings(ModeEnforce, missing URL) = %#v, want 1 notice", ws)
+	} else if lbl, ok := visiblewrite.DecodeMissingRefNotice(ws[0]); !ok || lbl != "Sync Spec" {
+		t.Fatalf("FallbackMissingRefWarnings decoded (%q, %v), want (Sync Spec, true)", lbl, ok)
+	}
+	if ws := comp.FallbackMissingRefWarnings(reqHasURL); len(ws) != 0 {
+		t.Fatalf("FallbackMissingRefWarnings(ModeEnforce, URL present) = %#v, want nil", ws)
+	}
+	if ws := compShadow.FallbackMissingRefWarnings(reqShadow); len(ws) != 0 {
+		t.Fatalf("FallbackMissingRefWarnings(ModeShadow) = %#v, want nil", ws)
+	}
+	reqOff := BuildMessageSendAsyncRequest(
+		"m1", "s1", "outbound:e2e-off", "ix_e2e_off", "scope:e2e-off",
+		inNoURL.Channel, inNoURL.Target, "", "Peer Human", prepNoURL.EditableText, inNoURL.SingleAsk, purpNoURL,
+		false, "", outboundtext.PreparedMentions(prepNoURL.Bindings), "", false, string(defaultSender),
+		visiblewrite.OriginMain, outboundcompose.ModeOff,
+		WithAsyncIdentity("bot"), WithAsyncIntent(intentNoURL),
+	)
+	if ws := comp.FallbackMissingRefWarnings(reqOff); len(ws) != 0 {
+		t.Fatalf("FallbackMissingRefWarnings(ModeOff) = %#v, want nil", ws)
+	}
+	reqVerbatim := BuildMessageSendAsyncRequest(
+		"m1", "s1", "outbound:e2e-verb", "ix_e2e_verb", "scope:e2e-verb",
+		inNoURL.Channel, inNoURL.Target, "", "Peer Human", prepNoURL.EditableText, inNoURL.SingleAsk, purpNoURL,
+		true, "", outboundtext.PreparedMentions(prepNoURL.Bindings), "", false, string(defaultSender),
+		visiblewrite.OriginMain, outboundcompose.ModeEnforce,
+		WithAsyncIdentity("bot"), WithAsyncIntent(intentNoURL),
+	)
+	if ws := comp.FallbackMissingRefWarnings(reqVerbatim); len(ws) != 0 {
+		t.Fatalf("FallbackMissingRefWarnings(verbatim) = %#v, want nil", ws)
+	}
 }

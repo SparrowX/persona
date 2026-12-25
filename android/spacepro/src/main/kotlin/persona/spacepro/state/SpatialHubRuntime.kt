@@ -69,6 +69,14 @@ internal class SpatialHubRuntime(
 
     var activeDemoHub: DemoHub? = null
     @Volatile var activeLiveConnection: OkHttpHubConnection? = null
+    /**
+     * Explicit single-owner provenance established at SpacePro connection creation (`P2-07(R19)`):
+     * holds the exact [OkHttpHubConnection] constructed with `members = emptyList()` so the custom
+     * single-owner `/api/v1/machines` streaming path fails closed for unknown provenance.
+     */
+    @Volatile var verifiedSingleOwnerConnection: OkHttpHubConnection? = null
+    /** True after an authenticated single-owner HTTP response halts the live connection on `AppTooOld`/`HubTooOld` (`P1-01(R19)`). */
+    var terminalHttpIncompatible: Boolean = false
     @Volatile var activeWebViewAuth: HubWebViewAuth? = null
     @Volatile var activeUrlSigner: HubUrlSigner? = null
     var activeChatTransport: ChatTransport? = null
@@ -344,19 +352,21 @@ internal class SpatialHubRuntime(
     fun reconcileMachinesForRemoteScreenLocked(
         current: SpatialUiState,
         machines: List<persona.core.contracts.Machine>,
+        prebuiltIndex: SpatialMachineIndexHolder? = null,
     ): SpatialUiState {
-        val machinesById = LinkedHashMap<String, persona.core.contracts.Machine>(machines.size)
-        val onlineIds = HashSet<String>(machines.size)
-        for (machine in machines) {
-            if (machinesById.putIfAbsent(machine.id, machine) == null && machine.online) {
-                onlineIds.add(machine.id)
-            }
-        }
-        pendingRemoteScreenLaunches.entries.removeIf { it.key !in machinesById }
-        relocalizedMountedRemoteScreens.removeAll { it.machineId !in machinesById }
+        // P1-03(R17): Reuse or attach an immutable snapshot-owned MachineIndex so overlapping
+        // A/B rosters never evict each other from a shared single-slot cache.
+        val holder = prebuiltIndex?.takeIf { it.matchOrNull(machines) != null }
+            ?: current.machineIndexHolder.takeIf { it.matchOrNull(machines) != null }
+            ?: SpatialMachineIndexHolder.of(machines)
+        val idx = holder.index!!
+        val machinesById = idx.byId
+        val onlineIds = idx.onlineIds
+        pendingRemoteScreenLaunches.entries.removeIf { it.key !in machinesById || machinesById[it.key]?.pending == true }
+        relocalizedMountedRemoteScreens.removeAll { it.machineId !in machinesById || machinesById[it.machineId]?.pending == true }
         val nextRemoteTargets = buildMap(current.remoteScreenTargets.size) {
             current.remoteScreenTargets.forEach { (id, target) ->
-                val machine = machinesById[id] ?: return@forEach
+                val machine = machinesById[id]?.takeIf { !it.pending } ?: return@forEach
                 val freshName = machine.displayName
                 val freshOs = RemoteScreenTargets.osOf(machine) ?: target.os
                 val updated = if (target.machineName == freshName && target.os == freshOs) {
@@ -371,8 +381,11 @@ internal class SpatialHubRuntime(
         // If the active Remote Screen computer went offline or disappeared, fall back to any other
         // eligible online mounted or pending-launched Remote Screen window (respecting Focus epochs).
         val nextActiveRemoteId = retained ?: fallbackOnlineRemoteScreenIdLocked(onlineIds, markPromoted = true)
+        val nextMachinesSeq = if (current.machines !== machines) current.machinesMutationSeq + 1L else current.machinesMutationSeq
         return current.copy(
+            machinesMutationSeq = nextMachinesSeq,
             machines = machines,
+            machineIndexHolder = holder,
             remoteScreenTargets = nextRemoteTargets,
             activeRemoteScreenMachineId = nextActiveRemoteId,
         )
@@ -1695,6 +1708,7 @@ internal class SpatialHubRuntime(
                 } else {
                     applied = true
                     cur.copy(
+                        sessionsMutationSeq = cur.sessionsMutationSeq + 1L,
                         sessions = cur.sessions.map { s ->
                             val sMgr = SpatialAssistantModelsModel.normalizeManager(s.manager)
                             if (s.key == sessionKey && (!validateManager || sMgr == normExpected || (liveMatchesSameEffectiveOwner && sMgr == liveMgr))) {
@@ -2049,6 +2063,87 @@ internal class SpatialHubRuntime(
         }
     }
 
+    internal class PreparedSessionProvenance(
+        val session: Session,
+        val explicitManager: String?,
+        val verifiedUnstampedOwner: String?,
+        val ownershipInvalidated: Boolean,
+    )
+
+    internal class PreparedSessionsProvenanceBatch(
+        val machineId: String,
+        val effectiveSessions: List<Session>,
+        val rows: List<PreparedSessionProvenance>,
+        val observedDefaultManager: String?,
+        val observedDefaultEpoch: Long,
+        val invalidated: Boolean,
+    )
+
+    internal fun snapshotDefaultOwnershipForSessionsEventLocked(
+        observedDefaultManager: String? = null,
+        observedDefaultEpoch: Long = 0L,
+        defaultOwnershipInvalidated: Boolean? = null,
+    ): Triple<String?, Long, Boolean> = resolveWsDefaultOwnershipLocked(
+        observedDefaultManager = observedDefaultManager,
+        observedDefaultEpoch = observedDefaultEpoch,
+        defaultOwnershipInvalidated = defaultOwnershipInvalidated,
+    )
+
+    internal fun prepareSessionsProvenanceOffLock(
+        machineId: String,
+        effectiveSessions: List<Session>,
+        obsMgr: String?,
+        obsEpoch: Long,
+        invalidated: Boolean,
+        explicitInvalidated: Boolean,
+    ): PreparedSessionsProvenanceBatch {
+        val rows = ArrayList<PreparedSessionProvenance>(effectiveSessions.size)
+        for (s in effectiveSessions) {
+            val explicitMgr = SpatialAssistantModelsModel.normalizeManager(s.manager)
+            val verifiedOwner = if (explicitMgr == null && !explicitInvalidated && !invalidated) obsMgr else null
+            val rowInvalidated = explicitMgr == null && (explicitInvalidated || invalidated)
+            rows.add(
+                PreparedSessionProvenance(
+                    session = s,
+                    explicitManager = explicitMgr,
+                    verifiedUnstampedOwner = verifiedOwner,
+                    ownershipInvalidated = rowInvalidated,
+                ),
+            )
+        }
+        return PreparedSessionsProvenanceBatch(
+            machineId = machineId,
+            effectiveSessions = effectiveSessions,
+            rows = rows,
+            observedDefaultManager = obsMgr,
+            observedDefaultEpoch = obsEpoch,
+            invalidated = invalidated,
+        )
+    }
+
+    internal fun commitPreparedSessionsProvenanceLocked(batch: PreparedSessionsProvenanceBatch) {
+        val seq = ++sessionsEventSeq
+        for (entry in batch.rows) {
+            val s = entry.session
+            lastWsRowEventSeqByKey[s.key] = seq
+            if (entry.explicitManager != null) {
+                lastExplicitWsRowEventSeqByOwner[s.key to entry.explicitManager] = seq
+            } else if (!entry.ownershipInvalidated) {
+                lastUnstampedWsRowEventSeqByOwner[s.key to entry.verifiedUnstampedOwner] = seq
+            }
+            lastWsRowProvenanceByKey[s.key] = LastWsRowProvenance(
+                eventSeq = seq,
+                explicitManager = entry.explicitManager,
+                verifiedUnstampedOwner = entry.verifiedUnstampedOwner,
+                ownershipInvalidated = entry.ownershipInvalidated,
+            )
+            observeLiveSessionModelPickLocked(s)
+            advanceClearGuardFromWsRowLocked(s, batch.observedDefaultManager, batch.observedDefaultEpoch, batch.invalidated)
+        }
+        recentSessionMutations.addLast(seq to SessionWsMutation.MachineSnapshot(batch.machineId, batch.effectiveSessions))
+        while (recentSessionMutations.size > MAX_WAL_MUTATIONS) recentSessionMutations.removeFirst()
+    }
+
     fun recordSessionsEventLocked(
         machineId: String,
         sessions: List<Session>,
@@ -2061,28 +2156,16 @@ internal class SpatialHubRuntime(
             observedDefaultEpoch = observedDefaultEpoch,
             defaultOwnershipInvalidated = defaultOwnershipInvalidated,
         )
-        sessionsEventSeq += 1L
         val explicitInvalidated = defaultOwnershipInvalidated == true || (defaultManagerDiscovery != null && invalidated)
-        sessions.forEach { s ->
-            lastWsRowEventSeqByKey[s.key] = sessionsEventSeq
-            val explicitMgr = SpatialAssistantModelsModel.normalizeManager(s.manager)
-            if (explicitMgr != null) {
-                lastExplicitWsRowEventSeqByOwner[s.key to explicitMgr] = sessionsEventSeq
-            } else if (!explicitInvalidated) {
-                val verifiedOwner = if (!invalidated) obsMgr else null
-                lastUnstampedWsRowEventSeqByOwner[s.key to verifiedOwner] = sessionsEventSeq
-            }
-            lastWsRowProvenanceByKey[s.key] = LastWsRowProvenance(
-                eventSeq = sessionsEventSeq,
-                explicitManager = explicitMgr,
-                verifiedUnstampedOwner = if (explicitMgr == null && !explicitInvalidated && !invalidated) obsMgr else null,
-                ownershipInvalidated = explicitMgr == null && (explicitInvalidated || invalidated),
-            )
-            observeLiveSessionModelPickLocked(s)
-            advanceClearGuardFromWsRowLocked(s, obsMgr, obsEpoch, invalidated)
-        }
-        recentSessionMutations.addLast(sessionsEventSeq to SessionWsMutation.MachineSnapshot(machineId, sessions))
-        while (recentSessionMutations.size > MAX_WAL_MUTATIONS) recentSessionMutations.removeFirst()
+        val batch = prepareSessionsProvenanceOffLock(
+            machineId = machineId,
+            effectiveSessions = sessions,
+            obsMgr = obsMgr,
+            obsEpoch = obsEpoch,
+            invalidated = invalidated,
+            explicitInvalidated = explicitInvalidated,
+        )
+        commitPreparedSessionsProvenanceLocked(batch)
     }
 
     fun recordSessionRowEventLocked(
@@ -2185,6 +2268,7 @@ internal class SpatialHubRuntime(
     fun isCurrentLiveConnection(hubGen: Long, connection: OkHttpHubConnection): Boolean = synchronized(hubStorageLock) {
         lifecycleGen == hubGen &&
             activeLiveConnection === connection &&
+            !terminalHttpIncompatible &&
             connection.state.value != persona.core.contracts.api.ConnectionState.Revoked
     }
 
@@ -2273,6 +2357,8 @@ internal class SpatialHubRuntime(
         activeDemoHub = null
         val previousLive = activeLiveConnection
         activeLiveConnection = null
+        verifiedSingleOwnerConnection = null
+        terminalHttpIncompatible = false
         activeWebViewAuth = null
         activeUrlSigner = null
         activeChatTransport = null

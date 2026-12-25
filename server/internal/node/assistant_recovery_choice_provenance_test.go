@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -276,11 +277,11 @@ func TestRecoveryChoiceProvenanceMatrix(t *testing.T) {
 	t.Run("unavailable evidence remains launcher scoped", func(t *testing.T) {
 		n, _ := recoveryTestNode(t, recoveryChoiceProvenanceID, true, false)
 		n.putModelRecovery(recoveryChoiceProvenanceID, recoveryChoiceRecord(n, false))
-		n.unavailable = map[string]time.Time{unavailableKey("claude", "primary-model"): now.Add(time.Hour), unavailableKey("codex", "primary-model"): now.Add(time.Hour)}
+		n.unavailable = map[string]time.Time{assistantrecovery.UnavailableKey("claude", "primary-model"): now.Add(time.Hour), assistantrecovery.UnavailableKey("codex", "primary-model"): now.Add(time.Hour)}
 		n.releaseModelRecovery(recoveryChoiceProvenanceID, "primary-model")
 		n.mu.Lock()
-		_, claude := n.unavailable[unavailableKey("claude", "primary-model")]
-		codexUntil, codex := n.unavailable[unavailableKey("codex", "primary-model")]
+		_, claude := n.unavailable[assistantrecovery.UnavailableKey("claude", "primary-model")]
+		codexUntil, codex := n.unavailable[assistantrecovery.UnavailableKey("codex", "primary-model")]
 		n.mu.Unlock()
 		if claude {
 			t.Fatal("the recovered launcher's unavailable evidence was not released")

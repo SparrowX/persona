@@ -18,7 +18,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"pgregory.net/rapid"
@@ -579,6 +581,14 @@ func TestIsLauncherFallbackTurnFailure(t *testing.T) {
 			text:        "sign in again",
 			want:        false,
 		},
+		{
+			name:        "unconfirmed Antigravity foreground is never rerun on another launcher (#39600)",
+			sess:        proto.Session{Status: proto.StatusDone, TurnErrorKind: proto.TurnErrorUser, TurnErrorCode: proto.TurnErrorForegroundUnconfirmed},
+			sessionCode: proto.TurnErrorForegroundUnconfirmed,
+			textCode:    proto.TurnErrorAuthFailed,
+			text:        "sign in again",
+			want:        false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -619,6 +629,7 @@ func TestIsLauncherFallbackTurnFailureSafetyProperties(t *testing.T) {
 			blockedCode := rapid.SampledFrom([]string{
 				proto.TurnErrorImagesTooLarge, proto.TurnErrorMediaBudgetExceeded,
 				proto.TurnErrorContextTooLong, proto.TurnErrorContextStalled,
+				proto.TurnErrorForegroundUnconfirmed,
 				proto.TurnErrorToolSearchUnsupported, proto.TurnErrorCompactionSealed,
 				proto.TurnErrorRuntimeStepDesync, proto.TurnErrorUpstreamInvalidArgument,
 				proto.TurnErrorModelFallbackUnavailable,
@@ -1276,4 +1287,55 @@ func TestFallbackLaunchersPrefersAssistantDefaultForNonTierAndKeepsTierOrder(t *
 			t.Fatalf("cross-machine managed fallback = %+v, want agy/gemini-pro/high preserved", gotManaged)
 		}
 	})
+}
+
+// A local launcher whose computer needs an update is not replaced by a fallback (#4406): the run says to update it.
+func TestLauncherFallbackLeavesAnOutdatedComputersLocalLauncher(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		runCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		c, h := newFallbackHarness(t, true, runCtx)
+		data, _ := json.Marshal(map[string]string{"capability": nodeproto.LocalLaunchers, "delivered": "none"})
+		h.starts["claude"] = rpc.NotSent(&rpc.Error{Code: proto.CodeNodeOutdated, Message: "update Persona on this computer", Data: data})
+		now := time.Now().UTC()
+		task := fallbackTask(now)
+		task.RunSessionID, task.RunLauncher = "", ""
+		c.sched.Tasks = []Task{task}
+		if _, err := c.RunTask(task, now, now, false, false); err == nil || !strings.Contains(err.Error(), "update Persona") {
+			t.Fatalf("the run should fail asking for an update: %v", err)
+		}
+		if started, asked, _, _ := h.snapshot(); len(started) != 1 || len(asked) != 0 {
+			t.Fatalf("started %v, asked %v; want one start and no other launcher", started, asked)
+		}
+		cancel()
+		synctest.Wait()
+	})
+}
+
+// outdatedDevs is a device layer whose computers are online on a node that announced nothing new.
+type outdatedDevs struct{ models.DeviceLayer }
+
+func (outdatedDevs) Summary(id string) (devices.Summary, bool) {
+	return devices.Summary{ID: id, Reachable: true}, true
+}
+
+type outdatedModelsHost struct{ fallbackModelsHost }
+
+func (outdatedModelsHost) PhysicalDeviceLayer() models.DeviceLayer { return outdatedDevs{} }
+
+// A task on a computer that needs an update keeps its local launcher and model (#4406): it is not moved to a
+// recovery fallback, and the start then says to update the computer.
+func TestTaskModelKeepsAnOutdatedComputersLocalLauncher(t *testing.T) {
+	_, th, base := newTransientHarness(t, "job", context.Background())
+	th.models = models.New(outdatedModelsHost{fallbackModelsHost{&busyModelsHost{store: base.MemStore(), taskID: "job"}, base}})
+	if err := base.MemStore().PutSetting(t.Context(), models.LaunchersManagedKey, []models.StoredLauncher{{
+		ManagedLauncher: proto.ManagedLauncher{Name: "mycc", Agent: "claude", Local: true}, Share: models.ShareAll}}); err != nil {
+		t.Fatal(err)
+	}
+	c := NewWithFeatures(th, nil, nil, th.PushRoutine)
+	want := assistantwire.ModelBinding{Provider: "launcher.mycc", Model: "opus", Effort: "high"}
+	got, err := c.TaskModelOn(t.Context(), "mac", want)
+	if err != nil || got != want {
+		t.Fatalf("TaskModelOn = %+v (%v), want %+v", got, err, want)
+	}
 }

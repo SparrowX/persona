@@ -18,7 +18,6 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/whatsapp/internal/connector"
 	"github.com/nwverse/persona-extensions/extensions/whatsapp/internal/wa/spec"
-	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 var (
@@ -30,28 +29,6 @@ var (
 	capCheckStep = 200
 )
 
-// ParseConfig parses the extension configuration JSON from initialize.
-func ParseConfig(raw json.RawMessage) Config {
-	cfg := DefaultConfig()
-	cfg.TriageRules = pluginkit.TriageRules(raw)
-	if len(raw) == 0 {
-		return cfg
-	}
-	var c struct {
-		QuietPresence *bool `json:"quiet_presence"`
-		MaxStorageMB  *int  `json:"max_storage_mb"`
-	}
-	if err := json.Unmarshal(raw, &c); err == nil {
-		if c.QuietPresence != nil {
-			cfg.QuietPresence = *c.QuietPresence
-		}
-		if c.MaxStorageMB != nil && *c.MaxStorageMB >= 16 && *c.MaxStorageMB <= 1024 {
-			cfg.MaxStorageMB = *c.MaxStorageMB
-		}
-	}
-	return cfg
-}
-
 // Conn is the WhatsApp Persona connector implementing Accounts, Login, Events, Inbox, Archive,
 // Threads, ReadTools, Catalog, Actions, and Runner.
 type Conn struct {
@@ -60,6 +37,7 @@ type Conn struct {
 	cfg     Config
 	zone    *time.Location
 	now     func() time.Time
+	agent   *agentRunner
 
 	mu        sync.Mutex
 	status    connector.Status
@@ -94,6 +72,11 @@ type Conn struct {
 // New constructs a production WhatsApp connector backed by whatsmeow, encrypted Hub secrets,
 // and a local SQLite index in dataDir.
 func New(ctx context.Context, secrets connector.Secrets, dataDir string, zone *time.Location, cfg Config) (*Conn, error) {
+	return NewWithHub(ctx, secrets, dataDir, zone, cfg, "", "", nil)
+}
+
+// NewWithHub constructs a production WhatsApp connector with Hub HTTP and RPC credentials for /agent.
+func NewWithHub(ctx context.Context, secrets connector.Secrets, dataDir string, zone *time.Location, cfg Config, hubURL, hubToken string, rpc HubRPCCaller) (*Conn, error) {
 	store, err := OpenStore(dataDir)
 	if err != nil {
 		return nil, err
@@ -103,11 +86,16 @@ func New(ctx context.Context, secrets connector.Secrets, dataDir string, zone *t
 		_ = store.Close()
 		return nil, err
 	}
-	return NewWithDeps(backend, store, zone, cfg), nil
+	return NewWithDepsHub(backend, store, dataDir, zone, cfg, newHubAPI(hubURL, hubToken), rpc), nil
 }
 
 // NewWithDeps constructs a Conn with an explicit Backend and Store (used by tests and New).
 func NewWithDeps(backend Backend, store *Store, zone *time.Location, cfg Config) *Conn {
+	return NewWithDepsHub(backend, store, "", zone, cfg, nil, nil)
+}
+
+// NewWithDepsHub constructs a Conn with explicit Backend, Store, dataDir, and Hub clients.
+func NewWithDepsHub(backend Backend, store *Store, dataDir string, zone *time.Location, cfg Config, hub *hubAPI, rpc HubRPCCaller) *Conn {
 	if cfg.MaxStorageMB <= 0 {
 		cfg.MaxStorageMB = DefaultConfig().MaxStorageMB
 	}
@@ -137,7 +125,20 @@ func NewWithDeps(backend Backend, store *Store, zone *time.Location, cfg Config)
 			}
 		}
 	}
+	c.agent = newAgentRunner(c, dataDir, hub, rpc)
 	return c
+}
+
+// CheckSettings validates extension configuration JSON for settings.check.
+func (c *Conn) CheckSettings(raw json.RawMessage) error {
+	return ValidateConfigJSON(raw)
+}
+
+func (c *Conn) isSelfChat(chatJID string) bool {
+	c.mu.Lock()
+	selfPN, selfLID := c.selfJID, c.selfLID
+	c.mu.Unlock()
+	return matchesSelf(chatJID, selfPN, selfLID, c.store)
 }
 
 func (*Conn) ID() string                   { return spec.ID }
@@ -204,23 +205,39 @@ func (c *Conn) switchAccount(jid, lid string) {
 	c.mu.Lock()
 	prev := NormalizeJID(c.selfJID)
 	c.mu.Unlock()
-	wiped := prev != "" && norm != "" && prev != norm
+	accountChanged := prev != "" && norm != "" && prev != norm
+	if accountChanged {
+		c.clearSessionCaches()
+		if c.agent != nil {
+			c.agent.resetForAccountChange()
+		}
+	}
+	storeWiped := false
 	if jid != "" && c.store != nil {
-		if storeWiped, _ := c.store.ResetForAccountWithReport(jid); storeWiped {
-			wiped = true
+		if wiped, _ := c.store.ResetForAccountWithReport(jid); wiped {
+			storeWiped = true
 		}
 		if lid != "" {
 			_ = c.store.PutLIDMapping(lid, jid)
 		}
 	}
-	if wiped {
+	if storeWiped && !accountChanged {
 		c.clearSessionCaches()
+		if c.agent != nil {
+			c.agent.resetForAccountChange()
+		}
+	}
+	if norm != "" && c.agent != nil {
+		c.agent.reconcileAccount(norm)
 	}
 }
 
 // Run maintains the long-lived WhatsApp connection while a paired session exists, with exponential
 // backoff reconnects and graceful shutdown cleanup.
 func (c *Conn) Run(ctx context.Context) {
+	if c.agent != nil {
+		go c.agent.loop(ctx)
+	}
 	defer func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = c.Close(sctx)
@@ -335,10 +352,13 @@ func (c *Conn) callbacks() BackendCallbacks {
 			c.mu.Unlock()
 		},
 		OnLoggedOut: func(reason string) {
+			if c.agent != nil {
+				c.agent.resetForAccountChange()
+			}
+			c.clearSessionCaches()
 			if c.store != nil {
 				_ = c.store.Wipe()
 			}
-			c.clearSessionCaches()
 			c.mu.Lock()
 			c.selfJID, c.selfLID = "", ""
 			c.lastSync = time.Time{}
@@ -378,7 +398,12 @@ func (c *Conn) callbacks() BackendCallbacks {
 			if c.store == nil {
 				return
 			}
-			inserted, err := c.store.UpsertMessage(msg, chatHint, isLive)
+			var skipInbox bool
+			var launch func()
+			if c.agent != nil {
+				skipInbox, launch = c.agent.prepareIncoming(msg, chatHint, isLive)
+			}
+			inserted, err := c.store.UpsertMessageWithOptions(msg, chatHint, isLive, skipInbox)
 			if err != nil {
 				log.Printf("whatsapp store message error: %v", err)
 				return
@@ -394,8 +419,11 @@ func (c *Conn) callbacks() BackendCallbacks {
 			if inserted {
 				c.notifyChats()
 			}
-			if isLive {
+			if isLive && !skipInbox {
 				c.notifyInbox()
+			}
+			if launch != nil {
+				launch()
 			}
 		},
 		OnReaction: func(chatJID, targetID, senderJID, emoji string) {

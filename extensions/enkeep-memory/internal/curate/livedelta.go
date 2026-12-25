@@ -309,6 +309,18 @@ func (c *Curator) effectiveAuthoritativeReadEpochsLocked() map[string]uint64 {
 //     loaded, or Phase 2 save error), all four epoch maps remain intact on disk
 //     and in memory for a later commit without failing Phase 1.
 func (c *Curator) commitTwoPhaseLocked(stage1 func() error, drainSeq uint64) (committed bool, err error) {
+	return c.commitTwoPhaseLockedWithHook(stage1, drainSeq, nil)
+}
+
+// commitTwoPhaseLockedWithHook runs beforePublish after Phase 1 Save succeeds
+// and before the inline Publish. The daily pass uses it to release its ledger
+// leases under the store lock so the published projection is slim; other
+// callers pass nil and keep the historical ordering.
+func (c *Curator) commitTwoPhaseLockedWithHook(
+	stage1 func() error,
+	drainSeq uint64,
+	beforePublish func(),
+) (committed bool, err error) {
 	if c.St.TxnActive() {
 		// A daily pass's transaction (or the poisoned store it left) keeps the state off the disk: nothing commits,
 		// so nothing may be truncated from the LiveDelta log either.
@@ -318,7 +330,13 @@ func (c *Curator) commitTwoPhaseLocked(stage1 func() error, drainSeq uint64) (co
 		if err := stage1(); err != nil {
 			return false, err
 		}
+		if beforePublish != nil {
+			beforePublish()
+		}
 		c.Publish()
+		if c.CommitPhaseObserver != nil {
+			c.CommitPhaseObserver("published", "")
+		}
 		if drainSeq > 0 {
 			if err := c.truncateLiveDeltaAfterPublish(drainSeq); err != nil {
 				return true, err

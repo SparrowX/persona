@@ -10,7 +10,7 @@ describe("a plan task's permission (#3026)", () => {
     expect(PLAN_PERMISSIONS).toContain("auto");
     expect(permissionLabel("auto")).toBe("自动审批");
     expect(permissionLabel("default")).toBe("逐项确认");
-    expect(permissionLabel("default", true)).toBe("默认权限");
+    expect(permissionLabel("default", true)).toBe("跟随默认");
     expect(permissionLabel("bypassPermissions")).toBe("完全访问");
     // Every mode Edit offers reads differently.
     expect(new Set(PLAN_PERMISSIONS.map((mode) => permissionLabel(mode))).size).toBe(PLAN_PERMISSIONS.length);

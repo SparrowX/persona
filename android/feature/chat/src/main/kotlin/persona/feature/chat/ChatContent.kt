@@ -652,6 +652,7 @@ internal fun ChatLineContent(
             }
             "thinking" -> if (!style.hidesThoughts()) ThoughtContent(line.row.item?.text.orEmpty(), line.id, style.collapseThoughts)
             "image" -> line.row.item?.item?.let { ChatPicture(session, it, loader) }
+            "visualization" -> line.row.item?.item?.let { ReplyPageCard(it) }
             "recap" -> line.row.item?.item?.let { RecapLine(listOf(it)) }
             else -> line.row.item?.item?.refusal?.let { RefusalNotice(it) }
                 ?: line.row.item?.compaction?.let { WrappingTimelineMark(it.label.text()) }

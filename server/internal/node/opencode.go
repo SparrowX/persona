@@ -52,9 +52,6 @@ func (n *Node) mergeOpencodeRow(s *proto.Session) {
 
 const opencodeNoPlugin = "这个 opencode 没有装 Persona 的插件：手机上只能看终端。把插件装进 opencode（见 docs/integrations/opencode.md）并重启 opencode 服务，就能看对话、发消息"
 
-// otherNoReader is what a pane of an agent Persona cannot read says.
-func otherNoReader(agent string) string { return light.OtherNoReader(agent) }
-
 // otherAgent: an agent herdr reports that no branch of setAgents reads (gemini, amp…): listed with its terminal only.
 // A work agent is read elsewhere (pi through its extension, cursor and agy through the pane herdr drives), so it is not
 // one of these.
@@ -78,12 +75,12 @@ func (n *Node) terminalOnly(id string) (reader terminalReader, ok bool) {
 		return terminalReader{}, false
 	}
 	switch {
-	case piFamily(a.Agent):
-		return terminalReader{kind: a.Agent, notice: piFamilyNoExtension(a.Agent), code: piFamilyCode(a.Agent)}, true
+	case light.IsPiFamily(a.Agent):
+		return terminalReader{kind: a.Agent, notice: light.NoExtensionNotice(a.Agent), code: light.NoExtensionCode(a.Agent)}, true
 	case a.Agent == opencodeAgent:
 		return terminalReader{kind: opencodeAgent, notice: opencodeNoPlugin, code: "opencode_no_extension"}, true
 	case otherAgent(a):
-		return terminalReader{kind: a.Agent, notice: otherNoReader(a.Agent), code: "terminal_only"}, true
+		return terminalReader{kind: a.Agent, notice: light.OtherNoReader(a.Agent), code: "terminal_only"}, true
 	}
 	return terminalReader{}, false
 }

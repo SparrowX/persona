@@ -298,23 +298,49 @@ func TestFinishedTerminalGraceOff(t *testing.T) {
 // After its terminal is closed, the user's Resume brings the Agent back with its conversation in a new tab, which
 // starts marked as an Agent's terminal.
 func TestResumeAfterFinishedTerminalClosedOpensNewTab(t *testing.T) {
-	for name, cause := range map[string]proto.StopCause{"finished": proto.StopUnknown, "idle": proto.StopIdle} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cause     proto.StopCause
+		hotReload bool
+	}{
+		{"finished", proto.StopUnknown, false},
+		{"idle", proto.StopIdle, false},
+		{"finished-after-hot-restart", proto.StopUnknown, true},
+		{"idle-after-hot-restart", proto.StopIdle, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			n, f, cwd := keptAgent(t)
-			n.bootAt = time.Now().Add(-time.Hour)
-			n.state.put(sidA, sessionState{Pane: "w1:p1", Launcher: "claude", Cwd: cwd, StartedAt: n.bootAt.Add(-time.Hour)})
-			n.state.confirmPaneRun(sidA, "w1:p1", n.bootAt)
-			rev := n.state.stopped(sidA, cause)
+			now := time.Now().UTC()
+			if tc.hotReload {
+				hostBoot := now.Add(-6 * time.Hour)
+				n.boot.host = hostBoot
+				n.boot.node = now.Add(-5 * time.Minute)
+				if err := os.Chtimes(f.sock, hostBoot, hostBoot); err != nil {
+					t.Fatal(err)
+				}
+				st := sessionState{Pane: "w1:p1", Launcher: "claude", Cwd: cwd, StartedAt: hostBoot.Add(time.Hour)}
+				if tc.cause != proto.StopUnknown {
+					st.StopCause = tc.cause
+					st.StopCauseAt = n.boot.node.Add(-time.Minute).UnixNano()
+				}
+				n.state.put(sidA, st)
+			} else {
+				n.boot.node = now.Add(-time.Hour)
+				n.state.put(sidA, sessionState{Pane: "w1:p1", Launcher: "claude", Cwd: cwd, StartedAt: n.boot.node.Add(-time.Hour)})
+				n.state.confirmPaneRun(sidA, "w1:p1", n.boot.node)
+				n.state.stopped(sidA, tc.cause)
+			}
+			before, _ := n.state.get(sidA)
 			f.after(func(c herdrCall) { // herdr lists the pane no more once it is closed
 				if c.Method == "tab.close" || c.Method == "pane.close" {
 					f.reply("session.snapshot", snapshot([]any{map[string]any{"workspace_id": "w1", "label": "proj", "cwd": cwd}}, nil, []any{}, []any{}))
 				}
 			})
-			if got := rounds(t, n, time.Now(), 0, testGrace); !slices.Equal(got[1], []string{"w1:p1"}) {
+			if got := rounds(t, n, now, 0, testGrace); !slices.Equal(got[1], []string{"w1:p1"}) {
 				t.Fatalf("closed %q", got)
 			}
-			if st, _ := n.state.get(sidA); st.Pane != "" || !st.ReclaimedHerdr || st.StopCause != cause || st.StopCauseAt != rev {
-				t.Fatal("lost stop revision or retained a reclaimed pane")
+			if st, _ := n.state.get(sidA); st.Pane != "" || !st.ReclaimedHerdr || st.StopCause != tc.cause || st.StopCauseAt != before.StopCauseAt {
+				t.Fatalf("lost stop revision or retained a reclaimed pane: %+v", st)
 			}
 			n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond // the fake shell never runs claude
 			_, _ = request(t, n, "session.start", map[string]any{"resume_session_id": sidA})

@@ -159,7 +159,7 @@ func (f *File) coldScanFor(highlights bool) *coldScan {
 		withTree:  !f.coldTreeInstalled(highlights),
 		hotSize:   f.offset,
 		ephemeral: f.tree.hasEphemeralState(),
-		meta:      Meta{Sidechain: f.meta.Sidechain, Codex: f.win.codex},
+		meta:      Meta{Sidechain: f.meta.Sidechain, Codex: f.win.codex, OrcaRollout: f.win.orca},
 		codex:     f.win.codex, sidechain: f.meta.Sidechain,
 		done: make(chan struct{}),
 	}
@@ -167,8 +167,8 @@ func (f *File) coldScanFor(highlights bool) *coldScan {
 		s.kept = f.tree.keptCopy()
 		tree := f.tree.keptCopy()
 		s.tree = &tree
-		if f.tree != nil && len(f.tree.recs) > 0 {
-			s.hotRecs = append([]treeRec(nil), f.tree.recs...)
+		if hot := f.hotRecs(); len(hot) > 0 {
+			s.hotRecs = append([]treeRec(nil), hot...)
 		}
 	} else if f.tree != nil {
 		s.hidden = cloneSet(f.tree.hidden)
@@ -219,15 +219,22 @@ func (f *File) installColdScan(s *coldScan) error {
 			return nil
 		}
 		tree := s.tree
-		if f.tree != nil {
-			for _, rec := range f.tree.recs {
-				tree.add(rec)
+		for _, rec := range f.hotRecs() {
+			tree.add(rec)
+		}
+		if tree.openTo != "" { // a cut whose end the scan and the File's lines both lack: read again without waiting for it
+			whole := s.kept.keptCopy()
+			whole.endCuts(tree.recs)
+			for _, rec := range tree.recs {
+				whole.add(rec)
 			}
+			tree = &whole
 		}
 		f.items = withoutLines(f.items, tree.hidden)
 		tree.syncWithdrawn(f.items)
 		tree.flips = nil
-		f.tree = tree
+		f.tree, f.treeWhole = tree, true
+		f.saveBranchesNow()
 	}
 	if s.highlights {
 		f.coldHighlights = &coldHighlightStructure{events: s.events}
@@ -367,7 +374,7 @@ func (s *coldScan) visitHighlight(seq int, line []byte) {
 	}
 }
 
-const coldRecordVersion = 1
+const coldRecordVersion = 3 // 2: treeRec.seq. 3: an Orca chat's lines read without what Orca puts around them.
 
 type coldRecord struct {
 	hasTree, hasInputs, hasHighlights bool
@@ -610,15 +617,14 @@ func (f *File) loadColdDisk() bool {
 		tree.add(r)
 	}
 	tree.flips = nil
-	if f.tree != nil {
-		for _, r := range f.tree.recs {
-			tree.add(r)
-		}
+	for _, r := range f.hotRecs() {
+		tree.add(r)
 	}
 	f.items = withoutLines(f.items, tree.hidden)
 	tree.syncWithdrawn(f.items)
 	tree.flips = nil
-	f.tree = tree
+	f.tree, f.treeWhole = tree, true
+	f.saveBranchesNow()
 	if rec.hasInputs {
 		f.coldInputs = &coldInputStructure{inputs: rec.inputs}
 	}
@@ -777,6 +783,7 @@ func diskTimeFrom(ns int64) time.Time {
 }
 
 func (e *diskEnc) treeRec(r treeRec) {
+	e.i64(int64(r.seq))
 	e.str(r.uuid)
 	e.str(r.parent)
 	var flags byte
@@ -822,6 +829,7 @@ func (e *diskEnc) treeRec(r treeRec) {
 
 func (d *diskDec) treeRec() treeRec {
 	var r treeRec
+	r.seq = int(d.i64())
 	r.uuid = d.str()
 	r.parent = d.str()
 	f := d.u8()

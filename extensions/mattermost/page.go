@@ -107,6 +107,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		}
 		section := wire.Section{Title: t.channels}
 		seen := map[string]bool{}
+		names := a.namer(c, t.direct)
 		for _, item := range items {
 			if !validID(item.ID) || item.DeleteAt != 0 || seen[item.ID] {
 				continue
@@ -115,7 +116,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 				break
 			}
 			seen[item.ID] = true
-			section.Items = append(section.Items, wire.Component{Type: wire.ComponentRow, Key: "channel-" + item.ID, Title: clipText(channelName(item), 1800), Subtitle: clipText(item.Type, 1800), Action: &wire.Action{ID: "channel", Values: map[string]string{"channel_id": item.ID}}})
+			section.Items = append(section.Items, wire.Component{Type: wire.ComponentRow, Key: "channel-" + item.ID, Title: clipText(names.title(ctx, item), 1800), Subtitle: clipText(t.kind(item.Type), 1800), Action: &wire.Action{ID: "channel", Values: map[string]string{"channel_id": item.ID}}})
 		}
 		if len(section.Items) == 0 {
 			section.Items = append(section.Items, wire.Component{Type: wire.ComponentEmpty, Title: t.noChannels})
@@ -182,6 +183,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	}
 	section := wire.Section{Title: t.inbox}
 	seen := map[string]bool{}
+	names := a.namer(c, t.direct)
 	for _, item := range items {
 		if !validID(item.Channel.ID) || seen[item.Channel.ID] {
 			continue
@@ -190,7 +192,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 			break
 		}
 		seen[item.Channel.ID] = true
-		section.Items = append(section.Items, wire.Component{Type: wire.ComponentRow, Key: "channel-" + item.Channel.ID, Title: clipText(channelName(item.Channel), 1800), Subtitle: clipText(fmt.Sprintf(t.unread, item.Unread.MessageCount, item.Unread.MentionCount), 1800), Action: &wire.Action{ID: "channel", Values: map[string]string{"channel_id": item.Channel.ID}}})
+		section.Items = append(section.Items, wire.Component{Type: wire.ComponentRow, Key: "channel-" + item.Channel.ID, Title: clipText(names.title(ctx, item.Channel), 1800), Subtitle: clipText(fmt.Sprintf(t.unread, item.Unread.MessageCount, item.Unread.MentionCount), 1800), Action: &wire.Action{ID: "channel", Values: map[string]string{"channel_id": item.Channel.ID}}})
 	}
 	if len(section.Items) == 0 {
 		section.Items = append(section.Items, wire.Component{Type: wire.ComponentEmpty, Title: t.noUnread})

@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -67,7 +66,7 @@ func fitNode(t *testing.T) (*Node, *orcarttest.Fake, *rpc.Peer, func() []termEve
 	go func() { _ = n.peer.Serve(ctx, h2nR) }()
 	t.Cleanup(func() {
 		n.terminalUnwatch(fitPane)
-		waitFor(t, "every fit given back", func() bool { return len(n.fitBook().Left()) == 0 && !fitFileThere(n) })
+		waitFor(t, "every fit given back", func() bool { return len(termhost.BookFor(n.dir).Left()) == 0 && !fitFileThere(n) })
 		cancel()
 		_ = n2hW.Close()
 		_ = h2nW.Close()
@@ -76,7 +75,7 @@ func fitNode(t *testing.T) (*Node, *orcarttest.Fake, *rpc.Peer, func() []termEve
 }
 
 func fitFileThere(n *Node) bool {
-	_, err := os.Stat(filepath.Join(n.dir, fitsFile))
+	_, err := os.Stat(filepath.Join(n.dir, termhost.FitsFile))
 	return err == nil
 }
 
@@ -97,7 +96,7 @@ func seedFitFile(t *testing.T, n *Node, recs ...testFitRecord) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(n.dir, fitsFile), b, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(n.dir, termhost.FitsFile), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	termhost.ForgetBook(n.dir)
@@ -200,34 +199,6 @@ func TestFitGivenBackWhenTheHubOnlyWatches(t *testing.T) {
 	waitFor(t, "the computer's size back", sizeIs(o, 120, 40))
 }
 
-// The hub's connection ending gives the size back.
-func TestFitGivenBackWhenTheConnectionEnds(t *testing.T) {
-	n, o, _, _ := fitNode(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	if _, err := n.terminalWatch(ctx, fitPane, fitControl(44, 30)); err != nil {
-		t.Fatal(err)
-	}
-	cancel()
-	waitFor(t, "the computer's size back", sizeIs(o, 120, 40))
-	waitFor(t, "the record dropped", func() bool { return !fitFileThere(n) })
-}
-
-// The lease running out (the hub stopped renewing it) gives the size back and tells the hub.
-func TestFitGivenBackWhenTheLeaseRunsOut(t *testing.T) {
-	old := termLease
-	termLease = 100 * time.Millisecond
-	t.Cleanup(func() { termLease = old })
-	n, o, _, events := fitNode(t)
-	if _, err := n.terminalWatch(context.Background(), fitPane, fitControl(44, 30)); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the end", func() bool { return endOf(events()) != nil })
-	if e := endOf(events()); !e.Control || e.Taken {
-		t.Fatalf("end = %+v", e)
-	}
-	waitFor(t, "the computer's size back", sizeIs(o, 120, 40))
-}
-
 // Keepalives hold the drive past the lease.
 func TestFitHeldByKeepalives(t *testing.T) {
 	old := termLease
@@ -249,61 +220,6 @@ func TestFitHeldByKeepalives(t *testing.T) {
 	}
 }
 
-// Someone at the computer takes the terminal back (Orca's restore): the drive ends as taken back, nothing is fitted
-// again, and the size the person chose stays.
-func TestFitTakenBackAtTheComputer(t *testing.T) {
-	n, o, hub, events := fitNode(t)
-	if _, err := n.terminalWatch(context.Background(), fitPane, fitControl(44, 30)); err != nil {
-		t.Fatal(err)
-	}
-	o.Reclaim(fitHandle)
-	o.SetSize(fitHandle, 132, 43) // and lays it out at their window's size
-	waitFor(t, "the end", func() bool { return endOf(events()) != nil })
-	if e := endOf(events()); !e.Control || !e.Taken || !e.TakenBack {
-		t.Fatalf("end = %+v", e)
-	}
-	_ = hub.Notify("terminal.resize", map[string]any{"session_id": fitPane, "cols": 40, "rows": 18})
-	waitFor(t, "the record dropped", func() bool { return !fitFileThere(n) })
-	time.Sleep(100 * time.Millisecond) // sleep-ok: nothing more may happen
-	if f, _ := fits(o); f != 1 {
-		t.Fatalf("fitted %d times, want once: never against the person who took it back", f)
-	}
-	if c, r := o.Size(fitHandle); c != 132 || r != 43 {
-		t.Fatalf("Orca has %dx%d, want the person's 132x43", c, r)
-	}
-}
-
-// A desktop Orca says its restore by the display mode ("auto" turns "desktop"), even where the size cannot be read.
-func TestFitTakenBackByTheDisplayMode(t *testing.T) {
-	n, o, _, events := fitNode(t)
-	n.hosts.Get(host.Orca).(*orcaHost).termSize = func(context.Context, int) (int, int, error) {
-		return 0, 0, errors.New("not on this platform")
-	}
-	o.SetDisplayMode(fitHandle, "auto", false)
-	if _, err := n.terminalWatch(context.Background(), fitPane, fitControl(44, 30)); err != nil {
-		t.Fatal(err)
-	}
-	o.Reclaim(fitHandle)
-	waitFor(t, "the end", func() bool { return endOf(events()) != nil })
-	if e := endOf(events()); !e.TakenBack {
-		t.Fatalf("end = %+v", e)
-	}
-}
-
-// The terminal closing ends the drive.
-func TestFitEndsWhenTheTerminalCloses(t *testing.T) {
-	n, o, _, events := fitNode(t)
-	if _, err := n.terminalWatch(context.Background(), fitPane, fitControl(44, 30)); err != nil {
-		t.Fatal(err)
-	}
-	o.SetTerminals() // gone
-	waitFor(t, "the end", func() bool { return endOf(events()) != nil })
-	if e := endOf(events()); !e.Control || e.Taken {
-		t.Fatalf("end = %+v", e)
-	}
-	waitFor(t, "the record dropped", func() bool { return !fitFileThere(n) })
-}
-
 // The machine's engine set changing ends every drive and gives the size back through the host that fitted it.
 func TestFitGivenBackWhenTheEngineSwitches(t *testing.T) {
 	n, o, _, events := fitNode(t)
@@ -318,72 +234,6 @@ func TestFitGivenBackWhenTheEngineSwitches(t *testing.T) {
 	waitFor(t, "the terminal end event", func() bool { return endOf(events()) != nil })
 	if e := endOf(events()); !e.Control {
 		t.Fatalf("end = %+v", e)
-	}
-}
-
-// An Orca without terminal.resizeForClient: the plain view as before, nothing fitted, and not offered again.
-func TestFitOnAnOrcaWithoutTheMethod(t *testing.T) {
-	n, o, _, _ := fitNode(t)
-	o.Lack(orcart.FitMethod)
-	if _, err := n.terminalWatch(context.Background(), fitPane, fitControl(44, 30)); !errors.Is(err, errNoTermStream) {
-		t.Fatalf("watch = %v, want the plain view", err)
-	}
-	if n.canFit() {
-		t.Fatal("still offers to fit")
-	}
-	if _, err := n.terminalWatch(context.Background(), fitPane, fitControl(44, 30)); !errors.Is(err, errNoTermStream) {
-		t.Fatalf("again = %v", err)
-	}
-	if c, r := o.Size(fitHandle); c != 120 || r != 40 || fitFileThere(n) {
-		t.Fatalf("Orca has %dx%d, record %v", c, r, fitFileThere(n))
-	}
-	if got := o.Count(orcart.FitMethod); got != 1 {
-		t.Fatalf("asked Orca %d times, want once", got)
-	}
-}
-
-// Orca refusing the fit (a request its schema does not take: nothing done) is the plain view, not an error the app
-// would retry; no record stays.
-func TestFitRefusedByOrcaIsThePlainView(t *testing.T) {
-	n, o, _, _ := fitNode(t)
-	o.Unknown(orcart.FitMethod, "clientId") // as an Orca whose schema had no client id would refuse it
-	if _, err := n.terminalWatch(context.Background(), fitPane, fitControl(44, 30)); !errors.Is(err, errNoTermStream) {
-		t.Fatalf("watch = %v, want the plain view", err)
-	}
-	if c, r := o.Size(fitHandle); c != 120 || r != 40 || fitFileThere(n) {
-		t.Fatalf("Orca has %dx%d, record %v", c, r, fitFileThere(n))
-	}
-}
-
-// A fit whose answer failed, so Orca may have made it: the node gives it back at once and keeps no record.
-func TestFitWithAnUnknownOutcomeIsGivenBack(t *testing.T) {
-	n, o, _, _ := fitNode(t)
-	o.Handle(orcart.FitMethod, func(p map[string]any) any {
-		if p["mode"] == "mobile-fit" {
-			return orcarttest.Refuse("runtime_error", "resize_failed") // made (the fake applied it), the answer lost
-		}
-		return map[string]any{"terminal": map[string]any{"handle": fitHandle, "cols": 120, "rows": 40, "mode": "desktop-fit"}}
-	})
-	_, err := n.terminalWatch(context.Background(), fitPane, fitControl(44, 30))
-	if err == nil || errors.Is(err, errNoTermStream) {
-		t.Fatalf("watch = %v, want the failure", err)
-	}
-	if c, r := o.Size(fitHandle); c != 120 || r != 40 {
-		t.Fatalf("Orca has %dx%d, want the computer's size back", c, r)
-	}
-	if _, restores := fits(o); restores != 1 || fitFileThere(n) {
-		t.Fatalf("%d restores, record %v", restores, fitFileThere(n))
-	}
-}
-
-// An app that cannot drive a terminal by reading its screen (no fit) gets the plain view; nothing is fitted.
-func TestNoFitWithoutTheAppsWord(t *testing.T) {
-	n, o, _, _ := fitNode(t)
-	if _, err := n.terminalWatch(context.Background(), fitPane, &termControl{Cols: 44, Rows: 30}); !errors.Is(err, errNoTermStream) {
-		t.Fatalf("watch = %v", err)
-	}
-	if got := o.Count(orcart.FitMethod); got != 0 {
-		t.Fatalf("asked Orca %d times", got)
 	}
 }
 
@@ -407,48 +257,6 @@ func TestFitAsksBeforeTakingItFromOrcasPhone(t *testing.T) {
 	}
 }
 
-// Another device taking the terminal over is a drive of its own: fitted to its size, with no size given back in
-// between; letting go gives back the computer's.
-func TestFitHandedToTheNextDevice(t *testing.T) {
-	n, o, _, _ := fitNode(t)
-	if _, err := n.terminalWatch(context.Background(), fitPane, fitControl(44, 30)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := n.terminalWatch(context.Background(), fitPane, fitControl(50, 25)); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(100 * time.Millisecond) // sleep-ok: the first drive's end runs on its own goroutine
-	if f, r := fits(o); f != 2 || r != 0 {
-		t.Fatalf("%d fits and %d restores, want two and none", f, r)
-	}
-	if c, r := o.Size(fitHandle); c != 50 || r != 25 {
-		t.Fatalf("Orca has %dx%d", c, r)
-	}
-	n.terminalUnwatch(fitPane)
-	waitFor(t, "the computer's size back", sizeIs(o, 120, 40))
-	noInvalid(t, o)
-}
-
-// A fit a node run left behind (killed before it gave it back) is given back by the next one, before anything else
-// fits that terminal; a record nothing can give back is kept for later.
-func TestFitLeftByAnEarlierRunIsGivenBack(t *testing.T) {
-	n, o, _, _ := fitNode(t)
-	if _, err := (&orcart.Client{MetaPath: o.MetaPath}).Fit(context.Background(), orcart.Target{Handle: fitHandle}, orcart.ClientID, 44, 30); err != nil {
-		t.Fatal(err)
-	}
-	hold := `{"pane":"tab1:leaf1","handle":"term_1","incarnation":"inc-term_1","cols":44,"rows":30}`
-	seedFitFile(t, n, testFitRecord{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold, At: time.Now()})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	n.sweepFitsOnce(ctx)
-	if c, r := o.Size(fitHandle); c != 120 || r != 40 {
-		t.Fatalf("Orca has %dx%d", c, r)
-	}
-	if fitFileThere(n) {
-		t.Fatal("the record stayed")
-	}
-}
-
 // The sweep reaches Orca even when the machine's engine set no longer holds it.
 func TestFitLeftBehindIsGivenBackWithoutOrcaInTheEngineSet(t *testing.T) {
 	n, o, _, _ := fitNode(t)
@@ -460,52 +268,8 @@ func TestFitLeftBehindIsGivenBackWithoutOrcaInTheEngineSet(t *testing.T) {
 	n.eng.name = proto.EngineHerdr
 	hold := `{"pane":"tab1:leaf1","handle":"term_1"}`
 	seedFitFile(t, n, testFitRecord{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold, At: time.Now()})
-	n.sweepFitsOnce(context.Background())
+	n.termManager().SweepFitsOnce(context.Background())
 	if c, r := o.Size(fitHandle); c != 120 || r != 40 || fitFileThere(n) {
 		t.Fatalf("Orca has %dx%d, record %v", c, r, fitFileThere(n))
 	}
-}
-
-// Orca not running: the record stays for a later sweep (nothing is dropped on a guess).
-func TestFitRecordKeptWhileOrcaIsDown(t *testing.T) {
-	n, o, _, _ := fitNode(t)
-	hold := `{"pane":"tab1:leaf1","handle":"term_1"}`
-	seedFitFile(t, n, testFitRecord{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold, At: time.Now()})
-	o.Stop()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	n.sweepFitsOnce(context.Background())
-	if !fitFileThere(n) || len(n.fitBook().Left()) != 1 {
-		t.Fatal("the record went while Orca could not be asked")
-	}
-	if err := o.Start(); err != nil {
-		t.Fatal(err)
-	}
-	n.sweepFitsOnce(ctx)
-	if fitFileThere(n) {
-		t.Fatal("the record stayed once Orca answered")
-	}
-}
-
-// A record that cannot be written means no fit is made.
-func TestNoFitWithoutARecord(t *testing.T) {
-	n, o, _, _ := fitNode(t)
-	if err := os.WriteFile(filepath.Join(n.dir, fitsFile+".tmp"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(n.dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(n.dir, 0o700) })
-	if os.Getuid() == 0 {
-		t.Skip("root writes anywhere")
-	}
-	_, err := n.terminalWatch(context.Background(), fitPane, fitControl(44, 30))
-	if err == nil || !strings.Contains(err.Error(), "record") {
-		t.Fatalf("watch = %v, want refused for want of a record", err)
-	}
-	if got, _ := fits(o); got != 0 {
-		t.Fatalf("fitted %d times", got)
-	}
-	_ = os.Chmod(n.dir, 0o700)
 }

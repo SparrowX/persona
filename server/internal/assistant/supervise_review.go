@@ -34,6 +34,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/watchstall"
@@ -305,7 +306,7 @@ func readTaskReviewArgs(ctx context.Context, args json.RawMessage, modelLed bool
 		}
 	}
 	deadline, err := askround.ParseDeadline(a.Deadline, now)
-	if err := supervisepure.ValidateReviewDeadline(deadline, err, decided, a.Reversible, neverDefault(decision.WhyOwner), recommendedHasFollowUp, decision.WhyOwner); err != nil {
+	if err := supervisepure.ValidateReviewDeadline(deadline, err, decided, a.Reversible, neverDefault(decision.WhyOwner), recommendedHasFollowUp, decided && grantsByPress(decision.Options, decision.Recommend), decision.WhyOwner); err != nil {
 		return taskReviewCall{}, err
 	}
 	return taskReviewCall{args: a, decision: decision, decided: decided, withdraw: withdraw, park: park, deadline: deadline,
@@ -694,6 +695,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "", err
 		}
 	}
+	if err := acceptedGaps.UnreadError(t.ID); err != nil { // the last refusal before the write: every other one is said first
+		return "", err
+	}
 	var pendingGuard *db.TodoReviewGuard
 	if a.UserCheck {
 		guard := delivery.guard(db.TodoReviewGuard{})
@@ -797,18 +801,8 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			strings.TrimSuffix(decision.Headline, "…"),
 		))
 	}
-	decisionDeadline := deadline
-	reversible := false
-	switch {
-	case parkDelayConsent, findingDrop:
-		// No answer is not consent: this card has no deadline and its recommendation is never taken by default.
-		decisionDeadline, reversible = time.Time{}, false
-	case !deadline.IsZero():
-		reversible = *a.Reversible
-	case !neverDefault(decision.WhyOwner) && !recommendedHasFollowUp:
-		decisionDeadline = time.Now().Add(decisionDefaultAfter).UTC()
-		reversible = a.Reversible == nil || *a.Reversible
-	}
+	decisionDeadline, reversible := supervisepure.DecisionDefault(deadline, a.Reversible, parkDelayConsent || findingDrop,
+		neverDefault(decision.WhyOwner) || recommendedHasFollowUp || grantsByPress(decision.Options, decision.Recommend), time.Now().Add(decisionDefaultAfter).UTC())
 	// In autonomous orchestration mode, routine reversible decisions without an irreversible, outward-visible,
 	// or explicit only-owner-knows or acceptance reason hold for the briefing instead of sending a blocking push.
 	autoHoldReversible := modelLed && mayRaiseDecision && !parkDelayConsent && reversible &&
@@ -817,7 +811,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if (a.CanWait || autoHoldReversible) && mayRaiseDecision {
 		held, notHeld = s.decisionWaits(ctx, decision.WhyOwner, decisionDeadline, reversible, time.Now())
 		if !a.CanWait {
-			if !held && !cannotUndo(decision.WhyOwner, decisionDeadline, reversible) {
+			if !held && !directionwake.CannotUndo(decisionDeadline, reversible, neverDefault(decision.WhyOwner)) {
 				held = true
 			}
 			notHeld = ""
@@ -1062,11 +1056,8 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			if verdict == reviewCancelled && closing != nil {
 				closing.expected.CheckTx = s.chainCancelHandoffTxCheck(closing.expected.CheckTx, t)
 			}
-			if verdict == reviewAccepted && v.ResumedAt != nil && (stillStopped == nil || !stillStopped()) {
-				// Re-read under the write boundary's completionMu so a turn start
-				// that landed after the pre-check is observed before committing (#33827 P1).
-				resumedErr = s.staleAcceptRefusalAtWork(t.ID, verdict, t.DoneAt == nil, curOpen, v.ResumedAt)
-				if resumedErr != nil {
+			if verdict == reviewAccepted {
+				if resumedErr = s.acceptWriteRefusal(t, curOpen, v.ResumedAt, stillStopped); resumedErr != nil {
 					return false
 				}
 			}
@@ -1134,7 +1125,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				}
 			}
 			r := TaskReview{Link: validWebURL(a.Link), Links: append([]visualLink(nil), a.Links...), At: time.Now().UTC(), Verdict: verdict, Checks: checks, Note: note, Reason: a.Reason, UserCheck: a.UserCheck, By: roundbind.ScheduledCheckReviewBy(decisionbrief.ScheduledCheckOf(ctx)),
-				DeferredScope: a.DeferredScope, FollowUpTodoID: a.FollowUpTodoID, FollowUpMode: a.FollowUpMode, WithdrewNeedsUser: withdraw, Cannot: a.Outcome == outcomeCannot, VerifiedDelivery: delivery, DeliveryVerification: reviewEvidence, AutoReviewDisposition: autoDisposition}
+				DeferredScope: a.DeferredScope, FollowUpTodoID: a.FollowUpTodoID, FollowUpMode: a.FollowUpMode, WithdrewNeedsUser: withdraw, Cannot: a.Outcome == outcomeCannot, VerifiedDelivery: delivery, DeliveryVerification: reviewEvidence, AutoReviewDisposition: autoDisposition, EvidenceDetail: strings.TrimSpace(acceptedGaps.SkippedNote())}
 			if verdict == reviewAccepted && t.DoneAt == nil {
 				r.UnconfirmedOwnerInstructions = v.unconfirmedOwnerInstructions(t.Agents)
 			}
@@ -1492,7 +1483,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				verifiedBySup = ok && ownerDelivery == nil
 			}
 		}
-		return supervisepure.AcceptedReviewReply(t.ID, against, withdraw, verifiedBySup, acceptedHere && ownerDelivery != nil, carded), nil
+		return supervisepure.AcceptedReviewReply(t.ID, against+acceptedGaps.SkippedNote(), withdraw, verifiedBySup, acceptedHere && ownerDelivery != nil, carded), nil
 	case reviewNeedsUser:
 		if priorReply != nil {
 			choice, err := s.keepPriorDecisionReply(ctx, t, decision, priorReply, reviewedAt)
@@ -1565,10 +1556,13 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		if held {
 			briefingOn = !s.briefingDue(ctx, time.Now()).IsZero()
 		} else {
-			phone = s.pushDecision(ctx, t.ID)
+			var err error
+			if phone, err = s.pushDecisionErr(ctx, t.ID); err != nil || phone && s.attentionMode().HoldsDecisions(ctx) {
+				s.markUnpushed(ctx, t.ID, conclusion.AskedAt)
+			}
 		}
-		return supervisepure.NeedsUserReviewReply(t.ID, deadlineStr, decision.WhyOwner, notHeld, waitBacklogHint, visualNotice,
-			reversible, over, overSafetyCap, held, briefingOn, heldMainTold, phone, carded, conclusion.Recommend != "", background,
+		return supervisepure.NeedsUserReviewReply(t.ID, deadlineStr, permconfirm.NoDefaultReason(decision.Options, decision.Recommend, decision.WhyOwner), directionwake.NoWaitReason(notHeld, decisionDeadline, !neverDefault(decision.WhyOwner) && grantsByPress(decision.Options, decision.Recommend)), waitBacklogHint, visualNotice,
+			reversible, grantsByPress(decision.Options, decision.Recommend), over, overSafetyCap, held, briefingOn, heldMainTold, phone, carded, conclusion.Recommend != "", background,
 			overCount, reworkCap, maxTotalReworkRounds), nil
 	case reviewParked:
 		if !ledgerChanged {

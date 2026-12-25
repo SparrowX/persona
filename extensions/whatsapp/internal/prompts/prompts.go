@@ -9,11 +9,63 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"regexp"
 	"strings"
+	"text/template"
 )
 
-//go:embed mcp/*.md
+//go:embed mcp/*.md agent_chat.md
 var files embed.FS
+
+// AgentChatInput holds template fields rendered into the /agent opening or follow-up prompt.
+type AgentChatInput struct {
+	Title         string
+	Prefix        string
+	Suffix        string
+	Task          string
+	Context       string
+	RequestID     string
+	Launcher      string
+	Machine       string
+	Sender        string
+	Resumed       bool
+	DirectSession bool
+	Restarted     string
+}
+
+var agentChatTmpl = loadAgentChatTemplate()
+
+func loadAgentChatTemplate() *template.Template {
+	raw, err := files.ReadFile("agent_chat.md")
+	if err != nil {
+		panic("prompts: " + err.Error())
+	}
+	return template.Must(template.New("agent_chat.md").Funcs(template.FuncMap{
+		"ctx": ContextBody,
+	}).Parse(strings.ReplaceAll(string(raw), "\r\n", "\n")))
+}
+
+// closingTag matches anything a reader could take for the end of a <persona-context> or
+// <jarvis-context> block: either name, any case, and optional spaces around the slash or before '>'.
+var closingTag = regexp.MustCompile(`(?i)<\s*/\s*(?:jarvis|persona)-context\s*>`)
+
+// ContextBody sanitizes untrusted text placed inside a <persona-context> block so nothing from
+// chat history, quoted messages, display names, or knowledge-base summaries can close the block
+// and escape into the owner's request. Closing tags are removed, and any tag formed by that
+// removal has its leading '<' escaped as '&lt;'.
+func ContextBody(s string) string {
+	s = closingTag.ReplaceAllString(s, "")
+	return closingTag.ReplaceAllStringFunc(s, func(tag string) string { return "&lt;" + tag[1:] })
+}
+
+// RenderAgentChat renders the WhatsApp /agent prompt template for in.
+func RenderAgentChat(in AgentChatInput) string {
+	var b bytes.Buffer
+	if err := agentChatTmpl.Execute(&b, in); err != nil {
+		panic("prompts: render agent_chat: " + err.Error())
+	}
+	return b.String()
+}
 
 // MCPTool is one MCP tool definition exposed to the assistant and subscriptions catalog.
 type MCPTool struct {

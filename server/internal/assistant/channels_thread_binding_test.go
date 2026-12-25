@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/channelpace"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
+	"github.com/nwverse/persona/server/internal/assistant/channelroute/routetest"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -32,13 +34,7 @@ func assertChannelDualTopicContinuesFromLegacyKeyAfterReload(t *testing.T, s *Se
 	t.Helper()
 	send := func(s *Service, m channel.Message) {
 		t.Helper()
-		raw, err := json.Marshal(m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := s.ChannelReceive(t.Context(), ChannelReceive{Channel: "examplechat", Message: raw}); err != nil {
-			t.Fatal(err)
-		}
+		receiveThreadMessage(t, s, m)
 		waitAdmissionDrained(t, s)
 	}
 	dual := testDualThreadMessage()
@@ -86,13 +82,7 @@ func TestChannelReceiveTopicBridgeRetriesUntilOldQueuesDrain(t *testing.T) {
 	if err != nil || held == nil {
 		t.Fatalf("reserve the old structured route: %v", err)
 	}
-	raw, err := json.Marshal(dual)
-	if err != nil {
-		t.Fatal(err)
-	}
-	receive := func() error {
-		return s.ChannelReceive(t.Context(), ChannelReceive{Channel: "examplechat", Message: raw})
-	}
+	receive := routetest.Receive(t, s.ChannelReceive, dual)
 	var retry *rpc.Error
 	if err := receive(); !errors.As(err, &retry) || retry.Code != CodeTryAgain {
 		t.Fatalf("merge while a formerly independent queue is active = %v, want try_again", err)
@@ -112,13 +102,7 @@ func TestChannelReceiveAliasWriteFailureCanRetry(t *testing.T) {
 	store := s.store().(*memStore)
 	dual := testDualThreadMessage()
 	dual.ID, dual.Text = "retryable", "first topic message"
-	raw, err := json.Marshal(dual)
-	if err != nil {
-		t.Fatal(err)
-	}
-	receive := func() error {
-		return s.ChannelReceive(t.Context(), ChannelReceive{Channel: "examplechat", Message: raw})
-	}
+	receive := routetest.Receive(t, s.ChannelReceive, dual)
 	store.FailPuts(errors.New("synthetic alias write failure"))
 	var retry *rpc.Error
 	if err := receive(); !errors.As(err, &retry) || retry.Code != CodeTryAgain {
@@ -143,50 +127,23 @@ func TestChannelReceiveAliasWriteFailureCanRetry(t *testing.T) {
 }
 
 func TestThreadBindingLookupPriorityAndExpiry(t *testing.T) {
-	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	const missing = -1
-	for _, tc := range []struct {
-		name                     string
-		idleHours                int
-		legacyAge, structuredAge int // hours
-		want                     string
-	}{
-		{"live primary wins over newer alias", 2, 1, 2, "structured"},
-		{"expired primary falls back", 2, 1, 3, "legacy"},
-		{"missing primary falls back", 2, 1, missing, "legacy"},
-		{"both expired", 2, 3, 3, ""},
-		{"default TTL includes day thirty", 0, 1, 30 * 24, "structured"},
-		{"default TTL expires after day thirty", 0, 3, 30*24 + 1, "legacy"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			_, f, _ := threadsChannelService(t, true)
-			store := &memStore{}
-			stored := map[string]*channelThread{}
-			if tc.legacyAge != missing {
-				stored[testLegacyThreadKey] = &channelThread{MachineID: "server", SessionID: "legacy", At: now.Add(-time.Duration(tc.legacyAge) * time.Hour)}
-			}
-			if tc.structuredAge != missing {
-				stored[testTopicThreadKey] = &channelThread{MachineID: "server", SessionID: "structured", At: now.Add(-time.Duration(tc.structuredAge) * time.Hour)}
-			}
-			if err := store.PutSetting(ctx, channelsKey, map[string]channelPrefs{"examplechat": {ThreadIdleHours: tc.idleHours, Threads: stored}}); err != nil {
-				t.Fatal(err)
-			}
-			s := newServiceOn(t, f, store)
-			s.setChannelTestClock(func() time.Time { return now })
-			ref, _, err := s.threadBindingForTest(ctx, "examplechat", testDualThreadMessage())
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got string
-			if binding := s.lookupThreadBinding(ref); binding != nil {
-				got = string(binding.SessionID)
-			}
-			if got != tc.want {
-				t.Fatalf("binding = %q, want %q", got, tc.want)
-			}
-		})
-	}
+	routetest.Lookup(t, testLegacyThreadKey, testTopicThreadKey, func(t *testing.T, now time.Time, hours int, stored map[string]*channelThread) string {
+		_, f, _ := threadsChannelService(t, true)
+		store := &memStore{}
+		if err := store.PutSetting(t.Context(), channelsKey, map[string]channelPrefs{"examplechat": {ThreadIdleHours: hours, Threads: stored}}); err != nil {
+			t.Fatal(err)
+		}
+		s := newServiceOn(t, f, store)
+		s.setChannelTestClock(func() time.Time { return now })
+		ref, _, err := s.threadBindingForTest(t.Context(), "examplechat", testDualThreadMessage())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if binding := s.lookupThreadBinding(ref); binding != nil {
+			return string(binding.SessionID)
+		}
+		return ""
+	})
 }
 
 func TestThreadBindingRefreshAndResetPersistence(t *testing.T) {
@@ -270,13 +227,7 @@ func TestThreadBindingQueuedNewKeepsAdmittedRoute(t *testing.T) {
 		t.Helper()
 		m := testDualThreadMessage()
 		m.ID, m.Text, m.Thread = id, text, ""
-		raw, err := json.Marshal(m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := s.ChannelReceive(ctx, ChannelReceive{Channel: "examplechat", Message: raw}); err != nil {
-			t.Fatal(err)
-		}
+		receiveThreadMessage(t, s, m)
 	}
 	receive("first", "First topic message")
 	select {
@@ -294,5 +245,53 @@ func TestThreadBindingQueuedNewKeepsAdmittedRoute(t *testing.T) {
 	}
 	if rt, err := s.channelTarget(ctx, "examplechat"); err != nil || !rt.main {
 		t.Errorf("queued topic reset changed the default target to %q: %v", rt.session.SessionID, err)
+	}
+}
+
+func TestBindFullSessionThread(t *testing.T) {
+	routetest.Guest(t, func(t *testing.T, scenario routetest.Scenario) {
+		_, f := larkxCrossChatService(t, true)
+		st := &memStore{}
+		check := scenario.Seed(t, &st.MemStore)
+		s := newServiceOn(t, f, st)
+		switch scenario {
+		case "two_live":
+			registerAssistantSession(f, "old")
+			fallthrough
+		case "alias_live":
+			registerAssistantSession(f, "other")
+		case "queued":
+			s.chans.bindings.Reserve(channelpace.NewBindingKey("larkx", "a", 0))
+		case "offline", "unknown_device":
+			err := errors.New("offline")
+			if scenario == "unknown_device" {
+				err = ErrNoDevice
+			}
+			f.answerNode(DeviceSessionGet, func(string, json.RawMessage) (any, error) { return nil, err })
+		}
+		check(func() bool {
+			return (larkxDMHost{s}).BindFullSessionThread(t.Context(), "chat", "root", "server", "new")
+		}, func(capture func()) {
+			f.beforeSessionGet = func() {
+				if !s.seedThreadBinding("larkx", "chat:root", "server", "winner") {
+					t.Fatal("concurrent bind failed")
+				}
+				capture()
+			}
+		}, func() string {
+			registerAssistantSession(f, "new")
+			reloaded := newServiceOn(t, f, st)
+			if err := reloaded.channelForward(t.Context(), "larkx", channel.Message{ID: "next", Text: "continue", Thread: "chat:root", ChatID: "chat", ChatKind: channel.ChatKindDirect, TopicID: "root"}); err != nil {
+				t.Fatal(err)
+			}
+			return lastSendOnceSession(f)
+		})
+	})
+}
+
+func receiveThreadMessage(t *testing.T, s *Service, m channel.Message) {
+	t.Helper()
+	if err := routetest.Receive(t, s.ChannelReceive, m)(); err != nil {
+		t.Fatal(err)
 	}
 }

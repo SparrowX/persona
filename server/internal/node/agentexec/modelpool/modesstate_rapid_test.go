@@ -20,7 +20,7 @@ func TestRapidModesStateReconcile(t *testing.T) {
 		isInbox := rapid.Bool().Draw(rt, "inbox")
 		isGuest := rapid.Bool().Draw(rt, "guest")
 
-		got, degraded := ReconcileRuntimeMode(reply, requested, current, isInbox, isGuest)
+		got, degraded := reconcileRuntimeMode(reply, requested, current, isInbox, isGuest)
 
 		// The effective mode is always a known permission mode or the unchanged current.
 		if got != current && !containsMode(got) {
@@ -39,8 +39,8 @@ func TestRapidModesStateReconcile(t *testing.T) {
 			}
 		}
 		// Guest escalation predicate is total and exact.
-		if GuestModeEscalation(reply) != (reply != "" && reply != proto.ModeDefault) {
-			rt.Fatalf("GuestModeEscalation(%q) mismatch", reply)
+		if guestModeEscalation(reply) != (reply != "" && reply != proto.ModeDefault) {
+			rt.Fatalf("guestModeEscalation(%q) mismatch", reply)
 		}
 	})
 }
@@ -69,7 +69,7 @@ func TestRapidModesStateStoppedPatch(t *testing.T) {
 		prevModel := rapid.SampledFrom(models).Draw(rt, "prevModel")
 		now := rapid.IntRange(1, 1<<62).Draw(rt, "now")
 
-		p := NewStoppedSettingsPatch(mode, effort, reqModel, storedModel, int64(now), prevMode, prevEffort, prevModel)
+		p := newStoppedSettingsPatch(mode, effort, reqModel, storedModel, int64(now), prevMode, prevEffort, prevModel)
 		wantChanged := (mode != "" && mode != prevMode) ||
 			(effort != "" && effort != prevEffort) ||
 			(reqModel != "" && storedModel != prevModel)
@@ -189,7 +189,7 @@ func TestRapidModesStatePartial(t *testing.T) {
 		if reason != "" {
 			data["reason"] = rawJSON(reason)
 		}
-		key, appendOrig := ApplyPartialMode(data, code, orig, "unknown", "not_delivered")
+		key, appendOrig := applyPartialMode(data, code, orig, "unknown", "not_delivered")
 		var flags struct {
 			Delivered string `json:"delivered"`
 			Partial   bool   `json:"partial"`
@@ -225,23 +225,23 @@ func TestRapidModesStateTuiStepAndConfirm(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		screen := rapid.String().Draw(rt, "screen")
 		target := rapid.SampledFrom([]string{"plan", "auto", "default", "bypassPermissions", "low"}).Draw(rt, "target")
-		step, head := DecideTuiModeStep(screen, target)
+		step, head := decideTuiModeStep(screen, target)
 		switch step {
-		case TuiModeStepDone, TuiModeStepPress, TuiModeStepDialog, TuiModeStepNoComposer:
+		case tuiModeStepDone, tuiModeStepPress, tuiModeStepDialog, tuiModeStepNoComposer:
 		default:
 			rt.Fatalf("unknown step %q", step)
 		}
-		if step == TuiModeStepDialog && head == "" {
+		if step == tuiModeStepDialog && head == "" {
 			// DialogHead may be empty for some dialogs; the node only adds data when non-empty, so this is allowed.
 		}
-		if step == TuiModeStepDone && TuiMode(screen) != target {
+		if step == tuiModeStepDone && TuiMode(screen) != target {
 			rt.Fatal("Done but current mode differs")
 		}
 
 		picker := rapid.SampledFrom([]string{"", "list", "slider", "session-slider"}).Draw(rt, "picker")
 		refresh := rapid.Bool().Draw(rt, "refresh")
 		refreshed := rapid.String().Draw(rt, "refreshed")
-		key, notOpen := EffortConfirmKey(picker, refresh, refreshed)
+		key, notOpen := effortConfirmKey(picker, refresh, refreshed)
 		if refresh {
 			if notOpen && key != "" {
 				rt.Fatal("notOpen must carry empty key")

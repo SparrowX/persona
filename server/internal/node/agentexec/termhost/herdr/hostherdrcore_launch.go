@@ -412,7 +412,7 @@ func (h *CoreHost) createTerminal(ctx context.Context, space, cwd, spaceName, ta
 	inSpace := space != "" && !strings.HasPrefix(space, dirSpace)
 	raw, _, err := h.c.DocRaw(ctx, herdrAppDoc)
 	if err != nil {
-		return nil, hcErr(err)
+		return nil, host.Mark(hcErr(err), host.ErrNotDelivered) // terminal.run has not been sent
 	}
 	l, err := parseAppLayout(raw)
 	if err != nil {
@@ -430,7 +430,7 @@ func (h *CoreHost) createTerminal(ctx context.Context, space, cwd, spaceName, ta
 			if s := l.space(space); s != nil {
 				return s, nil
 			}
-			return nil, errNoAppSpace(space)
+			return nil, fmt.Errorf("herdr-core: the Herdr app has no space %s", space)
 		}
 		if s := l.folderSpace(cwd); s != nil {
 			return s, nil
@@ -439,7 +439,7 @@ func (h *CoreHost) createTerminal(ctx context.Context, space, cwd, spaceName, ta
 	}
 	s, err := chooseSpace(l)
 	if err != nil {
-		return nil, err
+		return nil, host.Mark(err, host.ErrNotDelivered)
 	}
 	spaceID := s.ID
 	tabID, block := layoutID("tb"), layoutID("p")
@@ -517,27 +517,51 @@ func (h *CoreHost) openShell(ctx context.Context, cwd string, labels map[string]
 		}
 	}
 	t, err := h.c.Run(ctx, opts)
+	if errors.Is(err, herdrcore.ErrNoSocket) {
+		return nil, host.Mark(hcErr(err), host.ErrNotDelivered)
+	}
 	if err != nil {
 		return nil, hcErr(err)
 	}
+	// Never address a cleanup or a layout change to a remote terminal,
+	// an alias or a malformed selector from an incomplete reply.
+	if !localTerminalAddress(t.Address) {
+		return nil, errors.New("herdr-core: terminal.run returned no exact local address")
+	}
 	if len(t.Argv) == 0 || program == nil && !hcShell(t.Argv[0]) {
-		err := host.Mark(fmt.Errorf("herdr-core: %s did not report its shell", t.Address), host.ErrNotDelivered)
-		return nil, h.failedTerminal(ctx, t, err)
+		return nil, h.failedTerminal(ctx, t, fmt.Errorf("herdr-core: %s did not report its shell", t.Address))
 	}
 	return t, nil
 }
 
-// failedTerminal closes an owned terminal after a failed start and preserves both the start and cleanup errors.
-func (h *CoreHost) failedTerminal(ctx context.Context, t *herdrcore.Terminal, err error) error {
-	if closeErr := h.Close(context.WithoutCancel(ctx), host.PaneRef{Kind: host.HerdrCore, ID: t.Address}, "", ""); closeErr != nil {
-		return errors.Join(err, fmt.Errorf("herdr-core: cleanup of %s failed: %w", t.Address, closeErr))
+// Local core addresses consist of t and a lowercase counter (t7, t1b).
+func localTerminalAddress(address string) bool {
+	counter, ok := strings.CutPrefix(address, "t")
+	if !ok || counter == "" || counter[0] == '0' {
+		return false
 	}
-	return err
+	for _, ch := range counter {
+		if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'z') {
+			return false
+		}
+	}
+	return true
 }
 
-// errNoAppSpace: the space a start was to open in is not in the app any more; nothing was started in it.
-func errNoAppSpace(space string) error {
-	return host.Mark(fmt.Errorf("herdr-core: the Herdr app has no space %s", space), host.ErrNotDelivered)
+// The shell already opened. Only a confirmed end of that same terminal
+// makes a fresh attempt safe. A native program can already have run.
+func (h *CoreHost) failedTerminal(ctx context.Context, t *herdrcore.Terminal, err error) error {
+	ended, closeErr := h.c.Kill(context.WithoutCancel(ctx), t.Address)
+	if closeErr == nil && (ended.Address != t.Address || ended.State != "finished") {
+		closeErr = errors.New("terminal.kill did not confirm the requested terminal finished")
+	}
+	if closeErr != nil && !herdrcore.IsKind(closeErr, "not_found") {
+		return errors.Join(err, fmt.Errorf("herdr-core: cleanup of %s failed: %w", t.Address, hcErr(closeErr)))
+	}
+	if CoreProgramFromContext(ctx) == nil {
+		return host.Mark(err, host.ErrNotDelivered)
+	}
+	return err
 }
 
 // Run submits command to the shell in the pane (terminal.send: a paste, then enter). It is refused, with nothing

@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 	"github.com/nwverse/persona/server/internal/telemetry"
@@ -486,7 +489,7 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 	text = inertControls(text) // as the host pastes it (hostPrompt): the box and the transcript are matched against it
 	var watch *promptWatch
 	if kind == "claude" {
-		text = claudeMessageText(keepImagePaths(text))
+		text = claude.EscapeMessageText(keepImagePaths(text))
 		watch = n.watchPrompt(id, text) // where the transcript ends before the typing: what comes after may be this (sendsafe_submit.go)
 	}
 	telemetry.NodeSendOf(ctx).Via("terminal").Mark("preflight_done", true)
@@ -507,7 +510,9 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		}
 		if errors.Is(err, host.ErrAgentBlocked) && (kind == "codex" || kind == traexAgent) {
 			// herdr refuses to prompt a Codex with an async question open; its box (checked above) takes the message.
-			err = n.codexType(ctx, pane, text, func(draft, pasted string) bool { return stillPrompted(draft, pasted) || codexPasted(draft, pasted) })
+			err = n.codexType(ctx, pane, text, func(draft, pasted string) bool {
+				return stillPrompted(draft, pasted) || codexask.Pasted(draft, pasted, codexstart.FirstPromptShown)
+			})
 		}
 	}
 	if errors.Is(err, errTerminalFinished) {
@@ -563,7 +568,7 @@ func (n *Node) refreshFinishedHerdrPane(pane string) {
 // Ordinary sends normalize before starting their transcript watch; this also keeps
 // those later host and paste deliveries in the same model-input mode.
 func (n *Node) promptClaude(ctx context.Context, pane, text string) error {
-	return n.prompt(ctx, pane, claudeMessageText(text))
+	return n.prompt(ctx, pane, claude.EscapeMessageText(text))
 }
 
 // prompt submits text to the agent in a pane. A host only prompts agents it detects (herdr); for the others (a compatible CLI)

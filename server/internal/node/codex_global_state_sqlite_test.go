@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sqlitecli"
 )
 
 func writeGlobalStateSQLite(t *testing.T, home string, global map[string]any) string {
@@ -33,7 +34,7 @@ func writeGlobalStateSQLite(t *testing.T, home string, global map[string]any) st
 	}
 	cmd := exec.Command(sqlite3WithJSON(t), p)
 	cmd.Stdin = strings.NewReader(sql.String())
-	hideCodexSQLiteWindow(cmd)
+	sqlitecli.HideWindow(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("sqlite3 global state: %v: %s", err, out)
 	}

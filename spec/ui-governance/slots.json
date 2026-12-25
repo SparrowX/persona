@@ -305,8 +305,7 @@
         "web/src/views/shell/chat/RefinedAgentStatusLine.tsx": {"containers": ["RefinedAgentStatusLine"]},
         "web/src/views/shell/chat/RunningStatusBar.tsx": {"containers": ["RunningStatusBar", "RunningStatusView"]},
         "web/src/views/shell/chat/QueueStrip.tsx": {"containers": ["QueueStrip"]},
-        "web/src/views/shell/chat/QueuePanel.tsx": {"containers": ["QueuePanelBody", "QueueRow"]},
-        "web/src/views/shell/chat/StoppedAgentLine.tsx": {"containers": ["StoppedAgentLine"]}
+        "web/src/views/shell/chat/QueuePanel.tsx": {"containers": ["QueuePanelBody", "QueueRow"]}
       }
     },
     {
@@ -323,7 +322,6 @@
         "web/src/views/shell/chat/RunningStatusBar.tsx": {"bindings": ["RunningStatusView", "onStop"]},
         "web/src/views/shell/chat/MessageStream.tsx": {"bindings": ["PendingCards"]},
         "web/src/views/chat/Interactions.tsx": {"bindings": ["PermissionCardFrame", "QuestionCard", "PlanCard"]},
-        "web/src/views/shell/chat/StoppedAgentLine.tsx": {"bindings": ["onTerminal", "resumeInTerminal"]},
         "web/src/views/shell/chat/ReadOnlyAgentLine.tsx": {"builders": ["canResume"], "bindings": ["startNew", "resumeAgent"]},
         "web/src/views/shell/chat/ContextRestartNotice.tsx": {"bindings": ["start"]}
       }
@@ -772,6 +770,7 @@
           "bindings": ["NarrowSidebarHead", "NarrowSidebarHeaderTrailing", "WideSidebarHead"]
         },
         "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsDirectoryBar.kt": {"builders": ["agentsDirectoryBarItem"], "bindings": ["AgentsDirectoryBar"]},
+        "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsBots.kt": {"builders": ["agentsBotsItems"], "bindings": ["BotRow"]},
         "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsScreen.kt": {"builders": ["AgentsListSettingsMenu"]}
       }
     },
@@ -1275,7 +1274,6 @@
     {"from": "web/src/views/chat/AgentStatusLine.tsx", "to": "web/src/views/shell/chat/AgentStatusLine.tsx"},
     {"from": "web/src/views/chat/RefinedAgentStatusLine.tsx", "to": "web/src/views/shell/chat/RefinedAgentStatusLine.tsx"},
     {"from": "web/src/views/chat/RunningStatusBar.tsx", "to": "web/src/views/shell/chat/RunningStatusBar.tsx"},
-    {"from": "web/src/views/chat/StoppedAgentLine.tsx", "to": "web/src/views/shell/chat/StoppedAgentLine.tsx"},
     {"from": "web/src/views/chat/ReadOnlyAgentLine.tsx", "to": "web/src/views/shell/chat/ReadOnlyAgentLine.tsx"},
     {"from": "web/src/views/chat/ContextRestartNotice.tsx", "to": "web/src/views/shell/chat/ContextRestartNotice.tsx"},
     {"from": "web/src/views/chat/QueueStrip.tsx", "to": "web/src/views/shell/chat/QueueStrip.tsx"},
@@ -1336,6 +1334,34 @@
       ],
       "reason": "Phase 3B of the conversation display convergence (#35466, part of #28869) graduated core/conversation.leader-timeline out of Labs into default background folding and removed the permanent top-resident timeline bar. All non-user rounds (main and direction conversations) now collapse into in-stream fold groups driven by the derived fold projection, with only a session-temporary 'Expand full log / Restore default fold' item in the conversation overflow menu for troubleshooting; the standalone bar container has no live successor slot, so the source and its migration entry are retired rather than rebound.",
       "issue": "#35466"
+    },
+    {
+      "path": "web/src/views/shell/chat/StoppedAgentLine.tsx",
+      "slots": [
+        {
+          "client": "web",
+          "surface": "composer",
+          "adapter": "react",
+          "role": "containers",
+          "symbol": "StoppedAgentLine"
+        },
+        {
+          "client": "web",
+          "surface": "composer-essential",
+          "adapter": "react",
+          "role": "bindings",
+          "symbol": "onTerminal"
+        },
+        {
+          "client": "web",
+          "surface": "composer-essential",
+          "adapter": "react",
+          "role": "bindings",
+          "symbol": "resumeInTerminal"
+        }
+      ],
+      "reason": "Stopped resumable Agents in #40706 hide the underlying stopped-process bar and render the standard Composer directly in Chat view, transparently resuming via POST /api/v1/sessions when the user sends a message (while explicit Resume in terminal remains in the header overflow menu). StoppedAgentLine has no live successor container or binding, so its source and migration entry are retired.",
+      "issue": "#40706"
     }
   ]
 }

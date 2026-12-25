@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -241,6 +243,66 @@ func TestRunCancellationRollsBack(t *testing.T) {
 	h, _ := hashFile(p.Binary)
 	if h != p.PreviousSHA256 {
 		t.Fatal("rollback lost original")
+	}
+}
+
+func TestRunRollbackRevertsReusedToolsToLegacy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("tools are links")
+	}
+	c, p := fixture(t)
+	prepare(t, p)
+
+	hostBin := filepath.Join(t.TempDir(), "fakenode")
+	if err := os.WriteFile(hostBin, []byte("#!/bin/sh\necho v1.0.0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hostBin, _ = filepath.EvalSymlinks(hostBin)
+	extDir := filepath.Join(p.Dir, "extensions")
+	legacyBin := filepath.Join(extDir, "tools", "demo", "machine-fakenode", "bin")
+	if err := os.MkdirAll(legacyBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hostBin, filepath.Join(legacyBin, "fakenode")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(extDir, "tools", "demo", "versions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal([]extension.ResolvedTool{{Name: "fakenode", Version: "1.0.0", Reused: true, Bin: legacyBin, Path: hostBin}})
+	if err := os.WriteFile(filepath.Join(extDir, "tools", "demo", "versions", "1.0.0.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	extension.MigrateReusedToolsInDir(extDir)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	old := c.Command
+	kickstarts := 0
+	var revertedBeforeRestart bool
+	c.Command = func(ctx context.Context, n string, a ...string) ([]byte, error) {
+		if n == "/bin/launchctl" && len(a) > 0 && a[0] == "kickstart" {
+			kickstarts++
+			if kickstarts == 1 {
+				cancel()
+			} else {
+				reg := extension.NewRegistry(extDir, nil, nil, 0)
+				tools := reg.Tools("demo", "1.0.0")
+				_, mErr := os.Stat(filepath.Join(extDir, "machine-tools"))
+				revertedBeforeRestart = len(tools) == 1 && strings.HasPrefix(tools[0].Bin, reg.ToolsDir("demo")+string(filepath.Separator)) && os.IsNotExist(mErr)
+			}
+		}
+		return old(ctx, n, a...)
+	}
+	r, e := c.Run(ctx, p)
+	if e != nil || r.Phase != "rollback" {
+		t.Fatalf("%+v %v", r, e)
+	}
+	if !revertedBeforeRestart {
+		t.Fatal("rollback did not revert machine-tools/ to legacy layout before restarting previous manager")
+	}
+	reg := extension.NewRegistry(extDir, nil, nil, 0)
+	if err := reg.CheckReusedTools("demo", "1.0.0", nil); err != nil {
+		t.Fatalf("CheckReusedTools after manager rollback: %v", err)
 	}
 }
 func TestRunConfirmedRequiresLiveReady(t *testing.T) {

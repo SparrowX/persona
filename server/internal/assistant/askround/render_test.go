@@ -48,6 +48,9 @@ func TestRenderAnswerGoldens(t *testing.T) {
 	answerGolden(t, "ask_todo.tool_result_overdue", prompts.RenderQuestionMovedToTodo(prompts.QuestionMovedToTodo{
 		TodoID: "todo_ask_0a1b2c", Title: "Merge the release PR now?", Overdue: true,
 	}))
+	answerGolden(t, "ask_todo.tool_result_overdue_grant", prompts.RenderQuestionMovedToTodo(prompts.QuestionMovedToTodo{
+		TodoID: "todo_ask_0a1b2c", Title: "May I run the commands?", Overdue: true, OwnerOnly: true,
+	}))
 	answerGolden(t, "ask_todo.tool_result_defaulted", prompts.RenderQuestionDefaulted(prompts.QuestionDefaulted{
 		Deadline: "11-08 16:04", TodoID: "todo_ask_0a1b2c",
 		Choices: []prompts.AskTodoChoice{{Question: "Merge the release PR now?", Choice: "Merge"}},

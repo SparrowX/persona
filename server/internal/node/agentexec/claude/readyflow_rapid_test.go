@@ -16,12 +16,12 @@ func TestRapidReadyStreakMachine(t *testing.T) {
 		streak := 0
 		readyAt := -1
 		for i, ok := range qualifying {
-			next, ready := ReadyStreakNext(streak, ok)
+			next, ready := readyStreakNext(streak, ok)
 			if ok {
 				if next != streak+1 {
 					t.Fatalf("qualifying look %d: streak %d -> %d, want +1", i, streak, next)
 				}
-				if ready != (next >= ReadyStreakNeeded) {
+				if ready != (next >= readyStreakNeeded) {
 					t.Fatalf("qualifying look %d: ready=%v but streak=%d", i, ready, next)
 				}
 				if readyAt < 0 && ready {
@@ -53,27 +53,27 @@ func TestRapidGoneSinceTimer(t *testing.T) {
 		since := time.Time{}
 
 		// A reset condition always clears the timer.
-		since, fired := GoneSinceTick(now, now, false, true, wait)
+		since, fired := goneSinceTick(now, now, false, true, wait)
 		if !since.IsZero() || fired {
 			t.Fatal("!sawClaude must disarm the timer")
 		}
-		since, fired = GoneSinceTick(now, now, true, false, wait)
+		since, fired = goneSinceTick(now, now, true, false, wait)
 		if !since.IsZero() || fired {
 			t.Fatal("!shellInFront must disarm the timer")
 		}
 
 		// First qualifying tick arms at now and does not fire immediately.
-		since, fired = GoneSinceTick(time.Time{}, now, true, true, wait)
+		since, fired = goneSinceTick(time.Time{}, now, true, true, wait)
 		if since != now || fired {
 			t.Fatal("first qualifying tick must arm without firing")
 		}
 		// Before the wait elapses: still not fired, same anchor.
-		since, fired = GoneSinceTick(since, now.Add(wait/2), true, true, wait)
+		since, fired = goneSinceTick(since, now.Add(wait/2), true, true, wait)
 		if fired || !since.Equal(now) {
 			t.Fatal("timer must not fire before the wait elapses")
 		}
 		// At/after the wait: fired.
-		since, fired = GoneSinceTick(since, now.Add(wait), true, true, wait)
+		since, fired = goneSinceTick(since, now.Add(wait), true, true, wait)
 		if !fired {
 			t.Fatal("timer must fire once the wait elapses")
 		}
@@ -83,13 +83,13 @@ func TestRapidGoneSinceTimer(t *testing.T) {
 // TestShellsInFrontClassification covers the all-shells predicate including the
 // empty and mixed cases.
 func TestShellsInFrontClassification(t *testing.T) {
-	if ShellsInFront(nil) {
+	if shellsInFront(nil) {
 		t.Fatal("no foreground names must not count as shells in front")
 	}
-	if !ShellsInFront([]string{"zsh", "bash"}) {
+	if !shellsInFront([]string{"zsh", "bash"}) {
 		t.Fatal("shell names must count as all-shells")
 	}
-	if ShellsInFront([]string{"zsh", "claude"}) {
+	if shellsInFront([]string{"zsh", "claude"}) {
 		t.Fatal("a non-shell foreground program must make the predicate false")
 	}
 }

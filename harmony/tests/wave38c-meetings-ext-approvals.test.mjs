@@ -170,7 +170,6 @@ registerHooks({
   }
 });
 
-const speechSetup = await import('../entry/src/main/ets/core/SpeechSetup.ts');
 const meetingGuard = await import('../entry/src/main/ets/core/MeetingGuard.ts');
 const notifSettings = await import('../entry/src/main/ets/core/NotificationSettings.ts');
 const extMeta = await import('../entry/src/main/ets/core/ExtensionSchedulesClients.ts');
@@ -186,80 +185,8 @@ const { HttpFailure } = await import('w38c-stub:transport');
 const readEts = (rel) => readFileSync(new URL(rel, etsRoot), 'utf8');
 const readRes = (loc, file) => JSON.parse(readFileSync(new URL(`${loc}/element/${file}`, resRoot), 'utf8'));
 
-test('SpeechSetup parses fixture offers, enforces HTTPS links, builds bodies, and maps server errors', () => {
-  const fixturePath = new URL('../../spec/fixtures/speech-setup/setup.json', testDir);
-  const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
-  const needsKey = fixture.cases.find((c) => c.name === 'meetings_need_a_key').expected.setup;
-  const bothReady = fixture.cases.find((c) => c.name === 'both_ready').expected.setup;
-
-  const parsedNeeds = speechSetup.parseSpeechSetup(needsKey);
-  assert.equal(parsedNeeds.meetings.ready, false);
-  const offer = speechSetup.speechSetupNeedOffer(parsedNeeds.meetings);
-  assert.ok(offer);
-  assert.equal(offer.extension, 'volc');
-  assert.equal(offer.asks_key, true);
-  assert.equal(offer.steps.length, 3);
-  assert.equal(speechSetup.speechSetupNeedOffer(parsedNeeds.calls), undefined);
-
-  const parsedReady = speechSetup.parseSpeechSetup(bothReady);
-  assert.equal(speechSetup.speechSetupNeedOffer(parsedReady.meetings), undefined);
-  assert.equal(speechSetup.speechSetupNeedOffer(parsedReady.calls), undefined);
-
-  assert.equal(speechSetup.isSecureSpeechSetupUrl('https://console.volcengine.com/speech/new'), true);
-  assert.equal(speechSetup.isSecureSpeechSetupUrl('http://console.volcengine.com/speech/new'), false);
-  assert.equal(speechSetup.isSecureSpeechSetupUrl('javascript:alert(1)'), false);
-  assert.equal(speechSetup.isSecureSpeechSetupUrl('https://bad url.example'), false);
-
-  assert.deepEqual(speechSetup.buildSpeechSetupPostBody(''), {});
-  assert.deepEqual(speechSetup.buildSpeechSetupPostBody('  volc-ak-123  '), { key: 'volc-ak-123' });
-  assert.ok(speechSetup.SPEECH_SETUP_TIMEOUT_MS >= 40000);
-
-  assert.deepEqual(
-    speechSetup.resolveSpeechSetupError({ userMessage: 'Key was refused by Volcengine', code: 'check_failed' }),
-    { directMessage: 'Key was refused by Volcengine', translationKey: '' }
-  );
-  assert.deepEqual(
-    speechSetup.resolveSpeechSetupError({
-      status: 400,
-      code: 'invalid_secret',
-      message: 'invalid_secret',
-      rawBody: '{"error":"Volcengine App ID or Access Key was rejected.","code":"invalid_secret"}'
-    }),
-    { directMessage: 'Volcengine App ID or Access Key was rejected.', translationKey: '' }
-  );
-  assert.deepEqual(
-    speechSetup.resolveSpeechSetupError({ status: 400, code: 'invalid_secret', message: 'invalid_secret' }),
-    { directMessage: '', translationKey: 'speech_setup_check_failed' }
-  );
-  assert.deepEqual(
-    speechSetup.resolveSpeechSetupError({ code: 'settings_moved', status: 409 }),
-    { directMessage: '', translationKey: 'speech_setup_settings_moved' }
-  );
-  assert.deepEqual(
-    speechSetup.resolveSpeechSetupError({ code: 'check_rate_limited', status: 429 }),
-    { directMessage: '', translationKey: 'speech_setup_rate_limited' }
-  );
-  assert.deepEqual(
-    speechSetup.resolveSpeechSetupError({ code: 'unknown_backend_code', status: 400 }),
-    { directMessage: '', translationKey: 'failed' }
-  );
-  assert.deepEqual(
-    speechSetup.resolveSpeechSetupError({ code: 'old_console', status: 409 }),
-    { directMessage: '', translationKey: 'speech_setup_old_console' }
-  );
-  assert.deepEqual(
-    speechSetup.resolveSpeechSetupError({ code: 'starting', status: 503 }),
-    { directMessage: '', translationKey: 'speech_setup_starting' }
-  );
-  assert.deepEqual(
-    speechSetup.resolveSpeechSetupError({ status: 403 }),
-    { directMessage: '', translationKey: 'speech_setup_read_only' }
-  );
-});
-
-test('PhoneMeetingTranscription loads speech-setup offer and posts key with extended timeout and 404 fallback', async () => {
+test('PhoneMeetingTranscription discovers plugin services without fetching a Core speech-setup offer (#41174)', async () => {
   const calls = [];
-  let readyAfterSetup = false;
   const fakeRepo = {
     async call(path, method = 'GET', body = {}, _op = '', admit, _c, _a, _e, _m, extraHeaders, customTimeout) {
       if (admit && !admit()) throw new Error('not_admitted');
@@ -268,36 +195,10 @@ test('PhoneMeetingTranscription loads speech-setup offer and posts key with exte
         return {
           manager: 'assistant',
           meeting_transcription_default: 'device',
-          meeting_transcription_ready: readyAfterSetup
+          meeting_transcription_ready: false
         };
       }
       if (path === '/api/v1/extensions') return { extensions: [] };
-      if (path === speechSetup.SPEECH_SETUP_PATH) {
-        return {
-          meetings: readyAfterSetup
-            ? { ready: true }
-            : {
-                ready: false,
-                offer: {
-                  extension: 'volc',
-                  name: 'Volcengine Speech',
-                  title: 'Transcribe meetings',
-                  summary: 'Add key',
-                  steps: [{ title: 'Step 1', url: 'https://console.volcengine.com/speech/new' }],
-                  action: 'Add API Key',
-                  asks_key: true
-                }
-              },
-          calls: { ready: false }
-        };
-      }
-      if (path === speechSetup.SPEECH_SETUP_MEETINGS_PATH && method === 'POST') {
-        assert.deepEqual(body, { key: 'ak-secret-1' });
-        assert.ok(customTimeout >= 45000);
-        assert.equal(extraHeaders['Accept-Language'], 'zh-Hans');
-        readyAfterSetup = true;
-        return { meetings: { ready: true }, calls: { ready: true } };
-      }
       throw new HttpFailure(404, 'not_found');
     }
   };
@@ -315,51 +216,19 @@ test('PhoneMeetingTranscription loads speech-setup offer and posts key with exte
 
   const store = new PhoneMeetingTranscription();
   await store.open(fakeModel);
-  assert.equal(store.setupOffer?.extension, 'volc');
-  await store.setupMeetings('  ak-secret-1  ');
   assert.equal(store.setupOffer, undefined);
-  assert.equal(store.ready, true);
-  assert.ok(calls.some((c) => c.path === speechSetup.SPEECH_SETUP_MEETINGS_PATH && c.method === 'POST'));
+  assert.equal(typeof store.setupMeetings, 'undefined');
+  assert.equal(store.choices.length, 1);
+  assert.ok(!calls.some((c) => c.path.includes('speech-setup')), 'must not call Core speech-setup endpoints');
   store.close();
 });
 
-test('DeviceFeatures enables composer voice setup offer when voice service is absent and posts speech-setup/calls', async () => {
-  const postedCalls = [];
-  let callsReady = false;
+test('DeviceFeatures hides composer voice entry and never fetches a Core offer without a voice extension (#41174)', async () => {
+  const calls = [];
   const fakeRepo = {
     async call(path, method = 'GET', body = {}, _op, _admit, _c, _a, _e, _m, extraHeaders, customTimeout) {
-      if (path === '/api/v1/extensions') {
-        return {
-          extensions: callsReady ? [{ id: 'voice', kind: 'voice', status: 'running', manager: 'assistant' }] : []
-        };
-      }
-      if (path.endsWith('/info')) {
-        return { protocol: 2, features: ['speak'] };
-      }
-      if (path === speechSetup.SPEECH_SETUP_PATH) {
-        return {
-          meetings: { ready: false },
-          calls: callsReady
-            ? { ready: true }
-            : {
-                ready: false,
-                offer: {
-                  extension: 'volc',
-                  name: 'Volcengine Speech',
-                  title: 'Talk with Volcengine',
-                  summary: 'Enable voice calls',
-                  steps: [],
-                  action: 'Add API Key',
-                  asks_key: true
-                }
-              }
-        };
-      }
-      if (path === speechSetup.SPEECH_SETUP_CALLS_PATH && method === 'POST') {
-        postedCalls.push({ body, customTimeout, extraHeaders });
-        callsReady = true;
-        return { meetings: { ready: true }, calls: { ready: true } };
-      }
+      calls.push({ path, method, body, extraHeaders, customTimeout });
+      if (path === '/api/v1/extensions') return { extensions: [] };
       throw new HttpFailure(404, 'not_found');
     }
   };
@@ -383,15 +252,44 @@ test('DeviceFeatures enables composer voice setup offer when voice service is ab
   df.foregrounded = true;
   await df.refreshVoice();
   assert.equal(df.canStartVoice(), false);
-  assert.equal(df.voiceCallsOffer?.extension, 'volc');
-  assert.equal(df.canStartVoiceInChat(fakeModel), true, 'composer phone icon must open calls speech setup when offer is ready');
-
-  await df.submitCallsSpeechSetup('calls-key-99');
-  assert.equal(postedCalls.length, 1);
-  assert.deepEqual(postedCalls[0].body, { key: 'calls-key-99' });
-  assert.ok(postedCalls[0].customTimeout >= 45000);
   assert.equal(df.voiceCallsOffer, undefined);
+  assert.equal(df.canStartVoiceInChat(fakeModel), false, 'composer voice icon must stay hidden without a voice extension');
+  assert.ok(!calls.some((c) => c.path.includes('speech-setup')), 'must not call Core speech-setup endpoints');
+  assert.equal(typeof df.submitCallsSpeechSetup, 'undefined');
+});
+
+test('DeviceFeatures keeps the composer entry when a running voice extension is present', async () => {
+  const fakeRepo = {
+    async call(path) {
+      if (path === '/api/v1/extensions') {
+        return { extensions: [{ id: 'voice', kind: 'voice', status: 'running', manager: 'assistant' }] };
+      }
+      if (path.endsWith('/info')) return { protocol: 2, features: ['speak'] };
+      throw new HttpFailure(404, 'not_found');
+    }
+  };
+  const fakeModel = {
+    connected: true,
+    demo: false,
+    language: 'en-US',
+    rosterDefaultId: 'assistant',
+    selected: { kind: 'conversation', id: 'conv-1', machine: 'mac-1', session: 'sess-1' },
+    profile: { id: 'hub-1', manager: 'assistant', baseUrl: 'https://hub.example' },
+    scope: () => 'hub-1:assistant',
+    target: () => 'conv-1',
+    connectionGeneration: () => 1,
+    owns: () => true,
+    repo: () => fakeRepo,
+    features: []
+  };
+
+  const df = new DeviceFeatures();
+  df.model = fakeModel;
+  df.foregrounded = true;
+  await df.refreshVoice();
+  assert.equal(df.voiceStatus, 'voice_ready');
   assert.equal(df.canStartVoice(), true);
+  assert.equal(df.canStartVoiceInChat(fakeModel), true);
 });
 
 test('MeetingHubAudio uploadGap stop=true triggers remote stop and MeetingGuard parses MEETING_GUARD_END', async () => {
@@ -766,18 +664,21 @@ test('All 4 locales ship matching wave38c strings and UI/EntryAbility source wir
   }
 
   const kwPage = readEts('components/KnowledgeWorkspacePage.ets');
-  const setupSheet = readEts('components/SpeechSetupSheet.ets');
   const notifSheet = readEts('components/NotificationSettingsSheet.ets');
   const settingsPage = readEts('components/SettingsPage.ets');
   const decisionForm = readEts('components/InteractionDecisionForm.ets');
 
-  assert.match(kwPage, /recordings\.speech_setup\.open/);
-  assert.match(kwPage, /accessibilityText.*speech_setup_use_service/);
-  assert.match(setupSheet, /responseRegion\(ButtonStyles\.barTouchRegion\(34\)\)/);
-  assert.match(setupSheet, /accessibilityText\(step\.link_label/);
-  assert.match(readEts('components/PhoneMeetingServices.ets'), /settings\.meeting\.speech_setup/);
-  assert.match(readEts('components/ConversationVoiceHost.ets'), /SpeechSetupSheet/);
-  assert.match(readEts('components/VoiceBar.ets'), /voicebar\.notice\.speech_setup/);
+  // Core-driven speech setup glue was removed (#41174); only extension-owned voice setup remains.
+  assert.equal(existsSync(new URL('components/SpeechSetupSheet.ets', etsRoot)), false);
+  assert.equal(existsSync(new URL('core/SpeechSetup.ts', etsRoot)), false);
+  assert.doesNotMatch(kwPage, /speech_setup/);
+  assert.doesNotMatch(readEts('components/PhoneMeetingServices.ets'), /speech_setup|setupOffer/);
+  assert.doesNotMatch(readEts('components/ConversationVoiceHost.ets'), /SpeechSetupSheet|voiceCallsOffer/);
+  assert.doesNotMatch(readEts('components/VoiceBar.ets'), /speech_setup|voiceCallsOffer/);
+  assert.doesNotMatch(readEts('components/DevicePage.ets'), /SpeechSetupSheet|voiceCallsOffer/);
+  assert.doesNotMatch(readEts('components/RemovalActions.ets'), /SpeechSetupSheet|speechSetupOpen/);
+  assert.doesNotMatch(readEts('models/PhoneMeetingTranscription.ets'), /SpeechSetup|setupOffer/);
+  assert.doesNotMatch(readEts('models/DeviceFeatures.ets'), /SpeechSetup|voiceCallsOffer/);
 
   assert.match(notifSheet, /notifications\.prefs\.extension_alerts/);
   assert.match(notifSheet, /\(cat: ExtensionNotificationCategory\) => cat\.extension \+ ':' \+ cat\.id/);

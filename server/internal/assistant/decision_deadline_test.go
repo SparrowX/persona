@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/directionwake"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -334,11 +335,15 @@ func TestOwnersOwnAnswerEndsTheDeadline(t *testing.T) {
 	}
 }
 
+// One that waited for a briefing for a day until then is pushed once, not again for that wait.
 func TestFailedDefaultRemindsInsteadOfRetrying(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
 	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%", "deadline": "2h", "reversible": true})
 	pastDeadline(t, s, todo.ID)
+	s.accept.mu.Lock()
+	s.accept.asks[todo.ID].ForBriefing, s.accept.asks[todo.ID].AskedAt = true, time.Now().Add(-directionwake.WaitFor)
+	s.accept.mu.Unlock()
 	pushes := deadlinePushes(f, todo.ID)
 	f.mu.Lock()
 	f.failSend = errors.New("node down")
@@ -444,6 +449,15 @@ func TestTimedOutDefaultSendIsStillRecorded(t *testing.T) {
 
 type deadlineDecisionStore struct{ *heldRestartStore }
 
+func (s *deadlineDecisionStore) GetTodo(_ context.Context, id string) (*db.TodoRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if row, ok := s.todos[id]; ok {
+		return &row, nil
+	}
+	return nil, db.ErrTodoNotFound
+}
+
 func (*deadlineDecisionStore) AppendFeed(context.Context, db.FeedRow) error { return nil }
 
 func TestTimeoutAutoDefaultNeverGrantsExecute(t *testing.T) {
@@ -454,20 +468,20 @@ func TestTimeoutAutoDefaultNeverGrantsExecute(t *testing.T) {
 		t.Fatal(err)
 	}
 	review := ryokanDecision()
-	review["todo_id"], review["recommend"], review["deadline"], review["reversible"] = todo.ID, "Execute fix", "30m", true
+	review["todo_id"], review["recommend"] = todo.ID, "Execute fix" // no deadline named: the 24-hour default must not be added
 	review["options"] = []map[string]any{{"label": "Keep read-only", "leads_to": "Inspect only"}, {"label": "Execute fix", "leads_to": "Apply writable fix", "grants_execute": true}}
 	if _, err := e.s.runTool(ctx, "server", "m1", "task_review", mustJSON(review)); err != nil {
 		t.Fatal(err)
 	}
-	pastDeadline(t, e.s, todo.ID)
+	raised := askOf(e.s, todo.ID)
+	e.s.accept.asks[todo.ID].Deadline, e.s.accept.asks[todo.ID].Reversible = time.Now().Add(-time.Minute), true // as an earlier server saved it
 	e.s.sweepDecisionDeadlines(time.Now())
-	rows, err := store.ListTodoDecisions(ctx, todo.ID, false)
-	if err != nil || len(rows) < 2 {
-		t.Fatalf("decisions after deadline sweep = %+v (%v)", rows, err)
+	if a := askOf(e.s, todo.ID); !raised.Deadline.IsZero() || raised.Reversible || !a.AcceptedAt.IsZero() || a.ByDefault || a.DueAt.IsZero() {
+		t.Fatalf("a card only the owner's press answers: raised %+v, past an earlier server's deadline %+v; want no default either time", raised, a)
 	}
-	row := rows[len(rows)-1]
-	if row.Choice != "Execute fix" || row.Source != db.DecisionAgent || row.GrantsExecute {
-		t.Fatalf("auto-default gained execute authority: %+v", row)
+	row := db.TodoDecisionRow{ID: "dec_default", TodoID: todo.ID, Choice: "Execute fix", Source: db.DecisionAgent, CreatedAt: time.Now()} // an earlier server's
+	if _, err := store.InsertTodoDecision(ctx, row); err != nil {
+		t.Fatal(err)
 	}
 	if got := ownerDecisionProvenance(context.WithValue(ctx, ownerDecisionCardKey{}, true), todo, acceptAsk{ByDefault: true, Conclusion: true, Outcome: outcomeDecide}, DecisionOption{Label: "Execute fix", GrantsExecute: true}, db.TodoDecisionRow{Source: db.DecisionAgent}); got.GrantsExecute || got.Source != db.DecisionAgent {
 		t.Fatalf("ownerDecisionProvenance did not reject ByDefault: %+v", got)

@@ -68,6 +68,32 @@ func TestTranscriptReadModesFinalOnlyAndSummary(t *testing.T) {
 	}
 }
 
+// The reader of a transcript's text cannot see the pages a reply shows, so it is told of each: with the reply they belong
+// to, and as the reply when it has no other words.
+func TestTranscriptReadNamesAReplysPages(t *testing.T) {
+	page := func(id string, seq int, path, title string) proto.Item {
+		return proto.Item{ID: id, Seq: seq, Role: "assistant", Kind: proto.KindVisualization, Visualization: &proto.Visualization{Path: path, Title: title}}
+	}
+	items := []proto.Item{
+		{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Which region is slow?"},
+		{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Europe is."},
+		page("a1#1", 2, "latency.html", "Latency\nby region"),
+	}
+	for _, mode := range []string{TranscriptModeFull, TranscriptModeSummary, TranscriptModeFinalOnly} {
+		got := FormatTranscriptRead("head", items, false, 0, TranscriptTail, mode, nil, nil)
+		if !strings.Contains(got, "Agent: Europe is.\n\n[HTML page shown in the chat: Latency by region]\n") {
+			t.Errorf("%s:\n%s", mode, got)
+		}
+		alone := FormatTranscriptRead("head", append(items[:1:1], page("a1#0", 2, "/home/example/pages/errors.html", "")), false, 0, TranscriptTail, mode, nil, nil)
+		if !strings.Contains(alone, "Agent: [HTML page shown in the chat: errors.html]\n") {
+			t.Errorf("%s, a page alone:\n%s", mode, alone)
+		}
+	}
+	if items[1].Text != "Europe is." || items[2].Kind != proto.KindVisualization {
+		t.Error("the caller's items were written to")
+	}
+}
+
 func TestShapeHeadTailPreservesHeadTailAndMiddleErrors(t *testing.T) {
 	head := "HEADER: tool-run-123\nstatus: running\n"
 	middle := strings.Repeat("ordinary verbose log line 0123456789\n", 400) +

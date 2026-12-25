@@ -142,14 +142,40 @@ func extractDraftHTTPURLs(s string) []string {
 	return urls
 }
 
+func audienceRegisterRank(r visiblewrite.AudienceRegister) uint8 {
+	switch {
+	case !r.Valid():
+		return 0
+	case r == visiblewrite.RegisterExecutive:
+		return 3
+	case r.AllowsOmittingInternalSymbols():
+		return 2
+	default:
+		return 1
+	}
+}
+
+// MergeAudienceRegister merges candidate AudienceRegister values monotonically:
+// RegisterExecutive takes highest priority; valid non-engineer registers
+// (cross_team, general, external) take precedence over default engineer;
+// earlier inputs win ties within the same tier; and invalid/unset values fall
+// back to RegisterEngineer.
+func MergeAudienceRegister(registers ...visiblewrite.AudienceRegister) visiblewrite.AudienceRegister {
+	var best visiblewrite.AudienceRegister
+	var bestRank uint8
+	for _, r := range registers {
+		if rank := audienceRegisterRank(r); rank > bestRank {
+			best, bestRank = r, rank
+		}
+	}
+	if !best.Valid() {
+		return visiblewrite.RegisterEngineer
+	}
+	return best
+}
+
 func effectiveAudienceRegister(env visiblewrite.Envelope, pack ContextPack) visiblewrite.AudienceRegister {
-	if pack.AudienceRegister().Valid() && pack.AudienceRegister() == visiblewrite.RegisterExecutive {
-		return visiblewrite.RegisterExecutive
-	}
-	if env.AudienceRegister().Valid() {
-		return env.AudienceRegister()
-	}
-	return visiblewrite.RegisterEngineer
+	return MergeAudienceRegister(env.AudienceRegister(), pack.AudienceRegister())
 }
 
 func safeSlotLabel(slot visiblewrite.Slot) string {

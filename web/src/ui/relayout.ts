@@ -36,7 +36,13 @@ function style() {
  * there are no View Transitions or the reader asked for less motion.
  */
 export function relayout(page: HTMLElement | null, over: (HTMLElement | null)[], change: () => void) {
-  const start = (document as Document & { startViewTransition?: (update: () => void) => { finished: Promise<void> } }).startViewTransition;
+  const start = (document as Document & {
+    startViewTransition?: (update: () => void) => {
+      finished: Promise<void>;
+      ready?: Promise<void>;
+      updateCallbackDone?: Promise<void>;
+    };
+  }).startViewTransition;
   if (!page || typeof start !== "function" || prefersReducedMotion()) {
     change();
     return;
@@ -52,7 +58,10 @@ export function relayout(page: HTMLElement | null, over: (HTMLElement | null)[],
     el.style.removeProperty("view-transition-class");
   });
   try {
-    start.call(document, change).finished.then(done, done);
+    const transition = start.call(document, change);
+    transition.ready?.catch(() => {});
+    transition.updateCallbackDone?.catch(() => {});
+    transition.finished.then(done, done);
   } catch {
     done();
     change();

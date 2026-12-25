@@ -2,7 +2,6 @@ package node
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,86 +36,8 @@ func writeOmpSession(t *testing.T, sessions, dir, id, title, cwd string, modifie
 
 func ompSessionsDir(home string) string { return filepath.Join(home, ".omp", "agent", "sessions") }
 
-// The recent stopped sessions are listed with their id, cwd, title and mtime, newest first; an old one is left
-// out, and a second list within the cache window does not read the files again.
-func TestOmpDiskScan(t *testing.T) {
-	t.Setenv("PI_CODING_AGENT_DIR", "")
-	n, _, home := herdrNode(t)
-	sessions := ompSessionsDir(home)
-	now := time.Now()
-	writeOmpSession(t, sessions, "-w-app", "01a10000-0000-7000-8000-000000000001", "fix the parser", "/w/app", now.Add(-time.Minute))
-	writeOmpSession(t, sessions, "-w-lib", "01a10000-0000-7000-8000-000000000002", "", "/w/lib", now.Add(-2*time.Minute))
-	writeOmpSession(t, sessions, "-w-old", "01a10000-0000-7000-8000-000000000003", "old", "/w/old", now.Add(-8*24*time.Hour))
-
-	rows := n.ompSessions()
-	if len(rows) != 2 {
-		t.Fatalf("rows %+v", rows)
-	}
-	if rows[0].ID != "01a10000-0000-7000-8000-000000000001" || rows[0].Title != "fix the parser" ||
-		rows[0].Cwd != "/w/app" || rows[1].ID != "01a10000-0000-7000-8000-000000000002" {
-		t.Fatalf("rows %+v", rows)
-	}
-	reads := n.omps().Reads
-	_ = n.ompSessions()
-	if n.omps().Reads != reads {
-		t.Fatalf("the files were read again within the cache window")
-	}
-
-	// A changed file is read again; an unchanged one is not.
-	p := writeOmpSession(t, sessions, "-w-app", "01a10000-0000-7000-8000-000000000001", "fix the parser", "/w/app", now)
-	n.omps().At = time.Time{}
-	_ = n.ompSessions()
-	if n.omps().Reads != reads+1 {
-		t.Fatalf("one changed file read %d times", n.omps().Reads-reads)
-	}
-	_ = p
-}
-
-// A file with a cut last line or a corrupt line does not lose the session: what parses is used.
-func TestOmpDiskToleratesBadLines(t *testing.T) {
-	t.Setenv("PI_CODING_AGENT_DIR", "")
-	n, _, home := herdrNode(t)
-	sessions := ompSessionsDir(home)
-	d := filepath.Join(sessions, "-w-x")
-	if err := os.MkdirAll(d, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	id := "01a10000-0000-7000-8000-000000000004"
-	body := "not json\n" +
-		`{"type":"session","version":3,"id":"` + id + `","cwd":"/w/x"}` + "\n" +
-		`{"type":"custom","customType":"persona-host","data":{"host":"herdr"` + "\n" // cut by the writer
-	if err := os.WriteFile(filepath.Join(d, "t_"+id+".jsonl"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	n.omps().At = time.Time{}
-	rows := n.ompSessions()
-	if len(rows) != 1 || rows[0].ID != id || rows[0].Cwd != "/w/x" {
-		t.Fatalf("rows %+v", rows)
-	}
-}
-
-// At most ompDiskMax rows, newest first; no directory at all is an empty list, no error.
-func TestOmpDiskCapAndMissingDir(t *testing.T) {
-	t.Setenv("PI_CODING_AGENT_DIR", "")
-	n, _, home := herdrNode(t)
-	if rows := n.ompSessions(); len(rows) != 0 {
-		t.Fatalf("no directory: %+v", rows)
-	}
-	n.omps().At = time.Time{} // the directory appears: the next list scans it
-	sessions := ompSessionsDir(home)
-	now := time.Now()
-	for i := range ompDiskMax + 5 {
-		id := fmt.Sprintf("01a10000-0000-7000-8000-%012d", i)
-		writeOmpSession(t, sessions, "-w-many", id, "", "/w/many", now.Add(-time.Duration(i)*time.Second))
-	}
-	rows := n.ompSessions()
-	if len(rows) != ompDiskMax {
-		t.Fatalf("%d rows", len(rows))
-	}
-	if rows[0].ID != "01a10000-0000-7000-8000-000000000000" || !rows[0].Modified.After(rows[1].Modified) {
-		t.Fatalf("not newest first: %+v", rows[:2])
-	}
-}
+// Pure DiskStore scan, bad-line tolerance, cap/missing-dir and slow-scan continuation tests live in
+// server/internal/node/agentexec/light/disk_test.go. The tests below cover Node host/pane/RPC wiring.
 
 // A stopped session's row: no words, a notice in their place, and a send refused until it can be resumed.
 func TestOmpOfflineRowAndCalls(t *testing.T) {
@@ -218,32 +139,6 @@ func TestOmpDiskHidesALivePane(t *testing.T) {
 	}
 	if _, ok := n.ompSession(id); ok {
 		t.Fatal("a live pane's file was taken as resumable")
-	}
-}
-
-// A scan that runs out of time keeps the heads it read, so the next scan reads only the files it has not seen: a slow
-// disk gets through them in a few scans instead of stopping at the same file every time.
-func TestOmpDiskSlowScanGoesOn(t *testing.T) {
-	t.Setenv("PI_CODING_AGENT_DIR", "")
-	old := ompDiskTimeout
-	ompDiskTimeout = time.Nanosecond // every scan runs out of time after its first read
-	t.Cleanup(func() { ompDiskTimeout = old })
-	n, _, home := herdrNode(t)
-	now := time.Now()
-	for i := 1; i <= 3; i++ {
-		id := fmt.Sprintf("01a10000-0000-7000-8000-00000000002%d", i)
-		writeOmpSession(t, ompSessionsDir(home), fmt.Sprintf("-w-slow%d", i), id, "slow", "/w/slow", now.Add(-time.Duration(i)*time.Minute))
-	}
-	var rows []ompDiskSession
-	for scan := 0; scan < 3 && len(rows) == 0; scan++ {
-		n.omps().At = time.Time{}
-		rows = n.ompSessions()
-	}
-	if len(rows) != 3 {
-		t.Fatalf("three scans of a slow disk listed %d sessions, want 3", len(rows))
-	}
-	if r := n.omps().Reads; r != 3 {
-		t.Fatalf("read %d heads for 3 files", r)
 	}
 }
 

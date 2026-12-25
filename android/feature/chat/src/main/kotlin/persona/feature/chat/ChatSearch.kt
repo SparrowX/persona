@@ -89,6 +89,8 @@ internal fun Item.searchFields(): List<Pair<String, String>> = buildList {
         }
         "tool_result" -> add("tool_output", text)
         "notice", "recap" -> add("event", text)
+        // The card's title is all of a page the chat shows as words; what the page draws is not searched.
+        "visualization" -> add("event", visualization?.name)
         else -> return@buildList
     }
     task?.let { add("event", listOf(it.title, it.detail, it.status).filter { part -> !part.isNullOrBlank() }.joinToString("\n")) }

@@ -222,3 +222,47 @@ func TestFailedUploadIsUnknown(t *testing.T) {
 		t.Fatal("failed upload was safe to retry")
 	}
 }
+
+func TestFileMetadataInSearchAndDetail(t *testing.T) {
+	const modified = "Tue, 10 Nov 2026 10:00:00 GMT"
+	for _, tc := range []struct {
+		name                        string
+		size                        int64
+		contentType, modified, want string
+	}{
+		{"empty file", 0, "", "", "0 B"},
+		{"bytes", 1023, "text/plain", "", "text/plain · 1023 B"},
+		{"one KiB", 1024, "", modified, "1 KiB · " + modified},
+		{"fraction", 1536, " ", " ", "1.5 KiB"},
+		{"round up", 1<<20 - 1, "", "", "1 MiB"},
+		{"one MiB", 1 << 20, "text/markdown", modified, "text/markdown · 1 MiB · " + modified},
+		{"large file", 3 << 39, "", "", "1.5 TiB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := sampleEntry()
+			item.ContentLength, item.ContentType, item.LastModified = tc.size, tc.contentType, tc.modified
+			data, err := xml.Marshal(multistatus{Responses: []fileEntry{item}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusMultiStatus)
+				_, _ = w.Write(data)
+			}))
+			defer srv.Close()
+			a := &app{client: newClient(srv.URL, testUsername, testPassword)}
+			r := &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6}}
+			list, err := a.page(t.Context(), r, pageState{Query: "reading"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := list.Sections[0].Items[0].Subtitle; got != tc.want {
+				t.Errorf("search subtitle = %q, want %q", got, tc.want)
+			}
+			detail := detailView(r, pageState{Mode: "detail"}, item, nil)
+			if got := detail.Sections[0].Items[0].Text; got != tc.want {
+				t.Errorf("detail metadata = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

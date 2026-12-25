@@ -96,7 +96,7 @@ For a genuinely output-free stretch (long build/test/migration), set `quiet_unti
     },
     "findings": {
       "type":"array",
-      "description":"Required on done for read-only or multi-issue tasks ([] if none); keep stable IDs on updates.",
+      "description":"Read-only/multi-issue done only ([] if none); omit on ordinary writable tasks; stable IDs.",
       "maxItems":30,
       "items":{
         "type":"object",

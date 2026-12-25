@@ -54,7 +54,10 @@ func (kernel dispatchKernel) permission(task Task, dispatch *scheduledDispatchTr
 			return errOccurrenceCancelled
 		}
 		current := sc.Tasks[index]
-		if current.Repeat != task.Repeat || !current.LastRun.Equal(started) {
+		if !current.supportedMode() || current.Repeat != task.Repeat || !current.occurrenceStart(dispatch.calendarOccurrence).Equal(started) {
+			return errOccurrenceCancelled
+		}
+		if dispatch.definition != "" && dispatch.definition != dispatchDefinition(current) {
 			return errOccurrenceCancelled
 		}
 		if current.Repeat == RepeatOnce && current.Enabled || current.Repeat != RepeatOnce && !current.Enabled {

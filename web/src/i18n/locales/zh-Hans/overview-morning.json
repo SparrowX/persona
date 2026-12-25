@@ -57,6 +57,7 @@
   "hub_update": "Persona 服务器有新版本",
   "by_computer": "按电脑",
   "by_model": "按模型",
+  "kb_counting": "正在统计条目…",
   "kb_total_other": "共 {count} 条",
   "kb_indexed": "{time}整理过",
   "hub_started": "Persona 服务器{ago}启动",

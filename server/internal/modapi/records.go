@@ -92,6 +92,10 @@ type RecordCommitRequest struct {
 	RequestID RecordRequestID
 	Guards    []RecordGuard
 	Ops       []RecordOperation
+	// Ownership optionally fences the whole batch against a live schedule
+	// tenure and activation at the host commit boundary. It is host-side
+	// contract metadata, not part of the persisted record batch.
+	Ownership *RecordOwnershipFence
 }
 
 // RecordsPort is the per-module structured store. Get keeps the requested key order and reports missing keys

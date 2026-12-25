@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	light "github.com/nwverse/persona/server/internal/node/agentexec/light"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -345,22 +346,7 @@ func TestOmpResumeRefusals(t *testing.T) {
 	if got := f.trace("tab.create"); len(got) != 0 {
 		t.Fatalf("a tab was opened: %v", got)
 	}
-
-	// A file outside the agent's sessions directory, or with an apostrophe, is never run.
-	root := filepath.Join(ompAgentDir(home), "sessions")
-	for _, p := range []string{
-		filepath.Join(root, "..", "x.jsonl"),
-		filepath.Join(root, "a'b.jsonl"),
-		filepath.Join(root, "a.txt"),
-		"/etc/passwd",
-	} {
-		if ompResumePath(home, p) {
-			t.Errorf("%s was taken as a resume", p)
-		}
-	}
-	if !ompResumePath(home, filepath.Join(root, "-w", "t_uuid.jsonl")) {
-		t.Error("a session file under the agent's sessions directory was refused")
-	}
+	// Pure ResumePath guard cases live in server/internal/node/agentexec/light/transcript_test.go.
 }
 
 // The tab opened and no extension came: not_running, with the screen's last lines, and the wait is the pi resume's.
@@ -392,7 +378,7 @@ func TestOmpHerdrResumeReport(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	n, _, home, _ := piHerdrNode(t)
 	id := "01b10000-0000-7000-8000-000000000005"
-	file := filepath.Join(ompAgentDir(home), "sessions", "-w", "t_"+id+".jsonl")
+	file := filepath.Join(light.AgentDir(home), "sessions", "-w", "t_"+id+".jsonl")
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		t.Fatal(err)
 	}

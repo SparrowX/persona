@@ -12,7 +12,10 @@ package modelrunreg
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -95,4 +98,26 @@ func Call(ctx context.Context, invoker agentexec.ModelInvoker, key agentexec.Ada
 		AgyBacked: agyBacked,
 		Host:      host,
 	})
+}
+
+// CallDynamic dispatches one run only to a live, descriptor-verified driver.
+// handled is false when no such driver exists, leaving the caller's existing
+// built-in/runtime refusal unchanged. Once admitted, invalid effort and
+// Orchestrator settings are terminal errors rather than fallback reasons.
+func CallDynamic(ctx context.Context, registry *agentexec.Registry, runtimeID, family string, host agentexec.ModelRunHost, params proto.ModelRunParams, timeout error) (proto.ModelRunAnswer, bool, error) {
+	invoker, desc, key, ok := agentexec.LookupDynamicModelInvoker(registry, runtimeID, family)
+	if !ok {
+		return proto.ModelRunAnswer{}, false, nil
+	}
+	if !params.Orchestrator.Empty() {
+		return proto.ModelRunAnswer{}, true, errors.New("model.run: orchestrator settings require an Antigravity launcher")
+	}
+	if err := agentexec.ValidateDynamicModelEffort(desc, params.Effort); err != nil {
+		return proto.ModelRunAnswer{}, true, fmt.Errorf("model.run: %s: %w", params.Launcher, err)
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		params.TimeoutMS = max(1, time.Until(deadline).Milliseconds())
+	}
+	answer, err := Call(ctx, invoker, key, host, params, timeout, false)
+	return answer, true, err
 }

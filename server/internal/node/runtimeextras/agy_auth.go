@@ -45,7 +45,10 @@ func NormalizeAgyPreExecError(isAgy bool, err error, launcher string) error {
 	}
 	// Older companions refused these settings before session/prompt without
 	// attaching a receipt. Leave all explicit delivery evidence untouched.
-	if err == re && len(re.Data) == 0 && (re.Code == proto.CodeOrchestratorOverrideUnsupported || re.Code == "invalid_orchestrator_model") {
+	if err == re && len(re.Data) == 0 && (re.Code == proto.CodeOrchestratorOverrideUnsupported ||
+		re.Code == "invalid_orchestrator_model" ||
+		re.Code == proto.CodeAgyChannelRequired ||
+		re.Code == proto.CodeAgyChannelMismatch) {
 		return &rpc.Error{Code: re.Code, Message: re.Message, Data: json.RawMessage(`{"delivered":"none","retryable":false}`)}
 	}
 	if len(re.Data) > 0 {

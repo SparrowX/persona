@@ -178,8 +178,28 @@ func (c *Curator) observeContacts(ctx context.Context, day string, units []Unit)
 		}
 		cur = addDays(day, -1)
 	}
+	c.observeContactsForDay(day, units, c.ownerNames(ctx))
+}
+
+// replayContacts restores the current day's contact and commitment side effects
+// from frozen admitted units. It deliberately skips the historical warm-up and
+// the owner lookup so a resumed pass issues no extra knowledge-base RPC.
+func (c *Curator) replayContacts(day string, units []Unit, owner []string) {
+	if c == nil || c.St == nil || c.St.S == nil {
+		return
+	}
+	c.observeContactsForDay(day, units, owner)
+}
+
+func (c *Curator) observeContactsForDay(day string, units []Unit, owner []string) {
+	s := c.St.S
+	contacts := c.St.MutateContacts()
+	if s.Cursors == nil {
+		s.Cursors = map[string]string{}
+	}
+	cur := s.Cursors[contactsCursor]
 	if day > cur {
-		people.Observe(contacts, day, c.contactUnits(units), c.ownerNames(ctx))
+		people.Observe(contacts, day, c.contactUnits(units), owner)
 		s.Cursors[contactsCursor] = day
 	}
 	people.Commitments(contacts, s.Entries, func(who string) string { return c.personName(speaker.PersonID(who)) })

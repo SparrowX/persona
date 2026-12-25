@@ -799,7 +799,8 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 	}
 
 	out := *base
-	out.transient = &serveTransientCache{} // isolated per-snapshot cache; never shared with base
+	out.transient = &serveTransientCache{} // isolated per-snapshot lease state; read cache stays shared
+	out.readCache = base.readCache
 	out.Entries = maps.Clone(base.Entries)
 	if out.Entries == nil {
 		out.Entries = map[string]*entry.Entry{}

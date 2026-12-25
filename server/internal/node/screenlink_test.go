@@ -14,6 +14,7 @@ import (
 
 	_ "github.com/nwverse/persona/server/internal/modules/all/node" // the screen-share module, as the node runs it
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/node/screenport"
 	"github.com/nwverse/persona/server/internal/streams"
 )
@@ -184,10 +185,10 @@ func TestPortDialWithoutASessionIsTheRawStream(t *testing.T) {
 		params map[string]any
 		off    bool
 	}{
-		{"no link asked (old hub, web, old app)", map[string]any{"port": screenPort, "pair": "K"}, false},
-		{"no pair", map[string]any{"port": screenPort, "link": true}, false},
+		{"no link asked (old hub, web, old app)", map[string]any{"port": termhost.ScreenSharingPort, "pair": "K"}, false},
+		{"no pair", map[string]any{"port": termhost.ScreenSharingPort, "link": true}, false},
 		{"another port", map[string]any{"port": 8080, "pair": "K", "link": true}, false},
-		{"the module is switched off at run time", map[string]any{"port": screenPort, "pair": "K", "link": true}, true},
+		{"the module is switched off at run time", map[string]any{"port": termhost.ScreenSharingPort, "pair": "K", "link": true}, true},
 	} {
 		t.Run(tc.why, func(t *testing.T) {
 			hubModules.Store(nil)
@@ -225,7 +226,7 @@ func TestPortDialWithLinkCarriesTheSession(t *testing.T) {
 	hubModules.Store(nil)
 	t.Cleanup(func() { hubModules.Store(nil) })
 	r := newLinkRig(t)
-	phone, res, err := r.dial("p1", map[string]any{"port": screenPort, "pair": "K", "link": true})
+	phone, res, err := r.dial("p1", map[string]any{"port": termhost.ScreenSharingPort, "pair": "K", "link": true})
 	mustErr(t, err)
 	if res["link"] != 1 {
 		t.Fatalf("answer %v", res)
@@ -251,10 +252,10 @@ func TestPortDialWithLinkCarriesTheSession(t *testing.T) {
 		t.Fatalf("permission ask for K = %v", r.media.asked)
 	}
 
-	if _, _, err := r.dial("p2", map[string]any{"port": screenPort, "pair": "other", "link": true, "attach": true}); rpcCode(err) != "session_gone" {
+	if _, _, err := r.dial("p2", map[string]any{"port": termhost.ScreenSharingPort, "pair": "other", "link": true, "attach": true}); rpcCode(err) != "session_gone" {
 		t.Fatal("a relay rejoined a session that isn't there")
 	}
-	again, res, err := r.dial("p3", map[string]any{"port": screenPort, "pair": "K", "link": true, "attach": true})
+	again, res, err := r.dial("p3", map[string]any{"port": termhost.ScreenSharingPort, "pair": "K", "link": true, "attach": true})
 	if err != nil || res["link"] != 1 {
 		t.Fatalf("rejoining: %v %v", res, err)
 	}
@@ -281,7 +282,7 @@ func TestScreenDialSwitchedOffEndsSessionsAndAnswersUnavailable(t *testing.T) {
 	hubModules.Store(nil)
 	r := newLinkRig(t)
 	// Start a real session while on, then switch off: proves teardown on a live registry, not an empty one.
-	if _, res, err := r.dial("p1", map[string]any{"port": screenPort, "pair": "K", "link": true}); err != nil || res["link"] != 1 {
+	if _, res, err := r.dial("p1", map[string]any{"port": termhost.ScreenSharingPort, "pair": "K", "link": true}); err != nil || res["link"] != 1 {
 		t.Fatalf("setup screen session: %v %v", res, err)
 	}
 	ss := r.screenSharing()
@@ -340,7 +341,7 @@ func TestPortDialSwitchOffDuringConnect(t *testing.T) {
 		r.n.applyHubModules([]string{moduleswitch.Marker})
 		return c, err
 	})
-	phone, res, err := r.dial("p1", map[string]any{"port": screenPort, "pair": "K", "link": true})
+	phone, res, err := r.dial("p1", map[string]any{"port": termhost.ScreenSharingPort, "pair": "K", "link": true})
 	mustErr(t, err)
 	defer phone.Close()
 	if res["link"] != nil || r.n.links.Len() != 0 {

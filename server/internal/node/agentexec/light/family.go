@@ -21,8 +21,8 @@ const (
 // PiNoExtension is the notice a running pi without Persona's extension carries.
 const PiNoExtension = "这个 pi 没有装 Persona 的扩展：手机上只能看终端。装上（pi install <Persona>/integrations/pi）再重开 pi，就能看对话、发消息"
 
-// OmpNoExtension is the notice a running omp without Persona's extension carries.
-const OmpNoExtension = "这个 omp 没有装 Persona 的扩展：手机上只能看终端。装上（omp install <Persona>/integrations/omp）再重开 omp，就能看对话、发消息"
+// ompNoExtension is the notice a running omp without Persona's extension carries.
+const ompNoExtension = "这个 omp 没有装 Persona 的扩展：手机上只能看终端。装上（omp install <Persona>/integrations/omp）再重开 omp，就能看对话、发消息"
 
 // IsPiFamily says whether agent is one Persona reads as pi.
 func IsPiFamily(agent string) bool { return agent == AgentPi || agent == AgentOmp }
@@ -31,7 +31,7 @@ func IsPiFamily(agent string) bool { return agent == AgentPi || agent == AgentOm
 // how to install the extension.
 func NoExtensionNotice(agent string) string {
 	if agent == AgentOmp {
-		return OmpNoExtension
+		return ompNoExtension
 	}
 	return PiNoExtension
 }

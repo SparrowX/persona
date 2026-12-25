@@ -350,6 +350,85 @@ describe("a personal agent's row", () => {
   });
 });
 
+describe("a bot's row (#41197)", () => {
+  const s: AgentSession = {
+    id: "bot_orca-1:endpoint", source: "bot_orca-1", sessionKey: "endpoint", provider: "bot", title: "Research bot", canSend: true, unreadCount: 0,
+    rankTimeMs: Date.now() - 5 * 60_000, previewText: "The nightly build is green.",
+    bot: { machineId: "studio", machineName: "Studio", sessionId: "6f1c", agent: "claude", purpose: "Reads papers", status: "idle" },
+  };
+  const props = { s, reg: () => () => {}, hover: () => {}, go: () => () => {}, pinned: false, onMenu: () => {} };
+  const row = (over: Partial<AgentSession["bot"]> = {}, rest: Partial<AgentSession> = {}, active = false) =>
+    renderToStaticMarkup(<AgentRow {...props} s={{ ...s, ...rest, bot: { ...s.bot!, ...over } }} active={active} />);
+  const words = (html: string) => html.match(/data-bot-line=.*?<span class="min-w-0 flex-1 truncate">(.*?)<\/span>/s)?.[1];
+  const mark = (html: string) => html.match(/class="status-mark[^>]*data-shape="([^"]*)"/)?.[1];
+
+  it("says what matters now under the name, with the agents' own mark for the state", () => {
+    const asks = row({ status: "needs_you", needsYou: 2, ask: "Merge the fix today?" });
+    expect([words(asks), mark(asks)]).toEqual(["Merge the fix today?", "alert"]);
+    const works = row({ status: "working" });
+    expect([words(works), mark(works)]).toEqual([stateName("working"), "arc"]);
+    const paused = row({ status: "paused" });
+    expect([words(paused), mark(paused)]).toEqual([stateName("paused"), undefined]);
+    expect(paused).toContain(renderToStaticMarkup(<Icon name="pause" size={10} stroke={2.2} className="shrink-0" />));
+    const away = row({ status: "unavailable" });
+    expect([words(away), mark(away)]).toEqual([t("sidebar.offline"), "ring"]);
+    const idle = row();
+    expect([words(idle), mark(idle)]).toEqual(["The nightly build is green.", undefined]);
+    expect(words(row({}, { previewText: undefined }))).toBe("Reads papers");
+    expect(row({ purpose: undefined }, { previewText: undefined })).not.toContain("data-bot-line");
+  });
+
+  it("ends in what waits for the user, else in when it was last active", () => {
+    const asks = row({ status: "needs_you", needsYou: 2, ask: "Merge the fix today?" });
+    expect(asks).toContain(`title="${stateCount("needs_you", 2)}"`);
+    expect(asks).toMatch(/text-status-needs-ink[^>]*>2</);
+    expect(asks).not.toContain("<time");
+    // the count is the hub's, whatever the state it came with
+    expect(row({ status: "paused", needsYou: 1 })).toContain(`title="${stateCount("needs_you", 1)}"`);
+    expect(row()).toContain(when(new Date(s.rankTimeMs).toISOString()));
+    for (const at of [0, Number.NaN, 9e15]) expect(row({}, { rankTimeMs: at })).not.toContain("<time");
+  });
+
+  it("makes room for the pin that shows over a row under the pointer, and keeps its end in place on the open row", () => {
+    expect(row()).toMatch(/<time [^>]*class="[^"]*group-hover\/row:invisible/);
+    const asks = { status: "needs_you", needsYou: 1 };
+    expect(row(asks)).toContain("group-hover/row:mr-5");
+    expect(row(asks, {}, true)).not.toContain("group-hover/row:mr-5");
+    expect(row({}, {}, true)).not.toContain("group-hover/row:invisible");
+    expect(link(row({}, {}, true))).toMatch(/aria-current="page"[^>]*class="[^"]*\bpr-7\b/);
+  });
+
+  it("shows the name's first character on the bot's own color, with its agent's mark beside it", () => {
+    const html = row();
+    expect(html).toMatch(/data-bot-avatar.*?background:var\(--hue-[a-z]+\)[^>]*>.*?>R</s);
+    expect(html).toContain('data-agent-mark="claude"');
+    expect(row({ status: "needs_you", ask: "?" }, { title: "Renamed bot" }).match(/--hue-[a-z]+/)![0]).toBe(html.match(/--hue-[a-z]+/)![0]);
+    expect(row({ agent: "home-grown", agentLabel: "Antigravity" })).toContain('data-agent-mark="agy"');
+    expect(row({ agent: undefined })).not.toContain("data-agent-mark");
+  });
+
+  it("links to the bot's own chat, and to its conversation page while no list has that chat", () => {
+    expect(link(row())).toContain('href="/s/studio/6f1c"');
+    expect(link(row({ sessionId: undefined }))).toContain('href="/a/bot_orca-1%3Aendpoint"');
+  });
+
+  it("stands for its chat too, beside its own page, for the sidebar to bring into view", () => {
+    const keys: string[] = [];
+    const reg = (k: string) => { keys.push(k); return () => {}; };
+    for (const bot of [s.bot, { ...s.bot!, sessionId: undefined }, undefined]) renderToStaticMarkup(<AgentRow {...props} reg={reg} s={{ ...s, bot }} active={false} />);
+    expect(keys).toEqual(["a:bot_orca-1:endpoint", "bot:s:studio/6f1c", "a:bot_orca-1:endpoint", "a:bot_orca-1:endpoint"]);
+  });
+
+  it("leaves every other row as it was: one line, no time, no color of its own", () => {
+    const html = renderToStaticMarkup(<AgentRow {...props} s={{ ...s, bot: undefined }} active={false} />);
+    expect(html).not.toMatch(/data-bot|<time|--hue-|data-agent-mark|nightly/);
+    expect(html.match(/<a [^>]*>(.*?)<\/a>/s)![1]).toBe(
+      '<span class="flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-inset text-ink-3" style="width:16px;height:16px;font-size:8px" aria-hidden="true"><span class="leading-none font-medium">R</span></span>'
+      + '<span class="min-w-0 flex-1 truncate text-[13px] text-ink-2">Research bot</span>',
+    );
+  });
+});
+
 describe("Persona's main row", () => {
   const main: Session = { machine_id: "hub", session_id: "main", title: "Persona", cwd: "/", status: "idle", state: "idle", assistant: true };
   const props = { go: () => () => {}, main };

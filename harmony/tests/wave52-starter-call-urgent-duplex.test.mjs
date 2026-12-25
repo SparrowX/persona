@@ -152,32 +152,40 @@ test('StarterCallCoordinator evaluates availability, probe key, request body, an
   assert.deepEqual(evaluateStarterVoiceAvailability({
     hubConnected: false, demo: false, starting: false, hasSetupGate: false,
     activeVoiceLabel: '', activeUrgentCall: false, requiresProtocol2: true,
-    extensionId: 'voice', protocol: 2, voiceStatus: 'voice_ready', callsOfferPresent: false
-  }), { kind: 'offline', canStart: false, openSpeechSetup: false, busyLabel: '' });
+    extensionId: 'voice', protocol: 2, voiceStatus: 'voice_ready'
+  }), { kind: 'offline', canStart: false, busyLabel: '' });
 
   assert.deepEqual(evaluateStarterVoiceAvailability({
     hubConnected: true, demo: false, starting: false, hasSetupGate: false,
     activeVoiceLabel: 'Main Chat', activeUrgentCall: false, requiresProtocol2: true,
-    extensionId: 'voice', protocol: 2, voiceStatus: 'voice_ready', callsOfferPresent: false
-  }), { kind: 'busy_other_call', canStart: false, openSpeechSetup: false, busyLabel: 'Main Chat' });
+    extensionId: 'voice', protocol: 2, voiceStatus: 'voice_ready'
+  }), { kind: 'busy_other_call', canStart: false, busyLabel: 'Main Chat' });
 
   assert.deepEqual(evaluateStarterVoiceAvailability({
     hubConnected: true, demo: false, starting: false, hasSetupGate: false,
     activeVoiceLabel: '', activeUrgentCall: false, requiresProtocol2: true,
-    extensionId: 'voice', protocol: 1, voiceStatus: 'voice_ready', callsOfferPresent: false
-  }), { kind: 'requires_protocol_2', canStart: false, openSpeechSetup: false, busyLabel: '' });
+    extensionId: 'voice', protocol: 1, voiceStatus: 'voice_ready'
+  }), { kind: 'requires_protocol_2', canStart: false, busyLabel: '' });
 
+  // No voice extension installed/enabled: the composer must not surface a call entry.
   assert.deepEqual(evaluateStarterVoiceAvailability({
     hubConnected: true, demo: false, starting: false, hasSetupGate: false,
     activeVoiceLabel: '', activeUrgentCall: false, requiresProtocol2: false,
-    extensionId: '', protocol: 0, voiceStatus: 'voice_unavailable', callsOfferPresent: true
-  }), { kind: 'needs_setup', canStart: true, openSpeechSetup: true, busyLabel: '' });
+    extensionId: '', protocol: 0, voiceStatus: 'voice_unavailable'
+  }), { kind: 'unavailable', canStart: false, busyLabel: '' });
+
+  // An installed but extension-owned setup-required voice extension stays non-startable.
+  assert.deepEqual(evaluateStarterVoiceAvailability({
+    hubConnected: true, demo: false, starting: false, hasSetupGate: false,
+    activeVoiceLabel: '', activeUrgentCall: false, requiresProtocol2: false,
+    extensionId: 'voice', protocol: 2, voiceStatus: 'voice_needs_setup'
+  }), { kind: 'needs_setup', canStart: false, busyLabel: '' });
 
   assert.deepEqual(evaluateStarterVoiceAvailability({
     hubConnected: true, demo: false, starting: false, hasSetupGate: false,
     activeVoiceLabel: '', activeUrgentCall: false, requiresProtocol2: true,
-    extensionId: 'voice', protocol: 2, voiceStatus: 'voice_ready', callsOfferPresent: false
-  }), { kind: 'available', canStart: true, openSpeechSetup: false, busyLabel: '' });
+    extensionId: 'voice', protocol: 2, voiceStatus: 'voice_ready'
+  }), { kind: 'available', canStart: true, busyLabel: '' });
 
   // Call-first start wire shape
   const body = buildCallFirstStartBody({

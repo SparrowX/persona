@@ -85,7 +85,7 @@ Create/edit routine (`id`: list_followups). `time` (HH:MM 24h)+`weekdays` (1=Mon
 
 Use `every` (5m–7d) for interval follow-ups or `at` for a one-off with advanced options. `stall_policy`, `new_conversation` and `wake_on` select that path, which needs a prompt and time, interval or cron rule. Edit by `id` or set a clock time with `time` and optional `weekdays`.
 
-Main launcher/model/effort by default (empty resets); `tier` replaces all. `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear). `page_id` (pg_): fixed dashboard. `report`: daily north-star lines. `until`: RFC3339 or 30m/2h/1d; null clears. `run_if`: owner-approved pre-run shell check (0 runs/1 skips; null removes). Recurring writes need approval unless `user_requested`, `autonomous`, pause or delete. Clear resolved radar alert: only `id`, `ack_alert` (row's alert_id), optional `ack_note`; responsible supervisor only; may recur.
+Main launcher/model/effort by default (empty resets); `tier` replaces all. `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear). `page_id` (pg_): fixed dashboard. `report`: daily north-star lines. `until`: RFC3339 or 30m/2h/1d; null clears. `run_if`: owner-approved pre-run shell check (0 runs/1 skips; null removes). Clear resolved radar alert: only `id`, `ack_alert` (row's alert_id), optional `ack_note`; responsible supervisor only; may recur.
 
 Write newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.
 {
@@ -408,7 +408,7 @@ Create/edit routine (`id`: list_followups). `time` (HH:MM 24h)+`weekdays` (1=Mon
 
 Use `every` (5m–7d) for interval follow-ups or `at` for a one-off with advanced options. `stall_policy`, `new_conversation` and `wake_on` select that path, which needs a prompt and time, interval or cron rule. Edit by `id` or set a clock time with `time` and optional `weekdays`.
 
-Main launcher/model/effort by default (empty resets); `tier` replaces all. `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear). `page_id` (pg_): fixed dashboard. `report`: daily north-star lines. `until`: RFC3339 or 30m/2h/1d; null clears. `run_if`: owner-approved pre-run shell check (0 runs/1 skips; null removes). Recurring writes need approval unless `user_requested`, `autonomous`, pause or delete. Clear resolved radar alert: only `id`, `ack_alert` (row's alert_id), optional `ack_note`; responsible supervisor only; may recur.
+Main launcher/model/effort by default (empty resets); `tier` replaces all. `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear). `page_id` (pg_): fixed dashboard. `report`: daily north-star lines. `until`: RFC3339 or 30m/2h/1d; null clears. `run_if`: owner-approved pre-run shell check (0 runs/1 skips; null removes). Clear resolved radar alert: only `id`, `ack_alert` (row's alert_id), optional `ack_note`; responsible supervisor only; may recur.
 {
   "type": "object",
   "properties": {
@@ -729,7 +729,7 @@ Create/edit routine (`id`: list_followups). `time` (HH:MM 24h)+`weekdays` (1=Mon
 
 Use `every` (5m–7d) for interval follow-ups or `at` for a one-off with advanced options. `stall_policy`, `new_conversation` and `wake_on` select that path, which needs a prompt and time, interval or cron rule. Edit by `id` or set a clock time with `time` and optional `weekdays`.
 
-Main launcher/model/effort by default (empty resets); `tier` replaces all. `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear). `page_id` (pg_): fixed dashboard. `report`: daily north-star lines. `until`: RFC3339 or 30m/2h/1d; null clears. `run_if`: owner-approved pre-run shell check (0 runs/1 skips; null removes). Recurring writes need approval unless `user_requested`, `autonomous`, pause or delete. Clear resolved radar alert: only `id`, `ack_alert` (row's alert_id), optional `ack_note`; responsible supervisor only; may recur.
+Main launcher/model/effort by default (empty resets); `tier` replaces all. `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear). `page_id` (pg_): fixed dashboard. `report`: daily north-star lines. `until`: RFC3339 or 30m/2h/1d; null clears. `run_if`: owner-approved pre-run shell check (0 runs/1 skips; null removes). Clear resolved radar alert: only `id`, `ack_alert` (row's alert_id), optional `ack_note`; responsible supervisor only; may recur.
 
 タイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。
 {

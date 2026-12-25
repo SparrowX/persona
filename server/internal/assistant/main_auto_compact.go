@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/autocompact"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/maincompact"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/db"
@@ -38,6 +39,8 @@ func (h *autoCompactHost) Settings(ctx context.Context) autocompact.View {
 	cfg := h.s.settings(ctx)
 	return autocompact.NewView(mainAutoCompactPolicyOf(cfg), func(machine, sid string) string {
 		return h.s.compactRole(ctx, cfg, machine, sid)
+	}).WithWindow(func(machine, sid string) (int, bool) {
+		return h.s.models().ResolvedCompactWindow(ctx, machine, sid)
 	})
 }
 
@@ -100,20 +103,11 @@ func (s *Service) compactSpaces(ctx context.Context, machine, sid string) []stri
 }
 
 func (s *Service) compactRole(ctx context.Context, cfg Settings, machine, sid string) string {
-	if sid == "" || machine == "" {
-		return ""
-	}
-	if isMainSession(cfg, machine, sid) {
-		return "main"
-	}
 	leader := slices.Contains(cfg.Leaders, sid)
-	if leader && s.directionMachine(ctx, cfg, sid) == machine {
-		return "leader"
-	}
-	if sid != cfg.Main && !leader && len(s.compactSpaces(ctx, machine, sid)) != 0 {
-		return "space"
-	}
-	return ""
+	pinned := !leader && convpins.HasPin(cfg.PinnedConversations, sid)
+	onMachine := (leader || pinned) && s.directionMachine(ctx, cfg, sid) == machine
+	isSpace := !leader && !pinned && sid != cfg.Main && len(s.compactSpaces(ctx, machine, sid)) != 0
+	return convpins.ResolveCompactRole(machine, sid, cfg.Main, cfg.BackgroundSupervisor, isMainSession(cfg, machine, sid), leader, pinned, onMachine, isSpace)
 }
 
 func (s *Service) mainAutoCompactSessions(ctx context.Context, machine string, list []proto.Session) {
@@ -121,16 +115,8 @@ func (s *Service) mainAutoCompactSessions(ctx context.Context, machine string, l
 	if machine == "" {
 		return
 	}
-	leaders := cfg.Leaders
-	sids := slices.DeleteFunc(s.compactSpaces(ctx, machine, ""), func(id string) bool { return id == cfg.Main || slices.Contains(leaders, id) })
-	if isMainSession(cfg, machine, cfg.Main) {
-		sids = append(sids, cfg.Main)
-	}
-	for _, id := range leaders {
-		if id != "" && id != cfg.Main && s.directionMachine(ctx, cfg, id) == machine {
-			sids = append(sids, id)
-		}
-	}
+	sids := convpins.TrackedCompactSessions(machine, cfg.Main, cfg.BackgroundSupervisor, isMainSession(cfg, machine, cfg.Main),
+		cfg.Leaders, cfg.PinnedConversations, s.compactSpaces(ctx, machine, ""), func(id string) bool { return s.directionMachine(ctx, cfg, id) == machine })
 	s.autoCompact().ObserveSessions(ctx, machine, sids, list)
 }
 

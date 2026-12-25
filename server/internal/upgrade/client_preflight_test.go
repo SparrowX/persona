@@ -102,14 +102,61 @@ func TestCollectClientPreflightFiltersAndSorts(t *testing.T) {
 	}
 }
 
+// TestCollectClientPreflightAppliesPlatformBuildFloors verifies the source-deploy inventory passes
+// the stored platform into the identity so a per-unit floor (including the Apple "-app" surface)
+// rejects below-floor clients instead of falling back to the zero global floor.
+func TestCollectClientPreflightAppliesPlatformBuildFloors(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	policy, err := ParseHubPolicy([]byte(`{"format":1,"client":{"min_client_protocol":2,` +
+		`"build_floors":{"ios":202612241200}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeClientStore{
+		tokens: []db.DeviceToken{
+			{ID: "iphone", Name: "iPhone"},
+			{ID: "android", Name: "Android"},
+		},
+		settings: map[string]any{ClientAppsSetting: map[string]assistantwire.ClientApp{
+			"iphone":  {Platform: "ios-app", Version: "1.0", Build: "202612241199", ClientProtocol: 2, MinHubProtocol: 1, SeenAt: now},
+			"android": {Platform: "android", Version: "1.0", Build: "1", ClientProtocol: 2, MinHubProtocol: 1, SeenAt: now},
+		}},
+	}
+	got, err := CollectClientPreflight(context.Background(), store, policy, 1, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Blocking() || len(got.findings) != 1 {
+		t.Fatalf("findings = %+v, want only the below-floor iPhone", got.findings)
+	}
+	if got.findings[0].reason != ClientTooOld() {
+		t.Fatalf("reason = %v, want app_too_old", got.findings[0].reason)
+	}
+}
+
 func TestCollectClientPreflightEmptyInventoryIsNotBlocking(t *testing.T) {
-	for _, store := range []ClientStore{
-		&fakeClientStore{tokens: []db.DeviceToken{{ID: "a", Name: "A"}}},
-		&fakeClientStore{settings: map[string]any{ClientAppsSetting: map[string]assistantwire.ClientApp{}}},
+	for _, tc := range []struct {
+		name           string
+		store          ClientStore
+		wantUnobserved int
+	}{
+		{
+			name:           "setting missing but tokens known",
+			store:          &fakeClientStore{tokens: []db.DeviceToken{{ID: "a", Name: "A"}}},
+			wantUnobserved: 1,
+		},
+		{
+			name:           "empty inventory and no tokens",
+			store:          &fakeClientStore{settings: map[string]any{ClientAppsSetting: map[string]assistantwire.ClientApp{}}},
+			wantUnobserved: 0,
+		},
 	} {
-		got, err := CollectClientPreflight(context.Background(), store, policyForTest(t), 1, time.Now())
+		got, err := CollectClientPreflight(context.Background(), tc.store, policyForTest(t), 1, time.Now())
 		if err != nil || got.Blocking() || len(got.findings) != 0 {
-			t.Fatalf("store %+v: got %+v err %v, want empty non-blocking", store, got, err)
+			t.Fatalf("%s: got %+v err %v, want empty non-blocking", tc.name, got, err)
+		}
+		if got.Coverage().UnobservedManageable() != tc.wantUnobserved {
+			t.Fatalf("%s: UnobservedManageable = %d, want %d", tc.name, got.Coverage().UnobservedManageable(), tc.wantUnobserved)
 		}
 	}
 }

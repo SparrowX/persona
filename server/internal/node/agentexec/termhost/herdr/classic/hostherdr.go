@@ -442,6 +442,31 @@ func (h *Host) ServerID(ctx context.Context, pane host.PaneRef) string {
 	return t.c.ServerID()
 }
 
+// ServerStartedAtCached returns the socket bind time of the herdr server pane belongs to without blocking on a live
+// `herdr session list` probe. Returns the zero Time when the server is unknown or its socket cannot be stated.
+func (h *Host) ServerStartedAtCached(pane string) time.Time {
+	if h == nil {
+		return time.Time{}
+	}
+	session, _ := herdr.SplitID(pane)
+	if session == "" {
+		if h.c == nil {
+			return time.Time{}
+		}
+		return h.c.ServerStartedAt()
+	}
+	if h.named == nil {
+		return time.Time{}
+	}
+	h.named.Mu.Lock()
+	ns := h.named.Sessions[session]
+	h.named.Mu.Unlock()
+	if ns == nil || ns.c == nil {
+		return time.Time{}
+	}
+	return ns.c.ServerStartedAt()
+}
+
 // ServerVersion is herdr.Client.ServerVersion of the server the pane is in; "" when it cannot tell.
 func (h *Host) ServerVersion(ctx context.Context, pane host.PaneRef) string {
 	t, err := h.Target(ctx, pane.ID)

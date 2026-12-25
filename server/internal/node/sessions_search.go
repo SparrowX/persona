@@ -7,22 +7,6 @@ import (
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 )
 
-// sessions.search's bounds live with the decision core in sessionexec; these
-// package-node aliases keep the node wiring and its white-box tests naming the
-// same constants.
-const (
-	searchDefaultLimit      = sessionexec.SearchDefaultLimit
-	searchMaxLimit          = sessionexec.SearchMaxLimit
-	searchDefaultBudget     = sessionexec.SearchDefaultBudget
-	searchMaxBudget         = sessionexec.SearchMaxBudget
-	searchMaxHitsPerSession = sessionexec.SearchMaxHitsPerSession
-	searchResultCap         = sessionexec.SearchResultCap
-	searchMaxQueryRunes     = sessionexec.SearchMaxQueryRunes
-)
-
-// codeSearchSuperseded is sessions.search's refusal when a newer search on the same node cancelled this one.
-const codeSearchSuperseded = sessionexec.CodeSearchSuperseded
-
 func init() {
 	nodeRPC(devicewire.MethodSessionsSearch, (*Node).sessionsSearch)
 }

@@ -9,6 +9,9 @@ import { packageDownloads } from "../../ui/ExtensionDownloads";
 import { Button } from "../../ui/atoms";
 import { Row, Switch, SettingsHint } from "./SettingsParts";
 
+export { HealthClaimSection } from "./HealthClaimSection";
+export { isOfficialHealthExtension } from "../../lib/health-claim";
+
 /** What the Enabled switch does. A pack's takes its members along only on a hub that says so (#1830). */
 export function enableFooter(d: HubExtensionDetail, names?: ReadonlyMap<string, string>): string {
   if (!d.extension_pack?.length) return t("settings-extensions.enable_footer");

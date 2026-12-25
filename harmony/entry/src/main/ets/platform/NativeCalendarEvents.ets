@@ -4,6 +4,11 @@ import type { CalendarSystemEvent } from '../core/TodoCalendarDayCard';
 
 const READ_CALENDAR: Permissions = 'ohos.permission.READ_CALENDAR';
 
+export interface CalendarEventsReadResult {
+  events: CalendarSystemEvent[];
+  ok: boolean;
+}
+
 /**
  * Read-only `@kit.CalendarKit` system events bridge for the To-dos calendar.
  * All capability checks, permission reads, and queries are wrapped safely so
@@ -11,22 +16,32 @@ const READ_CALENDAR: Permissions = 'ohos.permission.READ_CALENDAR';
  * or mock/headless runtimes return an empty list without throwing.
  */
 export class NativeCalendarEvents {
-  static capabilitySupported(): boolean {
+  private static checkCapability(): 'supported' | 'unsupported' | 'error' {
     try {
-      return canIUse('SystemCapability.Applications.CalendarData');
+      return canIUse('SystemCapability.Applications.CalendarData') ? 'supported' : 'unsupported';
     } catch (_) {
-      return false;
+      return 'error';
     }
   }
 
-  static hasReadPermission(): boolean {
-    if (!NativeCalendarEvents.capabilitySupported()) return false;
+  private static checkReadPermission(): 'granted' | 'denied' | 'error' {
+    const cap = NativeCalendarEvents.checkCapability();
+    if (cap === 'error') return 'error';
+    if (cap === 'unsupported') return 'denied';
     try {
       const status = abilityAccessCtrl.createAtManager().getSelfPermissionStatus(READ_CALENDAR);
-      return status === abilityAccessCtrl.PermissionStatus.GRANTED;
+      return status === abilityAccessCtrl.PermissionStatus.GRANTED ? 'granted' : 'denied';
     } catch (_) {
-      return false;
+      return 'error';
     }
+  }
+
+  static capabilitySupported(): boolean {
+    return NativeCalendarEvents.checkCapability() === 'supported';
+  }
+
+  static hasReadPermission(): boolean {
+    return NativeCalendarEvents.checkReadPermission() === 'granted';
   }
 
   static async requestReadPermission(context: common.Context | undefined): Promise<boolean> {
@@ -51,13 +66,27 @@ export class NativeCalendarEvents {
     startMs: number,
     endMs: number
   ): Promise<CalendarSystemEvent[]> {
-    if (!context || !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return [];
-    if (!NativeCalendarEvents.hasReadPermission()) return [];
+    const res = await NativeCalendarEvents.readEventsChecked(context, startMs, endMs);
+    return res.events;
+  }
+
+  static async readEventsChecked(
+    context: common.Context | undefined,
+    startMs: number,
+    endMs: number
+  ): Promise<CalendarEventsReadResult> {
+    if (!context || !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      return { events: [], ok: true };
+    }
+    const permission = NativeCalendarEvents.checkReadPermission();
+    if (permission === 'error') return { events: [], ok: false };
+    if (permission !== 'granted') return { events: [], ok: true };
     try {
       const manager = calendarManager.getCalendarManager(context);
       const calendars = await manager.getAllCalendars();
       const collected: CalendarSystemEvent[] = [];
       const seen = new Set<string>();
+      let hadError = false;
 
       for (const cal of calendars) {
         let calName = '';
@@ -92,6 +121,7 @@ export class NativeCalendarEvents {
               'isAllDay'
             ]);
           } catch (_inner) {
+            hadError = true;
             events = [];
           }
         }
@@ -123,9 +153,9 @@ export class NativeCalendarEvents {
         if (a.startMs !== b.startMs) return a.startMs - b.startMs;
         return a.title.localeCompare(b.title);
       });
-      return collected;
+      return { events: collected, ok: !hadError };
     } catch (_) {
-      return [];
+      return { events: [], ok: false };
     }
   }
 }

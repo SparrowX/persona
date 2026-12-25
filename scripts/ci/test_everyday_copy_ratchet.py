@@ -3,10 +3,12 @@
 Positive cases cover every rule; negative cases cover code-only text, CSS colours, URL fragments,
 tests and the explicit diagnostic allowlist. Throwaway trees exercise the baseline and CLI.
 """
+import atexit
 import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,8 +21,20 @@ ROOT = Path(__file__).resolve().parents[2]
 WEB = "web/src/views/Demo.tsx"
 
 
+_temp_dirs = []
+
+
+def _cleanup_temp_dirs():
+    for path in _temp_dirs:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+atexit.register(_cleanup_temp_dirs)
+
+
 def tree(files, baseline=None):
     root = Path(tempfile.mkdtemp(prefix="everyday-copy-ratchet-"))
+    _temp_dirs.append(root)
     for rel, text in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)

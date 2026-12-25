@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 )
 
 var permanentStatusCodes = []string{"400", "401", "402", "403", "404", "405", "409", "410", "413", "422", "501", "505"}
@@ -20,65 +21,6 @@ var overloadedStatusCodes = []string{"529"}
 
 func isASCIIWordByte(b byte) bool {
 	return b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_'
-}
-
-func isASCIIWhitespace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
-}
-
-// hasHTTPStatusCode matches a 3-digit HTTP status code while rejecting path, port,
-// timestamp, hyphenated-ID, and dotted-number contexts (e.g. /tmp/job-529/log.txt,
-// runner.go:529, 127.0.0.1:429, 12:04:05.529, s-429-dead, lark:f1:529).
-func hasHTTPStatusCode(text string, codes []string) bool {
-	for i := 0; i+3 <= len(text); i++ {
-		if text[i] < '4' || text[i] > '5' {
-			continue
-		}
-		if i > 0 {
-			prev := text[i-1]
-			switch {
-			case isASCIIWhitespace(prev), prev == '(', prev == '[', prev == '=':
-			case prev == ':' && i >= 2 && text[i-2] == '"': // JSON {"code":429}
-			default:
-				continue
-			}
-		}
-		j := i + 3
-		if j < len(text) {
-			next := text[j]
-			switch {
-			case isASCIIWhitespace(next), next == ')', next == ']', next == ',', next == ';', next == '}':
-			case (next == ':' || next == '.') && (j+1 == len(text) || isASCIIWhitespace(text[j+1])):
-			default:
-				continue
-			}
-		}
-		tok := text[i : i+3]
-		for _, c := range codes {
-			if tok == c {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func hasStatusCode(text string, codes []string) bool {
-	for i := 0; i+3 <= len(text); i++ {
-		if text[i] < '4' || text[i] > '5' {
-			continue
-		}
-		if (i > 0 && isASCIIWordByte(text[i-1])) || (i+3 < len(text) && isASCIIWordByte(text[i+3])) {
-			continue
-		}
-		tok := text[i : i+3]
-		for _, c := range codes {
-			if tok == c {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // containsFoldASCII matches an ASCII lowercase marker case-insensitively without allocating a lowercased copy.
@@ -257,7 +199,7 @@ func Overloaded(text string) bool {
 	if Permanent(text) || AccountExhausted(text) {
 		return false
 	}
-	return hasHTTPStatusCode(text, overloadedStatusCodes) ||
+	return httpstatus.Has(text, overloadedStatusCodes...) ||
 		containsMarker(text, overloadedWords) ||
 		strings.EqualFold(strings.TrimSpace(text), "overloaded")
 }
@@ -281,7 +223,7 @@ func LocalNetworkFailure(text string) bool {
 
 // RateLimited recognizes throttling by HTTP status or provider error text.
 func RateLimited(text string) bool {
-	return hasHTTPStatusCode(text, rateLimitStatusCodes) || containsMarker(text, rateLimitWords)
+	return httpstatus.Has(text, rateLimitStatusCodes...) || containsMarker(text, rateLimitWords)
 }
 
 // CapacityUnavailable recognizes transient upstream model-capacity shortages
@@ -292,11 +234,11 @@ func CapacityUnavailable(text string) bool {
 }
 
 func upstreamFailure(text string) bool {
-	return hasStatusCode(text, upstream5xxStatusCodes) || containsMarker(text, upstreamServerWords)
+	return httpstatus.Has(text, upstream5xxStatusCodes...) || containsMarker(text, upstreamServerWords)
 }
 
 func gatewayFailure(text string) bool {
-	return hasStatusCode(text, timeoutStatusCodes) || containsMarker(text, gatewayFailureWords)
+	return httpstatus.Has(text, timeoutStatusCodes...) || containsMarker(text, gatewayFailureWords)
 }
 
 func upstreamStreamFailure(text string) bool {
@@ -321,7 +263,7 @@ func GatewayOrUpstreamFailure(text string) bool {
 // PermanentClientError recognizes non-quota 4xx, auth, request, context, or user-abort
 // permanent errors (excluding quota_exhausted / insufficient_quota markers).
 func PermanentClientError(text string) bool {
-	return hasHTTPStatusCode(text, permanentStatusCodes) || containsMarker(text, assistantwire.AuthErrorWords) ||
+	return httpstatus.Has(text, permanentStatusCodes...) || containsMarker(text, assistantwire.AuthErrorWords) ||
 		assistantwire.InlineMediaBudgetErrorText(text) || containsMarker(text, permanentClientWords)
 }
 

@@ -90,20 +90,20 @@ func TestRapidPrepareSearchClamps(t *testing.T) {
 		wantLimit := limit
 		if wantLimit <= 0 {
 			wantLimit = SearchDefaultLimit
-		} else if wantLimit > SearchMaxLimit {
-			wantLimit = SearchMaxLimit
+		} else if wantLimit > searchMaxLimit {
+			wantLimit = searchMaxLimit
 		}
 		if p.Limit != wantLimit {
 			rt.Fatalf("limit %d clamped to %d, want %d", limit, p.Limit, wantLimit)
 		}
-		if p.Limit < 1 || p.Limit > SearchMaxLimit {
+		if p.Limit < 1 || p.Limit > searchMaxLimit {
 			rt.Fatalf("limit %d out of bounds", p.Limit)
 		}
 		// Budget folds non-positive values to the default and caps the large
 		// ones at the max; a positive smaller budget is preserved.
 		wantBudget := time.Duration(budgetMS) * time.Millisecond
 		if wantBudget <= 0 {
-			wantBudget = SearchDefaultBudget
+			wantBudget = searchDefaultBudget
 		} else if wantBudget > SearchMaxBudget {
 			wantBudget = SearchMaxBudget
 		}

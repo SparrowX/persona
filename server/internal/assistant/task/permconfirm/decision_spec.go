@@ -139,6 +139,23 @@ func ValidateDecisionSpec(
 	return moveToFront, resolvedRecommend, resolvedCost, nil
 }
 
+// GrantsByPress reports whether recommend is an option that grants execution. Only the owner's own press on the card
+// records that grant, so such a recommendation is never taken by default: a default would record the choice without the
+// permission, the task would stop at the same place, and the card would be raised again.
+func GrantsByPress(options []assistantwire.TodoDecisionOption, recommend string) bool {
+	return recommend != "" && slices.ContainsFunc(options, func(o assistantwire.TodoDecisionOption) bool {
+		return o.GrantsExecute && o.Label == recommend
+	})
+}
+
+// NoDefaultReason is why a decision is never taken by default, for task_review's answer: the grant, else its why_owner.
+func NoDefaultReason(options []assistantwire.TodoDecisionOption, recommend, whyOwner string) string {
+	if GrantsByPress(options, recommend) {
+		return "only the user's own press grants execution"
+	}
+	return whyOwner
+}
+
 // DecisionOriginShort renders a concise source title + date reference for a decision card.
 func DecisionOriginShort(l i18n.Lang, loc *time.Location, outsideID, outsideKind, outsideSource string, from *assistantwire.TodoDecisionOrigin, clipWord func(string, int) string) string {
 	if outsideID != "" {

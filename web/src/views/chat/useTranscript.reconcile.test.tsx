@@ -239,6 +239,103 @@ describe("useTranscript prefix-preserving tail reconciliation", () => {
     expect(shown.items.map((i) => i.id)).toEqual(["u10#0", "a10#0"]);
   });
 
+  describe("a history whose end changed", () => {
+    const timed = (id: string, seq: number, role: Item["role"] = "assistant", over: Partial<Item> = {}): Item =>
+      ({ ...item(id, seq, `words of ${id}`, role), ts: new Date(Date.UTC(2026, 10, 28, 8, 0, seq)).toISOString(), ...over });
+    const page = (history: string, items: Item[], over: Partial<ItemsPage> = {}): ItemsPage => ({ history, items, has_more: true, to_seq: items.at(-1)?.seq ?? 0, ...over });
+    const early = [timed("u1#0", 1, "user"), timed("a1#0", 2)], middle = [timed("u2#0", 3, "user"), timed("a2#0", 4)];
+    const newest = [timed("u3#0", 5, "user"), timed("a3#0", 6), timed("u4#0", 7, "user"), timed("a4#0", 8)];
+    const told = (history: string, seq: number) => act(() => listeners.get("m/s")!.items!({ machine_id: "m", session_id: "s", history, from_seq: 0, to_seq: seq, items: [] }));
+    const ids = () => shown.items.map((i) => i.id);
+
+    async function open() {
+      render("s");
+      await answer(["turns=2"], page("h1", newest));
+      act(() => void shown.loadEarlier());
+      await answer(["before_seq=5"], page("h1", middle));
+      expect(ids()).toEqual([...middle, ...newest].map((i) => i.id));
+    }
+
+    it.each([["two more", early], ["none", []]])("keeps the loaded rows, and the saved copy has no hole when older ones are read after it (%s)", async (_, older) => {
+      await open();
+      told("h2", 8);
+      await answer(["turns=2"], page("h2", [...newest.slice(0, 3), timed("a4-2#0", 8)]));
+      expect(shown.replaceEpoch).toBe(0);
+      expect(ids()).toEqual(["u2#0", "a2#0", "u3#0", "a3#0", "u4#0", "a4-2#0"]);
+      act(() => void shown.loadEarlier());
+      await answer(["before_seq=3"], page("h2", older, { has_more: false, to_seq: 2 }));
+      expect(ids()).toEqual([...older.map((i) => i.id), "u2#0", "a2#0", "u3#0", "a3#0", "u4#0", "a4-2#0"]);
+      // left and opened again: the saved copy goes on without a gap and still knows that older lines are to be read
+      render("other");
+      await act(async () => { await vi.dynamicImportSettled(); });
+      render("s");
+      const seqs = shown.items.map((i) => i.seq);
+      expect(seqs).toEqual(seqs.map((_, i) => seqs[0]! + i));
+      expect(seqs.at(-1)).toBe(8);
+      expect(seqs[0] === (older[0]?.seq ?? 3) || shown.hasMore).toBe(true);
+    });
+
+    it("takes back only what a rewind took back", async () => {
+      await open();
+      told("h2", 6);
+      await answer(["turns=2"], page("h2", [...middle, ...newest.slice(0, 2)]));
+      expect([shown.replaceEpoch, shown.reconcileEpoch]).toEqual([0, 1]);
+      expect(ids()).toEqual(["u2#0", "a2#0", "u3#0", "a3#0"]);
+    });
+
+    it("reads a background round the reader opened in the page's range again, and keeps one before it", async () => {
+      const round = (id: string, seq: number): Item => ({ ...timed(`fold:${id}`, seq), kind: "fold", text: undefined, fold: { items: 2, tools: 0, thoughts: 0, through_seq: seq + 1, through_id: `${id}-2#0`, scope: "background" } } as Item);
+      const rows = [timed("u3#0", 5, "user"), round("b3", 6), timed("u4#0", 8, "user"), timed("a4#0", 9)];
+      render("s");
+      await answer(["turns=2"], page("h1", rows));
+      act(() => void shown.loadEarlier());
+      await answer(["before_seq=5"], page("h1", [timed("u2#0", 1, "user"), round("b2", 2), timed("a2#0", 4)]));
+      for (const [fold, seq] of [[shown.items[1]!, 2], [rows[1]!, 6]] as const) {
+        await act(async () => { void shown.expandBackgroundFold!(fold); await vi.dynamicImportSettled(); });
+        await answer([`from_seq=${seq}&`], page("h1", [timed(`x${seq}#0`, seq), timed(`y${seq}#0`, seq + 1)]));
+      }
+      expect([...shown.backgroundFoldCache!.keys()]).toEqual(["fold:b2", "fold:b3"]);
+      told("h2", 9);
+      await answer(["turns=2"], page("h2", [...rows.slice(0, 3), timed("a4-2#0", 9)]));
+      expect(ids().at(-1)).toBe("a4-2#0");
+      expect([...shown.backgroundFoldCache!.keys()]).toEqual(["fold:b2"]);
+      // asked for before the next change, and in after it: not kept either
+      let late: Promise<unknown>;
+      await act(async () => { late = shown.expandBackgroundFold!(rows[1]!); await vi.dynamicImportSettled(); });
+      act(() => listeners.get("m/s")!.items!({ machine_id: "m", session_id: "s", ...page("h3", [...rows.slice(0, 3), timed("a4-3#0", 9)]), from_seq: 4 } as ItemsEvent));
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(ids().at(-1)).toBe("a4-3#0");
+      await answer(["from_seq=6&"], page("h2", [timed("x6#0", 6), timed("y6#0", 7)]));
+      expect(await late!).toBeNull();
+      expect([...shown.backgroundFoldCache!.keys()]).toEqual(["fold:b2"]);
+    });
+
+    it("drops steps asked for before the change, and reads them when asked again", async () => {
+      const work = (id: string, seq: number): Item => ({ ...timed(`fold:${id}`, seq), kind: "fold", text: undefined, fold: { items: 2, tools: 2, thoughts: 0, through_seq: seq + 1, through_id: `${id}-2#0` } } as Item);
+      const steps = (id: string, seq: number, told = "") => [timed(`${id}${told}#0`, seq), timed(`${id}-2#0`, seq + 1)];
+      const first = work("w3", 6), second = work("w4", 10);
+      const rows = [timed("u3#0", 5, "user"), first, timed("a3#0", 8), timed("u4#0", 9, "user"), second, timed("a4#0", 12)];
+      render("s");
+      await answer(["turns=2"], page("h1", rows));
+      act(() => void shown.loadEarlier());
+      await answer(["before_seq=5"], page("h1", middle, { items: [timed("u2#0", 1, "user"), work("w2", 2), timed("a2#0", 4)] }));
+      let above: Promise<boolean | void>, below: Promise<boolean | void>;
+      act(() => { above = shown.expandFold(shown.items[1]!); below = shown.expandFold(second); });
+      // the whole new page comes over the socket while both reads are on their way
+      act(() => listeners.get("m/s")!.items!({ machine_id: "m", session_id: "s", ...page("h2", [...rows.slice(0, 5), timed("a4-2#0", 12)]), from_seq: 4 } as ItemsEvent));
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(ids()).toContain("a4-2#0");
+      await answer(["from_seq=10"], page("h1", steps("w4", 10, "-old")));
+      await answer(["from_seq=2&"], page("h1", steps("w2", 2)));
+      expect([await above!, await below!]).toEqual([false, false]);
+      expect(ids()).toEqual(["u2#0", "fold:w2", "a2#0", "u3#0", "fold:w3", "a3#0", "u4#0", "fold:w4", "a4-2#0"]);
+      act(() => { above = shown.expandFold(shown.items[1]!); });
+      await answer(["from_seq=2&"], page("h2", steps("w2", 2)));
+      expect(await above!).toBe(true);
+      expect(ids()).toEqual(["u2#0", "w2#0", "w2-2#0", "a2#0", "u3#0", "fold:w3", "a3#0", "u4#0", "fold:w4", "a4-2#0"]);
+    });
+  });
+
   it("drops unfolded from_seq:0 rewrite pushes and split >512KiB continuation frames without unfolding folds or leaking < pageFirstSeq items", async () => {
     render("agy-split");
     await answer(["turns=2"], {

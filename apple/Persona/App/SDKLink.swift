@@ -71,6 +71,10 @@ enum SDKLink {
     private static var backgrounded: Date?
     private static var observers: [NSObjectProtocol] = []
     private static var running = false
+    /// Counts since `countsSince` (#41143): path updates, the ones that said the same path again, route rechecks, the
+    /// addresses they asked and the ones they left waiting. Numbers only.
+    private static var counts = (updates: 0, unchanged: 0, rechecks: 0, probes: 0, waited: 0)
+    private static var countsSince: Date?
 
     /// The path changed (`ConnectionStatus`): the scope's tags, a breadcrumb, and an offline stretch once it is back.
     static func pathChanged(_ next: Path, at now: Date = .now) {
@@ -156,6 +160,39 @@ enum SDKLink {
             "reason": replaced.reason.rawValue, "offline_ms": Int(offline * 1000),
             "down_ms": Int(now.timeIntervalSince(replaced.at) * 1000),
         ])
+        #endif
+    }
+
+    /// A network path update (`ConnectionStatus`): `changed` false when it said the same path again.
+    static func pathUpdated(changed: Bool, at now: Date = .now) {
+        counts.updates += 1
+        if !changed { counts.unchanged += 1 }
+        sendCounts(at: now)
+    }
+
+    /// A route recheck while connected (`AppModel.recheckDirectRoutes`): how many addresses it asked and how many waited.
+    static func routeRechecked(probes: Int, waited: Int, at now: Date = .now) {
+        counts.rechecks += 1
+        counts.probes += probes
+        counts.waited += waited
+        sendCounts(at: now)
+    }
+
+    /// At most every 10 minutes, a `net.paths` transaction (op `network.paths`) with the counts since the last one.
+    private static func sendCounts(at now: Date) {
+        guard let since = countsSince else { countsSince = now; return }
+        guard now.timeIntervalSince(since) >= 600 else { return }
+        let c = counts
+        counts = (0, 0, 0, 0, 0)
+        countsSince = now
+        #if os(iOS) && canImport(Sentry)
+        guard running, SentrySDK.isEnabled else { return }
+        record(name: "net.paths", operation: "network.paths", from: since, to: now, data: [
+            "path_updates": c.updates, "path_unchanged": c.unchanged, "route_rechecks": c.rechecks,
+            "route_probes": c.probes, "route_waited": c.waited,
+        ])
+        #else
+        _ = c
         #endif
     }
 

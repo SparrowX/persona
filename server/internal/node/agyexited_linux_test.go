@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -20,7 +22,7 @@ import (
 // with no lock file in a folder that is still there, and the ones Persona started or continued keep what the companion
 // says. One the user closed from Persona stays stopped by the user (#14564).
 func TestAgyExitedConversationsListOffline(t *testing.T) {
-	if _, err := os.ReadFile(agyProcLocksPath); err != nil {
+	if _, err := os.ReadFile(panebind.DefaultProcLocksPath); err != nil {
 		t.Skipf("/proc/locks unreadable in this environment: %v", err)
 	}
 	n, _, home := herdrNode(t)
@@ -46,7 +48,7 @@ func TestAgyExitedConversationsListOffline(t *testing.T) {
 		{"aaaaaaaa-0000-4000-8000-000000000007", project, `"agy_native":true`, "left", proto.StatusOffline},      // the user closed it
 	}
 	// The user closed the seventh from Persona: its pane's row went, and its own row is the companion's now (agystopped.go).
-	n.agyStopped = map[string]agyStop{convs[6].id: {row: "agy-w1-p7", at: time.Now()}}
+	n.agyStopped = map[string]agyStop{convs[6].id: agy.NewStopMark("agy-w1-p7", time.Now())}
 	causes := map[string]proto.StopCause{convs[6].id: proto.StopUser} // the others offline: unknown
 	rows := make([]string, 0, len(convs))
 	for _, c := range convs {
@@ -92,7 +94,7 @@ func TestAgyExitedConversationsListOffline(t *testing.T) {
 
 // The external CLI can exit without flushing task completion into its transcript or summary.
 func TestAgyExternalBackgroundAfterCLIExit(t *testing.T) {
-	if _, err := os.ReadFile(agyProcLocksPath); err != nil {
+	if _, err := os.ReadFile(panebind.DefaultProcLocksPath); err != nil {
 		t.Skipf("/proc/locks unreadable: %v", err)
 	}
 	n, _, home := herdrNode(t)

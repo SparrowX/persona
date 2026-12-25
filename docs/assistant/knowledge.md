@@ -298,10 +298,10 @@ Heavy disk work also coordinates with host tools that load the same disk, such a
 Before it touches the disk, it takes the data directory's heavy-disk lock (`<data dir>/.heavy-disk.lock`, or the path in
 `PERSONA_HEAVY_DISK_LOCK`) with `flock(2)` `LOCK_EX | LOCK_NB`. This covers the one-time open maintenance, the archive lane's
 full-archive scan (compression, project rewrites, finished projects), recording retention, the daily prune, the index lane and the
-`kb/stats` disk walk. A host tool takes the same lock on the same file. Persona never truncates, renames, recreates or removes the file,
+`kb/stats` entry-count scan and disk walk. A host tool takes the same lock on the same file. Persona never truncates, renames, recreates or removes the file,
 and never changes its mode, because both sides must lock the same inode; an existing read-only file owned by the same user is enough.
 Taking the lock never waits. When another process holds it, the step stays due, logs one
-`kb: heavy-disk: step=<step> action=yield reason=lock_held` line, and retries in a later round. The index update and the disk walk give
+`kb: heavy-disk: step=<step> action=yield reason=lock_held` line, and retries in a later round. The index update, count scan and disk walk give
 the lock back while they wait out pressure at a yield point. If a host tool takes the lock meanwhile, they end early as a deferral, not a
 failure. The archive-lane steps above also defer to host resource pressure, for at most 30 minutes in a row so they cannot starve.
 Holders inside the Manager share one hold, so the heavy-lane limit still decides how much runs at once. A lock file that cannot be
@@ -1015,6 +1015,15 @@ What the source does not send (tags, projects, first seen) is kept, the item is 
 — the owner's or an earlier run's — is never overwritten. A note the import writes is locked (`locked_fields: note`),
 so item tagging does not replace it; `kb_update` still can.
 
+Legacy item metadata reconciliation runs once on startup in the archive lane. For stored `docs`, `meetings` and
+`events` records it fills a missing `body_state: complete` only when the stored content proves a body is present and
+no explicit state (such as `truncated` or `denied_permission`) exists, and adds the `authored` signal only when the
+store's owner writer (`writer.by: "user"`) or the `user` source proves ownership. Existing signals, locked fields,
+provenance, content and newer source metadata are preserved; each write rereads the current file first. A record that
+cannot be read or written is reported and leaves the completion marker `/.item-metadata-reconciled` unwritten, so the
+next start retries without duplicating writes. The versioned marker `.item-metadata-reconciled` at the knowledge
+data directory root: a successful pass is not scanned again on later starts, while a newer marker version may rerun it.
+
 Scheduling and failures: `interval_minutes` (default 60) is the least time between two runs. A missing or failing
 `lark-cli` (not installed, not signed in, no permission, timeout) is logged and the round goes on; nothing else waits
 for it. A minute whose detail cannot be read is stored without a note and retried next run. Read-only mode skips the
@@ -1718,7 +1727,7 @@ A person's summary.md (`WritePersonSummary`) is written from what is known: the 
 An extension that curates (a daily and weekly pass: triage, sourced summaries, deterministic checks, proposals for review, merges and splits) runs **on top of** the built-in pipeline, not instead of it:
 
 - **Raw data stays with the built-in pipeline.** Archiving, the per-day message files, compression (`compress`), documents / meetings / events (`items`), project evolution and timelines (`project_commit`), deduplication (`dedupe`) keep running every round, installed extension or not.
-  Every source (Lark, mail, WeChat, iMessage, GitHub, calendar, documents, recordings…) lands in the same entities, so an extension reads all of them the same way: `kb.recent {since, until}` is one feed of what came in across kinds and sources (chats carry `source`), `kb.day` a chat's text with line numbers, `kb.get` anything else.
+  Every source (Lark, mail, WeChat, iMessage, GitHub, calendar, documents, recordings…) lands in the same entities, so an extension reads all of them the same way: `kb.recent {since, until}` is one feed of what came in across kinds and sources (chats carry `source`), `kb.day` a chat's text with line numbers, `kb.get` anything else. `by_observed: true` filters and orders by first-discovery time (`max(updated, seen)`) to catch documents stored after their own date; it cannot be combined with `by_modified`.
   Extensions never write raw messages.
 - **Extension results go in through `kb.update`** (summaries, notes, goals, tags, pinned facts, links and their removal, aliases, timeline lines with `source`, merges), with evidence pointing at the day file and line they rest on.
 - **The pipeline yields per field, by holder, not by a global switch.** A summary the extension holds is not rewritten by compression; held links are not restored; deduplication skips protected projects. Everything the extension doesn't hold keeps being maintained.
@@ -1828,21 +1837,35 @@ and a disabled knowledge base (`kb.enabled: false`) returns 503 as before.
 | `GET /api/v1/kb/chats/{id}/days/{day}` | All messages for a chat day (`messages[].n` is the file line number), and neighboring days with messages (`prev` / `next`) |
 | `GET /api/v1/kb/stats` | The knowledge base at a glance, for the Overview (hub feature `kb_stats`, full credentials only, `assistant/knowledge/kb_stats.go`): see "Stats" below |
 
+Search responses carry an additive `stop_reason` (`complete`, `queue_timeout`, `scan_truncated`, `partial_results`,
+`result_limit`, `canceled`, or `incomplete`) and usually `stop_cause` (`none`, `deadline`, `canceled`,
+`result_limit`, or `unknown`). Only `complete` may be rendered as "no matches". If an interrupted search has no
+displayable result, the HTTP route answers `503` with code `kb_search_incomplete`, `retryable: true` and the same
+stop fields instead of `{"results":[]}` or `{"hits":[]}`. A partial search with displayable results keeps them and
+sets `partial: true`. Scope and permission filtering still produces an ordinary `complete` empty response, so it
+does not reveal that out-of-scope material exists. The `kb_search` tool puts the same fields in its JSON header and
+does not use its ordinary no-match sentence for an incomplete stop. Slow-search logs contain only phase
+milliseconds, file/read/hit counters and the two enums, never the query, paths or document text.
+
 ### Stats
 
-`GET /api/v1/kb/stats` answers `{entries, disk, search_index}` (`assistantwire.KBStats`), worked out in the manager so
-every client shows the same numbers:
+`GET /api/v1/kb/stats` answers `{entries, counts_ready, counts_pending, disk, search_index}` (`assistantwire.KBStats`),
+worked out in the manager so every client shows the same numbers:
 
-- **`entries`**: how many entries each kind's list shows (`Engine.List`, as `GET /api/v1/kb/{kind}`: a person marked
-  ignored, a document, meeting or event without a title and a merged project are in none), one field per kind, and
-  `total`, their sum. A recording counts under `recordings` whether or not an imported meeting is its too.
+- **`entries`**: how many entries each kind's list shows (`Engine.EntryCounts`, the same count as
+  `len(Engine.List(kind, ""))`: a person marked ignored, a document, meeting or event without a title and a merged
+  project are in none), one field per kind, and `total`, their sum. A recording counts under `recordings` whether or
+  not an imported meeting is its too. The scan runs in the background at most once a minute; requests return the last
+  completed snapshot. Until the first scan finishes, `counts_ready` is false, `counts_pending` is true and `entries`
+  holds zeros that mean "still counting", not a real empty knowledge base. The web Overview shows a counting state
+  until ready; older hubs omit these two fields and computed `entries` synchronously.
 - **`disk`**: the size of the files in the data directory in bytes (`kb.Store.DiskUse`: what the files hold, not the
   blocks they take; links are not followed). `bytes` leaves the search index out, since `.search/` is a cache worked
   out from the files that can be removed at any time, and `index_bytes` is the index's own, so the two add up to the
   directory. Notes directories outside it (`kb.extra_dirs`) and the history import's backups beside it
   (`kb-backups/`) are not counted. The walk stats every file, about a second at a few hundred thousand files, so the
   manager keeps a measure for 10 minutes (`kbStatsDiskEvery`) and says when it took it (`measured_at`); requests
-  during a walk wait for its answer.
+  return the last completed snapshot immediately and omit `disk` until the first walk finishes.
 - **`search_index`**: `ready` once the index's first build finished (`kb.Store.SearchIndexReady`), and `updated_at`
   when it last took in a change: the time its manifest was written, which an update does whenever it read, dropped
   or merged anything (`kb.Store.SearchIndexUpdated`; "Search index" below). Absent while there is no index; an index

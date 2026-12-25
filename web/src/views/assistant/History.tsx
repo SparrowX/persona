@@ -55,6 +55,9 @@ import { HealthArchiveLink } from "../spaces/HealthArchiveLink";
 const NONE: Session[] = [];
 // A row's line under its title: the matching words of a search, or else its last message.
 const ROW_LINE = "mt-0.5 block truncate text-[12px] text-ink-3";
+// The row's More button from `sm` up: hidden until the row is hovered or the button has keyboard focus, and always shown where
+// the device cannot hover, since `group-hover` never matches there and nothing else would reveal it (#40784).
+const ROW_MORE_REVEAL = "sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 [@media(hover:none)]:opacity-100";
 // The pill beside a row's title ("Main chat", "Built in"): one shape, each in its own colors.
 const pill = (bg: string, ink: string) => `inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full ${bg} px-2 text-[11px] font-medium ${ink}`;
 // The /history/archived address opens the dedicated Archived view (#21060). It is not an origin filter:
@@ -612,10 +615,11 @@ function ConvRow({ s, main, now, said, fit, order, taskChats, onRename, onArchiv
     : undefined;
   const [deleting, setDeleting] = useState(false);
   const [managingDirection, setManagingDirection] = useState(false);
+  const hasDirections = Boolean(assistant?.leaders?.length);
   const items: MenuItem[] = [
     // Manual mark as read (#7356): an Unread conversation is read from its row, as from its chat's header
     ...(manualRead() && st === "unread" ? [{ key: "mark-read", label: t("mark-read.action"), icon: "check" as const, onSelect: () => markRead(s.machine_id, s.session_id) }] : []),
-    ...(own && !s.archived ? conversationRoleItems(s, { leader, pinned, canPin, canConvertToPin, orthogonalPins, ...(orthogonalPins ? { onManageDirection: () => { menu.close(); setManagingDirection(true); } } : {}) }) : []),
+    ...(own && !s.archived ? conversationRoleItems(s, { leader, pinned, canPin, canConvertToPin, orthogonalPins, hasDirections, ...(orthogonalPins ? { onManageDirection: () => { menu.close(); setManagingDirection(true); } } : {}) }) : []),
     ...(own ? [{ key: "rename", label: t("assistant-history.rename_ellipsis"), icon: "pencil" as const, onSelect: () => onRename(s) }] : []),
     // tags are user labels the main chat carries too; only the built-in supervisor keeps its copy-id-only menu
     ...(!builtIn ? [{ key: "tags", label: t("assistant-history.edit_tags_ellipsis"), icon: "tag" as const, onSelect: () => onEditTags(s) }] : []),
@@ -738,7 +742,7 @@ function ConvRow({ s, main, now, said, fit, order, taskChats, onRename, onArchiv
         label={t("assistant-history.more")}
         onClick={menu.open}
         active={!!menu.anchor}
-        className={menu.anchor ? "" : "sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"}
+        className={menu.anchor ? "" : ROW_MORE_REVEAL}
       />
       {deleting && <ConversationDeleteConfirmation s={s} onClose={() => setDeleting(false)} />}
       {managingDirection && (

@@ -522,9 +522,14 @@ private func isWake(_ it: Item) -> Bool {
     it.wake == true && (it.kind == .notice || (it.kind == .toolResult && it.task?.kind == "agent"))
 }
 
-/// The transcript's "Interrupted" notice. Its tokens belong to the exchange it stopped.
+/// The transcript's "Interrupted" notice, in English or the CJK forms the hub writes in zh-Hans and ja. Its tokens
+/// belong to the exchange it stopped.
 nonisolated func isTurnInterrupt(_ it: Item) -> Bool {
-    it.kind == .notice && it.task == nil && (it.text ?? "").contains("中断") // i18n-ignore: the transcript's interrupt notice
+    guard it.kind == .notice, it.task == nil, let text = it.text else { return false }
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    // U+4E2D U+65AD is the CJK interrupt word the hub sends in zh-Hans and ja; written as escapes so this source stays
+    // ASCII-only.
+    return trimmed == "Interrupted" || trimmed.contains("\u{4E2D}\u{65AD}") // i18n-ignore: transcript interrupt notices
 }
 
 private func viewFeedbackOnly(_ it: Item) -> Bool {

@@ -5,7 +5,6 @@ import { useStore } from "./store";
 import { usePublicUIPlacements, type PublicPlacements } from "./ui-placements-client";
 import { effectiveUIPlacements } from "./ui-placements-effective";
 import { scopeLayers, webUIPlacementScope } from "./ui-placements-projection";
-import type { FeatureDecision } from "./types";
 import { NARROW, useMedia } from "./viewport";
 
 // Browser-kept Labs preferences (docs/web/web.md "Labs"). The terminal renderer switch graduated in #36568: both
@@ -109,31 +108,29 @@ export function subscribeSidebarDerivedNav(listener: () => void): () => void {
   return subscribePreference(SIDEBAR_DERIVED_NAV_KEY, sidebarDerivedNavListeners, () => listener());
 }
 
-/** Whether the 3-tab Assistant sidebar & derived work navigation is active: respects saved Interface Layout variants (never switching uncustomized existing layouts silently), otherwise follows assistant.sidebar_derived_nav or the local browser preference. */
+/** Whether the 3-tab Assistant sidebar & derived work navigation is active: an explicit Interface Layout variant always wins; otherwise preserves three-column for assistants or browsers that previously enabled the retired sidebar_derived_nav lab, and defaults to single-column ("default"). */
 export function useSidebarDerivedNav(): boolean {
   const server = useStore((s) => s.assistant?.sidebar_derived_nav);
-  const features = useStore((s) => s.assistant?.features);
   const localChoice = useSyncExternalStore(subscribeSidebarDerivedNav, localSidebarDerivedNavChoice, () => null);
   const placements = usePublicUIPlacements();
   const narrow = useMedia(NARROW);
-  return sidebarNavChoice(placements, narrow, localChoice, server, features).active;
+  return sidebarNavChoice(placements, narrow, localChoice, server).active;
 }
 
-/** Both the live sidebar and Labs follow the same inherited layout choice. */
-export function sidebarNavChoice(placements: PublicPlacements | undefined, narrow: boolean, localChoice: boolean | null, server?: boolean, features?: FeatureDecision[]) {
+/** Resolve whether the 3-tab sidebar is active: explicit ui_placements variant wins, else legacy opt-in keeps three-column, else single-column default. */
+export function sidebarNavChoice(placements: PublicPlacements | undefined, narrow: boolean, localChoice: boolean | null, server?: boolean) {
   const scope = webUIPlacementScope(narrow ? "compact" : "regular");
   const region = "core/navigation.sidebar-conversations";
   const scopes = scopeLayers(scope);
-  const explicit = placements?.layout.overrides.some((b) => b.region_id === region && scopes.includes(b.scope) && b.variant);
+  const explicit = placements?.layout.overrides.some((b) => b.region_id === region && scopes.includes(b.scope) && Boolean(b.variant));
   const variant = effectiveUIPlacements(placements, scope).find((bucket) => bucket.region_id === region)?.variant;
-  if (variant === "default" || variant === "compact" || (explicit && variant === "three-column")) {
+  if (explicit && (variant === "default" || variant === "compact" || variant === "three-column")) {
     return { active: variant === "three-column", fixed: true };
   }
-  const decision = features?.find((f) => f.id === "sidebar_derived_nav");
-  const active = variant !== "three-column" ? server ?? localChoice === true
-    : decision?.source === "override" ? decision.effective
-    : server === undefined ? localChoice !== false : Boolean(decision) || server;
-  return { active, fixed: false };
+  if (server === true || localChoice === true) {
+    return { active: true, fixed: false };
+  }
+  return { active: false, fixed: false };
 }
 
 // Settings › Labs: graph cards that stay readable at phone width. Local to this browser (localStorage), off by

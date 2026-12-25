@@ -168,4 +168,10 @@ interface AgentListDisplaySettings {
     suspend fun setHideAgentIntroducedUnread(enabled: Boolean) {
         throw UnsupportedOperationException("Updating hide_agent_introduced_unread is unsupported")
     }
+    /** Selected hub's `hide_dispatched_agents` setting; null while unsupported (older hub) or unread. */
+    val hideDispatchedAgents: Flow<Boolean?> get() = kotlinx.coroutines.flow.flowOf(null)
+    /** Saves `hide_dispatched_agents` on the selected hub and caches the acknowledged value. */
+    suspend fun setHideDispatchedAgents(enabled: Boolean) {
+        throw UnsupportedOperationException("Updating hide_dispatched_agents is unsupported")
+    }
 }

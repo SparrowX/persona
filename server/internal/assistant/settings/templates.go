@@ -52,6 +52,7 @@ var templateExcludedKeys = map[string]bool{
 	DoneNeedsDeliveryKey:                true,
 	ParkWatchAutoApproveKey:             true,
 	OrchestrationPolicyKey:              true,
+	PermissionTierKey:                   true,
 	CrossSpaceBorrowKey:                 true,
 	DiscoveredOptInKey:                  true,
 	LaunchersHiddenKey:                  true,

@@ -9,18 +9,26 @@ import (
 )
 
 type phase1Host struct {
-	raw    json.RawMessage
-	turns  []assistantwire.LarkxDMGuestTurn
-	auditN int
+	raw      json.RawMessage
+	turns    []assistantwire.LarkxDMGuestTurn
+	auditN   int
+	callErr  error
+	auditLog []auditCall
+}
+
+type auditCall struct {
+	action string
+	reason string
 }
 
 func (h *phase1Host) ConfigRaw() json.RawMessage { return h.raw }
-func (h *phase1Host) Audit(_, _ string, _ map[string]any) {
+func (h *phase1Host) Audit(action, reason string, _ map[string]any) {
 	h.auditN++
+	h.auditLog = append(h.auditLog, auditCall{action: action, reason: reason})
 }
 func (h *phase1Host) CallAssistant(_ context.Context, turn assistantwire.LarkxDMGuestTurn) error {
 	h.turns = append(h.turns, turn)
-	return nil
+	return h.callErr
 }
 
 func phase1Message(id, sender, chat string) json.RawMessage {
@@ -74,6 +82,39 @@ func TestReceiveCarriesGuestPromptToTurn(t *testing.T) {
 	}
 	if len(h.turns) != 1 || h.turns[0].GuestPrompt != "CUSTOM-GUEST-PROTOCOL" {
 		t.Fatalf("guest prompt not trimmed and forwarded: %+v", h.turns)
+	}
+}
+
+func TestReceiveCarriesVerifiedTopicRootToTurn(t *testing.T) {
+	raw := json.RawMessage(`{
+		"guest_dm_enabled": true, "guest_dm_mode": "auto",
+		"guest_dm_allowed_senders": ["u1"], "guest_dm_allowed_chats": ["oc1"]
+	}`)
+	msg := json.RawMessage(`{"id":"om_topic","text":"continue","chat_id":"oc1","chat_kind":"direct","owner":false,
+		"topic_root":"om_existing_root",
+		"guest":{"version":1,"sender_id":"u1","chat_id":"oc1","trigger":"mention","request_id":"om_topic"}}`)
+	h := &phase1Host{raw: raw}
+	var s Service
+	if _, err := s.Receive(context.Background(), h, msg); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.turns) != 1 || h.turns[0].TopicRoot != "om_existing_root" {
+		t.Fatalf("topic root not carried: %+v", h.turns)
+	}
+}
+
+func TestReceiveMissingTopicRootStaysEmpty(t *testing.T) {
+	raw := json.RawMessage(`{
+		"guest_dm_enabled": true, "guest_dm_mode": "auto",
+		"guest_dm_allowed_senders": ["u1"], "guest_dm_allowed_chats": ["oc1"]
+	}`)
+	h := &phase1Host{raw: raw}
+	var s Service
+	if _, err := s.Receive(context.Background(), h, phase1Message("om_root", "u1", "oc1")); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.turns) != 1 || h.turns[0].TopicRoot != "" {
+		t.Fatalf("missing topic root must stay empty, got %+v", h.turns)
 	}
 }
 

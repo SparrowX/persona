@@ -224,6 +224,7 @@ func (s *Service) Program() ext.Program {
 		Schedules: map[string]ext.ScheduleRunner{
 			"meeting-auto-join": s.runMeetingSchedule,
 		},
+		HTTP: s.httpHandler(),
 	}
 }
 
@@ -276,6 +277,7 @@ func (s *Service) init(ctx context.Context, in *ext.Init, extHub *ext.Hub) (map[
 	hc := hub.New(hubURL, hubToken)
 
 	mgr := meeting.NewManager(st, hc, s.logf)
+	mgr.SetShutdownContext(ctx)
 	mgr.SetCalendarTokenRefresher(s.refreshBotCalendarToken)
 
 	s.mu.Lock()
@@ -287,6 +289,7 @@ func (s *Service) init(ctx context.Context, in *ext.Init, extHub *ext.Hub) (map[
 	s.mu.Unlock()
 
 	s.syncAllRunners()
+	go mgr.RecoverActiveMeetings(ctx, st.ListBots(), s.clientFor)
 	s.resumePendingRegistrations()
 	s.resumePendingCalendarAuths()
 	go s.dynamicJoinPollLoop(ctx)
@@ -480,6 +483,7 @@ func (s *Service) onFeishuPayload(ctx context.Context, runner *botRunner, payloa
 	case "vc.bot.meeting_activity_v1":
 		evs, err := feishu.ParseMeetingActivityEvents(env.Header.EventID, env.Event)
 		if err != nil {
+			s.logf("feishu-bots [%s]: parse vc.bot.meeting_activity_v1 (event_id=%s) failed: %v", runner.cfg.ID, env.Header.EventID, err)
 			return nil, err
 		}
 		if len(evs) > 0 && s.meeting != nil {

@@ -49,17 +49,65 @@ internal class SpatialMessageSendCoordinator(
     private val onNavigateToAssistantForVoice: (Long?) -> Unit = {},
     private val onRestoredDraftClearedLocked: (SessionKey, String) -> Boolean = { _, _ -> false },
 ) {
-    private data class DeferredUnsentRestore(
+    internal data class DeferredUnsentRestore(
         val clientMessageId: String,
         val composedText: String,
         val words: String,
         val photos: List<PendingPhoto>,
         val reusableRetryOpId: Boolean = false,
-    )
+    ) {
+        /** Summary-only diagnostic representation redacting composed text, words, and photo paths (`P2-10(R22)`). */
+        override fun toString(): String =
+            "DeferredUnsentRestore(clientMessageId=<redacted>, hasWords=${words.isNotBlank()}, " +
+                "photoCount=${photos.size}, reusableRetryOpId=$reusableRetryOpId)"
+    }
+
+    /**
+     * Request-owned recoverable record for an unresolved in-flight submission (`P1-02(R22)`):
+     * retained until definitive transport settlement or authoritative delivery receipt so
+     * same-pairing incompatibility recovery never loses a submitted message or its attachments.
+     */
+    private class InFlightSubmission(
+        val hubGen: Long,
+        val sessionKey: SessionKey,
+        val clientMessageId: String,
+        val composedText: String,
+        val words: String,
+        val photos: List<PendingPhoto>,
+        val reusableRetryOpId: Boolean,
+    ) {
+        override fun toString(): String =
+            "InFlightSubmission(hubGen=$hubGen, clientMessageId=<redacted>, sessionKey=<redacted>, " +
+                "hasWords=${words.isNotBlank()}, photoCount=${photos.size}, reusableRetryOpId=$reusableRetryOpId)"
+    }
 
     private val retryOpIds = mutableMapOf<SessionKey, LinkedHashMap<String, ArrayDeque<String>>>()
     /** Failed or stub-canceled sends deferred while inline dictation or an active draft occupies a session's composer; guarded by `runtime.hubStorageLock`. */
     private val deferredRestores = mutableMapOf<SessionKey, ArrayDeque<DeferredUnsentRestore>>()
+    /** Unresolved in-flight submissions awaiting transport settlement (`P1-02(R22)`); guarded by `runtime.hubStorageLock`. */
+    private val inFlightSubmissions = LinkedHashMap<String, InFlightSubmission>()
+    /**
+     * Bounded incremental per-session index of authoritative delivered/echoed `clientMessageId`s
+     * (`P2-10(R23)`), eliminating repeated full-transcript scans under `runtime.hubStorageLock` during
+     * composer recovery and pre-dispatch delivery checks! Guarded by `runtime.hubStorageLock`.
+     */
+    private val deliveredClientIdsBySession = HashMap<SessionKey, LinkedHashSet<String>>()
+
+    private fun recordDeliveredClientIdLocked(sessionKey: SessionKey, clientMessageId: String) {
+        if (clientMessageId.isBlank()) return
+        val set = deliveredClientIdsBySession.getOrPut(sessionKey) { LinkedHashSet() }
+        set.remove(clientMessageId)
+        set.add(clientMessageId)
+        while (set.size > MAX_DELIVERED_IDS_PER_SESSION) {
+            val iter = set.iterator()
+            if (iter.hasNext()) {
+                val _ = iter.next()
+                iter.remove()
+            } else {
+                break
+            }
+        }
+    }
     /**
      * Identity of the currently-restored unsent/canceled message sitting untouched in a session's composer,
      * used to reconcile late `delivered`/`kept` receipts and reject stale UI Send callbacks carrying prior text.
@@ -81,10 +129,215 @@ internal class SpatialMessageSendCoordinator(
         retryOpIds.clear()
     }
 
-    /** Deletes local files and drops any deferred failed-send restores on workspace teardown. Caller MUST hold `runtime.hubStorageLock`. */
-    fun clearDeferredRestoresLocked() {
-        deferredRestores.values.flatten().flatMap { it.photos }.forEach(photoCoordinator::deleteLocalPhoto)
+    /**
+     * Atomic recoverable composer snapshot preserved across verified same-pairing incompatibility
+     * recovery (`P1-02(R21)`): retains text drafts, staged photos, deferred failed-send restores,
+     * untouched restored-message ownership, and `NoReceipt`/`NotSent` retry operation IDs.
+     */
+    internal class ComposerRecoverySnapshot(
+        val drafts: Map<SessionKey, String>,
+        val pendingPhotos: Map<SessionKey, List<PendingPhoto>>,
+        val composerGenerations: Map<SessionKey, Long>,
+        val deferredRestores: Map<SessionKey, List<DeferredUnsentRestore>>,
+        val activeRestoredEntries: Map<SessionKey, DeferredUnsentRestore>,
+        val receiptClearedDrafts: Map<SessionKey, String>,
+        val retryOpIds: Map<SessionKey, LinkedHashMap<String, ArrayDeque<String>>>,
+        val preservedPhotoIds: Set<String>,
+    ) {
+        override fun toString(): String =
+            "ComposerRecoverySnapshot(drafts=${drafts.size}, pendingPhotos=${pendingPhotos.size}, " +
+                "deferred=${deferredRestores.size}, activeRestored=${activeRestoredEntries.size}, " +
+                "retryKeys=${retryOpIds.size})"
+    }
+
+    internal class PreparedComposerRecovery(
+        val drafts: Map<SessionKey, String>,
+        val pendingPhotos: Map<SessionKey, List<PendingPhoto>>,
+        val composerGenerations: Map<SessionKey, Long>,
+        val photoRecovery: SpatialPhotoCoordinator.PreparedPhotoRecovery,
+    ) {
+        override fun toString(): String =
+            "PreparedComposerRecovery(drafts=${drafts.size}, pendingPhotos=${pendingPhotos.size}, " +
+                "photoRecovery=$photoRecovery)"
+    }
+
+    /**
+     * Captures recoverable unsent composer state — including unresolved in-flight submissions (`P1-02(R22)`)
+     * — and transfers photo file ownership BEFORE teardown cancels old workers (`P1-01(R22)`).
+     * Caller MUST hold `runtime.hubStorageLock`.
+     */
+    internal fun captureComposerRecoveryLocked(
+        currentState: SpatialUiState,
+        fromHubGen: Long = runtime.lifecycleGen,
+    ): ComposerRecoverySnapshot {
+        val drafts = currentState.drafts.filterValues { it.isNotEmpty() }
+        val pendingPhotos = currentState.pendingPhotos
+            .mapValues { (_, list) -> list.toList() }
+            .filterValues { it.isNotEmpty() }
+        val deferredCopy = LinkedHashMap<SessionKey, MutableList<DeferredUnsentRestore>>(deferredRestores.size)
+        val seenDeferredIds = HashSet<String>()
+        for ((k, q) in deferredRestores) {
+            if (q.isNotEmpty()) {
+                val list = ArrayList<DeferredUnsentRestore>(q.size)
+                for (entry in q) {
+                    if (seenDeferredIds.add(entry.clientMessageId)) {
+                        list.add(entry)
+                    }
+                }
+                if (list.isNotEmpty()) deferredCopy[k] = list
+            }
+        }
+        val activeCopy = HashMap(activeRestoredEntryBySession)
+        for (entry in activeCopy.values) {
+            seenDeferredIds.add(entry.clientMessageId)
+        }
+        val clearedCopy = HashMap(receiptClearedDraftBySession)
+        val retryCopy = LinkedHashMap<SessionKey, LinkedHashMap<String, ArrayDeque<String>>>()
+        synchronized(runtime.terminalGridsLock) {
+            for ((sk, byText) in retryOpIds) {
+                val clonedTexts = LinkedHashMap<String, ArrayDeque<String>>(byText.size)
+                for ((txt, ids) in byText) {
+                    if (ids.isNotEmpty()) clonedTexts[txt] = ArrayDeque(ids)
+                }
+                if (clonedTexts.isNotEmpty()) retryCopy[sk] = clonedTexts
+            }
+        }
+        // P1-02(R22): Transfer unresolved in-flight submissions into recoverable deferred entries
+        // preserving exact composedText, words, attachments, and original clientMessageId for idempotent retry!
+        for (sub in inFlightSubmissions.values) {
+            if (isAlreadyDeliveredLocked(sub.sessionKey, sub.clientMessageId)) continue
+            if (sub.words.isBlank() && sub.photos.isEmpty()) continue
+            if (!seenDeferredIds.add(sub.clientMessageId)) continue
+            val restoreEntry = DeferredUnsentRestore(
+                clientMessageId = sub.clientMessageId,
+                composedText = sub.composedText,
+                words = sub.words,
+                photos = sub.photos,
+                reusableRetryOpId = sub.reusableRetryOpId,
+            )
+            deferredCopy.getOrPut(sub.sessionKey) { ArrayList() }.add(restoreEntry)
+            if (sub.reusableRetryOpId) {
+                val perSession = retryCopy.getOrPut(sub.sessionKey) { LinkedHashMap() }
+                val ids = perSession.getOrPut(sub.composedText) { ArrayDeque() }
+                if (sub.clientMessageId !in ids) {
+                    ids.addLast(sub.clientMessageId)
+                }
+            }
+        }
+        val preservedIds = HashSet<String>()
+        for (list in pendingPhotos.values) {
+            for (p in list) preservedIds.add(p.id)
+        }
+        for (list in deferredCopy.values) {
+            for (entry in list) {
+                for (p in entry.photos) preservedIds.add(p.id)
+            }
+        }
+        for (entry in activeCopy.values) {
+            for (p in entry.photos) preservedIds.add(p.id)
+        }
+        // P1-01(R22): Mark transferred photo ownership BEFORE teardown cancels old hub workers!
+        photoCoordinator.markPhotosTransferredLocked(fromHubGen = fromHubGen, photoIds = preservedIds)
+        val relevantKeys = drafts.keys + pendingPhotos.keys + deferredCopy.keys + activeCopy.keys + clearedCopy.keys
+        val generations = currentState.composerGenerations.filterKeys { it in relevantKeys }
+        return ComposerRecoverySnapshot(
+            drafts = drafts,
+            pendingPhotos = pendingPhotos,
+            composerGenerations = generations,
+            deferredRestores = deferredCopy.mapValues { (_, list) -> list.toList() },
+            activeRestoredEntries = activeCopy,
+            receiptClearedDrafts = clearedCopy,
+            retryOpIds = retryCopy,
+            preservedPhotoIds = preservedIds,
+        )
+    }
+
+    /**
+     * Installs a previously captured [ComposerRecoverySnapshot], normalizes interrupted photo states
+     * (`P1-01(R22)`), and flushes eligible deferred restores (including promoted in-flight submissions
+     * and entries freed by dictation cancellation, `P1-02(R22)`, `P2-02(R22)`) into the atomic state
+     * snapshot published by `connectLiveHubLocked` (`P2-01(R22)`).
+     * Caller MUST hold `runtime.hubStorageLock`.
+     */
+    internal fun prepareAndRestoreComposerRecoveryLocked(
+        snapshot: ComposerRecoverySnapshot,
+    ): PreparedComposerRecovery {
         deferredRestores.clear()
+        for ((k, list) in snapshot.deferredRestores) {
+            if (list.isNotEmpty()) deferredRestores[k] = ArrayDeque(list)
+        }
+        activeRestoredEntryBySession.clear()
+        activeRestoredEntryBySession.putAll(snapshot.activeRestoredEntries)
+        receiptClearedDraftBySession.clear()
+        receiptClearedDraftBySession.putAll(snapshot.receiptClearedDrafts)
+        synchronized(runtime.terminalGridsLock) {
+            retryOpIds.clear()
+            for ((sk, byText) in snapshot.retryOpIds) {
+                val clonedTexts = LinkedHashMap<String, ArrayDeque<String>>(byText.size)
+                for ((txt, ids) in byText) {
+                    if (ids.isNotEmpty()) clonedTexts[txt] = ArrayDeque(ids)
+                }
+                if (clonedTexts.isNotEmpty()) retryOpIds[sk] = clonedTexts
+            }
+        }
+        val photoRecovery = photoCoordinator.preparePhotoRecoveryLocked(snapshot.pendingPhotos)
+        val nextDrafts = LinkedHashMap(snapshot.drafts)
+        val nextPendingPhotos = LinkedHashMap<SessionKey, List<PendingPhoto>>(photoRecovery.normalizedPendingPhotos)
+        val nextGenerations = LinkedHashMap(snapshot.composerGenerations)
+        // P2-02(R28): Preserve composer-generation increments produced when photo recovery directly
+        // promotes a completed staging barrier into Uploading!
+        for ((sk, inc) in photoRecovery.promotedGenerationIncrements) {
+            nextGenerations[sk] = (nextGenerations[sk] ?: 0L) + inc.toLong()
+        }
+        // P2-02(R22): Teardown cleared active inline dictation; flush every eligible deferred restore
+        // (preserving FIFO order & retry IDs) right into the atomic recovered snapshot!
+        for (sessionKey in deferredRestores.keys.toList()) {
+            val queue = deferredRestores[sessionKey] ?: continue
+            if (queue.isEmpty()) {
+                deferredRestores.remove(sessionKey)
+                continue
+            }
+            if (!nextDrafts[sessionKey].isNullOrBlank() || !nextPendingPhotos[sessionKey].isNullOrEmpty()) {
+                continue
+            }
+            val nextRestore = queue.removeFirst()
+            if (queue.isEmpty()) {
+                deferredRestores.remove(sessionKey)
+            }
+            activeRestoredEntryBySession[sessionKey] = nextRestore
+            receiptClearedDraftBySession.remove(sessionKey)
+            if (nextRestore.words.isNotEmpty()) {
+                nextDrafts[sessionKey] = nextRestore.words
+            }
+            val restoredPhotos = nextRestore.photos.distinctBy { it.id }
+            if (restoredPhotos.isNotEmpty()) {
+                nextPendingPhotos[sessionKey] = restoredPhotos
+            }
+            nextGenerations[sessionKey] = (nextGenerations[sessionKey] ?: 0L) + 1L
+        }
+        return PreparedComposerRecovery(
+            drafts = nextDrafts,
+            pendingPhotos = nextPendingPhotos,
+            composerGenerations = nextGenerations,
+            photoRecovery = photoRecovery,
+        )
+    }
+
+    /** Deletes local files and drops any deferred failed-send restores and in-flight records on workspace teardown. Caller MUST hold `runtime.hubStorageLock`. */
+    fun clearDeferredRestoresLocked(preservedPhotoIds: Set<String> = emptySet()) {
+        deferredRestores.values.flatten().flatMap { it.photos }.forEach { photo ->
+            if (photo.id !in preservedPhotoIds) {
+                photoCoordinator.deleteLocalPhoto(photo)
+            }
+        }
+        inFlightSubmissions.values.flatMap { it.photos }.forEach { photo ->
+            if (photo.id !in preservedPhotoIds) {
+                photoCoordinator.deleteLocalPhoto(photo)
+            }
+        }
+        deferredRestores.clear()
+        inFlightSubmissions.clear()
+        deliveredClientIdsBySession.clear()
         activeRestoredEntryBySession.clear()
         receiptClearedDraftBySession.clear()
     }
@@ -130,6 +383,8 @@ internal class SpatialMessageSendCoordinator(
      */
     fun onMessageDeliveredOrKeptLocked(sessionKey: SessionKey, clientMessageId: String) {
         if (clientMessageId.isBlank()) return
+        recordDeliveredClientIdLocked(sessionKey, clientMessageId)
+        inFlightSubmissions.remove(clientMessageId)
         val queue = deferredRestores[sessionKey]
         if (queue != null) {
             val iter = queue.iterator()
@@ -276,14 +531,24 @@ internal class SpatialMessageSendCoordinator(
     }
 
     private fun isAlreadyDeliveredLocked(sessionKey: SessionKey, clientMsgId: String): Boolean {
-        if (state.value.optimisticMessages[sessionKey].orEmpty().any {
-                it.clientMessageId == clientMsgId && it.status == OptimisticStatus.Delivered
-            }
-        ) {
+        if (deliveredClientIdsBySession[sessionKey]?.contains(clientMsgId) == true) {
             return true
         }
+        // P2-11(R24): Bound optimistic-message fallback scan to the trailing 64 entries under `hubStorageLock`;
+        // live `Accepted`/`Kept` transitions populate `deliveredClientIdsBySession` incrementally.
+        val optimistic = state.value.optimisticMessages[sessionKey].orEmpty()
+        val optStart = (optimistic.size - SpatialPortPreviewModel.SYNC_INDEX_FALLBACK_SESSION_LIMIT).coerceAtLeast(0)
+        for (i in optimistic.lastIndex downTo optStart) {
+            val row = optimistic[i]
+            if (row.clientMessageId == clientMsgId && row.status == OptimisticStatus.Delivered) {
+                return true
+            }
+        }
+        // P2-10(R23): Live transcripts populate `deliveredClientIdsBySession` incrementally via
+        // `reconcileEchoedItemsLocked` / `onMessageDeliveredOrKeptLocked`; only fall back to scanning
+        // `itemsBySession` directly for small (<= 64) unindexed test fixtures!
         val items = state.value.itemsBySession[sessionKey].orEmpty()
-        if (items.isEmpty()) return false
+        if (items.isEmpty() || items.size > SpatialPortPreviewModel.SYNC_INDEX_FALLBACK_SESSION_LIMIT) return false
         val echoedIds = HashSet<String>(items.size * 2)
         for (item in items) {
             collectEchoedClientIds(item, echoedIds)
@@ -307,6 +572,7 @@ internal class SpatialMessageSendCoordinator(
         val activeScope: CoroutineScope
         val clientMsgId: String
         val reusedRetryOpId: Boolean
+        val submissionRef: InFlightSubmission
         val text: String
         val sentPhotos: List<PendingPhoto>
         val sentIds: Set<String>
@@ -388,6 +654,16 @@ internal class SpatialMessageSendCoordinator(
                 activeRestoredEntryBySession.remove(sessionKey)
                 receiptClearedDraftBySession.remove(sessionKey)
             }
+            submissionRef = InFlightSubmission(
+                hubGen = hubGen,
+                sessionKey = sessionKey,
+                clientMessageId = clientMsgId,
+                composedText = text,
+                words = words,
+                photos = sentPhotos,
+                reusableRetryOpId = true,
+            )
+            inFlightSubmissions[clientMsgId] = submissionRef
             val optimistic = OptimisticMessage(
                 clientMessageId = clientMsgId,
                 text = PhotoMessage.shown(text).text,
@@ -416,6 +692,7 @@ internal class SpatialMessageSendCoordinator(
         }
 
         activeScope.launch {
+            try {
             val blocked = synchronized(runtime.hubStorageLock) {
                 val crossHubTeardown = runtime.lifecycleGen != hubGen || runtime.activeHubScope !== hubScope
                 val alreadyDeliveredBeforeDispatch = !crossHubTeardown && isAlreadyDeliveredLocked(sessionKey, clientMsgId)
@@ -425,10 +702,20 @@ internal class SpatialMessageSendCoordinator(
                     )
                 when {
                     crossHubTeardown -> {
-                        sentPhotos.forEach { photoCoordinator.deleteLocalPhoto(it) }
+                        if (inFlightSubmissions[clientMsgId] === submissionRef) {
+                            inFlightSubmissions.remove(clientMsgId)
+                        }
+                        sentPhotos.forEach { photo ->
+                            if (!photoCoordinator.isPhotoTransferredLocked(photo.id, hubGen)) {
+                                photoCoordinator.deleteLocalPhoto(photo)
+                            }
+                        }
                         true
                     }
                     alreadyDeliveredBeforeDispatch -> {
+                        if (inFlightSubmissions[clientMsgId] === submissionRef) {
+                            inFlightSubmissions.remove(clientMsgId)
+                        }
                         // Authoritative delivery receipt already settled this message before dispatch ran:
                         // preserve the Delivered bubble, never requeue retryOpId, and never restore its draft.
                         forgetRetryOpId(sessionKey, text, clientMsgId)
@@ -441,6 +728,9 @@ internal class SpatialMessageSendCoordinator(
                         true
                     }
                     stubCanceled -> {
+                        if (inFlightSubmissions[clientMsgId] === submissionRef) {
+                            inFlightSubmissions.remove(clientMsgId)
+                        }
                         // Re-queue claimed retry opId at the front if this send was canceled before dispatch,
                         // so any prior NoReceipt/NotSent retry key survives for idempotent retry after promotion.
                         if (withComposer && reusedRetryOpId) {
@@ -530,8 +820,18 @@ internal class SpatialMessageSendCoordinator(
             var shouldReload = false
             synchronized(runtime.hubStorageLock) {
                 if (runtime.lifecycleGen != hubGen || runtime.activeHubScope !== hubScope) {
-                    sentPhotos.forEach { photoCoordinator.deleteLocalPhoto(it) }
+                    if (inFlightSubmissions[clientMsgId] === submissionRef) {
+                        inFlightSubmissions.remove(clientMsgId)
+                    }
+                    sentPhotos.forEach { photo ->
+                        if (!photoCoordinator.isPhotoTransferredLocked(photo.id, hubGen)) {
+                            photoCoordinator.deleteLocalPhoto(photo)
+                        }
+                    }
                     return@launch
+                }
+                if (inFlightSubmissions[clientMsgId] === submissionRef) {
+                    inFlightSubmissions.remove(clientMsgId)
                 }
                 state.update { current ->
                     val left = current.sendingPhotos[sessionKey].orEmpty().filterNot { it.id in sentIds }
@@ -540,6 +840,7 @@ internal class SpatialMessageSendCoordinator(
                 val alreadyDelivered = isAlreadyDeliveredLocked(sessionKey, clientMsgId)
                 when (result) {
                     MessageTransportResult.Accepted, MessageTransportResult.Kept -> {
+                        recordDeliveredClientIdLocked(sessionKey, clientMsgId)
                         forgetRetryOpId(sessionKey, text, clientMsgId)
                         sentPhotos.forEach { photoCoordinator.deleteLocalPhoto(it) }
                         state.update { current ->
@@ -599,6 +900,13 @@ internal class SpatialMessageSendCoordinator(
             }
             if (shouldReload && chatTransport != null) {
                 onLoadSessionItemsFor(sessionKey, hubGen, chatTransport, hubScope, activeScope)
+            }
+            } finally {
+                synchronized(runtime.hubStorageLock) {
+                    if (inFlightSubmissions[clientMsgId] === submissionRef) {
+                        inFlightSubmissions.remove(clientMsgId)
+                    }
+                }
             }
         }
         return SpatialAppController.SubmitResult.Sent
@@ -689,6 +997,15 @@ internal class SpatialMessageSendCoordinator(
         return service.launchers(machineId)
     }
 
+    internal interface QuickAgentCreationOps {
+        suspend fun launcherList(machineId: String, host: String?): persona.core.contracts.api.AssistantLaunchers
+        suspend fun directories(machineId: String, path: String): persona.core.contracts.api.AgentDirectories
+        suspend fun start(request: AgentStartRequest, operationId: String): AgentStartResult
+    }
+
+    @Volatile
+    internal var quickAgentCreationOpsFactoryForTest: ((isCurrent: () -> Boolean) -> QuickAgentCreationOps)? = null
+
     fun startQuickAgentSession(
         machineId: String? = null,
         agent: String = "claude",
@@ -716,10 +1033,15 @@ internal class SpatialMessageSendCoordinator(
             activeScope = runtime.hubCoroutineScope ?: defaultScope
             val current = state.value
             if (current.startingQuickAgent) return
-            targetMachineId = machineId?.takeIf(String::isNotBlank)
-                ?: current.selectedMachineFilterId
-                ?: current.machines.firstOrNull { it.online }?.id
-                ?: current.machines.firstOrNull()?.id
+            val explicitMachineId = machineId?.takeIf(String::isNotBlank)
+            if (explicitMachineId != null && current.machineById[explicitMachineId]?.pending == true) {
+                return
+            }
+            // P2-03 & P2-06(R21): Exclude unconfirmed pending computers using O(1) indexed fallbacks!
+            targetMachineId = explicitMachineId
+                ?: current.selectedMachineFilterId?.takeIf { current.machineById[it]?.pending != true }
+                ?: current.firstOnlineMachine?.id
+                ?: current.firstConfirmedMachine?.id
             existingCwd = cwd?.takeIf(String::isNotBlank)
                 ?: current.agentSessions
                     .firstOrNull { it.machineId == targetMachineId && it.cwd.isNotBlank() }
@@ -741,28 +1063,57 @@ internal class SpatialMessageSendCoordinator(
 
         activeScope.launch(Dispatchers.IO) {
             try {
-                val creator = HttpAgentCreationService(
-                    scope = hubId,
-                    baseUrl = baseUrl,
-                    token = token,
-                    client = connection.http.client,
-                    isCurrent = { runtime.isCurrentLiveConnection(hubGen, connection) },
-                )
+                val isTargetCurrent: () -> Boolean = {
+                    synchronized(runtime.hubStorageLock) {
+                        runtime.isCurrentLiveConnection(hubGen, connection) &&
+                            state.value.machineById[targetMachineId]?.let { !it.pending } == true
+                    }
+                }
+                val testFactory = quickAgentCreationOpsFactoryForTest
+                val ops: QuickAgentCreationOps = if (testFactory != null) {
+                    testFactory(isTargetCurrent)
+                } else {
+                    val creator = HttpAgentCreationService(
+                        scope = hubId,
+                        baseUrl = baseUrl,
+                        token = token,
+                        client = connection.http.client,
+                        isCurrent = isTargetCurrent,
+                    )
+                    object : QuickAgentCreationOps {
+                        override suspend fun launcherList(machineId: String, host: String?) =
+                            creator.launcherList(machineId, host)
+                        override suspend fun directories(machineId: String, path: String) =
+                            creator.directories(machineId, path)
+                        override suspend fun start(request: AgentStartRequest, operationId: String) =
+                            creator.start(request = request, operationId = operationId)
+                    }
+                }
                 val targetHost = host?.trim()?.takeIf(String::isNotEmpty)
                 val targetWorkspaceId = workspaceId?.trim()?.takeIf(String::isNotEmpty)
-                val matchedLauncher = launcherName ?: creator.launcherList(targetMachineId, targetHost).launchers.firstOrNull { launcher ->
+                val matchedLauncher = launcherName ?: ops.launcherList(targetMachineId, targetHost).launchers.firstOrNull { launcher ->
                     launcher.name.equals(normalizedAgent, ignoreCase = true) ||
                         launcher.agentType.equals(normalizedAgent, ignoreCase = true)
                 }?.name ?: normalizedAgent
 
                 val targetCwd = existingCwd ?: runCatching {
-                    val dirs = creator.directories(targetMachineId, "")
+                    val dirs = ops.directories(targetMachineId, "")
                     dirs.recent.firstOrNull { it.path.isNotBlank() }?.path
                         ?: dirs.entries.firstOrNull { it.isGit && it.path.isNotBlank() }?.path
                         ?: dirs.path.takeIf(String::isNotBlank)
                 }.getOrNull() ?: "~"
 
-                val result = creator.start(
+                // P2-04: Revalidate target membership and non-pending status immediately before session creation!
+                if (!isTargetCurrent()) {
+                    synchronized(runtime.hubStorageLock) {
+                        if (runtime.isCurrentLiveConnection(hubGen, connection)) {
+                            state.update { it.copy(startingQuickAgent = false) }
+                        }
+                    }
+                    return@launch
+                }
+
+                val result = ops.start(
                     request = AgentStartRequest(
                         machineId = targetMachineId,
                         cwd = targetCwd,
@@ -788,6 +1139,7 @@ internal class SpatialMessageSendCoordinator(
                             state.update { current ->
                                 val others = current.sessions.filterNot { it.key == session.key }
                                 current.copy(
+                                    sessionsMutationSeq = current.sessionsMutationSeq + 1L,
                                     sessions = listOf(session) + others,
                                     primaryDestination = PrimaryDestination.Agents,
                                     selectedAgentSessionKey = session.key,
@@ -812,6 +1164,13 @@ internal class SpatialMessageSendCoordinator(
                     onOpenAgentInSubwindow(key, SubwindowTab.Chat, hubGen)
                 }
             } catch (cancelled: CancellationException) {
+                // P2-01: Clear busy flag on cancellation (e.g. HttpAgentCreationService throws CancellationException
+                // when isTargetCurrent() turns false during launcher/directory discovery) so future starts aren't stuck!
+                synchronized(runtime.hubStorageLock) {
+                    if (runtime.isCurrentLiveConnection(hubGen, connection)) {
+                        state.update { it.copy(startingQuickAgent = false) }
+                    }
+                }
                 throw cancelled
             } catch (err: Exception) {
                 synchronized(runtime.hubStorageLock) {
@@ -875,5 +1234,6 @@ internal class SpatialMessageSendCoordinator(
 
     companion object {
         private const val MAX_RETRY_OP_IDS_PER_SESSION = 16
+        private const val MAX_DELIVERED_IDS_PER_SESSION = 256
     }
 }

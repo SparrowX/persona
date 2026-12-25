@@ -162,6 +162,9 @@ func (p TaskPage) CacheKey() string {
 	if p.ownerRows {
 		keys = append(keys, TaskIncludeOwnerRows)
 	}
+	if p.words != "" {
+		keys = append(keys, "search")
+	}
 	return strings.Join(keys, "/")
 }
 
@@ -172,6 +175,9 @@ func (p TaskPage) ownerKey() string {
 	}
 	return ""
 }
+
+// HasSearch reports whether the request includes a non-empty search query (?q=).
+func (p TaskPage) HasSearch() bool { return p.words != "" }
 
 type ownerRowsCtxKey struct{}
 

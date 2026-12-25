@@ -26,6 +26,8 @@ func Summary(manager assistantwire.TaskManagerID, facts *todoview.Facts, view as
 		SeenAt: utcPtr(facts.SeenAt), PartOf: assistantwire.TaskID(facts.PartOf),
 		EffectiveDirectionID:   wireids.ConversationID(facts.EffectiveDirectionID),
 		EffectiveDirectionName: facts.EffectiveDirectionName,
+		Origin:                 wireids.ConversationID(facts.Origin),
+		Supervisor:             supervisorOf(facts),
 		AskPending:             facts.Ask != nil,
 		Quiet:                  facts.Quiet,
 		Priority:               priorityOf(facts.Priority),
@@ -48,6 +50,14 @@ func Summary(manager assistantwire.TaskManagerID, facts *todoview.Facts, view as
 		task.Needs = needsOf(view)
 	}
 	return task
+}
+
+// supervisorOf reports the conversation supervising the task, or the empty id when none does.
+func supervisorOf(facts *todoview.Facts) wireids.ConversationID {
+	if facts.Supervision == nil {
+		return ""
+	}
+	return wireids.ConversationID(facts.Supervision.Supervisor)
 }
 
 // WithoutEffectiveDirections returns summary with the board-resolved direction pair removed. The Core list route
@@ -300,7 +310,7 @@ func waitOf(wait *assistantwire.TodoWait, gate bool) *assistantwire.CoreTaskWait
 		kind = assistantwire.TaskWaitKindExternal
 	}
 	return &assistantwire.CoreTaskWait{
-		Kind: kind, Reason: assistantwire.TaskWaitReason(wait.Reason), WakeAt: wait.WakeAt, Until: wait.Until,
+		Kind: kind, Reason: assistantwire.TaskWaitReason(wait.Reason), WakeAt: utcTime(wait.WakeAt), Until: utcTime(wait.Until), Since: utcTime(wait.Since),
 	}
 }
 
@@ -327,4 +337,26 @@ func ExternalRun(run *assistantwire.TodoExternalRun) *assistantwire.TaskExternal
 		Status: assistantwire.TaskExternalRunStatus(run.Status), UpdatedAt: run.UpdatedAt,
 		Summary: assistantwire.TaskExternalRunSummary(run.Summary), URL: assistantwire.TaskExternalRunURL(run.URL),
 	}
+}
+
+// ApplyPipelineAttention folds an owner-action-required collaboration pipeline into the task's unified "needs you"
+// phase, so a blocked, escalated or failed pipeline surfaces where every client already looks for the owner's action.
+func ApplyPipelineAttention(task *assistantwire.TaskSummary, rp *assistantwire.RolePipelineSummary) {
+	if task == nil || rp == nil || rp.OwnerActionRequired == nil || !*rp.OwnerActionRequired {
+		return
+	}
+	if task.Phase == assistantwire.CoreTaskPhaseDone || task.Phase == assistantwire.CoreTaskPhaseCancelled {
+		return
+	}
+	if task.Phase == assistantwire.CoreTaskPhaseNeedsYou && task.Needs != nil {
+		return
+	}
+	task.Phase = assistantwire.CoreTaskPhaseNeedsYou
+	task.Wait, task.Idle, task.Working = nil, nil, nil
+	kind := assistantwire.CoreTaskNeedsKindDecision
+	switch rp.EffectiveState {
+	case assistantwire.RolePipelineEffectiveStateFailed, assistantwire.RolePipelineEffectiveStateInterrupted:
+		kind = assistantwire.CoreTaskNeedsKindRetry
+	}
+	task.Needs = &assistantwire.CoreTaskNeeds{Kind: kind, Since: utcTime(rp.UpdatedAt)}
 }

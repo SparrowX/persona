@@ -10,6 +10,12 @@ import (
 	"github.com/nwverse/persona/server/internal/testkit"
 )
 
+// effortSlider330 is Claude Code 2.1.330's /effort slider with `footer` as its key hints.
+func effortSlider330(footer string) string {
+	return "❯ /effort\n\n  Effort\n  ──────────▲\n  low     medium     high     xhigh      max     ultracode\n  " + modelpool.EffortPickerDefaultHint +
+		"\n\n" + footer + "\n"
+}
+
 // fastEffortPicker shortens the picker's settle and the stale-block retry for a test.
 func fastEffortPicker(t *testing.T) {
 	t.Helper()
@@ -46,7 +52,7 @@ func effortPickerSession(t *testing.T, submitGrace time.Duration) testkit.Effort
 		},
 		Slider:     effortSlider330,
 		PickerKeys: modelpool.EffortPickerKeys,
-		NotOpen:    errEffortPickerNotOpen,
+		NotOpen:    modelpool.ErrEffortPickerNotOpen,
 		DialogOpen: screen.DialogOpen,
 		Blocked:    hcFail{"blocked"},
 	}
@@ -54,7 +60,7 @@ func effortPickerSession(t *testing.T, submitGrace time.Duration) testkit.Effort
 
 func TestEffortPickerShown(t *testing.T) {
 	testkit.CheckEffortPickerShown(t, effortSlider330, func(text string) bool {
-		return effortPickerShown(screen.Plain(text))
+		return modelpool.EffortPickerShown(screen.Plain(text))
 	})
 }
 

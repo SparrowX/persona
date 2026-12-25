@@ -521,7 +521,7 @@ func fakeClaudeHomeFiles(t *testing.T, script string) {
 // Invoked from TestMain before the test harness unsets CLAUDE_CONFIG_DIR.
 func runFakeClaudeUsageCLI() {
 	if os.Getenv("PERSONA_TEST_REQUIRE_WRAPPER") == "1" && os.Getenv("PERSONA_TEST_CLAUDE_WRAPPER") != "1" {
-		os.Exit(1)
+		exitNodeTest(1)
 	}
 	cfgEnv, set := os.LookupEnv("CLAUDE_CONFIG_DIR")
 	dir := cfgEnv
@@ -599,7 +599,7 @@ func runFakeClaudeUsageCLI() {
 		case "initialize":
 			body, _ := os.ReadFile(filepath.Join(dir, "fixture-control"))
 			if strings.TrimSpace(string(body)) == "init-crash" {
-				os.Exit(1)
+				exitNodeTest(1)
 			}
 			_ = out.Encode(map[string]any{
 				"type": "control_response",
@@ -612,7 +612,7 @@ func runFakeClaudeUsageCLI() {
 		case "get_usage":
 			body, err := os.ReadFile(filepath.Join(dir, "fixture-control"))
 			if err != nil {
-				os.Exit(1)
+				exitNodeTest(1)
 			}
 			switch strings.TrimSpace(string(body)) {
 			case "block":

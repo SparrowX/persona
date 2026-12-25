@@ -537,31 +537,52 @@ func (w *waClient) canonicalize(cli *whatsmeow.Client, j types.JID) string {
 	return CanonicalizeChatJID(s, w.store)
 }
 
+type expectedAccountCtxKey struct{}
+
+func withExpectedAccount(ctx context.Context, accountJID string) context.Context {
+	accountJID = NormalizeJID(accountJID)
+	if accountJID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, expectedAccountCtxKey{}, accountJID)
+}
+
+func expectedAccountFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(expectedAccountCtxKey{}).(string)
+	return v
+}
+
 func (w *waClient) activeClient() (*whatsmeow.Client, error) {
+	return w.activeClientFor(context.Background())
+}
+
+func (w *waClient) activeClientFor(ctx context.Context) (*whatsmeow.Client, error) {
+	expected := NormalizeJID(expectedAccountFromContext(ctx))
 	w.mu.Lock()
 	cli := w.cli
 	ok := cli != nil && w.connected && cli.IsConnected() && cli.IsLoggedIn()
+	var cur string
+	if ok {
+		cur = CanonicalJIDFromTypes(cli.Store.GetJID())
+	}
 	w.mu.Unlock()
 	if !ok {
 		return nil, errNotConnected
 	}
+	if expected != "" && NormalizeJID(cur) != expected {
+		return nil, errRunInvalidated
+	}
 	return cli, nil
 }
 
-func (w *waClient) SendText(ctx context.Context, chatJID, text string, replyTo *Message) (SendReceipt, error) {
-	cli, err := w.activeClient()
-	if err != nil {
-		return SendReceipt{}, err
-	}
-	to, err := ParseCanonicalJID(chatJID)
-	if err != nil {
-		return SendReceipt{}, err
-	}
-	var msg *waE2E.Message
+func buildSendTextMessage(chatJID, selfJID, text string, replyTo *Message) *waE2E.Message {
 	if replyTo != nil && replyTo.ID != "" {
 		participant := replyTo.SenderJID
-		if replyTo.Mine {
-			participant = CanonicalJIDFromTypes(cli.Store.GetJID())
+		if replyTo.Mine && selfJID != "" {
+			participant = selfJID
 		}
 		if participant == "" && !IsGroupJID(chatJID) {
 			participant = chatJID
@@ -570,22 +591,65 @@ func (w *waClient) SendText(ctx context.Context, chatJID, text string, replyTo *
 		if quotedText == "" {
 			quotedText = "[消息]"
 		}
-		msg = &waE2E.Message{
+		ci := &waE2E.ContextInfo{
+			StanzaID:      proto.String(replyTo.ID),
+			Participant:   proto.String(participant),
+			QuotedMessage: &waE2E.Message{Conversation: proto.String(quotedText)},
+		}
+		if replyTo.EphemeralExpiration > 0 {
+			ci.Expiration = proto.Uint32(replyTo.EphemeralExpiration)
+		}
+		return &waE2E.Message{
+			ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:        proto.String(text),
+				ContextInfo: ci,
+			},
+		}
+	}
+	if replyTo != nil && replyTo.EphemeralExpiration > 0 {
+		return &waE2E.Message{
 			ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 				Text: proto.String(text),
 				ContextInfo: &waE2E.ContextInfo{
-					StanzaID:      proto.String(replyTo.ID),
-					Participant:   proto.String(participant),
-					QuotedMessage: &waE2E.Message{Conversation: proto.String(quotedText)},
+					Expiration: proto.Uint32(replyTo.EphemeralExpiration),
 				},
 			},
 		}
-	} else {
-		msg = &waE2E.Message{
-			Conversation: proto.String(text),
+	}
+	return &waE2E.Message{
+		Conversation: proto.String(text),
+	}
+}
+
+func (w *waClient) GenerateMessageID() string {
+	if cli, err := w.activeClient(); err == nil && cli != nil {
+		if id := string(cli.GenerateMessageID()); id != "" {
+			return id
 		}
 	}
-	resp, err := cli.SendMessage(ctx, to, msg)
+	return string(whatsmeow.GenerateMessageID())
+}
+
+func (w *waClient) SendText(ctx context.Context, chatJID, text string, replyTo *Message) (SendReceipt, error) {
+	return w.SendTextWithID(ctx, chatJID, "", text, replyTo)
+}
+
+func (w *waClient) SendTextWithID(ctx context.Context, chatJID, messageID, text string, replyTo *Message) (SendReceipt, error) {
+	cli, err := w.activeClientFor(ctx)
+	if err != nil {
+		return SendReceipt{}, err
+	}
+	to, err := ParseCanonicalJID(chatJID)
+	if err != nil {
+		return SendReceipt{}, err
+	}
+	selfJID := CanonicalJIDFromTypes(cli.Store.GetJID())
+	msg := buildSendTextMessage(chatJID, selfJID, text, replyTo)
+	var extra []whatsmeow.SendRequestExtra
+	if id := strings.TrimSpace(messageID); id != "" {
+		extra = append(extra, whatsmeow.SendRequestExtra{ID: types.MessageID(id)})
+	}
+	resp, err := cli.SendMessage(ctx, to, msg, extra...)
 	if err != nil {
 		return SendReceipt{}, err
 	}
@@ -593,7 +657,30 @@ func (w *waClient) SendText(ctx context.Context, chatJID, text string, replyTo *
 	if ts.IsZero() {
 		ts = time.Now().UTC()
 	}
-	return SendReceipt{ID: resp.ID, At: ts.UTC()}, nil
+	id := resp.ID
+	if id == "" {
+		id = strings.TrimSpace(messageID)
+	}
+	return SendReceipt{ID: id, At: ts.UTC()}, nil
+}
+
+func (w *waClient) EditText(ctx context.Context, chatJID, messageID, text string) error {
+	cli, err := w.activeClientFor(ctx)
+	if err != nil {
+		return err
+	}
+	to, err := ParseCanonicalJID(chatJID)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(messageID) == "" {
+		return errors.New("message id is required")
+	}
+	edit := cli.BuildEdit(to, types.MessageID(messageID), &waE2E.Message{
+		Conversation: proto.String(text),
+	})
+	_, err = cli.SendMessage(ctx, to, edit)
+	return err
 }
 
 func (w *waClient) SendReaction(ctx context.Context, chatJID, messageID, senderJID string, fromMe bool, emoji string) error {

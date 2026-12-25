@@ -3,8 +3,6 @@ package nodekit
 import (
 	"bufio"
 	"fmt"
-	"maps"
-	"slices"
 	"sort"
 	"strings"
 )
@@ -26,8 +24,19 @@ const LauncherProbeShellEnv = `printf '\n%s' '` + LauncherProbeMarker + ` base '
 // LauncherProbeScript runs launcher name (command: the name and its quoted arguments) with the agents stubbed, unless
 // the shell finds a file for it (PATH): a script runs in a process of its own, which the stubs do not reach, so it would
 // start the real agent; it is reported ("file") to be read instead. So is the file a launcher's function forwards to
-// under its own name (`command <name>`), with the arguments and environment it passed ("file", "arg" and "env" lines);
-// `command` runs any other name, which a launcher may need first (a token). The stubs are defined with `function name {`:
+// under its own name (`command <name>`, also behind -p, -- or another `command`, and `env <name>`), with the arguments
+// and environment it passed ("file", "arg" and "env" lines); `command` runs any other name, which a launcher may need
+// first (a token), and answers its own lookups (-v, -V). With -p the file is looked for on the system's default path,
+// and when there is none the call fails rather than reach the builtin: a file that exists is never run.
+//
+// A call of the own name whose output the launcher took (`x=$(command <name> …)`, a pipe) neither runs the file nor
+// reports it, and fails: the report carries the shell's environment, keys included, and would end up in the launcher's
+// variables. __jp_out tells by the device and inode of stdout. It opens descriptor 3 only while it looks: a descriptor
+// left open (`exec 3>&1`) is inherited by a process the launcher starts in the background, which then holds the probe's
+// pipe until the probe gives up. stat and getconf are looked up on PATH, since not every system
+// has them in /usr/bin, with the usual directories added for a launcher that narrowed PATH.
+//
+// The stubs are defined with `function name {`:
 // in the `name() {` form an alias of the same name (`alias claude="claude --…"`, common in ~/.zshrc) is expanded first
 // and the whole script fails to parse. Output: "<marker> base" and the shell's environment before (NUL-separated
 // KEY=VALUE on one line), "<marker> agent <name>", "<marker> arg <arg>" lines, then "<marker> env" and the environment
@@ -45,10 +54,20 @@ __jp_report() {
   printf '%%s' "%[1]s env "; __jp_env; printf '\n'
   exit 0
 }
+function __jp_tool { /usr/bin/env PATH="$PATH:/usr/bin:/bin" "$@"; }
+function __jp_out { __jp_id=; { __jp_id=$(__jp_tool stat -c '%%d:%%i' - <&3 2>/dev/null || __jp_tool stat -f '%%d:%%i' <&3 2>/dev/null); } 3>&1; }
 function __jp_own {
   local f
-  if [ -n "${ZSH_VERSION-}" ]; then f=$(whence -p "$1"); else f=$(type -P "$1"); fi
-  if [ -z "$f" ]; then builtin command "$@"; return; fi
+  f=$(
+    if [ -n "${__jp_p-}" ]; then __jp_d=$(__jp_tool getconf PATH 2>/dev/null); PATH=${__jp_d:-/usr/bin:/bin:/usr/sbin:/sbin}; fi
+    if [ -n "${ZSH_VERSION-}" ]; then whence -p "$1"; else type -P "$1"; fi
+  )
+  if [ -z "$f" ]; then
+    if [ -n "${__jp_p-}" ]; then return 127; fi
+    builtin command "${__jp_all[@]}"; return
+  fi
+  __jp_out
+  if [ -z "$__jp_id" ] || [ "$__jp_id" != "$__jp_stdout" ]; then return 1; fi
   shift
   local __jp_kind=file; __jp_report "$f" "$@"
 }
@@ -58,7 +77,26 @@ function traex { __jp_report traex "$@"; }
 function dsh { __jp_report dsh "$@"; }
 function agy { __jp_report agy "$@"; }
 function omp { __jp_report omp "$@"; }
-function command { case "$1" in claude|codex|traex|dsh|agy|omp) local w=$1; shift; __jp_report $w "$@" ;; env) shift; env "$@" ;; %[3]s) __jp_own "$@" ;; *) builtin command "$@" ;; esac; }
+function command {
+  local __jp_all __jp_p
+  __jp_all=("$@")
+  __jp_p=
+  while :; do
+    case "$1" in
+      command) __jp_p=; shift ;;
+      --) shift; [ "$1" = command ] || break ;;
+      -*[!p]*) break ;;
+      -p*) __jp_p=1; shift ;;
+      *) break ;;
+    esac
+  done
+  case "$1" in
+    claude|codex|traex|dsh|agy|omp) local w=$1; shift; __jp_report $w "$@" ;;
+    env) shift; env "$@" ;;
+    %[3]s) __jp_own "$@" ;;
+    *) builtin command "${__jp_all[@]}" ;;
+  esac
+}
 function env {
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -68,7 +106,11 @@ function env {
       *) break ;;
     esac
   done
-  "$@"
+  case "${1-}" in
+    claude|codex|traex|dsh|agy|omp) "$@" ;;
+    %[3]s) local __jp_all __jp_p; __jp_all=("$@"); __jp_p=; __jp_own "$@" ;;
+    *) "$@" ;;
+  esac
 }
 %[4]s
 __jp_file=
@@ -80,6 +122,7 @@ fi
 if [ -n "$__jp_file" ]; then printf '%%s\n' "%[1]s file $__jp_file"; exit 0; fi
 # Only a completed lookup can answer unseen; startup and launcher failures must keep their exit status.
 if ! builtin command -v %[3]s >/dev/null 2>&1; then exit 0; fi
+__jp_out; __jp_stdout=$__jp_id
 ( %[2]s ) </dev/null
 `, LauncherProbeMarker, command, name, LauncherProbeShellEnv)
 }
@@ -144,12 +187,4 @@ func ParseLauncherProbe(out string) (agent, file string, args []string, env, she
 		}
 	}
 	return agent, file, args, env, shell, unset, file != "" && envSeen
-}
-
-// LauncherProbeOver is the environment of a file a launcher's function forwarded to: the file's own variables (script)
-// over the function's (env), and what the function took away less what the file sets again.
-func LauncherProbeOver(env, script map[string]string, unset []string) (map[string]string, []string) {
-	over := maps.Clone(env)
-	maps.Copy(over, script)
-	return over, slices.DeleteFunc(slices.Clone(unset), func(k string) bool { _, set := over[k]; return set })
 }

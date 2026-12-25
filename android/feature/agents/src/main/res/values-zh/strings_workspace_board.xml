@@ -143,7 +143,9 @@
     <string name="agents_workspace_board_activity_absent">不存在</string>
     <string name="agents_workspace_board_activity_untitled">未命名</string>
     <string name="agents_workspace_board_activity_unknown_column">列信息不可用</string>
-    <string name="agents_workspace_board_activity_order_count">已调整 %1$d 个工作空间的顺序。</string>
+    <plurals name="agents_workspace_board_activity_order_count">
+        <item quantity="other">已调整 %1$d 个工作空间的顺序。</item>
+    </plurals>
     <string name="agents_workspace_board_activity_details_unavailable">此项修改暂无更多详情。</string>
     <string name="agents_workspace_board_activity_kind_card_added">添加了工作空间</string>
     <string name="agents_workspace_board_activity_kind_card_removed">移除了工作空间</string>

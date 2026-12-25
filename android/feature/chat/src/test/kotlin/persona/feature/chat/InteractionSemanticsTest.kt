@@ -82,10 +82,10 @@ class InteractionSemanticsTest {
     @Test fun recordedPlanModeIsShownWithoutConflictingApprovalChoices() {
         var approval: AnswerAction? = null
         show(interaction = recordedPlan("default"), onAnswer = { action, _, _ -> approval = action })
-        rule.onNodeWithText("默认权限", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("逐项确认", useUnmergedTree = true).assertExists()
         rule.onNodeWithText("批", useUnmergedTree = true).assertExists().performClick()
         rule.onNodeWithText("批准编辑", useUnmergedTree = true).assertDoesNotExist()
-        rule.onNodeWithText("批准，默认权限", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText("批准，逐项确认", useUnmergedTree = true).assertDoesNotExist()
         assertEquals(AnswerAction.ApproveStepwise, approval)
         rule.onNodeWithText("退回", useUnmergedTree = true).assertExists()
         rule.onNodeWithText("批准并自动执行", useUnmergedTree = true).assertDoesNotExist()

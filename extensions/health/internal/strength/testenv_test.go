@@ -16,7 +16,7 @@ var testNow = time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
 
 type testEnv struct {
 	t         *testing.T
-	store     *memoryStore
+	store     *MemoryStore
 	clock     *testClock
 	catalog   *fakeCatalog
 	projector *recordingProjector
@@ -25,7 +25,7 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
-	store := newMemoryStore()
+	store := NewMemoryStore()
 	clock := newTestClock(testNow)
 	catalog := &fakeCatalog{entries: map[CatalogKey]CatalogEntry{
 		"barbell_bench_press": {

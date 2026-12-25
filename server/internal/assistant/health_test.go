@@ -614,7 +614,7 @@ func TestHealthStrengthCapabilityFollowsModule(t *testing.T) {
 			t.Fatalf("capability absent=%v caps=%v", absent, caps)
 		}
 		if absent {
-			if _, err := s.healthTool(context.Background(), healthhost.ToolCall{Name: healthhost.StrengthTool}); err == nil || !strings.Contains(err.Error(), healthhost.StrengthTool) {
+			if _, err := s.healthTell().Tool(context.Background(), healthhost.ToolCall{Name: healthhost.StrengthTool}); err == nil || !strings.Contains(err.Error(), healthhost.StrengthTool) {
 				t.Fatal("absent strength handler", err)
 			}
 		}

@@ -347,6 +347,8 @@ struct Chip: View {
 /// `dimmed`: it is not there any more (a stopped server), in secondary words on the gray chip fill.
 struct LinkBadge: View {
     var symbol: String
+    /// The symbol's own color (a file's kind, `FileGlyph.tint`); nil takes the chip's.
+    var symbolTint: Color? = nil
     var text: String
     var detail: String? = nil
     var dimmed = false
@@ -356,7 +358,11 @@ struct LinkBadge: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.xs) {
-            ThemedIcon(symbol).font(Theme.Font.label)
+            if let symbolTint {
+                ThemedIcon(symbol).font(Theme.Font.label).foregroundStyle(symbolTint)
+            } else {
+                ThemedIcon(symbol).font(Theme.Font.label)
+            }
             Text(text).font(Theme.Font.labelMedium).lineLimit(1)
             if let detail, !detail.isEmpty {
                 Text(detail).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)

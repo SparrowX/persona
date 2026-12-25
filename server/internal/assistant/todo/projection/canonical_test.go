@@ -601,3 +601,27 @@ func TestCanonicalBlockedAnswerWaitsOnTheOwner(t *testing.T) {
 		t.Fatalf("needs_you count = %d, want 1", got)
 	}
 }
+
+func TestCanonicalIdleHonorsRepositoryAndDependencyWaits(t *testing.T) {
+	now := time.Now().UTC()
+	f := Facts{ID: "task", CreatedAt: now, UpdatedAt: now,
+		Canonical:    &assistantwire.TodoDisplayState{Lifecycle: "open", ExecutionState: "idle", Section: "todo"},
+		RepoGate:     RepoGateWait("project", "https://github.com/example/project/pull/1", ""),
+		BlockerWaits: []assistantwire.TodoWait{{Kind: assistantwire.TodoWaitKindTodoHandoff, WaitingOn: "Finish the design"}},
+	}
+	p := place(&f, now)
+	if p.Section != assistantwire.TodoListSectionWaiting || p.Reason != assistantwire.TodoReasonPrOpen || p.wait == nil ||
+		p.wait.URL != f.RepoGate.URL || p.boardSection != "waiting" || p.wait == f.RepoGate {
+		t.Fatalf("canonical delivery gate: placement=%+v wait=%+v", p, p.wait)
+	}
+	f.RepoGate = nil
+	p = place(&f, now)
+	if p.Section != assistantwire.TodoListSectionWaiting || p.wait == nil || p.wait.WaitingOn != f.BlockerWaits[0].WaitingOn {
+		t.Fatalf("canonical dependency: placement=%+v wait=%+v", p, p.wait)
+	}
+	f.RepoGate = RepoGateWait("project", "https://github.com/example/project/pull/2", "")
+	f.Canonical = &assistantwire.TodoDisplayState{Lifecycle: "open", ExecutionState: "running", Section: "working"}
+	if p := place(&f, now); p.boardSection != "working" {
+		t.Fatalf("gate masked active work: %+v", p)
+	}
+}

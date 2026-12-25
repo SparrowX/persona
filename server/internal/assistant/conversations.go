@@ -16,13 +16,13 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/directionwake/daemonalert"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
-	"github.com/nwverse/persona/server/internal/assistant/missingreply"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile/relayrows"
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/spaceborrow"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
@@ -347,6 +347,7 @@ type relayBook struct {
 	now        func() time.Time
 	setup      supervisequeue.SetupTracker
 	offline    supervisequeue.OfflineTracker
+	refusals   safetyrefusal.Gate
 	patrol     atomic.Pointer[reconcile.ConversationPatrol]
 }
 
@@ -973,7 +974,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	autonomy.PutContentTaint(params, msg.ContentTaint)
 	relaypriority.ApplyRelayInterject(params, msg.Interject, msg.Owner, relaypriority.BoolPtrOn(s.settings(ctx).RelayNoInterruptOwnerTurn), s.a2aOwnerTurnActive(to, time.Now()),
 		msg.InterruptAttempted || relaypriority.DigestSignalsInterruptAttempted(msg.Signals))
-	if err := s.models().ApplyRelay(ctx, machine, to, s.conversationModelPurpose(ctx, machine, to), msg.holdsSupervisionTurn(), params); err != nil {
+	if err := s.models().ApplyRelay(ctx, machine, to, s.conversationModelPurpose(ctx, machine, to), msg.holdsSupervisionTurn(), s.supervisionRoleOf(ctx, to).IsLeader() || s.isTaskConversation(ctx, machine, to) || s.startedByTask(to), params); err != nil {
 		return superviseRoundReply{}, false, err
 	}
 	// Keep the attempt ID in the transcript even when the runtime has no logical input receipt.
@@ -990,17 +991,13 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	}
 	s.availability().AvailInput(machine, to, relayKind(msg), time.Now())
 	var res superviseRoundReply
-	if msg.holdsSupervisionTurn() {
-		if hold {
-			// Register only after admission, but before dispatch: a fast MCP call may precede assistant.send's answer.
-			var lease supervisionHoldLease
-			lease, err = s.holdPushesForLease(ctx, to, supervisionHold{
-				Machine: machine, RelayID: onceID, Stalled: stallRefsOf(msg)})
-			res.holdLease = lease
-			res.holdAt = lease.at
-		} else {
-			err = s.noteSideSupervisionPush(ctx, to, msg)
-		}
+	if msg.holdsSupervisionTurn() && hold {
+		// Register only after admission, but before dispatch: a fast MCP call may precede assistant.send's answer.
+		var lease supervisionHoldLease
+		lease, err = s.holdPushesForLease(ctx, to, supervisionHold{
+			Machine: machine, RelayID: onceID, Stalled: stallRefsOf(msg)})
+		res.holdLease = lease
+		res.holdAt = lease.at
 		if err != nil {
 			return superviseRoundReply{}, false, beforeNodeWrite(DeviceAssistantSend, err)
 		}
@@ -1033,9 +1030,12 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 		s.clearDeliveryFollowupTurn(to)
 	}
 	steerIssuedAt := time.Now().UTC()
+	if !msg.fromPerson() {
+		ctx = safetyrefusal.Automatic(ctx)
+	}
 	if err := s.call(ctx, machine, DeviceAssistantSend, params, &res); err != nil {
 		if supervisequeue.IsSteerTimeout(err) {
-			go missingreply.NewWired(s, s, missingreply.WithAfterSettle(s.afterSettle), missingreply.WithAppendFeedOnce(s.appendFeedOnce), missingreply.WithHeldBy(s.heldBy), missingreply.WithHistorySource(s.historySource), missingreply.WithQueuedFor(s.queuedFor), missingreply.WithSendParams(s.sendParams), missingreply.WithClaimReply(s.humanSent.claimReply)).WatchSteerTimeout(s.runCtx(), machine, to, steerIssuedAt)
+			go missingReplyOf(s).WatchSteerTimeout(s.runCtx(), machine, to, steerIssuedAt)
 		}
 		if !relayInDoubt(err) {
 			rollbackFollowup()
@@ -1066,6 +1066,11 @@ func relayDeliveryText(msg relayMsg, w quoteWords) string {
 
 // relayDelivered notes a message that went into conversation to: the hop it is working on, or the report turn a
 func (s *Service) relayDelivered(ctx context.Context, to string, msg relayMsg) {
+	s.relayDeliveredWithLater(ctx, to, msg, true)
+}
+
+func (s *Service) relayDeliveredWithLater(ctx context.Context, to string, msg relayMsg, settleLater bool) {
+	s.settleRelayLaterCarry(ctx, to, keptwatch.CarryKey(to, relayMsgID(to, msg)), settleLater)
 	s.handoffDelivered(to, msg) // what it hands over is taken now (handoffstats)
 	if msg.Tool == assistantwire.DaemonAlertTool {
 		// Reaching the conversation starts the 10-minute same-key cooldown and returns without noteReportTurn,
@@ -1876,7 +1881,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if !msg.DeliveryQueued && f != relayFailedInDoubt && f != relayFailedNotNow && f != supervisequeue.FailureOriginUnavailable && !(interject && f == relayFailedBusy) {
 		return "", err
 	}
-	if !interject && msg.TriedAt.IsZero() {
+	if !interject && msg.TriedAt.IsZero() && !errors.Is(err, safetyrefusal.ErrWaits) { // waiting is no failure
 		b := &s.relays
 		b.mu.Lock()
 		if b.failedAt != nil {

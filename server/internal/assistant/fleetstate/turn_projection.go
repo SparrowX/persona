@@ -61,7 +61,7 @@ func ClassifyTurnError(row *proto.Session, isUserError func(string) bool, isTran
 // session; quietRunHolds is the scheduled-run quiet verdict.
 func PendingUnseenResult(sess *proto.Session, quietHolds, quietRunHolds bool) bool {
 	if sess.Archived || sess.PendingInteractions == 0 || sess.Status != proto.StatusDone || sess.UpdatedAt.IsZero() ||
-		SeenFinishedTurn(sess.UpdatedAt, sess.SeenAt) || sess.Starting || sess.StartError != "" ||
+		ResultSeen(sess, sess.SeenAt) || sess.Starting || sess.StartError != "" ||
 		sess.StartErrorCode != "" || sess.TurnErrorCode != "" || strings.TrimSpace(assistantwire.FinishedText(*sess)) == "" {
 		return false
 	}

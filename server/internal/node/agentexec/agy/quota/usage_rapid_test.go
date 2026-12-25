@@ -32,7 +32,7 @@ func TestRapidAgyWindowsAggregation(t *testing.T) {
 				b.ResetTime = reset.Format(time.RFC3339Nano)
 			}
 			buckets[i] = b
-			if Minutes(b.Window.(string), b.ID) > 0 {
+			if minutes(b.Window.(string), b.ID) > 0 {
 				eligible++
 			}
 		}
@@ -78,23 +78,23 @@ func TestRapidHTTPPortBoundary(t *testing.T) {
 		port string
 		want int
 	}{{"1", 1}, {"65535", 65535}, {"0", 0}, {"65536", 0}, {"70000", 0}, {"99999999999", 0}} {
-		got := HTTPPort([]byte("random port at " + tc.port + " for HTTP\n"))
+		got := httpPort([]byte("random port at " + tc.port + " for HTTP\n"))
 		if got != tc.want {
-			t.Fatalf("HTTPPort(%s) = %d, want %d", tc.port, got, tc.want)
+			t.Fatalf("httpPort(%s) = %d, want %d", tc.port, got, tc.want)
 		}
 	}
 	rapid.Check(t, func(t *rapid.T) {
 		port := rapid.IntRange(-10, 70000).Draw(t, "port")
 		log := []byte("random port at " + strconv.Itoa(port) + " for HTTP\n")
-		got := HTTPPort(log)
+		got := httpPort(log)
 		want := 0
 		if port > 0 && port <= 65535 {
 			want = port
 		}
 		if got != want {
-			t.Fatalf("HTTPPort(%d) = %d, want %d", port, got, want)
+			t.Fatalf("httpPort(%d) = %d, want %d", port, got, want)
 		}
-		if HTTPPort([]byte("no port here")) != 0 {
+		if httpPort([]byte("no port here")) != 0 {
 			t.Fatal("missing port must be 0")
 		}
 	})

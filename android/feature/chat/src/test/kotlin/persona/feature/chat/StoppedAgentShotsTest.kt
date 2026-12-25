@@ -28,7 +28,7 @@ import persona.core.designsystem.PersonaTheme
 import persona.core.moduleapi.LocalUIPlacementState
 import java.io.File
 
-/** The real stopped chat: retained transcript, no composer, and the existing terminal/resume callbacks in every look. */
+/** The real stopped chat: standard composer for resumable stopped Agents and degraded note when no engine is enabled. */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "en-w400dp-h900dp-xhdpi")
@@ -52,7 +52,7 @@ class StoppedAgentShotsTest {
     }
     private val sender = object : MessageSender {
         override val outbox = MutableStateFlow(emptyList<OutboxMessage>())
-        override suspend fun send(session: SessionKey, text: String, clientMessageId: String, clearDraft: String?) = error("stopped Agent must not send")
+        override suspend fun send(session: SessionKey, text: String, clientMessageId: String, clearDraft: String?) = error("stopped Agent must not send directly")
         override suspend fun cancel(clientMessageId: String): Boolean {
             outbox.value = outbox.value.filterNot { it.clientMessageId == clientMessageId }
             return true
@@ -64,7 +64,8 @@ class StoppedAgentShotsTest {
         override suspend fun resolve(id: String, resolution: Resolution) = error("stopped Agent must not answer")
     }
 
-    @Test fun refusedStoppedChatHasNoRetryOrEditButKeepsDeleteAndTerminal() {
+    @Test fun refusedStoppedChatWithNoEngineHasNoRetryOrEditButKeepsDeleteAndTerminal() {
+        sessions.machines.value = sessions.machines.value.map { it.copy(engineHosts = emptyList()) }
         sender.outbox.value = listOf(OutboxMessage("refused", key, "Check the examples too.", DeliveryState.Refused, error = "agent_stopped"))
         var style by mutableStateOf(AppStyle.Glass)
         var dark by mutableStateOf(false)
@@ -108,32 +109,29 @@ class StoppedAgentShotsTest {
         rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText), useUnmergedTree = true).assertIsNotEnabled()
     }
 
-    @Test fun hidingEveryPlacementKeepsTheTranscriptAndResumeAction() {
+    @Test fun hidingEveryPlacementKeepsTheTranscriptAndStandardComposer() {
         val placements = MutableStateFlow(hiddenConversationLayout())
-        var resumes = 0
         rule.setContent {
             PersonaTheme(reduceMotion = true) {
                 CompositionLocalProvider(LocalUIPlacementState provides placements) {
                     ChatScreen(key, chats, sender, interactions, sessions, onBack = {}, onTerminal = {},
-                        onResumeInTerminal = { resumes++ })
+                        onResumeInTerminal = {})
                 }
             }
         }
         rule.waitUntil(15_000) { rule.onAllNodesWithText("Review the release notes.").fetchSemanticsNodes().isNotEmpty() }
-        rule.onNode(hasText("Resume") and hasAnyAncestor(hasTestTag("chat-stopped"))).assertIsEnabled().performClick()
-        assertEquals(1, resumes)
+        rule.onNode(hasSetTextAction()).assertIsEnabled()
+        rule.onNodeWithTag("chat-stopped-auto-resume-hint").assertExists()
     }
 
     @Test fun stoppedChatEveryStyleAndAppearance() {
         var style by mutableStateOf(AppStyle.Glass)
         var dark by mutableStateOf(false)
-        var terminals = 0
-        var resumes = 0
         rule.setContent {
             PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
                 Box(Modifier.fillMaxSize().background(PersonaTheme.palette.background).testTag("shot")) {
-                    ChatScreen(key, chats, sender, interactions, sessions, onBack = {}, onTerminal = { terminals++ },
-                        onResumeInTerminal = { resumes++ })
+                    ChatScreen(key, chats, sender, interactions, sessions, onBack = {}, onTerminal = {},
+                        onResumeInTerminal = {})
                 }
             }
         }
@@ -142,16 +140,13 @@ class StoppedAgentShotsTest {
             rule.runOnIdle { style = s; dark = d }
             rule.waitUntil(15_000) { rule.onAllNodesWithText("The release notes are ready. The conversation and terminal are kept for reference.")
                 .fetchSemanticsNodes().isNotEmpty() }
-            rule.onNodeWithTag("chat-stopped").assertExists()
-            rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+            rule.onNodeWithTag("chat-stopped").assertDoesNotExist()
+            rule.onNode(hasSetTextAction()).assertIsEnabled()
+            rule.onNodeWithTag("chat-stopped-auto-resume-hint").assertExists()
             File(out, "stopped-${s.name.lowercase()}-${if (d) "dark" else "light"}.png").outputStream().use {
                 assertTrue(rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it))
             }
         }
-        rule.onNode(hasText("Terminal") and hasAnyAncestor(hasTestTag("chat-stopped"))).performClick()
-        rule.onNode(hasText("Resume") and hasAnyAncestor(hasTestTag("chat-stopped"))).performClick()
-        assertEquals(1, terminals)
-        assertEquals(1, resumes)
     }
 
     @Test fun routedSuccessorUsesTheWireIdentityBeforeItsSessionIsListed() {

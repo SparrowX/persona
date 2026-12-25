@@ -703,6 +703,7 @@ describe("Agents advanced groups are single-layer folds", () => {
   it.each([
     ["agent.details=1", () => localStorage.setItem("agent.details", "1")],
     ["agent.open=page", () => localStorage.setItem("agent.open", "page")],
+    ["persona.agentDefaultView=term", () => localStorage.setItem("persona.agentDefaultView", "term")],
     ["persona.terminal.defaultMode=pane", () => localStorage.setItem("persona.terminal.defaultMode", "pane")],
   ])("reveals Agent preferences for the non-default preference %s", async (_label, setup) => {
     setup();

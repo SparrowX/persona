@@ -20,6 +20,16 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+// ReplyToSend connects a node's session.send handler to a send counter or simulator.
+func ReplyToSend(send func(context.Context) error) rpc.Handler {
+	return func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != "session.send" {
+			return map[string]any{}, nil
+		}
+		return map[string]any{"ok": true}, send(ctx)
+	}
+}
+
 // SentMessages keeps sent_messages like the table does.
 type SentMessages struct {
 	mu   sync.Mutex

@@ -1,22 +1,14 @@
 package hub
 
-// Status values for terminalReplayReply.Status on the wire.
+import "github.com/nwverse/persona/server/internal/hub/extterminal"
+
 const (
-	terminalReplayCaughtUp = "caught_up"
-	terminalReplayRebuild  = "full_rebuild"
-	terminalReplayGone     = "watch_gone"
+	terminalReplayCaughtUp = extterminal.ReplayCaughtUp
+	terminalReplayRebuild  = extterminal.ReplayRebuild
+	terminalReplayGone     = extterminal.ReplayGone
 )
 
-type terminalReplayReply struct {
-	Type      string      `json:"type"`
-	MachineID string      `json:"machine_id"`
-	SessionID string      `json:"session_id"`
-	RequestID string      `json:"request_id,omitempty"`
-	Status    string      `json:"status"`
-	Epoch     string      `json:"epoch,omitempty"`
-	EndSeq    int         `json:"end_seq"`
-	Frames    []termFrame `json:"frames"`
-}
+type terminalReplayReply = extterminal.ReplayReply
 
 // terminalReplay snapshots the kept frames in the lock that orders live output.
 func (h *Hub) terminalReplay(c *client, asked, session, requestID, epoch string, after int) {
@@ -36,31 +28,20 @@ func (h *Hub) terminalReplay(c *client, asked, session, requestID, epoch string,
 	}
 	t := &h.terms
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	var yield terminalYield
+	defer func() {
+		t.mu.Unlock()
+		h.finishTerminalYield(yield)
+	}()
 	r := t.relays[[2]string{m.cfg.ID, session}]
 	if r != nil && !r.fitted {
 		if _, subscribed := r.subs[c][asked]; subscribed {
-			reply.fill(r, epoch, after)
+			reply.Fill(r.epoch, r.frames, epoch, after)
 		}
 	}
-	c.sendTerm(reply)
-}
-
-func (reply *terminalReplayReply) fill(r *termRelay, epoch string, after int) {
-	if len(r.frames) == 0 || !r.frames[0].Full || r.frames[0].Seq < 1 {
-		return
+	if len(reply.Frames) > 0 {
+		yield = h.sendTerminalLocked(c, [2]string{m.cfg.ID, session}, asked, reply)
+	} else {
+		c.sendTerm(reply)
 	}
-	first := r.frames[0].Seq
-	for i, f := range r.frames {
-		if f.Seq != first+i {
-			return
-		}
-	}
-	reply.Epoch, reply.EndSeq = r.epoch, r.frames[len(r.frames)-1].Seq
-	if epoch == r.epoch && after >= first-1 && after <= reply.EndSeq {
-		reply.Status = terminalReplayCaughtUp
-		reply.Frames = r.frames[after-first+1:]
-		return
-	}
-	reply.Status, reply.Frames = terminalReplayRebuild, r.frames
 }

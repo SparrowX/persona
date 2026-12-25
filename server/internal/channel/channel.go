@@ -480,29 +480,19 @@ const (
 // CodeCannotSend: there is nowhere to send to yet (WeChat before the owner's first message).
 const CodeCannotSend = "cannot_send"
 
-// ModelOverride carries an optional per-message execution override (launcher, runtime, model, reasoning effort,
-// execution channel) for a channel message.
-type ModelOverride struct {
-	Launcher string `json:"launcher,omitempty"`
-	Runtime  string `json:"runtime,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Effort   string `json:"effort,omitempty"`
-	Channel  string `json:"channel,omitempty"`
-}
-
-// Normalized returns a trimmed copy of o, or nil when every field is empty.
-func (o *ModelOverride) Normalized() *ModelOverride {
+// NormalizedModelOverride is a trimmed copy of o, or nil when o names nothing.
+func NormalizedModelOverride(o *wire.ChannelModelOverride) *wire.ChannelModelOverride {
 	if o == nil {
 		return nil
 	}
-	n := ModelOverride{
+	n := wire.ChannelModelOverride{
 		Launcher: strings.TrimSpace(o.Launcher),
 		Runtime:  strings.TrimSpace(o.Runtime),
 		Model:    strings.TrimSpace(o.Model),
 		Effort:   strings.TrimSpace(o.Effort),
 		Channel:  strings.TrimSpace(o.Channel),
 	}
-	if n.Launcher == "" && n.Runtime == "" && n.Model == "" && n.Effort == "" && n.Channel == "" {
+	if n == (wire.ChannelModelOverride{}) {
 		return nil
 	}
 	return &n
@@ -518,8 +508,10 @@ type Message struct {
 	ChatKind    ChatKind `json:"chat_kind,omitempty"`
 	ChatMembers int      `json:"chat_members,omitempty"` // the chat's members, the owner included; 0 unknown
 	TopicID     string   `json:"topic_id,omitempty"`
-	Context     string   `json:"context,omitempty"`
-	Owner       *bool    `json:"owner,omitempty"`
+	// TopicRoot is the verified group-topic root for a visitor request; routing metadata, never owner context.
+	TopicRoot string `json:"topic_root,omitempty"`
+	Context   string `json:"context,omitempty"`
+	Owner     *bool  `json:"owner,omitempty"`
 	// Guest is an opt-in private-DM visitor descriptor. The manager verifies it; it is not owner authority.
 	Guest          *wire.ChannelGuestIdentity `json:"guest,omitempty"`
 	Images         []Blob                     `json:"images,omitempty"`
@@ -531,12 +523,16 @@ type Message struct {
 	DefaultTags    []string                   `json:"default_tags,omitempty"`
 	Tier           string                     `json:"tier,omitempty"`
 	Purpose        string                     `json:"purpose,omitempty"`
-	ModelOverride  *ModelOverride             `json:"model_override,omitempty"`
+	ModelOverride  *wire.ChannelModelOverride `json:"model_override,omitempty"`
 	TargetOverride *Target                    `json:"target_override,omitempty"`
 	Unsupported    []string                   `json:"unsupported,omitempty"`
 
 	MachineID         string   `json:"machine_id,omitempty"`
 	CandidateMachines []string `json:"candidate_machines,omitempty"`
+	// GuestWindowRoute is an in-process routing hint set only by the assistant's full-session guest binder. It pairs the
+	// stable private-chat window key with the answer topic so one binding covers both. It never crosses the wire and a
+	// plugin payload cannot set it (json:"-").
+	GuestWindowRoute bool `json:"-"`
 }
 
 // Blob is a picture or a file (Data is base64 on the wire).

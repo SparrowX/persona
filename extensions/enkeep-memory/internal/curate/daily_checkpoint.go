@@ -26,6 +26,7 @@ package curate
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -56,8 +57,18 @@ const (
 	DailyCheckpointRoot = "checkpoints"
 	// DailyCheckpointVersion is the on-disk format of meta.json and the stage files.
 	DailyCheckpointVersion = 1
-	// dailyCheckpointKeepDays bounds how long an abandoned day's checkpoint is kept.
+	// dailyCheckpointKeepDays bounds how long a completed day's checkpoint is kept.
 	dailyCheckpointKeepDays = 7
+	// DefaultUnfinishedDailyMaxAgeDays bounds which unfinished checkpoints the
+	// scheduler automatically resumes. Retention warnings still account for all.
+	DefaultUnfinishedDailyMaxAgeDays = 14
+	// dailyUnfinishedMaxAgeDays keeps the internal default concise.
+	dailyUnfinishedMaxAgeDays = DefaultUnfinishedDailyMaxAgeDays
+	// Default limits for unfinished checkpoint directories. They never trigger
+	// deletion on their own: crossing either bound only raises an explicit alert.
+	DefaultUnfinishedCheckpointCountLimit = 7
+	DefaultUnfinishedCheckpointBytesLimit = int64(128 << 20)
+	unfinishedCheckpointWarnPercent       = 80
 	// dailyDrainBudget is what a running pass needs to stop at a cancel: the in-flight call is abandoned, the
 	// workers exit and the last records are already on disk, so only meta.json is written.
 	dailyDrainBudget = 1500 * time.Millisecond
@@ -69,7 +80,10 @@ const (
 const (
 	DailyStageS1 = "S1_read_triage"
 	DailyStageS2 = "S2_digest"
-	DailyStageS3 = "S3_consolidate"
+	// DailyStageS2Replay is a display stage, not a completed stage: a resumed
+	// pass is rebuilding the transaction from the raw answer cache.
+	DailyStageS2Replay = "S2_replay"
+	DailyStageS3       = "S3_consolidate"
 	// DailyStageS3b marks settle_v2 done; it makes no model call.
 	DailyStageS3b = "S3b_settle_v2"
 	DailyStageS4a = "S4a_signals"
@@ -94,31 +108,45 @@ const (
 	dailySignalsStaged  = "signals-staged"
 	dailyStage4aFrame   = "stage4a-frame.json"
 	dailyCheckpointPref = "daily-"
+	dailyCacheTagFile   = "CACHEDIR.TAG"
+	dailyCacheTagBody   = "Signature: 8a477f597d28d172789f06886806bc55\n" +
+		"# This directory is a disposable daily-pass cache and can be excluded from backups.\n"
 )
 
 // dailyStageFiles maps a recording stage to the append-only file its replies go to. Stage 1 keeps its replies in
 // stage1-triage.json, written at the end of the stage and on a graceful stop.
 var dailyStageFiles = map[string]string{
-	DailyStageS2:  dailyStage2File,
-	DailyStageS3:  dailyStage3File,
-	DailyStageS3b: dailyStage3File,
-	DailyStageS4a: dailyStage4aFile,
-	DailyStageS4c: dailyStage4cFile,
-	DailyStageS6:  dailyStage6File,
+	DailyStageS2:       dailyStage2File,
+	DailyStageS2Replay: dailyStage2File,
+	DailyStageS3:       dailyStage3File,
+	DailyStageS3b:      dailyStage3File,
+	DailyStageS4a:      dailyStage4aFile,
+	DailyStageS4c:      dailyStage4cFile,
+	DailyStageS6:       dailyStage6File,
 }
 
 // DailyCheckpointMeta is meta.json.
 type DailyCheckpointMeta struct {
-	Version         int                                  `json:"version"`
-	Day             string                               `json:"day"`
-	RunID           string                               `json:"run_id,omitempty"`
-	PromptVer       string                               `json:"prompt_ver"`
-	Ruleset         string                               `json:"ruleset"`
-	Forced          bool                                 `json:"forced,omitempty"`
-	Stage           string                               `json:"stage,omitempty"`
-	CompletedStages []string                             `json:"completed_stages,omitempty"`
-	Done            int                                  `json:"done"`
-	Total           int                                  `json:"total"`
+	Version         int      `json:"version"`
+	Day             string   `json:"day"`
+	RunID           string   `json:"run_id,omitempty"`
+	PromptVer       string   `json:"prompt_ver"`
+	Ruleset         string   `json:"ruleset"`
+	Forced          bool     `json:"forced,omitempty"`
+	Stage           string   `json:"stage,omitempty"`
+	CompletedStages []string `json:"completed_stages,omitempty"`
+	Done            int      `json:"done"`
+	Total           int      `json:"total"`
+	// StageDone/StageTotal mirror the monotonic Stage 2 high-water mark for
+	// status readers that want the stage explicitly. ReplayedUnits is the number
+	// of already-finished units observed during the current raw-cache rebuild.
+	StageDone     int `json:"stage_done,omitempty"`
+	StageTotal    int `json:"stage_total,omitempty"`
+	ReplayedUnits int `json:"replayed_units,omitempty"`
+	// Finished is set before a completed checkpoint directory is removed. A
+	// directory left behind by a failed removal is therefore distinguishable
+	// from an unfinished day and remains eligible for the normal age cleanup.
+	Finished        bool                                 `json:"finished,omitempty"`
 	Counts          map[string]int                       `json:"counts,omitempty"`
 	RecordingByKind map[string]*store.RecordingKindStats `json:"recording_by_kind,omitempty"`
 	ActiveDayMarked bool                                 `json:"active_day_marked,omitempty"`
@@ -307,6 +335,26 @@ func DailyCheckpointDir(dataDir, day string) string {
 	return filepath.Join(dataDir, DailyCheckpointRoot, dailyCheckpointPref+day)
 }
 
+// ensureDailyCheckpointCacheTag marks the checkpoint root as a cache for
+// backup tools that implement the CACHEDIR.TAG convention. It never follows a
+// symlink and is best-effort: checkpointing still works without the marker.
+func ensureDailyCheckpointCacheTag(root string) {
+	path := filepath.Join(root, dailyCacheTagFile)
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode().IsRegular() {
+			return
+		}
+		return // do not follow or replace an untrusted non-regular entry
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return
+	}
+	_, _ = f.WriteString(dailyCacheTagBody)
+	_ = f.Sync()
+	_ = f.Close()
+}
+
 // openDailyCheckpoint opens day's checkpoint, resuming one left by an earlier pass with the same prompt, ruleset and
 // force flag, or starting a new one (a stale or unreadable directory is removed first). A directory that cannot be
 // created returns an error; the caller then runs without a checkpoint, as before.
@@ -354,6 +402,8 @@ func openDailyCheckpoint(dataDir, day string, forced bool, now func() time.Time,
 	if err := os.MkdirAll(cp.dir, 0o700); err != nil {
 		return nil, err
 	}
+	_ = os.Chmod(cp.dir, 0o700)
+	ensureDailyCheckpointCacheTag(filepath.Dir(cp.dir))
 	if cp.resumed {
 		cp.meta.Resumes++
 		cp.meta.GracefulStop = false
@@ -637,6 +687,9 @@ func (cp *dailyCheckpoint) begin(stage string) {
 	defer cp.mu.Unlock()
 	cp.stage = stage
 	cp.meta.Stage = stage
+	if stage == DailyStageS2 || stage == DailyStageS2Replay {
+		cp.meta.ReplayedUnits = 0
+	}
 	cp.saveMetaLocked()
 }
 
@@ -687,17 +740,65 @@ func (cp *dailyCheckpoint) setRunID(id string) string {
 	return cp.meta.RunID
 }
 
-// progress records Stage 2's unit counts, rewriting meta.json at most every few seconds.
+// progress records Stage 2's unit counts. Both values are high-water marks: a
+// resumed pass rebuilding the raw answer cache must never make the displayed
+// progress fall backwards.
 func (cp *dailyCheckpoint) progress(done, total int) {
 	if cp == nil {
 		return
 	}
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
+	prevDone, prevTotal := cp.meta.Done, cp.meta.Total
+	if done < prevDone {
+		done = prevDone
+	}
+	if total < prevTotal {
+		total = prevTotal
+	}
 	cp.meta.Done, cp.meta.Total = done, total
-	if time.Since(cp.lastMeta) >= dailyMetaThrottle || done == total {
+	cp.meta.StageDone, cp.meta.StageTotal = done, total
+	firstAtEnd := done == total && (done != prevDone || total != prevTotal)
+	if time.Since(cp.lastMeta) >= dailyMetaThrottle || firstAtEnd {
 		cp.saveMetaLocked()
 	}
+}
+
+// s2HighWater returns the durable Stage 2 progress high-water mark.
+func (cp *dailyCheckpoint) s2HighWater() (done, total int) {
+	if cp == nil {
+		return 0, 0
+	}
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	return cp.meta.Done, cp.meta.Total
+}
+
+// noteReplayedUnits records how many already-finished units the current resume
+// has rebuilt. It is informational and is persisted with the next progress write.
+func (cp *dailyCheckpoint) noteReplayedUnits(n int) {
+	if cp == nil {
+		return
+	}
+	cp.mu.Lock()
+	if n > cp.meta.ReplayedUnits {
+		cp.meta.ReplayedUnits = n
+	}
+	cp.mu.Unlock()
+}
+
+// beginS2Replay marks the raw-cache rebuild phase without adding a completed
+// stage or changing the durable done/total high-water marks.
+func (cp *dailyCheckpoint) beginS2Replay() {
+	if cp == nil {
+		return
+	}
+	cp.mu.Lock()
+	cp.stage = DailyStageS2Replay
+	cp.meta.Stage = DailyStageS2Replay
+	cp.meta.ReplayedUnits = 0
+	cp.saveMetaLocked()
+	cp.mu.Unlock()
 }
 
 // unitDone appends Stage 2's record of a finished unit.
@@ -819,20 +920,26 @@ func (cp *dailyCheckpoint) stop(graceful bool, reason string) {
 	cp.saveMetaLocked()
 }
 
-// finish removes the completed day's checkpoint and the ones abandoned more than a week ago.
+// finish removes the completed day's checkpoint and the completed ones abandoned more than a week ago.
 func (cp *dailyCheckpoint) finish() {
 	if cp == nil {
 		return
 	}
 	cp.mu.Lock()
-	defer cp.mu.Unlock()
+	cp.meta.Finished = true
+	_ = cp.writeMetaLocked()
+	// The frozen read material is removed before the directory itself so a
+	// failure to remove the directory still does not retain it.
+	cp.removeStage1Snapshot()
 	cp.closed = true
 	if err := os.RemoveAll(cp.dir); err != nil {
-		cp.logf("daily %s checkpoint not removed: %v", cp.day, err)
+		// Do not log the directory path or filesystem error here.
+		cp.logf("daily %s checkpoint not removed", cp.day)
 	}
 	root := filepath.Dir(cp.dir)
 	pruneDailyCheckpoints(root, cp.now(), cp.logf)
 	_ = os.Remove(root) // only when no other day's checkpoint is left
+	cp.mu.Unlock()
 }
 
 // signalsSideFile is the signals package's side ledger in the data directory.
@@ -1012,6 +1119,9 @@ func writeFileSync(path string, b []byte) error {
 func syncDir(dir string) error { return store.SyncDir(dir) }
 
 func pruneDailyCheckpoints(root string, now time.Time, logf func(string, ...any)) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
 	ents, err := os.ReadDir(root)
 	if err != nil {
 		return
@@ -1019,13 +1129,168 @@ func pruneDailyCheckpoints(root string, now time.Time, logf func(string, ...any)
 	cut := now.AddDate(0, 0, -dailyCheckpointKeepDays).Format("2006-01-02")
 	for _, e := range ents {
 		day, ok := strings.CutPrefix(e.Name(), dailyCheckpointPref)
-		if !ok || !e.IsDir() || len(day) != len("2006-01-02") || day >= cut {
+		if !ok || !e.IsDir() || !validCheckpointDay(day) || day >= cut {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(root, e.Name())); err != nil {
+		dir := filepath.Join(root, e.Name())
+		m, merr := readDailyMeta(dir)
+		if merr != nil || m == nil || !m.Finished {
+			// Age alone never removes an unfinished or unreadable checkpoint.
+			// The scheduler may still resume it, and the explicit limits report
+			// asks the user or operator to decide when it is truly abandoned.
+			logf("WARN daily checkpoint %s is older than %d days and unfinished; retained", day, dailyCheckpointKeepDays)
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
 			logf("daily checkpoint %s not removed: %v", e.Name(), err)
 		}
 	}
+	report := assessUnfinishedCheckpointRoot(root, now, DefaultUnfinishedCheckpointCountLimit, DefaultUnfinishedCheckpointBytesLimit)
+	if report.Level == UnfinishedCheckpointLevelOK {
+		return
+	}
+	logf("%s unfinished daily checkpoints: count=%d/%d bytes=%d/%d level=%s days=%s",
+		report.Level, report.Count, report.CountLimit, report.Bytes, report.BytesLimit, report.Level, strings.Join(report.Days, ","))
+}
+
+const (
+	UnfinishedCheckpointLevelOK    = "OK"
+	UnfinishedCheckpointLevelWarn  = "WARN"
+	UnfinishedCheckpointLevelError = "ERROR"
+)
+
+// UnfinishedCheckpointReport is the on-demand status of every unfinished
+// checkpoint directory. Bytes are recursive so staged signal directories also
+// count toward the disk limit.
+type UnfinishedCheckpointReport struct {
+	Days       []string `json:"days"`
+	Count      int      `json:"count"`
+	CountLimit int      `json:"count_limit"`
+	Bytes      int64    `json:"bytes"`
+	BytesLimit int64    `json:"bytes_limit"`
+	Level      string   `json:"level"`
+	Reasons    []string `json:"reasons,omitempty"`
+	OldDays    []string `json:"older_than_keep_days,omitempty"`
+}
+
+// Summary is a content-free English status line. Dates, counts and byte totals
+// are the only dynamic values.
+func (r UnfinishedCheckpointReport) Summary() string {
+	return fmt.Sprintf("Unfinished daily checkpoints: count=%d/%d bytes=%d/%d bytes_mib=%d/%d level=%s days=%s older_than_%dd=%s reasons=%s.",
+		r.Count, r.CountLimit, r.Bytes, r.BytesLimit, r.Bytes>>20, r.BytesLimit>>20, r.Level,
+		strings.Join(r.Days, ","), dailyCheckpointKeepDays, strings.Join(r.OldDays, ","), strings.Join(r.Reasons, ","))
+}
+
+// AssessUnfinishedDailyCheckpoints scans dataDir's checkpoint root without
+// taking the store or checkpoint locks. countLimit/bytesLimit values <= 0 use
+// the defaults.
+func AssessUnfinishedDailyCheckpoints(dataDir string, countLimit int, bytesLimit int64) UnfinishedCheckpointReport {
+	return AssessUnfinishedDailyCheckpointsAt(dataDir, time.Now(), countLimit, bytesLimit)
+}
+
+// AssessUnfinishedDailyCheckpointsAt is the clock-injectable form used by the app.
+func AssessUnfinishedDailyCheckpointsAt(dataDir string, now time.Time, countLimit int, bytesLimit int64) UnfinishedCheckpointReport {
+	if dataDir == "" {
+		return UnfinishedCheckpointReport{Level: UnfinishedCheckpointLevelOK}
+	}
+	return assessUnfinishedCheckpointRoot(filepath.Join(dataDir, DailyCheckpointRoot), now, countLimit, bytesLimit)
+}
+
+func assessUnfinishedCheckpointRoot(root string, now time.Time, countLimit int, bytesLimit int64) UnfinishedCheckpointReport {
+	if countLimit <= 0 {
+		countLimit = DefaultUnfinishedCheckpointCountLimit
+	}
+	if bytesLimit <= 0 {
+		bytesLimit = DefaultUnfinishedCheckpointBytesLimit
+	}
+	r := UnfinishedCheckpointReport{CountLimit: countLimit, BytesLimit: bytesLimit, Level: UnfinishedCheckpointLevelOK}
+	cut := now.AddDate(0, 0, -dailyCheckpointKeepDays).Format("2006-01-02")
+	ents, _ := os.ReadDir(root)
+	for _, e := range ents {
+		day, ok := strings.CutPrefix(e.Name(), dailyCheckpointPref)
+		if !ok || !e.IsDir() || !validCheckpointDay(day) {
+			continue
+		}
+		dir := filepath.Join(root, e.Name())
+		m, err := readDailyMeta(dir)
+		if err == nil && m != nil && m.Finished {
+			continue
+		}
+		r.Days = append(r.Days, day)
+		r.Bytes += dirBytes(dir)
+		if day < cut {
+			r.OldDays = append(r.OldDays, day)
+		}
+	}
+	sort.Strings(r.Days)
+	sort.Strings(r.OldDays)
+	r.Count = len(r.Days)
+	if r.Count >= countLimit || r.Bytes >= bytesLimit {
+		r.Level = UnfinishedCheckpointLevelError
+		if r.Count >= countLimit {
+			r.Reasons = append(r.Reasons, "count_limit")
+		}
+		if r.Bytes >= bytesLimit {
+			r.Reasons = append(r.Reasons, "bytes_limit")
+		}
+	} else if r.Count*100 >= unfinishedCheckpointWarnPercent*countLimit ||
+		r.Bytes*100 >= int64(unfinishedCheckpointWarnPercent)*bytesLimit {
+		r.Level = UnfinishedCheckpointLevelWarn
+		if r.Count*100 >= unfinishedCheckpointWarnPercent*countLimit {
+			r.Reasons = append(r.Reasons, "count_warning")
+		}
+		if r.Bytes*100 >= int64(unfinishedCheckpointWarnPercent)*bytesLimit {
+			r.Reasons = append(r.Reasons, "bytes_warning")
+		}
+	}
+	if len(r.OldDays) > 0 && r.Level == UnfinishedCheckpointLevelOK {
+		r.Level = UnfinishedCheckpointLevelWarn
+		r.Reasons = append(r.Reasons, "older_than_keep_days")
+	}
+	return r
+}
+
+// PendingUnfinishedDailyCheckpointDays lists unfinished checkpoint days within
+// maxAgeDays using the current local date.
+func PendingUnfinishedDailyCheckpointDays(dataDir string, maxAgeDays int) []string {
+	return PendingUnfinishedDailyCheckpointDaysAt(dataDir, maxAgeDays, time.Now())
+}
+
+// PendingUnfinishedDailyCheckpointDaysAt is the clock-injectable form used by
+// the scheduler and tests.
+func PendingUnfinishedDailyCheckpointDaysAt(dataDir string, maxAgeDays int, now time.Time) []string {
+	if dataDir == "" {
+		return nil
+	}
+	if maxAgeDays <= 0 {
+		maxAgeDays = dailyUnfinishedMaxAgeDays
+	}
+	today := now.Format("2006-01-02")
+	cut := now.AddDate(0, 0, -maxAgeDays).Format("2006-01-02")
+	root := filepath.Join(dataDir, DailyCheckpointRoot)
+	ents, _ := os.ReadDir(root)
+	var days []string
+	for _, e := range ents {
+		day, ok := strings.CutPrefix(e.Name(), dailyCheckpointPref)
+		if !ok || !e.IsDir() || !validCheckpointDay(day) || day < cut || day > today {
+			continue
+		}
+		m, err := readDailyMeta(filepath.Join(root, e.Name()))
+		if err == nil && m != nil && m.Finished {
+			continue
+		}
+		days = append(days, day)
+	}
+	sort.Strings(days)
+	return days
+}
+
+func validCheckpointDay(day string) bool {
+	if len(day) != len("2006-01-02") {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", day)
+	return err == nil
 }
 
 // model wraps m so every reply it gives is recorded before use and every request already answered in this day's
@@ -1087,6 +1352,7 @@ type DailyCheckpointStatus struct {
 	StateFileBytes   int64                                `json:"state_file_bytes"`
 	Resumes          int                                  `json:"resumes,omitempty"`
 	Replayed         int                                  `json:"replayed,omitempty"`
+	ReplayedUnits    int                                  `json:"replayed_units,omitempty"`
 	LastError        string                               `json:"last_error,omitempty"`
 	RecordingByKind  map[string]*store.RecordingKindStats `json:"recording_by_kind,omitempty"`
 }
@@ -1133,13 +1399,13 @@ func ReadDailyProbe(dataDir string) DailyProbe {
 		}
 		dir := filepath.Join(root, e.Name())
 		m, err := readDailyMeta(dir)
-		if err != nil {
+		if err != nil || m.Finished {
 			continue
 		}
 		st := DailyCheckpointStatus{Day: day, Stage: m.Stage, CompletedStages: slices.Clone(m.CompletedStages), Done: m.Done, Total: m.Total,
 			Pending: !m.HasCompleted(DailyStageS6), GracefulStop: m.GracefulStop, Committing: m.Committing,
 			LastCheckpointAt: m.UpdatedAt, CheckpointBytes: dirBytes(dir), StateFileBytes: p.StateFileBytes,
-			Resumes: m.Resumes, Replayed: m.Replayed, LastError: m.LastError,
+			Resumes: m.Resumes, Replayed: m.Replayed, ReplayedUnits: m.ReplayedUnits, LastError: m.LastError,
 			RecordingByKind: store.CloneRecordingByKind(m.RecordingByKind)}
 		if m.Running && !pidAlive(m.PID) {
 			// The process that ran it is gone (a crash or a kill): nothing is running, the checkpoint waits to resume.
@@ -1176,12 +1442,15 @@ func dailyDrainEstimate(m *DailyCheckpointMeta, stateBytes int64) int64 {
 
 func dirBytes(dir string) int64 {
 	var n int64
-	ents, _ := os.ReadDir(dir)
-	for _, e := range ents {
-		if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() {
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() {
+			return nil
+		}
+		if fi, ierr := d.Info(); ierr == nil && fi.Mode().IsRegular() {
 			n += fi.Size()
 		}
-	}
+		return nil
+	})
 	return n
 }
 
@@ -1192,7 +1461,7 @@ func PendingDailyCheckpoint(dataDir, day string) (pending, committed bool) {
 		return false, false
 	}
 	m, err := readDailyMeta(DailyCheckpointDir(dataDir, day))
-	if err != nil || m.Day != day || m.PromptVer != schema.DailyPrompt || m.Ruleset != schema.Ruleset {
+	if err != nil || m.Finished || m.Day != day || m.PromptVer != schema.DailyPrompt || m.Ruleset != schema.Ruleset {
 		return false, false
 	}
 	return !m.HasCompleted(DailyStageS6), m.HasCompleted(DailyStageS5)
@@ -1268,6 +1537,10 @@ func forgetInDailyCheckpoints(dataDir string, needles [][]byte, from func(ref st
 // forgetInCommittedCheckpoint drops the stance units from or about a forgotten source from a committed day's
 // stage1-triage.json, and Stage 6's replies; whatever else still names the source goes with them.
 func forgetInCommittedCheckpoint(dir string, from func(ref string) bool) error {
+	// A committed day no longer needs its frozen read material, whatever it held.
+	if err := os.Remove(filepath.Join(dir, dailyStage1SnapshotFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.New("frozen stage-1 snapshot removal failed")
+	}
 	path := filepath.Join(dir, dailyStage1File)
 	b, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -1304,6 +1577,44 @@ func dirContainsAny(dir string, needles [][]byte) (bool, error) {
 	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || hit || d.IsDir() {
 			return err
+		}
+		if d.Name() == dailyStage1SnapshotFile && !d.Type().IsRegular() {
+			// Never follow a symlink or another non-regular snapshot entry. An
+			// unauthentic snapshot is treated as containing the forgotten source so
+			// the whole uncommitted checkpoint is removed.
+			hit = true
+			return filepath.SkipAll
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		if d.Name() == dailyStage1SnapshotFile {
+			f, oerr := os.Open(path)
+			if oerr != nil {
+				hit = true // fail closed: an unreadable snapshot must not preserve the source
+				return filepath.SkipAll
+			}
+			gz, gerr := gzip.NewReader(f)
+			if gerr != nil {
+				_ = f.Close()
+				hit = true
+				return filepath.SkipAll
+			}
+			found, rerr := readerContainsAny(gz, needles, maxDailyStage1SnapshotBytes)
+			_ = gz.Close()
+			_ = f.Close()
+			if rerr != nil {
+				// Corrupt/truncated gzip, a checksum failure or an over-limit
+				// decompression is unverifiable: clean the checkpoint rather than
+				// skipping the forget pass.
+				hit = true
+				return filepath.SkipAll
+			}
+			if found {
+				hit = true
+				return filepath.SkipAll
+			}
+			return nil
 		}
 		b, rerr := os.ReadFile(path)
 		if rerr != nil {

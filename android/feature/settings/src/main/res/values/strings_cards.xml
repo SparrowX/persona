@@ -23,6 +23,8 @@
     <string name="settings_card_html_fallback">This interactive page can\'t run on this device or hub right now. Card summary:</string>
     <string name="settings_card_html_stopped">Page stopped</string>
     <string name="settings_card_html_too_many">Too many pages are running; this one is paused.</string>
+    <string name="settings_page_cannot_run">This page can\'t run on this device.</string>
+    <string name="settings_page_whole">See the whole page</string>
     <string name="settings_card_html_stop">Stop</string>
     <string name="settings_card_html_retry">Retry</string>
     <string name="settings_card_html_reply_title">The page wants to reply for you</string>

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { parseAPIError } from "./api-errors";
-import { agentStatus, attachedAgentNotices, buildTaskIndex, isLaunchReceipt, loopCadence, loopLabel, loopNext, loopShortLabel, stableSubagents, taskBadge, taskPill, terminalCalls, wakeSummary } from "./tasks";
+import { agentStatus, attachedAgentNotices, buildSessionTaskIndex, buildTaskIndex, isLaunchReceipt, loopCadence, loopLabel, loopNext, loopShortLabel, stableSubagents, taskBadge, taskPill, terminalCalls, wakeSummary } from "./tasks";
 import { agentSummary, loopTask, modelChipLabel, subagentEnded } from "./task-more";
-import type { Item, Subagent } from "./types";
+import type { BackgroundTask, Item, Session, Subagent } from "./types";
 import type { Step } from "./turns";
 import * as tasksModule from "./tasks";
 
@@ -46,6 +46,100 @@ describe("buildTaskIndex", () => {
     expect(taskBadge([]).text).toBe("后台 · 进行中");
     expect(taskBadge([{ kind: "monitor", status: "event" }, { kind: "monitor", status: "event" }]).text).toBe("后台 · 2 个事件");
     expect(taskBadge([{ kind: "shell", status: "failed", exit_code: 1 }])).toEqual({ text: "后台 · 失败", failed: true });
+  });
+
+  it("uses the node's retained outcome when the stop notification only reached the queue", () => {
+    // Real shutdown transcript (#background-label-stale): Claude Code was killed with the turn, so the
+    // <task-notification status="killed"> line stayed a queue-operation record and never became a notice item.
+    const items: Item[] = [
+      { id: "u1#0", seq: 1, role: "assistant", kind: "tool_use", tool_use_id: "call1", tool_name: "Bash", tool_input: { command: "sleep 55", description: "后台等待", run_in_background: true } },
+      { id: "r1#0", seq: 2, role: "user", kind: "tool_result", tool_use_id: "call1", text: "Command running in background with ID: bn1. Output is being written to: /tmp/bn1.output" },
+    ];
+    const ended: BackgroundTask[] = [
+      { id: "bn1", kind: "shell", description: "后台等待", command: "sleep 55", output_file: "/tmp/bn1.output", started_at: "2026-12-24T13:48:00Z", ended_at: "2026-12-24T13:48:03Z", status: "killed" },
+    ];
+    const x = buildTaskIndex(items, ended);
+    expect(taskBadge(x.notes.get("call1") ?? []).text).toBe("后台 · 已停止");
+  });
+
+  it("keeps a running call running when no terminal outcome is retained", () => {
+    const items: Item[] = [
+      { id: "u1#0", seq: 1, role: "assistant", kind: "tool_use", tool_use_id: "call1", tool_name: "Bash", tool_input: { command: "sleep 55", run_in_background: true } },
+      { id: "r1#0", seq: 2, role: "user", kind: "tool_result", tool_use_id: "call1", text: "Command running in background with ID: bn1." },
+    ];
+    const x = buildTaskIndex(items, []);
+    expect(taskBadge(x.notes.get("call1") ?? []).text).toBe("后台 · 进行中");
+    // An outcome for a task the loaded window does not contain must not invent a note for another call.
+    const other = buildTaskIndex(items, [{ id: "bx", kind: "shell", status: "killed", ended_at: "2026-12-24T13:48:03Z" }]);
+    expect(other.notes.has("call1")).toBe(false);
+  });
+
+  it("prefers an existing terminal notice over the retained outcome", () => {
+    const items: Item[] = [
+      { id: "u1#0", seq: 1, role: "assistant", kind: "tool_use", tool_use_id: "call1", tool_name: "Bash", tool_input: { command: "sleep 1", run_in_background: true } },
+      { id: "r1#0", seq: 2, role: "user", kind: "tool_result", tool_use_id: "call1", text: "Command running in background with ID: bn1." },
+      { id: "n1#0", seq: 3, role: "system", kind: "notice", task: { kind: "shell", status: "completed", task_id: "bn1", title: "sleep 1" } },
+    ];
+    const ended: BackgroundTask[] = [{ id: "bn1", kind: "shell", status: "killed", ended_at: "2026-12-24T13:48:03Z" }];
+    const x = buildTaskIndex(items, ended);
+    expect(taskBadge(x.notes.get("call1") ?? []).text).toBe("后台 · 已完成");
+  });
+
+  const launched = (call: string, id: string, startedAt: string, command = "sleep 55"): Item[] => [
+    { id: `${call}#0`, seq: 1, ts: startedAt, role: "assistant", kind: "tool_use", tool_use_id: call, tool_name: "Bash", tool_input: { command, description: "后台等待", run_in_background: true } },
+    { id: `${call}r#0`, seq: 2, ts: startedAt, role: "user", kind: "tool_result", tool_use_id: call, text: `Command running in background with ID: ${id}. Output is being written to: /tmp/${id}.output` },
+  ];
+
+  it("settles a stopped task after its ended outcome aged out of the node's 8-entry list", () => {
+    // Nine later tasks finished and pushed bn1 out of BackgroundEnded; the full session row still says it is absent
+    // from the running list and is newer than the launch, so the badge must not fall back to Running.
+    const items = launched("call1", "bn1", "2026-12-24T13:48:00Z");
+    const laterEnded: BackgroundTask[] = Array.from({ length: 9 }, (_, i) => ({
+      id: `bn${i + 10}`, kind: "shell", status: "completed",
+      started_at: "2026-12-24T13:50:00Z", ended_at: `2026-12-24T13:5${i}:00Z`,
+    }));
+    const x = buildTaskIndex(items, laterEnded, { background: [], updated_at: "2026-12-24T13:59:00Z" });
+    expect(taskBadge(x.notes.get("call1") ?? []).text).toBe("后台 · 已结束");
+  });
+
+  it("keeps a task that is still in the full row's running list as running", () => {
+    const items = [
+      ...launched("call1", "bn1", "2026-12-24T13:48:00Z"),
+      ...launched("call2", "bn2", "2026-12-24T13:48:01Z", "sleep 90"),
+    ];
+    const x = buildTaskIndex(items, [], {
+      background: [{ id: "bn2", kind: "shell", started_at: "2026-12-24T13:48:01Z" }],
+      updated_at: "2026-12-24T13:59:00Z",
+    });
+    expect(taskBadge(x.notes.get("call1") ?? []).text).toBe("后台 · 已结束");
+    expect(taskBadge(x.notes.get("call2") ?? []).text).toBe("后台 · 进行中");
+  });
+
+  it("does not infer an end from a bounded summary or delta row", () => {
+    const items = launched("call1", "bn1", "2026-12-24T13:48:00Z");
+    const summary: Session = { machine_id: "m", session_id: "summary", title: "Demo", cwd: "/demo", status: "idle", waiting: false, updated_at: "2026-12-24T13:59:00Z" };
+    const x = buildSessionTaskIndex(items, "m", "summary", summary);
+    expect(taskBadge(x.notes.get("call1") ?? []).text).toBe("后台 · 进行中");
+  });
+
+  it("does not flash ended before the node's running list caught up with a fresh launch", () => {
+    const items = launched("call1", "bn1", "2026-12-24T13:48:00Z");
+    // Row predates the launch result: its empty background list is stale, not proof of termination.
+    const x = buildTaskIndex(items, [], { background: [], updated_at: "2026-12-24T13:47:50Z" });
+    expect(taskBadge(x.notes.get("call1") ?? []).text).toBe("后台 · 进行中");
+  });
+
+  it("only reconciles with evidence from a complete loaded session row", () => {
+    const items = launched("call1", "bn1", "2026-12-24T13:48:00Z");
+    // An unmarked row object (e.g. a legacy list or delta replacement) is not complete evidence either.
+    const plain: Session = { machine_id: "m", session_id: "s", title: "Demo", cwd: "/demo", status: "idle", background: [], updated_at: "2026-12-24T13:59:00Z" };
+    const x = buildSessionTaskIndex(items, "m", "s", plain);
+    expect(taskBadge(x.notes.get("call1") ?? []).text).toBe("后台 · 进行中");
+  });
+
+  it("shows a generic end separately from known success or an unrecognized status", () => {
+    expect(taskPill({ kind: "shell", status: "ended" })).toEqual({ text: "已结束", tone: "neutral" });
+    expect(taskBadge([{ kind: "shell", status: "unknown" }]).text).toBe("后台 · 进行中");
   });
 });
 

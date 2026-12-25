@@ -69,6 +69,7 @@ const { ChatView } = await import("../shell/chat/ChatView");
 const { resetStalePullsForTests } = await import("./useTranscript");
 const { loadPages } = await import("../../lib/lazy-page");
 await loadPages();
+await import("./ItemsUpdatingNotice"); // drawn on demand, and not one of the pages above
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const MID = "m-main";

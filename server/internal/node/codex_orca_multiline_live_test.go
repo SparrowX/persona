@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -249,7 +250,7 @@ func liveCodexComposer(ctx context.Context, t *testing.T, n *Node, pane string) 
 				sleepCtx(ctx, time.Second) // the dialog goes before the next look, as in codex_start.go
 				return false
 			}
-			if keys := codexSkipUpdateKeys(text); keys != nil {
+			if keys := codexask.SkipUpdateKeys(text); keys != nil {
 				t.Logf("skipping Codex's update offer")
 				_ = n.sendKeys(ctx, pane, keys...)
 				sleepCtx(ctx, time.Second)

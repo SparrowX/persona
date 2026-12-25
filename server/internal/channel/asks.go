@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -82,6 +83,8 @@ func AskText(l i18n.Lang, ix proto.Interaction, a *Ask) (string, bool) {
 		head = i18n.T(l, "channel-asks.head", i18n.Args{"title": t})
 	}
 	switch {
+	case ix.AnswerIn == proto.AnswerAppOrca: // a card to read: what it asks, without the words that say how to reply
+		return head + ToReadText(ix) + "\n\n" + i18n.T(l, "card-answer_in.orca"), false
 	case len(ix.Fields) > 0:
 		return head + i18n.T(l, "channel-asks.fields_in_app", i18n.Args{"summary": FirstLine(ix.Summary)}), false
 	case ix.Kind == proto.IxPermission:
@@ -111,6 +114,25 @@ func AskText(l i18n.Lang, ix proto.Interaction, a *Ask) (string, bool) {
 		return head + i18n.T(l, "channel-asks.screen", i18n.Args{"question": Clip(q, 1500), "options": strings.Join(lines, "\n")}), true
 	}
 	return head + i18n.T(l, "channel-asks.other", i18n.Args{"summary": FirstLine(ix.Summary)}), false
+}
+
+// ToReadText is what ix, a card to read, asks: its question with the choices under it, its plan, or what it wants to run.
+func ToReadText(ix proto.Interaction) string {
+	switch {
+	case ix.Kind == proto.IxPlan:
+		return Clip(ix.Plan, 3000)
+	case ix.Kind == proto.IxQuestion && len(ix.Questions) > 0:
+		text := ix.Questions[0].Question
+		for _, o := range ix.Questions[0].Options {
+			text += "\n• " + o.Label
+			if o.Description != "" {
+				text += " — " + o.Description
+			}
+		}
+		return Clip(text, 3000)
+	}
+	what := cmp.Or(strings.TrimSpace(ix.Summary), toolBrief(ix.ToolInput))
+	return Clip(strings.TrimSpace(ix.ToolName+"\n"+what), 1500)
 }
 
 // QuestionText asks a's question i in l.

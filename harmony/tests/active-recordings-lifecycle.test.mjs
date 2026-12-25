@@ -170,3 +170,202 @@ test('ActiveRecordingsStore does not resurrect an ended recording from an in-fli
   );
   assert.equal(getCount, 3, 'follow-up refresh requested during in-flight poll must execute');
 });
+
+
+test('ActiveRecordingsStore stops polling /api/v1/recordings?now=1 after 404 and recovers on meeting_live or recording notify', async (t) => {
+  const { HttpFailure } = await import('arl-stub:transport');
+  const store = new ActiveRecordingsStore();
+  t.after(() => store.dispose());
+
+  let calls = 0;
+  let return404 = true;
+  let emitEvent = () => {};
+
+  const model = {
+    connected: true,
+    demo: false,
+    profile: { id: 'hub-404' },
+    scope: () => 'hub-404/mgr',
+    connectionGeneration: () => 1,
+    owns: (g, s) => g === 1 && s === 'hub-404/mgr',
+    observeEvents: (cb) => {
+      emitEvent = cb;
+      return () => {};
+    },
+    repo: () => ({
+      call: async (path) => {
+        if (path === '/api/v1/recordings?now=1') {
+          calls++;
+          if (return404) throw new HttpFailure(404, 'not_found');
+          return recPayload('rec-enabled', 'Now Enabled');
+        }
+        return {};
+      }
+    })
+  };
+
+  store.configure(model);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 1);
+  assert.deepEqual(store.recordings, []);
+
+  // Subsequent refreshes, kb events, and non-recording assistant notifications must not hammer 404.
+  await store.refresh(model);
+  emitEvent('{}', 'kb');
+  emitEvent(JSON.stringify({ related_key: 'todo:todo_1' }), 'assistant_notifications');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 1, '404 unsupported hub must stop subsequent /api/v1/recordings?now=1 polls');
+
+  // Actual hub meeting_live broadcast recovers polling cleanly.
+  return404 = false;
+  emitEvent(JSON.stringify({ recording_id: 'rec-enabled', changed: ['feed'] }), 'meeting_live');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 2);
+  assert.deepEqual(store.recordings.map((r) => r.id), ['rec-enabled']);
+
+  // Steady-state 1Hz meeting_live caption updates for an already-known recording must NOT amplify GET polling.
+  emitEvent(JSON.stringify({ recording_id: 'rec-enabled', changed: ['feed'] }), 'meeting_live');
+  emitEvent(JSON.stringify({ recording_id: 'rec-enabled', changed: ['feed'] }), 'meeting_live');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 2, 'known recording meeting_live ticks must not refetch the full active recordings list');
+
+  // A meeting_live event for a newly started recording ID triggers an immediate refresh,
+  // while repeated ticks for an ID still absent from `now` are throttled.
+  emitEvent(JSON.stringify({ recording_id: 'rec-second', changed: ['feed'] }), 'meeting_live');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 3);
+  emitEvent(JSON.stringify({ recording_id: 'rec-second', changed: ['feed'] }), 'meeting_live');
+  emitEvent(JSON.stringify({ recording_id: 'rec-second', changed: ['feed'] }), 'meeting_live');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 3, 'repeated meeting_live ticks for an unknown ID absent from now must be throttled');
+
+  // Go unsupported again, then recover via the actual WebSocket notify payload carrying recording_id.
+  return404 = true;
+  await store.refresh(model);
+  assert.equal(calls, 4);
+  await store.refresh(model);
+  assert.equal(calls, 4);
+
+  return404 = false;
+  emitEvent(JSON.stringify({ type: 'notify', kind: 'meeting', recording_id: 'rec-enabled' }), 'notify');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 5);
+  assert.deepEqual(store.recordings.map((r) => r.id), ['rec-enabled']);
+
+  // Compatibility path: meeting-reminder related_key also recovers unsupported polling.
+  return404 = true;
+  await store.refresh(model);
+  assert.equal(calls, 6);
+  return404 = false;
+  emitEvent(JSON.stringify({ related_key: 'meeting-reminder:rec-enabled:1' }), 'notify');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 7);
+  assert.deepEqual(store.recordings.map((r) => r.id), ['rec-enabled']);
+});
+
+test('ActiveRecordingsStore deferred 404 does not discard a newer meeting_live recovery event', async (t) => {
+  const { HttpFailure } = await import('arl-stub:transport');
+  const store = new ActiveRecordingsStore();
+  t.after(() => store.dispose());
+
+  let calls = 0;
+  let emitEvent = () => {};
+  let firstCallStarted;
+  let releaseFirstCall;
+  const firstStarted = new Promise((r) => { firstCallStarted = r; });
+  const firstGate = new Promise((r) => { releaseFirstCall = r; });
+
+  const model = {
+    connected: true,
+    demo: false,
+    profile: { id: 'hub-race' },
+    scope: () => 'hub-race/mgr',
+    connectionGeneration: () => 1,
+    owns: (g, s) => g === 1 && s === 'hub-race/mgr',
+    observeEvents: (cb) => {
+      emitEvent = cb;
+      return () => {};
+    },
+    repo: () => ({
+      call: async (path) => {
+        if (path === '/api/v1/recordings?now=1') {
+          calls++;
+          if (calls === 1) {
+            firstCallStarted();
+            await firstGate;
+            throw new HttpFailure(404, 'not_found');
+          }
+          return recPayload('rec-live', 'Recovered After Late 404');
+        }
+        return {};
+      }
+    })
+  };
+
+  store.configure(model);
+  await firstStarted;
+
+  // A real meeting_live event arrives while the pre-reactivation GET is still in flight.
+  emitEvent(JSON.stringify({ recording_id: 'rec-live', changed: ['feed'] }), 'meeting_live');
+
+  // Now the older in-flight GET rejects with 404: it must NOT latch unsupported or drop the queued recovery probe.
+  releaseFirstCall();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calls, 2, 'queued recovery probe must execute after stale 404');
+  assert.deepEqual(store.recordings.map((r) => r.id), ['rec-live']);
+});
+
+
+test('ActiveRecordingsStore throttles repeated meeting_live recovery probes even across delayed 404 and kb events', async (t) => {
+  const { HttpFailure } = await import('arl-stub:transport');
+  const store = new ActiveRecordingsStore();
+  t.after(() => store.dispose());
+
+  let calls = 0;
+  let emitEvent = () => {};
+  let rejectProbe = null;
+  const model = {
+    connected: true,
+    demo: false,
+    profile: { id: 'hub-404-persist' },
+    scope: () => 'hub-404-persist/mgr',
+    connectionGeneration: () => 1,
+    owns: (g, s) => g === 1 && s === 'hub-404-persist/mgr',
+    observeEvents: (cb) => {
+      emitEvent = cb;
+      return () => {};
+    },
+    repo: () => ({
+      call: async (path) => {
+        if (path === '/api/v1/recordings?now=1') {
+          calls++;
+          if (calls === 2) {
+            await new Promise((_, reject) => { rejectProbe = () => reject(new HttpFailure(404, 'not_found')); });
+          }
+          throw new HttpFailure(404, 'not_found');
+        }
+        return {};
+      }
+    })
+  };
+
+  store.configure(model);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 1);
+
+  // First meeting_live triggers probe #2 (in-flight); a throttled same-ID tick while probe #2 is in-flight
+  // must NOT bump recoveryEpoch and invalidate probe #2's delayed 404.
+  emitEvent(JSON.stringify({ recording_id: 'rec-stuck', changed: ['feed'] }), 'meeting_live');
+  emitEvent(JSON.stringify({ recording_id: 'rec-stuck', changed: ['feed'] }), 'meeting_live');
+  assert.ok(rejectProbe, 'expected probe #2 to be in flight');
+  rejectProbe();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // Subsequent same-ID ticks and interleaved kb events must not trigger extra GETs.
+  for (let i = 0; i < 3; i++) {
+    emitEvent(JSON.stringify({ recording_id: 'rec-stuck', changed: ['feed'] }), 'meeting_live');
+    emitEvent('{}', 'kb');
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(calls, 2, 'delayed 404 + throttled same-ID meeting_live ticks + kb events must stay at 2 GETs');
+});

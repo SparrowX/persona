@@ -6,6 +6,19 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item, Session } from "../../lib/types";
+import type { PublicPlacements } from "../../lib/ui-placements-client";
+import {
+  uIPlacementID,
+  uIPlacementManagerID,
+  uIPlacementRegionID,
+  uIPlacementRevision,
+  uIPlacementScope,
+} from "../../lib/ui-placements-wire";
+import {
+  DEFAULT_PROCESS_BLOCK_ORDER,
+  MESSAGE_PROCESS_BLOCKS_REGION,
+  MESSAGE_WORK_STEPS,
+} from "./message-process-blocks-placements";
 
 const media = vi.hoisted(() => {
   const state = new Map<string, { matches: boolean; listeners: Set<() => void> }>();
@@ -44,7 +57,32 @@ const media = vi.hoisted(() => {
 });
 
 const transcript = vi.hoisted(() => ({ items: [] as Item[], loading: false, error: "", hasMore: false, streaming: "" }));
+const placementState = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  let value: PublicPlacements | undefined;
+  return {
+    set(next: PublicPlacements | undefined) {
+      value = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    getSnapshot() {
+      return value;
+    },
+  };
+});
 vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
+vi.mock("../../lib/ui-placements-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/ui-placements-client")>();
+  const { useSyncExternalStore } = await import("react");
+  return {
+    ...actual,
+    usePublicUIPlacements: () => useSyncExternalStore(placementState.subscribe, placementState.getSnapshot, placementState.getSnapshot),
+  };
+});
 vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
 vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/router")>(), useRoute: () => ({ name: "session", mid: "m", sid: "s" }) }));
 
@@ -66,6 +104,33 @@ const items: Item[] = [
   { id: "b#0", seq: 4, role: "assistant", kind: "tool_use", tool_name: "Bash", tool_use_id: "c-b", tool_input: { command: "go test ./..." }, ts: ts(1) },
 ];
 
+const placementOwner = { kind: "hub_public" as const, hub_scope: "test-hub", manager_id: uIPlacementManagerID("assistant") };
+function workStepsHiddenPlacements(): PublicPlacements {
+  const regionId = uIPlacementRegionID(MESSAGE_PROCESS_BLOCKS_REGION);
+  const entries = DEFAULT_PROCESS_BLOCK_ORDER.map((id) => ({
+    id: uIPlacementID(id),
+    visibility: "pinned" as const,
+    binding: { hosts: ["web"] },
+  }));
+  return {
+    layout: {
+      owner: placementOwner,
+      revision: uIPlacementRevision("rev-plan-hidden"),
+      baseline: [{ scope: uIPlacementScope("global"), region_id: regionId, entries }],
+      overrides: [{
+        scope: uIPlacementScope("web:regular"),
+        region_id: regionId,
+        entries: [{ id: uIPlacementID(MESSAGE_WORK_STEPS), visibility: "hidden", binding: { hosts: ["web"] } }],
+        order: DEFAULT_PROCESS_BLOCK_ORDER.map(uIPlacementID),
+      }],
+    },
+    recommendation: {
+      digest: "digest-plan-hidden",
+      baseline: [{ scope: uIPlacementScope("global"), region_id: regionId, entries }],
+    },
+  };
+}
+
 let host: HTMLDivElement;
 let root: Root;
 let fetcher: ReturnType<typeof vi.fn>;
@@ -81,6 +146,7 @@ const interrupts = () => fetcher.mock.calls.filter(([url]) => String(url).includ
 
 beforeEach(() => {
   localStorage.clear();
+  placementState.set(undefined);
   transcript.items = items;
   upsertSession({ machine_id: "m", session_id: "s", title: "改实现", status: "working", state: "working", agent: "claude", cwd: "/work" } as Session);
   fetcher = vi.fn(async () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));
@@ -124,6 +190,36 @@ describe("the plan's pill in the dock (#5156)", () => {
     await flush();
     expect(pill()).toBe(before);
     expect(flyout()?.dataset.planFlyout).toBe("pinned");
+  });
+
+  it("disables call and planId jumps when core/message.work-steps is hidden", async () => {
+    placementState.set(workStepsHiddenPlacements());
+    act(() => root.render(<ChatView mid="m" sid="s" onToggleSidebar={() => {}} />));
+    await flush();
+
+    await act(async () => pill()!.click());
+    const rows = [...flyout()!.querySelectorAll("[data-todo]")];
+    expect(rows.map((row) => row.tagName)).toEqual(["DIV", "DIV", "DIV"]);
+    expect(flyout()!.querySelectorAll("[data-plan-step-jump]")).toHaveLength(0);
+  });
+
+  it("keeps the chip in the visible thinking block when work steps are hidden", async () => {
+    placementState.set(workStepsHiddenPlacements());
+    transcript.items = [
+      ...items,
+      { id: "th#0", seq: 5, role: "assistant", kind: "thinking", text: "Reviewing the plan before the edits." },
+    ];
+    act(() => root.render(<ChatView mid="m" sid="s" onToggleSidebar={() => {}} />));
+    await flush();
+
+    // SegmentView still draws PlanChip through thinkingProps, so the pill's planId jump has a real target.
+    expect(host.querySelector("[data-plan-chip]")).not.toBeNull();
+
+    await act(async () => pill()!.click());
+    const rows = [...flyout()!.querySelectorAll("[data-todo]")];
+    // The derived call anchors have no mounted work rows, so they stay static; the chip itself remains reachable.
+    expect(rows.map((row) => row.tagName)).toEqual(["DIV", "DIV", "DIV"]);
+    expect(flyout()!.querySelectorAll("[data-plan-step-jump]")).toHaveLength(0);
   });
 
   it("pinned, Esc closes the flyout and does not stop the running turn", async () => {

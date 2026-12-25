@@ -28,7 +28,7 @@
     },
     "choices": [
       {"id": "core/composer.context-meter", "slot": "bottom-bar", "variants": ["bar", "ring", "percent"]},
-      {"id": "core/composer.model", "slot": "in-composer", "variants": ["full", "compact"]},
+      {"id": "core/composer.model", "slot": "in-composer", "variants": ["full", "model", "compact"]},
       {"id": "core/composer.status-quota", "slot": "bottom-bar", "variants": ["summary", "percent"]},
       {"id": "core/composer.status-workspace", "slot": "bottom-bar", "variants": ["workspace-branch", "branch", "compact"]},
       {"id": "core/composer.status-source", "slot": "bottom-bar", "variants": ["label", "icon"]},

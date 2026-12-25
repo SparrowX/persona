@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/node"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/procinfo"
@@ -44,6 +45,9 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == nodekit.VisitorRunCommand {
+		os.Exit(nodekit.RunVisitor(os.Args[2:], os.Stderr))
+	}
 	if ctl := os.Getenv(procCtlEnv); ctl != "" {
 		os.Exit(runTestProcess(ctl))
 	}
@@ -1750,10 +1754,17 @@ func TestReadonlyClaudeSecretTicketSessionClearAndFork(t *testing.T) {
 		})
 		cwd := h.herdr.cwd
 
-		// Install a fake codex binary alongside fake claude so engine switch validates the codex launcher.
-		binDir := filepath.Join(h.home, ".local", "bin")
+		// Install a fake codex alongside fake claude, laid out as npm does: a read-only session starts only a codex the
+		// node can verify, and an engine switch validates the codex launcher.
 		fakeCodex := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'codex-cli 0.2.0'; exit 0; fi\nexit 0\n"
-		if err := os.WriteFile(filepath.Join(binDir, "codex"), []byte(fakeCodex), 0o700); err != nil {
+		codexJS := filepath.Join(h.home, ".local", "lib", "node_modules", "@openai", "codex", "bin", "codex.js")
+		if err := os.MkdirAll(filepath.Dir(codexJS), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(codexJS, []byte(fakeCodex), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(codexJS, filepath.Join(h.home, ".local", "bin", "codex")); err != nil {
 			t.Fatal(err)
 		}
 		h.call(t, "launchers.list", map[string]any{"refresh": true})

@@ -12,6 +12,12 @@
   },
   "x-guard": ["rust"],
   "$defs": {
+    "PlanUnverifiedCause": {
+      "description": "Why a row of the preview whose reason is unverified could not be verified, so its card can say what to do: agent_unknown, its computer, launcher and workspace resolved but nothing proves which agent the launcher runs; computer_offline, its computer is not connected; target_unresolved, its computer, folder, launcher or role steps could not be settled before the start. Closed: a client decodes a value a newer hub sends as unknown and shows its generic sentence.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["agent_unknown", "computer_offline", "target_unresolved"]
+    },
     "TaskPermissionPreview": {
       "description": "The server's proposed start permissions for one task in a plan, before any task, worktree, or session is created. A non-empty reason means this item cannot launch as requested.",
       "type": "object",
@@ -45,8 +51,8 @@
           "description": "Blocking or advisory reason code when the task cannot start as requested; omitted when ready."
         },
         "unverified_cause": {
-          "type": "string",
-          "description": "Why a row whose reason is unverified could not be verified, so the card can say what to do: agent_unknown (its computer, launcher and workspace resolved but nothing proves which agent the launcher runs), computer_offline (its computer is not connected), target_unresolved (its computer, folder, launcher or role steps could not be settled before the start). Omitted for any other reason; a client shows its generic sentence for a value it does not know."
+          "$ref": "#/$defs/PlanUnverifiedCause",
+          "description": "Why a row whose reason is unverified could not be verified; omitted for any other reason."
         },
         "owner_confirmable": {
           "type": "boolean",

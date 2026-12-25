@@ -30,8 +30,8 @@ extension View {
     /// them lifts its address, in a message that sets `pressesLinks`; otherwise as they were.
     func pressableLinks(_ content: MarkdownContent) -> some View { modifier(PressableLinks(words: .markdown(content))) }
 
-    /// A plain `Text`'s words, given as the string it draws, its web links where `Links` finds them (`PathText`).
-    func pressableLinks(plain text: String) -> some View { modifier(PressableLinks(words: .plain(text))) }
+    /// A plain `Text`'s words, given with the links it draws (`PathText`).
+    func pressableLinks(_ words: AttributedString) -> some View { modifier(PressableLinks(words: .linked(words))) }
 }
 
 /// A pressed link: what the layer over the chat shows and does (`MessageMenu.link`).
@@ -41,6 +41,8 @@ struct LinkLift {
     var address: LinkAddress?
     /// The site its words name and the one it opens, when those differ (K4).
     var mismatch: (said: String, opens: String)?
+    /// A file on the computer: its whole path, with the line the link opens it at.
+    var path: String?
     /// Its first line where it was, global.
     var rect: CGRect
     /// Opens it as a tap does: the chat's `openURL`, taken where it was pressed.
@@ -49,50 +51,52 @@ struct LinkLift {
     init(url: URL, words: String, rect: CGRect, open: @escaping () -> Void) {
         self.url = url
         address = LinkAddress(url)
-        mismatch = LinkLookalike.mismatch(words: words, url: url)
+        path = Self.path(url)
+        mismatch = path == nil ? LinkLookalike.mismatch(words: words, url: url) : nil
         self.rect = rect
         self.open = open
+    }
+
+    nonisolated static func path(_ url: URL) -> String? {
+        (PathLinkURL.parse(url) ?? PathLinkURL.local(url)).map { $0.path + ($0.line.map { ":\($0)" } ?? "") }
     }
 }
 
 extension LookupSource {
-    /// The block's web links (`http`, `https`; a `www.` one is written as an http link), in the plain text's UTF-16
-    /// offsets, one range a link even where code or emphasis splits its words. nil when that cannot be told for sure
-    /// (the parsed words are not the block's characters): then no link is guessed.
-    func webLinks(in plain: String) -> [(range: NSRange, url: URL)]? {
+    /// The block's words as they are drawn, with the links to press (`DrawnWords`): web links (`http`, `https`; a `www.` one
+    /// is written as an http link) and links to files on the computer. Inline code that a tap copies is not one.
+    var drawn: DrawnWords {
         switch self {
-        case .plain(let text):
-            guard text.utf16.count == plain.utf16.count else { return nil }
-            return Links.scan(text).map { ($0.range, $0.url) }
-        case .markdown(let content):
-            let markdown = content.renderMarkdown()
-            guard markdown.contains("http") || markdown.contains("www.") else { return [] }
-            guard let parsed = try? AttributedString(markdown: SingleTildeEscape.apply(markdown), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)),
-                  String(parsed.characters).utf16.count == plain.utf16.count else { return nil }
-            var out: [(range: NSRange, url: URL)] = []
-            for (link, range) in parsed.runs[\.link] {
-                guard let url = link, LinkAddress(url) != nil else { continue }
-                let r = NSRange(range, in: parsed)
-                if let last = out.last, last.url == url, NSMaxRange(last.range) == r.location {
-                    out[out.count - 1].range.length += r.length
-                } else {
-                    out.append((r, url))
-                }
-            }
-            return out
+        case .markdown(let content): .of(content)
+        case .plain(let text): DrawnWords(text: text, links: Links.scan(text).map { ($0.range, $0.url) })
+        case .linked(let words): DrawnWords(words)
         }
+    }
+
+    /// The words as this layout of them has them: a chat draws a line break of the source as one, the knowledge base, a Lark
+    /// message or an extension's card as a space, which only the layout tells.
+    func drawn(as placed: [(origin: CGPoint, layout: Text.Layout)]) -> DrawnWords {
+        let words = drawn
+        guard case .markdown(let content) = self, let layout = placed.first?.layout else { return words }
+        let lines = DrawnPlaces.paragraphs(in: layout)
+        if words.paragraphs.count == lines { return words }
+        let spaced = DrawnWords.of(content, spaces: true)
+        return spaced.paragraphs.count == lines ? spaced : DrawnWords(text: "", links: []) // neither: no word is guessed
     }
 }
 
 private struct PressableLinks: ViewModifier {
     @Environment(\.pressesLinks) private var on
+    @Environment(\.drawsFormulas) private var formulas
     @Environment(\.liftCopy) private var lifted
     @Environment(MessageMenu.self) private var menu: MessageMenu?
     let words: LookupSource
 
     func body(content: Content) -> some View {
         #if os(iOS)
-        if on, !lifted, let menu {
+        // A block without a link adds nothing to its words. One with a formula has this from the start: added when a path in
+        // it turned out to be a file, it would draw the block anew, its formulas gone for a moment.
+        if on, !lifted, let menu, formulas || !words.drawn.links.isEmpty {
             content.modifier(LinkPressReader(menu: menu, words: words))
         } else {
             content
@@ -111,39 +115,19 @@ struct LinkPressHit {
     var rects: [CGRect]
 
     /// The link at `point` (in the block), if a glyph of one is there or within a fingertip's reach of it. None when
-    /// the block's layout and its plain text are not the same characters (a picture in the line).
+    /// the block's layout and its words are not the same characters.
     static func find(at point: CGPoint, in placed: [(origin: CGPoint, layout: Text.Layout)], words source: LookupSource) -> LinkPressHit? {
-        guard !placed.isEmpty, let index = characterIndex(near: point, in: placed, reach: Theme.Space.xs) else { return nil }
-        let text = source.plainText
-        let length = (text as NSString).length
-        guard index < length, LookupGeometry.lastIndex(in: placed).map({ $0 < length }) ?? false,
-              let link = source.webLinks(in: text)?.first(where: { NSLocationInRange(index, $0.range) }) else { return nil }
-        return LinkPressHit(url: link.url, words: (text as NSString).substring(with: link.range),
-                            rects: LookupGeometry.lineRects(for: link.range, in: placed))
-    }
-
-    /// The character under `point`, or the nearest one whose glyph is within `reach` of it on a line it is near.
-    static func characterIndex(near point: CGPoint, in placed: [(origin: CGPoint, layout: Text.Layout)], reach: CGFloat) -> Int? {
-        if let i = LookupGeometry.characterIndex(at: point, in: placed) { return i }
-        var best: (index: Int, distance: CGFloat)?
-        for (origin, layout) in placed {
-            for line in layout {
-                let box = line.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
-                guard point.y >= box.minY - reach, point.y <= box.maxY + reach else { continue }
-                let dy = max(box.minY - point.y, 0, point.y - box.maxY)
-                for run in line {
-                    for i in run.indices {
-                        let glyph = run[i]
-                        let r = glyph.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
-                        let d = hypot(max(r.minX - point.x, 0, point.x - r.maxX), dy)
-                        if d <= reach, best.map({ d < $0.distance }) ?? true, let c = glyph.characterIndices.first {
-                            best = (LookupGeometry.offset(c), d)
-                        }
-                    }
-                }
-            }
+        let words = source.drawn
+        guard let glyphs = LookupGeometry.glyphs(in: placed, words: words) else { return nil }
+        var near: (at: Int?, distance: CGFloat)?
+        for glyph in glyphs {
+            let dx = max(glyph.box.minX - point.x, 0, point.x - glyph.box.maxX), dy = max(glyph.lineBox.minY - point.y, 0, point.y - glyph.lineBox.maxY)
+            let d = hypot(dx, dy)
+            if d <= Theme.Space.xs, near.map({ d < $0.distance }) ?? true { near = (glyph.at, d) }
         }
-        return best?.index
+        guard let at = near?.at, let link = words.links.first(where: { NSLocationInRange(at, $0.range) }) else { return nil }
+        return LinkPressHit(url: link.url, words: (words.text as NSString).substring(with: link.range),
+                            rects: LookupGeometry.lineRects(for: link.range, in: glyphs))
     }
 }
 
@@ -274,7 +258,7 @@ struct LinkLiftView: View {
             }
             Text(addressText)
                 .font(Theme.Font.body)
-                .lineLimit(Theme.Lift.linkAddressLines)
+                .lineLimit(link.path == nil ? Theme.Lift.linkAddressLines : nil) // a path whole: its name is its end
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, Theme.Space.m)
@@ -288,6 +272,15 @@ struct LinkLiftView: View {
     /// The host in the words' own ink and bold, before and after it the quieter ink; the host first, so the line limit
     /// only ever cuts the end (K3).
     private var addressText: AttributedString {
+        if let path = link.path { // the folders quieter, the name as a host is
+            let at = path.lastIndex { $0 == "/" || $0 == "\\" }.map { path.index(after: $0) } ?? path.startIndex
+            var folders = AttributedString(path[..<at])
+            folders.foregroundColor = .secondary
+            var name = AttributedString(path[at...])
+            name.font = Theme.Font.bodyStrong
+            name.foregroundColor = .primary
+            return folders + name
+        }
         guard let a = link.address else { return AttributedString(link.url.absoluteString) }
         var scheme = AttributedString(a.scheme)
         scheme.foregroundColor = .secondary
@@ -301,7 +294,7 @@ struct LinkLiftView: View {
 
     private var actions: some View {
         // A computer's localhost page means nothing to Safari or another app (the link card hides them too).
-        let local = PortLinks.link(link.url) != nil
+        let local = link.path != nil || PortLinks.link(link.url) != nil
         return VStack(spacing: Theme.Space.flush) {
             row(String(localized: "Open"), Theme.Icon.open, id: "link-press-open") { link.open() }
             if !local {
@@ -309,9 +302,16 @@ struct LinkLiftView: View {
                 row(String(localized: "Open in Safari"), Theme.Icon.safari, id: "link-press-safari") { UIApplication.shared.open(link.url) }
             }
             Divider()
-            row(String(localized: "Copy Link"), Theme.Icon.link, id: "link-press-copy") {
-                UIPasteboard.general.url = link.url
-                Haptics.success()
+            if let path = link.path {
+                row(String(localized: "Copy Path"), Theme.Icon.copy, id: "link-press-copy-path") {
+                    UIPasteboard.general.string = path
+                    Haptics.success()
+                }
+            } else {
+                row(String(localized: "Copy Link"), Theme.Icon.link, id: "link-press-copy") {
+                    UIPasteboard.general.url = link.url
+                    Haptics.success()
+                }
             }
             if !local {
                 Divider()

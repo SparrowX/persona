@@ -16,7 +16,7 @@ func TestWorktreeNodeCacheToggleOffIsNoOp(t *testing.T) {
 	runGitTest(t, repo, "worktree", "add", "-b", "feat/node-off", wt)
 
 	n := testService(&Service{}) // buildCache defaults to false
-	n.CopyLocalFiles(t.Context(), repo, wt)
+	n.copyLocalFiles(t.Context(), repo, wt)
 	if _, err := os.Stat(filepath.Join(wt, "web", "node_modules")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected no web/node_modules when toggle is off, got err=%v", err)
 	}
@@ -31,7 +31,7 @@ func TestWorktreeNodeCacheCowStripsMutableAndPrecedence(t *testing.T) {
 
 	wt1 := filepath.Join(t.TempDir(), "wt-node-cow")
 	runGitTest(t, repo, "worktree", "add", "-b", "feat/node-cow", wt1)
-	n.CopyLocalFiles(t.Context(), repo, wt1)
+	n.copyLocalFiles(t.Context(), repo, wt1)
 
 	if _, err := os.Stat(filepath.Join(wt1, "web", "node_modules", targetCacheMarker)); err != nil {
 		t.Fatalf("expected marker in seeded CoW node_modules: %v", err)
@@ -52,7 +52,7 @@ func TestWorktreeNodeCacheCowStripsMutableAndPrecedence(t *testing.T) {
 	}
 	wt2 := filepath.Join(t.TempDir(), "wt-node-clone-wins")
 	runGitTest(t, repo, "worktree", "add", "-b", "feat/node-clone-wins", wt2)
-	n.CopyLocalFiles(t.Context(), repo, wt2)
+	n.copyLocalFiles(t.Context(), repo, wt2)
 	if _, err := os.Stat(filepath.Join(wt2, "web", "node_modules", "from-worktreeclone")); err != nil {
 		t.Fatalf("expected .worktreeclone web/node_modules to win: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestWorktreeNodeCacheExt4HardlinkRoSymlinkSafetyAndRollback(t *testing.T) {
 	// Cold miss from live repo: copies into a private frozen cache (keeping main writable) and hardlinks wt1 from cache.
 	wt1 := filepath.Join(checkoutsDir, "wt-node-1")
 	runGitTest(t, repo, "worktree", "add", "-b", "feat/node-1", wt1)
-	n.CopyLocalFiles(t.Context(), repo, wt1)
+	n.copyLocalFiles(t.Context(), repo, wt1)
 
 	commonDir, _, err := ResolveWorktreeGitInfo(t.Context(), repo)
 	if err != nil {
@@ -159,7 +159,7 @@ func TestWorktreeNodeCacheExt4HardlinkRoSymlinkSafetyAndRollback(t *testing.T) {
 	// Second worktree hits warm cache directly and shares exact same inode.
 	wt2 := filepath.Join(checkoutsDir, "wt-node-2")
 	runGitTest(t, repo, "worktree", "add", "-b", "feat/node-2", wt2)
-	n.CopyLocalFiles(t.Context(), repo, wt2)
+	n.copyLocalFiles(t.Context(), repo, wt2)
 	wi2, err := os.Stat(filepath.Join(wt2, "web", "node_modules", "vitest", "index.js"))
 	if err != nil || !os.SameFile(ci, wi2) {
 		t.Fatalf("expected wt2 to hardlink shared cache inode, err=%v", err)

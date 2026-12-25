@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "kinds": [
+    {"kind": "pdf", "color": "red", "extensions": ["pdf"]},
+    {"kind": "document", "color": "indigo", "extensions": ["md", "markdown", "mdx", "mkd", "txt", "rst", "log", "rtf", "doc", "docx", "docm", "dot", "dotx", "odt", "pages", "wps", "wpd"]},
+    {"kind": "slides", "color": "orange", "extensions": ["ppt", "pptx", "pptm", "pps", "ppsx", "potx", "odp"]},
+    {"kind": "sheet", "color": "green", "extensions": ["csv", "tsv", "tab", "xlsx", "xlsm", "xlsb", "xls", "ods", "numbers"]},
+    {"kind": "image", "color": "teal", "extensions": ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "svg", "bmp", "tif", "tiff", "ico"]},
+    {"kind": "video", "color": "purple", "extensions": ["mp4", "mov", "m4v", "webm", "mkv", "avi", "ogv", "wmv", "mpg", "mpeg"]},
+    {"kind": "audio", "color": "pink", "extensions": ["mp3", "wav", "flac", "m4a", "m4b", "aac", "ogg", "oga", "opus", "caf", "aiff", "aif", "amr"]},
+    {"kind": "archive", "color": null, "extensions": ["zip", "gz", "tgz", "tar", "bz2", "tbz2", "tbz", "xz", "txz", "zst", "tzst", "7z", "rar", "jar", "whl", "dmg", "pkg", "msi", "iso", "deb", "rpm", "apk", "ipa"]},
+    {"kind": "font", "color": null, "extensions": ["woff", "woff2", "ttf", "otf"]},
+    {"kind": "webPage", "color": null, "extensions": ["html", "htm", "xhtml"]},
+    {"kind": "script", "color": null, "extensions": ["sh", "bash", "zsh", "fish", "ksh"]},
+    {"kind": "data", "color": null, "extensions": ["json", "jsonl", "jsonc", "json5", "ndjson", "geojson", "webmanifest", "yml", "yaml", "toml", "plist", "xml", "ini", "cfg", "conf", "properties", "env", "lock"]},
+    {"kind": "database", "color": null, "extensions": ["sql", "sqlite", "sqlite3", "db"]},
+    {"kind": "code", "color": null, "extensions": ["swift", "go", "js", "mjs", "cjs", "jsx", "ts", "tsx", "mts", "cts", "rs", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", "m", "mm", "java", "kt", "kts", "scala", "sc", "groovy", "gradle", "cs", "dart", "php", "css", "scss", "less", "sass", "proto", "py", "pyi", "rb", "dockerfile", "mk", "cmake", "tf", "tfvars", "hcl", "r", "pl", "pm", "ex", "exs", "lua", "hs", "graphql", "gql", "vue", "svelte", "storyboard", "xib", "xcscheme", "diff", "patch", "ipynb", "astro", "zig", "nim", "clj", "erl", "fs", "vb", "jl", "asm", "bat", "cmd", "ps1", "mod", "sol", "nix", "csproj", "sln", "xcconfig", "pbxproj"]}
+  ],
+  "other": ["", "Makefile", ".gitignore", "book.epub", "invite.ics", "server.key", "setup.exe", "core.wasm", "Dr. Smith notes", "app.log.1"]
+}

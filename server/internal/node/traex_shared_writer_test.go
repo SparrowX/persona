@@ -75,69 +75,6 @@ func hcTraexTerminal(addr, app, state string, fgPid int, argv []string, cwd, spa
 	return t
 }
 
-func TestTraexResumedIDFromArgsAndAppServerDetection(t *testing.T) {
-	const id = threadMain
-	managed := func(name string) bool { return filepath.Base(name) == "my-trae" }
-
-	resumeCases := []struct {
-		name            string
-		argv            []string
-		allowAnyProgram bool
-		want            string
-	}{
-		{"traex resume", []string{"traex", "resume", id}, false, id},
-		{"traecli resume", []string{"/usr/local/bin/traecli", "resume", id}, false, id},
-		{"trae-cli flags before resume", []string{"trae-cli", "--profile", "dev", "-C", "/work/app", "resume", id}, false, id},
-		{"flags after resume", []string{"traecli", "resume", "--full-auto", "--model", "gpt-5", id}, false, id},
-		{"double dash before id", []string{"traecli", "resume", "--", id}, false, id},
-		{"resume flag value", []string{"traecli", "--resume", id}, false, id},
-		{"resume flag equals", []string{"traecli", "--resume=" + id}, false, id},
-		{"resume subcommand session-id", []string{"traecli", "resume", "--session-id", id}, false, id},
-		{"resume subcommand thread-id equals", []string{"traecli", "resume", "--thread-id=" + id}, false, id},
-		{"node script wrapper", []string{"node", "--no-warnings", "/opt/traecli/bin/traecli.js", "resume", id}, false, id},
-		{"env wrapper", []string{"env", "TRAE_HOME=/tmp/x", "traecli", "resume", id}, false, id},
-		{"managed launcher", []string{"/opt/bin/my-trae", "resume", id}, false, id},
-		{"custom launcher allowed on host traex pane", []string{"tx", "resume", id}, true, id},
-		{"custom launcher rejected on unknown pane", []string{"tx", "resume", id}, false, ""},
-		{"claude rejected on unknown pane", []string{"claude", "--resume", id}, false, ""},
-		{"codex rejected on unknown pane", []string{"codex", "resume", id}, false, ""},
-		{"shell always rejected", []string{"-zsh", "resume", id}, true, ""},
-		{"uuid in prompt ignored", []string{"traecli", "inspect " + id}, false, ""},
-		{"exec subcommand ignored", []string{"traecli", "exec", "resume", id}, false, ""},
-		{"resume last ignored", []string{"traecli", "resume", "--last"}, false, ""},
-		{"app-server ignored", []string{"traecli", "app-server", "--listen", "unix:///tmp/trae.sock"}, false, ""},
-		{"invalid id ignored", []string{"traecli", "resume", "not-a-valid-uuid"}, false, ""},
-	}
-	for _, tc := range resumeCases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := traexResumedIDFromArgs(tc.argv, tc.allowAnyProgram, managed); got != tc.want {
-				t.Fatalf("traexResumedIDFromArgs(%q, %v) = %q, want %q", tc.argv, tc.allowAnyProgram, got, tc.want)
-			}
-		})
-	}
-
-	serverCases := []struct {
-		name string
-		argv []string
-		want bool
-	}{
-		{"traecli app-server", []string{"traecli", "app-server", "--listen", "unix:///tmp/trae.sock"}, true},
-		{"traex with config flag", []string{"/opt/bin/traex", "-c", "model=x", "app-server"}, true},
-		{"node app-server", []string{"node", "/opt/traecli/cli.js", "app-server", "--stdio"}, true},
-		{"dedicated app-server binary", []string{"/opt/bin/trae-app-server", "--stdio"}, true},
-		{"resume client", []string{"traecli", "resume", id}, false},
-		{"prompt mentioning app-server", []string{"traecli", "fix app-server startup"}, false},
-		{"positional after double dash", []string{"traecli", "--", "app-server"}, false},
-	}
-	for _, tc := range serverCases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := traexAppServerArgs(tc.argv); got != tc.want {
-				t.Fatalf("traexAppServerArgs(%q) = %v, want %v", tc.argv, got, tc.want)
-			}
-		})
-	}
-}
-
 // Two concurrent TRAE CLI conversations in the same project share one app-server writer whose environment
 // still carries Terminal 1's pane identity. Both Herdr terminals must retain their own distinct conversation
 // identities, native Working/Done lifecycle states, and matched completion metadata, while a third daemon-only
@@ -414,7 +351,7 @@ func TestTraexForegroundResumedPreferredOverSharedWriterAndStaleHost(t *testing.
 		AgentStatus:  proto.StatusDone,
 		AgentSession: &host.AgentSession{Source: "herdr:trae", Agent: traexAgent, Kind: "id", Value: threadOld},
 	}}
-	if added := n.traexAgents(context.Background(), panes, agents); len(added) != 0 {
+	if added := n.traexSnapshotAgents(context.Background(), panes, agents); len(added) != 0 {
 		t.Fatalf("unexpected extra agent row: %+v", added)
 	}
 	if agents[0].SessionID() != threadMain || agents[0].AgentStatus != proto.StatusDone {
@@ -574,18 +511,6 @@ func TestTraexPreservesNativeHerdrLifecycle(t *testing.T) {
 	}
 	if m[threadNew].Status != proto.StatusDone {
 		t.Fatalf("native Done was clobbered: %+v", m[threadNew])
-	}
-	// Synthetic custom:persona idle report still falls back to title/screen status.
-	if got := traexNativeStatus(host.Agent{
-		PaneID:       "w1:p3",
-		AgentStatus:  proto.StatusIdle,
-		AgentSession: &host.AgentSession{Source: resumeSource, Agent: traexAgent, Kind: "id", Value: threadMain},
-	}); got != "" {
-		t.Fatalf("synthetic custom:persona idle should fall back, got %q", got)
-	}
-	// Native herdr-core idle is preserved.
-	if got := traexNativeStatus(host.Agent{PaneID: "herdr-core:t3", AgentStatus: proto.StatusIdle}); got != proto.StatusIdle {
-		t.Fatalf("native herdr-core idle = %q, want %q", got, proto.StatusIdle)
 	}
 }
 

@@ -1,7 +1,9 @@
 {
   "delete_confirm": "删除对话",
+  "end_direction_and_delete_confirm": "结束方向并删除",
   "delete_title": "删除「{title}」？",
   "delete_body": "将永久删除该对话及消息，无法撤销。关联任务、Agent、已保存知识和本地记录文件不受影响。",
+  "active_direction_notice": "该对话是当前活跃方向，确认删除会同时结束方向。进行中的任务会尝试交回主对话跟进，不会被关闭或删除。",
   "dashboards_loading": "正在统计仪表盘数量…",
   "dashboards_unavailable": "暂时无法读取仪表盘数量。此对话中已保存的仪表盘会移入「最近移除」，草稿无法恢复。",
   "dashboards_removed": "将移除 {count} 个仪表盘（含草稿）。已保存的仪表盘会移入「最近移除」。",

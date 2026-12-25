@@ -618,6 +618,9 @@ func DialogHead(plain string) string {
 	if d := ParseDialog(plain); d != nil && d.Question != "" && (len(d.Steps) > 0 || d.Header != "" || d.Multi || d.Review) {
 		return d.Question
 	}
+	if q := ReadCodex(plain).Question; q != nil && q.Question != "" {
+		return q.Question
+	}
 	lines := strings.Split(strings.ReplaceAll(plain, "\r", ""), "\n")
 	for _, l := range lines[dialogTop(lines):] {
 		if t := strings.TrimSpace(l); t != "" && !isRule(l) && !pickerEdge(l) {

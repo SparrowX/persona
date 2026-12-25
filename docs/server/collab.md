@@ -26,6 +26,58 @@ freezes the org / OKR graph.
    goes to the Agent that can do it", and the graph remains a record people may keep, not a router. Unfreezing it needs
    its own issue and design.
 
+## Time limits
+
+A run has a wall-clock limit (`max_wall_clock_ms`, five minutes by default) and a member may hold one turn for at most
+ten minutes. Both count the Agents' time, not the owner's: while a turn waits for the owner to approve its send, the
+run's deadline and the turn's expiry move out by exactly the time the owner takes (`owner_wait.go`). So does the run's
+deadline between rounds, while a roundtable waits for the owner to choose what comes next. The approval card
+itself expires after fifteen minutes, which stops the run with `timeout_guardrail` so an unanswered card cannot hold a
+group. A transport asks through the optional `TurnApprover`; one without it is timed as a whole.
+
+## After a takeover
+
+A takeover, pause or end revokes the turn at once: nothing more is sent, and the next member is not asked. If the
+member already had the message, the turn's dispatcher goes on listening for two minutes (`LateReplyWindow`). An answer
+in that time, the chair's included, is filed as returned after takeover and never advances the run. The A2A worker may
+observe such a task (`GroupTurns.Listening`) but never send for it (`GroupTurns.Live`). Turning collaboration off or
+stopping the manager ends the wait. The member's own session is not interrupted.
+
+## Between roundtable rounds
+
+When every speaker of a round has answered, the roundtable waits for the owner (`next_round.go`):
+
+- **Another round** (`POST …/runs/{run}/next-round`, optional `order`) is the owner's decision alone.
+- **The chair's suggestion** (`POST …/runs/{run}/advice`) is an approved chair turn whose answer is posted as an
+  ordinary message. It decides nothing, and names in it wake nobody. A suggestion that fails leaves the roundtable
+  waiting; a restart while it is under way ends the run, as for any other turn.
+- **The summary** (`POST …/runs/{run}/summary`) closes the roundtable.
+
+`max_rounds` (3) and `max_no_evidence_rounds` (2) hold for the owner too. A refused round changes nothing, so the summary
+stays possible. Evidence is a member's evidence reference or an evidence note on a message of the current round; members'
+answers carry no references yet, so in practice the owner's evidence note is what allows a third round. A run that is
+out of time or budget offers no round either. The group's detail reports
+`next_round` (`available`, and the `limit` in the way), and clients only show it.
+
+On the Web, Another round and the chair's suggestion are Interface layout entries
+(`core/messages.collaboration-next-round`, `core/messages.collaboration-chair-advice`) that start hidden; the owner turns
+them on. The summary is always there.
+
+## What a result links to
+
+A roundtable's resolution may link to todos and to one decision card (`links.go`). Only the owner links
+(`PUT …/runs/{run}/links`, which replaces the links). The chair may propose: lines `Link todo: <id>` or `Link card: <id>`
+at the end of its summary become `proposed_todo_ids` and `proposed_card_ref`, and are taken off the text. A proposal
+links nothing.
+
+Before saving, the manager checks each new target: a todo through the assistant, a decision card in its own interaction
+records, where only a question that is not private, and is answered or still open and in time, counts. A target that cannot be
+looked up is not linked. The records are that manager's own: with several managers on a hub, the Web offers only the
+to-dos and cards of the manager the group's requests go to (the hub's default), whichever assistant is picked. Links are
+references: they change neither the run nor the todo or card, and nobody is told.
+
+On the Web this is the Interface layout entry `core/messages.collaboration-result-links`, which also starts hidden.
+
 ## The review panel
 
 `Engine.RunReviewPanel(ctx, collabwire.ReviewPanelRequest)` asks two or three heterogeneous reviewers to judge the

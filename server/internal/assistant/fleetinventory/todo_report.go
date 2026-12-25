@@ -77,6 +77,16 @@ func LinkedAt(at iter.Seq[time.Time], made time.Time) time.Time {
 	return latest
 }
 
+// DispatchedSource reports whether a TodoAgent source string indicates a conversation/task-dispatched launch rather
+// than a standalone manually opened session linked to a todo later.
+func DispatchedSource(source string) bool {
+	switch source {
+	case "assistant_start", "spawned", "leader", "worker", "review", "dispatched", "role-stage", "role-seat":
+		return true
+	}
+	return false
+}
+
 // BySession are sessions by computer and id, nil for none.
 func BySession(sessions []proto.Session) map[[2]string]proto.Session {
 	if len(sessions) == 0 {

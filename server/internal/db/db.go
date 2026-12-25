@@ -845,7 +845,8 @@ BEGIN
 	FOR t IN SELECT c.oid AS relid, g.tgname FROM pg_trigger g
 		JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = current_schema() AND NOT g.tgisinternal
-		  AND (g.tgname = 'health_authority_no_truncate' OR g.tgname LIKE 'health_authority_%_truncate_guard')
+		  AND (g.tgname = 'health_authority_no_truncate' OR g.tgname LIKE 'health_authority_%_truncate_guard'
+			OR g.tgname LIKE 'health_%_authority_truncate_guard')
 	LOOP
 		EXECUTE format('ALTER TABLE %s DISABLE TRIGGER %I', t.relid::regclass, t.tgname);
 	END LOOP;

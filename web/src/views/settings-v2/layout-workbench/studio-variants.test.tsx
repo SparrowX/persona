@@ -639,4 +639,116 @@ describe("Phase 12-8C: End-to-end Studio controls, optimistic preview, rollback 
     ).toBe("summary");
     expect(host.querySelector('[data-testid="uil-conflict-banner"]')?.textContent).toContain("refreshed");
   });
+
+  it("syncs PreviewSidebar top segmented switcher with WorkbenchInspector and surfaces three-column-only hints in single-column mode", async () => {
+    const CONV_REGION = uIPlacementRegionID("core/navigation.sidebar-conversations");
+    let currentSnap: client.PublicPlacements = {
+      ...makePhase128Snapshot(),
+      layout: {
+        ...makePhase128Snapshot().layout,
+        baseline: [
+          ...makePhase128Snapshot().layout.baseline,
+          {
+            scope: REGULAR_SCOPE,
+            region_id: CONV_REGION,
+            variant: uIPlacementVariantID("default"),
+            entries: [
+              webEntry("core/navigation.conversation-display", "pinned"),
+              webEntry("core/navigation.conversation-create", "pinned"),
+              webEntry("core/navigation.conversation-recent-section", "pinned"),
+            ],
+          },
+        ],
+      },
+      recommendation: {
+        ...makePhase128Snapshot().recommendation,
+        baseline: [
+          ...makePhase128Snapshot().recommendation.baseline,
+          {
+            scope: REGULAR_SCOPE,
+            region_id: CONV_REGION,
+            variant: uIPlacementVariantID("default"),
+            entries: [
+              webEntry("core/navigation.conversation-display", "pinned"),
+              webEntry("core/navigation.conversation-create", "pinned"),
+              webEntry("core/navigation.conversation-recent-section", "pinned"),
+            ],
+          },
+        ],
+        variant_choices: [
+          {
+            scope: REGULAR_SCOPE,
+            region_id: CONV_REGION,
+            variants: [
+              uIPlacementVariantID("default"),
+              uIPlacementVariantID("compact"),
+              uIPlacementVariantID("three-column"),
+            ],
+          },
+        ],
+      },
+    };
+    vi.spyOn(client, "usePublicUIPlacements").mockImplementation(() => currentSnap);
+    const patchSpy = vi.spyOn(client, "patchPublicUIPlacements").mockImplementation(async ({ operations }) => {
+      const next = applyOptimisticPlacementEdits(currentSnap, REGULAR_SCOPE, operations);
+      currentSnap = {
+        ...next,
+        layout: { ...next.layout, revision: uIPlacementRevision(`rev-conv-${patchSpy.mock.calls.length + 1}`) },
+      };
+      return { status: "saved", revision: currentSnap.layout.revision };
+    });
+
+    await act(async () => {
+      root.render(<InterfaceLayoutPage />);
+    });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    await flush(3);
+
+    // 1. Default single-column: top segmented switcher shows Standard active and preview is single-column.
+    const switcher = () => host.querySelector<HTMLElement>('[data-testid="uil-sidebar-variant-switcher"]')!;
+    expect(switcher().getAttribute("data-active-variant")).toBe("default");
+    expect(switcher().querySelector('[data-preview-conv-variant-btn="default"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-preview-three-column-tabs="true"]')).toBeNull();
+
+    // 2. Open Fullscreen Inspector on sidebar-conversations: single-column mode shows clear three-column-only notice.
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-fullscreen-toggle"]')!.click();
+    });
+    await flush(3);
+    const convZone = document.body.querySelector<HTMLElement>('[data-uil-slot="core/navigation.sidebar-conversations"]')!;
+    await act(async () => convZone.click());
+    await flush(3);
+
+    const inspector = () => document.body.querySelector<HTMLElement>('[data-testid="uil-control-deck"]')!;
+    expect(inspector().querySelector('[data-variant-card="default"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(inspector().querySelector('[data-three-column-only="true"]')).not.toBeNull();
+    expect(inspector().querySelector('[data-three-column-only-badge="true"]')).not.toBeNull();
+    expect(inspector().querySelector('[data-three-column-only-note="true"]')).not.toBeNull();
+
+    // 3. Click Three-tab in PreviewSidebar top switcher -> writes set_variant, updates preview & Inspector bidirectionally, clears single-column notice.
+    const fsSwitcher = () => document.body.querySelector<HTMLElement>('[data-testid="uil-sidebar-variant-switcher"]')!;
+    await act(async () => {
+      fsSwitcher().querySelector<HTMLButtonElement>('[data-preview-conv-variant-btn="three-column"]')!.click();
+    });
+    await flush(4);
+    expect(patchSpy.mock.calls.at(-1)![0].operations).toEqual([
+      { op: "set_variant", target: { region_id: CONV_REGION }, variant: "three-column" },
+    ]);
+    expect(fsSwitcher().getAttribute("data-active-variant")).toBe("three-column");
+    expect(inspector().querySelector('[data-variant-card="three-column"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.body.querySelector('[data-conv-variant="three-column"] [data-preview-three-column-tabs="true"]')).not.toBeNull();
+    expect(inspector().querySelector('[data-three-column-only="true"]')).toBeNull();
+
+    // 4. Switch to Compact from Inspector -> PreviewSidebar top switcher and preview update in sync and single-column notice returns.
+    await act(async () => {
+      inspector().querySelector<HTMLButtonElement>('[data-variant-card="compact"]')!.click();
+    });
+    await flush(4);
+    expect(fsSwitcher().getAttribute("data-active-variant")).toBe("compact");
+    expect(fsSwitcher().querySelector('[data-preview-conv-variant-btn="compact"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.body.querySelector('[data-conv-variant="compact"]')).not.toBeNull();
+    expect(inspector().querySelector('[data-three-column-only="true"]')).not.toBeNull();
+  }, 15_000);
 });

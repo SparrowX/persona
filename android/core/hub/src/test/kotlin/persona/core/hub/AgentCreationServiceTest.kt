@@ -334,4 +334,29 @@ class AgentCreationServiceTest {
             assertEquals(1, server.requestCount)
         }
     }
+
+    @Test fun resumeAllowsBlankCwdAndSurfacesDefiniteHubRefusal() = runBlocking {
+        MockWebServer().use { server ->
+            val service = HttpAgentCreationService("hub/pairing", server.url("/").toString(), "test-token", OkHttpClient())
+            server.enqueue(MockResponse().setBody("""{"session":{"machine_id":"machine","session_id":"stopped-1","status":"idle"}}"""))
+            val created = service.start(
+                AgentStartRequest("machine", "", "", resumeSessionId = "stopped-1"),
+                "00000000-0000-4000-8000-000000000010",
+            )
+            assertTrue(created is AgentStartResult.Created)
+            assertEquals("stopped-1", (created as AgentStartResult.Created).session.sessionId)
+            val body = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertEquals("stopped-1", body["resume_session_id"]?.jsonPrimitive?.content)
+
+            // Definite refusal before op recording (404 on /ops/{id}) preserves the server error as Rejected.
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":"Confirm this computer before resuming.","code":"machine_pending"}"""))
+            server.enqueue(MockResponse().setResponseCode(404).setBody("{}"))
+            val rejected = service.start(
+                AgentStartRequest("machine", "/code", "claude", resumeSessionId = "stopped-1"),
+                "00000000-0000-4000-8000-000000000011",
+            )
+            assertTrue(rejected is AgentStartResult.Rejected)
+            assertEquals("Confirm this computer before resuming.", (rejected as AgentStartResult.Rejected).message.shown)
+        }
+    }
 }

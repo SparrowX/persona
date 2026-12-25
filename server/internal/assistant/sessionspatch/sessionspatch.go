@@ -65,7 +65,7 @@ func (h *History) Prepare(msg assistantwire.FleetSessions, patches bool) (string
 		return "", nil
 	}
 	event := assistantwire.EventFleetSessions
-	if patches && b != nil {
+	if patches && !msg.Incomplete && b != nil {
 		var patch []byte
 		told.patch, patch = patchFleetSessions(msg, b, last.patch, told.named != last.named)
 		if patch != nil {

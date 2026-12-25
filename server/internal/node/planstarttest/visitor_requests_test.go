@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -38,7 +39,7 @@ const (
 )
 
 type procOrder struct {
-	Do   string `json:"do"` // ask, start, orphan, dial
+	Do   string `json:"do"` // ask, start, orphan, detach, dial
 	Name string `json:"name,omitempty"`
 	Sock string `json:"sock,omitempty"`
 	Line string `json:"line,omitempty"`
@@ -67,11 +68,12 @@ func runTestProcess(ctl string) int {
 		switch o.Do {
 		case "ask":
 			answer = askNode(o.Sock, o.Line)
-		case "start", "orphan":
+		case "start", "orphan", "detach":
 			cmd := exec.Command(os.Args[0])
 			cmd.Env = append(os.Environ(), procNameEnv+"="+o.Name, procParentEnv+"=")
-			if o.Do == "orphan" { // a shell starts it in the background and ends
-				cmd = exec.Command("/bin/sh", "-c", procParentEnv+`=$$ "$0" &`, os.Args[0])
+			if o.Do != "start" { // a shell starts it in the background and ends
+				own := map[string]string{"detach": "setsid "}[o.Do]
+				cmd = exec.Command("/bin/sh", "-c", procParentEnv+`=$$ `+own+`"$0" &`, os.Args[0])
 				cmd.Env = append(os.Environ(), procNameEnv+"="+o.Name)
 			}
 			if err := cmd.Start(); err != nil {
@@ -128,6 +130,7 @@ type testProc struct {
 	pid   int
 	conn  net.Conn
 	in    *bufio.Reader
+	ended bool
 }
 
 func newTestProcs(t *testing.T) *testProcs {
@@ -240,6 +243,13 @@ func (p *testProc) child(name string) *testProc {
 func (p *testProc) orphan(name string) *testProc {
 	p.procs.t.Helper()
 	p.order(procOrder{Do: "orphan", Name: name})
+	return p.procs.wait(name)
+}
+
+// detached is orphan with a session (setsid) of its own.
+func (p *testProc) detached(name string) *testProc {
+	p.procs.t.Helper()
+	p.order(procOrder{Do: "detach", Name: name})
 	return p.procs.wait(name)
 }
 
@@ -384,6 +394,7 @@ func (w *toolHub) runs(rt *rpc.Peer, status string, at time.Time, ids ...string)
 	if err := rt.Notify("runtime.sessions", map[string]any{"sessions": rows}); err != nil {
 		t.Fatal(err)
 	}
+	_ = rt.Call(t.Context(), "test.taken", nil, nil) // refused, after the node has taken the list
 	waitUntil(t, "the node lists the sessions", func() bool {
 		raw, err := w.h.call("sessions.list", map[string]any{})
 		var list struct {
@@ -844,6 +855,7 @@ func TestARuntimeThatListsTheVisitorsSessionItIsInIsBoundToIt(t *testing.T) {
 		{"in Claude Code", claude, "inner", "other"},
 		{"in Claude Code, as Pi", claude, "pi-5151", "pi"},
 		{"in a terminal's Pi", piVisitor, "inner", "other"},
+		{"in a terminal's Pi, of no agent", piVisitor, "inner", ""},
 		{"in the place of a terminal's Pi", piVisitor, "pi-4242", "other"},
 		{"in the place of a terminal's Pi, as Pi", piVisitor, "pi-4242", "pi"},
 		{"in pi-web", piVisitor, "inner", "other"},
@@ -888,5 +900,176 @@ func TestARuntimeThatListsTheVisitorsSessionItIsInIsBoundToIt(t *testing.T) {
 				t.Errorf("another command of the visitor's asked as %q, want %s", as, want)
 			}
 		})
+	}
+}
+
+// Where a visitor's session runs is known from the moment a runtime lists it, also while no hub is connected, and stays
+// known when a command of the session's connects a runtime in the place of the session's own Pi: one that had listed the
+// session, or one that had listed nothing yet. The owner's runtimes keep their tools, naming no session too.
+func TestAVisitorsProcessIsKnownAsItsSessionIsListed(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		listed bool
+		agent  string
+	}{{"listed", true, "other"}, {"listed, then as Pi", true, "pi"}, {"listed nothing yet", false, "other"}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := watchTools(newVisitorNodeHarnessOn(t, realHome(t), map[string]json.RawMessage{
+				piOwners: json.RawMessage(`{"launcher":"pi"}`), piVisitor: json.RawMessage(`{"visitor":true,"launcher":"pi"}`)}, true))
+			procs := newTestProcs(t)
+			parent, own := procs.start("parent"), procs.start("owners-pi")
+			w.h.disconnect()
+			rt, _ := w.piRuntime(parent, "pi-4242")
+			list := func(rt *rpc.Peer, ids ...string) {
+				t.Helper()
+				var rows []any
+				for _, id := range ids {
+					rows = append(rows, map[string]any{"session_id": id, "cwd": w.h.cwd, "agent": "pi", "status": "working"})
+				}
+				if err := rt.Notify("runtime.sessions", map[string]any{"sessions": rows}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.listed {
+				list(rt, piVisitor)
+			}
+			sibling := parent.child("shell").child("sibling")
+			inner, _ := w.runtimeOf(parent.child("inner"), "pi-4242", c.agent)
+			list(inner, piVisitor, piMadeUp)
+			owners, _ := w.piRuntime(own, "pi-4343")
+			list(owners, piOwners)
+			w.h.connect()
+			w = watchTools(w.h) // on the new connection
+			waitUntil(t, "the node lists the sessions", func() bool {
+				raw, _ := w.h.call("sessions.list", map[string]any{})
+				return strings.Contains(string(raw), piMadeUp) && strings.Contains(string(raw), piOwners)
+			})
+			if as := w.calls(sibling, "", piOwners); !all(as, piVisitor) {
+				t.Errorf("a command of the visitor's asked as %q", as)
+			}
+			for _, session := range []string{"", piMadeUp, piOwners} {
+				if res := callFrom(t, inner, session); !res.IsError {
+					t.Errorf("the runtime inside, for %q: %+v", session, res)
+				}
+			}
+			for _, session := range []string{"", piOwners} {
+				if res := callFrom(t, owners, session); res.IsError {
+					t.Errorf("the owner's Pi, for %q: %+v", session, res)
+				}
+			}
+			if as := w.calls(own.child("owners-command"), "", piOwners); slices.Contains(as, "refused") || slices.Contains(as, piVisitor) {
+				t.Errorf("a command of the owner's Pi asked as %q", as)
+			}
+		})
+	}
+}
+
+// A runtime that lists a visitor's session as not running says nothing of where else it runs: its commands stay its own, in
+// a Pi that has yet to come back after the node started again and in Claude Code. Once the session has really ended, the
+// owner's requests are theirs, whatever still lists it as not running.
+func TestAVisitorsSessionListedElsewhereAsNotRunning(t *testing.T) {
+	const claude = "9e1a2b3c-4d5e-4f6a-8b9c-0d1e2f3a4b5c"
+	notRunning := func(rt *rpc.Peer, id string) {
+		t.Helper()
+		if err := rt.Notify("runtime.sessions", map[string]any{"sessions": []any{map[string]any{"session_id": id, "agent": "pi", "status": proto.StatusOffline}}}); err != nil {
+			t.Fatal(err)
+		}
+		_ = rt.Call(t.Context(), "test.taken", nil, nil) // refused, after the node has taken the list
+	}
+	check := func(w *toolHub, p *testProc, session, when string) {
+		t.Helper()
+		if as := w.calls(p, "", piOwners); !all(as, session) {
+			t.Errorf("%s: asked as %q, want %q", when, as, session)
+		}
+	}
+	t.Run("Pi, after the node started again", func(t *testing.T) {
+		procs := newTestProcs(t)
+		pi, terminal := procs.start("pi"), procs.start("terminal")
+		command := pi.child("command")
+		w := watchTools(newVisitorNodeHarnessOn(t, realHome(t), map[string]json.RawMessage{piOwners: json.RawMessage(`{"launcher":"pi"}`)}, true))
+		w.h.disconnect() // the node has yet to read its records when the other lists its sessions
+		web, _ := w.piRuntime(procs.start("pi-web"), "pi-web")
+		notRunning(web, piVisitor)
+		w.h.mu.Lock()
+		w.h.savedStates[piVisitor] = json.RawMessage(fmt.Sprintf(`{"visitor":true,"launcher":"pi","visitor_process":"%d true %s"}`, pi.pid, procinfo.StartMark(pi.pid)))
+		w.h.mu.Unlock()
+		w.h.connect()
+		w = watchTools(w.h)
+		check(w, command, piVisitor, "while its Pi is not back")
+		if st := string(w.h.state(piVisitor)); !strings.Contains(st, `"visitor_process":"`+strconv.Itoa(pi.pid)) {
+			t.Errorf("the process kept for it is gone: %s", st)
+		}
+		rt, _ := w.piRuntime(pi, "pi-4242")
+		w.runs(rt, proto.StatusWorking, time.Now(), piVisitor)
+		check(w, command, piVisitor, "once its Pi is back")
+		w.runs(rt, proto.StatusWorking, time.Now(), piOwners)
+		if as := w.calls(command, piOwners); !all(as, piOwners) {
+			t.Errorf("once its Pi runs the owner's session: asked as %q", as)
+		}
+		if as := w.calls(terminal, ""); !all(as, "") {
+			t.Errorf("the owner's terminal asked as %q", as)
+		}
+	})
+	t.Run("Claude Code", func(t *testing.T) {
+		home, procs := realHome(t), newTestProcs(t)
+		w := watchTools(newVisitorNodeHarness(t, home, map[string]json.RawMessage{piOwners: json.RawMessage(`{"launcher":"pi"}`), claude: json.RawMessage(`{"visitor":true,"launcher":"claude"}`)}))
+		terminal := procs.start("terminal")
+		visitors := terminal.child("visitors-claude")
+		visitors.asClaude(home, claude)
+		inside, _ := w.runtimeOf(visitors.child("runtime"), "other", "other")
+		notRunning(inside, claude)
+		check(w, visitors.child("command"), claude, "beside a runtime that lists it as not running")
+		if res := callFrom(t, inside, ""); !res.IsError {
+			t.Errorf("that runtime itself: %+v", res)
+		}
+		if as := w.calls(terminal, ""); !all(as, "") {
+			t.Errorf("the owner's terminal beside it asked as %q", as)
+		}
+		notRunning(inside, piMadeUp)
+		web, _ := w.runtimeOf(procs.start("web"), "web", "other")
+		notRunning(web, claude)
+		if err := syscall.Kill(visitors.pid, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, "Claude Code has ended", func() bool { return procinfo.StartMark(visitors.pid) == "" })
+		for _, p := range []*testProc{terminal, terminal.child("later")} {
+			if as := w.calls(p, ""); !all(as, "") {
+				t.Errorf("once the session has ended, the owner's %s asked as %q", p.name, as)
+			}
+			w.checkLocal(p, false, "once the session has ended")
+		}
+		if res := callFrom(t, web, ""); res.IsError {
+			t.Errorf("once the session has ended, the runtime that lists it as not running: %+v", res)
+		}
+	})
+}
+
+// A Pi that does not name its agent is told by its runtime's id. While it runs the visitor's session alone, a command there
+// that names no session is that session's. Beside a session of the owner's nothing tells whose it is, and it gets no tools;
+// once Pi runs only the owner's, its commands are the owner's.
+func TestAPiThatNamesNoAgentIsAPi(t *testing.T) {
+	home := realHome(t)
+	states := map[string]json.RawMessage{piOwners: json.RawMessage(`{"launcher":"pi"}`), piVisitor: json.RawMessage(`{"visitor":true,"launcher":"pi"}`)}
+	w, procs := watchTools(newVisitorNodeHarness(t, home, states)), newTestProcs(t)
+	pi, terminal := procs.start("pi"), procs.start("terminal")
+	rt, _ := w.runtimeOf(pi, "pi", "")
+	command := pi.child("command")
+	for _, c := range []struct {
+		runs []string
+		as   string // what a command naming none, or the owner's session, is asked as
+	}{{[]string{piOwners}, ""}, {[]string{piVisitor}, piVisitor}, {[]string{piVisitor, piOwners}, "refused"}, {[]string{piOwners}, ""}} {
+		w.runs(rt, proto.StatusIdle, time.Now(), c.runs...)
+		none, owners := c.as, c.as
+		if c.as == "" { // the owner's: as it is named
+			owners = piOwners
+		}
+		if as := w.calls(command, ""); !all(as, none) {
+			t.Errorf("while Pi runs %q, a command naming no session asked as %q, want %q", c.runs, as, none)
+		}
+		if as := w.calls(command, piOwners); !all(as, owners) {
+			t.Errorf("while Pi runs %q, a command naming the owner's asked as %q, want %q", c.runs, as, owners)
+		}
+		if as := w.calls(terminal, piOwners); !all(as, piOwners) {
+			t.Errorf("while Pi runs %q, the owner's terminal asked as %q", c.runs, as)
+		}
 	}
 }

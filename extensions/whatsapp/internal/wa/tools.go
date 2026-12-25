@@ -125,12 +125,16 @@ func parseToolArgs(args json.RawMessage) (toolArgs, error) {
 	return a, nil
 }
 
-// Tools returns the read-only MCP tools (including on-demand local history backfill).
+// Tools returns the read-only MCP tools plus the /agent reply tool when /agent is enabled.
 func (c *Conn) Tools() []proto.Tool {
-	out := make([]proto.Tool, 0, len(spec.ReadTools))
+	out := make([]proto.Tool, 0, len(spec.ReadTools)+1)
 	for _, name := range spec.ReadTools {
 		t := prompts.Tool(name)
 		out = append(out, proto.Tool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema})
+	}
+	if c.cfg.Agent {
+		reply := prompts.Tool(spec.AgentReplyTool)
+		out = append(out, proto.Tool{Name: reply.Name, Description: reply.Description, InputSchema: reply.InputSchema})
 	}
 	return out
 }
@@ -291,8 +295,14 @@ func jsonOf(v any) (string, error) {
 	return string(b), err
 }
 
-// Call executes one of the read-only MCP tools.
+// Call executes one of the connector's MCP tools (read-only tools or whatsapp_agent_reply).
 func (c *Conn) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	if name == spec.AgentReplyTool {
+		if c.agent == nil {
+			return "", errors.New("/agent is off")
+		}
+		return c.agent.toolAgentReply(ctx, args)
+	}
 	if c.store == nil {
 		return "", errNotConnected
 	}

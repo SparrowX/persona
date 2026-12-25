@@ -27,9 +27,6 @@ func PasteGap(text string) time.Duration {
 // KeyBytes is the key encoding Orca expects; it lives with the host protocol.
 func KeyBytes(key string) (string, bool) { return orcahost.KeyBytes(key) }
 
-// Parent is the worktree parent id for a child worktree.
-func Parent(id, parent string) string { return orcahost.Parent(id, parent) }
-
 // SpaceLabel names a worktree space from its branch and path.
 func SpaceLabel(branch, path string) string { return orcahost.SpaceLabel(branch, path) }
 

@@ -114,6 +114,9 @@ func (c *Component) ProbeTarget(ctx context.Context, in ProbeInput) (probeTarget
 			return t, i18n.Err("assistant-models_probe.err_no_provider", i18n.Args{"name": in.Name})
 		}
 		l := list[i]
+		if l.Local { // nothing to reach directly: its program answers for its gateway (launchers.check tests it)
+			return t, i18n.Err("assistant-models_probe.err_local", i18n.Args{"name": in.Name})
+		}
 		stored = &l.ManagedLauncher
 		via := l.ViaMachine
 		if in.ViaMachine != nil {

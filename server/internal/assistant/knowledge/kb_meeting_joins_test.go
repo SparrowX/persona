@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
@@ -19,6 +18,8 @@ import (
 func TestKBMeetingsListFoldsJoinEntries(t *testing.T) {
 	s := kbServiceOn(t, newFakeHub(), newKBStore(), t.TempDir(), nil)
 	e := kbEng(t, s)
+	// The list calls below mark recent foreground reads; do not make the test wait for the background yield window.
+	s.kbCounts.maxYield = time.Millisecond
 	start := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	for _, it := range []*kb.Item{
 		{Kind: kb.KindMeeting, Source: "lark", ID: "join-1", Title: "Design review", At: start.Add(-10 * time.Second), Tagging: kb.Tagging{Tags: []string{"design"}}},
@@ -68,10 +69,8 @@ func TestKBMeetingsListFoldsJoinEntries(t *testing.T) {
 	if ids, _, named := list("/api/v1/kb/recordings"); !slices.Equal(ids, []string{rec}) || named[rec] != "join-1" {
 		t.Fatalf("recordings %v, meeting_id %v", ids, named)
 	}
-	rr := httptest.NewRecorder()
-	serveHTTP(s, rr, httptest.NewRequest(http.MethodGet, "/api/v1/kb/stats", nil))
-	var stats assistantwire.KBStats
-	if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &stats) != nil || stats.Entries.Meetings != 2 {
-		t.Fatalf("stats: %d %s", rr.Code, rr.Body)
+	stats := readyKBStats(t, s)
+	if stats.Entries.Meetings != 2 {
+		t.Fatalf("stats meetings = %d, want 2", stats.Entries.Meetings)
 	}
 }

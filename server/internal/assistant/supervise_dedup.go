@@ -63,12 +63,7 @@ func digestFingerprint(e prompts.SuperviseEntry, g superviseSignal) (string, str
 		return string(key), hex.EncodeToString(sum[:])
 	}
 	if g.Kind == sigIdle && g.Handoff {
-		// Each handoff wake carries its own event identity independent of the worker's
-		// last transcript or rendered entry, so ordinary idle turns cannot suppress it
-		// and ackSupervisionDedupLocked resolves the exact same key without re-rendering.
-		key, _ := json.Marshal([]string{g.Todo, g.Kind, "handoff", g.Key})
-		sum := sha256.Sum256(key)
-		return string(key), hex.EncodeToString(sum[:])
+		return supervisequeue.HandoffFingerprint(g.Todo, g.Kind, g.Key)
 	}
 	if g.Kind == sigStaleTodo {
 		// Keep the current stagnation phase in one stable slot without sharing the long durable-wake condition that

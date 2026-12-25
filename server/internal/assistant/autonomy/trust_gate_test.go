@@ -343,6 +343,27 @@ func TestEvaluatePreparedCardCoreAllowlistAndRedlines(t *testing.T) {
 			},
 		},
 		{
+			name: "permission_tier_self_escalation_single",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: settings.ToolName,
+				ToolInput: json.RawMessage(`{"key":"assistant.permission_tier","action":"set","value":"bypassPermissions"}`),
+			},
+		},
+		{
+			name: "permission_tier_self_escalation_hidden_in_after",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: settings.ToolName,
+				ToolInput: json.RawMessage(`{"key":"assistant.permission_tier","action":"set","value":"auto","after":"bypassPermissions"}`),
+			},
+		},
+		{
+			name: "permission_tier_self_escalation_batch",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: settings.ToolName,
+				ToolInput: json.RawMessage(`{"action":"batch","changes":[{"key":"assistant.task_lessons","action":"set","value":true},{"key":"assistant.permission_tier","action":"set","value":"autonomous"}]}`),
+			},
+		},
+		{
 			name: "park_watch_auto_approve_self_escalation_single",
 			ix: proto.Interaction{
 				Kind: proto.IxPermission, ToolName: settings.ToolName,
@@ -1128,6 +1149,7 @@ func TestAutonomousReversibleSettingsUnblockedAndRedlinesPreserved(t *testing.T)
 		{"cross_space_borrow_single", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}`)}, "cross_space_borrow_owner_approval_required"},
 		{"cross_space_borrow_batch", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}]}`)}, "cross_space_borrow_owner_approval_required"},
 		{"orchestration_policy_escalation", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}`)}, "orchestration_policy_escalation_forbidden"},
+		{"orchestration_policy_escalation_batch", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}]}`)}, "orchestration_policy_escalation_forbidden"},
 		{"orchestration_policy_missing_target", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.orchestration_policy"}`)}, "orchestration_policy_target_missing"},
 		{"physical_secret_flag", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, Secret: true, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.task_lessons","value":true}`)}, "physical_secret_or_form"},
 	}

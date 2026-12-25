@@ -75,27 +75,3 @@ func TestCodexSignInCleanupFailureKeepsItsCode(t *testing.T) {
 		t.Fatalf("pending cleanups %d, want 1", len(n.codexAbandoned))
 	}
 }
-
-// codexSignInScreen knows the sign-in screen by its "Sign in with …" choice under a cursor, and no other screen.
-func TestCodexSignInScreen(t *testing.T) {
-	dialogs := codexTrustDialogs(t)
-	for name, tc := range map[string]struct {
-		screen string
-		want   bool
-	}{
-		"sign-in":           {codexSignIn, true},
-		"older sign-in":     {codexSignInOlder, true},
-		"cursor further on": {strings.Replace(strings.Replace(codexSignIn, "› 1.", "  1.", 1), "  3. Sign", "› 3. Sign", 1), true},
-		"no cursor drawn":   {strings.Replace(codexSignIn, "› 1.", "  1.", 1), false},
-		"trust dialog":      {dialogs["0.167"], false},
-		"update prompt":     {"  ✨ Update available! 0.166.0 -> 0.167.0\n\n› 1. Update now\n  2. Skip\n  3. Skip until next version\n\n  Press enter to continue\n", false},
-		"another dialog":    {"  Pick a color theme\n\n› 1. Dark\n  2. Light\n\n  Press enter to continue\n", false},
-		"message quoting it": {"› 1. Sign in with ChatGPT\n  2. Sign in with Device Code\n\n• Those are Codex's sign-in choices.\n\n" +
-			"› Ask Codex to do anything\n\n  gpt-6 default · ~/proj\n", false},
-		"composer": {"› Ask Codex to do anything\n\n  gpt-6 default · ~/proj\n", false},
-	} {
-		if got := codexSignInScreen(tc.screen); got != tc.want {
-			t.Errorf("%s: %v, want %v", name, got, tc.want)
-		}
-	}
-}

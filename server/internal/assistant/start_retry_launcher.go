@@ -88,7 +88,8 @@ func (s *Service) personadMissing(ctx context.Context, t PlanTask) bool {
 	if t.ErrorCode != proto.CodeLauncherMissing || a["where"] != "terminal" || a["kind"] != "no_such_file" && a["kind"] != "permission_denied" {
 		return false
 	}
-	return s.managedLauncher(ctx, cmp.Or(a["launcher"], t.Launcher))
+	_, managed := s.models().ManagedOn(ctx, t.Machine, cmp.Or(a["launcher"], t.Launcher))
+	return managed
 }
 
 // ranLauncher is the launcher task t's last start ran: the one its refusal names (runPlanTaskStart adds it when the
@@ -97,11 +98,6 @@ func (s *Service) personadMissing(ctx context.Context, t PlanTask) bool {
 // launcher alone is not what failed.
 func (s *Service) ranLauncher(ctx context.Context, t PlanTask) string {
 	return cmp.Or(t.ErrorArgs["launcher"], s.models().StartLauncher(ctx, t.Launcher))
-}
-
-// managedLauncher: name is a Persona-managed launcher (Settings › Models), which a node runs through personad launch.
-func (s *Service) managedLauncher(ctx context.Context, name string) bool {
-	return name != "" && slices.ContainsFunc(s.models().StoredLaunchers(ctx), func(l models.StoredLauncher) bool { return l.Name == name })
 }
 
 // retryLaunchers are the launchers task t, whose start on computer m just failed with err, may start again with
@@ -271,7 +267,7 @@ func (s *Service) retryOn(ctx context.Context, t *PlanTask, m Device, with retry
 			"launcher": name, "machine": machine, "reason": r.Error, "launchers": alternatives()})}
 	}
 	agent := models.StartAgent{Agent: resolved.Runtime, AutoAccept: resolved.Runtime == "claude"}
-	if l, ok := s.models().ManagedNamed(ctx, name); ok {
+	if l, ok := s.models().ManagedOn(ctx, m.ID, name); ok {
 		agent.Source, agent.AutoAccept = "persona", agent.AutoAccept || l.AgentType() == "claude"
 	}
 	t.Resolved = nil

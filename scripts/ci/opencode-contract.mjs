@@ -19,7 +19,7 @@ const engines = [
     algorithm: 'sha256', encoding: 'hex', digest: '44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def',
     member: 'opencode' },
 ]
-const tests = ['integrations/opencode/test/real-acp-isolation.test.js', 'integrations/opencode/test/real-acp-policy.test.js', 'integrations/opencode/test/real-acp-policy-guards.test.js']
+const tests = ['integrations/opencode/test/real-acp-isolation.test.js', 'integrations/opencode/test/real-acp-policy.test.js', 'integrations/opencode/test/real-acp-policy-guards.test.js', 'integrations/opencode/test/tools.test.js']
 if (process.platform !== 'linux' || process.arch !== 'x64') {
   process.stdout.write('SKIP pinned OpenCode native contract: Linux x64 only; portable runtime tests still apply\n')
   process.exit(0)

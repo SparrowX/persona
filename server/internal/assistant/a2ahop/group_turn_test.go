@@ -3,6 +3,7 @@ package a2ahop
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -53,7 +54,7 @@ func TestGroupTurnReceiptAndLease(t *testing.T) {
 					owner, request = o, r
 					return "task-1", nil
 				}
-				read := func(o, id string) (assistantwire.A2ATaskView, error) {
+				read := func(_ context.Context, o, id string) (assistantwire.A2ATaskView, error) {
 					reads++
 					if o != owner || id != "task-1" || !b.Live(ctx, o, id, request, to, req.Prompt) {
 						t.Fatal("missing lease for this request")
@@ -213,5 +214,102 @@ func TestGroupTurnInboxVisibility(t *testing.T) {
 		if GroupVisible(owner, session, events) != (delivery == "delivered") {
 			t.Fatalf("unexpected recipient access when delivery=%s", delivery)
 		}
+	}
+}
+
+// After a takeover Dispatch only listens: for LateReplyWindow, and only when the member already has the message.
+func TestGroupTurnListensAfterATakeover(t *testing.T) {
+	for mode, want := range map[string]struct {
+		text   string
+		waited time.Duration
+	}{
+		"answers in time": {"Late answer", 90 * time.Second},
+		"during a read":   {"Late answer", 90 * time.Second},
+		"never answers":   {"", collabwire.LateReplyWindow},
+		"never delivered": {"", 0},
+		"group off":       {"", 30 * time.Second},
+		"ran out of time": {"", 0},
+	} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, end := context.WithCancelCause(t.Context())
+				defer end(nil)
+				var b GroupTurns
+				req := codingTurn()
+				to := assistantwire.A2AEndpoint{Machine: "box", Session: "dev-1"}
+				var owner, request string
+				var takenAt atomic.Pointer[time.Time]
+				taken := func() time.Time { // zero before the takeover
+					if at := takenAt.Load(); at != nil {
+						return *at
+					}
+					return time.Time{}
+				}
+				takeOver := func() { now := time.Now(); takenAt.Store(&now); end(collabwire.ErrOwnerTookOver) }
+				begun := time.Now()
+				live := func(ctx context.Context) error {
+					switch {
+					case taken().IsZero():
+						return ctx.Err()
+					case mode == "group off" && time.Since(taken()) >= 30*time.Second:
+						return errors.New("collaboration is off")
+					default:
+						return collabwire.ErrOwnerTookOver
+					}
+				}
+				allow := func(context.Context, assistantwire.A2AEndpoint, bool) bool { return true }
+				start := func(o, r string, _ assistantwire.A2AEndpoint) (string, error) {
+					owner, request = o, r
+					return "task-1", nil
+				}
+				read := func(ctx context.Context, o, id string) (assistantwire.A2ATaskView, error) {
+					if mode == "during a read" && taken().IsZero() && time.Since(begun) > 10*time.Second {
+						takeOver() // the read the takeover interrupts fails with it
+						return assistantwire.A2ATaskView{}, ctx.Err()
+					}
+					if err := ctx.Err(); err != nil {
+						t.Fatalf("read with an ended context: %v", err)
+					}
+					v := assistantwire.A2ATaskView{ID: id, Target: to, State: "working", Events: []assistantwire.A2AEvent{
+						{Kind: "message", ID: request, Text: req.Prompt, Delivery: relaypriority.A2ADelivered}}}
+					if mode == "never delivered" {
+						v.State, v.Events[0].Delivery = "queued", relaypriority.A2AQueued
+					}
+					if !taken().IsZero() {
+						if b.Live(ctx, o, id, request, to, req.Prompt) {
+							t.Fatal("the turn could still send after the takeover")
+						}
+						if !b.Listening(ctx, o, id, request, to, req.Prompt) || b.Listening(ctx, o, id, request, to, "substitute") {
+							t.Fatal("the task cannot be observed, or another one can")
+						}
+						if (mode == "answers in time" || mode == "during a read") && time.Since(taken()) >= 90*time.Second {
+							v.State = "completed"
+							v.Events = append(v.Events, assistantwire.A2AEvent{Kind: "status", State: "completed", Text: "Late answer"})
+						}
+					} else if b.Listening(ctx, o, id, request, to, req.Prompt) {
+						t.Fatal("a live turn counts as taken over")
+					}
+					return v, nil
+				}
+				time.AfterFunc(10*time.Second+time.Millisecond, func() {
+					switch mode {
+					case "ran out of time":
+						end(context.DeadlineExceeded)
+					case "during a read": // the read takes over by itself
+					default:
+						takeOver()
+					}
+				})
+				released := 0
+				out, err := b.Dispatch(ctx, req, live, nil, allow, start, read, func(string, string) { released++ })
+				waited := time.Since(begun) - 10*time.Second
+				if out.Text != want.text || (err == nil) != (want.text != "") || released != 1 || waited < want.waited || waited > want.waited+2*time.Second {
+					t.Fatalf("output %q, err %v, released %d, waited %v after the takeover", out.Text, err, released, waited)
+				}
+				if b.Listening(t.Context(), owner, "task-1", request, to, req.Prompt) {
+					t.Fatal("still listening after Dispatch returned")
+				}
+			})
+		})
 	}
 }

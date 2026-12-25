@@ -31,7 +31,7 @@ import "./tasks-core.css";
  *  bringing it back folds the session pane instead, as one pane of the two is all there is room for. */
 export function toggleTaskDetail(panes: TaskPaneLayout): void {
   if (panes.detail) setTaskDetailFolded(true);
-  else if (panes.detailAutoFolded) setTaskSessionFolded(true);
+  else if (panes.detailAutoFolded || panes.room < TASKS_DETAIL_MIN + TASKS_SESSION_MIN) setTaskSessionFolded(true);
   else setTaskDetailFolded(false);
 }
 

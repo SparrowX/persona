@@ -99,8 +99,8 @@ func TestAcceptRouteRecordsADecisionWhoseAgentCannotTakeIt(t *testing.T) {
 	key := "undelivered|" + a.AskedAt.UTC().Format(time.RFC3339Nano)
 	s.supervise.dedupMu.Lock()
 	s.supervise.mu.Lock()
-	g, pending := s.supervise.pending[todo.ID+"|"+sigIdle]
-	told := s.supervise.sent[todo.ID+"|"+sigIdle] == key
+	g, pending := s.supervise.pending[decisionHandbackSlot(todo.ID, key)]
+	told := s.supervise.sent[decisionHandbackSlot(todo.ID, key)] == key
 	s.supervise.mu.Unlock()
 	s.supervise.dedupMu.Unlock()
 	if (!pending || g.Key != key || !strings.Contains(g.Detail, "Authentication required")) && !told {
@@ -120,4 +120,7 @@ func rateLimitScreen(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+func decisionHandbackSlot(todo, key string) string {
+	return (superviseSignal{Todo: todo, Kind: sigIdle, Key: key, Handoff: true}).id()
 }

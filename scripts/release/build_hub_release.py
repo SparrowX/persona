@@ -49,17 +49,26 @@ def run_together(commands, cwd, env=None):
             raise subprocess.CalledProcessError(status, args)
 
 
+def release_targets(platforms, publish_nodes):
+    programs = ('personad', 'persona-node') if publish_nodes else ('personad',)
+    for program in programs:
+        for platform in platforms:
+            yield program, platform
+    if publish_nodes:
+        for platform in platforms:
+            if platform.startswith('linux-'):
+                yield 'persona-sandbox-init', platform
+
+
 def package_release(binary, bin_dir, out, platforms, version, build, sha, root, *, publish_nodes=False):
     # A retry may leave old content-addressed files in out; only this build's
     # canonical platform names belong in the manifest generator input.
     with tempfile.TemporaryDirectory(prefix='.packages-', dir=out) as directory:
         packages = Path(directory)
-        programs = ('personad', 'persona-node') if publish_nodes else ('personad',)
-        for program in programs:
-            for platform in platforms:
-                name = f'{program}-{platform}'
-                with (bin_dir / name).open('rb') as src, gzip.open(packages / (name + '.gz'), 'wb') as dest:
-                    shutil.copyfileobj(src, dest)
+        for program, platform in release_targets(platforms, publish_nodes):
+            name = f'{program}-{platform}'
+            with (bin_dir / name).open('rb') as src, gzip.open(packages / (name + '.gz'), 'wb') as dest:
+                shutil.copyfileobj(src, dest)
         run([str(binary), 'release', 'manifest', '--dir', str(packages), '--version', version,
              '--build', build, '--commit', sha, '--out', str(packages / 'manifest.json')], root)
         manifest = json.loads((packages / 'manifest.json').read_text())
@@ -193,13 +202,11 @@ def main():
         platforms = ['linux-amd64']
         if args.publish_nodes or args.publish_managers:
             platforms.append('darwin-arm64')
-        programs = ('personad', 'persona-node') if args.publish_nodes else ('personad',)
-        for program in programs:
-            for platform in platforms:
-                system, arch = platform.split('-')
-                env = dict(os.environ, GOOS=system, GOARCH=arch, CGO_ENABLED='0')
-                run(['go', 'build', '-tags', tags, '-trimpath', '-ldflags', flags,
-                     '-o', str(bin_dir / f'{program}-{platform}'), f'./cmd/{program}'], root / 'server', env)
+        for program, platform in release_targets(platforms, args.publish_nodes):
+            system, arch = platform.split('-')
+            env = dict(os.environ, GOOS=system, GOARCH=arch, CGO_ENABLED='0')
+            run(['go', 'build', '-tags', tags, '-trimpath', '-ldflags', flags,
+                 '-o', str(bin_dir / f'{program}-{platform}'), f'./cmd/{program}'], root / 'server', env)
         run(['python3', 'scripts/release/check_bundle_privacy.py', '--whole-short', str(bin_dir)], root)
         manifest = package_release(binary, bin_dir, out, platforms, version, args.build, sha, root,
                                    publish_nodes=args.publish_nodes)
@@ -207,6 +214,7 @@ def main():
             write_json(out / 'node-manifest.json', manifest)
             # Only the node publisher uploads these archives. Keep Hub and Manager manifests scoped to their files.
             manifest.pop('nodes', None)
+            manifest.pop('helpers', None)
         if args.publish_managers:
             write_json(out / 'manager-manifest.json', manifest)
         manifest['files'] = {'linux-amd64': manifest['files']['linux-amd64']}

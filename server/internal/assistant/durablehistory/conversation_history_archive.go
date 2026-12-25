@@ -12,8 +12,19 @@ import (
 // An unlisted conversation has no current inventory revision and no periodic history sweep.
 // Check its opaque generation on demand. Readers can use the new export immediately while
 // its pages replace the previously stored generation, starting at sequence zero.
+//
+// A retired frozen segment keeps the stored copy of the generation it is pinned to. A copy of any
+// other generation is replaced once the source proves to be at the pinned one: reads the copy covers
+// would otherwise report its generation and reads past its end the source's, and every such pair of
+// reads would rewrite the pin twice and rotate the whole logical conversation each time. Generations are
+// compared as the pin is (db.EquivalentSourceHistory): a copy whose token differs from it only in a
+// transport suffix is settled, and probing the source for it would never end.
 func (c *Component) archivedAgyChanged(ctx context.Context, st PageStore, h *db.ConversationHistory) bool {
-	if !agyHistorySession(h.SessionID) || histguard.HasFrozenSegment(ctx) || c.MachineOffline(ctx, h.MachineID) {
+	pinned, _, frozen := histguard.FrozenSegment(ctx)
+	if histguard.HasFrozenSegment(ctx) && (!frozen || db.EquivalentSourceHistory(pinned, h.History)) {
+		return false
+	}
+	if !agyHistorySession(h.SessionID) || c.MachineOffline(ctx, h.MachineID) {
 		return false
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, historyDurableReadTimeout)
@@ -21,7 +32,7 @@ func (c *Component) archivedAgyChanged(ctx context.Context, st PageStore, h *db.
 	probe, err := c.SharedRead(probeCtx, h.MachineID, map[string]any{
 		"session_id": h.SessionID, "before_seq": 1, "limit": 1, "lazy_images": true,
 	})
-	if err != nil || probe.History == "" || probe.History == h.History {
+	if err != nil || probe.History == "" || probe.History == h.History || frozen && !db.EquivalentSourceHistory(pinned, probe.History) {
 		return false
 	}
 	c.history.archiveSync.DoChan(h.MachineID+"\x00"+h.SessionID+"\x00"+probe.History, func() (any, error) {

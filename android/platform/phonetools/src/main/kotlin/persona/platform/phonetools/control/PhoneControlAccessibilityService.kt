@@ -42,6 +42,8 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         _instance.value = this
         syncEditorFlag()
         TaskStatusOverlay.recheckActiveWindow()
+        PhoneControlAccessibilityRecovery.startWatching(this)
+        PhoneControlAccessibilityRecovery.onServiceConnected(this)
         PrivacySafePauseStore.onAccessibilityServiceConnected(this)
     }
 
@@ -70,6 +72,8 @@ class PhoneControlAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         val _ = _instance.compareAndSet(this, null)
         TaskStatusOverlay.recheckActiveWindow()
+        // A service can unbind before the system-list observer runs. Use the same recovery and Safe Pause checks.
+        PhoneControlAccessibilityRecovery.onServiceUnbound(this)
         PrivacySafePauseStore.onAccessibilityServiceDisconnected()
         return super.onUnbind(intent)
     }

@@ -37,6 +37,10 @@ const agentsRowStyleKey = "agents.row_style"
 // Quiet mode for Agent-introduced sessions in Unread (#19545): off by default until the user opts in.
 const agentsHideAgentIntroducedUnreadKey = "agents.hide_agent_introduced_unread"
 
+// Keep conversation-dispatched Agents attached only under their owning conversations/tasks, hiding them from the
+// Agents list (#40686): off by default until the user opts in.
+const AgentsHideDispatchedAgentsKey = "agents.hide_dispatched_agents"
+
 // Separate list-only Unread quiet preferences. Turning them off restores previous behavior without changing read marks.
 const agentsHideBackgroundUnreadKey = "agents.hide_background_unread"
 const agentsHideRoutineTaskUnreadKey = "agents.hide_routine_task_unread"
@@ -56,6 +60,11 @@ func (c *Component) LoadBackgroundUnread(ctx context.Context) {
 			c.localKeepSeen.Store(keepSeen)
 			c.keepSeenLoaded.Store(true)
 		}
+		var hideDisp bool
+		if _, err := st.Setting(ctx, AgentsHideDispatchedAgentsKey, &hideDisp); err == nil {
+			c.localHideDisp.Store(hideDisp)
+			c.hideDispLoaded.Store(true)
+		}
 		c.backgroundMu.Unlock()
 	}
 	c.LoadPromoted(ctx)
@@ -70,6 +79,42 @@ func (c *Component) KeepSeenUnread() bool {
 		return s == 2
 	}
 	return c.localKeepSeen.Load()
+}
+
+// HideDispatchedAgents reports the lock-free cached effective opt-in setting that hides conversation-dispatched Agents
+// from the Agents list while keeping them under their owning conversations and tasks (#40686).
+func (c *Component) HideDispatchedAgents() bool {
+	if s := c.sharedHideDisp.Load(); s != 0 {
+		return s == 2
+	}
+	return c.localHideDisp.Load()
+}
+
+// SetHideDispatchedAgents persists agents.hide_dispatched_agents, updates the live cache, and republishes fleet
+// sessions when the effective value changed. Used by both HTTP PUT /api/v1/agents/display-settings and persona_settings.
+func (c *Component) SetHideDispatchedAgents(ctx context.Context, on bool) error {
+	st := c.host.Store()
+	if st == nil {
+		return errors.New("Agents display settings need a database")
+	}
+	return c.saveHideDispatchedAgents(ctx, st, on)
+}
+
+func (c *Component) saveHideDispatchedAgents(ctx context.Context, st platform.Store, on bool) error {
+	c.backgroundMu.Lock()
+	before := c.HideDispatchedAgents()
+	err := st.PutSetting(ctx, AgentsHideDispatchedAgentsKey, on)
+	changed := false
+	if err == nil {
+		c.localHideDisp.Store(on)
+		c.hideDispLoaded.Store(true)
+		changed = c.sharedHideDisp.Load() == 0 && before != c.HideDispatchedAgents()
+	}
+	c.backgroundMu.Unlock()
+	if changed {
+		c.host.UnreadChanged(true)
+	}
+	return err
 }
 
 // BroadHideAgentIntroducedUnread reports the lock-free cached broad hide_agent_introduced_unread toggle.
@@ -167,7 +212,7 @@ func (c *Component) HideBackgroundUnread() bool {
 // applySharedSnapshot installs a secondary manager's shared display snapshot (or owner fallback
 // when clearShared is true) atomically only when hideAgentIntro's generation still matches cur,
 // preventing stale out-of-order RPC replies from overwriting newer shared or local state.
-func (c *Component) applySharedSnapshot(cur uint64, pol *fleetinventory.UnreadQuietPolicy, clearShared bool, hideIntro *bool, keepSeen *bool, localKeepSeen *bool) (bool, bool) {
+func (c *Component) applySharedSnapshot(cur uint64, pol *fleetinventory.UnreadQuietPolicy, clearShared bool, hideIntro *bool, keepSeen *bool, localKeepSeen *bool, hideDisp *bool, localHideDisp *bool) (bool, bool) {
 	c.backgroundMu.Lock()
 	if c.hideAgentIntro.Load() != cur {
 		latest := c.hideAgentIntro.Load()&3 == 2
@@ -175,6 +220,7 @@ func (c *Component) applySharedSnapshot(cur uint64, pol *fleetinventory.UnreadQu
 		return latest, false
 	}
 	before := c.UnreadQuietPolicy()
+	beforeDisp := c.HideDispatchedAgents()
 	if pol != nil {
 		cp := pol.Clone()
 		c.sharedPolicy.Store(&cp)
@@ -187,15 +233,29 @@ func (c *Component) applySharedSnapshot(cur uint64, pol *fleetinventory.UnreadQu
 		} else {
 			c.sharedKeepSeen.Store(0)
 		}
+		if hideDisp != nil {
+			if *hideDisp {
+				c.sharedHideDisp.Store(2)
+			} else {
+				c.sharedHideDisp.Store(1)
+			}
+		} else {
+			c.sharedHideDisp.Store(0)
+		}
 	} else if clearShared {
 		c.sharedPolicy.Store(nil)
 		c.sharedKeepSeen.Store(0)
+		c.sharedHideDisp.Store(0)
 	}
 	if localKeepSeen != nil {
 		c.localKeepSeen.Store(*localKeepSeen)
 		c.keepSeenLoaded.Store(true)
 	}
-	changed := !before.Equal(c.UnreadQuietPolicy())
+	if localHideDisp != nil {
+		c.localHideDisp.Store(*localHideDisp)
+		c.hideDispLoaded.Store(true)
+	}
+	changed := !before.Equal(c.UnreadQuietPolicy()) || beforeDisp != c.HideDispatchedAgents()
 	result := cur&3 == 2
 	if hideIntro != nil {
 		result = c.updateHideAgentIntro(cur, false, *hideIntro)
@@ -274,6 +334,9 @@ func (c *Component) ReadDisplay(ctx context.Context) (assistantwire.AgentsDispla
 		_, err = st.Setting(ctx, agentsHideAgentIntroducedUnreadKey, &out.HideAgentIntroducedUnread)
 	}
 	if err == nil {
+		_, err = st.Setting(ctx, AgentsHideDispatchedAgentsKey, &out.HideDispatchedAgents)
+	}
+	if err == nil {
 		_, err = st.Setting(ctx, agentsHideBackgroundUnreadKey, &out.HideBackgroundUnread)
 	}
 	if err == nil {
@@ -304,7 +367,7 @@ func (c *Component) ReadDisplay(ctx context.Context) (assistantwire.AgentsDispla
 		}
 	}
 	if err == nil {
-		c.setLocalDisplayCached(out.HideAgentIntroducedUnread, out.KeepSeenUnread)
+		c.setLocalDisplayCached(out.HideAgentIntroducedUnread, out.KeepSeenUnread, out.HideDispatchedAgents)
 		err = readAgentsListView(ctx, st, &out, activitySaved || agents.SortByActivity != nil)
 	}
 	return out, err
@@ -391,6 +454,7 @@ func (c *Component) Routes() {
 			KeepSeenUnread            *bool     `json:"keep_seen_unread"`
 			HideBackgroundUnread      *bool     `json:"hide_background_unread"`
 			HideAgentIntroducedUnread *bool     `json:"hide_agent_introduced_unread"`
+			HideDispatchedAgents      *bool     `json:"hide_dispatched_agents"`
 			HideRoutineTaskUnread     *bool     `json:"hide_routine_task_unread"`
 			UnreadQuietOrigins        *[]string `json:"unread_quiet_origins"`
 			UnreadQuietPrefixes       *[]string `json:"unread_quiet_prefixes"`
@@ -407,7 +471,7 @@ func (c *Component) Routes() {
 		sent := 0
 		for _, p := range []*bool{
 			in.ShowBotmux, in.UseHerdrTabName, in.SortByActivity, in.ShowFilter,
-			in.KeepSeenUnread, in.HideAgentIntroducedUnread, in.HideBackgroundUnread, in.HideRoutineTaskUnread,
+			in.KeepSeenUnread, in.HideAgentIntroducedUnread, in.HideDispatchedAgents, in.HideBackgroundUnread, in.HideRoutineTaskUnread,
 		} {
 			if p != nil {
 				sent++
@@ -422,7 +486,7 @@ func (c *Component) Routes() {
 			}
 		}
 		if err != nil || sent != 1 || in.OnlyIfUnset && in.ShowBotmux == nil {
-			reqbody.WriteErr(w, err, errors.New("send one of show_botmux, use_herdr_tab_name, sort_by_activity, show_filter, keep_seen_unread, hide_agent_introduced_unread, hide_background_unread, hide_routine_task_unread, unread_quiet_origins, unread_quiet_prefixes, unread_settle_hours, botmux_owner_union_id, grouping, sort or row_style, with only_if_unset allowed for show_botmux"))
+			reqbody.WriteErr(w, err, errors.New("send one of show_botmux, use_herdr_tab_name, sort_by_activity, show_filter, keep_seen_unread, hide_agent_introduced_unread, hide_dispatched_agents, hide_background_unread, hide_routine_task_unread, unread_quiet_origins, unread_quiet_prefixes, unread_settle_hours, botmux_owner_union_id, grouping, sort or row_style, with only_if_unset allowed for show_botmux"))
 			return
 		}
 		var grouping assistantwire.AgentsGrouping
@@ -526,6 +590,8 @@ func (c *Component) Routes() {
 			err = c.saveQuietSetting(r.Context(), st, agentsUnreadSettleHoursKey, settleHours, func(p *fleetinventory.UnreadQuietPolicy) { p.SettleHours = settleHours })
 		case in.HideAgentIntroducedUnread != nil:
 			err = st.PutSetting(r.Context(), agentsHideAgentIntroducedUnreadKey, *in.HideAgentIntroducedUnread)
+		case in.HideDispatchedAgents != nil:
+			err = c.saveHideDispatchedAgents(r.Context(), st, *in.HideDispatchedAgents)
 		default:
 			err = st.PutSetting(r.Context(), agentsShowFilterKey, *in.ShowFilter)
 		}
@@ -584,11 +650,13 @@ func (c *Component) setHideAgentIntroducedUnreadCached(on bool) {
 	}
 }
 
-func (c *Component) setLocalDisplayCached(hideIntro, keepSeen bool) {
+func (c *Component) setLocalDisplayCached(hideIntro, keepSeen, hideDisp bool) {
 	c.backgroundMu.Lock()
 	defer c.backgroundMu.Unlock()
 	c.localKeepSeen.Store(keepSeen)
 	c.keepSeenLoaded.Store(true)
+	c.localHideDisp.Store(hideDisp)
+	c.hideDispLoaded.Store(true)
 	if c.sharedPolicy.Load() == nil {
 		c.updateHideAgentIntro(0, true, hideIntro)
 	}
@@ -613,6 +681,7 @@ func (c *Component) HideAgentIntroducedUnread(ctx context.Context) bool {
 			KeepSeenUnread            *bool    `json:"keep_seen_unread"`
 			HideBackgroundUnread      bool     `json:"hide_background_unread"`
 			HideAgentIntroducedUnread *bool    `json:"hide_agent_introduced_unread"`
+			HideDispatchedAgents      *bool    `json:"hide_dispatched_agents"`
 			HideRoutineTaskUnread     bool     `json:"hide_routine_task_unread"`
 			UnreadQuietOrigins        []string `json:"unread_quiet_origins"`
 			UnreadQuietPrefixes       []string `json:"unread_quiet_prefixes"`
@@ -636,7 +705,7 @@ func (c *Component) HideAgentIntroducedUnread(ctx context.Context) bool {
 				if valid, verr := fleetinventory.ValidateUnreadSettleHours(shared.UnreadSettleHours); verr == nil {
 					pol.SettleHours = valid
 				}
-				on, _ := c.applySharedSnapshot(cur, &pol, false, shared.HideAgentIntroducedUnread, shared.KeepSeenUnread, nil)
+				on, _ := c.applySharedSnapshot(cur, &pol, false, shared.HideAgentIntroducedUnread, shared.KeepSeenUnread, nil, shared.HideDispatchedAgents, nil)
 				return on
 			}
 			clearShared = true
@@ -644,6 +713,7 @@ func (c *Component) HideAgentIntroducedUnread(ctx context.Context) bool {
 	}
 	var localHide *bool
 	var localKeep *bool
+	var localDisp *bool
 	if st := c.host.Store(); st != nil {
 		var on bool
 		if _, err := st.Setting(ctx, agentsHideAgentIntroducedUnreadKey, &on); err == nil {
@@ -653,9 +723,13 @@ func (c *Component) HideAgentIntroducedUnread(ctx context.Context) bool {
 		if _, err := st.Setting(ctx, agentsKeepSeenUnreadKey, &keep); err == nil {
 			localKeep = &keep
 		}
+		var disp bool
+		if _, err := st.Setting(ctx, AgentsHideDispatchedAgentsKey, &disp); err == nil {
+			localDisp = &disp
+		}
 	}
-	if clearShared || localHide != nil || localKeep != nil {
-		on, _ := c.applySharedSnapshot(cur, nil, clearShared, localHide, nil, localKeep)
+	if clearShared || localHide != nil || localKeep != nil || localDisp != nil {
+		on, _ := c.applySharedSnapshot(cur, nil, clearShared, localHide, nil, localKeep, nil, localDisp)
 		return on
 	}
 	return cur&3 == 2

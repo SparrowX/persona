@@ -53,7 +53,14 @@ func pollCursorACPCondition(t *testing.T, timeout, interval time.Duration, cond 
 }
 
 func newCursorSessionForTest(id, uuid, status string, stopping bool, proc *cursorACPProc) *cursorACPSession {
-	return &cursorACPSession{id: id, uuid: uuid, status: status, stopping: stopping, proc: proc}
+	return &cursorACPSession{
+		id:        id,
+		uuid:      uuid,
+		status:    status,
+		stopping:  stopping,
+		proc:      proc,
+		toolCalls: make(map[string]*cursorACPToolCall),
+	}
 }
 
 func newCursorBridgeForTest(home string, peer *rpc.Peer) *cursorACPBridge {

@@ -176,8 +176,8 @@ type LauncherHealth struct {
 	// Unanswered recovery probes spend a retry without changing the launcher's health evidence.
 	TransientMisses map[string]transientHealthMiss `json:"-"` // by launcher, including individual channel endpoints
 	// SignedOutAt: State is not_logged_in and this is when an explicit sign-in check last found the channel signed out:
-	// the node's zero-model sign-in pre-check (a check's not_logged_in flag) or a start the node refused for it
-	// (claude_not_logged_in, codex_not_logged_in). Zero: the state rests on an error's words only (a turn's or a start's
+	// the node's zero-model sign-in pre-check (a check's not_logged_in flag) or a coded start or model.run refusal
+	// (e.g. codex_not_logged_in, model_run_logged_out). Zero: only error text (a turn's or a start's
 	// "Not logged in", an older node's check), which hides nothing until a sign-in check confirms it. Kept with the
 	// records (HealthStore.SignedOut), never on the wire: the pickers and dispatch read it through SignedOut.
 	SignedOutAt time.Time `json:"-"`
@@ -338,8 +338,8 @@ func (s *Component) ResolveHealthTarget(ctx context.Context, machine, name strin
 	caps := s.RuntimeCaps(ctx)
 	var match *StoredLauncher
 	for i := range stored {
-		if stored[i].Name != name {
-			continue
+		if stored[i].Name != name || stored[i].Local {
+			continue // a local launcher is checked and recorded as the computer's own by that name
 		}
 		match = &stored[i]
 		if stored[i].Kind != "api" {
@@ -1227,7 +1227,10 @@ func (c *Component) HealthLoaded() bool {
 }
 
 func (c *Component) LauncherHealth(ctx context.Context, machine, launcher string) (LauncherHealth, bool) {
-	target := c.ResolveHealthTarget(ctx, machine, launcher)
+	return c.launcherHealthFor(ctx, machine, launcher, c.ResolveHealthTarget(ctx, machine, launcher))
+}
+
+func (c *Component) launcherHealthFor(ctx context.Context, machine, launcher string, target healthTarget) (LauncherHealth, bool) {
 	b := &c.health
 	b.Mu.Lock()
 	defer b.Mu.Unlock()

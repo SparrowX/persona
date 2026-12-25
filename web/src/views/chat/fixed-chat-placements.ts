@@ -115,3 +115,9 @@ export type HeaderMenuItem<Key extends OverflowKey> = MenuItem & { key: Key };
 export function isPanelMenuItem({ key }: MenuItem) {
   return key === "open-window" || key === "remove" || key === "todo-detail";
 }
+
+export function headerOverflowPlacementIDForKey(key: string): string | undefined {
+  for (const [id, entry] of Object.entries(headerOverflowPlacementBinding.entries)) {
+    if ((typeof entry === "string" ? id.slice(headerOverflowPlacementBinding.prefix.length) : entry.key) === key) return id;
+  }
+}

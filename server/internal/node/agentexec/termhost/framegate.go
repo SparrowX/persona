@@ -37,12 +37,13 @@ type FrameGate struct {
 	whole      int  // bytes of the last whole frame: what a screen costs on the wire
 	asked      bool // refresh asked, no whole frame since
 	refreshing bool // the host call requesting a whole frame is still in flight
+	counters   *gateCounters
 }
 
-// NewFrameGate builds a gate that stops accepting and waiting when stop is closed and delivers merged frames
+// newFrameGate builds a gate that stops accepting and waiting when stop is closed and delivers merged frames
 // through send.
-func NewFrameGate(stop <-chan struct{}, send func(host.Frame)) *FrameGate {
-	return &FrameGate{stop: stop, send: send}
+func newFrameGate(stop <-chan struct{}, send func(host.Frame)) *FrameGate {
+	return newFrameGateWithCounters(stop, send, &processGateCounters)
 }
 
 func (g *FrameGate) gap() time.Duration {
@@ -56,21 +57,26 @@ func (g *FrameGate) baseGap() time.Duration {
 	return g.minGap
 }
 
-// MaxPacingGap is the largest pacing interval the pressure decay ever holds.
-const MaxPacingGap = 60 * time.Millisecond
+// maxPacingGap is the largest pacing interval the pressure decay ever holds.
+const maxPacingGap = 60 * time.Millisecond
 
-// GateBudget: waiting diffs past this (or past a whole screen, when that is larger) ask for a whole frame instead.
-const GateBudget = 16 << 10
+// gateBudget: waiting diffs past this (or past a whole screen, when that is larger) ask for a whole frame instead.
+const gateBudget = 16 << 10
 
-// ReplayLimit is the base64 bytes of diffs after a whole frame before a fresh observe (a new whole frame).
-const ReplayLimit = 256 << 10
+// replayLimit is the base64 bytes of diffs after a whole frame before a fresh observe (a new whole frame).
+const replayLimit = 256 << 10
 
 // Put accepts one host frame, merging it into the waiting frame or delivering it immediately when the gate is
 // quiet. It blocks while the backlog is full until room opens or the gate's stop channel closes.
 func (g *FrameGate) Put(f host.Frame) {
 	g.mu.Lock()
 	// Keep at most this budget plus one input chunk queued, even if a redraw is unavailable or delayed.
-	for !g.closed && !f.Full && g.pending != nil && g.pending.size() >= max(g.whole, ReplayLimit) {
+	waited := false
+	for !g.closed && !f.Full && g.pending != nil && g.pending.size() >= max(g.whole, replayLimit) {
+		if !waited && g.counters != nil {
+			g.counters.backlog.Add(1)
+			waited = true
+		}
 		if g.space == nil {
 			g.space = make(chan struct{})
 		}
@@ -91,7 +97,7 @@ func (g *FrameGate) Put(f host.Frame) {
 		g.whole, g.asked = len(f.Data), false
 	}
 	if g.pending == nil && !g.busy && time.Since(g.last) >= g.gap() {
-		if time.Since(g.last) >= MaxPacingGap {
+		if time.Since(g.last) >= maxPacingGap {
 			g.pressure = 0
 		}
 		g.start(queuedFrame{Frame: f})
@@ -117,21 +123,23 @@ func (g *FrameGate) refreshPendingLocked() {
 	if g.pending.Full {
 		waiting -= g.whole
 	}
-	if waiting > max(g.whole, GateBudget) {
-		g.requestRefreshLocked(g.refresh)
+	if waiting > max(g.whole, gateBudget) {
+		if g.requestRefreshLocked(g.refresh) && g.counters != nil {
+			g.counters.refresh.Add(1)
+		}
 	}
 }
 
-// RequestRefresh asks the host for a whole frame once a refresh is not already in flight. It is safe to call
+// requestRefresh asks the host for a whole frame once a refresh is not already in flight. It is safe to call
 // without holding the gate lock.
-func (g *FrameGate) RequestRefresh(refresh func()) bool {
+func (g *FrameGate) requestRefresh(refresh func()) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.requestRefreshLocked(refresh)
 }
 
-// SetRefresh installs the optional whole-frame refresh callback and immediately considers a pending backlog.
-func (g *FrameGate) SetRefresh(refresh func()) {
+// setRefresh installs the optional whole-frame refresh callback and immediately considers a pending backlog.
+func (g *FrameGate) setRefresh(refresh func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.refresh = refresh
@@ -223,7 +231,7 @@ func (g *FrameGate) deliver(f queuedFrame, drain bool) {
 		// Give a contended writer time to catch up. Quicker writes decay the estimate back to the profile target.
 		g.pressure = g.pressure * 3 / 4
 		if g.pending != nil && elapsed >= g.baseGap()/2 {
-			g.pressure = max(g.pressure, 2*min(elapsed, MaxPacingGap/2))
+			g.pressure = max(g.pressure, 2*min(elapsed, maxPacingGap/2))
 		}
 		if g.pending == nil {
 			g.done()
@@ -264,8 +272,8 @@ func (g *FrameGate) done() {
 	g.mu.Unlock()
 }
 
-// Closed reports whether the gate has been closed (test/observability).
-func (g *FrameGate) Closed() bool {
+// closedFlag reports whether the gate has been closed (test/observability).
+func (g *FrameGate) closedFlag() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.closed

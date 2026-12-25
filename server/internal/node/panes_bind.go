@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
@@ -92,7 +93,7 @@ func (n *Node) sessionOfPIDIn(pane string, pid int, liveByPID map[int]claudeProc
 		n.mu.Unlock()
 		return ""
 	}
-	if st != nil && st.Size() <= claudeFileMaxBytes {
+	if st != nil && st.Size() <= claude.FileMaxBytes {
 		if p, decoded := n.cfiles.parse(f, st); decoded {
 			return p.SessionID
 		}

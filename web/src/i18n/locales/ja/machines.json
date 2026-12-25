@@ -75,7 +75,7 @@
   "res_details": "詳細",
   "res_computers": "コンピューター",
   "res_online": "{online} / {total} 台オンライン",
-  "res_cores": "{count} コア",
+  "res_cores_other": "{count} コア",
   "res_busy": "高負荷",
   "res_high": "やや高い",
   "res_offline": "オフライン",

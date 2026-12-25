@@ -24,6 +24,8 @@ import { SCENARIO_TEMPLATES, type ScenarioDefinition } from "../../lib/scenario-
 import { acceptBackgroundSeen, maxISO } from "../../lib/background-seen";
 import { getState, liveAssistantProfile, onHubEvent, useStore } from "../../lib/store";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { recordPlacementUse } from "../../lib/ui-placement-activation";
+import { placementAction, placementMenuItem } from "../../lib/ui-placement-menu";
 import { Button, cx, IconButton, Loading, Menu, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { askConfirm } from "../../ui/confirm";
 import { contextMenuProps } from "../../ui/context-menu";
@@ -182,13 +184,14 @@ function RoutinesPage({
   const headerMoreMenu = useMenu();
   const publicPlacements = usePublicUIPlacements();
   const narrow = useMedia(NARROW);
+  const formFactor = narrow ? "compact" : "regular";
   const toolbarPlacement = useMemo(
-    () => projectSchedulesAutomationToolbar(publicPlacements, narrow ? "compact" : "regular"),
-    [publicPlacements, narrow],
+    () => projectSchedulesAutomationToolbar(publicPlacements, formFactor),
+    [publicPlacements, formFactor],
   );
   const attentionPlacement = useMemo(
-    () => projectRoutinesAttention(publicPlacements, narrow ? "compact" : "regular"),
-    [publicPlacements, narrow],
+    () => projectRoutinesAttention(publicPlacements, formFactor),
+    [publicPlacements, formFactor],
   );
   const newRoutineVis = toolbarPlacement.visibility[SCHEDULES_NEW_ROUTINE];
   const changingSkip = useRef(false);
@@ -450,6 +453,7 @@ function RoutinesPage({
       confirmLabel: t("assistant-routines.menu_delete"),
       destructive: true,
     }))) return;
+    recordPlacementUse(formFactor, "core/schedules.automation-toolbar", SCHEDULES_DELETE_ROUTINE, "direct");
     await remove(task);
   };
   const rowItems = (task: Task): MenuItem[] => {
@@ -485,7 +489,16 @@ function RoutinesPage({
         );
       }
     }
-    return out;
+    const rowId: Record<string, string> = {
+      run: SCHEDULES_RUN_ROUTINE,
+      "skip-next": SCHEDULES_SKIP_NEXT,
+      edit: SCHEDULES_EDIT_ROUTINE,
+      delete: SCHEDULES_DELETE_ROUTINE,
+    };
+    return out.map((item) => {
+      const pid = rowId[item.key];
+      return pid ? placementMenuItem(formFactor, "core/schedules.automation-toolbar", pid, "overflow", item) : item;
+    });
   };
   const openRowMenu = (task: Task) => (at: MenuAt) => {
     if (rowItems(task).length > 0) setRowMenu({ task, at });
@@ -503,6 +516,9 @@ function RoutinesPage({
     // blank routine option inside the projected new-routine template menu
     { key: "blank", label: t("assistant-routines.blank"), icon: "pencil" as IconName, onSelect: () => setEditing(blankTask()) },
   ];
+  for (let i = 0; i < items.length; i++) {
+    items[i] = placementMenuItem(formFactor, "core/schedules.automation-toolbar", SCHEDULES_NEW_ROUTINE, newRoutineVis === "more" ? "overflow" : "direct", items[i]);
+  }
 
   const tags = [...new Set((tasks ?? []).flatMap((task) => task.tags ?? []))];
   const activeTag = tags.includes(tag) ? tag : "";
@@ -574,7 +590,14 @@ function RoutinesPage({
         )}
         {newRoutineVis === "pinned" && menu.anchor && (
           /* template menu for projected new-routine action */
-          <Menu anchor={menu.anchor} onClose={menu.close} items={items} align="right" header={t("assistant-routines.from_template")} width={220} />
+          <Menu
+            anchor={menu.anchor}
+            onClose={menu.close}
+            items={items}
+            align="right"
+            header={t("assistant-routines.from_template")}
+            width={220}
+          />
         )}
       </header>
 
@@ -654,9 +677,9 @@ function RoutinesPage({
                       hasMoreActions={rowItems(task).length > 0}
                       skipBusy={skipBusy}
                       onOpen={() => setEditing(task)}
-                      onRun={() => void runNow(task)}
-                      onSkip={(target) => void changeSkip(task, target)}
-                      onEdit={() => setEditing(task)}
+                      onRun={placementAction(formFactor, "core/schedules.automation-toolbar", SCHEDULES_RUN_ROUTINE, "direct", () => void runNow(task))}
+                      onSkip={placementAction(formFactor, "core/schedules.automation-toolbar", SCHEDULES_SKIP_NEXT, "direct", (target: SkipNextTarget) => void changeSkip(task, target))}
+                      onEdit={placementAction(formFactor, "core/schedules.automation-toolbar", SCHEDULES_EDIT_ROUTINE, "direct", () => setEditing(task))}
                       onDelete={() => void confirmAndRemove(task)}
                       onMenu={openRowMenu(task)}
                       onToggle={(on) => void toggle(task, on)}
@@ -688,9 +711,9 @@ function RoutinesPage({
                       hasMoreActions={rowItems(task).length > 0}
                       skipBusy={skipBusy}
                       onOpen={() => setEditing(task)}
-                      onRun={() => void runNow(task)}
-                      onSkip={(target) => void changeSkip(task, target)}
-                      onEdit={() => setEditing(task)}
+                      onRun={placementAction(formFactor, "core/schedules.automation-toolbar", SCHEDULES_RUN_ROUTINE, "direct", () => void runNow(task))}
+                      onSkip={placementAction(formFactor, "core/schedules.automation-toolbar", SCHEDULES_SKIP_NEXT, "direct", (target: SkipNextTarget) => void changeSkip(task, target))}
+                      onEdit={placementAction(formFactor, "core/schedules.automation-toolbar", SCHEDULES_EDIT_ROUTINE, "direct", () => setEditing(task))}
                       onDelete={() => void confirmAndRemove(task)}
                       onMenu={openRowMenu(task)}
                       onToggle={(on) => void toggle(task, on)}

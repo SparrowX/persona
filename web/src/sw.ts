@@ -7,8 +7,8 @@
 // lib/sw-push.ts).
 import { clickNotification, type ClickClients } from "./lib/sw-click";
 import { pushedNotification } from "./lib/sw-push";
-import { ASSET_CACHE, ASSET_LIMIT, assetsIn, SHELL_CACHE, SHELL_TIMEOUT_MS, strategy } from "./lib/sw-routes";
-import { dropShellIfMissingAsset, isCacheableAsset, isShell, keepCompleteShell, onKeepShellMessage, shellKeeper, shellResponse, trimAssetCache, verifiedCachedShell } from "./lib/sw-shell";
+import { ASSET_CACHE, ASSET_LIMIT, assetsIn, laterIn, SHELL_CACHE, SHELL_TIMEOUT_MS, strategy } from "./lib/sw-routes";
+import { broughtByPage, dropShellIfMissingAsset, isCacheableAsset, isShell, keepCompleteShell, onKeepShellMessage, shellKeeper, shellResponse, trimAssetCache, verifiedCachedShell } from "./lib/sw-shell";
 
 // The tsconfig has the DOM's types, not the worker's: the few this file uses.
 interface ExtendableEvent extends Event {
@@ -38,10 +38,16 @@ const worker = self as unknown as {
   addEventListener(type: "push", f: (e: PushEvent) => void): void;
 };
 
+// How long a navigation leaves a file its page asks for later to the page: the ten seconds the main conversation may take
+// for its first messages (lib/first-screen-gate.ts), and the download.
+const LATER_MS = 15_000;
+
 // Keeps a fresh shell only after all startup assets it references are cached in ASSET_CACHE.
-async function keepShell(res: Response) {
+async function keepShell(res: Response, patience = 0) {
   const [shells, assets] = await Promise.all([caches.open(SHELL_CACHE), caches.open(ASSET_CACHE)]);
-  return keepCompleteShell(res, shells, assets, (u) => fetch(u), ASSET_LIMIT, assetsIn);
+  const later = patience ? laterIn(await res.clone().text()) : [];
+  const get = async (u: string) => (later.includes(u) && (await broughtByPage(assets, u, patience))) || fetch(u);
+  return keepCompleteShell(res, shells, assets, get, ASSET_LIMIT, assetsIn);
 }
 
 // Give the hub the same response budget as a navigation so a stalled fetch cannot block later messages.
@@ -145,7 +151,8 @@ function shell(e: FetchEvent): Promise<Response> {
       const [shells, assets] = await Promise.all([caches.open(SHELL_CACHE), caches.open(ASSET_CACHE)]);
       return verifiedCachedShell(shells, assets, assetsIn);
     },
-    keep: keepShell,
+    // Not at once beside the page's own first files, which it would slow down.
+    keep: (res) => keepShell(res, LATER_MS),
     onCustomShell: () => dropBuiltInCaches(),
     waitUntil: (p) => e.waitUntil(p),
     timeoutMs: SHELL_TIMEOUT_MS,

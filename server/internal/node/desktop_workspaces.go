@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -92,7 +93,7 @@ func (n *Node) desktopWorkspaces() ([]proto.Workspace, int, []proto.WorkspaceSou
 	}
 
 	for _, dir := range claudeDesktopDirs(n.home) {
-		environments, err := readClaudeDesktopEnvironments(dir)
+		environments, err := desktop.ReadEnvironments(dir)
 		if err != nil {
 			failures = append(failures, proto.WorkspaceSourceError{Source: proto.SourceClaudeDesktop, Error: err.Error()})
 			continue

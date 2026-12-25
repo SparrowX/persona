@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createAgyRuntime } from '../lib/runtime.js'
-import { createSummaryStateStore, interactionModeOf } from '../lib/summary-db.js'
+import { createSummaryStateStore, summaryMetaOf } from '../lib/summary-db.js'
 
 // agy's InteractionMode values: its terminal UI and `agy acp` record INTERACTIVE, print mode (`agy -p`) NON_INTERACTIVE.
 const INTERACTIVE = 1
@@ -34,7 +34,8 @@ function summaryBlob(mode) {
   return Uint8Array.from([...bytesField(1, text('Summarize the diff')), ...varintField(2, 3), ...bytesField(17, metadata), ...varintField(22, 4)])
 }
 
-test('interactionModeOf reads the interaction mode agy recorded in a conversation summary', () => {
+test('summaryMetaOf reads the interaction mode agy recorded in a conversation summary', () => {
+  const interactionModeOf = raw => summaryMetaOf(raw).mode
   assert.equal(interactionModeOf(summaryBlob(PRINT)), PRINT)
   assert.equal(interactionModeOf(summaryBlob(INTERACTIVE)), INTERACTIVE)
   // An agy that records no mode, a summary without metadata, a cut or foreign value: not known.

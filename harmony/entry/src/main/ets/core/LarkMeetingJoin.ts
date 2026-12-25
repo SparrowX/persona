@@ -26,6 +26,7 @@ export type LarkMeetingJoinReason =
   | 'password_wrong'
   | 'password_attempts'
   | 'agents_not_allowed'
+  | 'ai_summary_off'
   | 'no_permission'
   | 'meeting_unavailable'
   | 'rate_limited'
@@ -98,6 +99,7 @@ const KNOWN_REASONS: readonly LarkMeetingJoinReason[] = [
   'password_wrong',
   'password_attempts',
   'agents_not_allowed',
+  'ai_summary_off',
   'no_permission',
   'meeting_unavailable',
   'rate_limited',

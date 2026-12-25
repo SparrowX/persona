@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -93,7 +94,7 @@ func TestOrcaStartNeedsEvidenceBeyondOrcasWord(t *testing.T) {
 			began := time.Now()
 			a, err := n.waitReady(context.Background(), created.Pane.String(), probe)
 			took := time.Since(began)
-			var stalled *claudeStalled
+			var stalled *claude.Stalled
 			var rejected *startLineRejected
 			switch tc.want {
 			case "notDelivered":
@@ -140,7 +141,7 @@ func TestOrcaStartTrustDialogStillCounts(t *testing.T) {
 	probe.typed(&typedStart{line: startLine(file, startID, "/bin/zsh"), path: file})
 	began := time.Now()
 	_, err := n.waitReady(context.Background(), created.Pane.String(), probe)
-	var stalled *claudeStalled
+	var stalled *claude.Stalled
 	if took := time.Since(began); !errors.As(err, &stalled) || took >= start {
 		t.Fatalf("after %s: %v", took, err)
 	}

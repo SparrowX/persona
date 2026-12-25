@@ -136,7 +136,7 @@ func desktopDataDirs(goos, home string) []string {
 // on any system, including a platform whose links cannot be opened.
 var claudeDesktopOpens = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 
-type ClaudeDesktopEntry struct {
+type claudeDesktopEntry struct {
 	Transcript  string   // cliSessionId
 	Archived    bool     // isArchived
 	Prior       []string // priorCliSessionIds, oldest first, then a lastAssistantCliSessionId of another transcript
@@ -154,15 +154,15 @@ type ClaudeDesktopEntry struct {
 	Focused, TurnEdge int64
 }
 
-type ClaudeDesktopFile struct {
+type claudeDesktopFile struct {
 	Mtime time.Time
 	Size  int64
-	Entry ClaudeDesktopEntry // transcript "": unreadable
+	Entry claudeDesktopEntry // transcript "": unreadable
 	// mentions are the ids an unreadable entry holds as far as it is read (mentionedIDs): none of them is gone.
 	Mentions []string
 }
 
-type ClaudeDesktopAssociation struct {
+type claudeDesktopAssociation struct {
 	Transcripts []string
 	MarkerSeen  bool // the last scans saw deleted_<local uuid>; its disappearance retires this association
 	Used        uint64
@@ -170,13 +170,13 @@ type ClaudeDesktopAssociation struct {
 
 var claudeDesktopFiles = struct {
 	sync.Mutex
-	ByPath map[string]ClaudeDesktopFile
+	ByPath map[string]claudeDesktopFile
 	// associations retains what a readable local_<uuid>.json named after the entry is removed, keyed by the tombstone's
 	// path beside it. It is process-local: only an entry actually observed by this process can make a local-only
 	// deleted_<uuid> name its transcripts. The bound and markerSeen keep stale associations from growing forever.
-	Associations     map[string]*ClaudeDesktopAssociation
+	Associations     map[string]*claudeDesktopAssociation
 	AssociationClock uint64
-}{ByPath: map[string]ClaudeDesktopFile{}, Associations: map[string]*ClaudeDesktopAssociation{}}
+}{ByPath: map[string]claudeDesktopFile{}, Associations: map[string]*claudeDesktopAssociation{}}
 
 const (
 	maxDesktopAssociations           = 1024
@@ -272,7 +272,7 @@ func ReadIndexDirs(dirs []string) ClaudeDesktopIndex {
 	claudeDesktopFiles.Lock()
 	defer claudeDesktopFiles.Unlock()
 	if claudeDesktopFiles.Associations == nil {
-		claudeDesktopFiles.Associations = map[string]*ClaudeDesktopAssociation{}
+		claudeDesktopFiles.Associations = map[string]*claudeDesktopAssociation{}
 	}
 	currentEntries := map[string]bool{}
 	currentMarkers := make(map[string]bool, len(markerPaths))
@@ -280,10 +280,10 @@ func ReadIndexDirs(dirs []string) ClaudeDesktopIndex {
 		currentMarkers[p] = true
 	}
 	current := make(map[string]bool, len(paths))
-	byLocal := map[string]ClaudeDesktopEntry{} // the sessions by the app's own id, to find a side session's parent
-	var started []ClaudeDesktopEntry           // the unarchived sessions another session started or forked
-	runs := map[string][]ClaudeDesktopEntry{}  // a scheduled task → its unarchived runs no session started
-	var read []DesktopEntryFile                // the readable entries, copies of one session included
+	byLocal := map[string]claudeDesktopEntry{} // the sessions by the app's own id, to find a side session's parent
+	var started []claudeDesktopEntry           // the unarchived sessions another session started or forked
+	runs := map[string][]claudeDesktopEntry{}  // a scheduled task → its unarchived runs no session started
+	var read []desktopEntryFile                // the readable entries, copies of one session included
 	for _, p := range paths {
 		st, err := os.Stat(p)
 		if err != nil {
@@ -292,7 +292,7 @@ func ReadIndexDirs(dirs []string) ClaudeDesktopIndex {
 		current[p] = true
 		f, ok := claudeDesktopFiles.ByPath[p]
 		if !ok || !f.Mtime.Equal(st.ModTime()) || f.Size != st.Size() {
-			f = ClaudeDesktopFile{Mtime: st.ModTime(), Size: st.Size()}
+			f = claudeDesktopFile{Mtime: st.ModTime(), Size: st.Size()}
 			if st.Size() <= 4<<20 {
 				f.Entry = readClaudeDesktopEntry(p)
 			}
@@ -313,13 +313,13 @@ func ReadIndexDirs(dirs []string) ClaudeDesktopIndex {
 		for _, old := range e.Prior {
 			x.Named[old] = true
 		}
-		read = append(read, DesktopEntryFile{Entry: e, Path: p, Mtime: f.Mtime})
+		read = append(read, desktopEntryFile{Entry: e, Path: p, Mtime: f.Mtime})
 		if e.Local != "" {
 			key := filepath.Join(filepath.Dir(p), "deleted_"+strings.TrimPrefix(e.Local, "local_"))
 			currentEntries[key] = true
 			a := claudeDesktopFiles.Associations[key]
 			if a == nil {
-				a = &ClaudeDesktopAssociation{}
+				a = &claudeDesktopAssociation{}
 				claudeDesktopFiles.Associations[key] = a
 			}
 			a.Transcripts = desktopAssociationTranscripts(e)
@@ -435,17 +435,17 @@ func ReadIndexDirs(dirs []string) ClaudeDesktopIndex {
 	return x
 }
 
-// DesktopEntryFile is a readable entry of the index, with its file and when that was last written.
-type DesktopEntryFile struct {
-	Entry ClaudeDesktopEntry
+// desktopEntryFile is a readable entry of the index, with its file and when that was last written.
+type desktopEntryFile struct {
+	Entry claudeDesktopEntry
 	Path  string
 	Mtime time.Time
 }
 
-// DesktopSession is one session of the app: the copy of its entry that names the transcript it runs now (head), and
+// desktopSession is one session of the app: the copy of its entry that names the transcript it runs now (head), and
 // the other transcripts its copies name, newest first, never the head's.
-type DesktopSession struct {
-	Head    DesktopEntryFile
+type desktopSession struct {
+	Head    desktopEntryFile
 	Earlier []string
 }
 
@@ -456,8 +456,8 @@ type DesktopSession struct {
 // the copies whose transcripts no copy names so (of all of them, in a loop no app writes; the larger transcript id on a
 // tie). Its transcript and archived flag are the session's; the earlier transcripts are the head's (priorCliSessionIds
 // and lastAssistantCliSessionId, latest first), then each other copy's transcript and earlier ones, newer copies first.
-func desktopSessions(read []DesktopEntryFile) []DesktopSession {
-	groups := map[string][]DesktopEntryFile{}
+func desktopSessions(read []desktopEntryFile) []desktopSession {
+	groups := map[string][]desktopEntryFile{}
 	var order []string
 	for _, r := range read {
 		key := cmp.Or(r.Entry.Local, r.Path)
@@ -466,7 +466,7 @@ func desktopSessions(read []DesktopEntryFile) []DesktopSession {
 		}
 		groups[key] = append(groups[key], r)
 	}
-	out := make([]DesktopSession, 0, len(order))
+	out := make([]desktopSession, 0, len(order))
 	for _, key := range order {
 		copies := groups[key]
 		ranBefore := map[string]bool{}
@@ -476,7 +476,7 @@ func desktopSessions(read []DesktopEntryFile) []DesktopSession {
 			}
 		}
 		// Newest first: the copy active last (lastActivityAt) describes the session, then the later-written file (#15262).
-		slices.SortStableFunc(copies, func(a, b DesktopEntryFile) int {
+		slices.SortStableFunc(copies, func(a, b desktopEntryFile) int {
 			return cmp.Or(cmp.Compare(b.Entry.Activity, a.Entry.Activity), b.Mtime.Compare(a.Mtime),
 				strings.Compare(b.Entry.Transcript, a.Entry.Transcript))
 		})
@@ -487,7 +487,7 @@ func desktopSessions(read []DesktopEntryFile) []DesktopSession {
 				break
 			}
 		}
-		s := DesktopSession{Head: copies[head]}
+		s := desktopSession{Head: copies[head]}
 		seen := map[string]bool{s.Head.Entry.Transcript: true}
 		add := func(id string) {
 			if validID(id) && !seen[id] {
@@ -495,7 +495,7 @@ func desktopSessions(read []DesktopEntryFile) []DesktopSession {
 				s.Earlier = append(s.Earlier, id)
 			}
 		}
-		addPrior := func(e ClaudeDesktopEntry) {
+		addPrior := func(e claudeDesktopEntry) {
 			for j := len(e.Prior) - 1; j >= 0; j-- {
 				add(e.Prior[j])
 			}
@@ -514,7 +514,7 @@ func desktopSessions(read []DesktopEntryFile) []DesktopSession {
 
 // desktopAssociationTranscripts bounds what one readable entry retains: its current transcript first, then each
 // distinct valid earlier transcript. The entry itself is already capped at 4 MiB; these caps bound the retained copy.
-func desktopAssociationTranscripts(e ClaudeDesktopEntry) []string {
+func desktopAssociationTranscripts(e claudeDesktopEntry) []string {
 	out := make([]string, 0, 1+min(len(e.Prior), maxDesktopAssociationTranscripts-1))
 	seen := map[string]bool{e.Transcript: true}
 	out = append(out, e.Transcript)
@@ -555,10 +555,10 @@ func filterDeletedMarkers(markers []string) (map[string]bool, []string) {
 	return out, paths
 }
 
-func readClaudeDesktopEntry(path string) ClaudeDesktopEntry {
+func readClaudeDesktopEntry(path string) claudeDesktopEntry {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return ClaudeDesktopEntry{}
+		return claudeDesktopEntry{}
 	}
 	var raw struct {
 		Transcript  string          `json:"cliSessionId"`
@@ -584,7 +584,7 @@ func readClaudeDesktopEntry(path string) ClaudeDesktopEntry {
 		LastAnswer json.RawMessage `json:"lastAssistantCliSessionId"`
 	}
 	if json.Unmarshal(b, &raw) != nil || !validID(raw.Transcript) {
-		return ClaudeDesktopEntry{}
+		return claudeDesktopEntry{}
 	}
 	var last string
 	if json.Unmarshal(raw.LastAnswer, &last) == nil && validID(last) && last != raw.Transcript && !slices.Contains(raw.Prior, last) {
@@ -617,7 +617,7 @@ func readClaudeDesktopEntry(path string) ClaudeDesktopEntry {
 	if !filepath.IsAbs(origin) {
 		origin = ""
 	}
-	return ClaudeDesktopEntry{Transcript: raw.Transcript, Archived: raw.Archived, Prior: raw.Prior, Title: raw.Title, Cwd: cwd, OriginCwd: origin, Environment: environment,
+	return claudeDesktopEntry{Transcript: raw.Transcript, Archived: raw.Archived, Prior: raw.Prior, Title: raw.Title, Cwd: cwd, OriginCwd: origin, Environment: environment,
 		Local: localID(raw.Local), Parent: localID(parent), Focused: int64(raw.Focused), TurnEdge: int64(raw.TurnEdge),
 		Task: raw.Task, Created: int64(raw.Created), Activity: int64(raw.Activity)}
 }
@@ -639,6 +639,19 @@ var desktopIDRe = lazyre.New(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a
 // desktopEntryGrace is how long a transcript the desktop app ran may go without an entry naming it before it is taken
 // for a deleted session's: the app writes a new session's entry as it starts the session.
 const desktopEntryGrace = 2 * time.Minute
+
+// DeletedTranscript is shared by offline discovery and exact transcript reads.
+// Persona-kept sessions and independent forks survive deletion in the desktop app.
+func (x ClaudeDesktopIndex) DeletedTranscript(id string, written time.Time, kept, forked bool) bool {
+	return !kept && !forked && x.Gone(id, written)
+}
+
+// DeletedExplicit reports whether id is explicitly marked deleted by a deleted_<id> tombstone or a retained
+// deleted local-session entry association, without applying the age fallback when no transcript file exists.
+// Persona-kept sessions and independent forks survive deletion in the desktop app.
+func (x ClaudeDesktopIndex) DeletedExplicit(id string, kept, forked bool) bool {
+	return !kept && !forked && !x.Named[id] && (x.Deleted[id] || x.DeletedFromEntry[id])
+}
 
 // gone: transcript id, which the desktop app ran, belongs to a session deleted in the app: no entry names id and nothing
 // unreadable mentions it, and either a deleted_<id> marker says so, the local session's retained entry association says

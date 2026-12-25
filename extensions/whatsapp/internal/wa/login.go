@@ -306,10 +306,13 @@ func (c *Conn) Logout(ctx context.Context) error {
 	if c.backend != nil {
 		err = c.backend.Logout(ctx)
 	}
+	if c.agent != nil {
+		c.agent.resetForAccountChange()
+	}
+	c.clearSessionCaches()
 	if c.store != nil {
 		_ = c.store.Wipe()
 	}
-	c.clearSessionCaches()
 	c.mu.Lock()
 	c.selfJID, c.selfLID = "", ""
 	c.lastSync = time.Time{}

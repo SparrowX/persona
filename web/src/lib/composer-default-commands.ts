@@ -1,4 +1,5 @@
 import { t } from "../i18n";
+import { GOAL_COMMAND, GOAL_TEXT } from "./goal-command";
 import { LOOP_TEXT } from "./loop-command";
 import { WORKFLOWS_COMMAND } from "./background-panel";
 import { permissionsCommand } from "./permissions-command";
@@ -19,5 +20,6 @@ export const AGENT_COMMANDS: ComposerCommand[] = [
   // Persona's own: opens the permission picker with every mode instead of sending it (#6476, lib/permissions-command.ts)
   permissionsCommand(),
   { word: "/loop", desc: t("chat-composer.cmd_loop_desc"), text: LOOP_TEXT, agent: true },
+  { word: GOAL_COMMAND, desc: t("chat-composer.cmd_goal_desc"), text: GOAL_TEXT, agent: true },
   { word: "/clear", desc: t("chat-composer.cmd_clear_desc"), text: "/clear", confirm: t("chat-composer.cmd_clear_confirm"), agent: true },
 ];

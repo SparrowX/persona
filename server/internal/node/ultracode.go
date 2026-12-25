@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -140,7 +141,7 @@ func ultracodeOutcome(shown string, on bool) (value *bool, note string, modelRej
 		model := strings.SplitN(strings.SplitN(flat, "Ultracode isn't available on ", 2)[1], ". ", 2)[0]
 		return nil, "模型 " + strings.TrimSpace(model) + " 不支持 ultracode，请切换模型后重试", true
 	case strings.Contains(flat, "CLAUDE_CODE_EFFORT_LEVEL=") && strings.Contains(flat, "overrides"):
-		if err := effortOutcome(flat, "ultracode"); err != nil {
+		if err := modelpool.EffortOutcome(flat, "ultracode"); err != nil {
 			return nil, err.Error(), false
 		}
 	case strings.Contains(flat, "Invalid argument"), strings.Contains(flat, "Usage: /effort"), strings.Contains(flat, "Usage: /ultracode"):

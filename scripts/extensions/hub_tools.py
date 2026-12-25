@@ -21,6 +21,13 @@ scripts/hub-tools.json is the one place the hub's tool names are kept. They come
 The two rules together mean an extension id whose prefix is itself a reserved family (persona -> persona_, beside the
 hub's persona_settings) can declare no tool at all: the id has to change. A hub that adds tools adds families, so run
 `update` against a current nwverse/persona main when it does; the check cannot see a hub newer than the list.
+
+A hub can also offer an extension's tools itself as host-managed declarations (HostTools in
+server/internal/extmgr, wired by server/internal/assistant/managerhost). scripts/hub-host-tools.json lists those
+owners and names, mirroring the hub's HostManagedTool seam: an owner may declare the same reserved-family names in its
+manifest so older managers discover them, and the hub deduplicates the declarations. The ownership file is kept beside
+the Go offer set (server/internal/healthhost/space.go DeviceToolNames for the health extension); a Go contract test
+pins the two together. The owner exemption never covers a name the hub does not itself offer.
 """
 import json
 import os
@@ -65,6 +72,44 @@ def load(path=None):
     return tools
 
 
+HOST_TOOLS_PATH = os.path.join(ROOT, "scripts", "extensions", "hub-host-tools.json")
+EXTENSION_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
+
+def load_host_tools(path=None):
+    """The hub-offered mcp_tools per extension from hub-host-tools.json: {extension id: sorted tool names}.
+
+    This mirrors the HostManagedTool ownership callback a hub installs on its registry: only the names the hub itself
+    offers for that extension are exempt from the reserved-family rule.
+    """
+    with open(path or HOST_TOOLS_PATH, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or set(data) != {"source", "owners"}:
+        raise ValueError("hub-host-tools.json: want exactly source and owners")
+    if not isinstance(data["source"], str) or not data["source"].strip():
+        raise ValueError("hub-host-tools.json: source must name where the offers come from")
+    owners = data["owners"]
+    if not isinstance(owners, dict) or not owners:
+        raise ValueError("hub-host-tools.json: owners must be a nonempty object of extension id to tool names")
+    out = {}
+    for extension_id, names in owners.items():
+        if not isinstance(extension_id, str) or len(extension_id) > 32 or not EXTENSION_ID.fullmatch(extension_id):
+            raise ValueError("hub-host-tools.json: %r is not a valid extension id" % extension_id)
+        if not isinstance(names, list) or not names:
+            raise ValueError("hub-host-tools.json: owners.%s must be a nonempty list" % extension_id)
+        if names != sorted(set(names)):
+            raise ValueError("hub-host-tools.json: owners.%s must be sorted and unique" % extension_id)
+        for name in names:
+            if not isinstance(name, str) or not TOOL_NAME.fullmatch(name):
+                raise ValueError("hub-host-tools.json: owners.%s has invalid tool name %r" % (extension_id, name))
+            want = prefix(extension_id)
+            if not name.startswith(want) or name == want:
+                raise ValueError("hub-host-tools.json: owners.%s tool %r must start with %s and have more characters"
+                                 % (extension_id, name, want))
+        out[extension_id] = names
+    return out
+
+
 def reserved(tools):
     """{family: the first reserved name in it}, as the hub names the clash (the smallest name of the family)."""
     out = {}
@@ -73,17 +118,26 @@ def reserved(tools):
     return out
 
 
-def check_manifest(extension_id, m, tools):
+def check_manifest(extension_id, m, tools, host_owners=None):
     """What a hub refuses in this manifest's mcp_tools because of its own tools or the id-derived prefix, as
-    "extensions/<id>: …" lines; empty when a hub takes every tool."""
+    "extensions/<id>: …" lines; empty when a hub takes every tool.
+
+    host_owners maps an extension id to the tool names the hub itself offers for it (load_host_tools): those names may
+    share a reserved family, because the hub deduplicates the manifest declarations against its own HostTools offer.
+    A name the hub does not offer stays refused.
+    """
     contributes = m.get("contributes") if isinstance(m, dict) else None
     items = contributes.get("mcp_tools") if isinstance(contributes, dict) else None
     if not isinstance(items, list):
         return []
     families, want = reserved(tools), prefix(extension_id)
+    owned = set((host_owners or {}).get(extension_id, ()))
+    # The blanket "the id must change" line assumes every name clashes. It is false for an extension whose hub-owned
+    # offer names the very family the prefix rule collides with; individual unowned names are still reported below.
+    owns_prefix_family = want in families and any(family(name) == want for name in owned)
     where = "extensions/%s: mcp_tools" % extension_id
     bad = []
-    if want in families:
+    if want in families and not owns_prefix_family:
         bad.append("%s: the id %r gives the tool prefix %s, a family the hub reserves (%s): no tool name can pass both "
                    "rules, so the extension id must change" % (where, extension_id, want, families[want]))
     for item in items:
@@ -94,7 +148,7 @@ def check_manifest(extension_id, m, tools):
             bad.append("%s: %r must start with the extension prefix %s and have at least one more character"
                        % (where, name, want))
         clash = families.get(family(name))
-        if clash:
+        if clash and name not in owned:
             bad.append("%s: %r starts like the hub's own tools (%s): the hub refuses the %s family at install"
                        % (where, name, clash, family(name)))
     return bad
@@ -147,9 +201,10 @@ def check_all():
     check_manifest itself, next to its other per-extension checks)."""
     import manifest as manifests
 
-    tools, bad = load(), []
+    tools, host_owners = load(), load_host_tools()
+    bad = []
     for extension_id in manifests.ids():
-        bad += check_manifest(extension_id, manifests.load(extension_id), tools)
+        bad += check_manifest(extension_id, manifests.load(extension_id), tools, host_owners)
     for b in bad:
         print(b, file=sys.stderr)
     return not bad

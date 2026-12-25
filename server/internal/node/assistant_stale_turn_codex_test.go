@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -48,20 +49,20 @@ func staleCodexNode(t *testing.T, quiet time.Duration) (*Node, *assistantProc, *
 }
 
 func TestCodexStaleTurnReconcilesWhenThreadReadShowsIdle(t *testing.T) {
-	prevTurn, prevRecheck, prevProbe, prevFn := assistantStaleTurn, assistantStaleRecheck, codexStaleProbeTimeout, codexRuntimeTurn
-	assistantStaleTurn = 50 * time.Millisecond
-	assistantStaleRecheck = 10 * time.Millisecond
-	codexStaleProbeTimeout = 500 * time.Millisecond
-	var probed atomic.Int32
-	codexRuntimeTurn = func(_ context.Context, _ *assistantProc) (bool, error) {
-		probed.Add(1)
-		return false, nil // no inProgress turn
-	}
-	t.Cleanup(func() {
-		assistantStaleTurn, assistantStaleRecheck, codexStaleProbeTimeout, codexRuntimeTurn = prevTurn, prevRecheck, prevProbe, prevFn
-	})
-
 	n, p, c := staleCodexNode(t, 5*time.Minute)
+	var probed atomic.Int32
+	c.writeMessage = func(frame []byte) error {
+		var req codexMessage
+		if err := json.Unmarshal(frame, &req); err != nil {
+			return err
+		}
+		if req.Method == "thread/read" {
+			probed.Add(1)
+			c.receive(codexMessage{ID: req.ID, Result: json.RawMessage(`{"thread":{"id":"` + p.id + `","status":{"type":"idle"},"turns":[]}}`)})
+			return nil
+		}
+		return errors.New("wedged pipe")
+	}
 	n.reconcileStaleTurn(p)
 
 	waitFor(t, "codex stale turn cleared", func() bool {
@@ -81,19 +82,12 @@ func TestCodexStaleTurnReconcilesWhenThreadReadShowsIdle(t *testing.T) {
 }
 
 func TestCodexStaleTurnRespectsPendingPhoneApproval(t *testing.T) {
-	prevTurn, prevRecheck, prevFn := assistantStaleTurn, assistantStaleRecheck, codexRuntimeTurn
-	assistantStaleTurn = 50 * time.Millisecond
-	assistantStaleRecheck = 10 * time.Millisecond
-	var probed atomic.Int32
-	codexRuntimeTurn = func(_ context.Context, _ *assistantProc) (bool, error) {
-		probed.Add(1)
-		return false, nil
-	}
-	t.Cleanup(func() {
-		assistantStaleTurn, assistantStaleRecheck, codexRuntimeTurn = prevTurn, prevRecheck, prevFn
-	})
-
 	n, p, c := staleCodexNode(t, 20*time.Minute)
+	var probed atomic.Int32
+	c.writeMessage = func([]byte) error {
+		probed.Add(1)
+		return errors.New("unexpected probe")
+	}
 	c.mu.Lock()
 	c.asks["req-1"] = func() {}
 	c.mu.Unlock()
@@ -111,11 +105,12 @@ func TestCodexStaleTurnRespectsPendingPhoneApproval(t *testing.T) {
 }
 
 func TestCodexStaleTurnTimesOutAndRecyclesWedgedProcess(t *testing.T) {
-	prevProbe := codexStaleProbeTimeout
-	codexStaleProbeTimeout = 250 * time.Millisecond
-	t.Cleanup(func() {
-		codexStaleProbeTimeout = prevProbe
-	})
+	timing := nodeassistant.NewStaleTurnTiming(
+		nodeassistant.DefaultStaleTurnQuiet,
+		nodeassistant.DefaultStaleTurnRecheck,
+		nodeassistant.DefaultCodexStaleTimeout,
+		250*time.Millisecond,
+	)
 
 	n := remoteTestNode(t)
 	cwd := identity.AssistantDir(n.home)
@@ -136,7 +131,7 @@ func TestCodexStaleTurnTimesOutAndRecyclesWedgedProcess(t *testing.T) {
 	server.beforeReply = func(m codexMessage) bool { return m.Method != "thread/read" }
 	server.results["thread/backgroundTerminals/list"] = json.RawMessage(`{"data":[]}`)
 	server.mu.Unlock()
-	n.reconcileStaleTurn(p)
+	n.reconcileStaleTurnWith(p, timing, (*Node).claudeSessionFileTurn)
 	awaitStaleCodexPipeProbe(t, p, server)
 
 	if !p.stopped.Load() || conn.turn() != "" || len(server.sent("thread/backgroundTerminals/list")) != 1 {
@@ -236,6 +231,8 @@ func TestCodexStaleTurnPipeRefreshesAnEmptyTaskCache(t *testing.T) {
 }
 
 func TestCodexStaleTurnPipeLegacyThreadRead(t *testing.T) {
+	// Exhaustive 16-case legacy thread/read protocol matrix lives in internal/node/assistant/stale_turn_test.go;
+	// keep representative pipe integration checks here.
 	legacy := func(fields string) json.RawMessage {
 		return json.RawMessage(`{"thread":{"id":"` + testThread + `",` + fields + `}}`)
 	}
@@ -245,21 +242,7 @@ func TestCodexStaleTurnPipeLegacyThreadRead(t *testing.T) {
 		reconcile bool
 	}{
 		{"completed", legacy(`"turns":[{"id":"turn-1","status":"completed"}]`), true},
-		{"interrupted", legacy(`"turns":[{"id":"turn-1","status":"interrupted"}]`), true},
-		{"failed", legacy(`"turns":[{"id":"turn-1","status":"failed"}]`), true},
-		{"different turn", legacy(`"turns":[{"id":"old","status":"completed"}]`), false},
 		{"still in progress", legacy(`"turns":[{"id":"turn-1","status":"inProgress"}]`), false},
-		{"another turn in progress", legacy(`"turns":[{"id":"turn-1","status":"completed"},{"id":"next","status":"inProgress"}]`), false},
-		{"unknown status", legacy(`"turns":[{"id":"turn-1","status":"completed"},{"id":"old","status":"unknown"}]`), false},
-		{"empty turns", legacy(`"turns":[]`), false},
-		{"null turns", legacy(`"turns":null`), false},
-		{"missing turns", legacy(`"preview":"earlier text"`), false},
-		{"null status", legacy(`"status":null,"turns":[{"id":"turn-1","status":"completed"}]`), false},
-		{"empty status", legacy(`"status":{},"turns":[{"id":"turn-1","status":"completed"}]`), false},
-		{"unknown thread status", legacy(`"status":{"type":"unknown"},"turns":[{"id":"turn-1","status":"completed"}]`), false},
-		{"wrong ID", json.RawMessage(`{"thread":{"id":"wrong","turns":[{"id":"turn-1","status":"completed"}]}}`), false},
-		{"empty object", json.RawMessage(`{}`), false},
-		{"null result", json.RawMessage(`null`), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n := assistantNode(t)
@@ -307,18 +290,9 @@ func TestCodexStaleTurnPipeLogsProbeErrorsAtRecheckCadence(t *testing.T) {
 	}
 }
 
-// End-to-end pipe test (without stubbing codexRuntimeTurn): verifies that the watchdog's own
-// thread/read RPC reply traversing codexConn.receive() does NOT advance p.lastOut, so a missed
-// turn/completed is reconciled cleanly in production.
+// End-to-end pipe test: verifies that the watchdog's own thread/read RPC reply traversing
+// codexConn.receive() does NOT advance p.lastOut, so a missed turn/completed is reconciled cleanly in production.
 func TestCodexStaleTurnPipeReconcilesMissedCompletion(t *testing.T) {
-	prevTurn, prevRecheck, prevProbe := assistantStaleTurn, assistantStaleRecheck, codexStaleProbeTimeout
-	assistantStaleTurn = time.Minute
-	assistantStaleRecheck = 10 * time.Millisecond
-	codexStaleProbeTimeout = time.Second
-	t.Cleanup(func() {
-		assistantStaleTurn, assistantStaleRecheck, codexStaleProbeTimeout = prevTurn, prevRecheck, prevProbe
-	})
-
 	n := assistantNode(t)
 	p, c, server := newFakeCodex(t, n, t.TempDir())
 	p.id = "codex-pipe-idle"
@@ -369,22 +343,13 @@ func TestCodexStaleTurnPipeReconcilesMissedCompletion(t *testing.T) {
 }
 
 func TestCodexStaleTurnPipeActiveRepliesKeepTheProcessWithoutResettingQuiet(t *testing.T) {
-	prevTurn, prevRecheck, prevTimeout, prevProbe := assistantStaleTurn, assistantStaleRecheck, codexStaleTurnTimeout, codexStaleProbeTimeout
-	assistantStaleTurn = time.Minute
-	assistantStaleRecheck = 10 * time.Millisecond
-	codexStaleTurnTimeout = 10 * time.Minute
-	codexStaleProbeTimeout = 150 * time.Millisecond
-	t.Cleanup(func() {
-		assistantStaleTurn, assistantStaleRecheck, codexStaleTurnTimeout, codexStaleProbeTimeout = prevTurn, prevRecheck, prevTimeout, prevProbe
-	})
-
 	n := assistantNode(t)
 	p, c, server := newFakeCodex(t, n, t.TempDir())
 	p.id = "codex-pipe-wedged"
 	p.mu.Lock()
 	p.busy = true
 	p.born = time.Now().Add(-4 * time.Minute)
-	p.lastOut.Store(int64(time.Minute)) // 3m quiet (> 1m stale probe, < 10m timeout)
+	p.lastOut.Store(int64(time.Minute)) // 3m quiet (> 2m stale probe, < 10m timeout)
 	p.mu.Unlock()
 	c.mu.Lock()
 	c.threadID = p.id
@@ -421,12 +386,12 @@ func TestCodexStaleTurnPipeActiveRepliesKeepTheProcessWithoutResettingQuiet(t *t
 	stillBusy := p.busy
 	p.mu.Unlock()
 	if !stillBusy {
-		t.Fatal("inProgress turn below codexStaleTurnTimeout must remain busy")
+		t.Fatal("inProgress turn below DefaultCodexStaleTimeout must remain busy")
 	}
 
-	// Now cross the hard inactivity ceiling and run the next watchdog cycle.
-	codexStaleTurnTimeout = 2 * time.Minute
+	// Now cross the hard inactivity ceiling (> 10m) and run the next watchdog cycle.
 	p.mu.Lock()
+	p.born = time.Now().Add(-12 * time.Minute)
 	p.staleLooked = time.Time{}
 	p.mu.Unlock()
 	n.reconcileStaleTurn(p)
@@ -448,6 +413,8 @@ func TestCodexStaleTurnPipeActiveRepliesKeepTheProcessWithoutResettingQuiet(t *t
 }
 
 func TestCodexStaleTurnRejectsUnsafeRecycleEvidence(t *testing.T) {
+	// Protocol-only unsafe thread/read reply cases live in internal/node/assistant/stale_turn_test.go;
+	// keep background-terminal inventory and representative thread/read wiring checks here.
 	for _, test := range []struct {
 		name      string
 		thread    string
@@ -459,13 +426,7 @@ func TestCodexStaleTurnRejectsUnsafeRecycleEvidence(t *testing.T) {
 		{name: "empty cache but live terminal", inventory: `{"data":[{"command":"build"}]}`, observed: true},
 		{name: "list times out", cached: []string{"build"}, observed: true},
 		{name: "list returns null", inventory: `{"data":null}`},
-		{name: "empty reply", thread: `{}`},
-		{name: "null reply", thread: `null`},
-		{name: "mismatched thread", thread: `{"thread":{"id":"other","status":{"type":"idle"},"turns":[]}}`},
-		{name: "active thread with no active turns", thread: `{"thread":{"id":"codex-stale-1","status":{"type":"active"},"turns":[]}}`},
 		{name: "waiting for approval", thread: `{"thread":{"id":"codex-stale-1","status":{"type":"active","activeFlags":["waitingOnApproval"]},"turns":[]}}`},
-		{name: "waiting for input", thread: `{"thread":{"id":"codex-stale-1","status":{"type":"active","activeFlags":["waitingOnUserInput"]},"turns":[]}}`},
-		{name: "live turn despite idle thread status", thread: `{"thread":{"id":"codex-stale-1","status":{"type":"idle"},"turns":[{"id":"turn-1","status":"inProgress"}]}}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			n, p, conn := staleCodexNode(t, 15*time.Minute)

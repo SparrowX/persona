@@ -18,4 +18,3 @@ larkcli_profile.go
 larkmeeting_host.go
 larksync_host.go
 voice_extension.go
-voice_standin.go

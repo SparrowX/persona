@@ -512,16 +512,17 @@ export function RepoMachineSection({ m, flat, machines, reg, hover, activeKey, g
 function RepoSection({ tree, reg, hover, activeKey, go, onRowMenu, selected, conversations, renderConversation, arrangeConversationDown, preloadConversationArrange, ...actions }: { tree: RepoTree; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn; onRowMenu: RowMenuFn; selected?: string; conversations?: readonly Session[]; renderConversation?: (s: Session) => React.ReactElement } & WorkspaceTreeActions & ConversationArrangeProps) {
   const [folded, toggle] = useFolded(tree.key, false, { holds: holdsConversation(conversations, activeKey) || tree.worktrees.some((w) => holdsRow(w.navigationTree ?? w.tree, activeKey) || holdsWorkspace(w, selected)) });
   const row = (s: Session) => {
-    const key = sessionRowKey(s.machine_id, s.session_id);
+    const key = rowKey(s);
     return <SessionRow key={key} s={s} k={key} reg={reg} hover={hover} active={activeKey === key} to={{ name: "session", mid: s.machine_id, sid: s.session_id }} go={go} onMenu={onRowMenu} />;
   };
   // A lone main checkout, or a lone tree named like its repository, needs no extra level. A host's workspace drawn so
   // gives the heading its marks and its menu, as a space's heading has them By project.
   const flat = !showsWorktreeLevel(tree);
+  const name = tree.name || t("sidebar.other");
   const lone = flat ? tree.worktrees[0]! : undefined;
   const target = lone?.target && actions.onWorkspaceMenu ? lone.target : undefined;
   const unread = <HiddenConversationUnread conversations={conversations} show={folded} />;
-  const right = <>{target ? <span className={cx(MENU_HIDES, MENU_TOUCH_ROOM)}>{unread}</span> : unread}{target && <HeadingMenuButton label={t("workspace-tree.actions", { name: tree.name })} onOpen={(el) => actions.onWorkspaceMenu!(target, el)} />}</>;
+  const right = <>{target ? <span className={cx(MENU_HIDES, MENU_TOUCH_ROOM)}>{unread}</span> : unread}{target && <HeadingMenuButton label={t("workspace-tree.actions", { name })} onOpen={(el) => actions.onWorkspaceMenu!(target, el)} />}</>;
   const conversationRows = conversations?.length && renderConversation ? (
     <div data-code-project-chats={tree.key} {...conversationArrangeProps({ arrangeConversationDown, preloadConversationArrange })} className={cx("flex flex-col gap-px", !flat && "ml-2 mt-1 border-l sidebar-guide pl-2")}>
       <WindowedRows items={conversations} holds={(c) => activeKey === `j:${c.session_id}`} render={renderConversation} />
@@ -532,7 +533,7 @@ function RepoSection({ tree, reg, hover, activeKey, go, onRowMenu, selected, con
       title={
         <span className="flex min-w-0 items-center gap-1.5">
           <Icon name="folder" size={12} stroke={2} className="shrink-0 text-ink-3" />
-          <span className="truncate">{tree.name}</span>
+          <span className="truncate">{name}</span>
           {lone?.workspace && <SpaceMarks pinned={workspacePin(lone.workspace) !== undefined} muted={false} />}
           {lone?.workspace?.available === false && <span title={t("workspace-tree.unavailable")} className="shrink-0 text-ink-3"><Icon name="warning" size={11} /><span className="sr-only">{t("workspace-tree.unavailable")}</span></span>}
         </span>

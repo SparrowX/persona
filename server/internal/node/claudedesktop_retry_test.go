@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 )
 
 func desktopRetryTerminalCall(f *fakeHerdr) string {
@@ -87,7 +89,7 @@ func TestClaudeDesktopOpenFailureNeverResumesTerminal(t *testing.T) {
 			terminal.reset()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if err := n.send(ctx, sidA, "continue", nil, sendOpts{}); refusalCode(err) != desktopOpenFailed {
+			if err := n.send(ctx, sidA, "continue", nil, sendOpts{}); refusalCode(err) != desktop.DesktopOpenFailedCode {
 				t.Fatalf("opener failure was not refused: %v", err)
 			}
 			if len(links) != 1 {
@@ -186,7 +188,7 @@ func TestClaudeDesktopPendingImportWaitsForPersistedOwnership(t *testing.T) {
 	n.state.endLoad()
 	select {
 	case got := <-done:
-		if !got.handled || refusalCode(got.err) != desktopOpenFailed {
+		if !got.handled || refusalCode(got.err) != desktop.DesktopOpenFailedCode {
 			t.Fatalf("persisted desktop ownership was lost: %+v", got)
 		}
 	case <-ctx.Done():

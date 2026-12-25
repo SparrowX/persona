@@ -28,6 +28,7 @@ import { getState, reset, savePins, upsertSession } from "../../lib/store";
 import type { Machine, Session } from "../../lib/types";
 import { AgentsList, Sidebar } from "../shell/navigation/Sidebar";
 import { chatListParts, preloadAgentFilterMenu } from "./AgentFilterEntry";
+import { acceptCandidate } from "../../test/ime";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -206,6 +207,15 @@ describe("Agents list Filter menu (#4397) on the title row, the search in ⌘K (
     await chooseRow(t("lib-agent-filter.search_in"));
     await chooseRow(t("lib-agent-filter.search_as_code"));
     expect(host.querySelector('[data-testid="search-as-code-plan"]')).not.toBeNull();
+    // the plan's editor stays open on an input method's own Enter and closes on a plain one
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="search-as-code-plan"] button')!.click());
+    const planInput = () => host.querySelector<HTMLInputElement>('[data-testid="search-as-code-input"]');
+    await acceptCandidate(planInput()!);
+    expect(planInput()).not.toBeNull();
+    await act(async () => {
+      planInput()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(planInput()).toBeNull();
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="search-as-code-off"]')!.click();
     });

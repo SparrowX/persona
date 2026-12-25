@@ -14,7 +14,7 @@ export const DOWNLOAD_ORIGIN = `https://github.com/${REPOSITORY}/releases/downlo
 export const FRESH_MS = 10 * 60 * 1000;
 const KEEP_SECONDS = 30 * 24 * 3600;
 const FETCH_TIMEOUT_MS = 8000;
-const CACHE_KEY = "https://persona-site.cache/releases/data.json?v=3";
+const CACHE_KEY = "https://persona-site.cache/releases/data.json?v=4";
 
 const TAG = /^v(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-([0-9A-Za-z][0-9A-Za-z.-]{0,40}))?$/;
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
@@ -51,8 +51,9 @@ export function compareTags(a, b) {
 // ---------- files ----------
 
 const OS = { darwin: "macos", linux: "linux", windows: "windows" };
-// electron-builder names the Windows desktop installer Persona-${version}-${os}-${arch}.exe with its own os and arch
-// words (desktop/electron-builder.yml, artifactName): "win" and "x64" / "arm64".
+// electron-builder names the desktop installers Persona-${version}-${os}-${arch}.${ext} with its own os and arch
+// words (desktop/electron-builder.yml, artifactName): "mac" ("universal" / "arm64" / "x64") and "win" ("x64" / "arm64").
+const MAC_ARCH = { universal: "universal", arm64: "arm64", x64: "amd64" };
 const WIN_ARCH = { x64: "amd64", arm64: "arm64" };
 const COMPONENTS = ["personad", "persona-hub", "persona-manager", "persona-node", "persona-link"];
 const CHECKSUMS = new Set(["SHA256SUMS", "latest.json", "android.json", "BUILD.json", "ARTIFACTS.md", "VERSION"]);
@@ -60,6 +61,9 @@ const CHECKSUMS = new Set(["SHA256SUMS", "latest.json", "android.json", "BUILD.j
 // classifyAsset says what a release file is, from its name alone:
 //   app        Persona-<v>-android.apk / -harmony.hap    { platform: "android" | "harmony" }
 //   computer   Persona-<v>-<os>-<arch>.tar.gz / .zip       { platform: "macos" | "linux" | "windows", arch }
+//              Persona-<v>-mac-<universal|arm64|x64>.dmg   { platform: "macos", arch } (the desktop installer;
+//              its .dmg.blockmap, auto-updater .zip/.zip.blockmap, latest-mac.yml, beta-mac.yml,
+//              macos-desktop-release.json and mac-sha256.txt stay "other")
 //              Persona-<v>-win-<x64|arm64>.exe              { platform: "windows", arch } (the desktop installer;
 //              its .exe.blockmap and windows-desktop-release.json stay "other")
 //   web        Persona-<v>-web.tar.gz                      { platform: "web" }
@@ -75,6 +79,9 @@ export function classifyAsset(name, version) {
   if (name === `Persona-${version}-web.tar.gz`) return { kind: "web", platform: "web" };
   if ((m = new RegExp(`^Persona-${v}-(darwin|linux|windows)-(amd64|arm64)\\.(tar\\.gz|zip)$`).exec(name))) {
     return { kind: "computer", platform: OS[m[1]], arch: m[2] };
+  }
+  if ((m = new RegExp(`^Persona-${v}-mac-(universal|arm64|x64)\\.dmg$`).exec(name))) {
+    return { kind: "computer", platform: "macos", arch: MAC_ARCH[m[1]] };
   }
   if ((m = new RegExp(`^Persona-${v}-win-(x64|arm64)\\.exe$`).exec(name))) {
     return { kind: "computer", platform: "windows", arch: WIN_ARCH[m[1]] };

@@ -175,7 +175,7 @@
     <string name="assistant_settings_next_suggestions_caption">開いているチャットで返信のたびに、小さなモデルが次に送りそうなメッセージを空の入力欄の上に提案します。ターミナルの Claude Code は自身の提案を使い続けます。返信ごとにモデル呼び出しが1回増えます。使うモデルは「モデル設定 › 次のメッセージの候補」で設定します。</string>
     <string name="assistant_settings_supervise_header">タスクのフォロー</string>
     <string name="assistant_settings_supervise_own">メインチャットが自分のタスクを監督する</string>
-    <string name="assistant_settings_supervise_caption">オフのときはメインチャットが出したタスクをバックグラウンド監督が見守るので、メインチャットはあなたへの返答を優先でき、オンにするとメインチャット自身が見守ります。</string>
+    <string name="assistant_settings_supervise_caption">オフのときはメインチャットが出したタスクをバックグラウンド監督が見守るので、メインチャットはあなたへの返答を優先でき、オンにするとメインチャット自身が見守ります。独立したバックグラウンドモデルはその専用監督に限られ、メインチャット、方向リーダー、その他の会話は監督タスクでも会話ごとのモデル設定を使います。</string>
     <string name="assistant_settings_terminals_header">ターミナル</string>
     <string name="assistant_settings_close_ended_terminals">エージェントが終了したらターミナルを閉じる</string>
     <string name="assistant_settings_close_ended_terminals_caption">Persona が開始したエージェントが完了・キャンセル・自分で終了したら、そのターミナルのタブも閉じます。作業中のエージェントや自分で開いたターミナルは閉じません。会話は残り、あとで再開できます。</string>

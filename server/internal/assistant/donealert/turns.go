@@ -159,8 +159,8 @@ func (t *Turns) Settle(key string, gen int, sess proto.Session, seen, muted, ass
 		return FinishHold, took
 	}
 	// A turn started by a background task's report: on its own the user did not ask for anything; as the end of
-	// held work it is exactly the "all done" they want.
-	if seen || (sess.WokeByTask && !tr.background) {
+	// held work it is exactly the "all done" they want. One that ended with nothing to say has nothing to tell.
+	if seen || sess.QuietEnd() || (sess.WokeByTask && !tr.background) {
 		delete(t.turns, key)
 		return FinishDrop, took
 	}

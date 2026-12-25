@@ -518,8 +518,12 @@ function RunRow({ run, onOpen }: { run: Workflow; onOpen: (task: string) => void
   );
 }
 
+const STOP_LOOP_MESSAGE =
+  // i18n-ignore: an instruction to the agent, not interface text
+  "停止当前的 /loop：调用 ScheduleWakeup(stop: true) 结束循环（如果用 CronCreate 建过定时任务，用 CronDelete 删掉），不要再安排下一次唤醒，回复一句「循环已停止」即可。";
+
 /** The /loop driving the Agent (Persona's own; cindy lists none): what it repeats, how often and when it wakes next, and
- *  a Stop that asks first (the loop ends by a message the chat sends, lib/tasks.ts STOP_LOOP_MESSAGE). */
+ *  a Stop that asks first (the loop ends by a message the chat sends). */
 function LoopRow({ loop, mid, sid, chat }: { loop: LoopInfo; mid: string; sid: string; chat?: BackgroundChat | null }) {
   if (chat !== undefined) return <LoopRowView loop={loop} chat={chat ?? undefined} />;
   return <DefaultLoopRow loop={loop} mid={mid} sid={sid} />;
@@ -561,7 +565,7 @@ function LoopRowView({ loop, chat }: { loop: LoopInfo; chat: BackgroundChat | un
               size="sm"
               onClick={() => {
                 setConfirming(false);
-                chat.stopLoop();
+                chat.stopLoop(STOP_LOOP_MESSAGE);
               }}
             >
               {t("chat-activity.stop_loop")}

@@ -104,7 +104,12 @@ func compatAdaptStrengthUIAction(req *wire.UIRequest) bool {
 		req.Action = "compat.draft_open"
 	case "set", "remove":
 		req.Action = "compat." + action
-		req.Values["index"] = id
+		if req.Values == nil {
+			req.Values = map[string]string{}
+		}
+		if id != "" {
+			req.Values["index"] = id
+		}
 	case "add":
 		req.Action = "compat.add"
 	case "save":

@@ -404,8 +404,6 @@ func newRouteEnvWith(t *testing.T, st Store, leaders bool, server func(convs []p
 
 func newRouteEnvBuilt(t *testing.T, st Store, leaders bool, server func(convs []proto.Session), agentDirs *memAgentDirs) *routeEnv {
 	t.Helper()
-	old := askHoldFor
-	t.Cleanup(func() { askHoldFor = old }) // after the fleet drains below (Cleanup is LIFO), never beside a late digest
 	var ft *fleetTest
 	if st == nil {
 		ft = newFleetTest(t)
@@ -426,7 +424,6 @@ func newRouteEnvBuilt(t *testing.T, st Store, leaders bool, server func(convs []
 	shortSupervise(t, s)
 	stopHolds(t, s)
 	noDirectionsTimers(s)
-	askHoldFor = time.Hour // tests move cards up by hand (askTick)
 	ctx := context.Background()
 	f.hello.Assistant.MachineID = "server"
 	f.known["conv1"], f.known["lead1"] = true, true

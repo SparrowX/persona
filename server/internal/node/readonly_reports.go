@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/launchhook"
+	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -108,7 +109,7 @@ func (h readonlyReportHost) Check(token, kind string) (readonlyreport.GrantView,
 }
 
 func (h readonlyReportHost) Discover(ctx context.Context, input json.RawMessage, session string, guest bool) (assistantwire.MCPToolsReply, error) {
-	params := mcpToolsParams(input, session, false, guest)
+	params := localext.Query(input, session, false, guest)
 	params.ToolSet = assistantwire.ReadonlyReportsToolSet
 	return h.n.discoverMCP(ctx, params)
 }

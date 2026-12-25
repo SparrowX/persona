@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -122,7 +123,7 @@ func TestClaudeDesktopMacOSBundledCLIDiscovery(t *testing.T) {
 func TestCCPluginSettingsSwitchOnOutsideClaudeSession(t *testing.T) {
 	n, f, home := herdrNode(t)
 	noPaneEnv(t)
-	shortPeerWait(t, 2*desktopGatewayModelsTimeout)
+	shortPeerWait(t, 2*desktop.GatewayModelsTimeout)
 	shortPluginWaits(t)
 	p := bgTranscript(t, home, home, sidA, "plan")
 	inbox := newFakeInbox(t, p)

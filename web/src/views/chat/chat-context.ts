@@ -2,7 +2,7 @@
 // calls (to badge a call that went to the background and name a notice's call), the subagents (their cards), the
 // workflow runs' calls (their cards), the items that came in live (their words fade in), and the key the open / closed
 // state is kept under, and where the child sessions' cards go.
-import { createContext, useContext } from "react";
+import { createContext, useContext, type RefCallback } from "react";
 import type { ChildPlace } from "../../lib/child-cards";
 import type { ExternalOrigin } from "../../lib/conversation-origins";
 import { sameManager } from "../../lib/manager-choice";
@@ -17,6 +17,9 @@ export const ApprovalHostChat = createContext<{ mid: string; sid: string } | nul
 export interface ChatContextValue {
   /** A bounded preview while loading the transcript window. Avoid opening interactive cards twice. */
   preparingWindow?: boolean;
+  /** Messages the visible queue strip still lists: their bubbles leave out the delivery note. */
+  inQueue?: readonly string[];
+  watchSegment?: RefCallback<HTMLElement>;
   tasks: TaskIndex;
   /** The session's subagents, by the tool_use_id of the call that launched them. */
   subagents: Subagent[];

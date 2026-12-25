@@ -343,4 +343,29 @@ describe("DeleteConversationDialog controlled deps, view separation, and race gu
     expect(mocks.deleteConversation).toHaveBeenCalledWith(s);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("renders active direction notice and passes endDirection=true when controlled isActiveDirection is true", async () => {
+    const s = makeChat({ session_id: "dir-chat", title: "Direction chat" });
+    const onClose = vi.fn();
+    const deleteFn = vi.fn(async () => {});
+    const deps: DeleteConversationDialogDeps = {
+      isDeleted: false,
+      isActiveDirection: true,
+      getSession: () => s,
+      canDelete: () => true,
+      deleteConversation: deleteFn,
+      formatError: (e) => (e instanceof Error ? e.message : String(e)),
+    };
+
+    await act(async () => root.render(<DeleteConversationDialog s={s} onClose={onClose} deps={deps} />));
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(t("conversation-delete.active_direction_notice"));
+    expect(dialogButton(t("conversation-delete.delete_confirm"))).toBeUndefined();
+
+    await act(async () => dialogButton(t("conversation-delete.end_direction_and_delete_confirm"))!.click());
+    await flush();
+    expect(deleteFn).toHaveBeenCalledTimes(1);
+    expect(deleteFn).toHaveBeenCalledWith(s, { endDirection: true });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expectNoDefaultSingletons();
+  });
 });

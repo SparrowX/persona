@@ -118,9 +118,10 @@ class CapsuleRuntime @Inject constructor(
     fun start() {
         if (started || stopped) return
         started = true
-        // Some systems switch the keeper off when the app updates itself; the update broadcast can come late or not
-        // at all, so starting checks too.
-        CapsuleKeeper.recover(app)
+        // Some systems switch Persona's accessibility services off when the app updates itself; the update broadcast
+        // can come late or not at all, so starting checks too. The remote-control legacy intent is migrated later when
+        // the pairing-scoped settings load; this pass covers the capsule and any recorded remote intent.
+        persona.android.accessibility.AccessibilityRecovery.recover(app)
         val manager = app.getSystemService(AppOpsManager::class.java)
         manager.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, app.packageName, permissionChanged)
         permissionWatcher = manager

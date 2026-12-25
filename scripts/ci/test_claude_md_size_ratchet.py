@@ -2,10 +2,12 @@
 
 The cases build throwaway trees; one case checks this checkout's committed baseline.
 """
+import atexit
 import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -31,8 +33,20 @@ PITFALLS = """# Common pitfalls
 """
 
 
+_temp_dirs = []
+
+
+def _cleanup_temp_dirs():
+    for path in _temp_dirs:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+atexit.register(_cleanup_temp_dirs)
+
+
 def tree(claude_lines=3, pitfalls=PITFALLS, baseline=None):
     root = Path(tempfile.mkdtemp(prefix="claude-md-size-ratchet-"))
+    _temp_dirs.append(root)
     (root / "CLAUDE.md").write_text("".join("line {0}\n".format(n) for n in range(claude_lines)), encoding="utf-8")
     if pitfalls is not None:
         (root / "docs/lessons").mkdir(parents=True)

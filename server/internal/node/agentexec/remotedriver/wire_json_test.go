@@ -94,9 +94,9 @@ func TestSessionIDWireJSONShape(t *testing.T) {
 func TestInvokeWireJSONShape(t *testing.T) {
 	assertKeys(t, "invoke minimal", topLevelKeys(t, invokeWire{Prompt: "hi"}), "prompt")
 
-	full := invokeWire{Model: "m", Prompt: "hi", System: "sys", Effort: "high", MaxTokens: 128, TimeoutMS: 5000}
+	full := invokeWire{Launcher: "ext.acme.myagent", Model: "m", Prompt: "hi", System: "sys", Effort: "high", MaxTokens: 128, TimeoutMS: 5000}
 	assertKeys(t, "invoke full", topLevelKeys(t, full),
-		"effort", "max_tokens", "model", "prompt", "system", "timeout_ms")
+		"effort", "launcher", "max_tokens", "model", "prompt", "system", "timeout_ms")
 
 	raw, _ := json.Marshal(invokeWire{Prompt: "hi"})
 	if containsKey(raw, "plan") || containsKey(raw, "params") {

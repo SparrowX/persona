@@ -1,4 +1,5 @@
 import { t } from "../i18n";
+import { placementMenuItem } from "../lib/ui-placement-menu";
 import { errorText } from "../lib/api";
 import { saveConversationOrder } from "../lib/conversation-order-save";
 import {
@@ -183,5 +184,8 @@ export function SidebarRowDisplayMenu({
       onSelect: reset,
     },
   ];
+  for (let i = 0; i < items.length; i++) {
+    items[i] = placementMenuItem(undefined, SIDEBAR_CONVERSATIONS_REGION, "core/navigation.conversation-display", "direct", items[i]);
+  }
   return <Menu anchor={anchor} onClose={onClose} align="right" width={256} header={t("sidebar-display.row_header")} items={items} />;
 }

@@ -205,7 +205,7 @@ func buildMessageEnforceRequest(
 		Purpose:        hookEnforcePurpose(env),
 		Channel:        HookChannel(env.Channel().String()),
 		Origin:         hookEnforceOrigin(env.Origin()),
-		Audience:       hookEnforceAudience(pack.AudienceRegister()),
+		Audience:       hookEnforceAudience(outboundcompose.MergeAudienceRegister(env.AudienceRegister(), pack.AudienceRegister())),
 		PrivacyScope:   hookPrivacyScope(env.Scope()),
 		Text:           prep.NormalizedDraft(),
 		Ask:            strings.TrimSpace(env.Ask()),
@@ -250,7 +250,7 @@ func hookEnforceOrigin(o visiblewrite.Origin) outboundhookwire.Origin {
 }
 
 func hookEnforceAudience(r visiblewrite.AudienceRegister) outboundhookwire.Audience {
-	if r == visiblewrite.RegisterEngineer {
+	if !r.AllowsOmittingInternalSymbols() {
 		return outboundhookwire.AudienceEngineer
 	}
 	return outboundhookwire.AudienceExecutive

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -345,8 +346,8 @@ func TestSessionsSearchCapsHitsPerSessionAndCountsMoreHits(t *testing.T) {
 	if sess == nil {
 		t.Fatalf("no session found: %+v", reply)
 	}
-	if len(sess.Hits) != searchMaxHitsPerSession {
-		t.Fatalf("len(Hits) = %d, want the cap %d", len(sess.Hits), searchMaxHitsPerSession)
+	if len(sess.Hits) != sessionexec.SearchMaxHitsPerSession {
+		t.Fatalf("len(Hits) = %d, want the cap %d", len(sess.Hits), sessionexec.SearchMaxHitsPerSession)
 	}
 	if sess.MoreHits == 0 {
 		t.Fatal("MoreHits = 0, want the matches the cap left out counted")
@@ -394,7 +395,7 @@ func TestSessionsSearchBudgetExhaustionReportsPartialAndSearchedBackTo(t *testin
 	// the third candidate's own loop-top check, trips.
 	ctx := newCtxCountdown(10)
 	words := []string{"budgetword"}
-	reply := n.sessionsSearchScan(ctx, words, devicewire.SessionsSearchParams{Query: "budgetword"}, searchDefaultLimit)
+	reply := n.sessionsSearchScan(ctx, words, devicewire.SessionsSearchParams{Query: "budgetword"}, sessionexec.SearchDefaultLimit)
 	if !reply.Partial {
 		t.Fatalf("Partial = false, want true: %+v", reply)
 	}
@@ -419,7 +420,7 @@ func TestSessionsSearchNewCallSupersedesOldOne(t *testing.T) {
 
 	errc := make(chan error, 1)
 	go func() {
-		_, err := n.sessionsSearch(context.Background(), devicewire.SessionsSearchParams{Query: "ordinary", BudgetMS: int(searchMaxBudget / time.Millisecond)})
+		_, err := n.sessionsSearch(context.Background(), devicewire.SessionsSearchParams{Query: "ordinary", BudgetMS: int(sessionexec.SearchMaxBudget / time.Millisecond)})
 		errc <- err
 	}()
 
@@ -431,7 +432,7 @@ func TestSessionsSearchNewCallSupersedesOldOne(t *testing.T) {
 
 	if _, err := n.sessionsSearch(context.Background(), devicewire.SessionsSearchParams{Query: "ordinary"}); err != nil {
 		var re *rpc.Error
-		if !(errors.As(err, &re) && re.Code == codeSearchSuperseded) {
+		if !(errors.As(err, &re) && re.Code == sessionexec.CodeSearchSuperseded) {
 			t.Fatalf("the second (newer) search itself failed: %v", err)
 		}
 	}
@@ -439,8 +440,8 @@ func TestSessionsSearchNewCallSupersedesOldOne(t *testing.T) {
 	select {
 	case err := <-errc:
 		var re *rpc.Error
-		if !errors.As(err, &re) || re.Code != codeSearchSuperseded {
-			t.Fatalf("old search error = %v, want *rpc.Error{Code: %q}", err, codeSearchSuperseded)
+		if !errors.As(err, &re) || re.Code != sessionexec.CodeSearchSuperseded {
+			t.Fatalf("old search error = %v, want *rpc.Error{Code: %q}", err, sessionexec.CodeSearchSuperseded)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the superseded search never returned")

@@ -41,6 +41,8 @@ func runRelease(args []string) error {
 		plan := fs.String("plan", "", "release plan with the version, channel and bridge role")
 		notes := fs.String("notes", "", "what is new, for the app")
 		out := fs.String("out", "", "where to write latest.json")
+		var supersedes supersedesFlag
+		fs.Var(&supersedes, "supersedes", "off-main stable pin continued by this release, as version=commit; repeat for each skipped pin")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -57,11 +59,13 @@ func runRelease(args []string) error {
 		if err != nil {
 			return err
 		}
+		var planSupersedes []string
 		if releaseFlagSet(fs, "plan") {
 			intent, err := upgrade.LoadReleasePlan(*plan, *commit, n)
 			if err != nil {
 				return err
 			}
+			planSupersedes = intent.Supersedes
 			if (releaseFlagSet(fs, "version") && *ver != intent.Version) || (releaseFlagSet(fs, "channel") && *channel != intent.Channel) {
 				return errors.New("release plan conflicts with --version or --channel")
 			}
@@ -97,6 +101,18 @@ func runRelease(args []string) error {
 		m.Channel = *channel
 		if err := m.ValidateChannel(*channel); err != nil {
 			return err
+		}
+		specs := []string(supersedes)
+		if len(specs) == 0 {
+			specs = planSupersedes
+		}
+		pins, err := update.ParseReleasePins(specs)
+		if err != nil {
+			return usageError(err.Error() + "\n" + releaseUsage())
+		}
+		m.Supersedes = pins
+		if err := m.ValidateSupersedes(); err != nil {
+			return usageError(err.Error() + "\n" + releaseUsage())
 		}
 		// What it describes has to be the build it was told: binaries from an earlier run with another build number
 		// would make every hub refuse the release after downloading it (#4522).
@@ -134,6 +150,9 @@ func runRelease(args []string) error {
 		if err := m.ValidateEdition(update.ThisEdition); err != nil {
 			return err
 		}
+		if err := m.ValidateSupersedes(); err != nil {
+			return err
+		}
 		if m.Protocol != proto.Protocol || m.MinClientProtocol != proto.MinClientProtocol || m.MinAppBuild != proto.MinAppBuild {
 			return errors.New("the manifest's client compatibility requirements do not match this build")
 		}
@@ -151,6 +170,9 @@ func runRelease(args []string) error {
 			if err := upgrade.VerifyReleaseNotes(intent, m.Notes); err != nil {
 				return err
 			}
+			if err := m.SupersedesMatchesPlan(intent.Supersedes); err != nil {
+				return err
+			}
 		}
 		if err := update.VerifyRelease(context.Background(), *dir, m); err != nil {
 			return err
@@ -161,6 +183,10 @@ func runRelease(args []string) error {
 		fs := flag.NewFlagSet("release check-next", flag.ContinueOnError)
 		num := fs.String("build", "", "this release's build number")
 		commit := fs.String("commit", "", "this release's commit")
+		version := fs.String("version", "", "this stable release's version (required with --supersedes)")
+		channel := fs.String("channel", "release", "this release's channel")
+		var supersedes supersedesFlag
+		fs.Var(&supersedes, "supersedes", "verified off-main stable pin continued by this release, as version=commit; repeat for each skipped pin")
 		if len(args) >= 2 && (args[1] == "-h" || args[1] == "-help" || args[1] == "--help") {
 			return fs.Parse(args[1:]) // prints the help; main exits 0 on flag.ErrHelp
 		}
@@ -196,14 +222,21 @@ func runRelease(args []string) error {
 				return err
 			}
 		}
-		return update.CheckNext(m, n, *commit, func(older, newer string) (bool, error) {
+		ancestor := func(older, newer string) (bool, error) {
 			err := exec.Command("git", "merge-base", "--is-ancestor", older, newer).Run()
 			var exit *exec.ExitError
 			if errors.As(err, &exit) && exit.ExitCode() == 1 {
 				return false, nil
 			}
 			return err == nil, err
-		})
+		}
+		if len(supersedes) == 0 {
+			return update.CheckNext(m, n, *commit, ancestor)
+		}
+		if strings.TrimSpace(*version) == "" {
+			return usageError("check-next needs --version together with --supersedes\n" + releaseUsage())
+		}
+		return update.CheckNextContinuity(m, n, *commit, *version, *channel, ancestor, []string(supersedes))
 	case "policy-check":
 		// Deterministic release-policy ledger + directed-graph gate used by the
 		// independent CLI/Web release workflow and publish.sh. It needs no plan
@@ -260,9 +293,19 @@ func noReleaseArgs(cmd string, rest []string) error {
 
 // releaseUsage is what `release` without a known subcommand prints.
 func releaseUsage() string {
-	return "usage: " + commandName() + " release manifest --dir D [--version V] [--plan release-plan.json] --build N --commit C --out latest.json […]\n" +
+	return "usage: " + commandName() + " release manifest --dir D [--version V] [--plan release-plan.json] --build N --commit C --out latest.json [--supersedes V=C] […]\n" +
 		"       " + commandName() + " release verify --dir D [--manifest latest.json] [--plan release-plan.json]\n" +
-		"       " + commandName() + " release check-next <served latest.json> --build N --commit C\n" +
+		"       " + commandName() + " release check-next <served latest.json> --build N --commit C [--version V --supersedes V=C …]\n" +
 		"       " + commandName() + " release policy-check [--json]\n" +
 		"(" + commandName() + " release manifest -h for its flags)"
+}
+
+// supersedesFlag collects repeatable --supersedes version=commit values.
+type supersedesFlag []string
+
+func (s *supersedesFlag) String() string { return strings.Join(*s, ",") }
+
+func (s *supersedesFlag) Set(value string) error {
+	*s = append(*s, value)
+	return nil
 }

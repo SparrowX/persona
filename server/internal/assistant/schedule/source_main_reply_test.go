@@ -1,6 +1,7 @@
 package schedule_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -55,5 +56,63 @@ func TestSourceMainReplyWaitsForAllItsBackgroundWork(t *testing.T) {
 	)
 	if reply, wait := schedule.SourceMainReplyItems(items, -1, false, sourceReportWait); len(reply) != 1 || reply[0].Text != "Both passed." || wait != 0 {
 		t.Fatalf("both tasks reported: got %v with wait %s", reply, wait)
+	}
+}
+
+// A headless main conversation (claude -p) writes no turn_duration line: its items end with the
+// answer, and the node's session state or what follows says the turn is over.
+func TestSourceMainReplyHeadlessTurnEnds(t *testing.T) {
+	answer := []proto.Item{
+		{Seq: 2, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "tool_weather"},
+		{Seq: 3, Role: "user", Kind: proto.KindToolResult, ToolUseID: "tool_weather", Text: "5°C, sunny"},
+		{Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "Beijing is sunny."},
+	}
+	launch := []proto.Item{
+		{Seq: 2, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "tool_check"},
+		{Seq: 3, Role: "user", Kind: proto.KindToolResult, ToolUseID: "tool_check", Text: "Command running in background with ID: check1."},
+		{Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "Still running."},
+	}
+	cases := []struct {
+		name  string
+		items []proto.Item
+		idle  bool
+		reply string
+		wait  time.Duration
+	}{
+		{"idle after its words", answer, true, "Beijing is sunny.", 0},
+		{"still working", answer, false, "", sourceReportWait},
+		{"idle before its words are in", answer[:2], true, "", sourceReportWait},
+		{"an unrelated wake follows the answer", slices.Concat(answer, []proto.Item{
+			{Seq: 5, Kind: proto.KindNotice, Wake: true, Task: &proto.TaskNote{TaskID: "other", Status: "completed"}},
+			{Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "Another task finished."},
+		}), false, "Beijing is sunny.", 0},
+		{"another request follows the answer", slices.Concat(answer, []proto.Item{
+			{Seq: 5, Role: "user", Kind: proto.KindText, Text: "Other request"},
+			{Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "Other answer"},
+		}), true, "Beijing is sunny.", 0},
+		{"a message queued mid-turn does not end it", []proto.Item{
+			{Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Interim."},
+			{Seq: 3, Role: "user", Kind: proto.KindText, Text: "Also this", Queued: true},
+			{Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "Both done."},
+		}, true, "", 0},
+		{"its background work still runs", launch, true, "", channel.HeldMost},
+		{"the continuation is working", slices.Concat(launch, []proto.Item{
+			{Seq: 5, Kind: proto.KindNotice, Wake: true, Task: &proto.TaskNote{TaskID: "check1", Status: "completed"}},
+			{Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "The check passed."},
+		}), false, "", channel.HeldMost},
+		{"the continuation is idle", slices.Concat(launch, []proto.Item{
+			{Seq: 5, Kind: proto.KindNotice, Wake: true, Task: &proto.TaskNote{TaskID: "check1", Status: "completed"}},
+			{Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "The check passed."},
+		}), true, "The check passed.", 0},
+	}
+	for _, c := range cases {
+		reply, wait := schedule.SourceMainReplyItems(c.items, -1, c.idle, sourceReportWait)
+		var got string
+		if len(reply) == 1 {
+			got = reply[0].Text
+		}
+		if len(reply) > 1 || got != c.reply || wait != c.wait {
+			t.Errorf("%s: got %v with wait %s, want %q with wait %s", c.name, reply, wait, c.reply, c.wait)
+		}
 	}
 }

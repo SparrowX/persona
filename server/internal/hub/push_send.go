@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/hub/pushburst"
+	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/relayproto"
 )
@@ -37,6 +39,27 @@ func (p *Pusher) sendLocalizedQuiet(build localized, collapseID string, wants fu
 // sendLocalizedQuietTo is sendLocalizedQuiet that tells sent each device the push goes to (nil: nobody).
 func (p *Pusher) sendLocalizedQuietTo(build localized, collapseID string, wants func(NotifyPrefs) bool, rule quietRule, sent func(Device)) {
 	p.sendFromPolicy("", pushPolicy{level: assistantwire.LevelP0, system: true}, build, collapseID, wants, rule, nil, sent)
+}
+
+// sendOwnerAlert pushes an alert about the server itself (hubhealth.OwnerWatch) to the owner's phones and tablets: the
+// hub's own P0, which no push grading or mute holds back, silent in a device's quiet hours. It needs nothing of the
+// database, which may be what is down. false: there is no such device to push to now.
+func (p *Pusher) sendOwnerAlert(a hubhealth.OwnerAlert) bool {
+	if p == nil || p.drQuarantined != nil && p.drQuarantined() {
+		return false
+	}
+	phone := func(d Device) bool { return d.Kind != kindMac && d.Kind != "watch" }
+	p.mu.Lock()
+	devices := slices.Collect(maps.Values(p.devices))
+	p.mu.Unlock()
+	if !slices.ContainsFunc(devices, func(d Device) bool { return phone(d) && p.reachable(d) }) {
+		return false
+	}
+	policy := pushPolicy{level: assistantwire.LevelP0, relatedKey: a.Key()}
+	meta := pushTrackMeta{pushID: p.recordSent(policy, policy.level, p.now()), relatedKey: policy.relatedKey, level: policy.level}
+	selected, _, _ := p.sendFromToTracked("", meta, a.Payload, a.Topic(), nil, p.hushRule(quietHush), phone, nil)
+	p.logf("push: %s goes to %d devices", a.Key(), selected)
+	return true
 }
 
 // sendFrom is sendLocalizedQuietTo for a push manager asked for (notify.request, its extensions' pushes, a computer's

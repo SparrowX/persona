@@ -13,6 +13,8 @@ import { uuid } from "./format";
 import type { EditedImage } from "./image-edit";
 import { draftText, joinInline, readInlineDraft, writeInlineDraft } from "./inline-mentions";
 import { skillDraft, splitSkillDraft } from "./skill-mentions";
+import { deletePayloadImageNamespace, deletePayloadImages, flushPayloadImages, readPayloadImages, savePayloadImages } from "./payload-images";
+import { registerSignInPreserver } from "./sign-in-preservation";
 
 export interface DraftImage {
   name: string;
@@ -220,15 +222,95 @@ export function getQuotes(key: string): QuoteState {
     st = list.length ? { list, editing: null, fresh: false } : EMPTY;
     quoteStates.set(key, st);
     trimQuoteMemory(MAX_MEMORY_QUOTE_KEYS, MAX_MEMORY_QUOTE_CHARS, key);
+    if (list.length) void hydrateQuoteImages(key, list);
   }
   return st;
 }
 
+const quoteImageNamespace = (key: string) => `quote:${key}`;
+const quoteImageRecord = (key: string, id: string) => JSON.stringify([quoteImageNamespace(key), id]);
+const hydratingQuoteImages = new Set<string>();
+const explicitlyClearedImages = new Set<string>();
+
+function saveQuoteImages(key: string, id: string, images: readonly CommentImage[]) {
+  explicitlyClearedImages.delete(quoteImageRecord(key, id));
+  void savePayloadImages(quoteImageNamespace(key), id, images);
+}
+
+function clearQuoteImages(key: string, id: string) {
+  // An older hydration read may still be in flight; it must not resurrect a picture the owner explicitly removed.
+  explicitlyClearedImages.add(quoteImageRecord(key, id));
+  void deletePayloadImages(quoteImageNamespace(key), id);
+}
+
+/** Quote text belongs in localStorage; its base64 pictures do not. Keep those pictures in the payload store under the
+ *  quote id. Delete only a removed quote or an explicit empty image list: `undefined` means "not hydrated yet". */
+function syncQuoteImages(key: string, previous: readonly DraftQuote[], next: readonly DraftQuote[]) {
+  const nextById = new Map(next.flatMap((quote) => quote.id ? [[quote.id, quote] as const] : []));
+  for (const quote of next) {
+    if (quote.id && quote.images?.length) saveQuoteImages(key, quote.id, quote.images);
+  }
+  for (const quote of previous) {
+    if (!quote.id) continue;
+    const following = nextById.get(quote.id);
+    if (!following || (quote.images?.length && following.images && following.images.length === 0)) clearQuoteImages(key, quote.id);
+  }
+}
+
+async function hydrateQuoteImages(key: string, list: readonly DraftQuote[]) {
+  const wanted = list.filter((quote) => quote.id && !quote.images?.length
+    && !explicitlyClearedImages.has(quoteImageRecord(key, quote.id)));
+  if (!wanted.length || hydratingQuoteImages.has(key)) return;
+  hydratingQuoteImages.add(key);
+  try {
+    const restored = await Promise.all(wanted.map(async (quote) => [
+      quote.id!,
+      await readPayloadImages<CommentImage>(quoteImageNamespace(key), quote.id!),
+    ] as const));
+    const images = new Map(restored.filter(([id]) => !explicitlyClearedImages.has(quoteImageRecord(key, id)))
+      .filter(([, pics]) => pics?.length).map(([id, pics]) => [id, pics!]));
+    if (!images.size) return;
+    const current = quoteStates.get(key);
+    if (!current) return;
+    let changed = false;
+    const next = current.list.map((quote) => {
+      const pics = quote.id ? images.get(quote.id) : undefined;
+      if (!pics?.length || quote.images?.length) return quote;
+      changed = true;
+      return { ...quote, images: pics };
+    });
+    if (!changed) return;
+    quoteStates.set(key, { ...current, list: next });
+    quoteListeners.forEach((listener) => listener());
+  } finally {
+    hydratingQuoteImages.delete(key);
+  }
+}
+
+/** Persist quote metadata and (in IndexedDB) its comment pictures during a page-hide or auth-reload flush. */
+export function flushQuotePayloads(key: string) {
+  const list = getQuotes(key).list;
+  if (!list.length) return; // an idle box must not issue a storage removal on every hide
+  storeQuotes(key, list);
+  for (const quote of list) {
+    if (quote.id && quote.images?.length) saveQuoteImages(key, quote.id, quote.images);
+  }
+}
+
+/** Test isolation for quote memory and pending image hydration. */
+export function resetDraftStoresForTests() {
+  quoteStates.clear();
+  hydratingQuoteImages.clear();
+  explicitlyClearedImages.clear();
+}
+
 function putQuotes(key: string, st: QuoteState) {
   if (conversationKeyDeleted(key)) st = EMPTY;
+  const previous = quoteStates.get(key)?.list ?? [];
   quoteStates.delete(key); // insertion order is the memory LRU
   quoteStates.set(key, st.list.length ? st : EMPTY);
   storeQuotes(key, st.list);
+  syncQuoteImages(key, previous, st.list);
   trimQuoteMemory(MAX_MEMORY_QUOTE_KEYS, MAX_MEMORY_QUOTE_CHARS, key);
   quoteListeners.forEach((l) => l());
 }
@@ -329,7 +411,10 @@ export function withAppended(draft: string, text: string): string {
  * what was typed while it was on its way stays, under it on its own line. */
 export function withUnsent(draft: string, unsent: string): string {
   if (!unsent) return draft;
-  return draft ? withAppended(unsent, draft) : unsent;
+  // Whitespace left in the box is not a second draft to preserve; appending under it would leave blank lines and can
+  // make a later recovery compare or append against the wrong text.
+  if (!draft.trim()) return unsent;
+  return withAppended(unsent, draft);
 }
 
 /** The draft after a text event (an image changes the attachments and a quote the bar above, not the text). */
@@ -617,6 +702,39 @@ onConversationDeleted((mid, sid) => {
   const key = `${mid}/${sid}`;
   try { storeDraft(key, ""); } catch { /* Storage can be unavailable. */ }
   try { setQuotes(key, []); } catch { /* Its memory copy was already cleared. */ }
+  void deletePayloadImageNamespace(quoteImageNamespace(key));
+});
+
+function hasStoredUnsentWork(): boolean {
+  for (const state of quoteStates.values()) if (state.list.length) return true;
+  if (typeof localStorage === "undefined") return false;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const name = localStorage.key(i);
+      if (!name) continue;
+      if (name.startsWith(DRAFT_PREFIX)) {
+        if (hasDraftContent(localStorage.getItem(name) ?? "")) return true;
+      } else if (name.startsWith(QUOTE_PREFIX)) {
+        if (storedQuotes(name.slice(QUOTE_PREFIX.length)).length) return true;
+      }
+    }
+  } catch {
+    return true; // unreadable storage: do not dare reload over possible work
+  }
+  return false;
+}
+
+registerSignInPreserver({
+  flush() {
+    for (const [key, state] of quoteStates) {
+      storeQuotes(key, state.list);
+      for (const quote of state.list) {
+        if (quote.id && quote.images?.length) saveQuoteImages(key, quote.id, quote.images);
+      }
+    }
+  },
+  hasWork: hasStoredUnsentWork,
+  pending: flushPayloadImages,
 });
 
 function syncStoredQuotes(id: string) {

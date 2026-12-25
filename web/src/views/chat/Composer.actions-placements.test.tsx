@@ -914,4 +914,50 @@ describe("Composer + ComposerPanel + ContextMeter live `core/composer.actions` i
       .filter((v): v is string => Boolean(v));
     expect(markers).toEqual(["model-pill", "plus", "composer-voice", "footer", "permission-picker", "composer-send"]);
   });
+
+  it("keeps the toolbar strictly single-row (no flex-wrap) when status controls are placed in-composer", async () => {
+    const regularScope = uIPlacementScope("web:regular");
+    const leftSlot = uIPlacementSlotID("in-composer-left");
+    const rightSlot = uIPlacementSlotID("in-composer-right");
+    const source = makePublicSnapshot();
+    source.effective = [
+      {
+        scope: regularScope,
+        region_id: COMPOSER_ACTIONS_REGION,
+        entries: [
+          { id: uIPlacementID("core/composer.open-attachments"), binding: { hosts: ["web"] }, visibility: "pinned", slot: leftSlot },
+          { id: uIPlacementID("core/composer.status-workspace"), binding: { hosts: ["web"] }, visibility: "pinned", slot: leftSlot },
+          { id: uIPlacementID("core/composer.permission-mode"), binding: { hosts: ["web"] }, visibility: "pinned", slot: leftSlot },
+          { id: uIPlacementID("core/composer.context-meter"), binding: { hosts: ["web"] }, visibility: "pinned", slot: rightSlot },
+          { id: uIPlacementID("core/composer.model"), binding: { hosts: ["web"] }, visibility: "pinned", slot: rightSlot },
+        ],
+      },
+    ];
+
+    const plan = resolveComposerLayout(source, "regular");
+    await act(async () => {
+      root.render(
+        <ComposerLayout.Provider value={plan}>
+          <Composer
+            draftKey="m1/s-single-row"
+            placeholder="Message…"
+            machineId="m1"
+            working
+            onStop={() => {}}
+            leading={<button type="button" data-testid="permission-picker">Perm</button>}
+            trailing={<button type="button" data-testid="model-pill">Model</button>}
+            onSend={async () => true}
+          />
+        </ComposerLayout.Provider>,
+      );
+    });
+    await flush();
+
+    const toolbar = host.querySelector<HTMLElement>("[data-composer-toolbar]")!;
+    expect(toolbar).not.toBeNull();
+    expect(toolbar.className).toContain("flex-nowrap");
+    expect(toolbar.className).toContain("min-w-0");
+    expect(toolbar.className).not.toContain("flex-wrap");
+    expect(host.querySelector<HTMLElement>('[data-testid="composer-stop"]')?.className).toContain("shrink-0");
+  });
 });

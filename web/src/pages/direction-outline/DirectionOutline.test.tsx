@@ -85,6 +85,57 @@ describe("DirectionOutline", () => {
     expect(f.queries[0]).toEqual({ direction: undefined, groupBy: "direction", view: "all" });
   });
 
+  it("widens the main conversation's outline to every direction with Show all, and back", async () => {
+    const f = fakeClient(answer([leaf("a")]));
+    const onClose = vi.fn();
+    const onCounts = vi.fn();
+    await render({ client: f.client, place: "main-chat", direction: "", onClose, onCounts });
+    expect(f.queries[0]).toEqual({ direction: "", groupBy: "day", view: "all" });
+    expect(onCounts).toHaveBeenLastCalledWith(expect.objectContaining({ all: 1 }));
+    await press([...host.querySelectorAll("button")].find((b) => b.textContent === "Show all")!);
+    expect(f.queries.at(-1)).toEqual({ direction: undefined, groupBy: "direction", view: "all" });
+    await press([...host.querySelectorAll("button")].find((b) => b.textContent === "This conversation only")!);
+    expect(f.queries.at(-1)?.direction).toBe("");
+    await press(q('[aria-label="Close outline"]'));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("creates a group in the direction the form offers after Show all widens the main conversation's outline", async () => {
+    // Review fix: the form opened on the main conversation must not keep its "" destination once the scope widens.
+    const two = answer([leaf("a")], { sections: [
+      { key: "d1", label: "Direction one", nodes: [{ id: "g1", kind: "group", title: "Group one", children: [leaf("a")] }] },
+      { key: "d2", label: "Direction two", nodes: [{ id: "g2", kind: "group", title: "Group two", children: [leaf("b", { direction_id: "d2" })] }] },
+    ] });
+    for (const [label, first, expected] of [["one offered direction", answer([leaf("a")]), "d1"], ["two offered directions", two, "d1"]] as const) {
+      const f = fakeClient(first);
+      (f.client.add as ReturnType<typeof vi.fn>).mockResolvedValue({});
+      await render({ client: f.client, place: "main-chat", direction: "" });
+      await press(q("[data-outline-new-group]"));
+      await press([...host.querySelectorAll("button")].find((b) => b.textContent === "Show all")!);
+      expect(f.queries.at(-1)?.direction, label).toBeUndefined();
+      const form = q("[data-outline-new-group-form]");
+      expect(form, label).not.toBeNull();
+      const select = form!.querySelector("select");
+      expect(select?.value ?? "d1", label).toBe(expected);
+      const input = form!.querySelector("input")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Trip planning");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => { form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(f.client.add, label).toHaveBeenCalledWith({ directionId: expected, kind: "group", title: "Trip planning" }, undefined);
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
+  });
+
+  it("offers no Show all or close outside a pinned outline", async () => {
+    const f = fakeClient(answer([leaf("a")]));
+    await render({ client: f.client, place: "direction-detail", direction: "d1" });
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Show all")).toBe(false);
+    expect(q('[aria-label="Close outline"]')).toBeNull();
+  });
+
   it("asks the manager for the tab picked", async () => {
     const f = fakeClient(answer([leaf("a")]));
     await render({ client: f.client });

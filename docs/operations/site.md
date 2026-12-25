@@ -147,9 +147,12 @@ releases pages; English uses the system serif described above.
   before claiming which cache layer caused the delay. Test successful replacements with
   `node --test site/worker.test.mjs`; its expiry regression verifies removal, version and logo changes without
   restarting the Worker.
-- **Only the public market** (#4816): the Worker rejects a catalog whose `generation.repository` is not
-  `nwverse/persona-extensions`, and each extension's source link is its `homepage` only when that points into the
-  repository, otherwise `tree/main/extensions/<id>` there (many manifests declare no homepage).
+- **Only the public market** (#4816): the Worker accepts a catalog whose `generation.repository` is
+  `nwverse/persona` (monorepo publication) or `nwverse/persona-extensions` (legacy distribution repository), and
+  rejects anything else. Each extension's source link points into the monorepo's `extensions/` tree: its `homepage`
+  when that points into `nwverse/persona`, a legacy `nwverse/persona-extensions` `tree`/`blob` link under
+  `main/extensions/` mapped there, otherwise `tree/main/extensions/<id>` in `nwverse/persona` (many manifests
+  declare no homepage).
 - **Optional fields**: `icon_url` (absolute https) and `downloads` (an integer), on an extension or its manifest,
   `category` / `categories`, and `downloads_updated_at` at the top of the payload. Without counts the page hides its
   sort control and lists by name; without an icon it draws the name's first character on a tint; without categories
@@ -208,10 +211,15 @@ are on in one click, and still reach every other device, component and earlier v
   `v*` tags that are published (no drafts, no media releases such as `promo-v1`), each with its tag, date, release page,
   note summary and files: name, size, kind (`app`, `computer`, `web`, `component`, `checksum`, `installer`, `other`),
   platform and architecture from the file name, and GitHub's SHA-256 digest when present. A `computer` file is
-  `Persona-<version>-<darwin|linux|windows>-<amd64|arm64>.tar.gz` / `.zip`, or the Windows desktop installer under
-  electron-builder's own words (`desktop/electron-builder.yml`, `artifactName`): `Persona-<version>-win-x64.exe` (amd64)
-  and `Persona-<version>-win-arm64.exe` (arm64). Its `.exe.blockmap` and `windows-desktop-release.json` stay `other`;
-  when a release has both the installer and the older `.zip` for one architecture, the page offers the installer. `latest` is the highest stable
+  `Persona-<version>-<darwin|linux|windows>-<amd64|arm64>.tar.gz` / `.zip`, or the desktop installers under
+  electron-builder's own words (`desktop/electron-builder.yml`, `artifactName`): `Persona-<version>-mac-universal.dmg`
+  (`universal`), `Persona-<version>-mac-arm64.dmg` (`arm64`), `Persona-<version>-mac-x64.dmg` (`amd64`),
+  `Persona-<version>-win-x64.exe` (`amd64`), and `Persona-<version>-win-arm64.exe` (`arm64`). Their `.dmg.blockmap`,
+  auto-updater `mac-*.zip`, `.zip.blockmap`, `latest-mac.yml`, `beta-mac.yml`, `macos-desktop-release.json`,
+  `mac-sha256.txt`, `.exe.blockmap` and `windows-desktop-release.json` stay `other`; when a release has both a desktop
+  installer and an older archive (`.tar.gz` or `.zip`) for an architecture, the page offers the installer (with an exact
+  macOS `.dmg` ahead of the universal `.dmg`, and the universal `.dmg` ahead of older `.tar.gz` archives), and collapses
+  a universal package into a single download button. `latest` is the highest stable
   version, not the newest tag. The repository, API address and download origin are fixed; no URL or token is configured.
 - **Cache**: the slim copy stays in the edge cache, fresh for 10 minutes; after that GitHub is asked again, and when it
   cannot be reached the old copy is served marked `stale` for up to 30 days. With no copy the route answers 503 and

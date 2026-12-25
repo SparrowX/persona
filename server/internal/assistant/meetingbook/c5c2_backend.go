@@ -206,7 +206,41 @@ func (b *c5c2Backend) PolicySnapshot(ctx context.Context, _ DomainRef) (PolicySn
 	if out.Glossary == nil {
 		out.Glossary = []string{}
 	}
+	out.Owner = b.ownerSnapshot(ctx)
 	return out, nil
+}
+
+// recordingOwnerCore is what the recording core says of the owner.
+type recordingOwnerCore interface {
+	Zone() *time.Location
+	OutputLang(r *recordingwire.Recording) recordingwire.Language
+	WritingOwner(lang recordingwire.Language) recordingwire.Owner
+	DayRecapClock() (recordingwire.Clock, bool)
+}
+
+// ownerSnapshot is empty while the knowledge base is not open: the caller keeps what it was told last.
+func (b *c5c2Backend) ownerSnapshot(ctx context.Context) OwnerSnapshot {
+	if b.ports.knowledge == nil {
+		return OwnerSnapshot{}
+	}
+	raw, err := b.ports.RecordingCore(ctx)
+	core, ok := raw.(recordingOwnerCore)
+	if err != nil || !ok {
+		return OwnerSnapshot{}
+	}
+	return ownerSnapshotOf(core)
+}
+
+func ownerSnapshotOf(core recordingOwnerCore) OwnerSnapshot {
+	lang := core.OutputLang(&recordingwire.Recording{})
+	out := OwnerSnapshot{Name: core.WritingOwner(lang).Name, Language: string(lang)}
+	if zone := core.Zone(); zone != nil {
+		out.Zone = zone.String()
+	}
+	if at, ok := core.DayRecapClock(); ok && at.Hour >= 0 && at.Hour < 24 && at.Minute >= 0 && at.Minute < 60 { // -1: it could not be read
+		out.Evening = fmt.Sprintf("%02d:%02d", at.Hour, at.Minute)
+	}
+	return out
 }
 
 const (

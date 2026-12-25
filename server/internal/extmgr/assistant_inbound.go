@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -12,10 +13,16 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+// hostCallNamespace is the domain-neutral prefix of in-process host actions an active claimed module may invoke.
+// The extension manager never names a Health method: it authenticates the exact runtime and forwards the full
+// "host.<domain>.<action>" method to the assistant, which owns the domain policy and execution.
+const hostCallNamespace = "host"
 
 // What comes in from the channels for the assistant (assistant_channels.go): the owner's messages and card presses.
 // The transport took them, so none is dropped without a word: one waits for the assistant (the first seconds of a hub
@@ -192,7 +199,7 @@ func (h *Manager) callAssistantWaiting(method string, params, out any, deadline 
 }
 
 func (h *Manager) callAssistantWaitingCtx(ctx context.Context, method string, params, out any, deadline time.Time, per time.Duration) error {
-	retryInDoubt := method != assistantwire.MethodFeishuAction && method != assistantwire.MethodLarkxDMGuest
+	retryInDoubt := method != assistantwire.MethodFeishuAction && method != assistantwire.MethodLarkxDMGuest && method != assistantwire.MethodGuardedGuest
 	waitSleep := func(d time.Duration) error {
 		timer := time.NewTimer(d)
 		defer timer.Stop()
@@ -256,4 +263,26 @@ func (h *Manager) callAssistantWaitingCtx(ctx context.Context, method string, pa
 			return err
 		}
 	}
+}
+
+// hostCall authenticates one generic host.* action from an extension's process connection and forwards it to the
+// assistant. Writes require the exact active claimed target (moduleCallAllowed), including process ownership for a
+// guest run, so a revoked, disabled or reinstalled runtime cannot reach host actions. The manager interprets neither
+// the domain nor the payload.
+func (ps *extensions) hostCall(ctx context.Context, p *extension.Extension, method string, params json.RawMessage) (any, error) {
+	if ps.h == nil {
+		return nil, errAssistantOffline
+	}
+	if !ps.h.moduleCallAllowed(ctx, p, true) {
+		return nil, &rpc.Error{Code: extension.CodePermissionDenied, Message: "module provider is not active"}
+	}
+	ctx = assistantwire.WithExtensionCaller(ctx, p.Record.ID)
+	var out json.RawMessage
+	if err := ps.h.callAssistant(ctx, hostCallNamespace+"."+method, params, &out); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return struct{}{}, nil
+	}
+	return out, nil
 }

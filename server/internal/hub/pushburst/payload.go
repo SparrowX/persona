@@ -98,6 +98,11 @@ func InteractionPayloadAt(l i18n.Lang, ix proto.Interaction, machine, level stri
 		body += i18n.T(l, "push.fill_in_suffix")
 	} else if ix.ToolName == proto.SecretHandoffTool { // approved on the card only (secret_handoff.go): a tap opens it
 		category = "INTERACTION_INPUT"
+	} else if ix.TerminalOnly { // a card to read: nothing here answers it, a tap opens it
+		category = "INTERACTION_INPUT"
+		if ix.AnswerIn == proto.AnswerAppOrca && !ix.Private && !identity.InSpace(ix.Cwd) {
+			body = strings.TrimSpace(body + "\n" + i18n.T(l, "card-answer_in.orca_push"))
+		}
 	}
 	out := map[string]any{
 		"aps": map[string]any{

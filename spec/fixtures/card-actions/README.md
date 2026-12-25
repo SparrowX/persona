@@ -67,6 +67,8 @@ What the clients do with what the hub declares:
   opens an input in the card instead of opening the task.
 - `write_other` on a triage card (`persona_triage`) that this device cannot answer is not drawn, nor on a tool loop's
   check (the hub takes only its two options).
+- A card only another app takes the answer to (`terminal_only` with `answer_in`, `answered-in-another-app`, #41220)
+  carries no secondary actions (`actions` omitted) and is shown read-only with where to answer it.
 - Where each action goes:
 
 | Card | Actions |

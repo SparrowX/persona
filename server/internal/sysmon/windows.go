@@ -62,8 +62,20 @@ func ReadSystem(ctx context.Context) proto.System {
 	if m, ok := memoryStatus(); ok {
 		s.Memory = int64(m.TotalPhys)
 	}
-	s.BootTime = time.Now().Add(-windows.DurationSinceBoot()).Unix()
+	s.BootTime = bootTimeUnix()
 	return s
+}
+
+// BootTime returns the operating system boot time in UTC, or the zero Time when unavailable.
+func BootTime() time.Time {
+	if sec := bootTimeUnix(); sec > 0 {
+		return time.Unix(sec, 0).UTC()
+	}
+	return time.Time{}
+}
+
+func bootTimeUnix() int64 {
+	return time.Now().Add(-windows.DurationSinceBoot()).Unix()
 }
 
 type windowsCollector struct {

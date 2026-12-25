@@ -155,7 +155,7 @@ func TestFleetSessionsPatchDropsAndResyncs(t *testing.T) {
 
 func TestFleetSessionsPatchOwnershipAndHandshake(t *testing.T) {
 	x := newMemoHub(t)
-	if hello := (assistantLink{x.h}).helloBase(); !hello.SessionsPatch || !hello.TodosTold {
+	if hello := (assistantLink{x.h}).helloBase(); !hello.SessionsPatch || !hello.IncompleteSessions || !hello.TodosTold {
 		t.Fatal("the hub did not advertise session list patches")
 	}
 	owner, wire := fleetPatchConn(x)

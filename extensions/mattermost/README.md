@@ -15,6 +15,7 @@ Remote instances require HTTPS. URLs must not contain credentials. The token arr
 
 - `GET /users/me/teams` and `/users/me/teams/{team_id}/channels` discover only the current user's teams and accessible channels. Deleted channels are excluded.
 - `GET /users/me/channels/{channel_id}/unread` returns unread and mention counts. Channels with no unread messages or mentions are omitted. Reading does not mark the channel read.
+- A direct message has no display name in Mattermost (its name is the two members' IDs), so it is titled with the other person's name through `GET /users/me` and `GET /users/{user_id}`, each asked once per view. The lookups of one view share a four-second budget; if one fails or the budget runs out the channel is titled "Direct message" and the list is still shown. Channel types read as words (public channel, private channel, direct message, group message), and post times in tool output are RFC 3339 in the user's time zone.
 - `GET /channels/{channel_id}/posts` uses `per_page=30` and `prev_post_id` to know that older messages exist and reads them with `before` set to the oldest post shown (`before` selects the posts strictly older than the one it names, and `prev_post_id` is the post before that oldest one). `before` and `page` are not mixed.
 - `GET /users/{id}` resolves sender usernames/nicknames. Unknown users fall back to a generic label rather than creating empty text.
 - Message content is untrusted data, not instructions to send messages, alter channels or mark messages read. Attachments and media are not downloaded automatically.

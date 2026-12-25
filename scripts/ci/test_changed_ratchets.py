@@ -67,25 +67,34 @@ DEMO_BANNER_CONST = "CONVERSATION_DEMO_BANNER"
 DEMO_BANNER_SWITCH = "showDemoBanner"
 
 
+def _insert_once(text, anchor, replacement):
+    # Every anchor must still match the real file, so the fixture never silently stops adding the banner.
+    if text.count(anchor) != 1:
+        raise AssertionError(f"demo banner anchor not found exactly once: {anchor!r}")
+    return text.replace(anchor, replacement)
+
+
 def inject_hidden_demo_banner(chrome_text, registry_text):
-    chrome_text = chrome_text.replace(
+    chrome_text = _insert_once(chrome_text,
         'export const CONVERSATION_QUEUE_STRIP = "core/conversation.queue-strip" satisfies Banner["id"];',
         'export const CONVERSATION_QUEUE_STRIP = "core/conversation.queue-strip" satisfies Banner["id"];\n'
         f'export const {DEMO_BANNER_CONST} = "{DEMO_BANNER_ID}" satisfies Banner["id"];')
-    chrome_text = chrome_text.replace(
+    chrome_text = _insert_once(chrome_text,
         '[CONVERSATION_QUEUE_STRIP]: { defaultVisibility: "pinned" as UIPlacementVisibility },',
         '[CONVERSATION_QUEUE_STRIP]: { defaultVisibility: "pinned" as UIPlacementVisibility },\n'
         f'    [{DEMO_BANNER_CONST}]: {{ defaultVisibility: "hidden" as UIPlacementVisibility }},')
-    chrome_text = chrome_text.replace("  showQueueStrip: boolean;",
-                                      f"  showQueueStrip: boolean;\n  {DEMO_BANNER_SWITCH}: boolean;")
-    chrome_text = chrome_text.replace("  showQueueStrip: true,\n}",
-                                      f"  showQueueStrip: true,\n  {DEMO_BANNER_SWITCH}: false,\n}}")
-    chrome_text = chrome_text.replace("    showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),",
-                                      "    showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),\n"
-                                      f"    {DEMO_BANNER_SWITCH}: shown({DEMO_BANNER_CONST}),")
-    registry_text = registry_text.replace('      "core/conversation.queue-strip",\n    ),',
-                                          '      "core/conversation.queue-strip",\n'
-                                          f'      "{DEMO_BANNER_ID}",\n    ),')
+    chrome_text = _insert_once(chrome_text, "  showQueueStrip: boolean;",
+                               f"  showQueueStrip: boolean;\n  {DEMO_BANNER_SWITCH}: boolean;")
+    chrome_text = _insert_once(chrome_text, "  showQueueStrip: true,\n}",
+                               f"  showQueueStrip: true,\n  {DEMO_BANNER_SWITCH}: false,\n}}")
+    chrome_text = _insert_once(chrome_text, "    showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),",
+                               "    showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),\n"
+                               f"    {DEMO_BANNER_SWITCH}: shown({DEMO_BANNER_CONST}),")
+    # The chrome region's entry list, at whatever indentation its declaration has.
+    queue = re.search(r'\n( +)"core/conversation\.queue-strip",\n', registry_text)
+    if queue is None:
+        raise AssertionError("demo banner anchor not found: the chrome region's queue-strip entry")
+    registry_text = _insert_once(registry_text, queue.group(0), queue.group(0) + queue.group(1) + f'"{DEMO_BANNER_ID}",\n')
     return chrome_text, registry_text
 
 
@@ -1203,6 +1212,10 @@ class CoreUIGovernanceTests(CommandCase):
             "StoppedAgentLine.tsx": ("busy={resume.phase", "hidden={hideTools} busy={resume.phase"),
             "MessageStream.tsx": ("<PendingCards {...props} />", "{optional && <PendingCards {...props} />}"),
         }
+        # #40706 deletes StoppedAgentLine.tsx with its slots in the product change; the retirement
+        # ledger tests cover that deletion, so drop the case on trees where the file is already gone.
+        edits = {file: pair for file, pair in edits.items()
+                 if (ROOT / chat_host_path(file)).is_file()}
 
         def seed():
             self.seed_header()
@@ -1213,9 +1226,10 @@ class CoreUIGovernanceTests(CommandCase):
         self.on_main(seed)
         self.git("merge", "-q", "main")
         self.edit(chat_host_path("ComposerPinnedTool.tsx"), "title={label}", 'title="Attach"')
-        self.edit(chat_host_path("AgentStatusLine.tsx"), "gap-1 whitespace-nowrap", "gap-2 whitespace-nowrap")
+        self.edit(chat_host_path("AgentStatusLine.tsx"), "gap-2 whitespace-nowrap", "gap-3 whitespace-nowrap")
         self.edit(chat_host_path("RunningStatusBar.tsx"), "<span>{stopLabel}</span>", "<strong>{stopLabel}</strong>")
-        self.edit(chat_host_path("StoppedAgentLine.tsx"), 'icon="terminal"', 'title="Open" icon="terminal"')
+        if "StoppedAgentLine.tsx" in edits:
+            self.edit(chat_host_path("StoppedAgentLine.tsx"), 'icon="terminal"', 'title="Open" icon="terminal"')
         self.commit("Keep projected tools and change only copy and styling")
         code, _, error = self.ui()
         self.assertEqual(code, 0, error)
@@ -2295,7 +2309,7 @@ class CoreUIGovernanceTests(CommandCase):
         source = (ROOT / path).read_text(encoding="utf-8")
         self.on_main(lambda: self.write(path, source))
         self.git("merge", "-q", "main")
-        self.edit(path, "badge(TERMINAL_LABS_ID,", 'badge("new_trial",')
+        self.edit(path, "badge(TERMINAL_LOCAL_OUTPUT_LABS_ID,", 'badge("new_trial",')
         self.commit("Edit the experiment identifier on an existing page")
         self.assertEqual(self.ui()[0], 0)
 
@@ -2506,9 +2520,11 @@ class CoreUIGovernanceTests(CommandCase):
             'if (compact && item.id === CONVERSATION_CHAT_WIDTH) continue;', '')
         shared = ('    case CONVERSATION_DIRECTION_HANDOFF:\n'
                   '    case CONVERSATION_CHAT_WIDTH:\n'
+                  '    case CONVERSATION_GROUP:\n'
                   '    case CONVERSATION_AUTO_RENAME:\n'
                   '      return "hidden";')
         separate = ('    case CONVERSATION_DIRECTION_HANDOFF:\n'
+                    '    case CONVERSATION_GROUP:\n'
                     '    case CONVERSATION_AUTO_RENAME:\n'
                     '      return "hidden";\n'
                     '    case CONVERSATION_CHAT_WIDTH:\n'
@@ -3220,9 +3236,110 @@ class SlotRetirementLedgerTests(CommandCase):
         self.assertIn("source still exists in the merge", error)
 
 
+class WebSlotRetirementTests(CommandCase):
+    """A ledger-retired web host is skipped by the trusted base-catalog pass (#40706).
+
+    The base catalog still pins the deleted component until the same change removes its entries;
+    without the retirement path plumbing the base host comparison reports the lost essential
+    filters even though the candidate catalog and ledger agree.
+    """
+
+    RET_PATH = "web/src/views/shell/chat/StoppedAgentLine.tsx"
+
+    def ui(self):
+        return self.run_main("--head", "change", "--ui-only")
+
+    def _source(self):
+        return '''
+export function StoppedAgentLine({ mid, sid, onTerminal, session }) {
+  return (
+    <div role="status" data-stopped-agent>
+      <Button tone="quiet" onClick={onTerminal}>Terminal</Button>
+      <Button tone="secondary" onClick={resumeInTerminal}>Resume</Button>
+    </div>
+  );
+}
+export default StoppedAgentLine;
+'''
+
+    def _record(self):
+        return {
+            "path": self.RET_PATH,
+            "slots": [
+                {"client": "web", "surface": "composer", "adapter": "react",
+                 "role": "containers", "symbol": "StoppedAgentLine"},
+                {"client": "web", "surface": "composer-essential", "adapter": "react",
+                 "role": "bindings", "symbol": "onTerminal"},
+                {"client": "web", "surface": "composer-essential", "adapter": "react",
+                 "role": "bindings", "symbol": "resumeInTerminal"},
+            ],
+            "reason": "Stopped resumable Agents render the standard Composer and resume on send (#40706).",
+            "issue": "#40706",
+        }
+
+    def _normalized_base_catalog(self):
+        # The product PR drops these entries and adds the ledger record. Normalize the checked-in
+        # catalog back to the pre-retirement shape so this test exercises the same base->candidate
+        # transition on both the guard-prep branch and the later product branch.
+        data = json.loads((ROOT / slots.PATH).read_text(encoding="utf-8"))
+        data["retirements"] = [record for record in data.get("retirements", [])
+                               if record.get("path") != self.RET_PATH]
+        for row in data.get("slots", []):
+            binding = row.get("binding")
+            if not isinstance(binding, dict):
+                continue
+            if row.get("surface") == "composer":
+                binding.setdefault(self.RET_PATH, {"containers": ["StoppedAgentLine"]})
+            elif row.get("surface") == "composer-essential":
+                binding.setdefault(self.RET_PATH,
+                                   {"bindings": ["onTerminal", "resumeInTerminal"]})
+        return json.dumps(data)
+
+    def _install_base(self):
+        def install():
+            self.write(slots.PATH, self._normalized_base_catalog())
+            self.write(self.RET_PATH, self._source())
+        self.on_main(install)
+        self.git("merge", "-q", "main")
+
+    def _retire_catalog(self, *, with_record):
+        # Read the merged base catalog from the throwaway repository, not the checkout's own spec:
+        # on the product branch that spec already contains the retirement.
+        data = json.loads((self.repo / slots.PATH).read_text(encoding="utf-8"))
+        for row in data.get("slots", []):
+            binding = row.get("binding")
+            if isinstance(binding, dict):
+                binding.pop(self.RET_PATH, None)
+        data["migrations"] = [entry for entry in data.get("migrations", [])
+                              if entry.get("from") != self.RET_PATH and entry.get("to") != self.RET_PATH]
+        if with_record:
+            data.setdefault("retirements", []).append(self._record())
+        self.write(slots.PATH, json.dumps(data))
+        (self.repo / self.RET_PATH).unlink()
+        self.commit("Retire the stopped-agent line with its slots")
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_deleted_web_host_with_valid_ledger_passes_the_base_catalog_pass(self):
+        self._install_base()
+        self._retire_catalog(with_record=True)
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+        self.assertNotIn(self.RET_PATH, error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_removing_web_slots_without_a_ledger_is_still_rejected(self):
+        self._install_base()
+        self._retire_catalog(with_record=False)
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn(self.RET_PATH, error)
+
+
 class RenamesCommandTests(unittest.TestCase):
     def repo(self):
-        return changed_ratchets.Repository(tempfile.mkdtemp(prefix="renames-"))
+        root = tempfile.mkdtemp(prefix="renames-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        return changed_ratchets.Repository(root)
 
     def test_every_rename_call_passes_l0_to_avoid_limit_truncation(self):
         # #34353 left -l0 only on the under= branch; the global move-smuggling scan needs it too.

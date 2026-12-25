@@ -42,5 +42,7 @@
     <string name="chat_context_inspector_jump">跳转到消息</string>
     <string name="chat_context_inspector_jump_unavailable">此条目未对应到单条可见消息行，无法直接跳转。</string>
     <string name="chat_context_inspector_bar_segment_cd">%1$s：%2$s</string>
-    <string name="chat_context_inspector_item_count">%1$d 项</string>
+    <plurals name="chat_context_inspector_item_count">
+        <item quantity="other">%1$d 项</item>
+    </plurals>
 </resources>

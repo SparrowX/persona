@@ -851,7 +851,7 @@ struct FilesPane: View {
                     HStack(spacing: Theme.Space.m) {
                         ThemedIcon(hit.dir ? Theme.Icon.folderFilled : FileViewer.symbol(for: hit.name))
                             .font(Theme.Font.body)
-                            .foregroundStyle(hit.dir ? Theme.accent : Color.secondary)
+                            .foregroundStyle(hit.dir ? Theme.accent : FileGlyph(hit.name).tint ?? Color.secondary)
                             .scaledFrame(width: Theme.Size.icon)
                         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                             Text(hit.name).font(Theme.Font.secondary).lineLimit(1)

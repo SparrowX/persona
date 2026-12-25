@@ -23,7 +23,7 @@ func (n *Node) importSkill(ctx context.Context, raw json.RawMessage) (any, error
 	if err != nil {
 		return nil, &rpc.Error{Code: "skill_environment_changed", Message: "skill_environment_changed"}
 	}
-	out, err := n.skillImports.Import(ctx, assistantskills.ImportTarget{Scope: scope, Cwd: cwd}, in)
+	out, err := n.assistantState.skillImports.Import(ctx, assistantskills.ImportTarget{Scope: scope, Cwd: cwd}, in)
 	var e *assistantskills.ImportError
 	if errors.As(err, &e) {
 		return nil, &rpc.Error{Code: e.Code, Message: e.Code}

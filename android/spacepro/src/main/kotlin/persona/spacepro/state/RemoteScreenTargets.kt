@@ -25,9 +25,12 @@ data class RemoteScreenCredentials(
  * as the machine appears, and never switches to a different machine.
  */
 object RemoteScreenTargets {
-    /** An explicitly opened target wins; otherwise the target is hydrated from online [SpatialUiState.machines]. */
+    /** An explicitly opened target wins; otherwise the target is hydrated from online confirmed [SpatialUiState.machines]. */
     fun resolve(state: SpatialUiState, machineId: String): RemoteScreenTarget? {
         val machine = state.machineById[machineId]
+        // P1-01: Unconfirmed pending computers can never be resolved as Remote Screen targets
+        // (including restored windows, cached targets, or cold-start fallback launches).
+        if (machine != null && machine.pending) return null
         val demo = state.workspaceMode == WorkspaceMode.Demo || state.remoteScreenCredentials?.demoMode == true
         if (machine != null && !demo && !machine.online) return null
         if (!demo && state.machines.isNotEmpty() && machine == null) return null
@@ -112,27 +115,27 @@ object RemoteScreenTargets {
      * desktop has no Screen Sharing flag), then the first listed.
      */
     fun defaultMachine(machines: List<Machine>): Machine? =
-        machines.firstOrNull { it.online && it.computer?.screenSharing == true }
-            ?: machines.firstOrNull { it.online }
-            ?: machines.firstOrNull()
+        machines.firstOrNull { !it.pending && it.online && it.computer?.screenSharing == true }
+            ?: machines.firstOrNull { !it.pending && it.online }
+            ?: machines.firstOrNull { !it.pending }
 
     /**
-     * The computer an "open Remote Screen" request shows. An explicit [requestedId] names it, and an unknown one never
-     * falls back to another computer. Without one: the computer already chosen (if still eligible), then [defaultMachine]
-     * over the first-occurrence deduplicated machine roster.
+     * The computer an "open Remote Screen" request shows. An explicit [requestedId] names it, and an unknown or
+     * unconfirmed pending one never falls back to another computer. Without one: the computer already chosen
+     * (if still eligible and confirmed), then [defaultMachine] over the first-occurrence deduplicated machine roster.
      */
     fun machineForRequest(state: SpatialUiState, requestedId: String?): Machine? {
         if (requestedId != null) {
-            return state.machineById[requestedId]
+            return state.machineById[requestedId]?.takeIf { !it.pending }
         }
         val isDemo = state.workspaceMode == WorkspaceMode.Demo || state.remoteScreenCredentials?.demoMode == true
         val active = state.activeRemoteScreenMachineId?.let { id ->
-            state.machineById[id]?.takeIf { isDemo || it.online }
+            state.machineById[id]?.takeIf { !it.pending && (isDemo || it.online) }
         }
         return active
             ?: state.firstOnlineScreenSharingMachine
             ?: state.firstOnlineMachine
-            ?: state.machineById.values.firstOrNull()
+            ?: state.firstConfirmedMachine
     }
 
     /** A hub without a pinned fingerprint, or reached on an origin the system trusts, needs no SPKI preflight. */

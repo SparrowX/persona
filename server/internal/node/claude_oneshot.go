@@ -4,8 +4,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sync"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -13,51 +11,12 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// One-shot Claude Code (`claude -p`) transcript detection and the owner-line program classification live in
-// node/agentexec/claude/runflow_w9b.go. This file keeps the node size/mtime cache, the Node state gates and the exact
-// symbols white-box tests and callers depend on. The full placement rationale travels with the sink cores.
+// One-shot Claude Code (`claude -p`) transcript detection, its size/mtime
+// entrypoint cache and owner-line program classification live in
+// node/agentexec/claude (runflow_w9b.go, oneshot_cache.go). This file keeps the
+// Node state gates and the compatibility hooks required by sibling slices.
 
-const (
-	oneShotTail          = claude.OneShotTail
-	oneShotLastReach     = claude.OneShotLastReach
-	firstEntrypointReach = claude.FirstEntrypointReach
-)
-
-type entrypointMark struct {
-	size        int64
-	mtime       time.Time
-	first, last string
-}
-
-// entrypoints is the process-long size/mtime cache behind transcriptEntrypoints. It stays in node because tests and
-// the scan flows share this package-level book; only the pure file parsing moved to the sink.
-var entrypoints = struct {
-	sync.Mutex
-	byPath map[string]entrypointMark
-}{byPath: map[string]entrypointMark{}}
-
-// transcriptEntrypoints are the first and last entrypoints of transcript p ("" where none is within reach); read again
-// only when the file changed.
-func transcriptEntrypoints(p string, st os.FileInfo) (first, last string) {
-	entrypoints.Lock()
-	m, ok := entrypoints.byPath[p]
-	entrypoints.Unlock()
-	if ok && m.size == st.Size() && m.mtime.Equal(st.ModTime()) {
-		return m.first, m.last
-	}
-	first, last = readEntrypoints(p, st.Size())
-	entrypoints.Lock()
-	if len(entrypoints.byPath) > 20000 { // gone transcripts' marks: start over rather than keep them forever
-		clear(entrypoints.byPath)
-	}
-	entrypoints.byPath[p] = entrypointMark{st.Size(), st.ModTime(), first, last}
-	entrypoints.Unlock()
-	return first, last
-}
-
-func readEntrypoints(p string, size int64) (first, last string) {
-	return claude.ReadEntrypoints(p, size)
-}
+const firstEntrypointReach = claude.FirstEntrypointReach
 
 func readFirstEntrypoint(r io.Reader, reach int64) string {
 	return claude.ReadFirstEntrypoint(r, reach)
@@ -88,7 +47,7 @@ func (n *Node) oneShotRun(id, base, p string, st os.FileInfo, persona []string) 
 			return false // the node started or drove it
 		}
 	}
-	first, last := transcriptEntrypoints(p, st)
+	first, last := claude.CachedEntrypoints(p, st)
 	return claude.OneShotPair(first, last)
 }
 

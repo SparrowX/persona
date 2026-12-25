@@ -48,6 +48,13 @@ func (s *Service) armDayRecap(ctx context.Context, id string, silent bool) error
 		return err
 	}
 	now := s.clock()
+	if m, _, exists, err := s.loadMeta(ctx, did); err != nil {
+		return err
+	} else if exists && m.Kind == KindDay && !m.Trimmed() && m.Chars > 0 {
+		if err := s.retryDayNotes(ctx, did, m.Base); err != nil { // before the request is taken: it fails whole or not at all
+			return err
+		}
+	}
 	_, err = s.commit(ctx, "", func(attempt int) (kbdoc.Commit, error) {
 		cur, curRev, exists, rerr := s.loadMeta(ctx, did)
 		if rerr != nil {
@@ -65,14 +72,10 @@ func (s *Service) armDayRecap(ctx context.Context, id string, silent bool) error
 		if cur.Chars == 0 {
 			return kbdoc.Commit{}, ErrRecordingIncomplete
 		}
-		targetSilent := silent && (cur.RecapDue == nil || cur.RecapDue.Silent)
+		silent := silent && (cur.RecapDue == nil || cur.RecapDue.Silent) // one that is to be told stays so
 		cur.RecapAsks++
-		cur.RecapTargets++
-		cur.RecapDue = &RecapTarget{
-			N: cur.RecapTargets, Reason: "asked", Base: cur.Base, Revision: cur.Revision,
-			To: coverageTo(cur), At: now, Silent: targetSilent,
-		}
-		planRecap(cur)
+		armRecap(cur, dueAsked, now)
+		cur.RecapDue.Silent = silent
 		rawMeta, err := encodeMeta(cur)
 		if err != nil {
 			return kbdoc.Commit{}, err
@@ -83,7 +86,12 @@ func (s *Service) armDayRecap(ctx context.Context, id string, silent bool) error
 			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: rawMeta}},
 		}, nil
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	s.later.drop(did)
+	s.parts.drop(did) // the owner wants another answer, not the one kept
+	return nil
 }
 
 // ArmRegeneration persists a manual regeneration request and returns without waiting for the model. The durable
@@ -114,6 +122,25 @@ func (s *Service) ArmRegeneration(ctx context.Context, id string, silent bool) e
 		return s.armMinutesQuiet(ctx, did)
 	}
 	return s.armMinutesAsk(ctx, did)
+}
+
+// MaterialChanged has the minutes of recording id made again after a photo was added or deleted or a document was shared.
+// Finished minutes are made again without a notice; the model may be writing the first ones right now, which do not have
+// it. A recording without minutes to change (still going on, all day, its text expired, failed before any was written) is
+// left alone.
+func (s *Service) MaterialChanged(ctx context.Context, id string) error {
+	did, err := domainID(id)
+	if err != nil {
+		return err
+	}
+	m, _, exists, err := s.loadMeta(ctx, did)
+	if err != nil || !exists || m.Trimmed() || m.Kind == KindDay || !m.Complete || m.Chars == 0 {
+		return err
+	}
+	if m.MinutesState == stateFailed && m.MinutesVersion == 0 {
+		return nil
+	}
+	return s.armMinutesQuiet(ctx, did)
 }
 
 // ReadMinutes loads recording id's persisted minutes.json.

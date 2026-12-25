@@ -93,7 +93,7 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 					// A client without the queued receipt would close the card on any 2xx.
 					apierr.WriteCode(w, http.StatusConflict, "answer_queued", i18n.Err("assistant-codex_delivery.queued"))
 				}
-			case errors.Is(err, errCodexTerminalReview), errors.Is(err, errCodexTerminalOnly):
+			case cardanswer.IsReadOnly(err):
 				apierr.WriteCode(w, http.StatusConflict, "terminal_only", err)
 			case errors.Is(err, errNativeQuestionUnavailable):
 				apierr.WriteCode(w, http.StatusConflict, "question_source_unavailable", i18n.Err("assistant-codex_delivery.unavailable_source"))

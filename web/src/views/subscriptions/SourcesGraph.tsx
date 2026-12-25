@@ -4,6 +4,7 @@
 // for a subscription, Set Up with the assistant. The words, badges and duplicates are the list's (the server's).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { placementAction } from "../../lib/ui-placement-menu";
 import { t } from "../../i18n";
 import { hue, hueTint } from "../../lib/extension-ui-v6";
 import { askText } from "../../lib/extension-ui";
@@ -184,13 +185,15 @@ function graphFilterChips(graph: SourcesGraph, filter: GraphFilter, v2: boolean)
       ];
 }
 
-function GraphFilterMenu({ graph, filter, onChange, v2 = false }: {
+function GraphFilterMenu({ graph, filter, onChange: rawOnChange, v2 = false }: {
   graph: SourcesGraph;
   filter: GraphFilter;
   onChange: (next: GraphFilter) => void;
   v2?: boolean;
 }) {
   const menu = useMenu();
+  const formFactor = useMedia(NARROW) ? "compact" : "regular";
+  const onChange = placementAction(formFactor, "core/schedules.automation-toolbar", SCHEDULES_FILTER_SOURCES, "overflow", rawOnChange);
   const chips = graphFilterChips(graph, filter, v2);
   return (
     <span data-ui-placement={SCHEDULES_FILTER_SOURCES} className="inline-flex">
@@ -215,7 +218,7 @@ function GraphFilterMenu({ graph, filter, onChange, v2 = false }: {
   );
 }
 
-function GraphFilterBar({ graph, filter, onChange, v2 = false, inline = false }: {
+function GraphFilterBar({ graph, filter, onChange: rawOnChange, v2 = false, inline = false }: {
   graph: SourcesGraph;
   filter: GraphFilter;
   onChange: (next: GraphFilter) => void;
@@ -223,6 +226,8 @@ function GraphFilterBar({ graph, filter, onChange, v2 = false, inline = false }:
   inline?: boolean;
 }) {
   const row = useSidewaysRow({ chosen: filter });
+  const formFactor = useMedia(NARROW) ? "compact" : "regular";
+  const onChange = placementAction(formFactor, "core/schedules.automation-toolbar", SCHEDULES_FILTER_SOURCES, "direct", rawOnChange);
   const chips = graphFilterChips(graph, filter, v2);
   return (
     <div

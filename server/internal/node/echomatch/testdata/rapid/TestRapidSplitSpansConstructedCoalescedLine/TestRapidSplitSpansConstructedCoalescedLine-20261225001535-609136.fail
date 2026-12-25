@@ -1,0 +1,45 @@
+# 2026/12/25 00:15:35.856583 [TestRapidSplitSpansConstructedCoalescedLine] [rapid] draw sends: 2
+# 2026/12/25 00:15:35.856597 [TestRapidSplitSpansConstructedCoalescedLine] [rapid] draw images-0: 1
+# 2026/12/25 00:15:35.856598 [TestRapidSplitSpansConstructedCoalescedLine] [rapid] draw words-0: 1
+# 2026/12/25 00:15:35.856600 [TestRapidSplitSpansConstructedCoalescedLine] [rapid] draw word-0-0: "aa"
+# 2026/12/25 00:15:35.856602 [TestRapidSplitSpansConstructedCoalescedLine] [rapid] draw marker-0-0: true
+# 2026/12/25 00:15:35.856605 [TestRapidSplitSpansConstructedCoalescedLine] [rapid] draw images-1: 0
+# 2026/12/25 00:15:35.856605 [TestRapidSplitSpansConstructedCoalescedLine] [rapid] draw words-1: 1
+# 2026/12/25 00:15:35.856606 [TestRapidSplitSpansConstructedCoalescedLine] [rapid] draw word-1-0: "aa"
+# 2026/12/25 00:15:35.856617 [TestRapidSplitSpansConstructedCoalescedLine] SplitSpans returned 0 spans, want 2: []
+# 
+v0.4.8#17230254017559482848
+0x0
+0x0
+0x0
+0x0
+0x0
+0x1
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x1
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0

@@ -11,12 +11,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -191,15 +192,7 @@ func TestMarkAgyExitedKeepsAReachableTerminalSendable(t *testing.T) {
 	n, _, home := herdrNode(t)
 	root := filepath.Join(home, "agy")
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", root)
-	sweep := agyPresenceLockSweep
-	agyPresenceLockSweep = func(paths []string) []agyLockState {
-		states := make([]agyLockState, len(paths))
-		for i := range states {
-			states[i] = agyLockHeld
-		}
-		return states
-	}
-	t.Cleanup(func() { agyPresenceLockSweep = sweep })
+	withAgyPresenceHooks(t, func(string) agyLockState { return agyLockHeld }, nil)
 	fakeAgyTerminal(t, "tok-1", http.StatusOK)
 
 	caps := &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true}
@@ -207,164 +200,16 @@ func TestMarkAgyExitedKeepsAReachableTerminalSendable(t *testing.T) {
 		{SessionID: "agy-" + agyTestID, Agent: agyAgent, Status: proto.StatusIdle, Capabilities: caps},
 		{SessionID: "agy-" + agyOtherTestID, Agent: agyAgent, Status: proto.StatusIdle, Capabilities: caps},
 	}
-	n.runtimes = newRuntimeRegistry()
-	h := n.runtimes.add(nil)
-	h.ready, h.hello.Runtime = true, agyRuntimeID
+	h := newAgyCompanion(n)
 	n.runtimes.setSessionList(h, rows, agyRowExtras{}, nil)
 	list := append([]proto.Session(nil), rows...)
 	n.markAgyExited(list)
-	if list[0].ReadOnlyReason != "" || list[0].Capabilities != caps {
-		t.Fatalf("the reachable terminal's row: %q %+v", list[0].ReadOnlyReason, list[0].Capabilities)
+	if c := list[0].Capabilities; list[0].ReadOnlyReason != "" || c == nil || !c.Read || !c.Send || !c.Interrupt || !caps.Send || c.Model == nil || *c.Model {
+		t.Fatalf("the reachable terminal's row: %q %+v (shared caps %+v)", list[0].ReadOnlyReason, list[0].Capabilities, caps)
 	}
 	if list[1].ReadOnlyReason != proto.ReadOnlyAgyTerminal || list[1].Capabilities.Send {
 		t.Fatalf("the unreachable terminal's row: %q %+v", list[1].ReadOnlyReason, list[1].Capabilities)
 	}
-}
-
-// Two agy processes that both claim a conversation leave it out: which one has it open cannot be told.
-func TestAgyOutsideHoldersDropATwiceClaimedConversation(t *testing.T) {
-	oldProcs, oldToken, oldOf := agyListProcs, agyServerToken, agyPresenceOf
-	t.Cleanup(func() { agyListProcs, agyServerToken, agyPresenceOf = oldProcs, oldToken, oldOf })
-	agyListProcs = func(context.Context) (map[int]proc, error) {
-		return map[int]proc{1: {cmd: "agy"}, 2: {cmd: "agy"}, 3: {cmd: "agy"}}, nil
-	}
-	agyServerToken = func(context.Context, int) string { return "t" }
-	agyPresenceOf = func(_ context.Context, pid int) string {
-		if pid == 3 {
-			return agyOtherTestID
-		}
-		return agyTestID
-	}
-	got := agyOutsideHolders(context.Background())
-	if _, ok := got[agyTestID]; ok || got[agyOtherTestID].pid != 3 {
-		t.Fatalf("holders %+v", got)
-	}
-}
-
-// `personad agy` adds a fresh token, and keeps one the environment already names.
-func TestAgyTerminalEnv(t *testing.T) {
-	env := AgyTerminalEnv([]string{"HOME=/h"}, "abc")
-	if len(env) != 2 || env[1] != agyServerTokenEnv+"=abc" {
-		t.Fatalf("env %v", env)
-	}
-	kept := []string{agyServerTokenEnv + "=old", "HOME=/h"}
-	if env := AgyTerminalEnv(kept, "abc"); len(env) != 2 || env[0] != agyServerTokenEnv+"=old" {
-		t.Fatalf("env %v", env)
-	}
-}
-
-func TestAgyTerminalEnvReplacesEmptyAndWhitespaceToken(t *testing.T) {
-	t.Run("empty_value_is_replaced", func(t *testing.T) {
-		got := AgyTerminalEnv([]string{agyServerTokenEnv + "=", "HOME=/h"}, "abc")
-		want := []string{"HOME=/h", agyServerTokenEnv + "=abc"}
-		if !slices.Equal(got, want) {
-			t.Fatalf("got %v, want %v", got, want)
-		}
-	})
-
-	t.Run("whitespace_value_is_replaced", func(t *testing.T) {
-		got := AgyTerminalEnv([]string{"HOME=/h", agyServerTokenEnv + "=   \t"}, "abc")
-		want := []string{"HOME=/h", agyServerTokenEnv + "=abc"}
-		if !slices.Equal(got, want) {
-			t.Fatalf("got %v, want %v", got, want)
-		}
-	})
-
-	t.Run("empty_prefix_before_valid_token_is_stripped", func(t *testing.T) {
-		got := AgyTerminalEnv([]string{agyServerTokenEnv + "=", agyServerTokenEnv + "=old", "HOME=/h"}, "abc")
-		want := []string{agyServerTokenEnv + "=old", "HOME=/h"}
-		if !slices.Equal(got, want) {
-			t.Fatalf("got %v, want %v", got, want)
-		}
-	})
-
-	t.Run("does_not_mutate_caller_backing_array", func(t *testing.T) {
-		backing := []string{"HOME=/h", "SENTINEL=keep"}
-		got := AgyTerminalEnv(backing[:1], "abc")
-		want := []string{"HOME=/h", agyServerTokenEnv + "=abc"}
-		if !slices.Equal(got, want) {
-			t.Fatalf("got %v, want %v", got, want)
-		}
-		if backing[1] != "SENTINEL=keep" {
-			t.Fatalf("caller backing array mutated: backing[1] = %q", backing[1])
-		}
-	})
-}
-
-func TestAgyOutsideReachablePreservesCacheAndTTLOnProbeError(t *testing.T) {
-	t.Run("preserves_last_scan_on_listProcs_error", func(t *testing.T) {
-		n, _, _ := herdrNode(t)
-		fakeAgyTerminal(t, "tok-1", http.StatusOK)
-		withAgyBrainOpen(t, map[string][]int{agyTestID: {4242}}, true)
-		if !n.agyOutsideReachable(agyTestID) {
-			t.Fatal("not reachable after initial whole scan")
-		}
-		var calls int
-		agyListProcs = func(context.Context) (map[int]proc, error) {
-			calls++
-			return nil, errors.New("ps failed")
-		}
-		n.agyOutside.at = time.Time{} // expire TTL
-		if !n.agyOutsideReachable(agyTestID) {
-			t.Fatal("transient listProcs error wiped cached reachable holder")
-		}
-		if !n.agyOutsideReachable(agyTestID) {
-			t.Fatal("second call within TTL lost cached reachable holder")
-		}
-		if calls != 1 {
-			t.Fatalf("listProcs calls within TTL = %d, want 1", calls)
-		}
-	})
-
-	t.Run("preserves_last_scan_on_brain_probe_failure", func(t *testing.T) {
-		n, _, _ := herdrNode(t)
-		fakeAgyTerminal(t, "tok-1", http.StatusOK)
-		withAgyBrainOpen(t, map[string][]int{agyTestID: {4242}}, true)
-		if !n.agyOutsideReachable(agyTestID) {
-			t.Fatal("not reachable after initial whole scan")
-		}
-		withAgyBrainOpen(t, nil, false)
-		n.agyOutside.at = time.Time{} // expire TTL
-		if !n.agyOutsideReachable(agyTestID) {
-			t.Fatal("transient brain probe failure wiped cached reachable holder")
-		}
-	})
-
-	t.Run("honors_ttl_after_cold_probe_error", func(t *testing.T) {
-		n, _, _ := herdrNode(t)
-		oldProcs := agyListProcs
-		t.Cleanup(func() { agyListProcs = oldProcs })
-		var calls int
-		agyListProcs = func(context.Context) (map[int]proc, error) {
-			calls++
-			return nil, errors.New("ps failed")
-		}
-		if n.agyOutsideReachable(agyTestID) {
-			t.Fatal("unexpected reachable on failed cold scan")
-		}
-		if n.agyOutsideReachable(agyOtherTestID) {
-			t.Fatal("unexpected reachable on second cold-error lookup")
-		}
-		if calls != 1 {
-			t.Fatalf("cold listProcs error bypassed TTL: calls = %d, want 1", calls)
-		}
-	})
-
-	t.Run("clears_cache_when_valid_empty_scan_succeeds", func(t *testing.T) {
-		n, _, _ := herdrNode(t)
-		fakeAgyTerminal(t, "tok-1", http.StatusOK)
-		withAgyBrainOpen(t, map[string][]int{agyTestID: {4242}}, true)
-		if !n.agyOutsideReachable(agyTestID) {
-			t.Fatal("not reachable after initial whole scan")
-		}
-		agyListProcs = func(context.Context) (map[int]proc, error) {
-			return map[int]proc{}, nil
-		}
-		n.agyOutside.at = time.Time{} // expire TTL
-		if n.agyOutsideReachable(agyTestID) {
-			t.Fatal("still reachable after valid empty scan")
-		}
-	})
 }
 
 // A call that went out and got no answer may have reached agy: it is said as maybe delivered, so the echo record stays
@@ -375,23 +220,6 @@ func TestAgyOutsideErrorSaysWhatMayHaveArrived(t *testing.T) {
 	}
 	if err := agyOutsideError(errors.New("HTTP 401, unauthenticated")); refusalCode(err) != notDelivered || maybeDelivered(err) {
 		t.Fatalf("a refused call: %v", err)
-	}
-}
-
-// A list scan cut short by its deadline keeps the last whole one instead of listing the terminal's row view only.
-func TestAgyOutsideReachableKeepsTheLastWholeScan(t *testing.T) {
-	n, _, _ := herdrNode(t)
-	fakeAgyTerminal(t, "tok-1", http.StatusOK)
-	if !n.agyOutsideReachable(agyTestID) {
-		t.Fatal("not reachable after a whole scan")
-	}
-	agyListProcs = func(ctx context.Context) (map[int]proc, error) {
-		<-ctx.Done()
-		return map[int]proc{}, nil
-	}
-	n.agyOutside.at = time.Time{} // the TTL has passed
-	if !n.agyOutsideReachable(agyTestID) {
-		t.Fatal("a scan cut short replaced the last whole one")
 	}
 }
 
@@ -431,10 +259,10 @@ func TestAgyOutsideTerminalWaitsForTheCompanionsTurn(t *testing.T) {
 	finish := n.runtimes.agyWorkBegin(companion, "session.send", acpRow)
 	refused("during the companion's turn")
 	finish(nil, true)
-	now = now.Add(agyExportSettleWindow / 2)
+	now = now.Add(panebind.ExportSettleWindow / 2)
 	refused("in the settle window")
 
-	now = now.Add(agyExportSettleWindow)
+	now = now.Add(panebind.ExportSettleWindow)
 	if _, err := request(t, n, "session.send", map[string]any{"session_id": acpRow, "text": "x", "client_msg_id": "c-after"}); err != nil {
 		t.Fatalf("send after the companion's turn settled: %v", err)
 	}
@@ -462,5 +290,55 @@ func TestSteerAgyOutsideTerminal(t *testing.T) {
 	got := calls()
 	if !handled || err != nil || len(got) != 2 || got[0].path != agyLSService+"CancelCascadeInvocation" || got[1].path != agyLSService+"SendUserCascadeMessage" {
 		t.Fatalf("handled %v, err %v, calls %v", handled, err, got)
+	}
+}
+
+func TestAgyOutsideTerminalModesRefusal(t *testing.T) {
+	for _, c := range []struct{ name, token, code string }{
+		{"wrapped terminal", "tok-1", proto.CodeAgyModelInTerminal},
+		{"bare terminal", "", codeAgyInTerminal},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n, _, _ := herdrNode(t)
+			dir := t.TempDir()
+			t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", dir)
+			lock := writeAgyPresenceFile(t, dir, agyTestID)
+			withAgyPresenceHooks(t, func(path string) agyLockState {
+				return map[bool]agyLockState{true: agyLockHeld, false: agyLockMissing}[path == lock]
+			}, nil)
+			row := "agy-" + agyTestID
+			h := newAgyCompanion(n)
+			h.hello.Runtime = agyAgent
+			n.runtimes.setSessions(h, []proto.Session{{SessionID: row, Agent: agyAgent, Status: proto.StatusIdle}})
+			calls := fakeAgyTerminal(t, c.token, http.StatusOK)
+			_, err := request(t, n, "session.modes", map[string]any{"session_id": row, "model": "gemini-4-neon-medium"})
+			if refusalCode(err) != c.code || (c.code == codeAgyInTerminal && !strings.Contains(err.Error(), "persona-node agy")) ||
+				(c.code == proto.CodeAgyModelInTerminal && (strings.Contains(err.Error(), "alias agy") || !strings.Contains(err.Error(), "/model"))) || len(calls()) != 0 {
+				t.Fatalf("%s: %v, calls %+v", c.name, err, calls())
+			}
+		})
+	}
+}
+
+func TestMarkAgyExitedClearsModelControlsOnTerminalRows(t *testing.T) {
+	n, _, home := herdrNode(t)
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", filepath.Join(home, "agy"))
+	withAgyLockSweep(t, agyLockHeld, nil)
+	fakeAgyTerminal(t, "tok-1", http.StatusOK)
+	caps := &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true, Model: proto.Bool(true), Modes: proto.Bool(true), PermissionModes: proto.PermissionModeSetOf(proto.ModeDefault, proto.ModePlan), ModelQueue: true}
+	rows := []proto.Session{{SessionID: "agy-" + agyTestID, Agent: agyAgent, Status: proto.StatusIdle, Capabilities: caps, Efforts: []string{"low"}}, {SessionID: "agy-" + agyOtherTestID, Agent: agyAgent, Status: proto.StatusIdle, Capabilities: caps, Efforts: []string{"low"}}}
+	n.runtimes = newRuntimeRegistry()
+	h := n.runtimes.add(nil)
+	h.ready, h.hello.Runtime = true, agyRuntimeID
+	n.runtimes.setSessionList(h, rows, agyRowExtras{}, nil)
+	list := append([]proto.Session(nil), rows...)
+	n.markAgyExited(list)
+	if list[0].ReadOnlyReason != "" || list[1].ReadOnlyReason != proto.ReadOnlyAgyTerminal || list[0].Capabilities == list[1].Capabilities || list[0].Capabilities == caps {
+		t.Fatalf("rows: %q %+v, %q %+v", list[0].ReadOnlyReason, list[0].Capabilities, list[1].ReadOnlyReason, list[1].Capabilities)
+	}
+	for i, s := range list {
+		if c := s.Capabilities; c == nil || *c.Model || *c.Modes || c.PermissionModes != 0 || c.ModelQueue || len(s.Efforts) != 0 {
+			t.Fatalf("row %d keeps model or mode controls: caps %+v efforts %v", i, c, s.Efforts)
+		}
 	}
 }

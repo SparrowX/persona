@@ -9,10 +9,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
@@ -23,21 +23,15 @@ var busManagerID = lazyre.New(`^[a-z][a-z0-9-]{0,31}$`)
 
 const peerTokenPath = "/api/v1/admin/cli/bus-token"
 
-type peerTokenRequest struct {
-	Role string `json:"role"`
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"`
-}
+// peerTokenRequest/peerTokenResult are the wire records owned by hub/httpauth; the root CLI client posts and
+// decodes the same type aliases.
+type peerTokenRequest = httpauth.PeerTokenRequest
 
-type peerTokenResult struct {
-	Token string `json:"token"`
-}
+type peerTokenResult = httpauth.PeerTokenResult
 
 type busTokenRotator interface {
 	RotateBusIdentity(context.Context, db.BusIdentity, string) (bool, error)
 }
-
-var errPeerRoleConflict = errors.New("bus identity already has a different role")
 
 // ValidPeerTokenID reports whether the ID can be used for a component or carrier token.
 func ValidPeerTokenID(id string) bool {
@@ -51,7 +45,7 @@ func PeerToken(ctx context.Context, role, id, name string, out io.Writer) error 
 		return err
 	}
 	req := peerTokenRequest{Role: role, ID: id, Name: name}
-	if err := req.validate(cfg); err != nil {
+	if err := validatePeerTokenRequest(req, cfg); err != nil {
 		return err
 	}
 	var res peerTokenResult
@@ -69,7 +63,7 @@ func PeerToken(ctx context.Context, role, id, name string, out io.Writer) error 
 	return err
 }
 
-func (req peerTokenRequest) validate(cfg *Config) error {
+func validatePeerTokenRequest(req peerTokenRequest, cfg *Config) error {
 	if !ValidPeerTokenID(req.ID) || req.Role != bus.RoleComponent && req.Role != bus.RoleManager {
 		return errors.New("invalid peer bus identity")
 	}
@@ -102,43 +96,35 @@ func rotatePeerToken(ctx context.Context, store busTokenRotator, req peerTokenRe
 		return "", err
 	}
 	if !ok {
-		return "", fmt.Errorf("%w: %s", errPeerRoleConflict, req.ID)
+		return "", fmt.Errorf("%w: %s", httpauth.ErrPeerRoleConflict, req.ID)
 	}
 	return token, nil
 }
 
 func (h *Hub) peerTokenRoutes(open *http.ServeMux) {
-	open.HandleFunc("POST /api/v1/admin/cli/bus-token", func(w http.ResponseWriter, r *http.Request) {
-		token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if h.sourceOf(r) != sourceLoopback || !remoteIP(r).IsLoopback() ||
-			!bearer || token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(h.cfg.Token)) != 1 {
-			apierr.WriteCode(w, http.StatusForbidden, "forbidden", errors.New("bus token rotation needs the master token over loopback"))
-			return
-		}
-		var req peerTokenRequest
-		if !readAdminJSON(w, r, &req) {
-			return
-		}
-		if err := req.validate(h.cfg); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		store, ok := h.busStore().(busTokenRotator)
-		if !ok {
-			apierr.Write(w, http.StatusServiceUnavailable, errors.New("bus token store is unavailable"))
-			return
-		}
-		token, err := rotatePeerToken(r.Context(), store, req)
-		if errors.Is(err, errPeerRoleConflict) {
-			apierr.Write(w, http.StatusConflict, err)
-			return
-		}
-		if err != nil {
-			apierr.Write(w, http.StatusInternalServerError, err)
-			return
-		}
-		h.ownersChanged()
-		h.busHangUp(req.ID, bus.CloseRevoked, "its token was replaced")
-		writeJSON(w, peerTokenResult{Token: token})
-	})
+	httpauth.RegisterPeerTokenRoutes(open, h.peerTokenDeps())
+}
+
+func (h *Hub) peerTokenDeps() httpauth.PeerTokenDeps {
+	return httpauth.PeerTokenDeps{
+		Authorize: func(r *http.Request) bool {
+			token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			return h.sourceOf(r) == sourceLoopback && remoteIP(r).IsLoopback() &&
+				bearer && token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(h.cfg.Token)) == 1
+		},
+		Validate: func(req httpauth.PeerTokenRequest) error {
+			return validatePeerTokenRequest(req, h.cfg)
+		},
+		Rotate: func(ctx context.Context, req httpauth.PeerTokenRequest) (string, error) {
+			store, ok := h.busStore().(busTokenRotator)
+			if !ok {
+				return "", httpauth.ErrPeerTokenStoreUnavailable
+			}
+			return rotatePeerToken(ctx, store, req)
+		},
+		Rotated: func(id string) {
+			h.ownersChanged()
+			h.busHangUp(id, bus.CloseRevoked, "its token was replaced")
+		},
+	}
 }

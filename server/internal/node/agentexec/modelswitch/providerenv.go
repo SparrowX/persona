@@ -3,6 +3,7 @@ package modelswitch
 import (
 	"cmp"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -100,6 +101,7 @@ func launcherProxyVars(l proto.ManagedLauncher) [][2]string {
 func envClearFor(l proto.ManagedLauncher) []string {
 	var clear []string
 	switch {
+	case l.Local: // only what its owner wrote, below: the program sorts out the rest of its environment itself
 	case !providerShaped(l):
 		clear = slices.Clone(legacyEnvClear)
 	case l.Proxy != "":
@@ -455,7 +457,7 @@ func withoutTierAliases(env, ours map[string]string, disableSuffix bool) {
 // tier's, as providerEnv reads it), or "" (no --model: the provider's default) when it gives none, default and inherit
 // included. Anthropic's own API keeps the alias: Claude Code resolves it to a model that API serves.
 func providerModelArg(l proto.ManagedLauncher, model string) string {
-	if !isTierAlias(model) || l.AgentType() != "claude" || anthropicEndpoint(managedBaseURL(l)) {
+	if l.Local || !isTierAlias(model) || l.AgentType() != "claude" || anthropicEndpoint(managedBaseURL(l)) {
 		return model
 	}
 	env := providerEnv(l, "", "", false)
@@ -749,6 +751,9 @@ func providerShaped(l proto.ManagedLauncher) bool {
 // the model variables. The Haiku tier is HaikuModel, else SmallModel (what it was), else the model. A tier, the small
 // model or the subagent model named explicitly gets [1m] by its own window (tierModel).
 func providerEnv(l proto.ManagedLauncher, model, effort string, mainConversation bool) map[string]string {
+	if l.Local {
+		return localEnv(l, mainConversation)
+	}
 	// The provider's own environment replaces the endpoint below: fallback policy belongs to that effective gateway,
 	// not the stored one. An empty override means the official default, not a custom gateway with no models declared.
 	gateway := !anthropicEndpoint(managedBaseURL(l))
@@ -871,6 +876,24 @@ func providerEnv(l proto.ManagedLauncher, model, effort string, mainConversation
 	_, explicitOutputLimit := env[maxOutputEnv]
 	if n := outputTokens(func(m string) int { return outputLimit(l, m) }, env); n > 0 && !explicitOutputLimit {
 		env[maxOutputEnv], env[outputMarkEnv] = strconv.Itoa(n), strconv.Itoa(n)
+	}
+	return env
+}
+
+// localEnv is the environment of a local launcher (proto.ManagedLauncher.Local): what its owner wrote and nothing of
+// Persona's, since the program chooses its own gateway, sign-in and models. A "~/" CLAUDE_CONFIG_DIR is in this
+// computer's home.
+func localEnv(l proto.ManagedLauncher, mainConversation bool) map[string]string {
+	env := map[string]string{}
+	for _, kv := range launcherEnvOverrides(l.Env) {
+		if mainConversation && kv[0] == "CLAUDE_CODE_EFFORT_LEVEL" {
+			continue
+		}
+		if kv[0] == "CLAUDE_CONFIG_DIR" {
+			home, _ := os.UserHomeDir()
+			kv[1] = proto.ExpandHome(kv[1], home)
+		}
+		env[kv[0]] = kv[1]
 	}
 	return env
 }

@@ -42,9 +42,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.api.AssistantGovernanceBounds
 import persona.core.contracts.api.AssistantManagement
 import persona.core.contracts.api.AssistantRefused
 import persona.core.contracts.api.ConversationProject
+import persona.core.contracts.api.DirectionNotesConflictException
 import persona.core.contracts.api.KnowledgeEntry
 import persona.core.contracts.api.KnowledgeKind
 import persona.core.contracts.api.KnowledgeRepository
@@ -191,11 +193,46 @@ internal sealed interface ConversationProjectLoadState {
     data class Failed(val message: String) : ConversationProjectLoadState
 }
 
+internal data class ConversationNotesConflict(
+    val notes: String,
+    val notesAt: String?,
+)
+
+internal data class ConversationNotesUiState(
+    val loading: Boolean = true,
+    val loadFailed: Boolean = false,
+    val base: String = "",
+    val text: String = "",
+    val notesAt: String? = null,
+    val saving: Boolean = false,
+    val error: String? = null,
+    val conflict: ConversationNotesConflict? = null,
+)
+
+/** In-memory unsaved standing-notes drafts keyed by conversation id so accidental dismiss or reopen never drops edits. */
+internal object ConversationNotesDraftStore {
+    private val drafts = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun get(conversationId: String): String? = drafts[conversationId]
+
+    fun put(conversationId: String, draft: String) {
+        drafts[conversationId] = draft
+    }
+
+    fun remove(conversationId: String) {
+        drafts.remove(conversationId)
+    }
+
+    fun clear() {
+        drafts.clear()
+    }
+}
+
 /**
- * Picker sheet for binding an assistant conversation to a knowledge-base project (#31854, aligned with Web
- * `ConversationProjectDialog.tsx`). Loads the conversation's binding/suggestions and the knowledge-base project list
- * concurrently, offers suggestions first, supports case-insensitive search by name or slug, binds with one tap, and
- * lets bound conversations be removed from their project.
+ * Picker sheet for binding an assistant conversation to an optional knowledge-base project and editing its standing
+ * notes (#31854, #40579, aligned with Web `ConversationProjectDialog.tsx`). Loads the conversation's binding/suggestions,
+ * knowledge-base project list, and standing notes (`GET /api/v1/assistant/directions/{id}`) concurrently; 404 on legacy
+ * hubs degrades cleanly to empty notes, and saving handles 409 `notes_changed` conflicts.
  */
 @Composable
 internal fun ConversationProjectDialog(
@@ -204,6 +241,8 @@ internal fun ConversationProjectDialog(
     knowledge: KnowledgeRepository?,
     onDismiss: () -> Unit,
     onSaved: (ConversationProject, String) -> Unit,
+    onNotesSaved: (String) -> Unit = {},
+    onProjectNotice: (String) -> Unit = {},
     managerId: String? = null,
 ) {
     val resources = LocalResources.current
@@ -228,11 +267,19 @@ internal fun ConversationProjectDialog(
     var busyTarget by remember(session, management) { mutableStateOf<String?>(null) }
     var saveError by remember(session, management) { mutableStateOf<String?>(null) }
     var saveJob by remember(session, management) { mutableStateOf<Job?>(null) }
+    var notesState by remember(session, management) {
+        val cached = ConversationNotesDraftStore.get(session.sessionId).orEmpty()
+        mutableStateOf(ConversationNotesUiState(text = cached))
+    }
+    var notesRetryTick by remember(session, management) { mutableStateOf(0) }
+    var notesJob by remember(session, management) { mutableStateOf<Job?>(null) }
 
     DisposableEffect(session, management) {
         onDispose {
             saveJob?.cancel()
             saveJob = null
+            notesJob?.cancel()
+            notesJob = null
         }
     }
 
@@ -281,8 +328,46 @@ internal fun ConversationProjectDialog(
         }
     }
 
+    LaunchedEffect(session, management, notesRetryTick) {
+        val initialDraft = ConversationNotesDraftStore.get(session.sessionId).orEmpty()
+        notesState = ConversationNotesUiState(loading = true, text = initialDraft)
+        val nextNotes = try {
+            val loaded = management.directionNotes(session.sessionId)
+            val baseText = loaded?.notes.orEmpty()
+            val cached = ConversationNotesDraftStore.get(session.sessionId)
+            val restoredText = if (cached != null && cached != baseText) cached else {
+                ConversationNotesDraftStore.remove(session.sessionId)
+                baseText
+            }
+            ConversationNotesUiState(
+                loading = false,
+                loadFailed = false,
+                base = baseText,
+                text = restoredText,
+                notesAt = loaded?.notesAt,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: UnsupportedOperationException) {
+            val cached = ConversationNotesDraftStore.get(session.sessionId).orEmpty()
+            ConversationNotesUiState(loading = false, loadFailed = false, text = cached)
+        } catch (error: Exception) {
+            val cached = ConversationNotesDraftStore.get(session.sessionId).orEmpty()
+            // Transient read failures (500/network) keep any cached local draft visible but block blind saves without notes_at.
+            ConversationNotesUiState(
+                loading = false,
+                loadFailed = true,
+                text = cached,
+                error = conversationProjectErrorText(error, resources),
+            )
+        }
+        if (currentSession == session && currentManagement === management) {
+            notesState = nextNotes
+        }
+    }
+
     fun submit(projectSlug: String, displayName: String) {
-        if (busyTarget != null) return
+        if (busyTarget != null || notesState.saving) return
         val targetSession = session
         val targetManagement = management
         busyTarget = projectSlug
@@ -301,13 +386,65 @@ internal fun ConversationProjectDialog(
                     resources.getString(R.string.assistant_conversation_project_cleared)
                 }
                 busyTarget = null
-                onSaved(updated, notice)
+                // Keep the sheet open when standing notes have unsaved edits (or a failed load holding a draft) so saving/removing a project never drops the draft.
+                if (notesState.loadFailed || notesState.text != notesState.base) {
+                    onProjectNotice(notice)
+                } else {
+                    onSaved(updated, notice)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 if (currentSession == targetSession && currentManagement === targetManagement) {
                     saveError = conversationProjectErrorText(error, resources)
                     busyTarget = null
+                }
+            }
+        }
+    }
+
+    fun submitNotes(expectedAt: String? = notesState.notesAt) {
+        if (busyTarget != null || notesState.saving || notesState.loading || notesState.loadFailed) return
+        val submitted = notesState.text
+        if (submitted.codePointCount(0, submitted.length) > AssistantGovernanceBounds.DIRECTION_NOTES_MAX) return
+        if (notesState.conflict == null && submitted == notesState.base) return
+        val targetSession = session
+        val targetManagement = management
+        notesState = notesState.copy(saving = true, error = null)
+        notesJob = scope.launch {
+            try {
+                val saved = targetManagement.updateDirectionNotes(targetSession.sessionId, submitted, expectedAt)
+                if (currentSession != targetSession || currentManagement !== targetManagement) return@launch
+                val nextText = if (notesState.text == submitted) saved.notes else notesState.text
+                if (nextText == saved.notes) {
+                    ConversationNotesDraftStore.remove(targetSession.sessionId)
+                } else {
+                    ConversationNotesDraftStore.put(targetSession.sessionId, nextText)
+                }
+                notesState = notesState.copy(
+                    saving = false,
+                    base = saved.notes,
+                    text = nextText,
+                    notesAt = saved.notesAt,
+                    conflict = null,
+                    error = null,
+                )
+                onNotesSaved(resources.getString(R.string.assistant_conversation_notes_saved))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (conflict: DirectionNotesConflictException) {
+                if (currentSession == targetSession && currentManagement === targetManagement) {
+                    notesState = notesState.copy(
+                        saving = false,
+                        conflict = ConversationNotesConflict(conflict.currentNotes, conflict.currentNotesAt),
+                    )
+                }
+            } catch (error: Exception) {
+                if (currentSession == targetSession && currentManagement === targetManagement) {
+                    notesState = notesState.copy(
+                        saving = false,
+                        error = conversationProjectErrorText(error, resources),
+                    )
                 }
             }
         }
@@ -330,6 +467,30 @@ internal fun ConversationProjectDialog(
         onSelect = { choice -> submit(choice.slug, choice.name) },
         onRemove = { submit("", "") },
         onDismiss = onDismiss,
+        notesState = notesState,
+        onNotesChange = { next ->
+            if (next == notesState.base) ConversationNotesDraftStore.remove(session.sessionId)
+            else ConversationNotesDraftStore.put(session.sessionId, next)
+            notesState = notesState.copy(text = next, error = null)
+        },
+        onConfirm = { submitNotes(notesState.conflict?.notesAt ?: notesState.notesAt) },
+        onRetry = {
+            if (!notesState.loading && !notesState.saving && busyTarget == null) {
+                notesRetryTick++
+            }
+        },
+        onRestore = {
+            notesState.conflict?.let { conflict ->
+                ConversationNotesDraftStore.remove(session.sessionId)
+                notesState = notesState.copy(
+                    base = conflict.notes,
+                    text = conflict.notes,
+                    notesAt = conflict.notesAt,
+                    conflict = null,
+                    error = null,
+                )
+            }
+        },
     )
 }
 
@@ -345,12 +506,20 @@ internal fun ConversationProjectSheetContent(
     onSelect: (ConversationProjectChoice) -> Unit,
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
+    notesState: ConversationNotesUiState = ConversationNotesUiState(loading = false),
+    onNotesChange: (String) -> Unit = {},
+    onConfirm: () -> Unit = {},
+    onRetry: () -> Unit = {},
+    onRestore: () -> Unit = {},
 ) {
     val palette = PersonaTheme.palette
-    val saving = busyTarget != null
+    val saving = busyTarget != null || notesState.saving
     val loadedView = (loadState as? ConversationProjectLoadState.Loaded)?.view
     val bound = loadedView?.project?.isNotBlank() == true
     val searchPlaceholder = stringResource(R.string.assistant_conversation_project_search)
+    val notesCount = notesState.text.codePointCount(0, notesState.text.length)
+    val notesOver = notesCount > AssistantGovernanceBounds.DIRECTION_NOTES_MAX
+    val notesDirty = !notesState.loadFailed && notesState.text != notesState.base
 
     JSheet(
         onDismiss = { if (!saving) onDismiss() },
@@ -449,6 +618,110 @@ internal fun ConversationProjectSheetContent(
                 text = saveError,
                 tone = InlineTone.Failed,
                 modifier = Modifier.testTag("conversation-project-save-error"),
+            )
+        }
+
+        Spacer(Modifier.height(Tokens.Space.m))
+        JDivider()
+        Spacer(Modifier.height(Tokens.Space.m))
+
+        Text(
+            text = stringResource(R.string.assistant_conversation_notes_title),
+            style = PersonaTheme.type.label,
+            color = palette.ink,
+        )
+        Spacer(Modifier.height(Tokens.Space.xxs))
+        Text(
+            text = stringResource(R.string.assistant_conversation_notes_explain),
+            style = PersonaTheme.type.caption,
+            color = palette.ink3,
+        )
+        notesState.conflict?.let {
+            Spacer(Modifier.height(Tokens.Space.s))
+            JInlineStatus(
+                text = stringResource(R.string.assistant_governance_direction_notes_conflict),
+                tone = InlineTone.Failed,
+                modifier = Modifier.testTag("conversation-notes-conflict"),
+            )
+            Spacer(Modifier.height(Tokens.Space.xs))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+            ) {
+                JButton(
+                    text = stringResource(R.string.assistant_governance_direction_notes_load_latest),
+                    onClick = onRestore,
+                    modifier = Modifier.weight(1f).testTag("conversation-notes-load-latest"),
+                    kind = JButtonKind.Secondary,
+                    size = JButtonSize.Small,
+                    enabled = !saving,
+                )
+                JButton(
+                    text = stringResource(R.string.assistant_governance_direction_notes_overwrite),
+                    onClick = onConfirm,
+                    modifier = Modifier.weight(1f).testTag("conversation-notes-overwrite"),
+                    kind = JButtonKind.Destructive,
+                    size = JButtonSize.Small,
+                    enabled = !saving && !notesOver,
+                    loading = notesState.saving,
+                )
+            }
+        }
+        Spacer(Modifier.height(Tokens.Space.s))
+        JTextField(
+            value = notesState.text,
+            onValueChange = onNotesChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("conversation-notes-field"),
+            placeholder = if (notesState.loading) {
+                stringResource(R.string.assistant_conversation_project_loading)
+            } else {
+                stringResource(R.string.assistant_governance_direction_notes_placeholder)
+            },
+            supportingText = if (notesOver) {
+                stringResource(R.string.assistant_governance_direction_notes_too_long, AssistantGovernanceBounds.DIRECTION_NOTES_MAX)
+            } else if (notesDirty) {
+                stringResource(R.string.assistant_governance_direction_notes_count, notesCount, AssistantGovernanceBounds.DIRECTION_NOTES_MAX)
+            } else null,
+            isError = notesOver,
+            enabled = !saving && !notesState.loading && !notesState.loadFailed,
+            minLines = 3,
+            maxLines = 6,
+            autofill = false,
+            readingContent = true,
+        )
+        if (!notesState.error.isNullOrBlank()) {
+            Spacer(Modifier.height(Tokens.Space.xs))
+            JInlineStatus(
+                text = notesState.error,
+                tone = InlineTone.Failed,
+                modifier = Modifier.testTag("conversation-notes-error"),
+            )
+        }
+        Spacer(Modifier.height(Tokens.Space.s))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s, Alignment.End),
+        ) {
+            if (notesState.loadFailed) {
+                JButton(
+                    text = stringResource(R.string.assistant_settings_retry),
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("conversation-notes-retry"),
+                    kind = JButtonKind.Secondary,
+                    size = JButtonSize.Small,
+                    enabled = !saving && !notesState.loading,
+                )
+            }
+            JButton(
+                text = stringResource(R.string.assistant_conversation_notes_save),
+                onClick = onConfirm,
+                modifier = Modifier.testTag("conversation-notes-save"),
+                kind = JButtonKind.Primary,
+                size = JButtonSize.Small,
+                enabled = !saving && !notesState.loading && !notesState.loadFailed && (notesDirty || notesState.conflict != null) && !notesOver,
+                loading = notesState.saving,
             )
         }
 

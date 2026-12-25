@@ -40,6 +40,22 @@ func cardsHub(t testing.TB, waiting, working int) func(method, target, body, rol
 // cardsHubOn is cardsHub behind hub, on the store that on makes of its own.
 func cardsHubOn(t testing.TB, waiting, working int, hub assistant.Hub, on func(*repositorystore.Store) assistant.Store) func(method, target, body, role string) *httptest.ResponseRecorder {
 	t.Helper()
+	return asRole(cardsManagerOn(t, waiting, working, hub, on))
+}
+
+// asRole asks svc as the hub does for a caller of a role.
+func asRole(svc http.Handler) func(method, target, body, role string) *httptest.ResponseRecorder {
+	return func(method, target, body, role string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req.Header.Set(w.RoleHeader, role)
+		res := httptest.NewRecorder()
+		svc.ServeHTTP(res, req)
+		return res
+	}
+}
+
+func cardsManagerOn(t testing.TB, waiting, working int, hub assistant.Hub, on func(*repositorystore.Store) assistant.Store) *assistant.Service {
+	t.Helper()
 	dsn := os.Getenv(dbtest.Env)
 	if dsn == "" {
 		t.Skip(dbtest.Env + " not set")
@@ -95,14 +111,7 @@ func cardsHubOn(t testing.TB, waiting, working int, hub assistant.Hub, on func(*
 	}
 	quiet := func(string, ...any) {} // not t.Logf: what a write starts can end after the test
 	seen := on(store)
-	svc := newService(assistant.Options{ID: "assistant", Hub: hub, Store: func() assistant.Store { return seen }, Logf: quiet})
-	return func(method, target, body, role string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, target, strings.NewReader(body))
-		req.Header.Set(w.RoleHeader, role)
-		res := httptest.NewRecorder()
-		svc.ServeHTTP(res, req)
-		return res
-	}
+	return newService(assistant.Options{ID: "assistant", Hub: hub, Store: func() assistant.Store { return seen }, Logf: quiet})
 }
 
 const cardsList = "/api/v1/tasks?filter=active&limit=200&include=owner_rows"

@@ -3,8 +3,10 @@ import { t } from "../../i18n";
 import type { UserMessage } from "../../lib/turns";
 import { Button } from "../../ui/atoms";
 
-export default function EmptyResponse({ user, onRetry }: {
+export default function EmptyResponse({ user, explained, onRetry }: {
   user: UserMessage;
+  /** The chat already says why there is no reply (a restart notice): only Retry stays here. */
+  explained?: boolean;
   onRetry?: (user: UserMessage, signal: AbortSignal) => Promise<boolean>;
 }) {
   const pending = useRef<AbortController>(null);
@@ -36,7 +38,7 @@ export default function EmptyResponse({ user, onRetry }: {
           {t("chat-lines.retry")}
         </Button>}
       </div>
-      {onRetry && !failed && (
+      {onRetry && !failed && !explained && (
         <p className="text-xs text-ink-3">{t("chat-empty-response.no_response_hint")}</p>
       )}
     </div>

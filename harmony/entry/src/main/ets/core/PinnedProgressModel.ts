@@ -257,7 +257,19 @@ export function summaryTrayHeaderText(title: string, entryCount: number | null):
 }
 
 /** Wraps a `PinnedProgressView`'s body into an `envelopeItem` for `AssistantViewCard` (with leading status stripped). */
-export function summaryEnvelopeItem(view: PinnedProgressView): Record<string, Object> {
+export function summaryEnvelopeItem(view: PinnedProgressView | null | undefined): Record<string, Object> {
+  if (!view) {
+    return {
+      id: '' as Object,
+      kind: 'view' as Object,
+      ref: '' as Object,
+      version: 0 as Object,
+      pin: '' as Object,
+      needs_look: false as Object,
+      entry_count: 0 as Object,
+      body: { view: {} as Object } as Object
+    };
+  }
   const stripped = withoutLeadingStatusView(view.view);
   return {
     id: view.id as Object,

@@ -720,6 +720,10 @@ else
 	version="$("$DEST/personad" version 2>/dev/null || install_text unknown_version)"
 	say program_installed personad "$version" "$DEST/personad"
 fi
+# Older releases run the sandbox through the installed server.
+if [ "$os" = linux ] && in_release "persona-sandbox-init-$os-$arch"; then
+	get "persona-sandbox-init-$os-$arch" persona-sandbox-init
+fi
 # What is installed here is this edition from now on (EDITION_MARK).
 if [ "$EDITION" = core ]; then
 	printf 'core\n' > "$EDITION_MARK" || fail write_failed "$EDITION_MARK"

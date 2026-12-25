@@ -7,6 +7,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelretry"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -17,15 +18,6 @@ import (
 const (
 	RecordKind          = "record"
 	ModelServiceFailure = "model-service"
-)
-
-var (
-	// ServerErrorRe matches a 5xx status token.
-	ServerErrorRe = lazyre.New(`\b5[0-9][0-9]\b`)
-	// RateLimitRe matches a 429 status token.
-	RateLimitRe = lazyre.New(`\b429\b`)
-	// ClientErrorRe matches every 4xx but 429.
-	ClientErrorRe = lazyre.New(`\b4(?:0[0-9]|1[0-9]|2[0-8]|[3-9][0-9])\b`) // every 4xx but 429
 )
 
 // SafeguardsRefusal reports whether the provider's safeguards refused the turn. Newer CLIs do not name the safeguard:
@@ -62,11 +54,11 @@ func RecoverableError(failed bool, result string, limitWords bool) bool {
 	if limitWords && (strings.Contains(t, "usage limit") || strings.Contains(t, "usage_limit") || strings.Contains(t, "account_quota_exhausted")) {
 		return false // no record to say otherwise: a subscription reset is not an ordinary 429 retry
 	}
-	if ClientErrorRe.MatchString(t) {
+	if httpstatus.ClientError(t) {
 		return false // a 400, 401, 403…: ours or the user's to fix, even when the detail mentions an upstream 5xx (#3495)
 	}
-	return RateLimitRe.MatchString(t) || strings.Contains(t, "rate limit") || strings.Contains(t, "rate_limit") ||
-		strings.Contains(t, "too many requests") || ServerErrorRe.MatchString(t)
+	return httpstatus.Has(t, "429") || strings.Contains(t, "rate limit") || strings.Contains(t, "rate_limit") ||
+		strings.Contains(t, "too many requests") || httpstatus.ServerError(t)
 }
 
 // ModelUnavailable reports whether the model asked for does not exist there, or this account cannot use it (Claude
@@ -122,9 +114,9 @@ func Reason(result string) string {
 	case strings.Contains(t, "model_not_found") || strings.Contains(t, "model not found") ||
 		strings.Contains(t, "model does not exist") || strings.Contains(t, "issue with the selected model"):
 		return proto.ModelRecoveryReasonUnavailable
-	case ServerErrorRe.MatchString(t):
+	case httpstatus.ServerError(t):
 		return proto.ModelRecoveryReasonServer
-	case RateLimitRe.MatchString(t) || strings.Contains(t, "rate limit") || strings.Contains(t, "rate_limit") ||
+	case httpstatus.Has(t, "429") || strings.Contains(t, "rate limit") || strings.Contains(t, "rate_limit") ||
 		strings.Contains(t, "too many requests"):
 		if strings.Contains(t, "quota_exhausted") || strings.Contains(t, "quota usage limit") || strings.Contains(t, "usage limit") {
 			return proto.ModelRecoveryReasonQuota

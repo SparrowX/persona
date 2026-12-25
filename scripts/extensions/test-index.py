@@ -144,5 +144,129 @@ class CatalogTests(CatalogFixture, unittest.TestCase):
                 catalog.validate_payload(self.body)
 
 
+    def test_generation_accepts_source_and_legacy_distribution_identities(self):
+        generation = {
+            "repository": catalog.SOURCE_REPOSITORY,
+            "repository_id": catalog.SOURCE_REPOSITORY_ID,
+            "base_catalog_hash": "sha256:" + "1" * 64,
+            "source_commit": "1" * 40,
+            "source_inventory_hash": "sha256:" + "2" * 64,
+            "mode": "versions",
+        }
+        for repository, repository_id in catalog.CATALOG_REPOSITORIES:
+            candidate = dict(generation, repository=repository, repository_id=repository_id)
+            self.assertEqual(catalog.validate_generation(candidate), candidate)
+        for repository, repository_id in (
+            (catalog.SOURCE_REPOSITORY, catalog.DISTRIBUTION_REPOSITORY_ID),
+            (catalog.DISTRIBUTION_REPOSITORY, catalog.SOURCE_REPOSITORY_ID),
+            ("nwverse/persona-extensions-next", catalog.DISTRIBUTION_REPOSITORY_ID),
+        ):
+            with self.subTest(repository=repository, repository_id=repository_id):
+                with self.assertRaisesRegex(ValueError, "repository identity"):
+                    catalog.validate_generation(dict(generation, repository=repository,
+                                                      repository_id=repository_id))
+
+    def test_icon_urls_accept_source_and_legacy_distribution_commits(self):
+        self.entry["icon"] = "assets/icon.png"
+        for repository, _ in catalog.CATALOG_REPOSITORIES:
+            with self.subTest(repository=repository):
+                self.entry["icon_url"] = catalog.icon_url(
+                    "demo", "assets/icon.png", "1" * 40, repository=repository)
+                catalog.validate_payload(self.body)
+        self.assertEqual(
+            catalog.icon_url("demo", "assets/icon.png", "1" * 40),
+            f"https://raw.githubusercontent.com/{catalog.SOURCE_REPOSITORY}/{'1' * 40}/"
+            "extensions/demo/assets/icon.png")
+        self.entry["icon_url"] = catalog.icon_url(
+            "demo", "assets/other.png", "1" * 40)
+        with self.assertRaisesRegex(ValueError, "icon_url"):
+            catalog.validate_payload(self.body)
+        self.entry["icon_url"] = ("https://raw.githubusercontent.com/nwverse/persona-extensions-next/"
+                                  + "1" * 40 + "/extensions/demo/assets/icon.png")
+        with self.assertRaisesRegex(ValueError, "official HTTPS URL"):
+            catalog.validate_payload(self.body)
+
+
+    def test_deferred_extensions_validation_and_baseline_inheritance(self):
+        generation = {
+            "repository": catalog.SOURCE_REPOSITORY,
+            "repository_id": catalog.SOURCE_REPOSITORY_ID,
+            "base_catalog_hash": "sha256:" + "1" * 64,
+            "source_commit": "a" * 40,
+            "source_inventory_hash": "sha256:" + "2" * 64,
+            "mode": "versions",
+        }
+        self.assertEqual(catalog.validate_generation(generation), generation)
+        deferred = {"demo": "b" * 40, "new-extension": ""}
+        self.assertEqual(
+            catalog.validate_generation(dict(generation, deferred_extensions=deferred)),
+            dict(generation, deferred_extensions=deferred))
+        # Healthy payloads keep the field absent; unknown fields remain forbidden.
+        with self.assertRaisesRegex(ValueError, "provenance"):
+            catalog.validate_generation(dict(generation, unexpected=True))
+        for bad in (
+            {"demo": "not-a-sha"},
+            {"demo": "A" * 40},
+            {"Bad_Id": "a" * 40},
+            {"demo": "a" * 39},
+            {"demo": "a" * 41},
+            "demo",
+            [("demo", "a" * 40)],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                catalog.validate_generation(dict(generation, deferred_extensions=bad))
+        bootstrap = dict(generation, mode="bootstrap",
+                        deferred_extensions={"demo": "a" * 40})
+        with self.assertRaisesRegex(ValueError, "bootstrap"):
+            catalog.validate_generation(bootstrap)
+
+        prior = dict(generation, source_commit="c" * 40,
+                     deferred_extensions={"demo": "b" * 40})
+        entries = {"demo": {"manifest": {"id": "demo"}}, "other": {"manifest": {"id": "other"}}}
+        # An already-deferred failure keeps its earliest baseline, never the predecessor tip.
+        self.assertEqual(
+            catalog.build_deferred_extensions(["demo"], entries, prior),
+            {"demo": "b" * 40})
+        # A new failure of a published extension anchors at the predecessor source commit.
+        self.assertEqual(
+            catalog.build_deferred_extensions(["other"], entries, prior),
+            {"other": "c" * 40})
+        # A never-published extension uses the empty initial marker.
+        self.assertEqual(
+            catalog.build_deferred_extensions(["fresh"], entries, prior),
+            {"fresh": ""})
+        # Without a predecessor source commit a published failure cannot be anchored.
+        with self.assertRaisesRegex(ValueError, "source_commit"):
+            catalog.build_deferred_extensions(["other"], entries, {})
+        self.assertEqual(catalog.deferred_extensions(None), {})
+
+
+class PublishablePathTests(unittest.TestCase):
+    def test_spec_directory_is_production_code_but_spec_files_are_tests(self):
+        # The bare `spec` directory component must stay publishable: real Go packages live there.
+        production = [
+            "extensions/whatsapp/internal/wa/spec/spec.go",
+            "extensions/telegram/internal/tg/spec/client.go",
+            "extensions/demo/spec/spec.go",
+            "extensions/demo/internal/spec/helper_test_other.go",
+        ]
+        test_only = [
+            "extensions/demo/foo.spec.ts",
+            "extensions/demo/foo.spec.js",
+            "extensions/demo/foo.test.mjs",
+            "extensions/demo/foo.test.cjs",
+            "extensions/demo/tests/test_change.py",
+            "extensions/demo/__tests__/change.py",
+            "extensions/demo/test_change.py",
+            "extensions/demo/internal/wa/spec/spec_test.go",
+            "extensions/demo/internal/wa/foo_test.go",
+            "extensions/demo/test/change.py",
+        ]
+        for path in production:
+            self.assertIsNone(index.TEST_PATH.search(path), path)
+        for path in test_only:
+            self.assertIsNotNone(index.TEST_PATH.search(path), path)
+
+
 if __name__ == "__main__":
     unittest.main()

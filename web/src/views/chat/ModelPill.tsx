@@ -12,6 +12,7 @@
 // (#5033): the same pill over what the assistant's computer can run Persona chats on, its panel saying whether the chat
 // follows the default.
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { countUse } from "../../lib/ui-placement-activation";
 import { ComposerLayout } from "../shell/chat/composer-layout/host";
 import { catalogSnapshot, subscribeCatalogs, t } from "../../i18n";
 import { safeguardsError } from "../../lib/api-errors";
@@ -80,6 +81,14 @@ export function pillShortName(name: string): string {
   return size ? `${base} ${size[1]}${size[2].toUpperCase()}` : base;
 }
 
+/** The name for the deduplicated `model` variant: drops bracketed qualifiers (keeping context size) and omits
+ *  redundant leading "Claude " next to the Claude mark. */
+export function pillModelOnlyName(name: string, engine: string): string {
+  const short = pillShortName(name);
+  if (engine === "claude") return short.replace(/^Claude\s+(?=(?:Opus|Sonnet|Haiku)\b)/i, "");
+  return short;
+}
+
 export function ModelPill({
   current,
   variant: previewVariant,
@@ -88,7 +97,7 @@ export function ModelPill({
   failed,
   disabled,
   open,
-  onOpen,
+  onOpen: rawOnOpen,
   onPreload,
   effortControl,
   workflow,
@@ -121,6 +130,7 @@ export function ModelPill({
   const layout = useContext(ComposerLayout);
   const variant = previewVariant ?? layout?.variants["core/composer.model"];
   const compact = variant === "compact";
+  const modelOnly = variant === "model";
   const full = variant === "full";
   const launcher = shown.launcherName;
   const speedLabel = pillSpeedLabel(shown.speed);
@@ -136,6 +146,7 @@ export function ModelPill({
     ? t(pending.queued ? "chat-modelpill.current_and_queued" : "chat-modelpill.current_and_next", { current: describe(current), next: describe(pending) })
     : [describe(current), failed && !unknown ? t("chat-modelpill.failed") : ""].filter(Boolean).join(" · ");
   const short = pillShortName(name);
+  const modelText = modelOnly ? pillModelOnlyName(name, shown.engine) : name;
   const effort = effortTitle(shown.effort);
   // An explicit Agent launcher matches the panel even across engines; other pills keep the existing pending label.
   const target = launcher || (pending && !pending.queued ? (pending.engine !== current.engine ? agentName(pending.engine, pending.engineLabel) : pending.provider) : "");
@@ -151,24 +162,25 @@ export function ModelPill({
 
   const level = effort || t("ui-modelpanel.effort_default");
   const direct = Boolean(effortControl && !compact);
+  const showTarget = !compact && !modelOnly && Boolean(launcher || (pending && !pending.queued));
   const body: ReactNode = (
     <>
       {pending && <Icon name="clock" stroke={2} className="size-[12px] shrink-0 text-ink-3 @max-[520px]/composer:size-[11px]" />}
       {unknown && loading && <Spinner size={13} />}
       {unknown && failed && !loading && <Icon name="warning" stroke={2} className="size-[13px] shrink-0 text-red @max-[520px]/composer:size-[12px]" />}
-      <span aria-hidden data-pill-engine={shown.engine} className={cx("mr-1 flex shrink-0 items-center @max-[520px]/composer:scale-[0.933]", pending && effortControl && "@max-md/composer:hidden")}>
+      <span aria-hidden data-pill-engine={shown.engine} className="mr-1 flex shrink-0 items-center @max-[520px]/composer:scale-[0.933]">
         <ProviderMark engine={shown.engine} label={shown.engineLabel} className={failed && !unknown ? "text-red" : "text-ink-2"} />
       </span>
-      {!compact && (launcher || (pending && !pending.queued)) && (
+      {showTarget && (
         <>
-          <span data-pill-target title={target} className={cx(effortControl && "@max-md/composer:hidden", "max-w-[96px] truncate text-ink-3", launcher ? "min-w-[3ch] shrink" : "shrink-0 @max-[600px]/composer:hidden")}>{target}</span>
-          <span aria-hidden className={cx("shrink-0 text-ink-3", effortControl && "@max-md/composer:hidden", !launcher && "@max-[600px]/composer:hidden")}>·</span>
+          <span data-pill-target title={target} className={cx("max-w-[96px] truncate text-ink-3 @max-[600px]/composer:hidden", launcher ? "min-w-0 shrink" : "shrink-0")}>{target}</span>
+          <span aria-hidden className="shrink-0 text-ink-3 @max-[600px]/composer:hidden">·</span>
         </>
       )}
       {/* the name gives way first (a far larger shrink than the effort's): narrow, the effort truncates only once the
           name has no room left */}
-      {!compact && <span title={name} className={cx("shrink-[1000] truncate text-ink @max-[600px]/composer:max-w-[108px]", launcher ? "min-w-[3ch]" : "min-w-0", !launcher && !full && !effortControl && ULTRA_HIDDEN)}>
-        {short === name ? name : (
+      {!compact && <span title={name} className={cx("min-w-0 shrink-[1000] truncate text-ink @max-[600px]/composer:max-w-[108px]", ULTRA_HIDDEN)}>
+        {modelOnly || short === name ? modelText : (
           <>
             <span className="@max-[600px]/composer:hidden">{name}</span>
             <span data-pill-short className="hidden @max-[600px]/composer:inline">{short}</span>
@@ -177,7 +189,7 @@ export function ModelPill({
       </span>}
       {direct && (
         <span data-effort-picker data-pill-effort title={effortControl?.error || t("ui-modelpanel.desc_effort", { level })}
-          className={cx("flex h-full shrink-0 items-center gap-1 rounded-full px-2 whitespace-nowrap hover:bg-hover @max-md/composer:px-1", effortControl?.error ? "text-red" : "text-ink")}>
+          className={cx("flex h-full shrink-0 items-center gap-1 rounded-full px-1.5 whitespace-nowrap hover:bg-hover @max-md/composer:px-1", ULTRA_HIDDEN, effortControl?.error ? "text-red" : "text-ink")}>
           {effortControl?.error && <Icon name="warning" className="size-3" />}{level}
         </span>
       )}
@@ -194,22 +206,25 @@ export function ModelPill({
       {workflow && !pending && <UltraMark size={12} label={workflow.label} title={workflow.title} className={cx("ml-0.5", ULTRA_HIDDEN)} />}
       {!unknown && loading && <span className="ml-0.5 flex shrink-0"><Spinner size={12} /></span>}
       {!unknown && failed && !loading && <Icon name="warning" stroke={2} className="ml-0.5 size-[12px] shrink-0 text-red @max-[520px]/composer:size-[11px]" />}
-      {onOpen && <Icon name="chevron" stroke={2} className="size-[14px] shrink-0 text-ink-2 @max-[520px]/composer:size-[13px]" />}
+      {rawOnOpen && <Icon name="chevron" stroke={2} className="size-[14px] shrink-0 text-ink-2 @max-[520px]/composer:size-[13px]" />}
     </>
   );
   const shell = cx(
     // Cindy's bare toolbar pill: no frame at rest, the capsule shows on hover and while its panel is open
-    "flex h-[30px] max-w-[min(320px,100%)] min-w-[72px] shrink items-center rounded-full border border-transparent px-2.5 text-[13px] leading-normal whitespace-nowrap transition-colors duration-150",
+    "flex h-[30px] max-w-[min(320px,100%)] shrink items-center rounded-full border border-transparent px-2 text-[13px] leading-normal whitespace-nowrap transition-colors duration-150",
     // narrow, it still takes the width its words need (a fixed width cut "Opus 5.5" to "Opus …" beside free room) and
     // shrinks, the name first, only when the row is short of room
-    "@max-[520px]/composer:text-[12px] @max-[420px]/composer:min-w-[64px]",
-    // Under 420 px the fixed width fits the engine and chevron. A launcher or speed mark needs its own width.
-    effortControl && !compact ? "@max-md/composer:px-1 @max-md/composer:w-auto" : compact ? "min-w-0! w-auto px-1.5" : full ? "@max-[420px]/composer:min-w-28! @max-[420px]/composer:px-1.5" :
-      (pending || launcher || speedLabel) ? "@max-[420px]/composer:w-auto" : "@max-[420px]/composer:w-[64px]",
+    "@max-[520px]/composer:text-[12px] @max-[420px]/composer:px-1.5",
+    // Under 420 px the compact pill keeps the engine, speed mark and chevron.
+    compact
+      ? "min-w-0! w-auto px-1.5"
+      : (full || modelOnly || effortControl || pending || launcher || speedLabel)
+        ? "min-w-0 @max-[420px]/composer:w-auto"
+        : "min-w-[72px] @max-[420px]/composer:min-w-[64px] @max-[420px]/composer:w-[64px]",
   );
   // the clip is inside, so the touch target (touch-hit) can reach past the pill's 30 px
   const inner = "flex h-full min-w-0 flex-1 items-center gap-1 overflow-hidden";
-  if (!onOpen) {
+  if (!rawOnOpen) {
     return (
       <span data-model-pill="label" title={title} data-ui-placement="core/composer.model" className={shell}>
         <span className="sr-only">{accessibleLabel}</span>
@@ -217,6 +232,10 @@ export function ModelPill({
       </span>
     );
   }
+  const onOpen = (anchor: HTMLElement, effortOnly: boolean) => {
+    if (!open && !previewVariant) countUse("core/composer.model", layout?.visibility["core/composer.model"] === "more");
+    rawOnOpen(anchor, effortOnly);
+  };
   return (
     <button
       ref={buttonRef}
@@ -271,7 +290,7 @@ export const AgentModelPill = memo(function AgentModelPill({ session }: { sessio
   const launchModel = useStore((s) => launchModelForSession(s.launches, session));
   const switches = sessionSwitches(session);
   const view = pillView(session, modelList(mid, own, undefined, ownHost), launchModel);
-  const opens = switches.model || switches.effort || view.engine === "codex";
+  const opens = !session.unlisted && (switches.model || switches.effort || view.engine === "codex");
   useEffect(() => {
     if (opens) void readModels(mid, own, { first: true, host: ownHost });
   }, [opens, mid, own, ownHost, scope]);
@@ -279,7 +298,7 @@ export const AgentModelPill = memo(function AgentModelPill({ session }: { sessio
   const button = useRef<HTMLButtonElement>(null);
   const key = `${mid}/${session.session_id}`;
   // `/model` Enter in the composer opens it where the agent switches models (the composer sends the text otherwise)
-  useEffect(() => (switches.model ? onModelPicker(key, () => setAnchor(button.current)) : undefined), [switches.model, key, setAnchor]);
+  useEffect(() => (switches.model && !session.unlisted ? onModelPicker(key, () => setAnchor(button.current)) : undefined), [switches.model, session.unlisted, key, setAnchor]);
   useEffect(() => {
     if (!opens) setAnchor(null);
   }, [opens, setAnchor]);
@@ -349,7 +368,7 @@ export function useAssistantTurnFix(session: Session | undefined, on: boolean): 
   const assistant = useStore((s) => s.assistant);
   const kept = useStore((s) => hubHas(s.features, ASSISTANT_MODEL_PICK_FEATURE));
   // the hub has no code for a safeguards refusal: its words say it (#38992), over a code read off the rest of them (a 429)
-  const fix = on ? turnErrorFix(safeguardsError(session?.turn_error) ? "safeguards" : session?.turn_error_code, session?.launcher) : null;
+  const fix = on && !session?.unlisted ? turnErrorFix(safeguardsError(session?.turn_error) ? "safeguards" : session?.turn_error_code, session?.launcher) : null;
   if (!fix || !session || fix.action !== "pick_model") return fix;
   const { machine_id: mid, session_id: sid } = session;
   fix.onPickModel = () => requestModelPicker(assistantPickerKey(mid, sid));

@@ -77,6 +77,7 @@ DOMAINS = [
     "page_counts_mock",  # A paged session read with its counts, MOCK_PAGE_COUNTS
     "space_order_mock",  # the Agents list's space order from the hub (#19276), MOCK_SPACE_ORDER
     "orca_workers_mock",  # Orca workers folded into their coordinator's chat as side sessions (#4575), MOCK_ORCA_WORKERS
+    "orca_bots_mock",  # Orca bots in Agents > Bots with their state, question and Home Chat (#41197), MOCK_ORCA_BOTS
     "task_skip_mock",  # One scheduled occurrence, MOCK_SKIP_OCCURRENCE
     "outside_directions_mock",  # conversationless reporting directions (#8236), MOCK_OUTSIDE_DIRECTIONS
     "direction_sessions_mock",  # Move To… and one direction's page (#11516), MOCK_DIRECTION_SESSIONS
@@ -112,7 +113,6 @@ DOMAINS = [
     "orca_chat_starts_mock",  # the server's "Start new Agents as Orca chats" switch (#17650), MOCK_ORCA_CHAT_STARTS
     "signed_out_launcher_mock",  # the Mac Studio's default claude signed out, in New Agent (#24277), MOCK_SIGNED_OUT_LAUNCHER
     "own_service_signed_in_mock",  # which computers are signed in for MOCK_OWN_SERVICE_SKIP, MOCK_OWN_SERVICE_SIGNED_IN
-    "prompt_cache_mock",  # an idle Agent whose prompt cache expired, for the line over its composer (#18249), MOCK_PROMPT_CACHE
     "plan_start_mock",  # open plan start presentation reason and legacy variant (#17853, #18546), MOCK_PLAN_START_REASON
     "feishu_group_access_mock",  # Lark bot group access policy and fixtures (#16848, #18546), MOCK_BOT_GROUP
     "sent_shapes_mock",  # sent photo hit-area fixtures (#18234, #18546), MOCK_SENT_SHAPES
@@ -127,6 +127,7 @@ DOMAINS = [
     "reply_translation_mock",  # a reply translated block by block, POST /api/v1/translate/message (#20662), MOCK_REPLY_TRANSLATE
     "reply_table_mock",  # a long reply with a table mid-reply whose cells wrap on a phone (#21184), MOCK_REPLY_TABLE
     "reply_files_mock",  # answers naming files on the computer: pictures as thumbnails, the rest folded (#25541), MOCK_REPLY_FILES
+    "reply_pages_mock",  # answers showing HTML pages, one tall, one gone, one whose computer is away (#41216), MOCK_REPLY_PAGES
     "direction_clear_mock",  # iOS direction /clear and its earlier transcript (#20862)
     "agent_autoname_mock",  # Auto Rename on request (POST …/autoname, GET /mock/agent-autoname), MOCK_AGENT_AUTONAME (#32843)
     "schedule_outcomes_mock",  # scheduled runs in every phase from the start (#31885, #32067), MOCK_SCHEDULE_OUTCOMES
@@ -142,6 +143,7 @@ DOMAINS = [
     "turn_changes_mock",  # the Changed files card's switch, GET / PUT /api/v1/agents/turn-changes/settings (#23287), MOCK_TURN_CHANGES
     "message_pictures_mock",  # a message of yours with n pictures, drawn as one block (#23286), MOCK_MESSAGE_PICTURES
     "conversation_order_mock",  # the Assistant's own conversation order on GET / PUT /api/v1/assistant (#23285), MOCK_CONVERSATION_ORDER
+    "conversation_groups_mock",  # chats with tags, conversation groups and tag filters (#25987), MOCK_CONVERSATION_GROUPS
     "feature_channels_mock",  # the feature channel and each lab's decision on GET / PUT /api/v1/assistant (#35374), MOCK_FEATURE_CHANNELS
     "refusal_answering_mock",  # after an upstream refusal the fallback model answers (#24276), MOCK_MODEL_FALLBACK=answering
     "home_terminal_mock",  # each computer's home space, My terminals (POST …/panes {home}, #24421), MOCK_HOME_TERMINAL

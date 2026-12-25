@@ -2,19 +2,27 @@
 // direction's parallel tasks. Borderless compact cards keep each task to two lines, with a strict single-line stage
 // trail. It reads the to-dos' projected summaries (no per-card request) and loads the dynamic role catalog only when a
 // Swap menu is opened. Mounted only while collaboration_roles is on and this direction has work.
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
+import { conversationHandedOutIds } from "../../lib/assistant-entries";
+import { useFeed } from "../../lib/feed";
 import { openTask } from "../../lib/handoff";
-import { hotSwapRole, readCollaborationRoles, type CollaborationRole } from "../../lib/role-pipeline";
+import { sameManager } from "../../lib/manager-choice";
+import { hotSwapRole, newRolePipelineKey, readCollaborationRoles, type CollaborationRole } from "../../lib/role-pipeline";
 import { refreshTodos, useStore } from "../../lib/store";
 import { cx, Menu, toast, useMenu } from "../../ui/atoms";
 import { DisclosureButton } from "../../ui/Disclosure";
 import { Icon } from "../../ui/icons";
-import { normalizeRolePipelineSummary, rolePipelineEffectiveState, rolePipelineStateWord, useStoppedStages } from "./role-pipeline-status";
+import {
+  normalizeRolePipelineSummary, rolePipelineAttention, rolePipelineEffectiveState, rolePipelineInConversation,
+  rolePipelineStateWord, rolePipelineVisibleInDock, useStoppedStages,
+} from "./role-pipeline-status";
+import { PipelineAttentionSummary, PipelineRecoveryActions, rolePipelineRecoveryError } from "./role-pipeline-recovery";
 import { VerifySeatPills } from "./role-pipeline-seats";
 
-const ACTIVE: readonly string[] = ["running", "rework", "blocked", "pending_review", "receipt_missing", "interrupted", "usage_limit", "failed"];
+const EMPTY_FEED: never[] = [];
+const EMPTY_CARDS: never[] = [];
 
 const dot = (state: string) => state === "rework" || state === "needs_user" || state === "blocked" || state === "task_waiting"
   ? "bg-orange"
@@ -30,12 +38,14 @@ export default function DirectionPipelineStrip({ sid, name, manager }: { sid: st
   const [busy, setBusy] = useState(false);
   const menu = useMenu();
   const [swapTodo, setSwapTodo] = useState<string | null>(null);
+  const plans = useFeed((s) => s.plans);
+  const cards = useFeed((s) => s.taskCards[sid] ?? EMPTY_CARDS);
+  const feed = useFeed((s) => s.feeds[sid] ?? EMPTY_FEED);
+  const handedOut = useMemo(() => conversationHandedOutIds(sid, cards, feed, plans), [sid, cards, feed, plans]);
 
   const pipelines = on ? todos.filter((todo) => {
-    const state = rolePipelineEffectiveState(todo.role_pipeline) ?? "";
-    if (!todo.role_pipeline || !ACTIVE.includes(state)) return false;
-    if (todo.done_at && state !== "failed") return false;
-    return todo.effective_direction_id === sid || todo.direction_id === sid;
+    if (manager && !sameManager(todo.manager, manager)) return false;
+    return rolePipelineVisibleInDock(todo) && rolePipelineInConversation(todo, sid, false, handedOut);
   }) : [];
   const reworks = pipelines.filter((todo) => rolePipelineEffectiveState(todo.role_pipeline) === "rework").length;
   // A card whose stage Agent stopped without a receipt says the task's own status, as its row does (#33033).
@@ -51,16 +61,23 @@ export default function DirectionPipelineStrip({ sid, name, manager }: { sid: st
       .catch((err) => toast(errorText(err), "error")).finally(() => setBusy(false));
   }, [menu, roles, manager]);
 
-  const swapTo = useCallback((role: string) => {
+  const swapTo = useCallback((role: CollaborationRole) => {
     const todoId = swapTodo;
     menu.close();
     if (!todoId) return;
     setBusy(true);
-    void hotSwapRole(todoId, manager, role, t("role-pipeline.hot_swap_reason")).then(async () => {
+    void hotSwapRole(todoId, manager, role.role, t("role-pipeline.hot_swap_reason"), {
+      runtime: role.runtime, model: role.model, launcher: role.launcher,
+      expectedRevision: todos.find((todo) => todo.id === todoId)?.role_pipeline?.revision, idempotencyKey: newRolePipelineKey(),
+    }).then(async () => {
       await refreshTodos();
-      toast(t("role-pipeline.hot_swapped", { role }), "ok");
-    }).catch((err) => toast(errorText(err), "error")).finally(() => setBusy(false));
-  }, [menu, manager, swapTodo]);
+      toast(t("role-pipeline.hot_swapped", { role: role.role }), "ok");
+    }).catch((err) => {
+      const { text, refresh } = rolePipelineRecoveryError(err);
+      if (refresh) void refreshTodos();
+      toast(text, "error");
+    }).finally(() => setBusy(false));
+  }, [menu, manager, swapTodo, todos]);
 
   if (!on || pipelines.length === 0) return null;
   return (
@@ -78,16 +95,18 @@ export default function DirectionPipelineStrip({ sid, name, manager }: { sid: st
             const rp = normalizeRolePipelineSummary(todo.role_pipeline!);
             const state = rolePipelineEffectiveState(rp)!;
             const stopped = stops[at];
+            const attentionState = rolePipelineAttention(rp);
             const rework = state === "rework" || state === "needs_user";
             const blocked = state === "blocked";
-            const attention = rework || blocked;
+            const attention = attentionState === "owner_action_required" || rework || blocked;
             const active = state === "running" || state === "rework" || stopped !== undefined;
             const parallelCurrent = (rp.stages[rp.current]?.verify_seats?.length ?? 0) > 1;
             const shown = rp.stages.slice(0, 3);
             const more = rp.stages.length - shown.length;
             return (
               <div key={todo.id} data-direction-pipeline-card={todo.id} data-direction-pipeline-state={state}
-                data-direction-pipeline-stopped={stopped?.stop}
+                data-direction-pipeline-stopped={stopped?.stop} data-direction-pipeline-attention={attentionState}
+                data-direction-pipeline-handler={rp.handler?.kind}
                 className={cx("flex w-64 shrink-0 snap-start flex-col gap-1 rounded-card border-l-2 p-2.5",
                   stopped ? (stopped.red ? "border-red bg-red-tint/50" : "border-orange bg-orange-tint/60")
                     : attention ? "border-orange bg-orange-tint/60" : "border-transparent bg-inset")}>
@@ -143,6 +162,8 @@ export default function DirectionPipelineStrip({ sid, name, manager }: { sid: st
                     <VerifySeatPills seats={stage.verify_seats!} live={(state === "running" || state === "rework") && i === rp.current} />
                   </div>
                 ) : null)}
+                <PipelineAttentionSummary summary={rp} className="text-xs" />
+                <PipelineRecoveryActions compact todoId={todo.id} manager={manager} summary={rp} revision={rp.revision} />
               </div>
             );
           })}
@@ -153,7 +174,7 @@ export default function DirectionPipelineStrip({ sid, name, manager }: { sid: st
           key: role.role,
           label: `${role.role} · ${role.name}`,
           detail: [role.capability, role.readonly ? t("role-pipeline.readonly") : role.worktree ? t("role-pipeline.worktree") : ""].filter(Boolean).join(" · "),
-          onSelect: () => swapTo(role.role),
+          onSelect: () => swapTo(role),
         }))} />
       )}
     </section>

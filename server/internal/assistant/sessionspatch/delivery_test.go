@@ -18,16 +18,16 @@ func TestDeliveryRefreshesOnlyReplacedSource(t *testing.T) {
 			// The Hub may mark both lists unknown while its manager remains online.
 			first, second, third := new(byte), new(byte), new(byte)
 			live, archived := 0, 0
-			publish := func(machine string, gen *byte, complete bool, rows []proto.Session, fail string) {
+			publish := func(machine string, gen *byte, readiness sessionspatch.Readiness, rows []proto.Session, fail string) {
 				t.Helper()
-				d, ok := h.Delivery(machine, gen, complete, nil)
+				d, ok := h.Delivery(machine, gen, readiness, nil, false)
 				if !ok {
 					return
 				}
 				if !d.Begin(gen) {
 					t.Fatal("rejected stable source")
 				}
-				archOK := !apart || h.TellArchived(machine, archiveread.Part{}, nil, func(string, []proto.Session) {}, func(event string, _ any) error {
+				archOK := !apart || d.TellArchived(archiveread.Part{}, nil, func(string, []proto.Session) {}, func(event string, _ any) error {
 					if event != assistantwire.EventFleetArchived {
 						t.Fatalf("unexpected event %s", event)
 					}
@@ -37,7 +37,7 @@ func TestDeliveryRefreshesOnlyReplacedSource(t *testing.T) {
 					archived++
 					return nil
 				})
-				event, _ := h.Prepare(assistantwire.FleetSessions{MachineID: wireids.MachineID(machine), Sessions: rows}, true)
+				event, _ := d.Prepare(assistantwire.FleetSessions{MachineID: wireids.MachineID(machine), Sessions: rows}, true)
 				if event == "" {
 					return
 				}
@@ -59,34 +59,37 @@ func TestDeliveryRefreshesOnlyReplacedSource(t *testing.T) {
 				}
 			}
 			rows := sessionRows(30)
-			publish("A", first, true, rows, "")
-			publish("B", first, true, rows, "")
-			publish("A", first, true, rows, "")
+			publish("A", first, sessionspatch.SourceComplete(), rows, "")
+			publish("B", first, sessionspatch.SourceComplete(), rows, "")
+			publish("A", first, sessionspatch.SourceComplete(), rows, "")
 			check(2, 2)
-			if _, ok := h.Delivery("A", second, false, nil); ok {
-				t.Fatal("replacement accepted a partial list")
+			if _, ok := h.Delivery("A", second, sessionspatch.SourceUnready(), nil, false); ok {
+				t.Fatal("replacement accepted an unready list")
 			}
-			d, ok := h.Delivery("A", second, true, nil)
+			if _, ok := h.Delivery("A", second, sessionspatch.SourcePartial(), nil, false); ok {
+				t.Fatal("replacement accepted a partial list without hub capability")
+			}
+			d, ok := h.Delivery("A", second, sessionspatch.SourceComplete(), nil, false)
 			if !ok || d.Begin(third) {
 				t.Fatal("accepted a read crossing connections")
 			}
-			publish("A", first, true, rows, "")
+			publish("A", first, sessionspatch.SourceComplete(), rows, "")
 			check(2, 2)
-			publish("A", second, true, rows, "")
-			publish("B", first, true, rows, "")
-			publish("A", second, true, rows, "")
+			publish("A", second, sessionspatch.SourceComplete(), rows, "")
+			publish("B", first, sessionspatch.SourceComplete(), rows, "")
+			publish("A", second, sessionspatch.SourceComplete(), rows, "")
 			check(3, 3)
-			publish("A", third, true, []proto.Session{}, "live")
-			publish("A", third, false, rows, "")
+			publish("A", third, sessionspatch.SourceComplete(), []proto.Session{}, "live")
+			publish("A", third, sessionspatch.SourceUnready(), rows, "")
 			check(3, 4)
-			publish("A", third, true, []proto.Session{}, "")
-			publish("A", third, true, []proto.Session{}, "")
+			publish("A", third, sessionspatch.SourceComplete(), []proto.Session{}, "")
+			publish("A", third, sessionspatch.SourceComplete(), []proto.Session{}, "")
 			check(4, 5)
 			if apart {
-				publish("A", nil, true, []proto.Session{}, "archive")
-				publish("A", nil, false, rows, "")
+				publish("A", nil, sessionspatch.SourceComplete(), []proto.Session{}, "archive")
+				publish("A", nil, sessionspatch.SourceUnready(), rows, "")
 				check(5, 5)
-				publish("A", nil, true, []proto.Session{}, "")
+				publish("A", nil, sessionspatch.SourceComplete(), []proto.Session{}, "")
 				check(6, 6)
 			}
 		})
@@ -97,13 +100,16 @@ func TestDeliveryCompletesInitialPartialList(t *testing.T) {
 	var h sessionspatch.History
 	first, second := new(byte), new(byte)
 	msg := assistantwire.FleetSessions{MachineID: "a", Sessions: sessionRows(4)}
-	publish := func(generation *byte, complete bool, want string) {
+	publish := func(generation *byte, readiness sessionspatch.Readiness, want string) {
 		t.Helper()
-		d, ok := h.Delivery("a", generation, complete, nil)
+		d, ok := h.Delivery("a", generation, readiness, nil, false)
 		if !ok || !d.Begin(generation) {
 			t.Fatal("unexpectedly rejected snapshot")
 		}
-		event, _ := h.Prepare(msg, true)
+		if d.Incomplete() {
+			t.Fatal("omitted hub capability must never mark delivery incomplete")
+		}
+		event, _ := d.Prepare(msg, true)
 		if event != want {
 			t.Fatalf("event %q, want %q", event, want)
 		}
@@ -111,15 +117,18 @@ func TestDeliveryCompletesInitialPartialList(t *testing.T) {
 			d.Finish(true)
 		}
 	}
-	publish(first, false, assistantwire.EventFleetSessions)
-	if _, ok := h.Delivery("a", second, false, nil); ok {
-		t.Fatal("carried a partial source across reconnect")
+	publish(first, sessionspatch.SourceUnready(), assistantwire.EventFleetSessions)
+	if _, ok := h.Delivery("a", second, sessionspatch.SourceUnready(), nil, false); ok {
+		t.Fatal("carried an unready source across reconnect")
 	}
-	publish(first, true, assistantwire.EventFleetSessions)
-	publish(first, true, "")
-	publish(second, true, assistantwire.EventFleetSessions)
+	if _, ok := h.Delivery("a", second, sessionspatch.SourcePartial(), nil, false); ok {
+		t.Fatal("carried a partial source across reconnect without hub capability")
+	}
+	publish(first, sessionspatch.SourceComplete(), assistantwire.EventFleetSessions)
+	publish(first, sessionspatch.SourceComplete(), "")
+	publish(second, sessionspatch.SourceComplete(), assistantwire.EventFleetSessions)
 	h.Reset()
-	publish(first, true, assistantwire.EventFleetSessions)
+	publish(first, sessionspatch.SourceComplete(), assistantwire.EventFleetSessions)
 }
 
 func TestDeliveryRestoresReconnectedSegmentsOnLogicalRoot(t *testing.T) {
@@ -131,15 +140,15 @@ func TestDeliveryRestoresReconnectedSegmentsOnLogicalRoot(t *testing.T) {
 		publish := func(segments map[string]*byte, fail bool, want int) {
 			t.Helper()
 			// Root is offline or projected only. Other segments are independent of it.
-			d, ok := h.Delivery("a", root, false, segments)
+			d, ok := h.Delivery("a", root, sessionspatch.SourceUnready(), segments, false)
 			if !ok || !d.Begin(root) {
 				t.Fatal("unavailable root hid its active segment")
 			}
-			archiveOK := h.TellArchived("a", archiveread.Part{}, nil, func(string, []proto.Session) {}, func(event string, _ any) error {
+			archiveOK := d.TellArchived(archiveread.Part{}, nil, func(string, []proto.Session) {}, func(event string, _ any) error {
 				archives++
 				return nil
 			})
-			event, _ := h.Prepare(msg, true)
+			event, _ := d.Prepare(msg, true)
 			if event != "" {
 				if event != assistantwire.EventFleetSessions {
 					t.Fatal("patch against an invalidated root")

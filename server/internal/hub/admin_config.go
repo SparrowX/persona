@@ -1,18 +1,14 @@
 package hub
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -54,26 +50,12 @@ func editHubJSON(dir string, edit func(o *jsonObject) error) error {
 
 func readHubJSON(dir string) (*jsonObject, error) { return httpauth.ReadHubJSON(dir) }
 
-// The overview page: what this hub is and how it runs, its name, the doctor, a restart.
+// The overview page's restart projection, hub.json disk view, live name and admin reload core stay in the root;
+// the five admin overview/hub/doctor/restart routes themselves are registered in hub/httpauth.
 
 type restartView struct {
 	Required bool     `json:"required"`
 	Reasons  []string `json:"reasons"`
-}
-
-type tlsView struct {
-	Listen string `json:"listen"`
-	Port   int    `json:"port"`
-	FP     string `json:"fp"`
-	FPNext string `json:"fp_next,omitempty"`
-}
-
-func (h *Hub) adminTLS() *tlsView {
-	port, fp, fpNext := h.tlsPins()
-	if h.cfg.Public.TLSListen == "" && port == 0 {
-		return nil
-	}
-	return &tlsView{Listen: h.cfg.Public.TLSListen, Port: port, FP: fp, FPNext: fpNext}
 }
 
 // diskConfig is hub.json as it is on disk now, with the environment's overrides like the running hub's.
@@ -192,98 +174,8 @@ func (h *Hub) adminReload() error {
 	return nil
 }
 
+// adminHubRoutes is the white-box registration seam the admin mux calls; the HTTP mechanics live in hub/httpauth
+// behind Deps.
 func (h *Hub) adminHubRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/admin/managers", h.getAdminManagers)
-	mux.HandleFunc("GET /api/v1/admin/overview", func(w http.ResponseWriter, r *http.Request) {
-		total, online := 0, 0
-		for _, m := range h.machineList() {
-			total++
-			if m.Online {
-				online++
-			}
-		}
-		devices := 0
-		if h.store != nil {
-			if list, err := h.store.DeviceTokens(r.Context()); err == nil {
-				for _, d := range list {
-					if d.RevokedAt == nil {
-						devices++
-					}
-				}
-			}
-		}
-		writeJSON(w, map[string]any{
-			"hub": map[string]any{
-				"hub_id": h.hubID(), "name": h.hubName(), "name_set": h.configuredHubName() != "",
-				"default_name": h.defaultHubName(), "version": h.version, "started_at": processStart.UTC(),
-				"os": runtime.GOOS, "arch": runtime.GOARCH, "container": h.adminContainer(), "can_restart": h.supervised(),
-			},
-			"listen": h.cfg.Listen, "public_url": h.cfg.PublicURL, "tls": h.adminTLS(), "endpoints": h.endpointList(),
-			"machines": map[string]int{"total": total, "online": online}, "devices": devices,
-			"restart": h.pendingRestart(h.requestLang(r)),
-		})
-	})
-	mux.HandleFunc("PUT /api/v1/admin/hub", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Name *string `json:"name"`
-		}
-		if !readAdminJSON(w, r, &in) {
-			return
-		}
-		if in.Name != nil {
-			name := strings.TrimSpace(*in.Name)
-			if len([]rune(name)) > 40 || strings.ContainsAny(name, "\n\r\t") {
-				writeErrCode(w, http.StatusBadRequest, "invalid_name", i18n.Err("hub-admin_hub.invalid_name"))
-				return
-			}
-			err := editHubJSON(h.cfg.dir, func(o *jsonObject) error {
-				if name == "" {
-					o.Del("name")
-					return nil
-				}
-				return o.Set("name", name)
-			})
-			if err != nil {
-				writeErr(w, http.StatusInternalServerError, err)
-				return
-			}
-			h.adminInit()
-			h.admin.mu.Lock()
-			h.admin.name = &name
-			h.admin.mu.Unlock()
-			h.logf("admin: hub name set to %q", name)
-			h.sendLinkEndpoints() // the links show it (the Mac menu bar)
-		}
-		writeJSON(w, map[string]any{"name": h.hubName(), "name_set": h.configuredHubName() != "", "restart": h.pendingRestart(h.requestLang(r))})
-	})
-	mux.HandleFunc("POST /api/v1/admin/doctor", func(w http.ResponseWriter, r *http.Request) {
-		if !h.admin.doctorMu.TryLock() {
-			writeErrCode(w, http.StatusConflict, "busy", errors.New("a check is already running"))
-			return
-		}
-		defer h.admin.doctorMu.Unlock()
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		// The same checks as `personad hub doctor`, worded in the page's language (#5520) rather than parsed back out
-		// of the terminal's text.
-		dir := h.cfg.dir
-		if dir == "" {
-			dir = dataDir()
-		}
-		d := runDoctor(ctx, dir, h.requestLang(r))
-		writeJSON(w, map[string]any{"items": d.itemsOrEmpty(), "next": d.nextOrEmpty(), "ran_at": time.Now().UTC()})
-	})
-	mux.HandleFunc("POST /api/v1/admin/restart", func(w http.ResponseWriter, r *http.Request) {
-		if !h.supervised() {
-			writeErrCode(w, http.StatusConflict, "not_supervised",
-				errors.New("nothing would start the hub again: restart it where it runs (systemctl --user restart personad, docker compose restart hub)"))
-			return
-		}
-		writeJSON(w, map[string]any{"ok": true})
-		_ = http.NewResponseController(w).Flush()
-		go func() {
-			time.Sleep(300 * time.Millisecond) // the answer gets out first
-			h.restartHub()
-		}()
-	})
+	h.adminCore().RegisterHubRoutes(mux)
 }

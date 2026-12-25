@@ -13,10 +13,11 @@ export function launch(bin, args) {
 }
 
 export class HermesAcp {
-  constructor({ bin, cwd, env, onUpdate, onPermission, onExit }) {
+  constructor({ bin, before = [], cwd, env, onUpdate, onPermission, onExit }) {
     this.processGroup = process.platform !== 'win32'
     const { command, args } = launch(bin, ['acp'])
-    const child = spawn(command, args, {
+    const argv = [...before, command, ...args] // before: what the node puts in front (rt.visitorRun)
+    const child = spawn(argv.shift(), argv, {
       cwd, env, detached: this.processGroup, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     })
     this.child = child

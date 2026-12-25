@@ -16,7 +16,7 @@
   "confirm_checkpoint_code": "会話を巻き戻し、このターンのチェックポイントからファイルを復元しますか？先に安全スナップショットを書き込みます。",
   "checkpoint_detail": "ターン {turn} · {files} ファイル変更",
   "checkpoint_detail_empty": "ターン {turn} · ファイル変更なし",
-  "done_checkpoint": "会話を巻き戻し、{count} ファイルを復元しました",
+  "done_checkpoint_other": "会話を巻き戻し、{count} ファイルを復元しました",
   "done_checkpoint_no_changes": "会話を巻き戻しました。チェックポイントにファイル変更はありません",
   "checkpoint_snapshot": "安全スナップショットを保存しました：{ref}",
   "checkpoint_not_found": "このターンのチェックポイントがないため、何も変更していません。",

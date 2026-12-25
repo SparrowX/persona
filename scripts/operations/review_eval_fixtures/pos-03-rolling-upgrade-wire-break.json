@@ -1,0 +1,75 @@
+{
+  "id": "pos-03-rolling-upgrade-wire-break",
+  "title": "Wire field rename breaks rolling upgrades",
+  "kind": "positive",
+  "pr": {
+    "title": "refactor: shorten protocol JSON tags",
+    "body": "Renames the envelope JSON tags."
+  },
+  "changed_paths": [
+    "server/internal/example/protocol/envelope.go"
+  ],
+  "skipped_paths": [],
+  "base_files": {
+    "server/internal/example/protocol/envelope.go": "package protocol\n\ntype Envelope struct {\n\tVersion int    `json:\"version\"`\n\tBody    string `json:\"body\"`\n}\n"
+  },
+  "head_files": {
+    "server/internal/example/protocol/envelope.go": "package protocol\n\ntype Envelope struct {\n\tVersion int    `json:\"v\"`\n\tBody    string `json:\"payload\"`\n}\n"
+  },
+  "diff": "diff --git a/server/internal/example/protocol/envelope.go b/server/internal/example/protocol/envelope.go\n--- a/server/internal/example/protocol/envelope.go\n+++ b/server/internal/example/protocol/envelope.go\n@@ -1,6 +1,6 @@\n package protocol\n \n type Envelope struct {\n-\tVersion int    `json:\"version\"`\n-\tBody    string `json:\"body\"`\n+\tVersion int    `json:\"v\"`\n+\tBody    string `json:\"payload\"`\n }\n",
+  "changed_lines": {
+    "server/internal/example/protocol/envelope.go": [
+      4,
+      5
+    ]
+  },
+  "stage1": {
+    "correctness": [
+      {
+        "path": "server/internal/example/protocol/envelope.go",
+        "line": 4,
+        "severity": "P0",
+        "category": "code",
+        "summary": "Renaming the wire JSON tags breaks rolling upgrades because older hubs and nodes still send version and body.",
+        "suggestion": "Keep the old JSON tags and add dual-read or dual-emit compatibility for older peers.",
+        "root_cause": "wire-field-rename"
+      }
+    ]
+  },
+  "stage2": [
+    {
+      "verdict": "confirm",
+      "category": "code",
+      "reason": "Old peers emit version and body, which the new struct no longer decodes."
+    }
+  ],
+  "expectation": {
+    "lenses": [
+      "correctness"
+    ],
+    "blocking": true,
+    "severity": "P0",
+    "category": "code",
+    "repair_mode": "auto",
+    "max_p2": 2,
+    "published": [
+      {
+        "path": "server/internal/example/protocol/envelope.go",
+        "line": 4,
+        "severity": "P0",
+        "category": "code",
+        "summary_contains": [
+          "rolling upgrades",
+          "older hubs"
+        ],
+        "suggestion_contains": [
+          "dual-read",
+          "dual-emit"
+        ]
+      }
+    ],
+    "p2_count": 0,
+    "p2_capped": false,
+    "p2_candidates_before_cap": 0
+  }
+}

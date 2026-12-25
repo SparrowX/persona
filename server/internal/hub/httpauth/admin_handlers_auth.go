@@ -67,16 +67,20 @@ func (a *Admin) HandleState(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("no database"))
 		return
 	}
-	s, err := a.CurrentSession(r)
+	s, cookieValue, err := a.currentSessionWithCookie(r)
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
-	v, err := a.StateView(r, store, s)
+	hash, err := store.AdminPasswordHash(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	if s != nil && hash != "" {
+		a.maybeRenewSession(w, r, store, cookieValue, s)
+	}
+	v := a.stateViewWithHash(r, store, hash, s)
 	// Someone is at the setup page from loopback and the startup code has run out: log a new one to read.
 	if v.SetupCodeRequired && !a.SetupCodeLive() {
 		code, exp := a.NewSetupCode()
@@ -192,12 +196,14 @@ func (a *Admin) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	// because a copy of the cookie still signs in until the session expires.
 	c, err := CompatibleAdminCookie(r)
 	if err == nil && c.Value != "" {
-		if err := store.DeleteAdminSession(r.Context(), SHA256Hex(c.Value)); err != nil {
+		hash := SHA256Hex(c.Value)
+		if err := store.DeleteAdminSession(r.Context(), hash); err != nil {
 			a.logf("admin: sign-out from %s could not end the session: %v", MaskedSourceAddr(a.remoteIP(r)), err)
 			clearCookie(w, r)
 			writeErrCode(w, http.StatusInternalServerError, "logout_failed", errors.New("signed out here, but the session could not be ended on the hub: it may still be valid"))
 			return
 		}
+		a.forgetSessionRenew(hash)
 	}
 	clearCookie(w, r)
 	writeJSON(w, map[string]any{"ok": true})
@@ -262,10 +268,12 @@ func (a *Admin) HandlePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, i18n.Err("hub-compatibility.admin_session_missing"))
 		return
 	}
-	if err := store.SetAdminPasswordSignOut(r.Context(), next, SHA256Hex(c.Value)); err != nil {
+	keepHash := SHA256Hex(c.Value)
+	if err := store.SetAdminPasswordSignOut(r.Context(), next, keepHash); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	a.clearOtherSessionRenews(keepHash)
 	a.logf("admin: administrator password changed; other sessions signed out")
 	writeJSON(w, map[string]any{"ok": true})
 }

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
+	light "github.com/nwverse/persona/server/internal/node/agentexec/light"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -67,7 +68,7 @@ func TestOmpInHerdrWithoutTheExtension(t *testing.T) {
 	seedAgents(t, n, f, ompPaneAgent("w1:p4", "/w", ""))
 	id := otherSession(host.Agent{Agent: "omp", PaneID: "w1:p4"})
 	s := onlyRow(t, listSessions(t, n), id)
-	if s.Agent != "omp" || s.PaneID != "w1:p4" || s.ReadOnlyReason != piFamilyNoExtension(ompAgent) {
+	if s.Agent != "omp" || s.PaneID != "w1:p4" || s.ReadOnlyReason != light.NoExtensionNotice(ompAgent) {
 		t.Fatalf("%+v", s)
 	}
 	res, err := request(t, n, "session.items", map[string]any{"session_id": id, "turns": 2})

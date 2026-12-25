@@ -36,8 +36,9 @@ func init() {
 	})
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module: "outbound-style", Subcommand: "outbound-style",
-		Summary:  "Run the outbound style reference extension",
-		Manifest: outboundstyle.Manifest,
-		Run:      outboundstyle.Run,
+		Summary:     "Run the outbound style reference extension",
+		Manifest:    outboundstyle.Manifest,
+		Run:         outboundstyle.Run,
+		AutoHandoff: true,
 	})
 }

@@ -1,8 +1,8 @@
 import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { nonDaemonShell } from "./background.js";
+import { nonDaemonShell, toolName, toolString } from "./background.js";
 import { completedReply } from "./map.js";
-import { explicitInput, lastRelevantStep, selectForegroundCompletion } from "./turn-lifecycle.js";
+import { explicitInput, lastRelevantStep, liveToolStep, selectForegroundCompletion } from "./turn-lifecycle.js";
 
 interface Worker {
   proc: object | null;
@@ -135,7 +135,8 @@ function waitsForSwarm(steps: readonly Step[], after: number) {
   if (last?.step_index === undefined) return false;
   if (last.type === "PLANNER_RESPONSE") return last.tool_calls?.some(isSwarmWait);
   const status = typeof last.status === "string" ? last.status.trim().toUpperCase().replace(/^CORTEX_STEP_STATUS_/, "") : "";
-  if (last.type !== "GENERIC" || (status !== "PENDING" && status !== "RUNNING")) return false;
+  // agy closes the swarm_wait result at once (DONE) and then stays silent until a board message wakes it (#40640).
+  if (last.type !== "GENERIC" || (status !== "PENDING" && status !== "RUNNING" && status !== "DONE")) return false;
   for (let i = steps.length - 1; i >= 0; i--) {
     const step = steps[i]!;
     if ((step.step_index ?? i) <= after || explicitInput(step)) break;
@@ -151,8 +152,7 @@ function isSwarmWait(call: unknown) {
 
 type ForegroundDecision =
   | { kind: "done"; reply: NonNullable<ReturnType<typeof selectForegroundCompletion>> }
-  | { kind: "background"; shell?: boolean }
-  | { kind: "unknown" };
+  | { kind: "background" | "unknown" };
 
 export function createWorkProgress(dir: string, nativeWorking: (state?: NativeState) => boolean, timing: {
   grace: number; quiet: number; probe: number; limit: number; epoch: number;
@@ -186,26 +186,35 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
     return latest;
   }
 
+  /** Newest background task log of a conversation: 0 without one, -1 when they cannot be read. */
+  function taskLogsAt(id: string) {
+    const tasksDir = generated(id, "tasks");
+    let latest = 0;
+    try {
+      for (const name of readdirSync(tasksDir)) {
+        if (!name.endsWith(".log")) continue;
+        try {
+          latest = Math.max(latest, statSync(join(tasksDir, name)).mtimeMs);
+        } catch (error) {
+          const { code } = error as NodeJS.ErrnoException;
+          if (code !== "ENOENT" && code !== "ENOTDIR") return -1;
+        }
+      }
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return -1;
+    }
+    return latest;
+  }
+
   function activityAt(id: string, nativeModifiedMs: number, convDir = resolveConvDir(id), quietAfterMs = 0, now = Date.now()) {
     const filesAt = writtenAt(id, false, convDir);
     if (filesAt < 0) return 0;
     let latest = Math.max(nativeModifiedMs > 0 ? nativeModifiedMs : 0, filesAt);
     if (quietAfterMs > 0 && latest > 0 && now - latest >= quietAfterMs) {
-      const tasksDir = generated(id, "tasks");
-      try {
-        for (const name of readdirSync(tasksDir)) {
-          if (!name.endsWith(".log")) continue;
-          try {
-            latest = Math.max(latest, statSync(join(tasksDir, name)).mtimeMs);
-          } catch (error) {
-            const { code } = error as NodeJS.ErrnoException;
-            if (code !== "ENOENT" && code !== "ENOTDIR") return 0;
-          }
-        }
-      } catch (error) {
-        const { code } = error as NodeJS.ErrnoException;
-        if (code !== "ENOENT" && code !== "ENOTDIR") return 0;
-      }
+      const tasksAt = taskLogsAt(id);
+      if (tasksAt < 0) return 0;
+      latest = Math.max(latest, tasksAt);
     }
     return latest;
   }
@@ -216,7 +225,7 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
     return swarmWorkers(generated(id, "swarm", "members.json"), id.toLowerCase()).some(child => {
       if (!nativeWorking(states.get(child))) return false;
       const childDir = resolveConvDir(child);
-      return writtenAt(child, true, childDir !== dir ? childDir : coordDir) >= since;
+      return writtenAt(child, true, childDir !== dir ? childDir : coordDir) >= since || taskLogsAt(child) >= since;
     });
   }
 
@@ -251,7 +260,7 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
       const stat = lstatSync(generated(id, "tasks", latest.id.slice(id.length + 1) + ".log"));
       if (stat.isFile()) bytes = stat.size;
     } catch {}
-    return { task: latest.id, bytes, ...(shells.length > 1 ? { shell_count: shells.length } : {}) };
+    return [{ task: latest.id, bytes, ...(shells.length > 1 ? { shell_count: shells.length } : {}) }, latest.command] as const;
   }
 
   function foreground(worker: Worker, id: string, turn: ForegroundTurn, exported: Export, now: number,
@@ -279,13 +288,12 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
     const waiting = exported.branch === turn.exportBranch && turn.wakeScan?.exportedInputs === turn.inputCount &&
       (waitsForSwarm(turn.liveSteps, turn.baseMaxIndex) || waitsForSwarm(exported.steps, turn.exportedBaseMax));
     const background = waiting && swarmProgress(worker, id, readStates());
-    const shell = shellSample(worker, id, tasks());
+    const [shell, shellCmd] = shellSample(worker, id, tasks()) ?? [];
     if (stage === "expired") {
-      // A completed reply held open only by unclosed live tool work with a live owned background shell (for example a finite
-      // test waiting on a file lock) is background work, not an unconfirmed model turn: release it like an
-      // awaited swarm, keeping the task handle, so the node shows it waiting or stalled (#39600). An unreplied
-      // or genuinely unresolved turn stays unknown.
-      const shellRelease = !!shell && rejectReason === "foreground_work_active";
+      // Release as background only when unclosed live run_command work owns the sampled shell and thinking is idle (#39600).
+      const shellRelease = !!shell && rejectReason === "foreground_work_active" && !turn.activeThoughtStep && !turn.pendingThought.trim() &&
+        turn.liveSteps.some(s => liveToolStep(s) && ((s.tool_calls ?? []) as { name?: unknown; args?: { CommandLine?: unknown; command?: unknown } }[])
+          .some(c => toolName(c?.name) === "run_command" && toolString(c?.args?.CommandLine ?? c?.args?.command).trim() === shellCmd?.trim()));
       const outcome = background || shellRelease ? "background" : "unknown";
       log(JSON.stringify({
         event: "agy_foreground_deadline",
@@ -297,8 +305,7 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
         ...(shell ?? {}),
         swarm: background,
       }));
-      return background ? { kind: "background" } as const
-        : shellRelease ? { kind: "background", shell: true } as const : { kind: "unknown" } as const;
+      return { kind: outcome } as const;
     }
     turn.workProbed = true;
     if (shell || background) log(JSON.stringify({ event: "agy_prompt_wait", session: id, ...shell, swarm: background }));

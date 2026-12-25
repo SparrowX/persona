@@ -28,7 +28,7 @@
 
 Main model/permissions; overrides need `new_conversation`. `fresh_each_run`: new chat/run + state note.
 
-Link with `todo_id` (omit=keep, ""=clear); recurring runs track its progress and ask on stalls. `stall_policy: keep_waiting` needs external `waiting_kind` (≤72h). Recurring changes need a phone card unless `user_requested` (verified) or `autonomous`; one-offs need none.{{template "shared/mcp_language" .}}
+Link with `todo_id` (omit=keep, ""=clear); recurring runs track its progress and ask on stalls. `stall_policy: keep_waiting` needs external `waiting_kind` (≤72h).{{template "shared/mcp_language" .}}
 
 ```json
 {

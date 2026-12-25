@@ -1,0 +1,12 @@
+{
+  "source": "mcp_tools the hub itself offers for a claimed extension (HostTools in server/internal/extmgr, wired by server/internal/assistant/managerhost from server/internal/healthhost/space.go DeviceToolNames). The extension manifest may declare the same ids so managers older than the HostTools seam discover them; the hub deduplicates those declarations and keeps its own offer authoritative.",
+  "owners": {
+    "health": [
+      "health_devices_query",
+      "health_tell_list",
+      "health_tell_receive",
+      "health_workout_receipt",
+      "health_workout_report"
+    ]
+  }
+}

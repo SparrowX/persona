@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/aiwire"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 )
 
 // AgyNormalStopReason reports whether an ACP session/prompt stopReason is a normal terminal stop.
@@ -113,7 +114,7 @@ func AgyThoughtLevelUnsupported(code int, message string, data []byte) bool {
 		return false
 	}
 	low := strings.ToLower(combined)
-	if strings.Contains(low, "quota") || strings.Contains(low, "rate limit") || strings.Contains(low, "resource_exhausted") || strings.Contains(low, "429") {
+	if strings.Contains(low, "quota") || strings.Contains(low, "rate limit") || strings.Contains(low, "resource_exhausted") || httpstatus.Has(low, "429") {
 		return false
 	}
 	if code == -32601 || code == -32602 {

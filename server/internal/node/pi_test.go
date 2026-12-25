@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	light "github.com/nwverse/persona/server/internal/node/agentexec/light"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -355,7 +356,7 @@ func TestPiInHerdrWithoutTheExtension(t *testing.T) {
 	file := filepath.Join(home, "2026-11-02T04-51-17-356Z_"+piSID+".jsonl")
 	seedAgents(t, n, f, piPaneAgent("w1:p3", "/w", file))
 	s := onlyRow(t, listSessions(t, n), piSID)
-	if s.ReadOnlyReason != piFamilyNoExtension(piAgent) || s.PaneID != "w1:p3" {
+	if s.ReadOnlyReason != light.NoExtensionNotice(piAgent) || s.PaneID != "w1:p3" {
 		t.Fatalf("%+v", s)
 	}
 	res, err := request(t, n, "session.items", map[string]any{"session_id": piSID, "turns": 2})

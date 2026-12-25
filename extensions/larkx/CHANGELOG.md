@@ -1,5 +1,41 @@
 # larkx changelog
 
+## 0.11.0 - 2026-12-25
+
+- Set guest triggers, topics and replies per visitor and restrict them by group. Update the hub before adding rules. Both lists start empty.
+
+## 0.10.3 - 2026-12-25
+
+- Retry a visitor request whose first receipt was lost with idempotent success, so the answer target is still registered without starting a second turn.
+- Declare the `plain` guest trigger and `topic_root` field in the public channel contract.
+
+## 0.10.2 - 2026-12-25
+
+- Catch up on what came in while disconnected instead of only the newest message of each chat (#41600). The feed sync kept the newest message of every chat before it looked for gaps, and the newest kept position is what tells a gap, so only that one message came in and the ones before it were lost for good, also in chats heard from before. Gaps are now closed first, and a chat whose gap could not be fetched keeps it for the next connection.
+- Close the gap of every chat the feed shows behind, up to 100 per connection with direct chats first, instead of the 30 newest unread ones. Muted groups heard from before are included, so a mention there is not missed.
+
+## 0.10.1 - 2026-12-25
+
+- Include the indexed topic lookup and guarded inbox settlement from 0.9.8 in the visitor release.
+
+## 0.10.0 - 2026-12-25
+
+- Add optional plain direct messages, scoped group mentions and silent topic filtering for allowlisted guests. Update the hub before enabling the new triggers.
+- Require an explicit prefix or a real mention and a verified same-chat chain for direct-message quotes, even when ordinary direct messages are enabled. Keep replies under the visitor's message and suppress them if the owner has already replied in the same chain.
+
+## 0.9.8 - 2026-12-25
+
+- Optimize `Store.topic_messages` to use the existing `messages_topic (chat, root)` and `messages(id)` indexes instead of scanning every message in a chat via `messages_chat`, eliminating multi-minute `connector.inbox.settle` timeouts and sustained worker-thread CPU/read-syscall storms on large chats with many topics.
+- Batch feed/read-state chat upserts (`Store.upsert_feed_chats`) into a single SQLite transaction, deduplicate threads and cache per-chat lookups inside `inbox_settle`, and guard `inbox_settle` against concurrent pile-up across the RPC worker pool when an earlier settle call is still in flight.
+
+## 0.9.7 - 2026-12-25
+
+- Deduplicate trailing standalone reply suffix lines in `channel.send`, push messages, guest DM replies and guest refusal notices so replies that already end with `agent_reply_suffix` (or `guest_dm_reply_suffix` / route `suffix`) are not emitted with a doubled footer.
+
+## 0.9.6 - 2026-12-24
+
+- Add an optional per-command `"reply_in_thread": true|false` field to structured `agent_command_threads` rules. When set, it overrides the global `agent_reply_in_thread` switch for that command's acknowledgement (`ack_text`) and final answer, including the `agent_quoted_reply_target` root choice; when omitted, the global setting applies. The value must be a native JSON boolean (strings, numbers and `null` are rejected at startup). A request already written inside a topic always answers in that same topic regardless of the command value, preserving the existing invariant. Plain `/command` entries and rules without the field are unchanged. Add `en`, `zh-Hans` and `ja` localization for the setting.
+
 ## 0.9.5 - 2026-12-24
 
 - Surface the signed-in user's own emoji reactions (`my_reactions=...`) in the leading metadata header of `larkx_messages` and `larkx_context` lines while leaving messages without reactions unchanged and exposing no other participant identities.

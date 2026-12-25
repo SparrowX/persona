@@ -34,19 +34,7 @@ func (s *Service) retireTodoWork(settle bool, keys ...[2]string) {
 	for _, k := range keys {
 		s.work.mu.Lock()
 		s.work.init()
-		if s.work.triaging[k] {
-			s.work.generation[k]++ // a late transcript result must not register another wake
-		}
-		e, ok := s.work.entries[k]
-		if !ok {
-			e = &db.SessionWork{MachineID: k[0], SessionID: k[1]}
-			s.work.entries[k] = e
-		}
-		if e.InteractionID != "" {
-			delete(s.work.cards, e.InteractionID)
-		}
-		agentdelivery.RetireTodoWorkEntry(e, settle, now)
-		saved := *e
+		saved := agentdelivery.ApplyRetireTodoWork(k, settle, now, s.work.triaging, s.work.generation, s.work.entries, s.work.cards)
 		s.work.mu.Unlock()
 		s.saveWork(saved)
 		s.publishSoon()
@@ -71,21 +59,12 @@ func (s *Service) bindRetiredTurn(k [2]string, retiredAt time.Time, settle bool)
 	if !ok || c.Status != proto.StatusDone && c.Status != proto.StatusIdle || c.UpdatedAt.IsZero() {
 		return
 	}
-	turn := c.UpdatedAt.UTC()
 	s.work.mu.Lock()
-	current := s.work.entries[k]
-	if current == nil || current.Work.RetiredAt.IsZero() || !current.Work.RetiredAt.Equal(retiredAt) {
-		s.work.mu.Unlock()
-		return
-	}
-	current.Work.RetiredTurnAt = turn
-	if settle {
-		current.SettledTurnAt = turn
-	}
-	current.UpdatedAt = time.Now().UTC()
-	saved := *current
+	saved, ok := agentdelivery.BindRetiredTurnEntry(s.work.entries, k, retiredAt, c.UpdatedAt.UTC(), time.Now(), settle)
 	s.work.mu.Unlock()
-	s.saveWork(saved)
+	if ok {
+		s.saveWork(saved)
+	}
 }
 
 // workStartedObserved: a session began working (again). Whatever the manager was going to do for its last turn is
@@ -225,40 +204,23 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 	k := [2]string{machine, c.SessionID}
 	s.work.mu.Lock()
 	s.work.init()
-	prev, had := s.work.entries[k]
-	if c.Assistant && !quotaWait && (!had || prev.Work.On != proto.WaitTransient) && !turnErrorTransient(c) && !invalidArgumentGoesOn {
-		s.work.mu.Unlock()
-		return
-	}
-	if had && workRetiredForTurn(prev.Work, c.UpdatedAt) {
-		s.work.mu.Unlock()
-		return // this turn was retired, or the retired turn's identity is unknown
-	}
-	if s.work.triaging[k] {
-		s.work.mu.Unlock()
-		return
-	}
-	tried := triedTurn{turn: c.UpdatedAt, at: time.Now()}
-	if was, ok := s.work.tried[k]; ok && sameTurn(c, was.turn) {
-		tried.read = was.read // the turn as an attempt before read it: not read again (triageRead)
-	}
-	s.work.tried[k] = tried
-	if had && sameTurn(c, prev.TurnAt) && (prev.Work.Phase != "" || prev.Work.By != "") &&
-		!turnrecovery.PrematureDoneForLateTransient(c, &prev.Work, turnErrorTransient(c)) {
-		retired, recovered := retiredRetry(c, *prev)
-		s.work.mu.Unlock()
-		if recovered {
-			s.putWork(ctx, retired)
+	prev := s.work.entries[k]
+	proceed, generation, last, had, recRow := agentdelivery.BeginTriageTurnLocked(
+		k, c, quotaWait, turnErrorTransient(c), invalidArgumentGoesOn, prev != nil && workRetiredForTurn(prev.Work, c.UpdatedAt),
+		s.work.entries, s.work.triaging, s.work.generation, retiredRetry, func() {
+			tried := triedTurn{turn: c.UpdatedAt, at: time.Now()}
+			if was, ok := s.work.tried[k]; ok && sameTurn(c, was.turn) {
+				tried.read = was.read
+			}
+			s.work.tried[k] = tried
+		})
+	s.work.mu.Unlock()
+	if !proceed {
+		if recRow != nil {
+			s.putWork(ctx, *recRow)
 		}
 		return
 	}
-	s.work.triaging[k] = true
-	generation := s.work.generation[k]
-	var last db.SessionWork
-	if had {
-		last = *prev
-	}
-	s.work.mu.Unlock()
 	revisitSettle := false
 	defer func() {
 		s.work.mu.Lock()
@@ -302,7 +264,7 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 			Wait: clip(oneLine(c.TurnError), 200)}
 	}
 	if skip {
-		return // the agent asks itself (or its terminal does): the list shows that
+		return // the agent asks itself (or its terminal does), which the list shows, or it had nothing to say
 	}
 	if (c.Assistant || !s.workOn(ctx)) && (w == nil || w.On != proto.WaitTransient && !(quotaWait && w.On == proto.WaitExternal)) {
 		// A turn that ended outside mechanical recovery breaks the run of transient failures.
@@ -484,16 +446,8 @@ func carryCounts(e *db.SessionWork, last db.SessionWork, c proto.Session) {
 func (s *Service) applyApproval(k [2]string, w *proto.WorkState, same bool) {
 	s.work.mu.Lock()
 	defer s.work.mu.Unlock()
-	a, ok := s.work.approved[k]
-	if !ok {
-		return
-	}
-	if !same || !a.covers(w) || len(w.Questions) > 1 { // a second question is the user's all the same
+	if a, ok := s.work.approved[k]; ok && !agentdelivery.ApplyApprovalToWork(w, same, a.covers(w), risky(w.Then)) {
 		delete(s.work.approved, k)
-		return
-	}
-	if w.On == proto.WaitUser && risky(w.Then) {
-		w.On, w.Questions = proto.WaitExternal, nil // only the approved step made it the user's
 	}
 }
 
@@ -598,8 +552,56 @@ func (s *Service) reportWorkTurn1FailoverFailure(ctx context.Context, todo Todo,
 	s.taskStartFailed(ctx, todo, targetMachine, nil, msg)
 }
 
+func (s *Service) workTurn1TodoEligible(t Todo, machine, sid string) bool {
+	if t.Cancelled() || s.isLeaderSession(machine, sid) || hasOtherTaskAgent(t, machine, sid) || s.followUpsHeld(machine, sid) || s.parkedSession(machine, sid) {
+		return false
+	}
+	st := t.Supervision.state(t)
+	return st != reviewTimedOut && st != reviewClosing
+}
+
+func (s *Service) workTurn1OwnerGuard(ctx context.Context, machine, sid string, origTurnAt time.Time) (proto.Session, string, string, bool) {
+	synth := db.SessionWork{
+		MachineID: machine, SessionID: sid, TurnAt: origTurnAt,
+		Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, TurnAt: origTurnAt},
+	}
+	fresh, why := s.workGuard(s.newWorkView(ctx), synth, false)
+	if why != "" || turnrecovery.WorkTurn1HasPendingInput(fresh) || len(s.pendingInteractionsForSession(machine, sid)) > 0 {
+		return proto.Session{}, "", "", false
+	}
+	todo, ok := s.taskOf(ctx, machine, sid)
+	if !ok || !s.workTurn1TodoEligible(todo, machine, sid) {
+		return proto.Session{}, "", "", false
+	}
+	up, errText, ok := agentdelivery.WorkTurn1SessionEligible(fresh, s.isReviewer(machine, sid), s.meetingHooks().TurnNow(machine, sid))
+	if !ok {
+		return proto.Session{}, "", "", false
+	}
+	return fresh, up, errText, true
+}
+
+func (s *Service) revertWorkTurn1FailoverDone(ctx context.Context, machine, sid string, turnAt time.Time) {
+	k := [2]string{machine, sid}
+	var putDB func(context.Context, db.SessionWork) error
+	if st := s.workDB(); st != nil {
+		putDB = st.PutSessionWork
+	}
+	_ = agentdelivery.RevertWorkTurn1Failover(ctx, machine, sid, turnAt, time.Now().UTC(),
+		func(wctx context.Context) (func(), error) { return s.lockWorkWrite(wctx, k) },
+		func() (db.SessionWork, bool) { return s.workEntry(k) }, putDB,
+		func(saved db.SessionWork) {
+			s.work.mu.Lock()
+			s.work.init()
+			s.work.entries[k] = &saved
+			s.work.mu.Unlock()
+		}, s.logf)
+}
+
 func (s *Service) workTurn1FailoverPending(ctx context.Context, t Todo, c proto.Session) bool {
 	if !s.triageSwitches(ctx).transientOn() || !s.loadWork(ctx) {
+		return false
+	}
+	if len(s.pendingInteractionsForSession(c.MachineID, c.SessionID)) > 0 {
 		return false
 	}
 	if _, _, ok := agentdelivery.WorkTurn1SessionEligible(c, s.isReviewer(c.MachineID, c.SessionID), s.meetingHooks().TurnNow(c.MachineID, c.SessionID)); !ok {
@@ -620,10 +622,7 @@ func (s *Service) workTurn1FailoverPending(ctx context.Context, t Todo, c proto.
 	if pending || blocked {
 		return pending
 	}
-	if t.Cancelled() || s.isLeaderSession(c.MachineID, c.SessionID) || hasOtherTaskAgent(t, c.MachineID, c.SessionID) || s.followUpsHeld(c.MachineID, c.SessionID) || s.parkedSession(c.MachineID, c.SessionID) {
-		return false
-	}
-	if st := t.Supervision.state(t); st == reviewTimedOut || st == reviewClosing {
+	if !s.workTurn1TodoEligible(t, c.MachineID, c.SessionID) {
 		return false
 	}
 	plan, idx, err := s.findPlanAssignment(ctx, t, nil)
@@ -651,15 +650,11 @@ func (s *Service) workTurn1FailoverPending(ctx context.Context, t Todo, c proto.
 }
 
 func (s *Service) tryWorkTurn1Failover(ctx context.Context, machine string, c proto.Session, last db.SessionWork) (handled, retryLater bool) {
-	upstreamClass, errText, ok := agentdelivery.WorkTurn1SessionEligible(c, s.isReviewer(machine, c.SessionID), s.meetingHooks().TurnNow(machine, c.SessionID))
-	if !ok || last.Turn1FailoverDone || !s.loadWork(ctx) {
+	if _, _, ok := agentdelivery.WorkTurn1SessionEligible(c, s.isReviewer(machine, c.SessionID), s.meetingHooks().TurnNow(machine, c.SessionID)); !ok || last.Turn1FailoverDone || !s.loadWork(ctx) {
 		return false, false
 	}
 	todo, ok := s.taskOf(ctx, machine, c.SessionID)
-	if !ok || todo.Cancelled() || s.isLeaderSession(machine, c.SessionID) || hasOtherTaskAgent(todo, machine, c.SessionID) || s.followUpsHeld(machine, c.SessionID) || s.parkedSession(machine, c.SessionID) {
-		return false, false
-	}
-	if st := todo.Supervision.state(todo); st == reviewTimedOut || st == reviewClosing {
+	if !ok || !s.workTurn1TodoEligible(todo, machine, c.SessionID) {
 		return false, false
 	}
 	claim, claimed := s.claimTaskStart(todo.ID)
@@ -667,8 +662,20 @@ func (s *Service) tryWorkTurn1Failover(ctx context.Context, machine string, c pr
 		return false, true
 	}
 	var started proto.Session
-	defer func() { s.endTaskStart(todo.ID, claim, started) }()
-	if todo, ok = s.taskOf(ctx, machine, c.SessionID); !ok || todo.Cancelled() || hasOtherTaskAgent(todo, machine, c.SessionID) {
+	var settleAfterClaim bool
+	defer func() {
+		s.endTaskStart(todo.ID, claim, started)
+		if settleAfterClaim {
+			s.scheduleTaskTurnSettle(context.WithoutCancel(ctx), machine, c.SessionID)
+		}
+	}()
+	origTurnAt := c.UpdatedAt
+	fresh, upstreamClass, errText, ok := s.workTurn1OwnerGuard(ctx, machine, c.SessionID, origTurnAt)
+	if !ok {
+		return false, false
+	}
+	c = fresh
+	if todo, ok = s.taskOf(ctx, machine, c.SessionID); !ok || !s.workTurn1TodoEligible(todo, machine, c.SessionID) {
 		return false, false
 	}
 	plan, idx, perr := s.findPlanAssignment(ctx, todo, nil)
@@ -686,15 +693,6 @@ func (s *Service) tryWorkTurn1Failover(ctx context.Context, machine string, c pr
 	if s.todoTurn1FailoverDone(ctx, todo, pt, machine, c.SessionID) {
 		return false, false
 	}
-	if fresh, fok := s.session(ctx, machine, c.SessionID); fok {
-		if !sameTurn(fresh, c.UpdatedAt) {
-			return false, false
-		}
-		if upstreamClass, errText, ok = agentdelivery.WorkTurn1SessionEligible(fresh, s.isReviewer(machine, c.SessionID), s.meetingHooks().TurnNow(machine, c.SessionID)); !ok {
-			return false, false
-		}
-		c = fresh
-	}
 	var oldAgent TodoAgent
 	for _, a := range todo.Agents {
 		if a.active() && a.MachineID == machine && a.SessionID == c.SessionID {
@@ -706,7 +704,23 @@ func (s *Service) tryWorkTurn1Failover(ctx context.Context, machine string, c pr
 	var effectivePreset string
 	linkCtx, linkCancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
 	defer linkCancel()
-	handled = agentdelivery.RunWorkTurn1Failover(ctx, s.models(), s.lang(ctx), machine, c, upstreamClass, errText, s.call,
+	ownerGuard := func() bool {
+		_, _, _, ok := s.workTurn1OwnerGuard(ctx, machine, c.SessionID, origTurnAt)
+		return ok
+	}
+	revertPlanFailover := func() {
+		if plan == nil {
+			return
+		}
+		if err := s.patchPlanTask(linkCtx, plan.ID, idx, func(pTask *PlanTask) {
+			if pTask.Turn1Failover != nil && pTask.Turn1Failover.FromSession == c.SessionID && pTask.Turn1Failover.ToSession == "" {
+				pTask.Turn1Failover = nil
+			}
+		}); err != nil {
+			s.logf("task %s: revert turn1 failover plan mark: %v", todo.ID, err)
+		}
+	}
+	handled = agentdelivery.RunWorkTurn1Failover(ctx, s.models(), s.lang(ctx), machine, c, upstreamClass, errText, s.call, ownerGuard,
 		func(userPrompt string, promptClipped bool) (string, assistantwire.ResolvedLaunchWire, string, string, string, string, string, string, string, bool, bool) {
 			if pt != nil {
 				res := pt.Resolved
@@ -741,22 +755,8 @@ func (s *Service) tryWorkTurn1Failover(ctx context.Context, machine string, c pr
 			}
 			var origin string
 			var hasCustody bool
-			if custodyWire, origin, hasCustody = s.resolvedLaunchWithOrigin(ctx, machine, c.SessionID); !hasCustody || origin != "assistant_start" {
-				return "", assistantwire.ResolvedLaunchWire{}, "", "", "", "", "", "", "", false, false
-			}
-			if todo.PlanID != "" || promptClipped {
-				return "", assistantwire.ResolvedLaunchWire{}, "", "", "", "", "", "", "", false, false
-			}
-			prompt := cmp.Or(strings.TrimSpace(userPrompt), strings.TrimSpace(todo.Notes))
-			cwd := cmp.Or(strings.TrimSpace(c.Cwd), strings.TrimSpace(custodyWire.Workdir), strings.TrimSpace(oldAgent.Cwd))
-			if prompt == "" || cwd == "" {
-				return "", assistantwire.ResolvedLaunchWire{}, "", "", "", "", "", "", "", false, false
-			}
-			ro := custodyWire.Capability == "readonly"
-			req := agentdelivery.BuildWorkTurn1AgentStartReq(machine, cwd, todo.ID, custodyWire, ro)
-			tm, bw, _, fl, fm, tl, tm2, te, ok := agentdelivery.SelectWorkTurn1Backup(
-				ctx, s.models(), machine, c, &custodyWire, custodyWire.Preset, custodyWire.LegacyLauncher, custodyWire.EffectiveModel(), custodyWire.Runtime, custodyWire.Channel, false, req, ro, nil, false, nil)
-			return tm, bw, fl, fm, tl, tm2, te, prompt, cwd, ro, ok
+			custodyWire, origin, hasCustody = s.resolvedLaunchWithOrigin(ctx, machine, c.SessionID)
+			return agentdelivery.SelectWorkTurn1AgentStartBackup(ctx, s.models(), machine, todo.ID, todo.PlanID, todo.Notes, oldAgent.Cwd, userPrompt, promptClipped, c, custodyWire, origin, hasCustody)
 		},
 		func(rec assistantwire.PlanTurn1Failover) bool {
 			if plan != nil {
@@ -771,11 +771,16 @@ func (s *Service) tryWorkTurn1Failover(ctx context.Context, machine string, c pr
 					return false
 				}
 			}
-			if err := s.markWorkTurn1FailoverDone(linkCtx, machine, c.SessionID, c.UpdatedAt, true); err != nil {
+			if err := s.markWorkTurn1FailoverDone(linkCtx, machine, c.SessionID, origTurnAt, true); err != nil {
+				revertPlanFailover()
 				return false
 			}
 			s.cancelTaskSettleTimer(machine, c.SessionID)
 			return true
+		},
+		func() {
+			revertPlanFailover()
+			s.revertWorkTurn1FailoverDone(linkCtx, machine, c.SessionID, origTurnAt)
 		},
 		func() error {
 			if oldAgent.SessionID == "" {
@@ -795,7 +800,7 @@ func (s *Service) tryWorkTurn1Failover(ctx context.Context, machine string, c pr
 		},
 		func(err error) {
 			s.reportWorkTurn1FailoverFailure(linkCtx, todo, plan, idx, machine, "retire old", err)
-			s.scheduleTaskTurnSettle(linkCtx, machine, c.SessionID)
+			settleAfterClaim = true
 		},
 		func(targetMachine string, backupWire assistantwire.ResolvedLaunchWire, failedL, failedM, toL, toM, toEff, prompt, cwd string, readonly bool) (string, string, string, string, error) {
 			if pt != nil {

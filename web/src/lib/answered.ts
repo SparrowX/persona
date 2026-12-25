@@ -3,6 +3,7 @@
 // answered already (POST …/resolve → {already, resolution}) — the answer that took effect, as its history keeps it.
 import { t } from "../i18n";
 import { fields, type Field } from "./elicitation";
+import { plainMarkdown } from "./plain-markdown";
 import { optionDisplay, pickedOption } from "./tool-detail";
 import type { Interaction, Question } from "./types";
 
@@ -18,7 +19,7 @@ export interface ResolveResult {
 }
 
 export interface AnswerLine {
-  /** What was asked (a question's wording); empty for a card with one answer and nothing to label it. */
+  /** What was asked, as plain words (a question's wording); empty for a card with one answer and nothing to label it. */
   label: string;
   answer: string;
 }
@@ -47,7 +48,9 @@ export function answerLines(ix: Interaction, r: Resolution): AnswerLine[] {
     case "question": {
       if (r.cancel === true) return [{ label: "", answer: t("lib-answered.question_closed") }];
       const answers = (r.answers ?? {}) as Record<string, unknown>;
-      return (ix.questions ?? []).map((q) => ({ label: q.question, answer: shownAnswer(q, str(answers[q.question])) || t("lib-answered.unanswered") }));
+      // it stands beside the answer in one line: a Markdown question without its marks (#41426), any other as it was written
+      const asked = (q: Question) => (ix.format === "markdown" && plainMarkdown(q.question)) || q.question;
+      return (ix.questions ?? []).map((q) => ({ label: asked(q), answer: shownAnswer(q, str(answers[q.question])) || t("lib-answered.unanswered") }));
     }
     case "plan":
       if (r.approve === true) return [{ label: "", answer: MODE_LABEL[str(r.mode)] ? t("lib-answered.approved_mode", { mode: MODE_LABEL[str(r.mode)] }) : t("lib-answered.approved") }];

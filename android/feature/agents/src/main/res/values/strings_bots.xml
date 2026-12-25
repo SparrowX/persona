@@ -1,0 +1,9 @@
+<resources>
+    <string name="agents_bots">Bots</string>
+    <plurals name="agents_bots_count">
+        <item quantity="one">%d bot</item>
+        <item quantity="other">%d bots</item>
+    </plurals>
+    <string name="agents_bot_paused">Paused</string>
+    <string name="agents_bot_no_chat">The chat with %1$s isn\'t open on %2$s</string>
+</resources>

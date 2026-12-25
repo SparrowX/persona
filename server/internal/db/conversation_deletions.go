@@ -132,29 +132,25 @@ func (d *DB) ConversationDeletions(ctx context.Context, machine string, sessions
 	if len(sessions) == 0 {
 		return out, nil
 	}
-	keys := make([]string, len(sessions))
-	byKey := make(map[string]string, len(sessions))
-	for i, s := range sessions {
-		keys[i] = conversationDeletionKey(machine, s)
-		byKey[keys[i]] = s
+	var raw []byte
+	err := d.pool.QueryRow(ctx, `SELECT value FROM settings WHERE key=$1`, ConversationDeletionsKey).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, nil
 	}
-	rows, err := d.pool.Query(ctx, `SELECT k, s.value -> k FROM settings s CROSS JOIN unnest($2::text[]) AS k
-		WHERE s.key = $1 AND s.value ? k`, ConversationDeletionsKey, keys)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var key string
-		var raw []byte
-		if err := rows.Scan(&key, &raw); err != nil {
-			return nil, err
-		}
-		if len(raw) > 0 && string(raw) != "null" {
-			out[byKey[key]] = raw
+	var ledger map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &ledger); err != nil {
+		return nil, err
+	}
+	for _, session := range sessions {
+		member, ok := ledger[conversationDeletionKey(machine, session)]
+		if ok && len(member) > 0 && string(member) != "null" {
+			out[session] = member
 		}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (d *DB) ConversationDeletedID(ctx context.Context, session string) (bool, error) {

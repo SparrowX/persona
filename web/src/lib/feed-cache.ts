@@ -110,10 +110,13 @@ function exceedsMaxBytes(raw: string): boolean {
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const strings = (value: Record<string, unknown>, fields: string[]) => fields.every((field) => value[field] === undefined || typeof value[field] === "string");
 const numbers = (value: Record<string, unknown>, fields: string[]) => fields.every((field) => value[field] === undefined || (typeof value[field] === "number" && Number.isFinite(value[field])));
+/** The fields the chat reads have the types it expects. The kind stays open: one the page does not draw (turn_duration,
+ *  at the end of every finished turn) or a newer hub's must not refuse the whole page, which would leave the copy from
+ *  before that item in place for good. */
 export function validItem(value: unknown): value is Item {
   if (!object(value) || typeof value.id !== "string" || !value.id || !Number.isSafeInteger(value.seq)) return false;
   if (!["user", "assistant", "system"].includes(String(value.role))) return false;
-  if (!["text", "thinking", "tool_use", "tool_result", "notice", "image", "fold", "recap"].includes(String(value.kind))) return false;
+  if (typeof value.kind !== "string" || !value.kind) return false;
   if (!strings(value, ["text", "ts", "tool_use_id", "tool_name", "from", "client_msg_id", "source_fingerprint"]) || !numbers(value, ["full_size"])) return false;
   if (["is_error", "queued", "wake"].some((field) => value[field] !== undefined && typeof value[field] !== "boolean")) return false;
   if (value.tool_input !== undefined && !object(value.tool_input)) return false;
@@ -128,8 +131,8 @@ export function validItem(value: unknown): value is Item {
   if (!sub("source", (v) => typeof v.kind === "string" && strings(v, ["conversation_id", "title"]))) return false;
   if (!sub("injected", (v) => typeof v.kind === "string" && typeof v.line === "string"
     && strings(v, ["state", "title", "machine", "todo_id", "detail"]))) return false;
-  if (!sub("task", (v) => typeof v.kind === "string" && typeof v.status === "string"
-    && strings(v, ["title", "task_id", "tool_use_id", "output_file", "detail"]) && numbers(v, ["exit_code"]))) return false;
+  if (!sub("task", (v) => typeof v.kind === "string"
+    && strings(v, ["status", "title", "task_id", "tool_use_id", "output_file", "detail"]) && numbers(v, ["exit_code"]))) return false;
   if (!sub("fold", (v) => {
     if (![v.items, v.tools, v.thoughts, v.through_seq].every(Number.isFinite) || !strings(v, ["until", "through_id", "scope"]) || !numbers(v, ["rounds"])) return false;
     if (!list(v, "categories", (x) => typeof x.kind === "string" && typeof x.count === "number" && Number.isFinite(x.count))) return false;
@@ -167,6 +170,14 @@ export function feedCacheStale(page: FeedCache, live: FeedCacheLive): boolean {
     || (Number.isFinite(updated) && (page.updatedAt === undefined ? page.rev === undefined : updated > page.updatedAt + 1000))
     || (live.clearFloorSeq ?? 0) > (page.clearFloorSeq ?? 0);
 }
+
+/** How far the conversation may have moved past a cached page that still opens it at once. */
+export const FEED_CACHE_OUTDATED_MS = 10 * 60_000;
+
+/** The conversation went on for a good while after this page was saved: shown first, it would pass for the latest.
+ *  Before the session list is in (a reload) nobody knows, so a page saved that long ago counts too. */
+export const feedCacheOutdated = (page: FeedCache, updatedAt?: string): boolean =>
+  page.updatedAt !== undefined && (updatedAt ? Date.parse(updatedAt) : Date.now()) - page.updatedAt > FEED_CACHE_OUTDATED_MS;
 
 /** Drops cached items at or before the clear boundary. Returns null when no post-clear cached item remains, so cleared
  *  history is never shown. */

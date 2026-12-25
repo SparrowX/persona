@@ -11,6 +11,7 @@ package panebind_test
 // and RPC suites stay in the node root package.
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -225,4 +226,107 @@ func TestAgyPresenceHeldFallback(t *testing.T) {
 	if held(migPbTestID) {
 		t.Fatal("stale transcripts read as held")
 	}
+}
+
+// Migrated from server/internal/node/agybrain_test.go (#41307, W13-4E).
+// An agy that opened a conversation whose lock another process held keeps none, only that conversation's brain
+// directory: it is still the one it has open. A presence lock is the current one whenever there is one.
+func TestAgyPresenceConversationWithoutLock(t *testing.T) {
+	root := "/Users/me/.gemini/antigravity-cli"
+	brain := func(id string) string { return filepath.Join(root, "brain", id) }
+	for _, c := range []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{"only its brain directory", []string{filepath.Join(root, "presence"), brain(migPbTestID), filepath.Join(brain(migPbTestID), ".system_generated")}, migPbTestID},
+		{"a file in it", []string{filepath.Join(brain(migPbTestID), ".user_uploaded", "a.jpg")}, migPbTestID},
+		{"two brain directories", []string{brain(migPbTestID), brain(migPbOtherTestID)}, ""},
+		{"the lock wins over brain directories", []string{brain(migPbOtherTestID), filepath.Join(root, "presence", migPbTestID+".lock"), brain(migPbTestID)}, migPbTestID},
+		{"brain root only", []string{filepath.Join(root, "brain")}, ""},
+	} {
+		if got := panebind.PresenceConversation(c.files); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// Migrated from server/internal/node/agybrain_test.go (#41307, W13-4E).
+// A conversation whose lock is missing or free is open while an agy outside the node has its brain directory open,
+// and taken for open when the agy processes cannot be read: never free for the companion's own agy acp.
+func TestAgyPresenceProbeBrain(t *testing.T) {
+	dir := t.TempDir()
+	lock := filepath.Join(dir, "presence", migPbTestID+".lock")
+	probe := func(open map[string][]int, ok bool) panebind.LockState {
+		return panebind.ResolveLockState(lock, panebind.PresenceLockState, func() (map[string][]int, bool) { return open, ok })
+	}
+	if got := probe(map[string][]int{migPbOtherTestID: {7}}, true); got != panebind.LockMissing {
+		t.Fatalf("another conversation open: %v, want missing", got)
+	}
+	if got := probe(map[string][]int{migPbTestID: {7}}, true); got != panebind.LockHeld {
+		t.Fatalf("brain directory open: %v, want held", got)
+	}
+	if got := probe(nil, false); got != panebind.LockHeld {
+		t.Fatalf("processes unreadable: %v, want held", got)
+	}
+	other := filepath.Join(dir, "presence", migPbOtherTestID+".lock")
+	if got := panebind.ResolveLockStates([]string{lock, other}, panebind.PresenceLockStates, func() (map[string][]int, bool) {
+		return map[string][]int{migPbTestID: {7}}, true
+	}); got[0] != panebind.LockHeld || got[1] != panebind.LockMissing {
+		t.Fatalf("sweep: %v", got)
+	}
+	// A lock the node cannot read (no /proc/locks): held when an agy has the conversation open, else still unknown,
+	// for the transcript fallback, also when the processes cannot be read.
+	if got := panebind.BrainState(panebind.LockUnknown, lock, map[string][]int{migPbTestID: {7}}, true); got != panebind.LockHeld {
+		t.Fatalf("unknown lock, brain open: %v", got)
+	}
+	if got := panebind.BrainState(panebind.LockUnknown, lock, nil, false); got != panebind.LockUnknown {
+		t.Fatalf("unknown lock, processes unreadable: %v", got)
+	}
+}
+
+func TestPresenceForPaneAndCachedBrainOpen(t *testing.T) {
+	t.Run("presence_for_pane_disambiguation", func(t *testing.T) {
+		presence := map[int]string{101: migPbTestID, 102: migPbTestID, 103: migPbOtherTestID, 104: "not-a-uuid"}
+		lookup := func(_ context.Context, pid int) string { return presence[pid] }
+
+		if got := panebind.PresenceForPane(t.Context(), func(context.Context) ([]int, error) {
+			return []int{0, 104, 101, 102}, nil
+		}, lookup); got != migPbTestID {
+			t.Fatalf("single conversation across duplicate PIDs = %q, want %q", got, migPbTestID)
+		}
+		if got := panebind.PresenceForPane(t.Context(), func(context.Context) ([]int, error) {
+			return []int{101, 103}, nil
+		}, lookup); got != "" {
+			t.Fatalf("ambiguous foreground PIDs = %q, want empty", got)
+		}
+		if got := panebind.PresenceForPane(t.Context(), func(context.Context) ([]int, error) {
+			return nil, nil
+		}, lookup); got != "" {
+			t.Fatalf("empty PIDs = %q, want empty", got)
+		}
+	})
+
+	t.Run("cached_brain_open_reuses_until_invalidated", func(t *testing.T) {
+		panebind.InvalidateBrainCache()
+		t.Cleanup(panebind.InvalidateBrainCache)
+		calls := 0
+		probe := func(context.Context) (map[string][]int, bool) {
+			calls++
+			return map[string][]int{migPbTestID: {calls}}, true
+		}
+		first, ok := panebind.CachedBrainOpen(probe)
+		if !ok || len(first[migPbTestID]) != 1 || first[migPbTestID][0] != 1 {
+			t.Fatalf("first CachedBrainOpen = %v, %v", first, ok)
+		}
+		second, ok := panebind.CachedBrainOpen(probe)
+		if !ok || calls != 1 || second[migPbTestID][0] != 1 {
+			t.Fatalf("cached read missed: calls=%d second=%v ok=%v", calls, second, ok)
+		}
+		panebind.InvalidateBrainCache()
+		third, ok := panebind.CachedBrainOpen(probe)
+		if !ok || calls != 2 || third[migPbTestID][0] != 2 {
+			t.Fatalf("invalidated read did not refresh: calls=%d third=%v ok=%v", calls, third, ok)
+		}
+	})
 }

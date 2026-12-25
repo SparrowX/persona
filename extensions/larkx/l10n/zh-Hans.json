@@ -1,8 +1,102 @@
 {
   "configuration": {
+    "agent_command_threads": {
+      "title": "自定义命令独立对话",
+      "description": "每项填 /work 这样的命令，或单行 JSON 规则，例如 {\"command\":\"/work\",\"mode\":\"per_chat_ttl\",\"ttl_hours\":72,\"group\":\"work\",\"reset_flag\":\"--new\",\"ack_text\":\"收到\",\"reply_in_thread\":true}。可选 reply_in_thread 必须是原生布尔值：true 让该命令的回执与最终回复在请求下开话题，false 让它们在主消息流引用当前请求；省略时沿用全局 agent_reply_in_thread。本身已在话题内的请求始终回复进原话题，不受该值影响。普通命令和 global 跨聊天共享历史；per_chat_ttl 按聊天隔离并固定到期；per_message 每条消息新开会话。命令不区分大小写，已启用的命令 Hook 优先，保留命令不能配置。留空关闭。"
+    },
     "agent_reply_suffix": {
       "title": "/agent 回复末尾",
       "description": "你用触发前缀（默认 /agent）或 @自己发起请求时，助手在回复末尾加上这句 AI 代答标识。推送和未单独设置末尾的访客私聊回复也使用这句。去掉首尾空白后不足 4 个字符时使用默认标识。以这句结尾的消息不会再次触发助手或命令钩子。"
+    },
+    "guest_dm_plain": {
+      "title": "私聊免前缀",
+      "description": "允许白名单访客不加前缀或提及直接提问。回复前先判断话题。"
+    },
+    "guest_group_scope": {
+      "title": "群聊提及范围",
+      "description": "白名单访客真实提及你时，仅在指定群（allowlist）或排除列表以外的所有群（all_except）生效。回复全群可见。"
+    },
+    "guest_groups": {
+      "title": "指定群",
+      "description": "allowlist 模式下的群 ID，留空关闭群聊代答。"
+    },
+    "guest_excluded_groups": {
+      "title": "排除群",
+      "description": "all_except 模式下排除的群 ID，留空包含所有群。"
+    },
+    "guest_topic_allow": {
+      "title": "准入话题",
+      "description": "描述访客可以询问的话题。其他话题静默忽略。"
+    },
+    "guest_topic_deny": {
+      "title": "禁止话题",
+      "description": "描述需要忽略的话题。与准入话题冲突时优先禁止。"
+    },
+    "guest_topic_overrides": {
+      "title": "访客话题规则",
+      "description": "每个发送者 ID 填写一条，留空的字段沿用全局规则。",
+      "properties": {
+        "sender_id": {
+          "title": "发送者 ID"
+        },
+        "allow": {
+          "title": "准入话题"
+        },
+        "deny": {
+          "title": "禁止话题"
+        }
+      }
+    },
+    "guest_sender_rules": {
+      "title": "按人设置访客规则",
+      "description": "每位白名单访客一条。inherit 沿用默认，true 开启，false 关闭。群范围可关闭（off）、仅限指定群（allowlist）或除排除群外的所有群（all_except）。群 ID 用英文逗号分隔。个人模式覆盖默认，但全局 off 始终关闭。准入话题留空继承，禁止话题累加。",
+      "properties": {
+        "sender_id": {
+          "title": "发送者 ID"
+        },
+        "dm_plain": {
+          "title": "私聊免前缀"
+        },
+        "group_scope": {
+          "title": "群聊提及范围"
+        },
+        "groups": {
+          "title": "指定群 ID"
+        },
+        "excluded_groups": {
+          "title": "排除群 ID"
+        },
+        "topic_allow": {
+          "title": "准入话题"
+        },
+        "topic_deny": {
+          "title": "禁止话题"
+        },
+        "mode": {
+          "title": "回复模式"
+        }
+      }
+    },
+    "guest_group_rules": {
+      "title": "按群设置访客规则",
+      "description": "每群一条。用英文逗号分隔发送者 ID，留空不额外限制。仅限白名单且个人范围允许的群，排除优先。群准入话题优先，禁止话题始终有效。inherit 沿用原模式，群只能收紧（从严到宽为 off、shadow 仅草稿、all_confirm 逐条确认、auto 自动回复）。群回复全群可见。",
+      "properties": {
+        "chat_id": {
+          "title": "群 ID"
+        },
+        "allowed_senders": {
+          "title": "允许的发送者 ID"
+        },
+        "topic_allow": {
+          "title": "准入话题"
+        },
+        "topic_deny": {
+          "title": "禁止话题"
+        },
+        "mode": {
+          "title": "回复模式"
+        }
+      }
     },
     "guest_dm_reply_suffix": {
       "title": "访客私聊回复末尾",

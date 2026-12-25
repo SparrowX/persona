@@ -408,8 +408,9 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 			}
 			return calls
 		},
-		DialRelay: dialRelay,
-		Connected: func() bool { return bh.Client().Peer() != nil },
+		LocalLaunchers: func(ctx context.Context, machine string) bool { return svc.models().HasLocalLauncher(ctx, machine) },
+		DialRelay:      dialRelay,
+		Connected:      func() bool { return bh.Client().Peer() != nil },
 		// The official DeepSeek launchers' prepaid balances (#11825): the manager holds their sealed keys.
 		LauncherBalances:    func(ctx context.Context) ([]proto.UsageAccount, bool) { return svc.models().LauncherBalances(ctx) },
 		WriterEpoch:         leaseSession.Epoch,

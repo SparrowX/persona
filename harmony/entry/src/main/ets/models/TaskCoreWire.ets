@@ -267,6 +267,16 @@ export interface TaskSummary {
   effective_direction_id?: ConversationID;
   /** The label of effective_direction_id from the owner's direction settings; absent when no label is known. */
   effective_direction_name?: string;
+  /**
+   * The conversation that started the task, when it has one. Absent for a task started outside a conversation and
+   * from an older manager.
+   */
+  origin?: ConversationID;
+  /**
+   * The conversation supervising the task, when one is set. Absent for an unsupervised task and from an older
+   * manager.
+   */
+  supervisor?: ConversationID;
   /** Whether the task currently has an open ask awaiting the owner. */
   ask_pending?: boolean;
   /**
@@ -532,6 +542,98 @@ export interface RolePipelineSummaryStage {
   verify_seats?: RolePipelineSummarySeat[];
 }
 
+/**
+ * The single authoritative attention category of a pipeline: owner_action_required means the owner must act (an open
+ * decision, a blocked stage, an escalated missing receipt, or a failed or interrupted start); auto_processing means
+ * Persona or the supervisor is handling it; terminal means the pipeline is settled and needs no action.
+ */
+export type RolePipelineAttentionState = "owner_action_required" | "auto_processing" | "terminal";
+export const ROLE_PIPELINE_ATTENTION_STATES: readonly RolePipelineAttentionState[] = ["owner_action_required", "auto_processing", "terminal"];
+
+/** A RolePipelineAttentionState this app does not know, kept as it came. */
+export interface UnknownRolePipelineAttentionState {
+  unknown: string;
+}
+
+/** A raw RolePipelineAttentionState: one this app knows, or UnknownRolePipelineAttentionState with the raw value. */
+export function parseRolePipelineAttentionState(raw: string): RolePipelineAttentionState | UnknownRolePipelineAttentionState {
+  const known = ROLE_PIPELINE_ATTENTION_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const hook = TaskCoreWireDefects.unknownEnum;
+  if (hook !== null) {
+    hook("RolePipelineAttentionState", raw);
+  }
+  const unknown: UnknownRolePipelineAttentionState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * One user recovery action for a collaboration pipeline: retry the current stage, retry a failed start, ask the stage
+ * agent for its receipt again, unblock a stale blocked state, skip the pending review, hand the pipeline to the
+ * supervisor, or archive it.
+ */
+export type RolePipelineRecoveryKind = "retry_stage" | "retry_start" | "nudge_receipt" | "unblock" | "skip_review" | "handoff_supervisor" | "archive";
+export const ROLE_PIPELINE_RECOVERY_KINDS: readonly RolePipelineRecoveryKind[] = ["retry_stage", "retry_start", "nudge_receipt", "unblock", "skip_review", "handoff_supervisor", "archive"];
+
+/** A RolePipelineRecoveryKind this app does not know, kept as it came. */
+export interface UnknownRolePipelineRecoveryKind {
+  unknown: string;
+}
+
+/** A raw RolePipelineRecoveryKind: one this app knows, or UnknownRolePipelineRecoveryKind with the raw value. */
+export function parseRolePipelineRecoveryKind(raw: string): RolePipelineRecoveryKind | UnknownRolePipelineRecoveryKind {
+  const known = ROLE_PIPELINE_RECOVERY_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const hook = TaskCoreWireDefects.unknownEnum;
+  if (hook !== null) {
+    hook("RolePipelineRecoveryKind", raw);
+  }
+  const unknown: UnknownRolePipelineRecoveryKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Who currently handles the pipeline: the bound stage agent, the supervisor, an external wait, or the owner.
+ */
+export type RolePipelineHandlerKind = "stage_agent" | "supervisor" | "external_wait" | "owner";
+export const ROLE_PIPELINE_HANDLER_KINDS: readonly RolePipelineHandlerKind[] = ["stage_agent", "supervisor", "external_wait", "owner"];
+
+/** A RolePipelineHandlerKind this app does not know, kept as it came. */
+export interface UnknownRolePipelineHandlerKind {
+  unknown: string;
+}
+
+/** A raw RolePipelineHandlerKind: one this app knows, or UnknownRolePipelineHandlerKind with the raw value. */
+export function parseRolePipelineHandlerKind(raw: string): RolePipelineHandlerKind | UnknownRolePipelineHandlerKind {
+  const known = ROLE_PIPELINE_HANDLER_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const hook = TaskCoreWireDefects.unknownEnum;
+  if (hook !== null) {
+    hook("RolePipelineHandlerKind", raw);
+  }
+  const unknown: UnknownRolePipelineHandlerKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The current handler of an automatically processed pipeline and its retry progress.
+ */
+export interface RolePipelineHandler {
+  kind: RolePipelineHandlerKind;
+  role?: CollaborationRoleSlug;
+  machine_id?: string;
+  session_id?: string;
+  retry_count?: number;
+  max_retries?: number;
+  next_attempt_at?: string;
+}
+
 export interface RolePipelineSummary {
   state: RolePipelineState;
   /** The authoritative server-side effective pipeline state. Older managers omit it; clients fall back to state. */
@@ -551,4 +653,18 @@ export interface RolePipelineSummary {
   last_finding?: string;
   last_swap?: RolePipelineSummarySwap;
   updated_at: string;
+  /** Whether the task dock should show this pipeline. Archived and settled pipelines are hidden. */
+  visible_in_dock?: boolean;
+  /** The authoritative attention category; older managers omit it and clients derive it from effective_state. */
+  attention_state?: RolePipelineAttentionState;
+  /** True when the owner must act (attention_state is owner_action_required). */
+  owner_action_required?: boolean;
+  /** Who is handling the pipeline now, including automatic retry progress. */
+  handler?: RolePipelineHandler;
+  /** Plain-language explanation of the pipeline's current state, without raw paths or commands. */
+  human_reason?: string;
+  /** Recovery actions the owner can take through POST /api/v1/todos/{id}/pipeline/recover. */
+  suggested_actions?: RolePipelineRecoveryKind[];
+  /** Raw diagnostic detail for a folded technical-details view; never shown on the main row or subtitle. */
+  technical_detail?: string;
 }

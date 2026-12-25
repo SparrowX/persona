@@ -123,7 +123,7 @@
   "config_dir_private": "Persona 专用",
   "config_dir_legacy": "这台电脑的",
   "config_dir_hint": "选择「这台电脑的」时，新对话将沿用在该电脑上运行 claude 时的登录状态与设置（包括 ~/.claude 中的网关配置）；已开始的对话保持不变。",
-  "supervise_description": "负责跟进并审核 Persona 派出的任务，让主对话保持畅通以随时回复你。可选用比主对话更经济或能力更强的模型。",
+  "supervise_description": "负责跟进并审核 Persona 派出的任务，让主对话保持畅通以随时回复你。可选用比主对话更经济或能力更强的模型。此设置仅用于独立的后台督办；主对话、方向主管及其他对话处理督办任务时，沿用各自的模型设置。",
   "agents": "Agents",
   "usage_other": "近 7 天：{calls} 次调用 · {tokens} tokens",
   "usage_detail": "近 7 天（UTC）：输入 {input}、输出 {output}、缓存写入 {cache_write}、缓存读取 {cache_read} tokens，失败 {failures} 次。显示的 tokens 数量为输入、输出与缓存写入之和，不包含缓存读取。",

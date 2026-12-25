@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Against a real herdr: a throwaway repository in a temp directory, a throwaway herdr workspace in it, and a worktree
@@ -86,7 +87,7 @@ func TestLiveWorktree(t *testing.T) {
 	}
 
 	dest := filepath.Join(tmp, "checkouts", "live-checkout")
-	res, err := n.worktreeCreate(ctx, host.Herdr, wsID, repo, "persona-live/worktree", dest, "", nil)
+	res, err := n.worktreeCreateFixed(ctx, worktreeCreateParams{Kind: host.Herdr, WorkspaceID: proto.PaneWorkspaceID(wsID), Cwd: repo, Branch: "persona-live/worktree", Path: dest})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +109,7 @@ func TestLiveWorktree(t *testing.T) {
 	if err != nil || !strings.Contains(string(out), string(res.WorkspaceID)) || !strings.Contains(string(out), "persona-live/worktree") {
 		t.Errorf("herdr does not list the worktree as open: %v %s", err, out)
 	}
-	if _, err := n.worktreeCreate(ctx, host.Herdr, wsID, repo, "persona-live/other", dest, "", nil); err == nil {
+	if _, err := n.worktreeCreateFixed(ctx, worktreeCreateParams{Kind: host.Herdr, WorkspaceID: proto.PaneWorkspaceID(wsID), Cwd: repo, Branch: "persona-live/other", Path: dest}); err == nil {
 		t.Error("created a second worktree over the first one's directory")
 	}
 }

@@ -38,10 +38,7 @@ func validAgyProfileName(name string) bool { return profile.ValidName(name) }
 
 func validNodeLauncherName(name string) bool {
 	id, isProfile := strings.CutPrefix(name, agyProfilePrefix)
-	if isProfile {
-		return validAgyProfileID(id)
-	}
-	return shellcmd.NameRe.MatchString(name)
+	return (isProfile && validAgyProfileID(id)) || (!isProfile && shellcmd.NameRe.MatchString(name))
 }
 
 func agyProfileScope(id string) string { return profile.Scope(id) }

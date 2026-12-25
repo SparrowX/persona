@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant"
 	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/sessionreview"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -34,11 +35,15 @@ type workTurn1Hub struct {
 	startAttempts int
 	starts        []workTurn1StartCall
 	stops         []string
+	sends         []string
+	listCalls     int
+	getCalls      int
 	strictReads   map[string]bool
 	worktreeReqs  int
 	startCh       chan workTurn1StartCall
 	stopCh        chan string
 	itemsCh       chan string
+	onItems       func(sid string)
 }
 
 type workTurn1StartCall struct {
@@ -125,6 +130,24 @@ func (h *workTurn1Hub) stopCalls() []string {
 	return slices.Clone(h.stops)
 }
 
+func (h *workTurn1Hub) sendCalls() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.sends)
+}
+
+func (h *workTurn1Hub) listCallCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.listCalls
+}
+
+func (h *workTurn1Hub) getCallCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.getCalls
+}
+
 func (h *workTurn1Hub) worktreeCalls() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -169,8 +192,10 @@ func (h *workTurn1Hub) DeviceCall(_ context.Context, call assistant.DeviceCall) 
 	case assistant.DeviceDevicesList:
 		return json.Marshal(map[string]any{"devices": h.devices, "complete": true})
 	case assistant.DeviceSessionsList:
+		h.listCalls++
 		return json.Marshal(map[string]any{"sessions": h.sessions[call.Device]})
 	case assistant.DeviceSessionGet:
+		h.getCalls++
 		var args struct {
 			SessionID string `json:"session_id"`
 		}
@@ -193,6 +218,11 @@ func (h *workTurn1Hub) DeviceCall(_ context.Context, call assistant.DeviceCall) 
 		select {
 		case h.itemsCh <- args.SessionID:
 		default:
+		}
+		if fn := h.onItems; fn != nil {
+			h.mu.Unlock()
+			fn(args.SessionID)
+			h.mu.Lock()
 		}
 		if err := h.itemsErr[args.SessionID]; err != nil {
 			return nil, err
@@ -286,6 +316,14 @@ func (h *workTurn1Hub) DeviceCall(_ context.Context, call assistant.DeviceCall) 
 		default:
 		}
 		return json.Marshal(map[string]any{"session": sess})
+	case "session.send":
+		var args struct {
+			SessionID string `json:"session_id"`
+			Text      string `json:"text"`
+		}
+		_ = json.Unmarshal(call.Params, &args)
+		h.sends = append(h.sends, call.Device+"/"+args.SessionID+":"+args.Text)
+		return json.RawMessage(`{"ok":true}`), nil
 	case "session.stop", "session.close", "session.interrupt":
 		var args struct {
 			SessionID string `json:"session_id"`
@@ -315,17 +353,18 @@ func (*workTurn1Hub) Snapshot(context.Context, assistant.Snapshot) (assistant.Sn
 
 type workTurn1Store struct {
 	g.CompositeStore
-	mu      sync.Mutex
-	todos   map[string]db.TodoRow
-	plans   map[string]db.TaskPlanRow
-	agents  []db.TodoAgentRow
-	sups    map[string]db.TodoSupervisionRow
-	feeds   []db.FeedRow
-	works   map[[2]string]db.SessionWork
-	custody map[[2]string]db.CustodyRow
-	putCh   chan db.SessionWork
-	feedCh  chan db.FeedRow
-	linkCh  chan db.TodoAgentRow
+	mu          sync.Mutex
+	todos       map[string]db.TodoRow
+	plans       map[string]db.TaskPlanRow
+	agents      []db.TodoAgentRow
+	sups        map[string]db.TodoSupervisionRow
+	feeds       []db.FeedRow
+	works       map[[2]string]db.SessionWork
+	custody     map[[2]string]db.CustodyRow
+	putCh       chan db.SessionWork
+	feedCh      chan db.FeedRow
+	linkCh      chan db.TodoAgentRow
+	onPlanPatch func(id string, tasks json.RawMessage)
 }
 
 func newWorkTurn1Store() *workTurn1Store {
@@ -398,9 +437,9 @@ func (m *workTurn1Store) StartedTaskPlansForTodo(ctx context.Context, _ string) 
 
 func (m *workTurn1Store) UpdateTaskPlan(_ context.Context, id, from, to string, tasks json.RawMessage, at time.Time) (bool, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	p, ok := m.plans[id]
 	if !ok || (from != "" && p.State != from) {
+		m.mu.Unlock()
 		return false, nil
 	}
 	if to != "" {
@@ -411,6 +450,11 @@ func (m *workTurn1Store) UpdateTaskPlan(_ context.Context, id, from, to string, 
 	}
 	p.UpdatedAt = at
 	m.plans[id] = p
+	hook := m.onPlanPatch
+	m.mu.Unlock()
+	if hook != nil && tasks != nil {
+		hook(id, slices.Clone(tasks))
+	}
 	return true, nil
 }
 
@@ -1854,5 +1898,387 @@ func TestWorkTurn1FailoverLaunchErrorSurfacesCleanlyWithoutRetryLoop(t *testing.
 	})
 	if got := hub.startAttemptCount(); got != 1 || len(hub.startCalls()) != 0 {
 		t.Fatalf("duplicate TurnEnded retried replacement launch: attempts=%d starts=%+v", got, hub.startCalls())
+	}
+}
+
+func TestWorkTurn1FailoverOwnerQueuedInputBlocksBeforeTranscript(t *testing.T) {
+	t.Parallel()
+	hub := newWorkTurn1Hub()
+	st := newWorkTurn1Store()
+	seedWorkTurn1TierProfile(t, st, map[string]models.ModelTier{
+		"high": {
+			Candidates: []models.TierCandidate{
+				{Launcher: "gateway-a", Model: "vendor/claude-opus-5-5"},
+				{Launcher: "gateway-a", Model: "vendor/claude-sonnet-5-5"},
+			},
+			CandidatePolicy: models.CandidatePolicyOrdered,
+		},
+	})
+	seedWorkTurn1PlanTask(t, st, "todo-q", "plan-q", "box", "old-q", assistant.PlanTask{
+		Tier: "high",
+		Resolved: &w.ResolvedLaunchWire{
+			Machine: "box", Preset: "high", Runtime: "claude", Channel: "gateway-a",
+			LegacyLauncher: "gateway-a", Model: "vendor/claude-opus-5-5",
+			Sources: w.LaunchSourcesWire{Runtime: "preset", Channel: "preset", Model: "preset"},
+		},
+	})
+	t0 := time.Now().UTC().Truncate(time.Second)
+	sess := turn1Session("box", "old-q", "gateway-a", "vendor/claude-opus-5-5", "",
+		"API Error: 503 no eligible upstream account is currently available", proto.TurnErrorTransient, proto.TurnErrorUpstreamUnavailable, false, t0)
+	sess.Queued = []string{"hold on, check pkg/a first"}
+	hub.setSessions("box", sess)
+	hub.setItems("old-q", []proto.Item{{ID: "u1", Role: "user", Kind: proto.KindText, Text: "Do task"}}, false)
+
+	svc := newWorkTurn1Service(t, hub, st)
+	ctx := context.Background()
+	svc.TurnStarted(ctx, assistant.SessionRef{MachineID: "box", SessionID: "old-q"})
+	svc.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: "old-q"})
+
+	waitForWorkTurn1(t, "queued session triaged normally without failover", func() bool {
+		e, ok := st.workSnapshot("box", "old-q")
+		return ok && e.Work.Phase == proto.WorkBlocked && e.TurnAt.Equal(t0) && !e.Turn1FailoverDone
+	})
+	if len(hub.itemsCh) != 0 {
+		t.Fatalf("queued owner input should block before session.items RPC, got %d items calls", len(hub.itemsCh))
+	}
+	if len(hub.stopCalls()) != 0 || len(hub.startCalls()) != 0 {
+		t.Fatalf("queued owner input triggered failover: stops=%v starts=%+v", hub.stopCalls(), hub.startCalls())
+	}
+	if pt := loadPlanTask(t, st, "plan-q"); pt.Turn1Failover != nil {
+		t.Fatalf("PlanTask.Turn1Failover unexpectedly set: %+v", pt.Turn1Failover)
+	}
+}
+
+func TestWorkTurn1FailoverOwnerActivityAfterTranscriptAbortsBeforeRetire(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		atCommit  bool
+		mutate    func(s *proto.Session, t0 time.Time)
+		waitCheck func(st *workTurn1Store, hub *workTurn1Hub, t0 time.Time, listsAtInject, getsAtInject int) bool
+	}{
+		{
+			name: "owner queues input during transcript RPC",
+			mutate: func(s *proto.Session, _ time.Time) {
+				s.Queued = []string{"wait, handle edge case B instead"}
+			},
+			waitCheck: func(st *workTurn1Store, _ *workTurn1Hub, t0 time.Time, _, _ int) bool {
+				e, ok := st.workSnapshot("box", "old-race")
+				return ok && e.Work.Phase == proto.WorkBlocked && e.TurnAt.Equal(t0)
+			},
+		},
+		{
+			name: "owner sends hub-held undelivered input during transcript RPC",
+			mutate: func(s *proto.Session, _ time.Time) {
+				held := []proto.UndeliveredMessage{{ID: "u-race", Text: "wait, hold on", State: proto.UndeliveredWaiting}}
+				s.Undelivered = &held
+			},
+			waitCheck: func(st *workTurn1Store, _ *workTurn1Hub, t0 time.Time, _, _ int) bool {
+				e, ok := st.workSnapshot("box", "old-race")
+				return ok && e.Work.Phase == proto.WorkBlocked && e.TurnAt.Equal(t0)
+			},
+		},
+		{
+			name: "owner starts newer turn during transcript RPC",
+			mutate: func(s *proto.Session, t0 time.Time) {
+				s.Status = proto.StatusWorking
+				s.State = proto.StateWorking
+				s.UpdatedAt = t0.Add(5 * time.Second)
+			},
+			waitCheck: func(_ *workTurn1Store, hub *workTurn1Hub, _ time.Time, listsAtInject, getsAtInject int) bool {
+				// Wait deterministically until post-transcript ownerGuard (DeviceSessionsList) AND
+				// post-failover triageTurn stale-turn check (DeviceSessionGet) have both executed.
+				return hub.listCallCount() > listsAtInject && hub.getCallCount() > getsAtInject
+			},
+		},
+		{
+			name: "pending interaction opens during transcript RPC",
+			mutate: func(s *proto.Session, _ time.Time) {
+				s.PendingInteractions = 1
+			},
+			waitCheck: func(st *workTurn1Store, _ *workTurn1Hub, t0 time.Time, _, _ int) bool {
+				e, ok := st.workSnapshot("box", "old-race")
+				return ok && e.Work.Phase == proto.WorkBlocked && e.TurnAt.Equal(t0)
+			},
+		},
+		{
+			name:     "owner queues input during DB plan commit right before retire",
+			atCommit: true,
+			mutate: func(s *proto.Session, _ time.Time) {
+				s.Queued = []string{"stop, let me look first"}
+			},
+			waitCheck: func(st *workTurn1Store, _ *workTurn1Hub, t0 time.Time, _, _ int) bool {
+				e, ok := st.workSnapshot("box", "old-race")
+				return ok && e.Work.Phase == proto.WorkBlocked && e.TurnAt.Equal(t0) && !e.Turn1FailoverDone
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hub := newWorkTurn1Hub()
+			st := newWorkTurn1Store()
+			seedWorkTurn1TierProfile(t, st, map[string]models.ModelTier{
+				"high": {
+					Candidates: []models.TierCandidate{
+						{Launcher: "gateway-a", Model: "vendor/claude-opus-5-5"},
+						{Launcher: "gateway-a", Model: "vendor/claude-sonnet-5-5"},
+					},
+					CandidatePolicy: models.CandidatePolicyOrdered,
+				},
+			})
+			seedWorkTurn1PlanTask(t, st, "todo-race", "plan-race", "box", "old-race", assistant.PlanTask{
+				Tier: "high",
+				Resolved: &w.ResolvedLaunchWire{
+					Machine: "box", Preset: "high", Runtime: "claude", Channel: "gateway-a",
+					LegacyLauncher: "gateway-a", Model: "vendor/claude-opus-5-5",
+					Sources: w.LaunchSourcesWire{Runtime: "preset", Channel: "preset", Model: "preset"},
+				},
+			})
+			t0 := time.Now().UTC().Truncate(time.Second)
+			baseSess := turn1Session("box", "old-race", "gateway-a", "vendor/claude-opus-5-5", "",
+				"API Error: 503 no eligible upstream account is currently available", proto.TurnErrorTransient, proto.TurnErrorUpstreamUnavailable, false, t0)
+			hub.setSessions("box", baseSess)
+			hub.setItems("old-race", []proto.Item{{ID: "u1", Role: "user", Kind: proto.KindText, Text: "Do task"}}, false)
+
+			injected := make(chan struct{})
+			var listsAtInject, getsAtInject int
+			var once sync.Once
+			triggerMutation := func() {
+				once.Do(func() {
+					listsAtInject = hub.listCallCount()
+					getsAtInject = hub.getCallCount()
+					mutated := baseSess
+					tc.mutate(&mutated, t0)
+					hub.setSessions("box", mutated)
+					close(injected)
+				})
+			}
+			if tc.atCommit {
+				st.onPlanPatch = func(_ string, tasks json.RawMessage) {
+					if strings.Contains(string(tasks), `"turn1_failover"`) {
+						triggerMutation()
+					}
+				}
+			} else {
+				hub.onItems = func(sid string) {
+					if sid == "old-race" {
+						triggerMutation()
+					}
+				}
+			}
+
+			svc := newWorkTurn1Service(t, hub, st)
+			svc.TurnEnded(context.Background(), assistant.SessionRef{MachineID: "box", SessionID: "old-race"})
+
+			select {
+			case <-injected:
+			case <-time.After(6 * time.Second):
+				t.Fatalf("timed out waiting for %s injection point", tc.name)
+			}
+			waitForWorkTurn1(t, tc.name+" settled cleanly without retirement", func() bool {
+				return tc.waitCheck(st, hub, t0, listsAtInject, getsAtInject) && loadPlanTask(t, st, "plan-race").Turn1Failover == nil
+			})
+			svc.Close()
+			if len(hub.stopCalls()) != 0 || len(hub.startCalls()) != 0 {
+				t.Fatalf("%s interrupted active owner session: stops=%v starts=%+v", tc.name, hub.stopCalls(), hub.startCalls())
+			}
+			if pt := loadPlanTask(t, st, "plan-race"); pt.Turn1Failover != nil {
+				t.Fatalf("%s left PlanTask.Turn1Failover burned: %+v", tc.name, pt.Turn1Failover)
+			}
+			if oldWork, ok := st.workSnapshot("box", "old-race"); ok && oldWork.Turn1FailoverDone {
+				t.Fatalf("%s left SessionWork.Turn1FailoverDone burned: %+v", tc.name, oldWork)
+			}
+		})
+	}
+}
+
+func TestWorkTurn1FailoverHubPendingInteractionBlocksBeforeTranscript(t *testing.T) {
+	t.Parallel()
+	hub := newWorkTurn1Hub()
+	st := newWorkTurn1Store()
+	seedWorkTurn1TierProfile(t, st, map[string]models.ModelTier{
+		"high": {
+			Candidates: []models.TierCandidate{
+				{Launcher: "gateway-a", Model: "vendor/claude-opus-5-5"},
+				{Launcher: "gateway-a", Model: "vendor/claude-sonnet-5-5"},
+			},
+			CandidatePolicy: models.CandidatePolicyOrdered,
+		},
+	})
+	seedWorkTurn1PlanTask(t, st, "todo-hub-ix", "plan-hub-ix", "box", "old-hub-ix", assistant.PlanTask{
+		Tier: "high",
+		Resolved: &w.ResolvedLaunchWire{
+			Machine: "box", Preset: "high", Runtime: "claude", Channel: "gateway-a",
+			LegacyLauncher: "gateway-a", Model: "vendor/claude-opus-5-5",
+			Sources: w.LaunchSourcesWire{Runtime: "preset", Channel: "preset", Model: "preset"},
+		},
+	})
+	t0 := time.Now().UTC().Truncate(time.Second)
+	endedAt := t0
+	findingsCount, blockingCount := 1, 1
+	reviewBook := struct {
+		Revision int64                  `json:"revision"`
+		Reviews  []sessionreview.Review `json:"reviews"`
+	}{
+		Revision: 1,
+		Reviews: []sessionreview.Review{{
+			ID:            "rev-hub-pending-1",
+			MachineID:     "box",
+			SessionID:     "old-hub-ix",
+			ReviewerID:    "reviewer-1",
+			State:         sessionreview.Pending,
+			Findings:      "Blocking issue waiting on owner approval.",
+			FindingsCount: &findingsCount,
+			BlockingCount: &blockingCount,
+			StartedAt:     t0,
+			EndedAt:       &endedAt,
+		}},
+	}
+	if err := st.PutSetting(context.Background(), sessionreview.BookSettingKey, reviewBook); err != nil {
+		t.Fatalf("seed hub pending review card: %v", err)
+	}
+	// Node reports PendingInteractions == 0; only hub-side pendingInteractionsForSession sees the card.
+	sess := turn1Session("box", "old-hub-ix", "gateway-a", "vendor/claude-opus-5-5", "",
+		"API Error: 503 no eligible upstream account is currently available", proto.TurnErrorTransient, proto.TurnErrorUpstreamUnavailable, false, t0)
+	sess.PendingInteractions = 0
+	hub.setSessions("box", sess)
+	hub.setItems("old-hub-ix", []proto.Item{{ID: "u1", Role: "user", Kind: proto.KindText, Text: "Do task"}}, false)
+
+	svc := newWorkTurn1Service(t, hub, st)
+	ctx := context.Background()
+	svc.TurnStarted(ctx, assistant.SessionRef{MachineID: "box", SessionID: "old-hub-ix"})
+	svc.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: "old-hub-ix"})
+
+	waitForWorkTurn1(t, "hub pending interaction blocks failover cleanly", func() bool {
+		e, ok := st.workSnapshot("box", "old-hub-ix")
+		return ok && e.Work.Phase == proto.WorkBlocked && e.TurnAt.Equal(t0) && !e.Turn1FailoverDone
+	})
+	svc.Close()
+	if hub.sawStrictRead("old-hub-ix") {
+		t.Fatalf("hub pending interaction must block before VerifyWorkTurn1Transcript strict_read RPC")
+	}
+	if len(hub.stopCalls()) != 0 || len(hub.startCalls()) != 0 {
+		t.Fatalf("hub pending interaction triggered failover: stops=%v starts=%+v", hub.stopCalls(), hub.startCalls())
+	}
+	if pt := loadPlanTask(t, st, "plan-hub-ix"); pt.Turn1Failover != nil {
+		t.Fatalf("PlanTask.Turn1Failover unexpectedly set: %+v", pt.Turn1Failover)
+	}
+}
+
+func TestWorkTurn1FailoverWorkWakeRechecksOwnerGuardBeforeContinue(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		mutate func(s *proto.Session)
+	}{
+		{
+			name: "owner queues input during workWake failover transcript RPC",
+			mutate: func(s *proto.Session) {
+				s.Queued = []string{"hold on, do not continue"}
+			},
+		},
+		{
+			name: "owner sends hub-held undelivered input during workWake failover transcript RPC",
+			mutate: func(s *proto.Session) {
+				held := []proto.UndeliveredMessage{{ID: "u-wake", Text: "hold on, wait for me", State: proto.UndeliveredWaiting}}
+				s.Undelivered = &held
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hub := newWorkTurn1Hub()
+			st := newWorkTurn1Store()
+			seedWorkTurn1TierProfile(t, st, map[string]models.ModelTier{
+				"high": {
+					Candidates: []models.TierCandidate{
+						{Launcher: "gateway-a", Model: "vendor/claude-opus-5-5"},
+						{Launcher: "gateway-a", Model: "vendor/claude-sonnet-5-5"},
+					},
+					CandidatePolicy: models.CandidatePolicyOrdered,
+				},
+			})
+			seedWorkTurn1PlanTask(t, st, "todo-wake", "plan-wake", "box", "old-wake", assistant.PlanTask{
+				Tier: "high",
+				Resolved: &w.ResolvedLaunchWire{
+					Machine: "box", Preset: "high", Runtime: "claude", Channel: "gateway-a",
+					LegacyLauncher: "gateway-a", Model: "vendor/claude-opus-5-5",
+					Sources: w.LaunchSourcesWire{Runtime: "preset", Channel: "preset", Model: "preset"},
+				},
+			})
+			t0 := time.Now().UTC().Truncate(time.Second)
+			dueAt := t0.Add(-5 * time.Second)
+			if err := st.PutSessionWork(context.Background(), db.SessionWork{
+				MachineID: "box",
+				SessionID: "old-wake",
+				TurnAt:    t0,
+				WakeAt:    &dueAt,
+				Retries:   0,
+				Work: proto.WorkState{
+					Phase:  proto.WorkBlocked,
+					On:     proto.WaitTransient,
+					TurnAt: t0,
+					WakeAt: dueAt,
+				},
+			}); err != nil {
+				t.Fatalf("seed due SessionWork: %v", err)
+			}
+			baseSess := turn1Session("box", "old-wake", "gateway-a", "vendor/claude-opus-5-5", "",
+				"API Error: 503 no eligible upstream account is currently available", proto.TurnErrorTransient, proto.TurnErrorUpstreamUnavailable, false, t0)
+			hub.setSessions("box", baseSess)
+			hub.setItems("old-wake", []proto.Item{{ID: "u1", Role: "user", Kind: proto.KindText, Text: "Do task"}}, false)
+
+			injected := make(chan struct{})
+			var once sync.Once
+			hub.onItems = func(sid string) {
+				if sid != "old-wake" {
+					return
+				}
+				once.Do(func() {
+					mutated := baseSess
+					tc.mutate(&mutated)
+					hub.setSessions("box", mutated)
+					close(injected)
+				})
+			}
+
+			svc := newWorkTurn1Service(t, hub, st)
+			runCtx, runCancel := context.WithCancel(context.Background())
+			runDone := make(chan struct{})
+			go func() {
+				defer close(runDone)
+				svc.Run(runCtx)
+			}()
+			t.Cleanup(func() {
+				runCancel()
+				<-runDone
+			})
+
+			select {
+			case <-injected:
+			case <-time.After(6 * time.Second):
+				t.Fatalf("timed out waiting for workWake -> tryWorkTurn1Failover session.items RPC")
+			}
+			waitForWorkTurn1(t, tc.name+" clears wake without sending Continue", func() bool {
+				e, ok := st.workSnapshot("box", "old-wake")
+				return ok && e.WakeAt == nil && !e.Turn1FailoverDone
+			})
+			runCancel()
+			<-runDone
+			if len(hub.sendCalls()) != 0 {
+				t.Fatalf("%s injected Continue despite owner activity: sends=%v", tc.name, hub.sendCalls())
+			}
+			if len(hub.stopCalls()) != 0 || len(hub.startCalls()) != 0 {
+				t.Fatalf("%s interrupted session with failover: stops=%v starts=%+v", tc.name, hub.stopCalls(), hub.startCalls())
+			}
+			if pt := loadPlanTask(t, st, "plan-wake"); pt.Turn1Failover != nil {
+				t.Fatalf("%s left PlanTask.Turn1Failover burned: %+v", tc.name, pt.Turn1Failover)
+			}
+		})
 	}
 }

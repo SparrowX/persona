@@ -206,7 +206,7 @@ import Observation
             row.group == group && !row.assistant && (query.includeHidden || row.hiddenByDirectory != true) && (query.machine.isEmpty || row.machineID == query.machine) &&
                 (query.text.isEmpty || [row.title, row.cwd, row.lastText ?? "", row.spaceName ?? "", row.slotName ?? ""]
                     .contains { $0.localizedCaseInsensitiveContains(query.text) })
-        }
+        }.filter { $0.hiddenInAgents != true }
     }
 
     var total: Int {

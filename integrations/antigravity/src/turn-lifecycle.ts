@@ -183,7 +183,7 @@ function exportedBackgroundOrFinishedTools(step: TurnStep, exported: ExportedTur
   return backgrounded;
 }
 
-function liveToolStep(step: TurnStep): boolean {
+export function liveToolStep(step: TurnStep): boolean {
   return liveStepStatuses.has(normalizeStepStatus(step.status)) && !!step.tool_calls?.length;
 }
 

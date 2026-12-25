@@ -163,6 +163,36 @@ func TestPlainStartRefusalLocalization(t *testing.T) {
 	}
 }
 
+// A start refused for its Codex wrapper script names the script in the reader's language, in the HTTP answer and in a
+// session's start_error; the same codes without a reason keep the words they had.
+func TestCodexWrapperRefusalNamesTheScript(t *testing.T) {
+	const script = "~/.local/bin/codex:3"
+	for code, reasons := range reasonKeys {
+		for reason, key := range reasons {
+			if !strings.HasPrefix(reason, "wrapper_") {
+				continue
+			}
+			for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+				want := i18n.T(lang, key, i18n.Args{"script": script})
+				if !strings.Contains(want, script) || strings.Contains(want, "{") {
+					t.Fatalf("%s %s: %q does not name the script", lang, key, want)
+				}
+				refusal := &rpc.Error{Code: code, Message: "node words", Data: json.RawMessage(`{"delivered":"none","reason":"` + reason + `","script":"` + script + `"}`)}
+				rec := httptest.NewRecorder()
+				if body := call(t, langWriter{rec, lang}, rec, refusal); body["error"] != want || body["detail"] != refusal.Message {
+					t.Fatalf("%s %s %s: %v, want %q", lang, code, reason, body, want)
+				}
+				if got := Sentence(lang, code, map[string]any{"reason": reason, "script": script}); got != want {
+					t.Fatalf("%s %s %s: start error %q, want %q", lang, code, reason, got, want)
+				}
+			}
+		}
+	}
+	if got := Sentence(i18n.En, "codex_launcher", nil); got != "" {
+		t.Fatalf("a launcher refusal without a reason became %q", got)
+	}
+}
+
 func TestCallExplainsOrchestratorOverrideRefusal(t *testing.T) {
 	const code = proto.CodeOrchestratorOverrideUnsupported
 	for _, lang := range []i18n.Lang{"", i18n.En, i18n.ZhHans, i18n.Ja} {

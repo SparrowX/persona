@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/lifecycle"
 	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistant/spacework"
+	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/meetingsession/meetingsessionapp"
@@ -177,7 +178,9 @@ func (s *Service) recordingPorts() *meetingbook.Ports {
 	return ports.WithC5c2Assistant(meetingbook.NewC5c2AssistantWithUploads(host, meetingbook.C5c2Deps{
 		Models: s.models, JustMeMarkE: mark,
 		EnsureTodo: lifecycle.RecordingSourceTodoEnsurer(func() lifecycle.SettingsReader { return s.store() }), PublishTodo: s.publishSourceTodo,
-		ReadTurn: s.readTurn, RoomOf: host.RoomOf, GuestOf: host.GuestOf, RoomHost: host,
+		ReadTurn: func(ctx context.Context, r *channel.Run) (channel.Reading, error) {
+			return channel.ReadTurn(ctx, s.transcript(r), r)
+		}, RoomOf: host.RoomOf, GuestOf: host.GuestOf, RoomHost: host,
 	}, ports)).WithRoomHost(s.moduleSwitch, s.lang, s.actionTodo, s.RecordingRuntime)
 }
 

@@ -150,10 +150,13 @@ func ReviewResumedNoNewWork(
 		return nil
 	}
 	type obsRow struct {
-		rev int64
-		at  time.Time
+		rev      int64
+		at       time.Time
+		archived bool
 	}
 	connections, lists, observed, matched, now := ParkConnections{}, map[string][]proto.Session{}, map[[2]string]obsRow{}, make([]proto.Session, 0, count), time.Now()
+	supersessionRows := make([]proto.Session, 0, count)
+	matchedLink := make([]int, 0, count)
 	for i := range count {
 		m, id, linkedAt := link(i)
 		if m == "" || id == "" || linkedAt.After(resumedAt) || !fresh(m) || queued(id) > 0 {
@@ -179,15 +182,34 @@ func ReviewResumedNoNewWork(
 				c.MachineID = m
 			}
 			found, matched = true, append(matched, c)
-			obs := obsRow{rev: c.Rev, at: c.UpdatedAt}
+			matchedLink = append(matchedLink, i)
+			forSupersession := c
+			forSupersession.SessionID = id
+			supersessionRows = append(supersessionRows, forSupersession)
+			obs := obsRow{rev: c.Rev, at: c.UpdatedAt, archived: c.Archived}
 			observed[[2]string{m, id}], observed[[2]string{m, c.SessionID}] = obs, obs
 		}
 		if !found {
 			return nil
 		}
 	}
-	for _, c := range matched {
-		if !settledIn(matched, c) || !noNewWork(c) {
+	gone := SupersededAgents(count, func(i int) (string, string, bool, time.Time) {
+		m, id, linkedAt := link(i)
+		return m, id, true, linkedAt
+	}, supersessionRows)
+	for i, c := range matched {
+		_, linkedID, _ := link(matchedLink[i])
+		superseded := gone[[2]string{c.MachineID, linkedID}]
+		if !superseded && !settledIn(matched, c) {
+			return nil
+		}
+		// A predecessor whose row predates the resumed round could not have written new work in it. Otherwise its
+		// transcript must prove the same no-new-work result: link order and the archive mark alone are not enough.
+		if superseded && c.Archived && c.Status == proto.StatusUnknown &&
+			!c.UpdatedAt.IsZero() && c.UpdatedAt.Before(resumedAt) {
+			continue
+		}
+		if !noNewWork(c) {
 			return nil
 		}
 	}
@@ -201,6 +223,7 @@ func ReviewResumedNoNewWork(
 		now := time.Now()
 		for key, obs := range observed {
 			c, found, err := lookup(key[0], key[1])
+			c.Archived = obs.archived // the raw node lookup does not carry the manager's archive overlay
 			if queued(key[1]) > 0 || err != nil || found && (!stoppedForNoNewWork(c, now) || recheckBlocked != nil && recheckBlocked(c) || !ReconnectRowUnchanged(c, obs.rev, obs.at)) {
 				return false
 			}

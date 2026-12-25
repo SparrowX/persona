@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orcahost/orcawire"
 	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -20,10 +21,8 @@ import (
 // (bots.items.list), all on Orca's local socket. Two things come of it:
 //   - an item's open question becomes one question card on the session of the chat it was raised in (the bot's open
 //     Home Chat when that chat is not listed or listed closed), deduplicated by the item and the question, taken down
-//     when the item no longer waits on that question, and answered back to Orca as the owner
-//     (bots.items.owner.comment). A transient refusal is offered again, as the prompts' are (ask). The owner-only
-//     refusal ("Only your owner changes items this way, in Orca.") is not: the local socket is a local CLI, and
-//     Orca does not take an owner comment from it;
+//     when the item no longer waits on that question, and answered back to the bot (bots_answer.go). An answer the bot
+//     did not get has the question offered again, saying why, as the prompts' are (ask);
 //   - the sessions a bot runs on its own in its home folder (Look around, Tidy-up, and its earlier Home Chats) fold under
 //     its open Home Chat as side sessions (parent_agent_id, LinkBotRuns). The bot's other open chats stay rows of
 //     their own.
@@ -105,17 +104,24 @@ func underFolder(dir, folder string) bool {
 
 // orcaItemAsk is one item question put on the phone.
 type orcaItemAsk struct {
-	bot     string // the bot's Orca id: its cards are only taken down after its items were read
-	cancel  context.CancelFunc
-	retryAt time.Time // the node could not take it, or Orca did not take its answer: offer it again then
-	attempt int       // how many times it was put on the phone before; each time under its own card id
-	done    bool      // answered, handed back or expired: not offered again while the item waits on this question
+	bot     string             // the bot's Orca id: its cards are only taken down after its items were read
+	cancel  context.CancelFunc // takes its card off the phone; nil while it has none there
+	retryAt time.Time          // the node could not take it, or the bot did not get its answer: go on with it then
+	attempt int                // how many times it was put on the phone before; each time under its own card id
+	done    bool               // answered, handed back or expired: not offered again while the item waits on this question
+	reached bool               // done, as the bot has the owner's answer (itemAnswered)
+	failed  string             // why the bot did not get the last answer ("" when none failed): the next card says so
+	// answer is the owner's last answer until it is known what became of it: sent again before asking again.
+	answer *orcawire.BotAnswer
 }
 
+// botChatMeta is what the bots' list last said of their chats, by Orca session: the bot's name and id, the chat's own
+// title, and which one is the bot's open Home Chat.
 type botChatMeta struct {
 	names  map[string]string
 	titles map[string]string
 	botIDs map[string]proto.OrcaRef
+	homes  map[string]bool
 }
 
 func (m *botChatMeta) botNameFor(orca string) (string, bool) {
@@ -133,15 +139,20 @@ func (m *botChatMeta) titleFor(orca string) string {
 	return m.titles[orca]
 }
 
+func (m *botChatMeta) isHome(orca string) bool { return m != nil && m.homes[orca] }
+
 // orcaBotsState is the bridge's part for the bots.
 type orcaBotsState struct {
-	mu      sync.Mutex
-	at      time.Time // when the bots were last read
-	running bool      // a read is under way
-	asks    map[string]*orcaItemAsk
-	homes   *BotHomes
-	meta    *botChatMeta
-	logged  bool // a failed read was logged (one line until a read works again)
+	mu        sync.Mutex
+	at        time.Time // when the bots were last read
+	running   bool      // a read is under way
+	asks      map[string]*orcaItemAsk
+	known     sync.Once  // asks has what the bridge before this one kept (knownItems)
+	keeping   sync.Mutex // one keepItems at a time; taken before mu
+	homes     *BotHomes
+	meta      *botChatMeta
+	logged    bool   // a failed read was logged (one line until a read works again)
+	noComment string // the Orca runtime (its id) that takes no owner's comment from this socket (takesNoComment)
 }
 
 func (st *orcaBotsState) botMeta() *botChatMeta {
@@ -176,7 +187,7 @@ func (st *orcaBotsState) noteRename(orca, title string) {
 	} else {
 		titles[orca] = trimmed
 	}
-	st.meta = &botChatMeta{names: st.meta.names, titles: titles, botIDs: st.meta.botIDs}
+	st.meta = &botChatMeta{names: st.meta.names, titles: titles, botIDs: st.meta.botIDs, homes: st.meta.homes}
 }
 
 // botsTick starts a read of the bots when orcaBotsPoll has passed since the last one and none runs: off the refresh
@@ -203,6 +214,7 @@ func (b *Bridge) botsTick(ctx context.Context, chats []orcaChat, orcaOf map[stri
 
 // readBots reads the bots once and brings the cards and the fold in step with them.
 func (b *Bridge) readBots(ctx context.Context, chats []orcaChat, orcaOf map[string]string, closed map[string]bool) {
+	b.knownItems()
 	bots, err := b.c.Bots(ctx)
 	switch {
 	case errors.Is(err, orcart.ErrNotRunning), orcart.IsCode(err, "method_not_found"), orcart.IsCode(err, "method_not_supported"):
@@ -229,9 +241,11 @@ func (b *Bridge) readBots(ctx context.Context, chats []orcaChat, orcaOf map[stri
 	}
 	prev := b.bots.botMeta()
 	homes := &BotHomes{keep: map[string]bool{}}
-	meta := &botChatMeta{names: map[string]string{}, titles: map[string]string{}, botIDs: map[string]proto.OrcaRef{}}
-	live := map[string]bool{} // the cards wanted now
-	read := map[string]bool{} // the bots whose items were read
+	meta := &botChatMeta{names: map[string]string{}, titles: map[string]string{}, botIDs: map[string]proto.OrcaRef{},
+		homes: map[string]bool{}}
+	live := map[string]bool{}    // the questions waiting now, and whether a chat Persona lists can hold their card
+	waiting := map[string]bool{} // the items waiting on the owner, by the question they ask
+	read := map[string]bool{}    // the bots whose items were read
 	for i := range bots {
 		bot := &bots[i]
 		if open, chatTitles, err := b.c.BotChatTitles(ctx, bot); err == nil {
@@ -251,7 +265,7 @@ func (b *Bridge) readBots(ctx context.Context, chats []orcaChat, orcaOf map[stri
 			}
 			home := string(bot.HomeSessionID)
 			if home != "" {
-				meta.botIDs[home] = bot.BotID
+				meta.botIDs[home], meta.homes[home] = bot.BotID, true
 				if botName != "" {
 					meta.names[home] = botName
 				}
@@ -267,7 +281,7 @@ func (b *Bridge) readBots(ctx context.Context, chats []orcaChat, orcaOf map[stri
 				if owner != bot.BotID {
 					continue
 				}
-				meta.botIDs[id] = owner
+				meta.botIDs[id], meta.homes[id] = owner, prev.homes[id]
 				if name, ok := prev.names[id]; ok {
 					meta.names[id] = name
 				}
@@ -282,25 +296,37 @@ func (b *Bridge) readBots(ctx context.Context, chats []orcaChat, orcaOf map[stri
 		}
 		read[string(bot.BotID)] = true
 		for _, it := range items.Items {
+			if it.Status == proto.OrcaItemNeedsYou && it.Question == nil {
+				waiting[string(it.ItemID)] = true
+			}
 			if it.Status != proto.OrcaItemNeedsYou || it.Question == nil || it.Question.EventID == "" {
 				continue
 			}
+			waiting[orcaItemKey(it)] = true
 			persona := personaOf[string(it.ChatSessionID)]
 			if home := personaOf[string(bot.HomeSessionID)]; home != "" && (persona == "" || closed[persona]) {
 				persona = home // raised in a chat Persona does not list, or lists closed: the bot's open Home Chat
 			}
+			key := orcaItemKey(it)
+			live[key] = persona != ""
 			if persona == "" {
 				continue // no home in Persona's list: Orca's own panel holds it
 			}
-			key := orcaItemKey(it)
-			live[key] = true
 			b.offerItem(ctx, key, string(bot.BotID), persona, it)
 		}
 	}
+	b.bots.mu.Lock()
+	for _, a := range b.bots.asks {
+		if !slices.ContainsFunc(bots, func(bot proto.OrcaBot) bool { return string(bot.BotID) == a.bot }) {
+			read[a.bot] = true // a bot that is gone waits on nothing
+		}
+	}
+	b.bots.mu.Unlock()
 	slices.SortFunc(homes.homes, func(a, b orcaBotHome) int { return strings.Compare(a.folder, b.folder) })
 	b.bots.setMeta(meta)
 	b.publishBotHomes(homes)
 	b.settleItemCards(live, read)
+	b.tellItems(bots, waiting)
 }
 
 // noteBotsFailure logs a failed read once until one works again.
@@ -332,87 +358,96 @@ func orcaItemKey(it proto.OrcaBotItem) string {
 	return string(it.ItemID) + "/" + string(it.Question.EventID)
 }
 
-// settleItemCards takes down the cards of questions no longer waiting: of a bot whose items were read (read; nil: Orca
-// is gone, all of them) and not among live.
+// settleItemCards takes down the cards of questions no longer waiting: of a bot whose items were read (read) and not
+// among live. nil read is Orca being gone: every card is taken down, and what is known of its question kept, as it may
+// still wait when Orca is back; so it is for a question no chat can hold now. A question asked again then is a new
+// card: the hub refuses an id it has ended.
 func (b *Bridge) settleItemCards(live, read map[string]bool) {
 	b.bots.mu.Lock()
-	defer b.bots.mu.Unlock()
 	for key, a := range b.bots.asks {
-		if live[key] || read != nil && !read[a.bot] {
+		held, waits := live[key]
+		if held || read != nil && !read[a.bot] {
 			continue
 		}
 		if a.cancel != nil {
-			a.cancel() // the goroutine takes the card off the phone
+			a.cancel() // its goroutine takes the card off the phone and hears how it ended (itemCardEnded)
+			a.cancel, a.attempt = nil, a.attempt+1
 		}
-		delete(b.bots.asks, key)
+		if read != nil && !waits {
+			delete(b.bots.asks, key)
+		}
 	}
+	b.bots.mu.Unlock()
+	b.keepItems()
 }
 
 // offerItem puts one item question on the phone unless it is there already, or was answered, handed back or expired.
-// An answer Orca did not take, other than the owner-only refusal below, is never dropped: while the item still waits
-// on the question, the next read puts it on the phone again as a new card.
+// An answer the bot did not get is never dropped: while the item still waits on the question, the next read puts it on
+// the phone again as a new card that says why (settleItem), or first sends an answer Orca may have taken once more.
 func (b *Bridge) offerItem(ctx context.Context, key, bot, persona string, it proto.OrcaBotItem) {
 	b.bots.mu.Lock()
-	if b.bots.asks == nil {
-		b.bots.asks = map[string]*orcaItemAsk{}
+	mine := &orcaItemAsk{bot: bot}
+	if a := b.bots.asks[key]; a != nil {
+		if a.done || a.retryAt.IsZero() || b.now().Before(a.retryAt) {
+			b.bots.mu.Unlock()
+			return
+		}
+		mine.attempt, mine.failed, mine.answer = a.attempt, a.failed, a.answer
 	}
-	a := b.bots.asks[key]
-	if a != nil && (a.done || a.retryAt.IsZero() || time.Now().Before(a.retryAt)) {
+	b.bots.asks[key] = mine
+	if m := mine.answer; m != nil {
 		b.bots.mu.Unlock()
+		go b.sendItemMessage(ctx, key, mine, *m)
 		return
 	}
-	attempt := 0
-	if a != nil {
-		attempt = a.attempt
-	}
 	ix := orcaItemInteraction(persona, it)
-	ix.ID = orcaItemCardID(key, attempt)
-	askCtx, cancel := context.WithCancel(ctx)
-	mine := &orcaItemAsk{bot: bot, cancel: cancel, attempt: attempt}
-	b.bots.asks[key] = mine
+	ix.ID = orcaItemCardID(key, mine.attempt)
+	ix.Questions[0].Question = joinParagraphs(mine.failed, ix.Questions[0].Question)
+	up, cancel := context.WithCancel(ctx)
+	mine.cancel = cancel
 	b.bots.mu.Unlock()
 	go func() {
 		defer cancel()
-		var res proto.Resolution
-		err := b.peer.Call(askCtx, "interaction.create", interactionParams{Interaction: ix}, &res)
-		if askCtx.Err() != nil {
+		// Taken down, the card is withdrawn, and the ask goes on until the hub says how it ended: the owner may have
+		// answered it a moment before.
+		defer context.AfterFunc(up, func() {
 			if ctx.Err() == nil {
 				_ = b.peer.Notify("interaction.cancel", interactionCancelParams{ID: ix.ID})
 			}
-			return
-		}
-		if err != nil {
-			b.retryItem(key, mine, attempt, time.Now().Add(orcaAskRetry))
-			return
-		}
+		})()
+		var res proto.Resolution
+		err := b.peer.Call(ctx, "interaction.create", interactionParams{Interaction: ix}, &res)
 		text := ""
-		if !res.Dismiss { // handed back, or nobody answered in time: Orca's own panel answers it
+		if err == nil && !res.Dismiss { // else handed back, or nobody answered in time: Orca's own panel answers it
 			text = orcaItemAnswer(ix, it, res)
 		}
-		if text == "" {
-			b.retryItem(key, mine, -1, time.Time{})
-			return
+		switch {
+		case ctx.Err() != nil || !b.itemCardEnded(key, mine, text != ""):
+		case err != nil:
+			b.retryItem(key, mine, b.now().Add(orcaAskRetry))
+		case text == "":
+			b.settleItem(key, mine, "")
+		default:
+			b.answerItem(ctx, key, mine, it, ix.ID, text)
 		}
-		// The card's id is the request's: an answer the manager hands again (the bridge asked again after a restart)
-		// lands once in Orca.
-		if err := b.c.AnswerBotItem(ctx, it.ItemID, it.Question.EventID, text, ix.ID); err != nil {
-			// Orca 1.4.272+ refuses bots.items.owner.* from the local socket (caller kind local-cli).
-			// Offering the question again only mints a new card the assistant cannot deliver either.
-			if orcaOwnerItemWriteRefused(err) {
-				if ctx.Err() == nil {
-					b.logf("orca bridge: answering item %s: %v (left with the owner; the local runtime cannot change items this way)", it.ItemID, err)
-				}
-				b.retryItem(key, mine, -1, time.Time{})
-				return
-			}
-			if ctx.Err() == nil {
-				b.logf("orca bridge: answering item %s: %v (offered again while it waits on the question)", it.ItemID, err)
-			}
-			b.retryItem(key, mine, attempt+1, time.Now())
-			return
-		}
-		b.retryItem(key, mine, -1, time.Time{})
 	}()
+}
+
+// itemCardEnded notes that the hub said how a's card ended, with an answer or without. false: there is nothing more to
+// do for it, as its item stopped waiting on the question, or as the bridge took the card down and nobody had answered
+// it before that; its question may then be asked again.
+func (b *Bridge) itemCardEnded(key string, a *orcaItemAsk, answered bool) bool {
+	b.bots.mu.Lock()
+	defer b.bots.mu.Unlock()
+	if b.bots.asks[key] != a {
+		return false
+	}
+	if a.cancel == nil && !answered {
+		a.retryAt = b.now()
+		return false
+	}
+	a.cancel = nil
+	return true
 }
 
 // orcaOwnerOnlyItemMessage is the invalid_argument Orca returns when a local CLI calls bots.items.owner.*.
@@ -426,19 +461,13 @@ func orcaOwnerItemWriteRefused(err error) bool {
 	return errors.As(err, &e) && e.Code == "invalid_argument" && strings.Contains(e.Message, orcaOwnerOnlyItemMessage)
 }
 
-// retryItem has the item question's card a offered again at at, as its attempt-th time on the phone; attempt -1: it is
-// done (answered, handed back, expired, or left with the owner), not offered again while the item waits on the question.
-func (b *Bridge) retryItem(key string, a *orcaItemAsk, attempt int, at time.Time) {
+// retryItem has the item question a, which the node could not take, offered again at at under the same card id.
+func (b *Bridge) retryItem(key string, a *orcaItemAsk, at time.Time) {
 	b.bots.mu.Lock()
 	defer b.bots.mu.Unlock()
-	if b.bots.asks[key] != a {
-		return // taken down meanwhile (another card may stand for the question now)
+	if b.bots.asks[key] == a { // else taken down meanwhile (another card may stand for the question now)
+		a.retryAt = at
 	}
-	if attempt < 0 {
-		a.done = true
-		return
-	}
-	a.attempt, a.retryAt = attempt, at
 }
 
 // orcaItemCardID is the card id of an item question's attempt-th time on the phone, by orcaCardID's rule (the first
@@ -468,14 +497,33 @@ func orcaItemInteraction(persona string, it proto.OrcaBotItem) *proto.Interactio
 			pq.Question = joinParagraphs(lead, d.Question)
 		}
 		for _, r := range d.Replies {
-			pq.Options = append(pq.Options, proto.QuestionOption{Label: r.Label, Description: r.Detail})
-			if r.Recommended && pq.Recommend == "" {
-				pq.Recommend = r.Label
-			}
+			pq.Options = append(pq.Options, proto.QuestionOption{Label: orcaOptionLabel(r), Description: r.Detail})
 		}
 		ix.Questions = append(ix.Questions, pq)
 	}
 	return ix
+}
+
+// orcaRecommended marks the options a bot recommends as the agents mark theirs: every client shows it as "Recommended",
+// and an answer names the option with it. proto.Question.Recommend would say that the assistant recommends it.
+const orcaRecommended = "(Recommended)"
+
+// orcaOptionLabel is a reply of a bot's as its card offers it.
+func orcaOptionLabel(r proto.OrcaItemReply) string {
+	if r.Recommended && !strings.HasSuffix(r.Label, orcaRecommended) {
+		return r.Label + " " + orcaRecommended
+	}
+	return r.Label
+}
+
+// orcaOwnLabels is answer with the options of d as Orca calls them.
+func orcaOwnLabels(d proto.OrcaItemDecision, answer string) string {
+	for _, r := range d.Replies {
+		if shown := orcaOptionLabel(r); shown != r.Label {
+			answer = strings.ReplaceAll(answer, shown, r.Label)
+		}
+	}
+	return answer
 }
 
 // orcaItemLead is what goes above an item's first question: its title in bold, then the ask's context (the question's
@@ -521,6 +569,9 @@ func orcaItemAnswer(ix *proto.Interaction, it proto.OrcaBotItem, res proto.Resol
 	if len(q.Decisions) <= 1 {
 		if len(ix.Questions) > 0 {
 			if a := strings.TrimSpace(res.Answers[ix.Questions[0].Question]); a != "" {
+				for _, d := range q.Decisions {
+					a = orcaOwnLabels(d, a)
+				}
 				return a
 			}
 		}
@@ -532,7 +583,7 @@ func orcaItemAnswer(ix *proto.Interaction, it proto.OrcaBotItem, res proto.Resol
 			break
 		}
 		if a := strings.TrimSpace(res.Answers[ix.Questions[i].Question]); a != "" {
-			lines = append(lines, orcaQuestionLine(d.Question)+" → "+a)
+			lines = append(lines, orcaQuestionLine(d.Question)+" → "+orcaOwnLabels(d, a))
 		}
 	}
 	if len(lines) == 0 {

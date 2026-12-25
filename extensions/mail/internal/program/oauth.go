@@ -7,6 +7,7 @@ import (
 
 	portable "github.com/nwverse/persona-extensions/extensions/mail/internal/mail"
 	"github.com/nwverse/persona-extensions/extensions/mail/internal/program/internal/i18n"
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 type (
@@ -19,7 +20,7 @@ type (
 const AuthOAuth2 = portable.AuthOAuth2
 
 var (
-	httpClient     = &http.Client{Timeout: networkTimeout}
+	httpClient     = ext.NewSafeHTTPClient(networkTimeout)
 	googleTokenURL = portable.GoogleTokenURL
 )
 

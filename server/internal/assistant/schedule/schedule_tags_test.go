@@ -13,12 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestTaskTagsNormalization(t *testing.T) {
@@ -192,25 +190,20 @@ func TestTaskTagsDefinition(t *testing.T) {
 
 type tagsPauseHost struct {
 	*tagsTestHost
-	cards int
 }
 
 func (h *tagsPauseHost) ValidateScheduleTodo(context.Context, string, *string) error { return nil }
 func (h *tagsPauseHost) SelfSpace(context.Context, string) (string, bool)            { return "", true }
 func (h *tagsPauseHost) SettingCardWait() time.Duration                              { return time.Minute }
-func (h *tagsPauseHost) WaitPreparedCard(context.Context, proto.Interaction, approval.Operation) (approval.Outcome, error) {
-	h.cards++
-	return approval.Outcome{Text: "needs approval"}, nil
-}
 
-func TestRoutinePauseWithTagsRequiresConsent(t *testing.T) {
+func TestRoutinePauseAndTagEditsCommitDirectly(t *testing.T) {
 	for _, tc := range []struct {
 		name, extra string
-		cards       int
+		wantTags    []string
 	}{
-		{"pure pause", "", 0},
-		{"replace tags", `,"tags":["new"]`, 1},
-		{"clear tags", `,"tags":[]`, 1},
+		{"pure pause", "", []string{"old"}},
+		{"replace tags", `,"tags":["new"]`, []string{"new"}},
+		{"clear tags", `,"tags":[]`, []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := &scheduleWriteStore{Store: &platformtest.MemStore{}}
@@ -222,24 +215,16 @@ func TestRoutinePauseWithTagsRequiresConsent(t *testing.T) {
 			c.host.(*hostL4).models = models.New(&tagsModelHost{&modelsTestHost{base: c.host.(*hostL4).FakeBase}})
 			h := &tagsPauseHost{tagsTestHost: &tagsTestHost{c.host.(*hostL4)}}
 			c.host = h
-			// Stop the pure-pause commit at storage, before unrelated model and broadcast work.
-			st.failWrites(TasksKey)
 			out, err := c.ToolScheduleRoutine(t.Context(), "server", "chat", json.RawMessage(`{"id":"daily","enabled":false`+tc.extra+`}`))
-			if h.cards != tc.cards {
-				t.Fatalf("cards=%d, want %d; result=%q err=%v", h.cards, tc.cards, out, err)
-			}
-			if tc.cards > 0 && (err != nil || out != "needs approval") {
-				t.Fatalf("consent: %q, %v", out, err)
-			}
-			if tc.cards == 0 && err == nil {
-				t.Fatal("pure pause never attempted its storage write")
+			if err != nil || !strings.Contains(out, "Saved daily") {
+				t.Fatalf("result=%q err=%v", out, err)
 			}
 			var stored []Task
 			if _, err := st.Setting(t.Context(), TasksKey, &stored); err != nil {
 				t.Fatal(err)
 			}
-			if len(stored) != 1 || !stored[0].Enabled || !reflect.DeepEqual(stored[0].Tags, old.Tags) {
-				t.Fatalf("changed without consent: %+v", stored)
+			if len(stored) != 1 || stored[0].Enabled || !reflect.DeepEqual(stored[0].Tags, tc.wantTags) {
+				t.Fatalf("stored = %+v, want enabled=false tags=%v", stored, tc.wantTags)
 			}
 		})
 	}

@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.launch
 import persona.core.contracts.api.*
@@ -68,7 +69,7 @@ internal fun LazyListScope.modelProfilesSection(
         val subtitle = listOfNotNull(
             profile.description?.takeIf(String::isNotBlank),
             if (profile.changes.isEmpty()) res.getString(R.string.settings_model_profiles_no_changes)
-            else res.getString(R.string.settings_model_profiles_changes, profile.changes.size),
+            else res.getQuantityString(R.plurals.settings_model_profiles_changes, profile.changes.size, profile.changes.size),
         ).joinToString("\n")
         JGroupItem(GroupPosition.of(index, totalRows)) {
             JRow(
@@ -295,7 +296,7 @@ internal fun ModelProfileDetailPage(
             val summaryText = if (profile.changes.isEmpty()) {
                 stringResource(R.string.settings_model_profiles_no_changes)
             } else {
-                stringResource(R.string.settings_model_profiles_changes, profile.changes.size)
+                pluralStringResource(R.plurals.settings_model_profiles_changes, profile.changes.size, profile.changes.size)
             }
             JGroupItem(GroupPosition.Single) {
                 JRow(

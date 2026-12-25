@@ -13,7 +13,7 @@ func intakeCompatRoutes() []compatRoute {
 		{method: http.MethodDelete, path: compatHealthPrefix + "/intake/", prefix: true, access: compatFull},
 		{method: http.MethodGet, path: compatHealthPrefix + "/intake/changes", access: compatFull, query: []string{"after", "limit"}},
 		{method: http.MethodPost, path: compatHealthPrefix + "/intake/ui", access: compatFull},
-		{method: http.MethodPost, path: compatHealthPrefix + "/intake/import", access: compatFull},
+		{method: http.MethodPost, path: compatHealthPrefix + "/intake/import", access: compatFull, waterImport: true},
 		{method: http.MethodPost, path: compatHealthPrefix + "/water/reminder", access: compatFull},
 		{method: http.MethodPost, path: compatHealthPrefix + "/tell", access: compatTell},
 	}

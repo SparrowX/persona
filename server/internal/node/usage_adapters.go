@@ -27,7 +27,7 @@ func (n *Node) usageAgents() []string {
 		out = append(out, ad.Agent())
 	}
 	for _, q := range n.usageQueries() {
-		out = append(out, q.agent())
+		out = append(out, q.Agent())
 	}
 	return out
 }

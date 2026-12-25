@@ -7,45 +7,25 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	light "github.com/nwverse/persona/server/internal/node/agentexec/light"
-	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
 )
 
 // The Kiro CLI companion runtime (integrations/kiro/README.md). When the machine has `kiro-cli` installed and no
 // external Kiro companion is connected on runtime.sock, a production RuntimeHost writes out the embedded
 // persona-kiro-runtime package and supervises `kiro/companion.mjs` itself, the way it runs opencode's
-// (opencodebridge.go). The node hands the companion its runtime endpoint (the named pipe on Windows), so no
-// --socket argument is needed by hand. An external companion takes over: the built-in one drains and yields, and
-// comes back once the external one disconnects.
+// (opencodebridge.go). The supervision loop lives in server/internal/node/agentexec/light/supervisor.go; this file
+// keeps the RuntimeHost lifecycle and peer-registry wiring.
 
 const (
 	kiroPackage    = "persona-kiro-runtime"
 	kiroRuntimeID  = "kiro"
 	kiroYieldGrace = 5 * time.Second
 )
-
-var (
-	kiroBridgeRestartMin = time.Second
-	kiroBridgeRestartMax = time.Minute
-	// kiroBridgeFailedMax caps the wait after a companion that exited without ever saying hello on runtime.sock: such
-	// an exit repeats until something on the machine changes (the opencode case, #12848).
-	kiroBridgeFailedMax  = time.Hour
-	kiroBridgeProbeEvery = 30 * time.Second
-	kiroBridgeSteady     = 5 * time.Minute
-	kiroBridgeStopWait   = 3 * time.Second
-
-	// The restart loop's clock, replaced in tests so they need not wait.
-	kiroBridgeNow   = time.Now
-	kiroBridgeAfter = time.After
-)
-
-var kiroInstanceSeq atomic.Uint64
 
 type kiroBridge struct {
 	// lifecycleMu serializes setKiroBridge start/stop transitions across unlocked waits (<-done); always acquired
@@ -59,6 +39,10 @@ type kiroBridge struct {
 	wakeCh      chan struct{}
 	yieldGrace  time.Duration
 	takeover    sync.Mutex
+	seq         atomic.Uint64
+	findBin     func() string
+	command     func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error)
+	opts        []light.CompanionOption
 }
 
 func (rh *RuntimeHost) builtinKiroInstance() string {
@@ -113,19 +97,18 @@ func (rh *RuntimeHost) setKiroBridge(on bool) {
 	done := make(chan struct{})
 	wakeCh := make(chan struct{}, 1)
 	b.cancel, b.done, b.wakeCh = cancel, done, wakeCh
-	go rh.kiroBridgeLoop(ctx, done, wakeCh)
+	sup := rh.kiroSupervisorLocked(b)
+	go func() {
+		defer close(done)
+		sup.Loop(ctx, wakeCh)
+	}()
 }
 
-// kiroBridgeDisabled: PERSONA_BUILTIN_KIRO=0 keeps the node from starting the companion on this machine.
-func kiroBridgeDisabled() bool { return light.BridgeDisabled("PERSONA_BUILTIN_KIRO") }
-
-// findKiroExecutable finds an installed `kiro-cli` without spawning a login shell. It is a var so tests can point it
-// at a fixture; the search itself lives in node/agentexec/light/discovery.go.
-var findKiroExecutable = func() string {
+func findKiroExecutable() string {
 	return light.FindKiroExecutable(agentSystemDirs, userHome())
 }
 
-var kiroBridgeCommand = func(ctx context.Context, rh *RuntimeHost, kiroBin, instance string) (*exec.Cmd, error) {
+func kiroBridgeCommand(ctx context.Context, rh *RuntimeHost, kiroBin, instance string) (*exec.Cmd, error) {
 	pkg, err := runtimepkg.Load(kiroPackage)
 	if err != nil {
 		return nil, err
@@ -133,7 +116,7 @@ var kiroBridgeCommand = func(ctx context.Context, rh *RuntimeHost, kiroBin, inst
 	if pkg == nil {
 		return nil, errors.New("this personad carries no Kiro runtime package (built without go generate ./internal/runtimepkg)")
 	}
-	dir, err := writePackage(filepath.Join(rh.dataDir, "runtime-packages", kiroPackage), pkg)
+	dir, err := light.WritePackage(filepath.Join(rh.dataDir, "runtime-packages", kiroPackage), pkg)
 	if err != nil {
 		return nil, fmt.Errorf("write kiro runtime: %w", err)
 	}
@@ -141,25 +124,11 @@ var kiroBridgeCommand = func(ctx context.Context, rh *RuntimeHost, kiroBin, inst
 	if err != nil {
 		return nil, err
 	}
-	args := kiroBridgeArgs(dir, rh.dialPath(), kiroBin, instance)
+	args := light.KiroBridgeArgs(dir, rh.dialPath(), kiroBin, instance, ownProgram())
 	cmd := exec.Command(js.Path, args...)
 	cmd.Env = withOpGuardEnv(js.env(append(os.Environ(), "PERSONA_RUNTIME_SOCKET="+rh.dialPath())), rh.dataDir)
 	cmd.Dir = dir
 	return cmd, nil
-}
-
-func kiroBridgeArgs(dir, socket, kiroBin, instance string) []string {
-	args := []string{filepath.Join(dir, "kiro", "companion.mjs"),
-		"--socket", socket, "--kiro-bin", kiroBin, "--parent-stdin"}
-	if instance != "" {
-		args = append(args, "--instance", instance)
-	}
-	// The companion attaches `<this program> mcp` to its chats for Persona's tools, and is told which program that is:
-	// a Persona Link install calls it persona-node, which a lookup for personad does not find (#14582, #35857).
-	if bin := ownProgram(); bin != "" {
-		args = append(args, "--personad-bin", bin)
-	}
-	return args
 }
 
 func isKiroRuntimeHello(hello runtimeHello) bool { return hello.Runtime == kiroRuntimeID }
@@ -175,150 +144,31 @@ func (rh *RuntimeHost) kiroConnected() bool {
 	return external
 }
 
-func (rh *RuntimeHost) kiroBridgeLoop(ctx context.Context, done chan struct{}, wake <-chan struct{}) {
-	defer close(done)
-	wait := kiroBridgeRestartMin
-	loggedMissingJS := false
-	idle := func() bool {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-wake:
-		case <-time.After(kiroBridgeProbeEvery):
-		}
-		return true
+func (rh *RuntimeHost) kiroSupervisorLocked(b *kiroBridge) *light.CompanionSupervisor {
+	findBin := b.findBin
+	if findBin == nil {
+		findBin = findKiroExecutable
 	}
-	for ctx.Err() == nil {
-		if kiroBridgeDisabled() {
-			if !idle() {
-				return
+	buildCmd := b.command
+	if buildCmd == nil {
+		buildCmd = kiroBridgeCommand
+	}
+	opts := []light.CompanionOption{
+		light.WithCompanionIdentity("kiro runtime", "kiro-cli", "external Kiro companion", "builtin-kiro", "PERSONA_BUILTIN_KIRO", rh.path),
+		light.WithCompanionSequence(&b.seq),
+		light.WithCompanionFindBin(findBin),
+		light.WithCompanionCommand(func(ctx context.Context, kiroBin, instance string) (*exec.Cmd, error) {
+			return buildCmd(ctx, rh, kiroBin, instance)
+		}),
+		light.WithCompanionPeers(rh.kiroConnected, func(instance string) (bool, func()) {
+			builtin, external := rh.kiroPeers(instance)
+			if !external {
+				return false, nil
 			}
-			continue
-		}
-		kiroBin := findKiroExecutable()
-		if kiroBin == "" || rh.kiroConnected() {
-			if !idle() {
-				return
+			if builtin == nil {
+				return true, nil
 			}
-			continue
-		}
-		started := kiroBridgeNow()
-		run, err := rh.runKiroBridge(ctx, kiroBin, wake)
-		if ctx.Err() != nil {
-			return
-		}
-		if run.yielded {
-			wait = kiroBridgeRestartMin
-			continue
-		}
-		ran := kiroBridgeNow().Sub(started)
-		limit := kiroBridgeRestartMax
-		if run.exit != "" && !run.connected {
-			limit = kiroBridgeFailedMax
-			rh.logger.Printf("kiro runtime: companion exited (%s) after %s without connecting to %s (again in %s)",
-				run.exit, ran.Round(time.Millisecond), rh.path, wait)
-		} else {
-			if ran > kiroBridgeSteady {
-				wait = kiroBridgeRestartMin
-			}
-			wait = min(wait, limit)
-			if err != nil {
-				if strings.Contains(err.Error(), "Node.js") {
-					if !loggedMissingJS {
-						loggedMissingJS = true
-						rh.logger.Printf("kiro runtime: %v", err)
-					}
-				} else {
-					rh.logger.Printf("kiro runtime: %v (again in %s)", err, wait)
-				}
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-kiroBridgeAfter(wait):
-		}
-		wait = min(wait*2, limit)
-	}
-}
-
-// kiroRun is how one run of the built-in companion ended.
-type kiroRun struct {
-	yielded   bool   // stopped for an external Kiro companion
-	connected bool   // said hello on runtime.sock at some point
-	exit      string // the process's exit status, set once it ran and exited by itself
-}
-
-func (rh *RuntimeHost) runKiroBridge(ctx context.Context, kiroBin string, wake <-chan struct{}) (kiroRun, error) {
-	instance := fmt.Sprintf("builtin-kiro-%d-%d", os.Getpid(), kiroInstanceSeq.Add(1))
-	rh.kiro().mu.Lock()
-	rh.kiro().instance = instance
-	rh.kiro().hello = companionHello{}
-	rh.kiro().mu.Unlock()
-	defer func() {
-		rh.kiro().mu.Lock()
-		if rh.kiro().instance == instance {
-			rh.kiro().instance = ""
-			rh.kiro().hello = companionHello{}
-		}
-		rh.kiro().mu.Unlock()
-	}()
-	connected := func() bool {
-		rh.kiro().mu.Lock()
-		defer rh.kiro().mu.Unlock()
-		return rh.kiro().instance == instance && rh.kiro().hello.received
-	}
-
-	cmd, err := kiroBridgeCommand(ctx, rh, kiroBin, instance)
-	if err != nil {
-		return kiroRun{}, err
-	}
-	cmd.SysProcAttr = osproc.GroupAttr()
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return kiroRun{}, err
-	}
-	cmd.Stderr = cmd.Stdout
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return kiroRun{}, err
-	}
-	defer stdin.Close()
-	if err := cmd.Start(); err != nil {
-		return kiroRun{}, fmt.Errorf("start: %w", err)
-	}
-	rh.kiro().mu.Lock()
-	stopHelloWait := rh.kiro().hello.watch(ctx, rh, nil)
-	rh.kiro().mu.Unlock()
-	defer stopHelloWait()
-	rh.logger.Printf("kiro runtime: running (pid %d, kiro-cli %s)", cmd.Process.Pid, kiroBin)
-	logged := make(chan struct{})
-	go func() {
-		defer close(logged)
-		logLines(out, func(line string) { rh.logger.Printf("kiro runtime: %s", line) })
-	}()
-	exited := make(chan error, 1)
-	go func() {
-		<-logged
-		err := cmd.Wait()
-		stopHelloWait()
-		exited <- err
-	}()
-	stopChild := func() {
-		stopHelloWait()
-		_ = osproc.StopGroup(cmd.Process.Pid, false)
-		select {
-		case <-exited:
-		case <-time.After(kiroBridgeStopWait):
-			_ = osproc.StopGroup(cmd.Process.Pid, true)
-			<-exited
-		}
-	}
-	for {
-		if builtin, external := rh.kiroPeers(instance); external {
-			rh.logger.Printf("kiro runtime: yielding to external Kiro companion")
-			stopChild()
-			if builtin != nil {
+			return true, func() {
 				builtin.mu.Lock()
 				drop := builtin.drop
 				builtin.mu.Unlock()
@@ -327,23 +177,38 @@ func (rh *RuntimeHost) runKiroBridge(ctx context.Context, kiroBin string, wake <
 					drop()
 				}
 			}
-			return kiroRun{yielded: true, connected: connected()}, nil
-		}
-		select {
-		case err := <-exited:
-			status := "exited"
-			if cmd.ProcessState != nil {
-				status = cmd.ProcessState.String()
-			} else if err != nil {
-				status = err.Error()
-			}
-			return kiroRun{connected: connected(), exit: status}, err
-		case <-wake:
-		case <-ctx.Done():
-			stopChild()
-			return kiroRun{connected: connected()}, ctx.Err()
-		}
+		}),
+		light.WithCompanionHelloHooks(
+			func(instance string) {
+				b.mu.Lock()
+				b.instance = instance
+				b.hello = companionHello{}
+				b.mu.Unlock()
+			},
+			func(instance string) {
+				b.mu.Lock()
+				if b.instance == instance {
+					b.instance = ""
+					b.hello = companionHello{}
+				}
+				b.mu.Unlock()
+			},
+			func(instance string) bool {
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				return b.instance == instance && b.hello.received
+			},
+			func(ctx context.Context) func() {
+				b.mu.Lock()
+				stop := b.hello.watch(ctx, rh, nil)
+				b.mu.Unlock()
+				return stop
+			},
+		),
+		light.WithCompanionLogger(rh.logger.Printf),
 	}
+	opts = append(opts, b.opts...)
+	return light.NewCompanionSupervisor(opts...)
 }
 
 // kiroPeers is the built-in companion's connection (the newest with instance) and whether any other Kiro runtime is

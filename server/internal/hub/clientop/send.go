@@ -1,6 +1,7 @@
 package clientop
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -8,9 +9,11 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/hubttft"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -19,7 +22,7 @@ var reservedSendFields = []string{
 	"creation_id", "incarnation", "caller", "submission", "share_authority", "skill_owner",
 	"owner_subject", "owner_approval_handled", "launcher_note", "todo_creation_id", "share_mode",
 	"share_delegation", "relay_from", "relay_from_machine", "relay_from_runtime",
-	"clear_content_taint", "content_taint", "visitor", "relay_from_session",
+	"clear_content_taint", "content_taint", "visitor", "relay_from_session", "recover_owner_input", "hub_input_at",
 }
 
 // StripReservedSendFields removes internal hub/manager/share metadata fields case-insensitively so
@@ -33,6 +36,41 @@ func StripReservedSendFields(p map[string]any) {
 			}
 		}
 	}
+}
+
+// ValidateSendControls validates optional client-supplied control fields on a hub send request (`steer`,
+// `migrate_auth_mode`), canonicalizing valid values in place and returning (status, code, i18nKey) on failure.
+// Explicit native sign-in migration (`migrate_auth_mode`) is only permitted for owner full-device sends (#36259).
+func ValidateSendControls(p map[string]any, allowMigrate bool) (status int, code, i18nKey string) {
+	if raw, present := p["steer"]; present {
+		if _, ok := raw.(bool); !ok {
+			return http.StatusBadRequest, "invalid_steer", "hub-send.invalid_steer"
+		}
+	}
+	if raw, present := p["migrate_auth_mode"]; present {
+		if raw == nil {
+			delete(p, "migrate_auth_mode")
+			return 0, "", ""
+		}
+		mode, ok := raw.(string)
+		if !ok {
+			return http.StatusBadRequest, "invalid_migrate_auth_mode", "hub-send.invalid_migrate_auth_mode"
+		}
+		trimmed := strings.TrimSpace(mode)
+		if trimmed == "" {
+			delete(p, "migrate_auth_mode")
+			return 0, "", ""
+		}
+		canonical, valid := proto.CanonicalAgyNativeAuthMode(trimmed)
+		if !valid {
+			return http.StatusBadRequest, "invalid_migrate_auth_mode", "hub-send.invalid_migrate_auth_mode"
+		}
+		if !allowMigrate {
+			return http.StatusForbidden, "forbidden", "hub-send.migrate_forbidden"
+		}
+		p["migrate_auth_mode"] = canonical
+	}
+	return 0, "", ""
 }
 
 // KeepableConflictCode reports whether a 409 send refusal should be handed to assistant.keep_undelivered so the
@@ -66,20 +104,24 @@ func KeepLauncher(errBody []byte, msg map[string]any) string {
 	return ""
 }
 
-// ParseBackgroundTasksBlocker decodes background-task blocker metadata from a 409 conversation_busy body.
-func ParseBackgroundTasksBlocker(body []byte) (proto.UndeliveredBlocker, []proto.BlockingBackgroundTask, int) {
-	if len(body) == 0 {
-		return "", nil, 0
+// ParseBusyRefusal decodes a 409 conversation_busy body's structured reason and background-task blocker metadata.
+// Both are empty when the refusal carries no such detail.
+func ParseBusyRefusal(code string, body []byte) (reason assistantwire.BusyReason, blocker proto.UndeliveredBlocker, tasks []proto.BlockingBackgroundTask, count int) {
+	if code != assistantwire.CodeConversationBusy || len(body) == 0 {
+		return "", "", nil, 0
 	}
 	var detail struct {
 		Reason               assistantwire.BusyReason       `json:"reason"`
 		BackgroundTasks      []proto.BlockingBackgroundTask `json:"background_tasks"`
 		BackgroundTasksCount int                            `json:"background_tasks_count"`
 	}
-	if json.Unmarshal(body, &detail) != nil || detail.Reason != assistantwire.BusyReasonBackgroundTasks {
-		return "", nil, 0
+	if json.Unmarshal(body, &detail) != nil {
+		return "", "", nil, 0
 	}
-	return proto.UndeliveredBlockerBackgroundTasks, detail.BackgroundTasks, max(detail.BackgroundTasksCount, len(detail.BackgroundTasks))
+	if detail.Reason == assistantwire.BusyReasonBackgroundTasks {
+		return detail.Reason, proto.UndeliveredBlockerBackgroundTasks, detail.BackgroundTasks, max(detail.BackgroundTasksCount, len(detail.BackgroundTasks))
+	}
+	return detail.Reason, "", nil, 0
 }
 
 // switchSendWait is how long the hub waits for a message carrying out a launcher switch: the node's checks before the
@@ -187,14 +229,42 @@ func ResumesWithoutLauncher(s proto.Session) bool {
 }
 
 // KeepableMessage is the app's message as it came, for keepUndelivered: what a later send runs SendParams on again.
-func KeepableMessage(p map[string]any) map[string]any {
+func KeepableMessage(ctx context.Context, p map[string]any, human bool) map[string]any {
 	out := map[string]any{}
 	for _, k := range []string{"text", "images", "launcher", "model", "effort", "client_msg_id"} {
 		if v, ok := p[k]; ok {
 			out[k] = v
 		}
 	}
+	// Keep the original hub receipt across automatic redelivery.
+	if timing := hubttft.TimingOf(ctx); human && timing != nil {
+		out["hub_input_at"] = timing.Start().UTC()
+	}
+	if raw, ok := p["migrate_auth_mode"].(string); ok {
+		if mode, valid := proto.CanonicalAgyNativeAuthMode(raw); valid {
+			out["migrate_auth_mode"] = mode
+		}
+	}
 	return out
+}
+
+// RecoverOwnerInput attaches the same identity and time to immediate delivery.
+func RecoverOwnerInput(p, asSent map[string]any) {
+	p["recover_owner_input"] = true
+	if at, ok := asSent["hub_input_at"]; ok {
+		p["hub_input_at"] = at
+	}
+}
+
+// InterruptParams replaces caller metadata with the hub's own receipt.
+func InterruptParams(p map[string]any, sid string, received time.Time) {
+	p["session_id"], p["interactive"] = sid, true
+	for k := range p {
+		if strings.EqualFold(k, "hub_input_at") {
+			delete(p, k)
+		}
+	}
+	p["hub_input_at"] = received
 }
 
 // LaterBody is the answer to a message its manager keeps to send later; kept is nil for a retry answered from the
@@ -217,4 +287,31 @@ func HeldBody(err error) (int, []byte) {
 		_ = json.Unmarshal(re.Data, &held)
 	}
 	return LaterBody(held.Undelivered)
+}
+
+// SendOutcome reads a node call's error: what may have reached the terminal.
+func SendOutcome(err error) string {
+	if err == nil {
+		return db.SendStateDelivered
+	}
+	if errors.Is(err, rpc.ErrDropped) {
+		return db.SendStateUnknown
+	}
+	var re *rpc.Error
+	notSent := errors.Is(err, apierr.ErrOffline) || errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten)
+	if errors.As(err, &re) { // the node answered: it marks failures after typing began
+		var d struct {
+			Delivered string `json:"delivered"`
+		}
+		_ = json.Unmarshal(re.Data, &d)
+		if d.Delivered == db.SendStateUnknown || (re.Code == devicewire.CodeDeadline || re.Code == rpc.CodeLimitExceeded) && !notSent && d.Delivered != "none" {
+			return db.SendStateUnknown
+		}
+		return ""
+	}
+	if notSent {
+		return ""
+	}
+	// No answer (the connection closed, the deadline passed): the node had the request and may have typed it.
+	return db.SendStateUnknown
 }

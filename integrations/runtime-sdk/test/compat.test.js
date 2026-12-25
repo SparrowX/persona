@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { envValue, stateDir, prepareStateDir, isAssistantDir } from '../lib/identity.js'
-import { CONTEXT_NAMES, LEGACY_LISTEN_PATH, defaultListenPathMatches, runtimeStorePath, wirePackageName, SNAPSHOT_RE, findContextBlocks, hasContextKind, stripSnapshotBlocks, stripViewErrors } from '../lib/compat.js'
+import { CONTEXT_NAMES, LEGACY_LISTEN_PATH, defaultListenPathMatches, runtimeStorePath, wirePackageName, findContextBlocks, hasContextKind, stripSnapshotBlocks, stripViewErrors } from '../lib/compat.js'
 import { PACKAGES, packageHash, readShipped, verifyPackage, selfPackage } from '../lib/package.js'
 import { upgrade } from '../lib/listen.js'
 import { alwaysAllowed, lastHost } from '../../pi/lib/map.js'
@@ -121,18 +121,17 @@ test('compat pi globals share takeover slots in either direction and preserve fa
 test('compat context only strips bare live snapshots and MCP aliases keep session scope', (t) => {
   for (const scheme of ['persona', 'jarvis']) {
     const snapshot = `<${scheme}-context>private snapshot</${scheme}-context>`
-    assert.equal((snapshot+' hello').replace(SNAPSHOT_RE,''), 'hello')
+    assert.equal(stripSnapshotBlocks(snapshot+' hello'), 'hello')
     assert.equal(cleanUserText(snapshot+' hello'), 'hello')
     const quoted = `<${scheme}-context source="user">keep</${scheme}-context>`
-    assert.equal(quoted.replace(SNAPSHOT_RE,''), quoted)
+    assert.equal(stripSnapshotBlocks(quoted), quoted)
     const quotedWithInner = `<${scheme}-context kind="quote" title="Persona">\n正文含 <${scheme}-context> 标签\n</${scheme}-context>\n\n修`
     assert.equal(stripSnapshotBlocks(snapshot + '\n\n' + quotedWithInner), quotedWithInner)
     // the view feedback after the snapshot is the model's too (#4335)
-    assert.equal((snapshot+'<persona-view-errors>\nThe view v1 failed its check.\n</persona-view-errors>\nhello').replace(SNAPSHOT_RE,''), 'hello')
+    assert.equal(stripSnapshotBlocks(snapshot+'<persona-view-errors>\nThe view v1 failed its check.\n</persona-view-errors>\nhello'), 'hello')
   }
   assert.equal(stripSnapshotBlocks('Explain\n<persona-view-errors>open\nKeep this user prose <persona-view-errors>second</persona-view-errors>'), 'Explain\n<persona-view-errors>open\nKeep this user prose ')
   assert.equal(stripSnapshotBlocks('Explain\n<persona-view-errors>open\nKeep this user prose <PERSONA-VIEW-ERRORS>second</persona-view-errors>'), 'Explain\n<persona-view-errors>open\nKeep this user prose ')
-  assert.equal(('Explain\n<persona-view-errors>open\nKeep this user prose <PERSONA-VIEW-ERRORS>second</persona-view-errors>').replace(SNAPSHOT_RE, ''), 'Explain\n<persona-view-errors>open\nKeep this user prose <PERSONA-VIEW-ERRORS>second</persona-view-errors>')
   assert.equal(stripViewErrors('Explain\n<persona-view-errors>open\nKeep <PERSONA-VIEW-ERRORS bad</persona-view-errors>'), 'Explain\n<persona-view-errors>open\nKeep <PERSONA-VIEW-ERRORS bad</persona-view-errors>')
   assert.equal(stripSnapshotBlocks('<persona-view-errors>bad</persona-view-errors   >\nhello'), 'hello')
   // Quote-aware view-errors scanning (P1-3): quoted ">" and "/>" inside attributes never misclassify tags.

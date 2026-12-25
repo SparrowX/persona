@@ -76,6 +76,10 @@ test('policy and MCP configuration are private per worker and preserve user inst
   assert.deepEqual(firstConfig.instructions, ['existing-policy.md', first.file])
   assert.deepEqual(firstConfig.mcp.persona, route.remoteConfig)
   assert.deepEqual(firstConfig.mcp.unrelated, JSON.parse(f.env.OPENCODE_CONFIG_CONTENT).mcp.unrelated)
+  const own = JSON.parse((await f.store.verify(first, {})).OPENCODE_CONFIG_CONTENT)
+  assert.deepEqual(own.mcp, { unrelated: firstConfig.mcp.unrelated }, 'a conversation with tools of its own inherits none')
+  const servers = { OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { servers: { persona: { type: 'local' }, other: {} } } }) }
+  assert.deepEqual(JSON.parse(policyEnvironment(servers, null, {}).OPENCODE_CONFIG_CONTENT).mcp, { servers: { other: {} } }, 'nor in the 2.x form')
   assert.equal(JSON.stringify(firstConfig).includes(second.file), false)
   assert.equal(await readFile(agents, 'utf8'), 'shared workspace instructions')
   await f.store.remove(first)

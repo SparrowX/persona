@@ -33,6 +33,7 @@ export interface CollabPolicy {
   mode: "linear" | "roundtable" | "review_panel" | "debate" | "pipeline";
   chair_id?: string;
   participant_order?: string[];
+  max_no_evidence_rounds?: number;
 }
 
 export interface CollabGroup {
@@ -69,8 +70,18 @@ export interface CollabRun {
   active_turn?: CollabTurn;
   pending_queue?: string[];
   stop_reason?: string;
+  resolution?: CollabResolution;
   started_at: string;
   updated_at: string;
+}
+
+/** A finished run's result. The proposed fields are the chair's suggestions; only the owner links. */
+export interface CollabResolution {
+  summary: string;
+  linked_todo_ids?: string[];
+  decision_card_ref?: string;
+  proposed_todo_ids?: string[];
+  proposed_card_ref?: string;
 }
 
 export interface CollabAnnotation {
@@ -114,6 +125,12 @@ export interface CollabBudget {
   used_run_tokens: number;
 }
 
+/** Whether the owner may open another round of the roundtable that waits for them, and which limit stands in the way. */
+export interface CollabNextRound {
+  available: boolean;
+  limit?: "max_rounds_reached" | "no_new_evidence" | "timeout_guardrail" | "causal_budget_exhausted" | (string & {});
+}
+
 export interface CollabGroupDetail {
   group: CollabGroup;
   members: CollabMember[];
@@ -121,6 +138,7 @@ export interface CollabGroupDetail {
   runs: CollabRun[];
   messages: CollabMessage[];
   budget?: CollabBudget;
+  next_round?: CollabNextRound;
 }
 
 export interface CollabMemberInput {
@@ -136,7 +154,7 @@ export interface CollabSetting {
   writable: boolean;
 }
 
-const groupPath = (id: string) => `/collab/groups/${enc(id)}`;
+export const groupPath = (id: string) => `/collab/groups/${enc(id)}`;
 
 export const collabSetting = () => api<CollabSetting>("/settings/collab", { dedupe: false });
 
@@ -205,6 +223,17 @@ export const stopCollabRun = (groupId: string, runId: string, reason = "") =>
 /** Requests a chair turn. Sending still needs the owner's permission on the resulting card. */
 export const requestCollabSummary = (groupId: string, runId: string) =>
   api<{ accepted: boolean }>(`${groupPath(groupId)}/runs/${enc(runId)}/summary`, { method: "POST", json: {} });
+
+/** Asks the chair whether another round is worth it. It only suggests, and its turn needs the owner's permission too. */
+export const requestCollabAdvice = (groupId: string, runId: string) =>
+  api<{ accepted: boolean }>(`${groupPath(groupId)}/runs/${enc(runId)}/advice`, { method: "POST", json: {} });
+
+export const startCollabNextRound = (groupId: string, runId: string) =>
+  api<{ run: CollabRun }>(`${groupPath(groupId)}/runs/${enc(runId)}/next-round`, { method: "POST", json: {} });
+
+/** Replaces what a run's result links to. The server refuses a to-do or decision card that does not exist. */
+export const linkCollabResolution = (groupId: string, runId: string, links: { todo_ids: string[]; decision_card_ref: string }) =>
+  api<{ run: CollabRun }>(`${groupPath(groupId)}/runs/${enc(runId)}/links`, { method: "PUT", json: links });
 
 export const takeOverCollabGroup = (groupId: string, reason = "") =>
   api<{ run?: CollabRun }>(`${groupPath(groupId)}/takeover`, { method: "POST", json: { reason } });

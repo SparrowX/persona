@@ -42,10 +42,12 @@ type HubHTTPClient struct {
 type HubHTTPOption func(*HubHTTPClient)
 
 // WithHTTPClient replaces the underlying *http.Client used by HubHTTPClient. A nil client is ignored.
+// The supplied client is shallow-copied and configured with NoRedirectCheck so the caller's client is not mutated
+// and redirects cannot leak the hub Bearer token.
 func WithHTTPClient(client *http.Client) HubHTTPOption {
 	return func(c *HubHTTPClient) {
 		if client != nil {
-			c.client = client
+			c.client = CloneNoRedirectClient(client)
 		}
 	}
 }
@@ -68,7 +70,7 @@ func NewHubHTTPClient(baseURL, token string, opts ...HubHTTPOption) (*HubHTTPCli
 	c := &HubHTTPClient{
 		baseURL: baseURL,
 		token:   token,
-		client:  &http.Client{Timeout: hubHTTPDefaultTimeout},
+		client:  NewSafeHTTPClient(hubHTTPDefaultTimeout),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -229,12 +231,12 @@ func (c *HubHTTPClient) doJSONHeaders(ctx context.Context, method, path string, 
 	if out == nil {
 		return headers, nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, hubHTTPMaxSuccessBody+1))
+	raw, err := ReadBounded(resp.Body, hubHTTPMaxSuccessBody)
 	if err != nil {
+		if errors.Is(err, ErrResponseTooLarge) {
+			return nil, fmt.Errorf("ext: hub HTTP %s %s response exceeds %d bytes", method, path, hubHTTPMaxSuccessBody)
+		}
 		return nil, err
-	}
-	if len(raw) > hubHTTPMaxSuccessBody {
-		return nil, fmt.Errorf("ext: hub HTTP %s %s response exceeds %d bytes", method, path, hubHTTPMaxSuccessBody)
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, fmt.Errorf("ext: hub HTTP %s %s returned empty body", method, path)

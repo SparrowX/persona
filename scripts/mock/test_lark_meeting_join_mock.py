@@ -105,7 +105,7 @@ class LarkMeetingJoinMockTests(Hub, unittest.TestCase):
         self.assertNotIn("recording_id", out)
         self.assertRegex(out["message"], "[\u4e00-\u9fff]")
         for reason, retryable, action in (("no_permission", True, "enable_permissions"), ("meeting_not_found", False, "none"),
-                                          ("not_started_timeout", False, "none")):
+                                          ("not_started_timeout", False, "none"), ("ai_summary_off", True, "none")):
             self.mode("reason=" + reason)
             out = self.call("POST", "/api/v1/meetings/lark/join", {"meeting_no": "123456789"})[1]
             self.assertEqual((out["retryable"], out["action"]), (retryable, action), reason)

@@ -119,3 +119,17 @@ func TestBuildManifestPersonaScreenHelper(t *testing.T) {
 		t.Fatalf("HelperFile(persona-screen, windows-amd64) = %+v, %v", f, ok)
 	}
 }
+
+func TestBuildManifestSandboxInit(t *testing.T) {
+	dir := t.TempDir()
+	writeGz(t, filepath.Join(dir, "personad-linux-amd64.gz"), []byte("personad"))
+	writeGz(t, filepath.Join(dir, "persona-sandbox-init-linux-amd64.gz"), []byte("sandbox init"))
+	m, err := BuildManifest(dir, Manifest{Version: "v1", Build: 202612200000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, ok := m.HelperFile("persona-sandbox-init", "linux-amd64")
+	if !ok || f.Name != "persona-sandbox-init-linux-amd64.gz" || f.BinarySHA256 == "" {
+		t.Fatalf("missing Linux init helper: %+v", f)
+	}
+}

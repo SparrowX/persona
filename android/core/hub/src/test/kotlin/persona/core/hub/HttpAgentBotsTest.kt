@@ -1,0 +1,87 @@
+package persona.core.hub
+
+import java.net.InetAddress
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import persona.core.contracts.Endpoint
+import persona.core.contracts.api.AgentBot
+
+class HttpAgentBotsTest {
+    private val loopback = InetAddress.getLoopbackAddress().hostAddress!!
+
+    private fun startHub(requests: Channel<RecordedRequest>, answer: () -> MockResponse): MockWebServer = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path!!.substringBefore('?')) {
+                "/api/v1/health" -> MockResponse().setBody("""{"ok":true,"hub_id":"test-hub"}""")
+                "/api/v1/ws" -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send("""{"type":"hello","hub_id":"test-hub","features":[]}""")
+                    }
+                })
+                "/api/v1/agents/sessions" -> { requests.trySend(request); answer() }
+                else -> MockResponse().setBody("{}")
+            }
+        }
+        start(InetAddress.getLoopbackAddress(), 0)
+    }
+
+    private fun connectionFor(server: MockWebServer) = OkHttpHubConnection(
+        HubConnectionConfig("test-hub", null, "bots-token",
+            listOf(Endpoint(server.url("/").newBuilder().host(loopback).build().toString().trimEnd('/'), "name")), "test-device"),
+        HubNetwork("online"),
+    )
+
+    private fun read(answer: () -> MockResponse, isCurrent: () -> Boolean = { true }, check: (Result<List<AgentBot>>, Channel<RecordedRequest>) -> Unit) =
+        runBlocking {
+            val requests = Channel<RecordedRequest>(Channel.UNLIMITED)
+            startHub(requests, answer).use { server ->
+                connectionFor(server).use { connection ->
+                    withTimeout(5_000) { connection.currentHello.first { it != null } }
+                    check(runCatching { withTimeout(5_000) { HttpAgentBots(connection, isCurrent).read() } }, requests)
+                }
+            }
+        }
+
+    @Test fun readsTheBotsWithThePairingsCredentialAndNamesNoAssistant() = read({
+        MockResponse().setBody("""{"sessions":[{"id":"lark:one","title":"Somebody"},
+            {"id":"bot_a:endpoint","title":"Research bot","rankTimeMs":5,"bot":{"machineId":"studio","sessionId":"chat"}}]}""")
+    }) { result, requests ->
+        assertEquals(listOf(AgentBot(id = "bot_a:endpoint", name = "Research bot", machineId = "studio", sessionId = "chat", activeAtMs = 5)),
+            result.getOrThrow())
+        val request = requests.tryReceive().getOrThrow()
+        assertEquals("GET", request.method)
+        assertEquals("/api/v1/agents/sessions", request.path)
+        assertEquals("Bearer bots-token", request.getHeader("Authorization"))
+        assertNull(request.getHeader("X-Persona-Manager"))
+    }
+
+    @Test fun aHubWithoutTheListHasNoBots() {
+        for (status in listOf(404, 405)) read({ MockResponse().setResponseCode(status).setBody("""{"error":"no route"}""") }) { result, _ ->
+            assertEquals(emptyList<AgentBot>(), result.getOrThrow())
+        }
+    }
+
+    @Test fun aFailureIsNoEmptyList() {
+        for (answer in listOf(MockResponse().setResponseCode(502).setBody("""{"error":"away"}"""), MockResponse().setBody("not json")))
+            read({ answer }) { result, _ -> assertTrue(result.isFailure) }
+    }
+
+    @Test fun anAnswerOfAnEndedPairingIsDropped() = read({ MockResponse().setBody("""{"sessions":[]}""") }, isCurrent = { false }) { result, requests ->
+        assertTrue(result.exceptionOrNull() is CancellationException)
+        assertTrue(requests.tryReceive().isFailure)
+    }
+}

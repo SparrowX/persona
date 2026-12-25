@@ -181,16 +181,22 @@ async function writeBounded(db: IDBDatabase, draft: ImageDraft) {
 // A transaction may be in flight before it can publish a presence marker. Account cleanup also fences those writes.
 const writtenOwners = new Set<string>();
 
-export async function writeImageDraft(key: string, attachments: Attachment[], current: () => boolean) {
+export async function writeImageDraft(key: string, attachments: Attachment[], current: () => boolean): Promise<boolean | void> {
   const owner = imageDraftOwner();
-  if (!owner) return;
-  if (!attachments.length) return removeDraft(owner, key, current);
+  if (!owner) return false;
+  if (!attachments.length) {
+    await removeDraft(owner, key, current);
+    return true;
+  }
   let openFailed = false;
   try {
     const images = await Promise.all(attachments.map(serialize));
     if (!current()) return;
     const bytes = images.reduce((sum, image) => sum + approximateBytes(image), 0);
-    if (bytes > MAX_BYTES) return removeDraft(owner, key, current);
+    if (bytes > MAX_BYTES) {
+      await removeDraft(owner, key, current);
+      return false; // too large for disk: the live copy is the only copy until the owner removes it
+    }
     let db: IDBDatabase;
     try {
       db = await database();
@@ -202,17 +208,19 @@ export async function writeImageDraft(key: string, attachments: Attachment[], cu
     writtenOwners.add(owner);
     await writeBounded(db, { owner, draftKey: key, updatedAt: Date.now(), bytes, images });
     if (current()) localStorage.setItem(imageDraftMarker(key), owner);
+    return true;
   } catch {
     // A quota error, blocked database, or an unavailable source leaves the live copy intact.
     // Forget an older disk snapshot so it cannot reappear after the failed update.
     if (!current()) return;
     forget(key, owner);
-    if (openFailed) return;
+    if (openFailed) return false;
     try {
       await removeDraft(owner, key, current);
     } catch {
       // The marker is already cleared; ignore follow-up cleanup errors when the DB is unavailable.
     }
+    return false;
   }
 }
 

@@ -250,11 +250,12 @@ func (c *Component) pickChangedPinned(ctx context.Context, sid string, pick Mode
 // /api/v1/model-config/direction-pins for another model stays.
 func (c *Component) pickDroppedUnpin(ctx context.Context, sid string, dropped ModelPick, had bool) {
 	if c.isDirectionLead(ctx, sid) {
-		pin, ok := c.DirectionModelPin(ctx, sid)
-		if !had || !ok || pin.Provider != LauncherProvider(dropped.Launcher) || pin.Model != dropped.Model || pin.Effort != dropped.Effort {
+		if !had {
 			return
 		}
-		if _, err := c.writeDirectionPin(ctx, sid, nil); err != nil {
+		if _, err := c.deleteDirectionPinIf(ctx, sid, func(pin assistantwire.ModelDirectionPin) bool {
+			return pin.Provider == LauncherProvider(dropped.Launcher) && pin.Model == dropped.Model && pin.Effort == dropped.Effort
+		}); err != nil {
 			c.host.Logf("unpin %s with its pick: %v", textfmt.Short(sid), err)
 		}
 		return

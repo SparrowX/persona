@@ -2,14 +2,14 @@
   "manifest_version": 1,
   "id": "whatsapp",
   "name": "WhatsApp",
-  "version": "0.1.2",
+  "version": "0.2.1",
   "icon": "assets/icon.png",
-  "description": "用你自己的 WhatsApp 账号（多设备协议，纯 Go 实现，支持 HTTPS_PROXY / ALL_PROXY）：支持二维码扫码和手机号 8 位配对码登录，默认静默在线、本地实时索引与全文检索、按需向主设备回填历史、收件箱（私聊未读、群 @我 / 回复我，支持收件箱直接回复）、知识库归档、App 内会话页和助手工具。发消息、回复、表态和标为已读都先在手机上确认。登录设备状态与密钥加密存在 hub 的数据库里，不以明文落盘在扩展目录。",
+  "description": "用你自己的 WhatsApp 账号（多设备协议，纯 Go 实现，支持 HTTPS_PROXY / ALL_PROXY）：支持二维码扫码和手机号 8 位配对码登录，默认静默在线、本地实时索引与全文检索、按需向主设备回填历史、收件箱（私聊未读、群 @我 / 回复我，支持收件箱直接回复）、知识库归档、App 内会话页、助手工具以及可选的 /agent 模式（在任意会话里发 /agent 或 @自己 交给助手，支持短命令分流、模型别名、自动降级重试与受信任发送人规则，以本人身份引用回复并附带 AI 代答标识）。发消息、回复、表态和标为已读都先在手机上确认。登录设备状态与密钥加密存在 hub 的数据库里，不以明文落盘在扩展目录。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/whatsapp/README.md",
   "tags": ["聊天", "收件箱", "知识库", "WhatsApp"],
   "engines": {
-    "persona": ">=202611041602",
+    "persona": ">=202612150000",
     "plugin_protocol": 1
   },
   "runtime": {
@@ -20,11 +20,13 @@
       "darwin-amd64": "bin/whatsapp-darwin-amd64"
     }
   },
+  "settings_check": true,
   "contributes": {
     "connectors": [
       {
         "id": "whatsapp",
         "name": "WhatsApp",
+        "sends_as_user": true,
         "capabilities": [
           "status",
           "tools",
@@ -67,26 +69,547 @@
       "triage_rules": {
         "type": "string",
         "title": "分拣规则",
+        "section": "inbox",
         "maxLength": 4000,
         "description": "WhatsApp 的条目按什么分「需要你 / 知悉即可 / 噪音」，用你自己的话写；填了就只用它（只管 WhatsApp）。一般不在这里改：和助手说（比如「WhatsApp 里陌生人的私聊都算噪音」），它来改。写 \\n 换行；空着时私聊和 @你 都算「需要你」"
       },
       "quiet_presence": {
         "type": "boolean",
         "title": "静默在线状态",
+        "section": "connection",
         "default": true,
         "description": "默认开启。连上 WhatsApp 后保持离线状态（unavailable），避免联系人看到账号 24 小时在线。"
       },
       "max_storage_mb": {
         "type": "integer",
         "title": "本地消息索引上限（MB）",
+        "section": "advanced",
         "minimum": 16,
         "maximum": 1024,
         "default": 128,
         "description": "本地 SQLite 消息索引库的空间上限；超出后自动按时间清理最旧消息缓存，不影响登录状态和已归档到知识库的内容。"
+      },
+      "agent": {
+        "type": "boolean",
+        "title": "WhatsApp 里的 Agent",
+        "section": "channel",
+        "default": false,
+        "description": "默认关闭。开启后，在任意 WhatsApp 会话（含「给自己发消息」）用下方开启的方式交给助手处理，并以你的身份引用回复"
+      },
+      "agent_trigger_prefix": {
+        "type": "boolean",
+        "title": "触发方式：触发前缀",
+        "section": "channel",
+        "default": true,
+        "description": "本人发的聊天消息以配置的触发前缀（主前缀或附加触发前缀）开头时触发"
+      },
+      "agent_trigger_self_mention": {
+        "type": "boolean",
+        "title": "触发方式：@自己",
+        "section": "channel",
+        "default": true,
+        "description": "本人发的群消息里用 WhatsApp 结构化 @ 自己时触发；去掉自我 @ 后的文字交给助手，也可以只发 @自己（纯文本 @名字 不算）"
+      },
+      "agent_prefix": {
+        "type": "string",
+        "title": "触发前缀",
+        "section": "channel",
+        "default": "/agent",
+        "minLength": 2,
+        "maxLength": 100,
+        "pattern": "^[^@＠\\s]\\S+$",
+        "description": "触发 Agent 的主前缀，不要求以 / 开头（如 /agent、>>、!a）；默认 /agent。至少 2 个字符、不含空白、不以 @ 开头，不能使用 /stop、/停止 或 /停，也不能与回复后缀或其他触发前缀冲突。以字母或数字结尾的前缀后须接空白、冒号或结尾，以符号结尾的可直接接正文（如 >>帮我看看）；前缀后可不写要求，让助手看上下文和引用"
+      },
+      "agent_prefix_aliases": {
+        "type": "array",
+        "title": "附加触发前缀",
+        "section": "channel",
+        "default": [],
+        "items": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "pattern": "^[^@＠\\s]\\S+$"
+        },
+        "maxItems": 20,
+        "uniqueItems": true,
+        "description": "与「触发前缀」等价的其他触发前缀，每行一个（如 >>），走相同的默认启动器和默认路由。留空时行为不变；填入 >> 后，/agent 和 >> 可同时生效。每个前缀须至少 2 个字符、不含空白、不以 @ 开头，不能与 /stop 类命令、回复后缀或其他触发前缀冲突"
+      },
+      "agent_routes_list_prefix": {
+        "type": "string",
+        "title": "路由清单查询命令",
+        "section": "channel",
+        "default": "",
+        "maxLength": 100,
+        "pattern": "^(|[^@＠\\s]\\S+)$",
+        "description": "可选的只读查询命令前缀（默认留空关闭，不占用任何斜杠命令）。配置后（例如 /rt），仅本人发送该精确无参命令时，会在 WhatsApp 本地直接回复当前生效的路由入口、模型别名、重试次数与降级链，不启动任何模型会话"
+      },
+      "agent_prefix_routes": {
+        "type": "array",
+        "title": "短命令前缀分流",
+        "section": "channel",
+        "default": [],
+        "maxItems": 32,
+        "description": "逐条配置前缀分流规则，留空则完全沿用上面的默认触发前缀与启动器。模型与思考强度仅用于「独立助手对话」或「直接会话」；宿主与工作目录仅用于「直接会话」",
+        "items": {
+          "type": "object",
+          "required": [
+            "prefix",
+            "target"
+          ],
+          "properties": {
+            "prefix": {
+              "type": "string",
+              "title": "前缀",
+              "minLength": 2,
+              "maxLength": 100,
+              "description": "触发分流的短命令（如 /ai、>>），至少 2 个字符、不含空白或分隔符（=、:、,）、不以 @ 开头，不能与 /stop 类命令、回复后缀或其他前缀冲突"
+            },
+            "target": {
+              "type": "string",
+              "title": "目标",
+              "oneOf": [
+                {
+                  "const": "main",
+                  "title": "主对话"
+                },
+                {
+                  "const": "conversation",
+                  "title": "独立助手对话"
+                },
+                {
+                  "const": "session",
+                  "title": "直接会话"
+                }
+              ],
+              "description": "主对话：发到当前主对话；独立助手对话：按此规则单独开助手对话；直接会话：在指定电脑直接开会话"
+            },
+            "launcher": {
+              "type": "string",
+              "format": "launcher",
+              "title": "启动器",
+              "description": "留空则使用默认启动器"
+            },
+            "model": {
+              "type": "string",
+              "format": "model",
+              "x-launcher-field": "launcher",
+              "x-machine-field": "machine",
+              "title": "模型",
+              "description": "仅用于独立助手对话或直接会话；留空则使用启动器默认模型"
+            },
+            "effort": {
+              "type": "string",
+              "format": "effort",
+              "x-model-field": "model",
+              "title": "思考强度",
+              "description": "仅用于独立助手对话或直接会话；留空则使用模型默认思考强度"
+            },
+            "machine": {
+              "type": "string",
+              "format": "machine",
+              "title": "电脑",
+              "description": "留空则使用 /agent 默认电脑"
+            },
+            "permission_mode": {
+              "type": "string",
+              "title": "执行权限",
+              "oneOf": [
+                {
+                  "const": "default",
+                  "title": "默认确认"
+                },
+                {
+                  "const": "bypassPermissions",
+                  "title": "Bypass（普通执行无需确认）"
+                }
+              ],
+              "description": "留空则沿用 /agent 执行权限设置"
+            },
+            "host": {
+              "type": "string",
+              "title": "宿主",
+              "maxLength": 100,
+              "description": "仅用于直接会话（例如桌面端宿主名称）"
+            },
+            "dir": {
+              "type": "string",
+              "title": "工作目录",
+              "maxLength": 500,
+              "description": "仅用于直接会话，留空则使用默认工作目录"
+            },
+            "promote": {
+              "type": "boolean",
+              "title": "主动提升到未读列表",
+              "description": "仅用于独立助手对话或直接会话：开启后，由该前缀启动或续聊的会话会尝试在 Persona 中提升回未读列表；默认关闭"
+            },
+            "fallbacks": {
+              "type": "string",
+              "title": "自动降级候选",
+              "maxLength": 2048,
+              "description": "可选降级候选链（最多 8 个），用分号 ; 或换行分隔；每项写 key=value 规则（如 launcher=backup,model=fast,effort=high; target=session,launcher=desktop,host=desktop），省略 target 时默认为 conversation。留空时沿用严格失败行为，不自动降级"
+            },
+            "retry_max_attempts": {
+              "type": "integer",
+              "title": "失败退避重试次数",
+              "minimum": 0,
+              "maximum": 5,
+              "description": "遇到限流、过载、5xx 等可重试错误时，单个候选在首次失败后额外退避重试的次数（0–5；默认 0 不重试）"
+            },
+            "retry_base_ms": {
+              "type": "integer",
+              "title": "退避初始间隔（毫秒）",
+              "minimum": 100,
+              "maximum": 30000,
+              "description": "启用退避重试时的首次等待毫秒数（100–30000；留空默认 1000）"
+            },
+            "retry_max_ms": {
+              "type": "integer",
+              "title": "退避最大间隔（毫秒）",
+              "minimum": 100,
+              "maximum": 60000,
+              "description": "指数退避的等待上限毫秒数（100–60000；留空默认 5000，且须不小于初始间隔）"
+            },
+            "cooldown_seconds": {
+              "type": "integer",
+              "title": "不可用冷却时长（秒）",
+              "minimum": 0,
+              "maximum": 86400,
+              "description": "配置了自动降级候选时，候选因启动器缺失、模型不可用或配额触顶失败后在内存中跳过优先尝试的秒数（0–86400；留空默认 600，填 0 关闭冷却）"
+            }
+          }
+        }
+      },
+      "agent_model_aliases": {
+        "type": "array",
+        "title": "模型别名短命令",
+        "section": "channel",
+        "default": [],
+        "maxItems": 32,
+        "description": "逐条配置模型别名映射（每个别名在独立助手对话里运行，不进入主对话，复用 /agent 的引用回复与尾注通道）。默认为空，可按需自定义模型别名",
+        "items": {
+          "type": "object",
+          "required": [
+            "prefix"
+          ],
+          "properties": {
+            "prefix": {
+              "type": "string",
+              "title": "前缀",
+              "minLength": 2,
+              "maxLength": 100,
+              "description": "触发该别名的短命令（如 /fast、>>），至少 2 个字符、不含空白或分隔符（=、:、,）、不以 @ 开头，不能与 /stop 类命令、回复后缀或其他前缀冲突"
+            },
+            "launcher": {
+              "type": "string",
+              "format": "launcher",
+              "title": "启动器",
+              "description": "运行这个别名的启动器"
+            },
+            "model": {
+              "type": "string",
+              "format": "model",
+              "x-launcher-field": "launcher",
+              "x-machine-field": "machine",
+              "title": "模型",
+              "description": "留空则使用所选启动器的默认模型"
+            },
+            "effort": {
+              "type": "string",
+              "format": "effort",
+              "x-model-field": "model",
+              "title": "思考强度",
+              "description": "留空则使用模型默认思考强度"
+            },
+            "machine": {
+              "type": "string",
+              "format": "machine",
+              "title": "电脑",
+              "description": "留空则使用 /agent 默认电脑"
+            },
+            "permission_mode": {
+              "type": "string",
+              "title": "执行权限",
+              "oneOf": [
+                {
+                  "const": "default",
+                  "title": "默认确认"
+                },
+                {
+                  "const": "bypassPermissions",
+                  "title": "Bypass（普通执行无需确认）"
+                }
+              ],
+              "description": "留空则沿用 /agent 执行权限设置"
+            },
+            "promote": {
+              "type": "boolean",
+              "title": "主动提升到未读列表",
+              "description": "开启后，由该别名启动或续聊的对话会尝试在 Persona 中提升回未读列表；默认关闭"
+            },
+            "fallbacks": {
+              "type": "string",
+              "title": "自动降级候选",
+              "maxLength": 2048,
+              "description": "可选降级候选链（最多 8 个，仅限独立助手对话，不允许 host/dir），用分号 ; 或换行分隔；每项写 key=value 规则（如 launcher=backup,model=fast,effort=high）。留空时沿用严格失败行为，不自动降级"
+            },
+            "retry_max_attempts": {
+              "type": "integer",
+              "title": "失败退避重试次数",
+              "minimum": 0,
+              "maximum": 5,
+              "description": "遇到限流、过载、5xx 等可重试错误时，单个候选在首次失败后额外退避重试的次数（0–5；默认 0 不重试）"
+            },
+            "retry_base_ms": {
+              "type": "integer",
+              "title": "退避初始间隔（毫秒）",
+              "minimum": 100,
+              "maximum": 30000,
+              "description": "启用退避重试时的首次等待毫秒数（100–30000；留空默认 1000）"
+            },
+            "retry_max_ms": {
+              "type": "integer",
+              "title": "退避最大间隔（毫秒）",
+              "minimum": 100,
+              "maximum": 60000,
+              "description": "指数退避的等待上限毫秒数（100–60000；留空默认 5000，且须不小于初始间隔）"
+            },
+            "cooldown_seconds": {
+              "type": "integer",
+              "title": "不可用冷却时长（秒）",
+              "minimum": 0,
+              "maximum": 86400,
+              "description": "配置了自动降级候选时，候选因启动器缺失、模型不可用或配额触顶失败后在内存中跳过优先尝试的秒数（0–86400；留空默认 600，填 0 关闭冷却）"
+            }
+          }
+        }
+      },
+      "agent_trusted_rules": {
+        "type": "array",
+        "title": "受信任发送人规则",
+        "section": "channel",
+        "default": [],
+        "maxItems": 64,
+        "description": "按条配置可触发完整 Agent 的受信任发送人规则：可指定生效范围（指定会话、所有私聊、所有群聊或所有地方）、允许的触发前缀（留空默认仅 /agent；支持逗号、分号、空格或换行分隔）、是否允许仅结构化 @我 触发（默认关闭），以及是否要求触发前缀必须同时结构化 @我 才生效。同一人的手机号 JID、E.164 手机号与 LID 自动双向等价识别。注意：这会授予与本人 /agent 相同的完整助手能力，请只授权完全信任的人。默认空列表",
+        "items": {
+          "type": "object",
+          "required": [
+            "sender_id",
+            "scope"
+          ],
+          "properties": {
+            "sender_id": {
+              "type": "string",
+              "title": "发送人标识",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[+A-Za-z0-9_.:@-]+$",
+              "description": "对方的 WhatsApp JID（如 12025550101@s.whatsapp.net 或 11110001@lid）或 E.164 手机号（如 +12025550101）；不支持显示名、空白或通配符"
+            },
+            "scope": {
+              "type": "string",
+              "title": "生效范围",
+              "oneOf": [
+                {
+                  "const": "chat",
+                  "title": "指定会话"
+                },
+                {
+                  "const": "dm",
+                  "title": "所有私聊"
+                },
+                {
+                  "const": "group",
+                  "title": "所有群聊"
+                },
+                {
+                  "const": "all",
+                  "title": "所有地方（私聊和群聊）"
+                }
+              ],
+              "description": "指定会话：仅在下方「指定会话 ID」填写的单个群或私聊生效；所有私聊：在该发送人与你的任意私聊生效；所有群聊：在该发送人所在的任意群聊生效；所有地方：私聊与群聊全部生效"
+            },
+            "chat_id": {
+              "type": "string",
+              "title": "指定会话 ID",
+              "maxLength": 200,
+              "pattern": "^(|[+A-Za-z0-9_.:@-]+)$",
+              "description": "仅「生效范围」选「指定会话」时必填，填写 WhatsApp 会话 JID（如 120363000000001@g.us 或 12025550101@s.whatsapp.net）；选其他范围时留空"
+            },
+            "prefixes": {
+              "type": "string",
+              "title": "允许的触发前缀",
+              "maxLength": 500,
+              "description": "可选，留空默认仅允许 /agent。可填写一个或多个前缀，用逗号、分号、空格或换行分隔（如 /agent, >>）。每个前缀须至少 2 个字符、不含空白、不以 @ 开头，不能使用 /stop 类保留命令或与回复后缀冲突"
+            },
+            "allow_mention": {
+              "type": "boolean",
+              "title": "允许 @我 触发",
+              "description": "默认关闭：开启后，对方仅用 WhatsApp 结构化 @我 提及登录账号本人时也会触发（受全局「触发方式：@自己」开关控制）。与「要求同时 @我」互斥，不可同时开启"
+            },
+            "require_mention": {
+              "type": "boolean",
+              "title": "要求同时 @我",
+              "description": "默认关闭：开启后，对方使用允许的触发前缀时还必须同时结构化 @我 才触发（例如「@我 /agent 任务」）；仅发 /agent 或仅 @我 均不触发。与「允许 @我 触发」互斥，不可同时开启"
+            }
+          }
+        }
+      },
+      "agent_launcher": {
+        "type": "string",
+        "format": "launcher",
+        "title": "/agent 用的启动器",
+        "section": "channel",
+        "description": "空着用助手的"
+      },
+      "agent_machine": {
+        "type": "string",
+        "format": "machine",
+        "title": "/agent 在哪台电脑上跑",
+        "section": "channel",
+        "description": "空着用助手那台"
+      },
+      "agent_launchers": {
+        "type": "array",
+        "title": "可以在 /agent 里点名的启动器",
+        "section": "advanced",
+        "default": [],
+        "items": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "uniqueItems": true,
+        "maxItems": 50,
+        "description": "填启动器的名字（和「/agent 用的启动器」里列出的一样）。之后在请求开头写上它，这一条就用它跑，比如「/agent <启动器> 看看这个报错」；不写还用上面选的。空着就不能点名"
+      },
+      "agent_machines": {
+        "type": "array",
+        "title": "可以在 /agent 里点名的电脑",
+        "section": "advanced",
+        "default": [],
+        "items": {
+          "type": "string",
+          "format": "machine"
+        },
+        "uniqueItems": true,
+        "description": "打开的电脑可以在请求开头点名（写它在 hub 机器列表里的标识），这一条就在那台电脑上跑，比如「/agent <电脑> <启动器> 看看这个报错」，电脑和启动器谁先谁后都行；不写还用上面选的。都不开就不能点名"
+      },
+      "agent_permission_mode": {
+        "type": "string",
+        "title": "/agent 执行权限",
+        "section": "channel",
+        "oneOf": [
+          {
+            "const": "",
+            "title": "保持默认或会话现值"
+          },
+          {
+            "const": "default",
+            "title": "默认确认"
+          },
+          {
+            "const": "bypassPermissions",
+            "title": "Bypass（普通执行无需确认）"
+          }
+        ],
+        "default": "",
+        "description": "只影响 /agent 新建和续用的会话；Bypass 不取消对外发消息等操作的独立确认。空着时，新会话使用默认权限，续聊保留原权限"
+      },
+      "agent_live_progress": {
+        "type": "string",
+        "title": "/agent 实时进度",
+        "section": "channel",
+        "oneOf": [
+          {
+            "const": "off",
+            "title": "关闭"
+          },
+          {
+            "const": "direct",
+            "title": "仅私聊"
+          },
+          {
+            "const": "all",
+            "title": "私聊和群聊"
+          }
+        ],
+        "default": "off",
+        "description": "处理 /agent 时，通过编辑同一条进度消息展示固定阶段进度；最终答复会原地覆盖这条消息（超出 WhatsApp 编辑时限时改为新引用回复）。只显示固定阶段状态，不显示命令参数、文件路径或工具结果"
+      },
+      "agent_continue": {
+        "type": "string",
+        "title": "新的 /agent 接着哪段对话",
+        "section": "channel",
+        "oneOf": [
+          {
+            "const": "quote",
+            "title": "仅引用续聊"
+          },
+          {
+            "const": "chat",
+            "title": "同一聊天"
+          },
+          {
+            "const": "never",
+            "title": "每次新开"
+          }
+        ],
+        "default": "chat",
+        "description": "仅引用续聊：引用之前的 /agent 或它的回答再发时接着那段对话，其余新开。同一聊天：另外同一个聊天里在下面时间内都接着最近那段对话。每次新开：都不接。3 天前的不再接"
+      },
+      "agent_continue_hours": {
+        "type": "integer",
+        "title": "「同一聊天」接着多久",
+        "section": "channel",
+        "minimum": 1,
+        "maximum": 72,
+        "default": 4,
+        "description": "选了「同一聊天」时，距上一条 /agent 多少小时内接着那段对话（1–72）"
+      },
+      "agent_continue_gate": {
+        "type": "boolean",
+        "title": "闲置或过大的对话不再接着（实验性）",
+        "section": "advanced",
+        "default": false,
+        "description": "默认关闭。打开后，本该接着的对话如果闲置超过下面的小时数、或上下文超过下面的 token 数，就新开一段，原聊天近期消息仍作为上下文带上"
+      },
+      "agent_continue_idle_hours": {
+        "type": "integer",
+        "title": "（实验性）闲置多久后不再接着",
+        "section": "advanced",
+        "minimum": 1,
+        "maximum": 72,
+        "default": 12,
+        "description": "打开上面的实验开关才生效。那段对话超过这么多小时没动静就新开一段（1–72；72 等于不限）"
+      },
+      "agent_continue_max_tokens": {
+        "type": "integer",
+        "title": "（实验性）上下文多大后不再接着",
+        "section": "advanced",
+        "minimum": 10000,
+        "maximum": 10000000,
+        "default": 150000,
+        "description": "打开上面的实验开关才生效。那段对话的上下文超过这么多 token（或超过模型窗口的 40%）就新开一段"
+      },
+      "agent_reply_suffix": {
+        "type": "string",
+        "title": "/agent 回复的后缀",
+        "section": "channel",
+        "default": "🤖 AI 代答，仅供参考",
+        "maxLength": 500,
+        "description": "加在每条 /agent 回复的末尾（隔一个空行），说明是 AI 代答、仅供参考。写 \\n 换行；只填一个空格就不加后缀，清空恢复默认"
       }
     }
   },
   "permissions": {
+    "hub": [
+      "agents.control",
+      "agents.permission_mode",
+      "agents.read",
+      "assistant.ask",
+      "kb.read",
+      "todos.read"
+    ],
     "network": [
       "web.whatsapp.com",
       "*.whatsapp.net",

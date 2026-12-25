@@ -142,14 +142,14 @@ func TestHerdrUnusedCleanupPreviewCanBeSurrenderedByItsDevice(t *testing.T) {
 	if err != nil || result["state"] != "present" || result["can_revoke_preview"] != nil || result["revoked_preview_token"] != nil {
 		t.Fatalf("old hub token gained revocation capability: %v %v", result, err)
 	}
+	now := time.Now()
+	w.n.workspaceState.SetDeletePreviewClock(func() time.Time { return now })
 	result, err = request(t, w.n, "worktree.delete", preview)
 	if err != nil {
 		t.Fatal(err)
 	}
 	expired := str(result["preview_token"])
-	composerDeletions.Lock()
-	composerDeletions.previews[expired].created = time.Now().Add(-25 * time.Hour)
-	composerDeletions.Unlock()
+	now = now.Add(25 * time.Hour)
 	revoke["preview_token"] = expired
 	if result, err := request(t, w.n, "worktree.delete", revoke); err == nil {
 		t.Fatalf("expired token accepted: %v", result)

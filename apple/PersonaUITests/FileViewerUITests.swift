@@ -30,9 +30,9 @@ final class FileViewerUITests: XCTestCase {
     /// The link in the text that opens `path` in the file viewer. In a chat on the iPhone every code span is a link too,
     /// one a tap copies (#2984, `CodeCopyMarkdown`): `app.links[path]` finds either. A link in a Text carries its URL
     /// as its identifier, so the scheme tells them apart: `persona-path:` opens the file (`PathLinkURL`),
-    /// `persona-copy:` copies the code (`CodeCopyURL`).
+    /// `persona-copy:` copies the code (`CodeCopyURL`). It reads as the file's name (#40074).
     @MainActor private func fileLink(_ app: XCUIApplication, _ path: String) -> XCUIElement {
-        app.links.matching(NSPredicate(format: "label == %@ AND identifier BEGINSWITH %@", path, "persona-path:")).firstMatch
+        app.links.matching(NSPredicate(format: "label ENDSWITH %@ AND identifier BEGINSWITH %@", (path as NSString).lastPathComponent, "persona-path:" + path)).firstMatch
     }
 
     @MainActor private func copyLink(_ app: XCUIApplication, _ path: String) -> XCUIElement {
@@ -56,6 +56,17 @@ final class FileViewerUITests: XCTestCase {
         }
         shot(app, "links")
 
+        // The link says the file's name; a long press says where it is (#40074).
+        fileLink(app, "server/handlers.go").press(forDuration: 0.8)
+        let whole = app.descendants(matching: .any)["link-press-address"].firstMatch
+        XCTAssertTrue(whole.waitForExistence(timeout: 5), "no path over the chat:\n\(app.debugDescription)")
+        XCTAssertEqual(whole.label, "server/handlers.go")
+        XCTAssertTrue(app.buttons["link-press-open"].exists && app.buttons["link-press-copy-path"].exists)
+        XCTAssertFalse(app.buttons["link-press-safari"].exists || app.buttons["link-press-share"].exists, "a file offered to Safari")
+        shot(app, "path")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        XCTAssertTrue(whole.waitForNonExistence(timeout: 5), "the path's layer did not close")
+
         fileLink(app, "server/handlers.go").tap()
         XCTAssertTrue(app.descendants(matching: .any)["file-code"].waitForExistence(timeout: 15), "the code view did not open")
         XCTAssertTrue(app.staticTexts["package server"].waitForExistence(timeout: 5), "the first lines are not there")
@@ -69,10 +80,10 @@ final class FileViewerUITests: XCTestCase {
             throw XCTSkip("needs the mock hub with MOCK_PATH_LINKS=1 (and TEST_RUNNER_PERSONA_MOCK_PATH_LINKS=1)")
         }
         let app = launch()
-        let reply = app.links["server/handlers.go:126"].firstMatch
+        let reply = app.links.matching(NSPredicate(format: "label ENDSWITH %@", "handlers.go:126")).firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 20), "no link for a path with a line:\n\(app.debugDescription)")
-        XCTAssertTrue(app.links["/Users/me/code/weather/README.md:12"].exists, "a path in the reply's words is not linked")
-        XCTAssertFalse(app.links["/tmp/nope/notes.md"].exists, "a path not there is linked")
+        XCTAssertTrue(app.links.matching(NSPredicate(format: "label ENDSWITH %@ AND identifier BEGINSWITH %@", "README.md:12", "persona-path:/Users/me/code/weather/README.md")).firstMatch.exists, "a path in the reply's words is not linked")
+        XCTAssertFalse(fileLink(app, "/tmp/nope/notes.md").exists, "a path not there is linked")
         shot(app, "path-links")
         reply.tap()
         XCTAssertTrue(app.descendants(matching: .any)["file-code"].waitForExistence(timeout: 15), "the code view did not open")

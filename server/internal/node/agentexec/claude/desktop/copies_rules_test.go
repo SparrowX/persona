@@ -25,20 +25,20 @@ func TestDesktopSessionsTakeTheNewestCopyWithoutOtherWord(t *testing.T) {
 		b = "0b0b0b0b-0000-4000-8000-000000000002"
 	)
 	at := time.Now()
-	entry := func(transcript string, age time.Duration, prior ...string) DesktopEntryFile {
-		return DesktopEntryFile{Entry: ClaudeDesktopEntry{Transcript: transcript, Local: "local_s", Prior: prior}, Mtime: at.Add(-age)}
+	entry := func(transcript string, age time.Duration, prior ...string) desktopEntryFile {
+		return desktopEntryFile{Entry: claudeDesktopEntry{Transcript: transcript, Local: "local_s", Prior: prior}, Mtime: at.Add(-age)}
 	}
 	for _, tc := range []struct {
 		name string
-		read []DesktopEntryFile
+		read []desktopEntryFile
 		head string
 	}{
-		{"newest", []DesktopEntryFile{entry(a, time.Hour), entry(b, time.Minute)}, b},
-		{"newest, read first", []DesktopEntryFile{entry(b, time.Minute), entry(a, time.Hour)}, b},
-		{"named earlier", []DesktopEntryFile{entry(a, time.Hour, b), entry(b, time.Minute)}, a},
-		{"loop", []DesktopEntryFile{entry(a, time.Hour, b), entry(b, time.Minute, a)}, b},
+		{"newest", []desktopEntryFile{entry(a, time.Hour), entry(b, time.Minute)}, b},
+		{"newest, read first", []desktopEntryFile{entry(b, time.Minute), entry(a, time.Hour)}, b},
+		{"named earlier", []desktopEntryFile{entry(a, time.Hour, b), entry(b, time.Minute)}, a},
+		{"loop", []desktopEntryFile{entry(a, time.Hour, b), entry(b, time.Minute, a)}, b},
 	} {
-		s := Sessions(tc.read)
+		s := desktopSessions(tc.read)
 		if len(s) != 1 {
 			t.Fatalf("%s: %d sessions", tc.name, len(s))
 		}
@@ -51,7 +51,7 @@ func TestDesktopSessionsTakeTheNewestCopyWithoutOtherWord(t *testing.T) {
 		}
 	}
 	// Entries with no id of the app's are sessions of their own.
-	s := Sessions([]DesktopEntryFile{{Entry: ClaudeDesktopEntry{Transcript: a}, Path: "x"}, {Entry: ClaudeDesktopEntry{Transcript: b}, Path: "y"}})
+	s := desktopSessions([]desktopEntryFile{{Entry: claudeDesktopEntry{Transcript: a}, Path: "x"}, {Entry: claudeDesktopEntry{Transcript: b}, Path: "y"}})
 	if len(s) != 2 {
 		t.Fatalf("entries without an id: %d sessions", len(s))
 	}

@@ -132,6 +132,7 @@ export function coreWaitToTodoWait(wait: CoreTaskWait): TodoWait {
     ...(wait.reason ? { reason: wait.reason } : {}),
     ...(wait.wake_at ? { wake_at: wait.wake_at } : {}),
     ...(wait.until ? { until: wait.until } : {}),
+    ...(wait.since ? { since: wait.since } : {}),
     ...(first ? { waiting_on: first.title.trim(), handoff_todo_id: first.id as unknown as TodoWait["handoff_todo_id"] } : {}),
   };
 }
@@ -169,11 +170,16 @@ export function taskSummaryToTodo(summary: TaskSummary): Todo {
     throw new Error("taskSummaryToTodo requires a TaskSummary with an id");
   }
   const direction = summary.effective_direction_id?.trim() || "";
+  // Server attribution fields win; an older Hub that omits them keeps the resolved direction as the legacy home.
+  const origin = summary.origin?.trim() || direction;
+  const supervisor = summary.supervisor?.trim();
+  const reviewing = summary.phase === "working" && summary.working?.reason === "reviewing";
   return {
     ...coreRow(summary),
-    ...(direction ? { origin: direction } : {}),
-    ...(summary.phase === "working" && summary.working?.reason === "reviewing" ? { supervision: { supervisor: direction, state: "pending_review" } } : {}),
+    ...(origin ? { origin } : {}),
+    ...(reviewing ? { supervision: { supervisor: supervisor || direction, state: "pending_review" as const } } : {}),
     ...(summary.phase === "pending_review" ? narrowWaitingFallback(summary) : {}),
+    ...(summary.phase !== "pending_review" && !reviewing && supervisor ? { supervision: { supervisor } } : {}),
   };
 }
 
@@ -284,8 +290,8 @@ export function taskDetailToTodoRow(detail: TaskDetailRow | undefined | null): T
  * "starting" from the empty agents list. The direction id homes it in the right direction conversation. This is only
  * a classification floor: the full card actions arrive with the detail read or when the row is opened.
  */
-export function narrowWaitingFallback(summary: Pick<TaskSummary, "phase" | "effective_direction_id">): Pick<Todo, "supervision"> {
-  const supervisor = summary.effective_direction_id?.trim() || "";
+export function narrowWaitingFallback(summary: Pick<TaskSummary, "phase" | "effective_direction_id" | "supervisor">): Pick<Todo, "supervision"> {
+  const supervisor = summary.supervisor?.trim() || summary.effective_direction_id?.trim() || "";
   if (summary.phase === "pending_review") {
     return { supervision: { supervisor, state: "user_check" } };
   }
@@ -308,11 +314,14 @@ export function enrichDomainTaskRows(
     const detail = details.get(summary.id);
     if (detail) {
       const effectiveDirection = detail.effective_direction_id?.trim() || summary.effective_direction_id?.trim();
+      const origin = detail.origin?.trim() || summary.origin?.trim() || undefined;
+      const supervisor = detail.supervision?.supervisor?.trim() || summary.supervisor?.trim();
+      const supervision = detail.supervision ?? (supervisor ? { supervisor } : undefined);
       return {
         ...base,
         ...detail,
-        origin: detail.origin?.trim() || undefined,
-        supervision: detail.supervision,
+        origin,
+        supervision,
         ...(effectiveDirection ? { effective_direction_id: effectiveDirection } : {}),
       };
     }

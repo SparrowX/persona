@@ -1,6 +1,7 @@
 package rolepipeline
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,105 @@ func TestPlanTaskReviewAllowsAcceptedAndCancelledOnRunningReadOnlyStage(t *testi
 				})
 			}
 		}
+	}
+}
+
+func completedReviewPipeline(t *testing.T, now time.Time) *assistantwire.RolePipeline {
+	t.Helper()
+	p := testPipeline(t, 1)
+	head := progressToReview(t, p, now)
+	if _, err := Decide(p, assistantwire.RolePipelineReceipt{StageIndex: 2, Kind: assistantwire.RoleReceiptDone,
+		Head: head, Verdict: assistantwire.RoleVerdictPass}, now); err != nil {
+		t.Fatalf("review pass: %v", err)
+	}
+	if res := SyncTaskReviewDetailed(p, "accepted", "", now); !res.Changed || p.State != assistantwire.RolePipelineCompleted {
+		t.Fatalf("acceptance did not complete pipeline: %+v state=%s", res, p.State)
+	}
+	return p
+}
+
+func TestCompletedPipelineTerminalAbsorptionOnCancelledReview(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	p := completedReviewPipeline(t, now)
+	before := Clone(p)
+	cases := []struct {
+		name string
+		run  func(*assistantwire.RolePipeline) bool
+	}{
+		{"SyncTaskReviewDetailed", func(p *assistantwire.RolePipeline) bool {
+			res := SyncTaskReviewDetailed(p, TaskReviewCancelled, "cancel", now)
+			if res.Dispatch || res.Rerouted || res.ReadOnlyBlocked || res.BudgetExhausted {
+				t.Fatalf("SyncTaskReviewDetailed(cancelled) flags = %+v", res)
+			}
+			return res.Changed
+		}},
+		{"SyncTaskReviewWithRequest", func(p *assistantwire.RolePipeline) bool {
+			res := SyncTaskReviewWithRequest(p, TaskReviewCancelled, "cancel", nil, "cancel-key", now)
+			if res.Dispatch || res.Rerouted || res.ReadOnlyBlocked || res.BudgetExhausted {
+				t.Fatalf("SyncTaskReviewWithRequest(cancelled) flags = %+v", res)
+			}
+			return res.Changed
+		}},
+		{"SyncTaskReviewWithChecks", func(p *assistantwire.RolePipeline) bool {
+			res := SyncTaskReviewWithChecks(p, TaskReviewCancelled, "cancel", nil, now)
+			if res.Dispatch || res.Rerouted || res.ReadOnlyBlocked || res.BudgetExhausted {
+				t.Fatalf("SyncTaskReviewWithChecks(cancelled) flags = %+v", res)
+			}
+			return res.Changed
+		}},
+		{"SyncTaskReview", func(p *assistantwire.RolePipeline) bool {
+			changed, dispatch := SyncTaskReview(p, TaskReviewCancelled, "cancel", now)
+			if dispatch {
+				t.Fatal("SyncTaskReview(cancelled) dispatched")
+			}
+			return changed
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Clone(p)
+			if changed := tc.run(got); changed {
+				t.Fatalf("%s(cancelled) reported a change", tc.name)
+			}
+			if !reflect.DeepEqual(got, before) {
+				t.Fatalf("%s(cancelled) mutated completed pipeline: before=%+v after=%+v", tc.name, before, got)
+			}
+			if got.State != assistantwire.RolePipelineCompleted || got.ClosedReason != "" || !got.ClosedAt.IsZero() {
+				t.Fatalf("%s(cancelled) terminal fields = state %s reason %q closed_at %v",
+					tc.name, got.State, got.ClosedReason, got.ClosedAt)
+			}
+			if eff := EffectiveState(got, TaskFacts{}, ""); eff != assistantwire.RolePipelineEffectiveStateCompleted {
+				t.Fatalf("%s(cancelled) effective = %s, want completed", tc.name, eff)
+			}
+		})
+	}
+	plan := PlanTaskReview(p, TaskReviewCancelled, "cancel", nil, "cancel-key", now)
+	if plan.Refusal != "" || plan.Next != nil || plan.Sync.Changed || plan.Sync.Dispatch || plan.Sync.Rerouted || plan.Expected != 0 {
+		t.Fatalf("PlanTaskReview(cancelled) on completed = %+v", plan)
+	}
+	if plan.Previous != p {
+		t.Fatal("PlanTaskReview(cancelled) did not keep the previous snapshot")
+	}
+	if !reflect.DeepEqual(Clone(p), before) {
+		t.Fatalf("PlanTaskReview(cancelled) mutated completed pipeline: before=%+v after=%+v", before, p)
+	}
+	reworkPlan := PlanTaskReview(p, "rework", "send it back", nil, "rework-key", now)
+	if reworkPlan.Refusal != "" || reworkPlan.Next == nil || !reworkPlan.Sync.Changed || !reworkPlan.Sync.Dispatch || !reworkPlan.Sync.Rerouted {
+		t.Fatalf("PlanTaskReview(rework) on completed = %+v", reworkPlan)
+	}
+	if reworkPlan.Next.State != assistantwire.RolePipelineStateRework || reworkPlan.Next.Current != 1 || reworkPlan.Next.ReworkRounds != 1 {
+		t.Fatalf("PlanTaskReview(rework) next = state %s current %d rounds %d",
+			reworkPlan.Next.State, reworkPlan.Next.Current, reworkPlan.Next.ReworkRounds)
+	}
+	if !reflect.DeepEqual(Clone(p), before) {
+		t.Fatalf("PlanTaskReview(rework) mutated the previous document: before=%+v after=%+v", before, p)
+	}
+	reworked := Clone(p)
+	res := SyncTaskReviewWithRequest(reworked, "rework", "send it back", nil, "rework-key", now)
+	if !res.Changed || !res.Dispatch || !res.Rerouted || reworked.State != assistantwire.RolePipelineStateRework ||
+		reworked.Current != 1 || reworked.ReworkRounds != 1 {
+		t.Fatalf("SyncTaskReviewWithRequest(rework) on completed = res %+v state %s current %d rounds %d",
+			res, reworked.State, reworked.Current, reworked.ReworkRounds)
 	}
 }
 

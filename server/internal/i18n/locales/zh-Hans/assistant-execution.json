@@ -1,6 +1,7 @@
 {
   "reason_runtime_unknown": "不认识运行时「{runtime}」。",
   "reason_channel_unhealthy": "{machine} 上的渠道「{channel}」当前不可用。",
+  "reason_channel_rechecking": "刚才在 {machine} 上用「{channel}」启动失败，正在复查。这条还没发出去，请稍等一会儿再发。",
   "reason_channel_unknown": "不认识渠道「{channel}」。",
   "reason_no_common_protocol": "「{runtime}」用 {needs} 通信，渠道「{channel}」只提供 {offers}，两者接不上。",
   "reason_model_not_offered": "渠道「{channel}」不提供模型 {model}。",

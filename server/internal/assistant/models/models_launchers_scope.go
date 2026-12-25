@@ -154,6 +154,9 @@ func (c *Component) ScopeReason(l StoredLauncher, machine string) string {
 	if c.deliveredBaseFor(l, machine).Loopback != "" {
 		return "err_scope_loopback" // only a loopback address that computer cannot reach (models_launchers_baseurl.go)
 	}
+	if l.Local && c.localNodeOutdated(machine) {
+		return scopeNodeOutdated
+	}
 	return ""
 }
 
@@ -189,10 +192,11 @@ func (c *Component) ManagedNamed(ctx context.Context, name string) (StoredLaunch
 }
 
 // LauncherScopeErr refuses launcher name on machine when it is a Persona-managed provider out of the computer's scope,
-// or one that skips a computer with its own service where the node said it has one (known only from what was asked
-// before: the node's own pull is the last word). nil for every other launcher.
+// a local launcher the computer's Persona is too old for, or one that skips a computer with its own service where the
+// node said it has one (known only from what was asked before: the node's own pull is the last word). nil for every
+// other launcher, a local one on a computer it is not registered for included.
 func (c *Component) LauncherScopeErr(ctx context.Context, machine, name string) error {
-	l, ok := c.ManagedNamed(ctx, name)
+	l, ok := c.ManagedOn(ctx, machine, name)
 	if !ok {
 		return nil
 	}
@@ -204,7 +208,7 @@ func (c *Component) managedLauncherScopeErr(ctx context.Context, machine string,
 		return nil
 	}
 	if key := c.ScopeReason(l, machine); key != "" {
-		return &rpc.Error{Code: proto.CodeLauncherOutOfScope, Message: c.scopeText(ctx, c.host.Lang(ctx), key, l, machine)}
+		return c.scopeRefusal(ctx, c.host.Lang(ctx), key, l, machine)
 	}
 	if l.SkipsOwnService() {
 		if st, ok := c.OwnServiceCached(machine, l.AgentType()); ok && st.Known && st.Own {
@@ -405,6 +409,9 @@ func (c *Component) NodeLaunchersFor(ctx context.Context, stored []StoredLaunche
 			}
 			continue
 		}
+		if l.Local && !c.localNodeAnnounced(machine) {
+			continue // strictly: a node not heard from may be an old one
+		}
 		pub := resolved.ManagedLauncher
 		pub.BaseURL, pub.Rev, pub.ProcRev = pub.LaunchBaseURL(), rev, l.ProcRevFor(c.keySealedFor(l, keys, machine))
 		c.deliveredBaseFor(l, machine).apply(&pub)
@@ -474,8 +481,12 @@ func (c *Component) PullLauncher(ctx context.Context, machine string, params jso
 		return nil, &rpc.Error{Code: proto.CodeLauncherOutOfScope, Message: i18n.T(lang, "assistant-models_launchers.err_pull_unknown", i18n.Args{"provider": p.Name})}
 	}
 	l := stored[i]
-	if key := c.ScopeReason(l, machine); key != "" {
-		return nil, &rpc.Error{Code: proto.CodeLauncherOutOfScope, Message: c.scopeText(ctx, lang, key, l, machine)}
+	key := c.ScopeReason(l, machine)
+	if key == "" && l.Local && !c.localNodeAnnounced(machine) {
+		key = scopeNodeOutdated
+	}
+	if key != "" {
+		return nil, c.scopeRefusal(ctx, lang, key, l, machine)
 	}
 	if p.OwnService != nil && p.OwnService.Known {
 		c.models.OwnMu.Lock()
@@ -573,12 +584,13 @@ func (c *Component) checkScope(ctx context.Context, in scopeInput) error {
 }
 
 // applyScope writes the scope fields given into l; a new provider (isNew) takes the defaults for what is left out:
-// every computer, on demand, skipping computers with their own service unless it is assigned to purposes right away
-// or is a direct API connection (picked for what the manager calls itself, not to fill a computer's gap).
+// every computer, on demand, skipping computers with their own service unless it is assigned to purposes right away,
+// is a direct API connection (picked for what the manager calls itself, not to fill a computer's gap) or is the
+// computer's own CLI (its own service is what it runs).
 func (in scopeInput) applyScope(l *StoredLauncher, isNew, assigned bool) error {
 	if isNew {
 		l.Share, l.Delivery, l.OwnService = ShareAll, proto.DeliveryOnDemand, proto.OwnServiceSkip
-		if assigned || l.Kind == "api" {
+		if assigned || l.Kind == "api" || l.Local {
 			l.OwnService = proto.OwnServiceUse
 		}
 	}
@@ -681,7 +693,7 @@ func (c *Component) purposeScopeStatus(ctx context.Context, lang i18n.Lang, prov
 	if !ok || machine == "" {
 		return ""
 	}
-	l, ok := c.ManagedNamed(ctx, name)
+	l, ok := c.ManagedOn(ctx, machine, name)
 	if !ok {
 		return ""
 	}

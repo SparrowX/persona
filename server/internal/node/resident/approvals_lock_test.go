@@ -75,7 +75,7 @@ func TestAcquireDoesNotHoldLedgerLockAcrossOccurrenceRecall(t *testing.T) {
 
 	// The Acquire goroutine must reach recall and park on occ.mu. Under the
 	// old code it did so while holding l.mu.
-	waitForGoroutineStack(t, "permOccurrenceStore).recall", acquireDone)
+	waitForGoroutineStack(t, "occurrenceStore).recall", acquireDone)
 
 	// The ledger mutex must be free even though Acquire is parked on the
 	// occurrence store. TryLock is a direct, timing-independent assertion.

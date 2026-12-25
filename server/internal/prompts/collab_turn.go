@@ -38,7 +38,8 @@ type CollabTurn struct {
 // RenderCollabTurn is the prompt for one member's turn in a collaboration group.
 func RenderCollabTurn(t CollabTurn) string { return render("agents/collab_turn", t) }
 
-// CollabChairSummary is what the chair gets when the owner asks it to close a roundtable with a summary (#24839).
+// CollabChairSummary is what the chair gets when the owner asks it to close a roundtable with a summary (#24839), or
+// for its suggestion on another round.
 // Language is the owner's language as a name the model reads ("English", "日本語", "简体中文"); empty leaves it to
 // the model.
 type CollabChairSummary struct {
@@ -55,4 +56,9 @@ type CollabChairSummary struct {
 // RenderCollabChairSummary is the prompt for the chair's closing summary.
 func RenderCollabChairSummary(s CollabChairSummary) string {
 	return render("agents/collab_chair_summary", s)
+}
+
+// RenderCollabChairAdvice is the prompt for the chair's suggestion on another round (#18605). The owner decides.
+func RenderCollabChairAdvice(s CollabChairSummary) string {
+	return render("agents/collab_chair_advice", s)
 }

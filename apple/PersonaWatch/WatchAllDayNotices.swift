@@ -128,6 +128,7 @@ final class WatchAllDayNotices {
         case .lowStorage: String(localized: "The watch is almost out of storage. What was recorded is kept; free up space, then tap Continue.")
         case .writeFailed: String(localized: "Part of the recording couldn't be saved. What was recorded before is kept; tap Continue to record again.")
         case .crashed: String(localized: "Persona stopped while recording all day. What was recorded is kept; tap Continue to record again.")
+        case .moduleOff: String(localized: "Meeting recording is off on this hub.")
         }
     }
 }

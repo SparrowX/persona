@@ -319,8 +319,10 @@ const (
 // directory the host puts a repository's checkouts under (`<dir>/<repo>`): a checkout of branch b goes in
 // Path + "/" + Slug(b), the host's own naming, which is what the dialog fills in from the branch.
 type WorktreePrepare struct {
-	Root     string `json:"root"`
-	RepoName string `json:"repoName"`
+	// WorkspaceReceipts advertises durable fixed-path Agent checkout keys.
+	WorkspaceReceipts bool   `json:"workspace_receipts,omitempty"`
+	Root              string `json:"root"`
+	RepoName          string `json:"repoName"`
 	// Branch is the branch checked out in the workspace ("" on a detached HEAD).
 	Branch string `json:"branch"`
 	Path   string `json:"path"`

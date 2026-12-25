@@ -2,27 +2,27 @@ package desktop
 
 import "strings"
 
-// EpitaxyPrefix opens a desktop session by its index local id. The index local
+// epitaxyPrefix opens a desktop session by its index local id. The index local
 // id carries a "local_" marker that the shell validator strips before checking
 // the underlying session id.
-const EpitaxyPrefix = "claude://claude.ai/epitaxy/"
+const epitaxyPrefix = "claude://claude.ai/epitaxy/"
 
-// LocalIDPrefix marks an epitaxy local id ("local_<session id>").
-const LocalIDPrefix = "local_"
+// localIDPrefix marks an epitaxy local id ("local_<session id>").
+const localIDPrefix = "local_"
 
-// ResumePrefix is the CLI/desktop resume link carrying a transcript id.
-const ResumePrefix = "claude://resume?session="
+// resumePrefix is the CLI/desktop resume link carrying a transcript id.
+const resumePrefix = "claude://resume?session="
 
 // SessionLink builds the background-open link for a session's local id.
-func SessionLink(localID string) string { return EpitaxyPrefix + localID }
+func SessionLink(localID string) string { return epitaxyPrefix + localID }
 
-// ValidSessionLink reports whether link is one of the two desktop session
+// validSessionLink reports whether link is one of the two desktop session
 // links whose id is a valid Persona session identifier. The Windows shell
 // opener refuses anything else before touching the registry or shell.
-func ValidSessionLink(link string) bool {
-	if strings.HasPrefix(link, EpitaxyPrefix+LocalIDPrefix) &&
-		validID(strings.TrimPrefix(link, EpitaxyPrefix+LocalIDPrefix)) {
+func validSessionLink(link string) bool {
+	if strings.HasPrefix(link, epitaxyPrefix+localIDPrefix) &&
+		validID(strings.TrimPrefix(link, epitaxyPrefix+localIDPrefix)) {
 		return true
 	}
-	return strings.HasPrefix(link, ResumePrefix) && validID(strings.TrimPrefix(link, ResumePrefix))
+	return strings.HasPrefix(link, resumePrefix) && validID(strings.TrimPrefix(link, resumePrefix))
 }

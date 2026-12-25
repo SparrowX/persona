@@ -36,7 +36,8 @@ func TestUpdateCheckLoopPreservesInstall(t *testing.T) {
 					u.target = func() (string, error) { return h.cfg.dir + "/personad", nil }
 					u.self = u.target
 					u.state, u.progress, u.errText = state, "hub", "existing update detail"
-					u.running, u.confirmed = state == "waiting_idle", state != "confirming"
+					u.running = state == "waiting_idle"
+					u.confirmed.Store(state != "confirming")
 					u.busy = []busyItem{{MachineID: "box", SessionID: "session", Title: "Working"}}
 					u.lastCheck = time.Now().Add(-time.Hour)
 					u.release = &update.Published{Manifest: &update.Manifest{Version: "previous", Build: 202611021400}}

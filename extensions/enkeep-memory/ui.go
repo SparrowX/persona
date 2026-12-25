@@ -212,6 +212,7 @@ func (a *app) listPage(t tr, s page) *wire.View {
 	var rows []wire.Component
 	sectionTitle := ""
 	var shown []string
+	var itemsErr error
 	func() {
 		var st *store.State
 		var done func()
@@ -222,6 +223,8 @@ func (a *app) listPage(t tr, s page) *wire.View {
 			st, done = a.readWithLedgers(store.LedgerDomainProposals)
 		case tabReports:
 			st, done = a.readWithLedgers(store.LedgerDomainApplied, store.LedgerDomainTelemetry)
+		case "fact", "practice", "knowledge":
+			st, done, itemsErr = a.readWithItems()
 		default:
 			st, done = a.read()
 		}
@@ -247,6 +250,10 @@ func (a *app) listPage(t tr, s page) *wire.View {
 		const reviewPerPage = 100
 		switch s.Tab {
 		case "fact", "practice", "knowledge":
+			if itemsErr != nil {
+				rows = append(rows, wire.Component{Type: wire.ComponentText, Text: "Failed to load items", Tone: wire.ToneDanger})
+				break
+			}
 			class := s.Tab
 			if class == "knowledge" {
 				class = "" // knowledge and practices share a tab
@@ -423,8 +430,11 @@ func nodeName(g *store.Graph, id string) string {
 }
 
 func (a *app) itemPage(s page) *wire.View {
-	st, done := a.read()
+	st, done, itemsErr := a.readWithItems()
 	defer done()
+	if itemsErr != nil {
+		return &wire.View{Title: "Load failed", Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentText, Text: "Failed to load items", Tone: wire.ToneDanger}}}}}
+	}
 	it := st.Items[s.Open]
 	if it == nil && a.c != nil && a.c.St != nil && a.c.St.HasItemsSidecar() {
 		it, _, _ = a.c.St.LookupItem(s.Open)
@@ -763,7 +773,7 @@ func (a *app) today(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 		return &wire.View{Sections: []wire.Section{{Items: []wire.Component{secondary("还没准备好")}}}}, nil
 	}
 	t := a.lang(r)
-	st, done := a.read()
+	st, done := a.readWithLedgers(store.LedgerDomainProposals)
 	defer done()
 	return a.todayCard(t, st, r.UIVersion), nil
 }
@@ -822,6 +832,17 @@ func (a *app) health(ctx context.Context, r *ext.UIRequest) (*wire.View, error) 
 					cp.Week, cp.Stage, cp.CompletedTopStages(), curate.WeeklyTotalStages, cp.ModelCalls, cp.UpdatedAt),
 				Tone: wire.ToneCaution,
 			}},
+		})
+	}
+	if report := a.unfinishedCheckpointReport(); report.Count > 0 && report.Level != curate.UnfinishedCheckpointLevelOK {
+		tone := wire.ToneDanger
+		if report.Level == curate.UnfinishedCheckpointLevelWarn {
+			tone = wire.ToneCaution
+		}
+		v.Sections = append(v.Sections, wire.Section{
+			Title:  "Unfinished daily checkpoints",
+			Footer: "Unfinished checkpoints are never deleted by age-based cleanup. They resume oldest first when background work is allowed; explicit cleanup remains a user or operator decision.",
+			Items:  []wire.Component{{Type: wire.ComponentText, Text: report.Summary(), Tone: tone}},
 		})
 	}
 	v.Sections = append(v.Sections, runtimeHealthSection(a.runtimeHealth()))

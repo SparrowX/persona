@@ -1005,8 +1005,8 @@ private fun InterruptBatchCard(batch: InterruptBatch, host: AssistantTaskHost, t
     val palette = PersonaTheme.palette
     val pending = batch.pending > 0
     val cause = causeLabel(batch.cause)
-    val title = batch.machine?.let { stringResource(R.string.chat_tasks_interrupt_batch_on, cause, it, batch.total) }
-        ?: stringResource(R.string.chat_tasks_interrupt_batch, cause, batch.total)
+    val title = batch.machine?.let { pluralStringResource(R.plurals.chat_tasks_interrupt_batch_on, batch.total, cause, it, batch.total) }
+        ?: pluralStringResource(R.plurals.chat_tasks_interrupt_batch, batch.total, cause, batch.total)
     val counts = if (pending) stringResource(R.string.chat_tasks_interrupt_counts, batch.resolved, batch.pending)
         else stringResource(R.string.chat_tasks_interrupt_all_handled)
     Column(Modifier.fillMaxWidth().clip(PersonaTheme.shapes.cardShape).background(if (pending) palette.statusSurface else palette.sunken)) {

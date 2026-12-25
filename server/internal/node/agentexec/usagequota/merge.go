@@ -71,6 +71,11 @@ func MergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 		if previous.AccountKey != "" && a.AccountKey == "" && !a.SampledAt.After(previous.SampledAt) {
 			continue
 		}
+		// Codex workspace readings omit AccountKey even when they came directly from the app-server.
+		if a.Provider == "codex" && a.ReadingSource == proto.UsageReadingRollout &&
+			previous.Provider == "codex" && previous.ReadingSource == "" && !a.SampledAt.After(previous.SampledAt) {
+			continue
+		}
 		// Only the wrapper's identity cache knows when the account was last confirmed.
 		if strings.HasPrefix(k, AgyUsagePrefix) && IsAgyUsageProvider(a.Provider) && IsAgyUsageProvider(previous.Provider) &&
 			a.Name == "Antigravity" && a.Plan == "" && a.AccountKey == "" {
@@ -80,8 +85,8 @@ func MergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 		}
 		// Preserve a carried Claude tier on an unnamed status-line drop across repeated refreshes and CLI sample
 		// expiry while its active plan window still identifies the same account.
-		if IsClaudeStatusKey(k) && hadPrev && previous.Details == nil && a.Details == nil &&
-			a.Plan == "" && previous.Plan != "" && SameClaudeNodeAccount(previous, a) {
+		if isClaudeStatusKey(k) && hadPrev && previous.Details == nil && a.Details == nil &&
+			a.Plan == "" && previous.Plan != "" && sameClaudeNodeAccount(previous, a) {
 			a.Plan = previous.Plan
 			if a.Name == "" || a.Name == "Claude" {
 				a.Name = ClaudeAccountName(previous.Plan)
@@ -92,8 +97,8 @@ func MergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 		}
 		out[k] = a
 	}
-	BoundLocalUsageFiles(out)
-	CarryClaudeCLIPlansToStatus(out)
+	boundLocalUsageFiles(out)
+	carryClaudeCLIPlansToStatus(out)
 	return out
 }
 
@@ -101,8 +106,8 @@ func MergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 // passed map's accounts through the dedupe steps (the node passes a cloned map). now is the
 // clock used for freshness decisions so callers can inject a controlled time.
 func FormatSnapshot(view map[string]proto.UsageNodeAccount, at, now time.Time) proto.UsageSnapshot {
-	DedupeClaudeUsage(view, now)
-	DedupeAgyUsage(view)
+	dedupeClaudeUsage(view, now)
+	dedupeAgyUsage(view)
 	keys := make([]string, 0, len(view))
 	for k := range view {
 		keys = append(keys, k)

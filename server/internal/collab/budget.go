@@ -79,25 +79,33 @@ func (e *Engine) chargeBudgetLocked(ctx context.Context, groupID collabwire.Grou
 	return e.budgetExceeded(u), nil
 }
 
+// budgetSpentLocked says whether runID may not be handed another turn for want of budget.
+func (e *Engine) budgetSpentLocked(ctx context.Context, groupID collabwire.GroupID, runID collabwire.GroupRunID, now time.Time) (bool, error) {
+	u, err := e.budgetUsageLocked(ctx, groupID, now)
+	if err != nil {
+		return false, err
+	}
+	if u.RunID != runID {
+		u.RunTokens = 0
+	}
+	return u.UsedHops >= e.budget.MaxGroupHops || u.UsedTokens >= e.budget.MaxGroupTokens || u.RunTokens >= e.budget.MaxRunTokens, nil
+}
+
 // TurnBudgetFor says whether permit's turn may be dispatched and by when its answer is due: the earliest of the
 // permit's own expiry (the run's max_wall_clock_ms) and the group budget's per-turn time limit.
 func (e *Engine) TurnBudgetFor(ctx context.Context, permit collabwire.TurnPermit) (collabwire.TurnBudget, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.now()
-	u, err := e.budgetUsageLocked(ctx, permit.GroupID, now)
+	spent, err := e.budgetSpentLocked(ctx, permit.GroupID, permit.RunID, now)
 	if err != nil {
 		return collabwire.TurnBudget{}, err
-	}
-	if u.RunID != permit.RunID {
-		u.RunTokens = 0
 	}
 	deadline := now.Add(e.budget.MaxTurnDuration)
 	if !permit.ExpiresAt.IsZero() && permit.ExpiresAt.Before(deadline) {
 		deadline = permit.ExpiresAt
 	}
-	allowed := u.UsedHops < e.budget.MaxGroupHops && u.UsedTokens < e.budget.MaxGroupTokens && u.RunTokens < e.budget.MaxRunTokens
-	return collabwire.TurnBudget{Allowed: allowed, Deadline: deadline}, nil
+	return collabwire.TurnBudget{Allowed: !spent, Deadline: deadline}, nil
 }
 
 // Budget is a group's budget and what it has spent in the current window.

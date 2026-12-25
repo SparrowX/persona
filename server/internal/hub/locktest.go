@@ -2,79 +2,39 @@ package hub
 
 import (
 	"context"
-	"errors"
-	"io"
 	"net/http"
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/push"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
+// lockTestDeps binds the moved lock-test routes to the Hub root's store and dispatcher.
+func (h *Hub) lockTestDeps() push.LockTestDeps {
+	var store push.LockTestStore
+	if h.store != nil {
+		store = h.store
+	}
+	return push.LockTestDeps{
+		Principal: func(r *http.Request) push.LockTestPrincipal {
+			p := principalOf(r.Context())
+			return push.LockTestPrincipal{ID: p.ID, PairHash: p.PairHash}
+		},
+		Store:     store,
+		NewTestID: func() string { return "lt_" + randomHex(16) },
+		Wake:      h.lockTests.wake,
+	}
+}
+
+// lockTestRoutes is the thin root bridge used by production registration and the root's white-box tests.
 func (h *Hub) lockTestRoutes(api *http.ServeMux) {
-	api.HandleFunc("POST /api/v1/devices/{id}/lock-tests", h.serveLockTest)
-	api.HandleFunc("GET /api/v1/devices/{id}/lock-tests/{test_id}", h.serveLockTest)
-	api.HandleFunc("POST /api/v1/devices/{id}/lock-tests/{test_id}/receipt", h.serveLockTest)
+	push.RegisterLockTestRoutes(api, h.lockTestDeps())
 }
 
+// serveLockTest is the retained root seam; the route handler itself lives in hub/push.
 func (h *Hub) serveLockTest(w http.ResponseWriter, r *http.Request) {
-	p := principalOf(r.Context())
-	deviceID, testID := r.PathValue("id"), r.PathValue("test_id")
-	// The device ID is the credential ID, never the untrusted client_hello device_id.
-	if p.ID == "" || p.PairHash != "" || p.ID != deviceID {
-		writeErr(w, http.StatusForbidden, errors.New("a matching device credential is required"))
-		return
-	}
-	if h.store == nil {
-		writeErr(w, http.StatusServiceUnavailable, errors.New("lock test storage is unavailable"))
-		return
-	}
-	if r.Method == http.MethodGet {
-		test, err := h.store.LockTest(r.Context(), deviceID, testID)
-		h.writeLockTest(w, test, err, http.StatusNotFound)
-		return
-	}
-	var input struct {
-		DelaySeconds      *int  `json:"delay_seconds"`
-		NotificationShown *bool `json:"notification_shown"`
-	}
-	if err := decodeJSONBody(w, r, &input, 4096); err != nil && !errors.Is(err, io.EOF) {
-		writeBodyErr(w, err, errors.New("invalid lock test request"))
-		return
-	}
-	if testID != "" {
-		test, err := h.store.ReceiveLockTest(r.Context(), deviceID, testID, input.NotificationShown, time.Now())
-		h.writeLockTest(w, test, err, http.StatusConflict)
-		return
-	}
-	delay := 30
-	if input.DelaySeconds != nil {
-		delay = *input.DelaySeconds
-	}
-	if delay < 1 || delay > 3600 {
-		writeErr(w, http.StatusBadRequest, errors.New("delay_seconds must be between 1 and 3600"))
-		return
-	}
-	now := time.Now()
-	test := db.LockTest{TestID: "lt_" + randomHex(16), DeviceID: deviceID,
-		CreatedAt: now, DueAt: now.Add(time.Duration(delay) * time.Second), Status: "scheduled"}
-	if err := h.store.CreateLockTest(r.Context(), test); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	h.lockTests.wake()
-	writeJSON(w, test)
-}
-
-func (h *Hub) writeLockTest(w http.ResponseWriter, test *db.LockTest, err error, missingStatus int) {
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-	} else if test == nil {
-		writeErr(w, missingStatus, errors.New("lock test not found or not sent"))
-	} else {
-		writeJSON(w, test)
-	}
+	push.ServeLockTest(w, r, h.lockTestDeps())
 }
 
 func (h *Hub) lockTestClient(deviceID string) *client {

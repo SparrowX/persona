@@ -171,3 +171,52 @@ actor HealthSnapshotStore: HealthSnapshotStoring {
         lastRefresh = date
     }
 }
+
+/// Coalesces concurrent `HealthTool.refreshSnapshot` calls into a single in-flight HealthKit pass
+/// so foreground launches, live reads, and background wakes never scan all 12 metrics in parallel.
+///
+/// A foreground `allowPrompt: true` caller never gets silently swallowed by an in-flight
+/// `allowPrompt: false` background refresh: it waits for the background pass to finish and then
+/// runs with `bypassThrottle: true` so the authorization prompt and follow-up read still execute.
+actor HealthSnapshotRefreshCoordinator {
+    static let shared = HealthSnapshotRefreshCoordinator()
+
+    private struct InFlight {
+        let id: UUID
+        let allowPrompt: Bool
+        let task: Task<HealthSnapshot?, Never>
+    }
+
+    private var inFlight: InFlight?
+
+    func run(
+        allowPrompt: Bool = false,
+        _ work: @escaping @Sendable (_ bypassThrottle: Bool) async -> HealthSnapshot?
+    ) async -> HealthSnapshot? {
+        var bypassThrottle = false
+        while let existing = inFlight {
+            if !allowPrompt || existing.allowPrompt {
+                return await existing.task.value
+            }
+            // Wait for the in-flight non-prompting pass to finish, then re-check the loop so
+            // multiple foreground callers waiting together coalesce into one prompting pass.
+            _ = await existing.task.value
+            bypassThrottle = true
+        }
+        let id = UUID()
+        let shouldBypassThrottle = bypassThrottle
+        let task = Task<HealthSnapshot?, Never> {
+            let result = await work(shouldBypassThrottle)
+            self.clear(id: id)
+            return result
+        }
+        inFlight = InFlight(id: id, allowPrompt: allowPrompt, task: task)
+        return await task.value
+    }
+
+    private func clear(id: UUID) {
+        if inFlight?.id == id {
+            inFlight = nil
+        }
+    }
+}

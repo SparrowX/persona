@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/health/internal/healthapi"
 )
 
-func TestManifestIsReadOnlyAndDeclaresOnlyTheHomePage(t *testing.T) {
+func TestManifestContributionsAndReadOnlyPackaging(t *testing.T) {
 	var source map[string]any
 	if err := json.Unmarshal(authorManifest, &source); err != nil {
 		t.Fatal(err)
@@ -46,7 +46,7 @@ func TestManifestIsReadOnlyAndDeclaresOnlyTheHomePage(t *testing.T) {
 	}
 	contributes, _ := source["contributes"].(map[string]any)
 	if len(contributes) != 2 {
-		t.Fatalf("contributions = %+v, want ui.home and scoped shortcuts", contributes)
+		t.Fatalf("contributions = %+v, want ui.home and scoped shortcuts; device tools are host-managed", contributes)
 	}
 	ui, _ := contributes["ui"].([]any)
 	if len(ui) != 1 {
@@ -60,12 +60,11 @@ func TestManifestIsReadOnlyAndDeclaresOnlyTheHomePage(t *testing.T) {
 	if len(shortcuts) != 7 {
 		t.Fatalf("shortcut contributions = %+v", shortcuts)
 	}
-	for _, point := range []string{"mcp_tools", "schedules", "tools", "device_relay", "app_endpoints"} {
+	for _, point := range []string{"schedules", "tools", "device_relay", "app_endpoints"} {
 		if _, exists := contributes[point]; exists {
 			t.Fatalf("package root declares executable contribution %q", point)
 		}
 	}
-
 	var packaged map[string]json.RawMessage
 	if err := json.Unmarshal(manifest, &packaged); err != nil {
 		t.Fatal(err)
@@ -77,7 +76,7 @@ func TestManifestIsReadOnlyAndDeclaresOnlyTheHomePage(t *testing.T) {
 	if err := json.Unmarshal(manifest, &program); err != nil {
 		t.Fatal(err)
 	}
-	if program.ID != "health" || program.Version != "0.1.0" {
+	if program.ID != "health" || program.Version != "0.1.2" {
 		t.Fatalf("program identity %+v", program)
 	}
 }

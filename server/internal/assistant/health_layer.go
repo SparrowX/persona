@@ -3,11 +3,9 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -18,10 +16,12 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/healthhost"
 	healthhistory "github.com/nwverse/persona/server/internal/healthhost/history"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The compiled Health module is reached only through healthhost; authority gates keep CLAIMED from reviving it.
@@ -39,9 +39,13 @@ func (s *Service) healthRoutes(catalogDir string) {
 // router runs unchanged; history never matches and therefore always stays with R.
 func (s *Service) serveHealthCompat(w http.ResponseWriter, r *http.Request) bool {
 	transport, _ := s.ext.(healthhost.CompatTransport)
-	return healthhost.Compat(w, r, func() healthhost.Projection {
+	water := healthhost.NewWaterExtensions(s.hub)
+	if water == nil {
+		water = healthhost.NewWaterExtensions(s.ext)
+	}
+	return healthhost.CompatWithWater(w, r, func() healthhost.Projection {
 		return s.healthProjection(r.Context(), false)
-	}, transport)
+	}, transport, water)
 }
 
 var errHealthDisabled = spacework.ErrHealthDisabled
@@ -66,12 +70,24 @@ func (s *Service) healthReminders(ctx context.Context) {
 		s.healthMod.ReminderLoop(ctx)
 	}
 }
-func (s *Service) healthTool(ctx context.Context, call healthhost.ToolCall) (string, error) {
-	if !s.legacyHealthOn() {
-		return "", errors.New("unknown tool " + call.Name)
+
+func (s *Service) healthOfflineCacheFallback(ctx context.Context, machine, session, name string, args json.RawMessage, origin string, assistant bool, visitor string, callerGuest bool, guestErr error, meta *assistantwire.PhoneFallbackMeta) (proto.ToolResult, bool) {
+	if meta == nil || name != "phone_health_summary" || !s.legacyHealthOn() {
+		return proto.ToolResult{}, false
 	}
-	return s.healthMod.Tool(ctx, call)
+	space, known := s.callerSpaceKnown(ctx, machine, session, false)
+	return s.healthMod.OfflineCacheFallback(ctx, assistantwire.HealthOfflineFallbackRequest{Tool: name, Args: args, Fallback: meta, Caller: assistantwire.HealthOfflineCaller{
+		Assistant: assistant, Guest: callerGuest, GuestErr: guestErr != nil, Visitor: visitor, Room: s.isRoom(session),
+		InboxModelCall: s.isInboxModelCall(ctx, machine, session, origin), WebBundleReview: extwire.IsWebBundleReviewSession(session),
+		PageRoutine: s.isPageRoutineConversation(ctx, machine, session), Aside: ctx.Value(asideCallerKey{}) != nil, CallerSpace: space, CallerSpaceKnown: known,
+	}})
 }
+func (s *Service) healthCredentialRevoked(ctx context.Context, credID string) {
+	if credID != "" && s.legacyHealthOn() {
+		s.healthMod.CredentialRevoked(ctx, credID)
+	}
+}
+
 func (s *Service) healthItems(ctx context.Context) (items []string, present bool, err error) {
 	if !s.legacyHealthOn() {
 		return nil, false, nil
@@ -87,12 +103,6 @@ func (s *Service) healthWorkoutReceived(ctx context.Context, w assistantwire.Str
 		return errHealthDisabled
 	}
 	return s.healthMod.WorkoutReceived(ctx, w)
-}
-func (s *Service) healthWorkoutReport(ctx context.Context, id, language string) (assistantwire.StrengthReportPrompt, bool, error) {
-	if !s.legacyHealthOn() {
-		return assistantwire.StrengthReportPrompt{}, false, nil
-	}
-	return s.healthMod.WorkoutReport(ctx, id, language)
 }
 func withHealth(caps []string, svc *Service) []string {
 	on := svc != nil && svc.healthOn() || svc == nil && healthhost.InBuild(moduleswitch.Set{})
@@ -129,11 +139,17 @@ func (h healthHost) ImportStore() healthhost.ImportStore {
 func (h healthHost) ArchiveStore() healthhost.ArchiveStore {
 	return healthAs[healthhost.ArchiveStore](h.s.store())
 }
+func (h healthHost) OfflineCacheStore() healthhost.OfflineCacheStore {
+	return healthAs[healthhost.OfflineCacheStore](h.s.store())
+}
 func (h healthHost) StrengthStore() healthhost.StrengthStore {
 	return healthAs[healthhost.StrengthStore](h.s.store())
 }
 func (h healthHost) WaterExtensions() healthhost.WaterExtensions {
-	return healthAs[healthhost.WaterExtensions](h.s.hub)
+	if water := healthAs[healthhost.WaterExtensions](h.s.hub); water != nil {
+		return water
+	}
+	return healthhost.NewWaterExtensions(h.s.ext)
 }
 func (h healthHost) Notify(ctx context.Context, n assistantwire.Notification) (assistantwire.NotifyResult, error) {
 	ctx = withCardLedger(ctx, cardHealthWater, n.SessionID)
@@ -199,51 +215,4 @@ func (h healthHost) PageLink(ctx context.Context, ui, state string) string {
 		return ""
 	}
 	return deeplink.Web(base, deeplink.Extension("-health-intake", ui, state))
-}
-
-// healthCardAction never enters the generic action outbox or starts an assistant turn.
-func (s *Service) healthCardAction(w http.ResponseWriter, r *http.Request, st views.ViewActionStore, conversation, key string, in views.ViewActionInput) {
-	if !s.legacyHealthOn() {
-		apierr.WriteBody(w, http.StatusNotFound, apierr.Body(http.StatusNotFound, "not_found", i18n.Err("assistant-health_strength.unavailable")))
-		return
-	}
-	if in.ExpectedVersion < 1 || in.Page != "" || len(in.Values) > 0 || (in.Action != "save" && in.Action != "discard") {
-		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-health_strength.invalid_action"))
-		return
-	}
-	// Settlement receipts must be checked before rejecting the old version carried by a retry.
-	row, v, ok := views.StoredCard(w, r, st, conversation, key, 0)
-	if !ok {
-		return
-	}
-	if c, known := s.session(r.Context(), row.MachineID, conversation); known && runSpace(c) != SpaceHealth {
-		apierr.WriteBody(w, http.StatusForbidden, apierr.Body(http.StatusForbidden, "permission_denied", i18n.Err("assistant-health_strength.not_health")))
-		return
-	}
-	declared := false
-	for _, a := range wire.Actions(v) {
-		if a.ID == in.Action && a.Reply != "" {
-			declared = true
-		}
-	}
-	res, err := s.healthMod.CardAction(r.Context(), healthhost.CardAction{Conversation: conversation, Key: key, Action: in.Action, ClientMsgID: in.ClientMsgID, Version: in.ExpectedVersion, Declared: declared})
-	if err != nil {
-		apierr.Write(w, http.StatusServiceUnavailable, err)
-		return
-	}
-	a := db.AssistantViewActionRow{Conversation: conversation, Key: key, Action: res.Action, ClientMsgID: res.ClientMsgID, Values: json.RawMessage(`{}`), Status: "sent", At: res.At, UpdatedAt: res.At, Version: res.Version}
-	switch res.Outcome {
-	case "done":
-		apierr.WriteJSON(w, map[string]any{"action": views.WireViewAction(a)})
-	case "answered":
-		views.WriteAlreadyAnswered(w, a)
-	case "changed":
-		views.ViewChangedNow(w, r, st, conversation, key)
-	case "invalid_draft":
-		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-health_strength.invalid_draft"))
-	case "not_found":
-		apierr.WriteBody(w, http.StatusNotFound, apierr.Body(http.StatusNotFound, "not_found", i18n.Err("assistant-health_strength.not_found")))
-	default:
-		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-health_strength.invalid_action"))
-	}
 }

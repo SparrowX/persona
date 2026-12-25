@@ -371,7 +371,7 @@
     <string name="agents_new_recent_remove">Remove from Recent</string>
     <string name="agents_new_recent_clear">Clear Recent Setups</string>
     <string name="agents_mode_follow">Follow launcher</string>
-    <string name="agents_mode_default">Default permissions</string>
+    <string name="agents_mode_default">Ask per request</string>
     <string name="agents_mode_accept_edits">Auto accept edits</string>
     <string name="agents_mode_plan">Plan mode</string>
     <string name="agents_mode_auto">Auto-review</string>

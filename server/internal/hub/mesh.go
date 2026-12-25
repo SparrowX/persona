@@ -51,14 +51,8 @@ type meshState struct {
 	dirty          bool               // records changed since
 	saveDeferred   bool               // persist deferred by snapshot pause
 
-	groupMu           sync.Mutex // orders durable elections and the corresponding role changes
-	pendingGroup      meshGroup  // retry under groupMu
-	pendingPeer       string     // immediate sender of a remote proposal
-	pendingCredential string
-	pendingLocal      meshGroup // selected by a committed pairing change
-	groupUnread       bool      // a failed startup read must not bootstrap a primary
-	group             meshGroup // the center and its term (mesh_group.go)
-	// handedTo: the center (and term) this hub last handed its device credentials to (mesh_group.go).
+	group meshGroup // the center and its term (written by federation under groupMu -> mu)
+	// handedTo: the center (and term) this hub last handed its device credentials to.
 	handedTo      meshGroup
 	handoverRetry *time.Timer
 
@@ -267,12 +261,13 @@ func (h *Hub) buildRecord() *hubRecord {
 	port, fp, fpNext := h.tlsPins()
 	rec := &hubRecord{HubID: h.hubID(), Name: h.hubName(), Version: h.version, TLSPort: port, FP: fp, FPNext: fpNext, PlainEndpoints: h.plainEndpoints(), Instance: h.drInstance(), CenterInstance: h.drCenterInstance()}
 	rec.Endpoints = h.meshEndpoints(false)
+	p := h.peerComponent()
 	ms := &h.mesh
 	ms.mu.Lock()
 	for _, l := range ms.linkList() {
 		rec.Neighbors = append(rec.Neighbors, recNeighbor{HubID: l.HubID, RTTMS: l.RTTMS()})
 	}
-	if !ms.groupUnread {
+	if !p.GroupUnreadLocked() {
 		rec.Center, rec.Term = ms.group.Center, ms.group.Term
 	}
 	ms.mu.Unlock()
@@ -543,8 +538,9 @@ func (h *Hub) meshLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		p := h.peerComponent()
 		h.mesh.mu.Lock()
-		unread, peersUnread := h.mesh.groupUnread, h.mesh.peersUnread
+		unread, peersUnread := p.GroupUnreadLocked(), h.mesh.peersUnread
 		pending := len(h.mesh.seenPending) > 0 || len(h.mesh.peerReadRetry) > 0
 		h.mesh.mu.Unlock()
 		if unread {

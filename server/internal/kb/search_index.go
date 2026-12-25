@@ -574,6 +574,9 @@ func (ix *searchIndex) filterMode(dir string, ws []string, any, follow bool) *se
 }
 
 func (ix *searchIndex) filterModeContext(ctx context.Context, dir string, ws []string, any, follow bool) *searchFilter {
+	stats := searchStatsFromContext(ctx)
+	indexStart := time.Now()
+	defer stats.indexDone(indexStart)
 	clauses, ok := queryClauses(ws)
 	if !ok || ctx.Err() != nil {
 		return nil

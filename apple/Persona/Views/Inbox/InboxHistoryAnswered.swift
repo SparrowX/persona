@@ -94,12 +94,12 @@ nonisolated enum InboxHistoryAnswered {
     static func text(_ ix: Interaction) -> (title: String, summary: String?) {
         let questions = ix.questions ?? []
         if questions.count > 1 {
-            let names = questions.map { name($0) }.filter { !$0.isEmpty }
+            let names = questions.map { name($0, in: ix) }.filter { !$0.isEmpty }
             return (names.formatted(.list(type: .and)), nil)
         }
         if let q = questions.first {
-            let question = q.question.trimmingCharacters(in: .whitespacesAndNewlines)
-            let header = name(q)
+            let question = shownQuestion(ix, q.question)
+            let header = name(q, in: ix)
             return (header, question.isEmpty || question == header ? nil : question)
         }
         // A permission: words written for the card win (the hub's sentence, #20160); else the shared table's, in the
@@ -117,10 +117,18 @@ nonisolated enum InboxHistoryAnswered {
         return (ix.askLine(includeToolName: false) ?? ix.toolName ?? "", nil)
     }
 
-    /// A question's name: its header, else its text.
-    private static func name(_ q: Question) -> String {
+    /// A question's wording as History shows it: plain words for `format == "markdown"` cards (#41541), and as written
+    /// for any other card. Marks-only Markdown falls back to the trimmed original so it never goes blank.
+    private static func shownQuestion(_ ix: Interaction, _ text: String) -> String {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return "" }
+        return Answered.shownQuestion(ix, raw)
+    }
+
+    /// A question's name: its header, else its shown text.
+    private static func name(_ q: Question, in ix: Interaction) -> String {
         let header = q.header?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return header.isEmpty ? q.question.trimmingCharacters(in: .whitespacesAndNewlines) : header
+        return header.isEmpty ? shownQuestion(ix, q.question) : header
     }
 
     /// How a card ended and, when it was answered, the answer (as the web's `interactionOutcome`).
@@ -156,7 +164,7 @@ nonisolated enum InboxHistoryAnswered {
                     let header = q.header?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     guard let key = [q.question, header].first(where: { !$0.isEmpty && left[$0] != nil }),
                           let value = left.removeValue(forKey: key) else { continue }
-                    parts.append(String(localized: "\(name(q)): \(value.trimmingCharacters(in: .whitespacesAndNewlines)) [History]"))
+                    parts.append(String(localized: "\(name(q, in: ix)): \(value.trimmingCharacters(in: .whitespacesAndNewlines)) [History]"))
                 }
                 parts += left.keys.sorted().compactMap { left[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 return parts.joined(separator: " · ")
@@ -176,7 +184,8 @@ nonisolated enum InboxHistoryAnswered {
         let questions = ix.questions ?? []
         func label(_ q: Question) -> String {
             let header = q.header?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let text = q.question.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = shownQuestion(ix, q.question)
+            if text.isEmpty { return header }
             return header.isEmpty || header == text ? text : "\(header) · \(text)"
         }
         var left = (r.answers ?? [:]).compactMapValues { v -> String? in
@@ -193,7 +202,12 @@ nonisolated enum InboxHistoryAnswered {
                   let value = left.removeValue(forKey: key) else { continue }
             out.append(.init(question: label(q), answer: value))
         }
-        out += left.keys.sorted().compactMap { k in left[k].map { .init(question: k, answer: $0) } }
+        for key in left.keys.sorted() {
+            guard let value = left[key] else { continue }
+            let shown = shownQuestion(ix, key)
+            let question = ix.format == "markdown" && !shown.isEmpty ? shown : key
+            out.append(.init(question: question, answer: value))
+        }
         return out
     }
 

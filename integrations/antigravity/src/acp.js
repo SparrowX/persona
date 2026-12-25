@@ -17,10 +17,19 @@ DEFAULT_MCP_DISCOVERY_BACKOFF_MS=[500,1e3,2e3],
 // Pace fast-failing preload_timeout retries (where agy returns well under its 5s preload timer) so budget-driven
 // retries cannot spin in a tight loop. Normal 5s timeouts exceed every entry here and incur zero extra delay.
 DEFAULT_MCP_PRELOAD_TIMEOUT_BACKOFF_MS=[0,250,500,1e3,2e3],
-TERMINAL_MCP_RECEIPT_ISSUES=new Set(["empty_catalog","discovery_failed","proxy_exited"]),
 // Only empty_catalog and discovery_failed are definite failures. Real agy closes mcp-proxy's stdin on a 5s preload
 // timeout, so the proxy writes proxy_exited on every ordinary timeout and must not short-circuit preload_timeout.
 DEFINITE_MCP_RECEIPT_ISSUES=new Set(["empty_catalog","discovery_failed"]),
+TERMINAL_MCP_RECEIPT_ISSUES=new Set([...DEFINITE_MCP_RECEIPT_ISSUES,"proxy_exited"]),
+nonNegInt=value=>Number.isInteger(value)&&value>=0,
+finiteFloor=(value,fallback,positive=false)=>Number.isFinite(value)&&(positive?value>0:value>=0)?Math.floor(value):fallback,
+backoffList=(value,fallback)=>Array.isArray(value)&&value.length?value.map(entry=>finiteFloor(entry,0)):fallback,
+backoffAt=(table,index)=>table[Math.min(index,table.length-1)]??0,
+isPositivePid=pid=>Number.isSafeInteger(pid)&&pid>0,
+isOwnedLoaded=session=>(session?.loadedAt||0)>0&&!session.inspectOnly,
+existingCwd=dir=>dir&&existsSync(dir)?dir:process.env.HOME||"/tmp",
+extraDirsOf=(dirs,cwd)=>(Array.isArray(dirs)?dirs.filter(Boolean):[]).map(dir=>sessionPath(dir,cwd)),
+isChildExited=child=>!child?.pid||child.exitCode!==null||child.signalCode!==null,
 // A cold worker whose first discovery never confirms is flagged stale too (so it cannot be reused forever), but a
 // worker that genuinely cannot start the tools must not trigger an unbounded replace loop. Each replacement of a
 // cold-failing generation spends one budget token; after the limit the worker is left in place until the cooldown
@@ -48,7 +57,24 @@ const DIAGNOSTIC_STAGES = new Set([
   "session/new", "session/resume", "session/load", "session/set_model", "session/set_mode",
   "session/set_config_option", "session/prompt",
 ]);
-class AgyAcpClient extends EventEmitter{constructor(options={}){super(),this.verifyPersonaMcp=options.verifyPersonaMcp===true,this.beforeStart=options.beforeStart,this.onStartError=options.onStartError,this.startAbort=new AbortController,this.startFlight=null,this.startFlightState=null,this.startFlights=new Set,this.bin=options.bin||"agy",/[/\\]/.test(this.bin)&&!isAbsolute(this.bin)&&(this.bin=process.cwd()+sep+this.bin),this.proxy=options.proxy,this.sandbox=options.sandbox,this.env={...options.env||{}},this.unsetEnv=Array.isArray(options.unsetEnv)?[...options.unsetEnv]:[],this.authMethod=options.authMethod||"",this.channelSpec=options.channelSpec,this.authRecovery=options.authRecovery||new NativeOAuthRecovery,this.authMethods=[],this.promptAttempts=new Set,this.args=options.args||["acp"],this.log=options.log||(()=>{}),this.onPermissionRequest=options.onPermissionRequest||null,this.onElicitationRequest=options.onElicitationRequest||null,this.inbox=options.inbox===!0,this.guest=options.guest===!0,this.attestedProc=null,this.attestedPid=0,this.proc=null,this.startedAt=0,this.ready=!1,this.readyPromise=null,this.nextId=1,this.pending=new Map,this.late=new Map,this.permissionRequests=0,this.loadedSessions=new Map,this.opSeq=0,this.sessionInFlight=new Map,this.newSessionInFlight=0,this.sessionEvictedAt=new Map,this.availableModels=null,this.agentVersion="",this.supportsAdditionalDirectories=!1,this.closed=!1,this.closeError=null,this.initTimeoutMs=options.initTimeoutMs??6e4,this.mcpPreloadRetryLimitExplicit=Number.isInteger(options.mcpPreloadRetryLimit)&&options.mcpPreloadRetryLimit>=0,this.mcpPreloadRetryLimit=this.mcpPreloadRetryLimitExplicit?options.mcpPreloadRetryLimit:DEFAULT_MCP_PRELOAD_RETRY_LIMIT,this.mcpPreloadRecoveryBudgetMs=Number.isFinite(options.mcpPreloadRecoveryBudgetMs)&&options.mcpPreloadRecoveryBudgetMs>=0?Math.floor(options.mcpPreloadRecoveryBudgetMs):DEFAULT_MCP_PRELOAD_RECOVERY_BUDGET_MS,this.mcpReceiptWaitMs=Number.isFinite(options.mcpReceiptWaitMs)&&options.mcpReceiptWaitMs>=0?Math.floor(options.mcpReceiptWaitMs):DEFAULT_MCP_RECEIPT_WAIT_MS,this.mcpReceiptPollMs=Number.isFinite(options.mcpReceiptPollMs)&&options.mcpReceiptPollMs>0?Math.floor(options.mcpReceiptPollMs):DEFAULT_MCP_RECEIPT_POLL_MS,this.mcpDiscoveryBackoffMs=Array.isArray(options.mcpDiscoveryBackoffMs)&&options.mcpDiscoveryBackoffMs.length?options.mcpDiscoveryBackoffMs.map(value=>Number.isFinite(value)&&value>=0?Math.floor(value):0):DEFAULT_MCP_DISCOVERY_BACKOFF_MS,this.mcpPreloadTimeoutBackoffMs=Array.isArray(options.mcpPreloadTimeoutBackoffMs)&&options.mcpPreloadTimeoutBackoffMs.length?options.mcpPreloadTimeoutBackoffMs.map(value=>Number.isFinite(value)&&value>=0?Math.floor(value):0):DEFAULT_MCP_PRELOAD_TIMEOUT_BACKOFF_MS,this.mcpColdStaleReplaceLimit=Number.isInteger(options.mcpColdStaleReplaceLimit)&&options.mcpColdStaleReplaceLimit>=0?options.mcpColdStaleReplaceLimit:DEFAULT_MCP_COLD_STALE_REPLACE_LIMIT,this.mcpColdStaleCooldownMs=Number.isFinite(options.mcpColdStaleCooldownMs)&&options.mcpColdStaleCooldownMs>=0?Math.floor(options.mcpColdStaleCooldownMs):DEFAULT_MCP_COLD_STALE_COOLDOWN_MS,this.mcpColdMarkedGenerations=0,this.mcpColdMarkedChild=null,this.mcpColdCooldownUntil=0,this.mcpStale=null,this.mcpStaleCause=null,this.mcpColdBudgetKey=options.mcpColdBudgetKey??null,this.mcpColdRequestRetryBudgetMs=Number.isFinite(options.mcpColdRequestRetryBudgetMs)&&options.mcpColdRequestRetryBudgetMs>=0?Math.floor(options.mcpColdRequestRetryBudgetMs):DEFAULT_MCP_COLD_REQUEST_RETRY_BUDGET_MS,
+const STUCK_IDLE_MISSING_INPUTS_RE = /\bIDLE while (\d+) of the turn's (\d+) user inputs? (?:is|are) still to arrive(?:;\s*waiting for the turn's run)?/i;
+const STUCK_LOG_SESSION_RE = /\bSession\s+([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})\b/i;
+const STUCK_LOG_UUID_RE = /\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b/gi;
+const STUCK_LOG_TS_RE = /^(\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)/;
+const STUCK_LOG_SCAN_MAX_BYTES = 128 * 1024, STUCK_LOG_CARRY_MAX_CHARS = 4096;
+function stuckLineSessionId(line) {
+  const explicit = STUCK_LOG_SESSION_RE.exec(line);
+  if (explicit) return explicit[1].toLowerCase();
+  const uuids = [...new Set((line.match(STUCK_LOG_UUID_RE) || []).map(id => id.toLowerCase()))];
+  return uuids.length === 1 ? uuids[0] : "";
+}
+function parseStuckLogLineMs(line, minMs, now) {
+  const m = STUCK_LOG_TS_RE.exec(line.trimStart());
+  if (!m) return now;
+  const parsed = Date.parse(m[1].replace(/\//g, "-"));
+  return Number.isFinite(parsed) && parsed <= now && !(minMs > 0 && parsed < minMs) ? parsed : now;
+}
+class AgyAcpClient extends EventEmitter{constructor(options={}){super(),this.verifyPersonaMcp=options.verifyPersonaMcp===true,this.beforeStart=options.beforeStart,this.onStartError=options.onStartError,this.startAbort=new AbortController,this.startFlight=null,this.startFlightState=null,this.startFlights=new Set,this.bin=options.bin||"agy",/[/\\]/.test(this.bin)&&!isAbsolute(this.bin)&&(this.bin=process.cwd()+sep+this.bin),this.proxy=options.proxy,this.sandbox=options.sandbox,this.env={...options.env||{}},this.unsetEnv=Array.isArray(options.unsetEnv)?[...options.unsetEnv]:[],this.authMethod=options.authMethod||"",this.channelSpec=options.channelSpec,this.authRecovery=options.authRecovery||new NativeOAuthRecovery,this.authMethods=[],this.promptAttempts=new Set,this.args=options.args||["acp"],this.log=options.log||(()=>{}),this.onPermissionRequest=options.onPermissionRequest||null,this.onElicitationRequest=options.onElicitationRequest||null,this.inbox=options.inbox===!0,this.guest=options.guest===!0,this.attestedProc=null,this.attestedPid=0,this.proc=null,this.startedAt=0,this.ready=!1,this.readyPromise=null,this.nextId=1,this.pending=new Map,this.late=new Map,this.permissionRequests=0,this.loadedSessions=new Map,this.opSeq=0,this.sessionInFlight=new Map,this.newSessionInFlight=0,this.sessionEvictedAt=new Map,this.availableModels=null,this.agentVersion="",this.supportsAdditionalDirectories=!1,this.closed=!1,this.closeError=null,this.initTimeoutMs=options.initTimeoutMs??6e4,this.mcpPreloadRetryLimitExplicit=nonNegInt(options.mcpPreloadRetryLimit),this.mcpPreloadRetryLimit=this.mcpPreloadRetryLimitExplicit?options.mcpPreloadRetryLimit:DEFAULT_MCP_PRELOAD_RETRY_LIMIT,this.mcpPreloadRecoveryBudgetMs=finiteFloor(options.mcpPreloadRecoveryBudgetMs,DEFAULT_MCP_PRELOAD_RECOVERY_BUDGET_MS),this.mcpReceiptWaitMs=finiteFloor(options.mcpReceiptWaitMs,DEFAULT_MCP_RECEIPT_WAIT_MS),this.mcpReceiptPollMs=finiteFloor(options.mcpReceiptPollMs,DEFAULT_MCP_RECEIPT_POLL_MS,true),this.mcpDiscoveryBackoffMs=backoffList(options.mcpDiscoveryBackoffMs,DEFAULT_MCP_DISCOVERY_BACKOFF_MS),this.mcpPreloadTimeoutBackoffMs=backoffList(options.mcpPreloadTimeoutBackoffMs,DEFAULT_MCP_PRELOAD_TIMEOUT_BACKOFF_MS),this.mcpColdStaleReplaceLimit=nonNegInt(options.mcpColdStaleReplaceLimit)?options.mcpColdStaleReplaceLimit:DEFAULT_MCP_COLD_STALE_REPLACE_LIMIT,this.mcpColdStaleCooldownMs=finiteFloor(options.mcpColdStaleCooldownMs,DEFAULT_MCP_COLD_STALE_COOLDOWN_MS),this.mcpColdMarkedGenerations=0,this.mcpColdMarkedChild=null,this.mcpColdCooldownUntil=0,this.mcpStale=null,this.mcpStaleCause=null,this.mcpColdBudgetKey=options.mcpColdBudgetKey??null,this.mcpColdRequestRetryBudgetMs=finiteFloor(options.mcpColdRequestRetryBudgetMs,DEFAULT_MCP_COLD_REQUEST_RETRY_BUDGET_MS),
 
 // Runtime-owned guard that synchronously replaces this flagged worker before a new session load reuses it. The runtime
 // supplies the authoritative busy/protected/pool checks; returning false means the worker must stay (live turn or
@@ -58,8 +84,7 @@ this.killGraceMs=options.killGraceMs??3e3,this.dying=new Set,this.killReasons=ne
   const signal=callerSignalOrOpts&&typeof callerSignalOrOpts==="object"&&"aborted"in callerSignalOrOpts?callerSignalOrOpts:callerSignalOrOpts?.signal??null;
   if(signal?.aborted)throw abortError(signal);
   if(this.proxy&&!this.closed)await awaitSignal(this._checkProxy(),signal);
-  if(signal?.aborted)throw abortError(signal);
-  if(this.closed)throw this.closeError||stoppedError();
+  this._throwIfStopped(signal);
   const makeTimeoutError=()=>{
     const stage=this.startStage;
     const msg=`agy acp startup timed out after ${timeoutMs}ms`;
@@ -130,12 +155,10 @@ this.killGraceMs=options.killGraceMs??3e3,this.dying=new Set,this.killReasons=ne
   const flight=(async()=>{
     try {
       if(prevFlights.length)await awaitSignal(Promise.all(prevFlights.map(p=>p.catch(()=>{}))),startupAbort.signal);
-      if(this.closed)throw this.closeError||stoppedError();
-      if(startupAbort.signal.aborted)throw abortError(startupAbort.signal);
+      this._throwIfStartCancelled(startupAbort.signal);
       if(this.proc&&this.readyPromise)return await awaitSignal(this.readyPromise,startupAbort.signal);
       if(this.beforeStart)await this.beforeStart(startupAbort.signal);
-      if(this.closed)throw this.closeError||stoppedError();
-      if(startupAbort.signal.aborted)throw abortError(startupAbort.signal);
+      this._throwIfStartCancelled(startupAbort.signal);
       return await (this.readyPromise=this._start(startupAbort.signal));
     } catch (error) {
       // All callers share this flight; release a failed start's pool reservation exactly once.
@@ -169,8 +192,7 @@ async _start(startupSignal) {
   // A failed or aborted start can clear this.proc before the old process exits.
   while (this.dying.size) {
     await awaitSignal(Promise.all([...this.dying]), startupSignal);
-    if (this.closed) throw this.closeError || stoppedError();
-    if (startupSignal?.aborted) throw abortError(startupSignal);
+    this._throwIfStartCancelled(startupSignal);
   }
   const parent = this.launchCwd, childEnv = this._childEnv();
   const csrfToken = randomBytes(32).toString("hex");
@@ -205,7 +227,7 @@ async _start(startupSignal) {
   if (child.pid) {
     try { writeOwnerFile(launchDirectory, process.pid, child.pid); } catch {}
   }
-  this.proc=child,this.startedAt=startedAt,this.nativeLogs.set(child,paths),this.loadedSessions.clear(),child.on("error",err=>{this.log(`agy acp process error: ${err.message}`),this._forget(child,err),(!child.pid||child.exitCode!==null||child.signalCode!==null)&&this._removeNativeLog(child)}),createInterface({input:child.stdout,crlfDelay:1/0}).on("line",line=>{const trimmed=line.trim();if(!trimmed)return;let msg;try{msg=JSON.parse(trimmed)}catch{return}this._onMessage(msg,child)}),child.stderr.on("data",chunk=>{if(this.oauthAuthChildren?.has(child))return;const s=String(chunk).trim();s&&this.log(`agy acp stderr: ${s}`)}),child.stdin.on("error",err=>{this.log(`agy acp stdin error: ${err.message}`),this._forget(child,err)&&this._kill(child,"error")}),child.on("exit",(code,sig)=>{const reason=this.killReasons.get(child)||(code===0&&!sig?"normal":"unexpected");this.log(`agy acp exited (code=${code}, sig=${sig}, reason=${reason})`),this._forget(child,new Error(`agy acp exited (${code??sig})`)),this._removeNativeLog(child)}),child.on("close",()=>{this._removeNativeLog(child)}),child.pid&&this.emit("process",child.pid);const stale=()=>{if(this.closed)throw this.closeError||stoppedError();if(startupSignal?.aborted)throw abortError(startupSignal);if(this.proc!==child)throw new Error("agy acp process changed during startup")};let init;try{init=await this._rawCall("initialize",{protocolVersion:1,clientCapabilities:this.onElicitationRequest?{elicitation:{form:{},url:{}}}:{},clientInfo:{name:"persona",version:"0.1.0"}},this.initTimeoutMs,startupSignal);stale();this.authMethods=Array.isArray(init?.authMethods)?init.authMethods.filter(m=>typeof m?.id==="string").map(m=>({id:m.id})):[];if(this.authMethod&&Array.isArray(init?.authMethods)&&init.authMethods.some(m=>m?.id===this.authMethod))await this._rawCall("authenticate",{methodId:this.authMethod},this.initTimeoutMs,startupSignal);stale()}catch(err){throw this._forget(child,err)&&this._kill(child,startupSignal?.aborted?"start_aborted":"error"),err}return this.agentVersion=init?.agentInfo?.version||"",this.supportsAdditionalDirectories=!!(init?.agentCapabilities?.sessionCapabilities?.additionalDirectories||init?.agentCapabilities?.session_capabilities?.additionalDirectories),this.ready=!0,init}_assertInboxAttested(){if(!this.inbox&&!this.guest)return;if(!this.proc||!this.proc.pid||this.proc!==this.attestedProc||this.proc.pid!==this.attestedPid)throw new RpcError(this.guest?"Guest worker must be attested before loading or resuming a session":"Inbox worker must be attested before loading or resuming a session",this.guest?"guest_policy_error":"inbox_policy_error")}_forget(child,err){if(this.proc!==child)return!1;this.proc=null,this.startedAt=0,this.ready=!1,this.readyPromise=null,this.attestedProc=null,this.attestedPid=0,this.loadedSessions.clear(),this._clearMcpStale(),this.availableModels=null,this.authMethods=[],this.agentVersion="",this.supportsAdditionalDirectories=!1;const pending=[...this.pending.values()];this.pending.clear();this.late.clear();for(const p of pending)p.reject(err);return this.emit("process",0),!0}_kill(child,reason="unknown"){child&&!this.killReasons.has(child)&&this.killReasons.set(child,formatKillReason(reason));try{child.stdin?.end()}catch{}if(!child.pid||child.exitCode!==null||child.signalCode!==null)return Promise.resolve();const gone=new Promise(resolve=>{const timer=setTimeout(()=>{if(!(child.exitCode!==null||child.signalCode!==null)){const why=this.killReasons.get(child)||"unknown";this.log(`agy acp did not exit ${this.killGraceMs}ms after SIGTERM (reason=${why}), killing it`);try{child.kill("SIGKILL")}catch{}}},this.killGraceMs);timer.unref?.(),child.once("exit",()=>{clearTimeout(timer),resolve()});try{child.kill("SIGTERM")}catch{}});return this.dying.add(gone),gone.then(()=>{this.dying.delete(gone),this.emit("dyingSettled")}),gone}assertWritable(){if(this.closed)throw this.closeError||stoppedError();if(!this.proc||!this.proc.stdin.writable)throw new Error("agy acp process is not writable")}_send(obj){this.assertWritable();this.proc.stdin.write(`${JSON.stringify(obj)}
+  this.proc=child,this.startedAt=startedAt,this.nativeLogs.set(child,paths),this.loadedSessions.clear(),child.on("error",err=>{this.log(`agy acp process error: ${err.message}`),this._forget(child,err),isChildExited(child)&&this._removeNativeLog(child)}),createInterface({input:child.stdout,crlfDelay:1/0}).on("line",line=>{const trimmed=line.trim();if(!trimmed)return;let msg;try{msg=JSON.parse(trimmed)}catch{return}this._onMessage(msg,child)}),child.stderr.on("data",chunk=>{const raw=String(chunk);this._observeStuckIdleText(child,raw,"stderr");if(this.oauthAuthChildren?.has(child))return;const s=raw.trim();s&&this.log(`agy acp stderr: ${s}`)}),child.stdin.on("error",err=>{this.log(`agy acp stdin error: ${err.message}`),this._forget(child,err)&&this._kill(child,"error")}),child.on("exit",(code,sig)=>{const reason=this.killReasons.get(child)||(code===0&&!sig?"normal":"unexpected");this.log(`agy acp exited (code=${code}, sig=${sig}, reason=${reason})`),this._forget(child,new Error(`agy acp exited (${code??sig})`)),this._removeNativeLog(child)}),child.on("close",()=>{this._removeNativeLog(child)}),child.pid&&this.emit("process",child.pid);const stale=()=>{this._throwIfStartCancelled(startupSignal);if(this.proc!==child)throw new Error("agy acp process changed during startup")};let init;try{init=await this._rawCall("initialize",{protocolVersion:1,clientCapabilities:this.onElicitationRequest?{elicitation:{form:{},url:{}}}:{},clientInfo:{name:"persona",version:"0.1.0"}},this.initTimeoutMs,startupSignal);stale();this.authMethods=Array.isArray(init?.authMethods)?init.authMethods.filter(m=>typeof m?.id==="string").map(m=>({id:m.id})):[];if(this.authMethod&&Array.isArray(init?.authMethods)&&init.authMethods.some(m=>m?.id===this.authMethod))await this._rawCall("authenticate",{methodId:this.authMethod},this.initTimeoutMs,startupSignal);stale()}catch(err){throw this._forget(child,err)&&this._kill(child,startupSignal?.aborted?"start_aborted":"error"),err}return this.agentVersion=init?.agentInfo?.version||"",this.supportsAdditionalDirectories=!!(init?.agentCapabilities?.sessionCapabilities?.additionalDirectories||init?.agentCapabilities?.session_capabilities?.additionalDirectories),this.ready=!0,init}_policyError(detail){return new RpcError(`${this.guest?"Guest":"Inbox"} ${detail}`,this.guest?"guest_policy_error":"inbox_policy_error")}_assertInboxAttested(){if(!this.inbox&&!this.guest)return;if(!this.proc||!this.proc.pid||this.proc!==this.attestedProc||this.proc.pid!==this.attestedPid)throw this._policyError("worker must be attested before loading or resuming a session")}_forget(child,err){if(this.proc!==child)return!1;this.proc=null,this.startedAt=0,this.ready=!1,this.readyPromise=null,this.attestedProc=null,this.attestedPid=0,this.loadedSessions.clear(),this._clearMcpStale(),this.availableModels=null,this.authMethods=[],this.agentVersion="",this.supportsAdditionalDirectories=!1;const pending=[...this.pending.values()];this.pending.clear();this.late.clear();for(const p of pending)p.reject(err);return this.emit("process",0),!0}_kill(child,reason="unknown"){child&&!this.killReasons.has(child)&&this.killReasons.set(child,formatKillReason(reason));try{child.stdin?.end()}catch{}if(isChildExited(child))return Promise.resolve();const gone=new Promise(resolve=>{const timer=setTimeout(()=>{if(!isChildExited(child)){const why=this.killReasons.get(child)||"unknown";this.log(`agy acp did not exit ${this.killGraceMs}ms after SIGTERM (reason=${why}), killing it`);try{child.kill("SIGKILL")}catch{}}},this.killGraceMs);timer.unref?.(),child.once("exit",()=>{clearTimeout(timer),resolve()});try{child.kill("SIGTERM")}catch{}});return this.dying.add(gone),gone.then(()=>{this.dying.delete(gone),this.emit("dyingSettled")}),gone}assertWritable(){if(this.closed)throw this.closeError||stoppedError();if(!this.proc||!this.proc.stdin.writable)throw new Error("agy acp process is not writable")}_send(obj){this.assertWritable();this.proc.stdin.write(`${JSON.stringify(obj)}
 `)}_reply(child,obj){try{if(child&&child===this.proc&&child.stdin.writable){child.stdin.write(`${JSON.stringify(obj)}
 `);return}this.log(`agy acp: dropped the answer to request ${obj.id}, the agy process that asked is gone`)}catch(err){this.log(`agy acp: could not answer request ${obj.id}: ${err?.message||err}`)}}_checkProxy(){return this._proxyFlight??=Promise.resolve().then(()=>this.proxy.check()).finally(()=>{this._proxyFlight=null})}_rawCall(method, params, timeoutMs = 60_000, signal, late, onSent) {
   if (signal?.aborted) return Promise.reject(abortError(signal));
@@ -230,21 +252,22 @@ async _start(startupSignal) {
     } catch (error) { fail(error); }
   });
 }
-notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: sending session/cancel for ${params?.sessionId} (path=${path||"unspecified"})`);for(const attempt of this.promptAttempts)attempt.sessionId===params?.sessionId&&(attempt.cancelled=true)}if(!this.proc||!this.proc.stdin.writable)return!1;try{return this._send({jsonrpc:"2.0",method,params}),!0}catch(err){return this.log(`agy acp: could not send ${method}: ${err.message}`),!1}}async call(method, params, timeoutMs = 6e4, opts = {}) {
+notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: sending session/cancel for ${params?.sessionId} (path=${path||"unspecified"})`);for(const attempt of this.promptAttempts)attempt.sessionId===params?.sessionId&&(attempt.cancelled=true);const paths=this.proc&&this.nativeLogs.get(this.proc);if(paths&&params?.sessionId)(paths.stuckCancelAt??=new Map).set(String(params.sessionId).toLowerCase(),Date.now())}if(!this.proc||!this.proc.stdin.writable)return!1;try{return this._send({jsonrpc:"2.0",method,params}),!0}catch(err){return this.log(`agy acp: could not send ${method}: ${err.message}`),!1}}async call(method, params, timeoutMs = 6e4, opts = {}) {
   const signal = opts?.signal;
-  if (signal?.aborted || opts?.cancelled?.()) throw abortError(signal);
+  const checkCancelled = () => { if (signal?.aborted || opts?.cancelled?.()) throw abortError(signal); };
+  checkCancelled();
   if ((this.inbox || this.guest) && INBOX_ATTESTED_METHODS.has(method)) this._assertInboxAttested();
   const seq = opts?.opSeq ?? ++this.opSeq;
   if (opts?.expectedProc) {
     if (this.proxy && !this.closed) await awaitSignal(this._checkProxy(), signal);
-    if (signal?.aborted || opts?.cancelled?.()) throw abortError(signal);
+    checkCancelled();
     if (this.closed || !this.ready || this.proc !== opts.expectedProc) {
       throw opts.verifyMcp ? this._mcpUnavailable(method, "session_changed") : abortError(signal);
     }
   } else if (this.proxy || !this.proc || !this.ready || this.startFlights.size > 0 || this.closed) {
     await this.ensureStarted(timeoutMs, opts);
   }
-  if (signal?.aborted || opts?.cancelled?.()) throw abortError(signal);
+  checkCancelled();
   if ((this.inbox || this.guest) && INBOX_ATTESTED_METHODS.has(method)) this._assertInboxAttested();
   const child = this.proc, credential = this.credential;
   let recovery = this.authRecovery, generation = recovery.generation;
@@ -254,10 +277,15 @@ notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: s
   const attempt = method === "session/prompt" ? { sessionId: params?.sessionId, started: false, cancelled: false } : null;
   if (attempt) this.promptAttempts.add(attempt);
   let sentOnce = false;
-  const onSent = opts?.onSent ? () => { if (!sentOnce) { sentOnce = true; opts.onSent(); } } : undefined;
+  const onSent = method === "session/prompt" || opts?.onSent
+    ? () => {
+      if (method === "session/prompt" && params?.sessionId) this.notePromptSent(params.sessionId, child);
+      if (!sentOnce) { sentOnce = true; opts?.onSent?.(); }
+    }
+    : undefined;
   try {
     for (let retry = 0; retry < 2; retry++) {
-      if (signal?.aborted || opts?.cancelled?.()) throw abortError(signal);
+      checkCancelled();
       const sentAt = Date.now();
       try {
         if (opts?.verifyMcp) {
@@ -265,7 +293,7 @@ notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: s
           if (issue) {
             // The prompt gate is the last check before a send. A dead or unreadable proxy pid on an already
             // loaded warm worker is the same stuck-reconnect condition as the resume recovery (#33248).
-            if ((issue === "discovery_unconfirmed" || issue === "proxy_exited") && this._warmSessionWasLoaded(params.sessionId)) this._markMcpStale(issue, "warm_reconnect");
+            if ((issue === "discovery_unconfirmed" || issue === "proxy_exited") && this.isSessionLoaded(params.sessionId)) this._markMcpStale(issue, "warm_reconnect");
             throw this._mcpUnavailable(method, issue, { receiptState: describeMcpReceipt(this.loadedSessions.get(params.sessionId)?.mcpReceipt) });
           }
         }
@@ -277,8 +305,10 @@ notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: s
           if (selected) loaded.acpModel = selected;
         }
         // A completed model turn confirms native OAuth recovery (#21466).
-        if (method === "session/prompt" && !opts?.detached?.() && this.proc === child &&
-            (!credential || credential.current)) this.authRecovery.resume("prompt-completed");
+        if (method === "session/prompt" && !opts?.detached?.() && this.proc === child) {
+          if (result?.stopReason !== "cancelled" && params?.sessionId) this.noteSessionProgress(params.sessionId, child, Date.now(), true);
+          if (!credential || credential.current) this.authRecovery.resume("prompt-completed");
+        }
         return result;
       } catch (error) {
         const { resourceError, rejectedBeforeDispatch, sessionId } = acpResourceError(error);
@@ -297,7 +327,7 @@ notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: s
           this.log(acpErrorLog(method, error, model, notExecuted));
         }
         if (detached) throw error;
-        if (signal?.aborted || opts?.cancelled?.()) throw abortError(signal);
+        checkCancelled();
         if (resourceError !== "unknown") {
           error.resourceError = resourceError;
           error.noPromptReplay = true;
@@ -322,7 +352,7 @@ notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: s
         if (retry) throw recovery.fail("retry_exhausted", this.log);
         if (credential?.ready) {
           await credential.ready;
-          if (signal?.aborted || opts?.cancelled?.()) throw abortError(signal);
+          checkCancelled();
           if (this.proc !== child || !credential.current) throw nativeAuthError("connection_changed");
           if (recovery !== this.authRecovery) {
             recovery = this.authRecovery;
@@ -341,7 +371,7 @@ notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: s
             throw failure;
           }
         }, this.log);
-        if (signal?.aborted || opts?.cancelled?.()) throw abortError(signal);
+        checkCancelled();
         if (this.closed || this.proc !== child) throw nativeAuthError("connection_changed");
         if (attempt?.cancelled) throw nativeAuthError("cancelled");
         if (attempt?.started) throw nativeAuthError("prompt_started");
@@ -355,7 +385,32 @@ _canRefreshAuth() {
 _markPromptActivity(sessionId) {
   for (const attempt of this.promptAttempts) if (!sessionId || attempt.sessionId === sessionId) attempt.started = true;
 }
-_onMessage(msg,child){if(child===this.proc&&msg&&typeof msg=="object"&&!Array.isArray(msg)){if(msg.id!==void 0&&(msg.result!==void 0||msg.error!==void 0)){const entry=this.pending.get(msg.id);if(!entry){const late=this.late.get(msg.id);if(!late)return;this.late.delete(msg.id),msg.error===void 0&&late(msg.result);return}if(msg.error){const err=new Error(msg.error.message||`ACP error ${msg.error.code}`);err.acpResponse=!0,err.code=msg.error.code,msg.error.data!==void 0&&(err.data=msg.error.data),entry.reject(err)}else entry.resolve(msg.result);return}if(msg.id!==void 0&&msg.method){this._markPromptActivity(msg.params?.sessionId);this._onServerRequest(msg.id,msg.method,msg.params,child);return}if(msg.method==="session/update"&&msg.params&&typeof msg.params=="object"&&!Array.isArray(msg.params)){this._markPromptActivity(msg.params.sessionId);this.recordContextWindow(msg.params),this.emit("update",msg.params)}}}recordContextWindow({sessionId,update}){if(!sessionId||update?.sessionUpdate!=="usage_update")return;const size=update.size;if(!Number.isSafeInteger(size)||size<0||size>2147483647)return;const session=this.loadedSessions.get(sessionId);(session?.contextWindow??0)!==size&&(session?session.contextWindow=size:this.loadedSessions.set(sessionId,{contextWindow:size}),this.emit("contextWindowChanged",sessionId,size))}async _onServerRequest(id,method,params,child){if(child!==this.proc){this._reply(child,{jsonrpc:"2.0",id,error:{code:-32e3,message:"agy acp process is gone"}});return}try{if(method==="session/request_permission"&&this.onPermissionRequest){this.permissionRequests++;try{const result=await this.onPermissionRequest(params);this._reply(child,{jsonrpc:"2.0",id,result})}finally{this.permissionRequests--}return}if(method==="session/request_permission"){if(this.inbox||this.guest){this._reply(child,{jsonrpc:"2.0",id,result:{outcome:{outcome:"cancelled"}}});return}const opts=Array.isArray(params?.options)?params.options:[],allow=opts.find(o=>o?.kind==="allow_once"||o?.kind==="allow_always")||opts[0];this._reply(child,{jsonrpc:"2.0",id,result:allow?.optionId?{outcome:{outcome:"selected",optionId:allow.optionId}}:{outcome:{outcome:"cancelled"}}});return}if(method==="elicitation/create"){if(this.onElicitationRequest){this.permissionRequests++;try{const result=await this.onElicitationRequest(params);this._reply(child,{jsonrpc:"2.0",id,result})}finally{this.permissionRequests--}return}this._reply(child,{jsonrpc:"2.0",id,result:{action:"cancel"}});return}this._reply(child,{jsonrpc:"2.0",id,error:{code:-32601,message:`Method not found: ${method}`}})}catch(err){this._reply(child,{jsonrpc:"2.0",id,error:{code:-32e3,message:err?.message||"Internal error"}})}}async listSessions(){const res=await this.call("session/list",{},2e4);return Array.isArray(res?.sessions)?res.sessions:[]}_removeNativeLog(child) {
+_onMessage(msg,child){if(child===this.proc&&msg&&typeof msg=="object"&&!Array.isArray(msg)){if(msg.id!==void 0&&(msg.result!==void 0||msg.error!==void 0)){const entry=this.pending.get(msg.id);if(!entry){const late=this.late.get(msg.id);if(!late)return;this.late.delete(msg.id),msg.error===void 0&&late(msg.result);return}if(msg.error){const err=new Error(msg.error.message||`ACP error ${msg.error.code}`);err.acpResponse=!0,err.code=msg.error.code,msg.error.data!==void 0&&(err.data=msg.error.data),entry.reject(err)}else entry.resolve(msg.result);return}if(msg.id!==void 0&&msg.method){this._markPromptActivity(msg.params?.sessionId);this._onServerRequest(msg.id,msg.method,msg.params,child);return}if(msg.method==="session/update"&&msg.params&&typeof msg.params=="object"&&!Array.isArray(msg.params)){this._markPromptActivity(msg.params.sessionId);this.recordContextWindow(msg.params),this.emit("update",msg.params)}}}recordContextWindow({sessionId,update}){if(!sessionId||update?.sessionUpdate!=="usage_update")return;const size=update.size;if(!Number.isSafeInteger(size)||size<0||size>2147483647)return;const session=this.loadedSessions.get(sessionId);(session?.contextWindow??0)!==size&&(session?session.contextWindow=size:this.loadedSessions.set(sessionId,{contextWindow:size}),this.emit("contextWindowChanged",sessionId,size))}async _onServerRequest(id, method, params, child) {
+  const reply = (body) => this._reply(child, { jsonrpc: "2.0", id, ...body });
+  const runInteractive = async (handler) => {
+    this.permissionRequests++;
+    try { reply({ result: await handler(params) }); } finally { this.permissionRequests--; }
+  };
+  if (child !== this.proc) { reply({ error: { code: -32e3, message: "agy acp process is gone" } }); return; }
+  try {
+    if (method === "session/request_permission") {
+      if (this.onPermissionRequest) { await runInteractive(this.onPermissionRequest); return; }
+      if (this.inbox || this.guest) { reply({ result: { outcome: { outcome: "cancelled" } } }); return; }
+      const opts = Array.isArray(params?.options) ? params.options : [];
+      const allow = opts.find(o => o?.kind === "allow_once" || o?.kind === "allow_always") || opts[0];
+      reply({ result: allow?.optionId ? { outcome: { outcome: "selected", optionId: allow.optionId } } : { outcome: { outcome: "cancelled" } } });
+      return;
+    }
+    if (method === "elicitation/create") {
+      if (this.onElicitationRequest) { await runInteractive(this.onElicitationRequest); return; }
+      reply({ result: { action: "cancel" } });
+      return;
+    }
+    reply({ error: { code: -32601, message: `Method not found: ${method}` } });
+  } catch (err) {
+    reply({ error: { code: -32e3, message: err?.message || "Internal error" } });
+  }
+}async listSessions(){const res=await this.call("session/list",{},2e4);return Array.isArray(res?.sessions)?res.sessions:[]}_removeNativeLog(child) {
   const paths = this.nativeLogs.get(child);
   if (!paths) return;
   const removed = this._removeLaunchPaths(paths);
@@ -410,16 +465,7 @@ _readNativeLogDelta(child, startOffset) {
   try {
     fd = openSync(file, constants.O_RDONLY);
     const size = fstatSync(fd).size;
-    if (size <= startOffset) return "";
-    const len = size - startOffset;
-    const buf = Buffer.allocUnsafe(len);
-    let off = 0;
-    while (off < len) {
-      const n = readSync(fd, buf, off, len - off, startOffset + off);
-      if (n <= 0) break;
-      off += n;
-    }
-    return buf.subarray(0, off).toString("utf8");
+    return size <= startOffset ? "" : readFdRange(fd, startOffset, size - startOffset);
   } catch {
     return "";
   } finally {
@@ -430,13 +476,128 @@ _sawMcpPreloadTimeout(child, startOffset) {
   if (!child || startOffset < 0) return false;
   return this._readNativeLogDelta(child, startOffset).includes(MCP_PRELOAD_TIMEOUT_MARKER);
 }
-isSessionLoaded(id){const s=this.loadedSessions.get(id);return(s?.loadedAt||0)>0&&!s.inspectOnly}hasLoadedSessions(){for(const s of this.loadedSessions.values())if(s?.loadedAt>0&&!s.inspectOnly)return!0;return!1}_beginSessionOp(id){const seq=++this.opSeq;return id?this.sessionInFlight.set(id,(this.sessionInFlight.get(id)||0)+1):this.newSessionInFlight++,seq}_endSessionOp(id){if(id){const n=(this.sessionInFlight.get(id)||0)-1;n>0?this.sessionInFlight.set(id,n):(this.sessionInFlight.delete(id),this.newSessionInFlight||this.sessionEvictedAt.delete(id))}else if(--this.newSessionInFlight<=0){this.newSessionInFlight=0;for(const k of this.sessionEvictedAt.keys())this.sessionInFlight.has(k)||this.sessionEvictedAt.delete(k)}}_sessionSeqValid(id,proc,seq){return!this.closed&&this.proc===proc&&seq>(this.sessionEvictedAt.get(id)||0)}
+_observeStuckIdleLine(paths, line, now) {
+  const match = STUCK_IDLE_MISSING_INPUTS_RE.exec(line);
+  if (!match) return;
+  const missing = Number(match[1]), total = Number(match[2]);
+  if (!(missing > 0 && total >= missing)) return;
+  const key = stuckLineSessionId(line);
+  const at = parseStuckLogLineMs(line, this.startedAt ? this.startedAt - 60_000 : 0, now);
+  const map = paths.stuckIdle ??= new Map();
+  const prev = map.get(key);
+  if (prev) {
+    prev.count += 1;
+    prev.firstAt = Math.min(prev.firstAt, at);
+    prev.lastAt = Math.max(prev.lastAt, at);
+    prev.missing = missing;
+    prev.total = total;
+  } else {
+    map.set(key, { count: 1, firstAt: at, lastAt: at, missing, total });
+  }
+}
+_observeStuckIdleText(child, text, source, now = Date.now()) {
+  const paths = child && this.nativeLogs.get(child);
+  if (!paths || !text) return;
+  const carryKey = source === "stderr" ? "stuckStderrCarry" : "stuckScanCarry";
+  const parts = ((paths[carryKey] || "") + text).split(/\r?\n/);
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (parts[i]) this._observeStuckIdleLine(paths, parts[i], now);
+  }
+  const tail = parts[parts.length - 1] || "";
+  if (tail && STUCK_IDLE_MISSING_INPUTS_RE.test(tail)) {
+    this._observeStuckIdleLine(paths, tail, now);
+    paths[carryKey] = "";
+  } else {
+    paths[carryKey] = tail.length > STUCK_LOG_CARRY_MAX_CHARS ? tail.slice(-STUCK_LOG_CARRY_MAX_CHARS) : tail;
+  }
+}
+scanStuckIdle(child = this.proc, now = Date.now()) {
+  const paths = child && this.nativeLogs.get(child);
+  if (!paths?.file) return;
+  let fd;
+  try {
+    fd = openSync(paths.file, constants.O_RDONLY);
+    const size = fstatSync(fd).size;
+    let start = paths.stuckScanOffset || 0;
+    if (size < start) {
+      start = 0;
+      paths.stuckScanCarry = "";
+    }
+    if (size <= start) return;
+    if (size - start > STUCK_LOG_SCAN_MAX_BYTES) {
+      start = size - STUCK_LOG_SCAN_MAX_BYTES;
+      paths.stuckScanCarry = "";
+    }
+    const delta = readFdRange(fd, start, size - start);
+    paths.stuckScanOffset = size;
+    this._observeStuckIdleText(child, delta, "log", now);
+  } catch {
+    // Ignore transient log read errors; fail closed at the caller.
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch {}
+  }
+}
+notePromptSent(sessionId, child = this.proc, now = Date.now()) {
+  const paths = child && this.nativeLogs.get(child);
+  if (!paths || !sessionId) return;
+  (paths.lastProgressAt ??= new Map()).set(String(sessionId).toLowerCase(), now);
+}
+noteSessionProgress(sessionId, child = this.proc, now = Date.now(), advanceLog = false) {
+  const paths = child && this.nativeLogs.get(child);
+  if (!paths) return;
+  const key = typeof sessionId === "string" ? sessionId.toLowerCase() : "";
+  const hadStuck = !!paths.stuckIdle?.size;
+  if (key) {
+    (paths.lastProgressAt ??= new Map()).set(key, now);
+    paths.stuckIdle?.delete(key);
+    paths.stuckCancelAt?.delete(key);
+  }
+  paths.stuckIdle?.delete("");
+  // Advance past already-scanned lines (or a completed prompt's logs), but never skip unread lines on a live
+  // stream chunk because agy can log its final IDLE-missing-inputs warning right as the final chunk arrives.
+  if (advanceLog || hadStuck) {
+    const off = this._nativeLogOffset(child);
+    if (off >= 0) {
+      paths.stuckScanOffset = off;
+      paths.stuckScanCarry = "";
+    }
+  }
+}
+stuckIdleState(sessionId, child = this.proc, now = Date.now()) {
+  if (!child || child !== this.proc || this.closed || !sessionId) return null;
+  const paths = this.nativeLogs.get(child);
+  if (!paths) return null;
+  this.scanStuckIdle(child, now);
+  const key = String(sessionId).toLowerCase();
+  let entry = paths.stuckIdle?.get(key);
+  if (!entry && paths.stuckIdle?.has("") && this.isSessionLoaded(sessionId)) {
+    let sole = true;
+    for (const [id, rec] of this.loadedSessions) {
+      if (id !== sessionId && isOwnedLoaded(rec)) { sole = false; break; }
+    }
+    if (sole) entry = paths.stuckIdle.get("");
+  }
+  if (!entry || !(entry.count > 0)) return null;
+  return {
+    ...entry,
+    cancelledAt: paths.stuckCancelAt?.get(key) || 0,
+    lastProgressAt: paths.lastProgressAt?.get(key) || 0,
+  };
+}
+isSessionLoaded(id){return isOwnedLoaded(this.loadedSessions.get(id))}hasLoadedSessions(){for(const s of this.loadedSessions.values())if(isOwnedLoaded(s))return!0;return!1}_beginSessionOp(id){const seq=++this.opSeq;return id?this.sessionInFlight.set(id,(this.sessionInFlight.get(id)||0)+1):this.newSessionInFlight++,seq}_endSessionOp(id){if(id){const n=(this.sessionInFlight.get(id)||0)-1;n>0?this.sessionInFlight.set(id,n):(this.sessionInFlight.delete(id),this.newSessionInFlight||this.sessionEvictedAt.delete(id))}else if(--this.newSessionInFlight<=0){this.newSessionInFlight=0;for(const k of this.sessionEvictedAt.keys())this.sessionInFlight.has(k)||this.sessionEvictedAt.delete(k)}}_sessionSeqValid(id,proc,seq){return!this.closed&&this.proc===proc&&seq>(this.sessionEvictedAt.get(id)||0)}
 evictSession(id, proc, seq) {
   if (!id || (proc !== undefined && this.proc !== proc)) return false;
   const current = this.loadedSessions.get(id);
   if (seq !== undefined && (current?.opSeq > seq || seq <= (this.sessionEvictedAt.get(id) || 0))) return false;
   removeMcpReceipt(current?.mcpReceipt);
   this.loadedSessions.delete(id);
+  const paths = this.proc && this.nativeLogs.get(this.proc);
+  if (paths) {
+    const key = String(id).toLowerCase();
+    paths.stuckIdle?.delete(key);
+    paths.stuckCancelAt?.delete(key);
+    paths.lastProgressAt?.delete(key);
+  }
   if (this.newSessionInFlight > 0 || this.sessionInFlight.has(id)) {
     this.sessionEvictedAt.set(id, seq ?? ++this.opSeq);
   }
@@ -454,7 +615,7 @@ evictInspectOnlySession(id, proc) {
 _recordLoadedSession(id, proc, seq, started, patch) {
   if (!this._sessionSeqValid(id, proc, seq)) return false;
   const prev = this.loadedSessions.get(id), candidate = Math.max(this.startedAt, started);
-  const prevOwned = (prev?.loadedAt || 0) > 0 && !prev.inspectOnly;
+  const prevOwned = isOwnedLoaded(prev);
   const nextInspectOnly = patch.inspectOnly === true && !prevOwned;
   const loadedAt = nextInspectOnly
     ? (prev?.loadedAt > 0 ? Math.min(prev.loadedAt, candidate) : candidate)
@@ -469,11 +630,27 @@ _recordLoadedSession(id, proc, seq, started, patch) {
   }
   return true;
 }
+_logMcpPreload(method, outcome, extra) {
+  this.log(JSON.stringify({ event: "agy_mcp_preload", method, outcome, ...extra }));
+}
+_throwIfStopped(signal) {
+  if (signal?.aborted) throw abortError(signal);
+  if (this.closed) throw this.closeError || stoppedError();
+}
+_throwIfStartCancelled(signal) {
+  if (this.closed) throw this.closeError || stoppedError();
+  if (signal?.aborted) throw abortError(signal);
+}
+_markMcpHealthy(sessionId) {
+  this._clearMcpStale();
+  this._resetColdStaleBudget(sessionId);
+}
 _mcpUnavailable(method, reason, detail) {
-  const entry = { event: "agy_mcp_preload", method, outcome: "failed", reason };
-  if (detail?.nativeError) entry.nativeError = detail.nativeError;
-  if (detail?.receiptState) entry.receiptState = detail.receiptState;
-  this.log(JSON.stringify(entry));
+  this._logMcpPreload(method, "failed", {
+    reason,
+    nativeError: detail?.nativeError || undefined,
+    receiptState: detail?.receiptState || undefined,
+  });
   const retryable = reason === "preload_timeout" || reason === "discovery_unconfirmed" || reason === "google_unreachable";
   const data = reason ? { delivered: "none", retryable, reason } : { delivered: "none", retryable };
   // The hub words google_unreachable by its reason (apierr reasonKeys); this English is the fallback.
@@ -542,28 +719,28 @@ _mcpPreloadIssue(probe) {
   // preload whose native log says so is a network problem rather than a Persona tools problem.
   return issue && this._readNativeLogDelta(probe.child, probe.offset).includes(GOOGLE_UNREACHABLE_MARKER) ? "google_unreachable" : issue;
 }
-_sleepRecovery(ms, signal, sessionId, child, seq) {
-  if (signal?.aborted) return Promise.reject(abortError(signal));
-  if (this.closed) return Promise.reject(this.closeError || stoppedError());
-  if (sessionId && child && !this._sessionSeqValid(sessionId, child, seq)) return Promise.resolve();
-  if (!(ms > 0)) return Promise.resolve();
-  return new Promise((resolve, reject) => {
+async _sleepRecovery(ms, signal, sessionId, child, seq) {
+  this._throwIfStopped(signal);
+  if (sessionId && child && !this._sessionSeqValid(sessionId, child, seq)) return;
+  if (!(ms > 0)) return;
+  await new Promise((resolve, reject) => {
     let settled = false;
     const stopSig = this.startAbort.signal;
-    const cleanup = () => {
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       stopSig.removeEventListener("abort", onStop);
       this.off("process", onProcess);
       this.off("sessionEvicted", onEvicted);
+      err ? reject(err) : resolve();
     };
-    const done = () => { if (!settled) { settled = true; cleanup(); resolve(); } };
-    const fail = (err) => { if (!settled) { settled = true; cleanup(); reject(err); } };
-    const onAbort = () => fail(abortError(signal));
-    const onStop = () => fail(this.closeError || stoppedError());
-    const onProcess = () => { if (child && this.proc !== child) done(); };
-    const onEvicted = (evictedId) => { if (sessionId && evictedId === sessionId) done(); };
-    const timer = setTimeout(done, ms);
+    const onAbort = () => finish(abortError(signal));
+    const onStop = () => finish(this.closeError || stoppedError());
+    const onProcess = () => { if (child && this.proc !== child) finish(); };
+    const onEvicted = (evictedId) => { if (sessionId && evictedId === sessionId) finish(); };
+    const timer = setTimeout(finish, ms);
     timer.unref?.();
     signal?.addEventListener("abort", onAbort, { once: true });
     stopSig.addEventListener("abort", onStop, { once: true });
@@ -593,8 +770,7 @@ async _awaitMcpReceiptConfirmation(probe, deadline, signal, sessionId, seq) {
     const issue = mcpReceiptIssue(probe.receipt);
     if (!issue) return true;
     if (TERMINAL_MCP_RECEIPT_ISSUES.has(issue)) return false;
-    if (signal?.aborted) throw abortError(signal);
-    if (this.closed) throw this.closeError || stoppedError();
+    this._throwIfStopped(signal);
     if (sessionId && probe.child && !this._sessionSeqValid(sessionId, probe.child, seq)) return false;
     const remaining = until - Date.now();
     if (remaining <= 0) return false;
@@ -602,14 +778,10 @@ async _awaitMcpReceiptConfirmation(probe, deadline, signal, sessionId, seq) {
   }
 }
 _discoveryBackoffMs(attempt, deadline) {
-  const table = this.mcpDiscoveryBackoffMs;
-  const configured = table[Math.min(attempt - 1, table.length - 1)] ?? 0;
-  return Math.max(0, Math.min(configured, deadline - Date.now()));
+  return Math.max(0, Math.min(backoffAt(this.mcpDiscoveryBackoffMs, attempt - 1), deadline - Date.now()));
 }
 _preloadTimeoutWaitMs(attempt, elapsedMs) {
-  const table = this.mcpPreloadTimeoutBackoffMs;
-  const floor = table[Math.min(attempt, table.length - 1)] ?? 0;
-  return Math.max(0, floor - Math.max(0, elapsedMs));
+  return Math.max(0, backoffAt(this.mcpPreloadTimeoutBackoffMs, attempt) - Math.max(0, elapsedMs));
 }
 invalidateMcp(sessionId) {
   removeMcpReceipt(this.loadedSessions.get(sessionId)?.mcpReceipt);
@@ -628,22 +800,27 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
   const maxRetries = this.mcpPreloadRetryLimit;
   const recoveryBudgetMs = Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : this.mcpPreloadRecoveryBudgetMs;
   const deadline = Date.now() + recoveryBudgetMs;
-  const sessionCwd = params.cwd;
   const resumeParams = {
     ...params,
     sessionId,
-    cwd: sessionCwd && existsSync(sessionCwd) ? sessionCwd : process.env.HOME || "/tmp",
+    cwd: existingCwd(params.cwd),
   };
   // attempt 0 covers the receipt the triggering resume just created; subsequent attempts cover each retry resume.
   // For preload_timeout with no explicit retry limit, the recovery budget decides when to stop instead of the default
   // count of 2; definite receipt failures stop immediately without blind retries.
   let lastResult = previousResult;
   let googleUnreachable = reason === "google_unreachable";
-  let lastNativeError = classifyMcpPreloadError(this._readNativeLogDelta(child, probe.offset));
+  let lastNativeError = "";
+  const noteNativeError = () => {
+    const logDelta = this._readNativeLogDelta(child, probe.offset);
+    const detail = classifyMcpPreloadError(logDelta);
+    if (detail) lastNativeError = detail;
+    return logDelta;
+  };
+  noteNativeError();
   let attemptElapsedMs = lastAttemptMs;
   for (let attempt = 0; ; attempt++) {
-    if (signal?.aborted) throw abortError(signal);
-    if (this.closed) throw this.closeError || stoppedError();
+    this._throwIfStopped(signal);
     if (DEFINITE_MCP_RECEIPT_ISSUES.has(reason)) break;
     // The resume RPC can return before a heavily loaded mcp-proxy finishes tools/list and writes its pid into this
     // attempt's receipt. Poll that receipt first; when it confirms, discovery already succeeded and resending resume
@@ -655,9 +832,8 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
         reason = "session_changed";
         break;
       }
-      this._clearMcpStale();
-      this._resetColdStaleBudget(sessionId);
-      this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "recovered", attempt, waitedReceipt: true }));
+      this._markMcpHealthy(sessionId);
+      this._logMcpPreload(originMethod, "recovered", { attempt, waitedReceipt: true });
       return lastResult;
     }
     if (reason === "discovery_unconfirmed" && probe.receipt) {
@@ -688,15 +864,14 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
         await this._sleepRecovery(waitMs, signal, sessionId, child, seq);
       }
     }
-    if (signal?.aborted) throw abortError(signal);
-    if (this.closed) throw this.closeError || stoppedError();
+    this._throwIfStopped(signal);
     if (!this._sessionSeqValid(sessionId, child, seq)) {
       reason = "session_changed";
       break;
     }
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) break;
-    this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "retrying", reason, attempt: attempt + 1 }));
+    this._logMcpPreload(originMethod, "retrying", { reason, attempt: attempt + 1 });
     const attemptStarted = Date.now();
     const replaceReceipt = reason === "preload_timeout";
     let res;
@@ -706,15 +881,12 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
         prepareParams: (p) => this._prepareMcp(p, child, probe, replaceReceipt),
       });
     } catch (err) {
-      if (signal?.aborted) throw abortError(signal);
-      if (this.closed) throw this.closeError || stoppedError();
+      this._throwIfStopped(signal);
       if (err?.code === "cancelled" && !this._sessionSeqValid(sessionId, child, seq)) reason = "session_changed";
       else if (err?.acpTimeout) {
         // Preserve google_unreachable unless Google recovered, and preserve preload_timeout when the recovery budget
         // cuts off the last retry so callers (e.g. scheduled runs) still see retryable:true.
-        const logDelta = this._readNativeLogDelta(child, probe.offset);
-        const detail = classifyMcpPreloadError(logDelta);
-        if (detail) lastNativeError = detail;
+        const logDelta = noteNativeError();
         const googleReached = logDelta.includes(GOOGLE_REACHED_MARKER);
         if (googleReached) googleUnreachable = false;
         else if (logDelta.includes(GOOGLE_UNREACHABLE_MARKER)) googleUnreachable = true;
@@ -724,21 +896,17 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
       break;
     }
     attemptElapsedMs = Date.now() - attemptStarted;
-    if (signal?.aborted) throw abortError(signal);
-    if (this.closed) throw this.closeError || stoppedError();
+    this._throwIfStopped(signal);
     if (!this._sessionSeqValid(sessionId, child, seq)) {
       reason = "session_changed";
       break;
     }
     lastResult = res;
-    const logDelta = this._readNativeLogDelta(child, probe.offset);
-    const detail = classifyMcpPreloadError(logDelta);
-    if (detail) lastNativeError = detail;
+    noteNativeError();
     reason = this._mcpPreloadIssue(probe);
     if (!reason) {
-      this._clearMcpStale();
-      this._resetColdStaleBudget(sessionId);
-      this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "recovered", attempt: attempt + 1 }));
+      this._markMcpHealthy(sessionId);
+      this._logMcpPreload(originMethod, "recovered", { attempt: attempt + 1 });
       return res;
     }
     googleUnreachable = reason === "google_unreachable";
@@ -749,7 +917,7 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
   // refuses; a later send after the worker is idle gets a fresh process and discovery.
   const pluginsSkipped = reason === "discovery_unconfirmed" && this._pluginsSkippedWhileOffline(child);
   const pluginsDisabledNow = reason === "discovery_unconfirmed" && this._pluginsCurrentlyDisabled(child);
-  const warm = this._warmSessionWasLoaded(sessionId);
+  const warm = this.isSessionLoaded(sessionId);
   // A session/new with no MCP servers still records a loaded session (the managed Assistant mounts MCP only when the
   // first message sends). That late mount is the same cold first-attachment failure as the incident, not a true warm
   // reconnect of a previously confirmed MCP connection (#33248). Only an earlier record that actually attached a
@@ -758,20 +926,21 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
   const hadMcpAttachment = Boolean(previousRecord?.mcpReceipt && previousRecord?.mcpKey && previousRecord.mcpKey !== "[]");
   const warmCause = hadMcpAttachment ? "warm_reconnect" : "cold_discovery_unconfirmed";
   if ((reason === "discovery_unconfirmed" || reason === "proxy_exited") && (pluginsSkipped || warm)) {
-    this._markMcpStale(reason, pluginsSkipped ? "plugins_skipped_offline" : warmCause);
-    this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "worker_marked_stale", reason, ...pluginsSkipped ? { cause: "plugins_skipped_offline" } : { cause: warmCause } }));
+    const cause = pluginsSkipped ? "plugins_skipped_offline" : warmCause;
+    this._markMcpStale(reason, cause);
+    this._logMcpPreload(originMethod, "worker_marked_stale", { reason, cause });
   } else if (reason === "discovery_unconfirmed" && pluginsDisabledNow) {
     // The latest admin-control line still has plugins off (offline or an administrator disabled them). A replacement
     // process could not start the tools either, so never mark/replace; drop a cold marker an earlier attempt may have
     // set before the disabled line was observed.
     if (this.mcpStale === reason) this._clearMcpStale();
-    this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "cold_stale_held", reason, cause: "plugins_disabled" }));
+    this._logMcpPreload(originMethod, "cold_stale_held", { reason, cause: "plugins_disabled" });
   } else if (reason === "discovery_unconfirmed" && this.hasLoadedSessions()) {
     // The pool keys a worker by channel+cwd and reuses it across sessions, so loadedSessions can hold more than one
     // entry. This failing session is itself still cold (it is recorded only after recovery succeeds), but another
     // session is already loaded on the same worker. Flagging and replacing the process would drop that healthy
     // session's live MCP connection; keep the worker unflagged and let this send refuse/retry instead.
-    this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "cold_stale_held", reason, cause: "shared_worker_sessions", loadedSessions: [...this.loadedSessions.values()].filter(s => (s.loadedAt || 0) > 0 && s.inspectOnly !== true).length }));
+    this._logMcpPreload(originMethod, "cold_stale_held", { reason, cause: "shared_worker_sessions", loadedSessions: [...this.loadedSessions.values()].filter(isOwnedLoaded).length });
   } else if (reason === "discovery_unconfirmed") {
     const coldBudgetKey = this._coldBudgetKey(sessionId);
     if (this._markColdWorkerStale(child, Date.now(), coldBudgetKey)) {
@@ -781,9 +950,9 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
       // so a process that genuinely cannot start the tools never triggers an unbounded replace loop. The budget is
       // keyed across client retirements so assistant/non-default workers stay bounded too (ma-review P2).
       this._markMcpStale(reason, "cold_discovery_unconfirmed");
-      this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "worker_marked_stale", reason, cause: "cold_discovery_unconfirmed", coldGenerations: this.mcpColdMarkedGenerations }));
+      this._logMcpPreload(originMethod, "worker_marked_stale", { reason, cause: "cold_discovery_unconfirmed", coldGenerations: this.mcpColdMarkedGenerations });
     } else if (!this.mcpStale) {
-      this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "cold_stale_held", reason, cause: "replacement_budget", coldGenerations: this.mcpColdMarkedGenerations, cooldownMs: Math.max(0, this.mcpColdCooldownUntil - Date.now()) }));
+      this._logMcpPreload(originMethod, "cold_stale_held", { reason, cause: "replacement_budget", coldGenerations: this.mcpColdMarkedGenerations, cooldownMs: Math.max(0, this.mcpColdCooldownUntil - Date.now()) });
     }
   }
   throw this._mcpUnavailable(originMethod, reason, {
@@ -822,8 +991,7 @@ _markColdWorkerStale(child, now = Date.now(), budgetKey) {
     }
     cooldownUntil = 0;
     generations = 0;
-    if (budget) { budget.cooldownUntil = 0; budget.generations = 0; }
-    else { this.mcpColdCooldownUntil = 0; this.mcpColdMarkedGenerations = 0; }
+    if (budget) budget.cooldownUntil = 0;
   }
   if (generations >= this.mcpColdStaleReplaceLimit) {
     cooldownUntil = now + this.mcpColdStaleCooldownMs;
@@ -847,10 +1015,6 @@ _resetColdStaleBudget(sessionId = null) {
     const entry = COLD_STALE_BUDGETS.get(budgetKey);
     if (entry) { entry.generations = 0; entry.cooldownUntil = 0; }
   }
-}
-_warmSessionWasLoaded(sessionId) {
-  const previous = this.loadedSessions.get(sessionId);
-  return !!previous && (previous.loadedAt || 0) > 0 && previous.inspectOnly !== true;
 }
 // agy that cannot reach Google takes plugins as disabled by admin controls and preloads a session's MCP servers without
 // starting any. It does not start them later in the same process, even once Google answers and the controls allow
@@ -901,10 +1065,7 @@ async newSession({ cwd, mcpServers = [], additionalDirectories = [] }, { timeout
   if (signal?.aborted) throw abortError(signal);
   const servers = Array.isArray(mcpServers) ? mcpServers : [];
   if ((this.inbox || this.guest) && servers.length > 0) {
-    throw new RpcError(
-      this.guest ? "Guest session/new cannot inject MCP servers before attestation" : "Inbox session/new cannot inject MCP servers before attestation",
-      this.guest ? "guest_policy_error" : "inbox_policy_error",
-    );
+    throw this._policyError("session/new cannot inject MCP servers before attestation");
   }
   const seq = this._beginSessionOp();
   const probe = {};
@@ -918,7 +1079,7 @@ async newSession({ cwd, mcpServers = [], additionalDirectories = [] }, { timeout
     // A worker already flagged stale by an earlier failed preload must not receive this brand-new session. Replace it
     // synchronously when idle; a busy/protected worker is left alone and the existing recovery/refusal path handles it.
     await this.replaceStaleBeforeReuse(signal);
-    const extraDirs = (Array.isArray(additionalDirectories) ? additionalDirectories.filter(Boolean) : []).map(dir => sessionPath(dir, this.launchCwd));
+    const extraDirs = extraDirsOf(additionalDirectories, this.launchCwd);
     const params = { cwd: sessionPath(cwd, this.launchCwd), mcpServers: servers, ...(extraDirs.length ? { additionalDirectories: extraDirs } : {}) };
     const started = Date.now();
     const tracked = this.call("session/new", params, timeoutMs, {
@@ -942,8 +1103,7 @@ async newSession({ cwd, mcpServers = [], additionalDirectories = [] }, { timeout
       if (reason) {
         configured = await this._recoverMcpPreload({ sessionId: id, params, originMethod: "session/new", probe, seq, signal, timeoutMs, reason, previousResult: res, lastAttemptMs: Date.now() - started });
       } else {
-        this._clearMcpStale();
-        this._resetColdStaleBudget(id);
+        this._markMcpHealthy(id);
       }
       if (this._recordLoadedSession(id, probe.child, seq, started, {
         mcpKey: JSON.stringify(servers), extraDirsKey: JSON.stringify(extraDirs), mcpReceipt: probe.receipt, acpModel: acpModelId(configured ?? {}),
@@ -986,13 +1146,7 @@ async ensureSessionLoaded(sessionId, cwd, mcpServers = [], additionalDirectories
         this.mcpStaleCause === "cold_discovery_unconfirmed" &&
         !opts?.signal?.aborted;
       if (!replaceable) throw error;
-      let replaced = false;
-      try {
-        replaced = await this.replaceStaleBeforeReuse(opts?.signal);
-      } catch (guardError) {
-        if (opts?.signal?.aborted) throw abortError(opts.signal);
-        replaced = false;
-      }
+      let replaced = await this.replaceStaleBeforeReuse(opts?.signal);
       // The runtime reaper may already have started the stale replacement (its guard then sees recycling in
       // progress and returns false). Ride that replacement rather than wasting the new generation: wait for it to
       // settle and retry on the fresh process. A guard refusal with no recycling in flight is busy/protected and
@@ -1007,7 +1161,7 @@ async ensureSessionLoaded(sessionId, cwd, mcpServers = [], additionalDirectories
         }
       }
       if (!replaced) throw error;
-      this.log(JSON.stringify({ event: "agy_mcp_preload", method: "session/resume", outcome: "request_worker_replaced_retry", attempt: requestAttempt + 1 }));
+      this._logMcpPreload("session/resume", "request_worker_replaced_retry", { attempt: requestAttempt + 1 });
     }
   }
   throw failure;
@@ -1021,7 +1175,7 @@ async _ensureSessionLoadedAttempt(sessionId, cwd, mcpServers = [], additionalDir
   const seq = this._beginSessionOp(sessionId);
   const probe = {};
   const servers = Array.isArray(mcpServers) ? mcpServers : [];
-  const extraDirs = (Array.isArray(additionalDirectories) ? additionalDirectories.filter(Boolean) : []).map(dir => sessionPath(dir, this.launchCwd));
+  const extraDirs = extraDirsOf(additionalDirectories, this.launchCwd);
   const mcpKey = JSON.stringify(servers), extraDirsKey = JSON.stringify(extraDirs);
   const loadKey = !inspectOnly && !opts?.expectedProc ? `${mcpKey}\0${extraDirsKey}` : "";
   let lock;
@@ -1059,10 +1213,10 @@ async _ensureSessionLoadedAttempt(sessionId, cwd, mcpServers = [], additionalDir
     if (!inspectOnly && !opts?.expectedProc) await this.replaceStaleBeforeReuse(signal);
     if (signal?.aborted) throw abortError(signal);
     if (!this._sessionSeqValid(sessionId, this.proc, seq)) return;
-    const started = Date.now(), sessionCwd = sessionPath(cwd, this.launchCwd);
+    const started = Date.now();
     const params = {
       sessionId,
-      cwd: sessionCwd && existsSync(sessionCwd) ? sessionCwd : process.env.HOME || "/tmp",
+      cwd: existingCwd(sessionPath(cwd, this.launchCwd)),
       mcpServers: servers,
       ...(extraDirs.length ? { additionalDirectories: extraDirs } : {}),
     };
@@ -1079,8 +1233,7 @@ async _ensureSessionLoadedAttempt(sessionId, cwd, mcpServers = [], additionalDir
     if (reason) {
       res = await this._recoverMcpPreload({ sessionId, params, originMethod: "session/resume", probe, seq, signal, timeoutMs, reason, previousResult: res, budgetMs: coldRetryBudgetMs, assertLoaded: opts?.assertLoaded, lastAttemptMs: Date.now() - started });
     } else {
-      this._clearMcpStale();
-      this._resetColdStaleBudget(sessionId);
+      this._markMcpHealthy(sessionId);
     }
     opts?.assertLoaded?.();
     const optionsReset = { appliedModel: undefined, appliedMode: undefined, appliedEffort: undefined, appliedOrch: undefined };
@@ -1116,7 +1269,16 @@ async prompt(sessionId, promptBlocks, opts) {
   }
   return this.call("session/prompt", { sessionId, prompt: promptBlocks }, 0, opts);
 }
-async cancel(sessionId,path="cancel"){this.notify("session/cancel",{sessionId},path)}async closeSession(sessionId,{noSpawn=!1}={}){if(this.evictSession(sessionId),noSpawn){if(!this.proc||this.closed)return{};try{return await this._rawCall("session/close",{sessionId},1e4)}catch(error){if(error?.authRecovery)throw error;return{}}}if((this.inbox||this.guest)&&!this.proc)return{};try{return await this.call("session/close",{sessionId},1e4)}catch(error){if(error?.authRecovery)throw error;return{}}}recycle(reason="agy acp recycled",quiet=!1,killReason){const child=this.proc,err=reason instanceof Error?reason:new Error(reason);return child&&(this.recycledChildren??=new WeakSet).add(child),!child||!this._forget(child,err)?Promise.resolve():(quiet||this.log(`agy acp: replacing the process (${err.message})`),this._kill(child,killReason??reason))}stop(err,reason){if(!this.closeError&&err)this.closeError=err;const stopErr=this.closeError||stoppedError();this.closeError?this.startAbort.abort(this.closeError):this.startAbort.abort();this.closed=!0;const child=this.proc;return child&&(this._forget(child,stopErr),this._kill(child,reason??(err?`error:${formatKillReason(err)}`:"shutdown"))),Promise.all([...this.dying,...[...this.startFlights].map(f=>f.catch(()=>{}))]).then(()=>{for(const c of[...this.nativeLogs.keys()])(!c?.pid||c.exitCode!==null||c.signalCode!==null)&&this._removeNativeLog(c)})}}function stoppedError(){return new Error("agy acp client stopped")}
+async cancel(sessionId,path="cancel"){this.notify("session/cancel",{sessionId},path)}async closeSession(sessionId, { noSpawn = false } = {}) {
+  this.evictSession(sessionId);
+  if (noSpawn ? (!this.proc || this.closed) : ((this.inbox || this.guest) && !this.proc)) return {};
+  try {
+    return await (noSpawn ? this._rawCall("session/close", { sessionId }, 1e4) : this.call("session/close", { sessionId }, 1e4));
+  } catch (error) {
+    if (error?.authRecovery) throw error;
+    return {};
+  }
+}recycle(reason="agy acp recycled",quiet=!1,killReason){const child=this.proc,err=reason instanceof Error?reason:new Error(reason);return child&&(this.recycledChildren??=new WeakSet).add(child),!child||!this._forget(child,err)?Promise.resolve():(quiet||this.log(`agy acp: replacing the process (${err.message})`),this._kill(child,killReason??reason))}stop(err,reason){if(!this.closeError&&err)this.closeError=err;const stopErr=this.closeError||stoppedError();this.closeError?this.startAbort.abort(this.closeError):this.startAbort.abort();this.closed=!0;const child=this.proc;return child&&(this._forget(child,stopErr),this._kill(child,reason??(err?`error:${formatKillReason(err)}`:"shutdown"))),Promise.all([...this.dying,...[...this.startFlights].map(f=>f.catch(()=>{}))]).then(()=>{for(const c of[...this.nativeLogs.keys()])isChildExited(c)&&this._removeNativeLog(c)})}}function stoppedError(){return new Error("agy acp client stopped")}
 const LAUNCH_PREFIX = "persona-agy-", OWNER_FILE = ".persona-owner", LEGACY_ORPHAN_MAX_AGE_MS = 7 * 864e5, DEFAULT_ORPHAN_SCAN_LIMIT = 256;
 const activeLaunchDirs = new Map, activeLaunchIds = new Set;
 let exitHookRegistered = false;
@@ -1152,7 +1314,7 @@ function resetOrCreateReceipt(path) {
     if (!trimmed) return true; // empty: the in-flight proxy still owns and will append to this inode
     const issue = mcpReceiptIssue(path);
     if (issue === undefined) return true; // live pid: discovery already confirmed
-    if (issue === "discovery_failed" || issue === "empty_catalog" || issue === "proxy_exited") {
+    if (TERMINAL_MCP_RECEIPT_ISSUES.has(issue)) {
       removeMcpReceipt(path);
       return createReceipt(path);
     }
@@ -1175,54 +1337,58 @@ function removeMcpReceipt(path) {
 // agy logs its plugin admin controls at start and on every change.
 const PLUGINS_DISABLED_MARKER = "Plugins disabled by admin controls: true", PLUGINS_ALLOWED_MARKER = "Plugins disabled by admin controls: false";
 
+function readReceiptLine(path) {
+  if (!path) return null;
+  try { return readFileSync(path, "utf8").trimEnd().split("\n").at(-1); } catch { return null; }
+}
+
 function mcpReceiptIssue(path) {
-  let status;
-  if (path) try { status = readFileSync(path, "utf8").trimEnd().split("\n").at(-1); } catch {}
+  const status = readReceiptLine(path);
   if (TERMINAL_MCP_RECEIPT_ISSUES.has(status)) return status;
   const pid = Number(status);
-  if (!Number.isSafeInteger(pid) || pid <= 0) return "discovery_unconfirmed";
+  if (!isPositivePid(pid)) return "discovery_unconfirmed";
   if (isPidDead(pid)) return "proxy_exited";
 }
 
 function describeMcpReceipt(path) {
-  if (!path) return "missing";
-  let raw;
-  try { raw = readFileSync(path, "utf8"); } catch { return "missing"; }
-  const status = raw.trimEnd().split("\n").at(-1)?.trim();
+  const raw = readReceiptLine(path);
+  if (raw === null) return "missing";
+  const status = raw.trim();
   if (!status) return "empty";
   if (TERMINAL_MCP_RECEIPT_ISSUES.has(status)) return status;
   const pid = Number(status);
-  if (Number.isSafeInteger(pid) && pid > 0) return isPidDead(pid) ? "pid_dead" : "pid_alive";
+  if (isPositivePid(pid)) return isPidDead(pid) ? "pid_dead" : "pid_alive";
   return "unparseable";
 }
 
 // Classify the native preload error into a closed set of known causes so raw upstream text (which may contain
 // credentials or tokens in arbitrary formats) is never written to logs.
+const MCP_PRELOAD_ERROR_RULES = [
+  [/context deadline exceeded|timed? ?out|i\/o timeout/i, "timeout"],
+  [/context cancell?ed/i, "canceled"],
+  [/connection refused|econnrefused/i, "connection_refused"],
+  [/connection reset|econnreset|broken pipe|epipe/i, "connection_reset"],
+  [/\beof\b|closed pipe/i, "eof"],
+  [/no such host|\bdns\b|eai_again|enotfound/i, "dns_error"],
+  [/executable file not found|no such file or directory|\benoent\b/i, "not_found"],
+  [/permission denied|\beacces\b|\beperm\b/i, "permission_denied"],
+  [/\b40[13]\b|unauthorized|forbidden|authentication/i, "auth_error"],
+  [/\b50[0234]\b|bad gateway|service unavailable/i, "http_5xx"],
+  [/\btls\b|x509|certificate/i, "tls_error"],
+];
 function classifyMcpPreloadError(logDelta) {
   if (!logDelta) return "";
   const prefix = MCP_PRELOAD_TIMEOUT_MARKER + ":";
   const idx = logDelta.lastIndexOf(prefix);
   if (idx < 0) return "";
-  const rest = logDelta.slice(idx + prefix.length);
-  const end = rest.search(/[\r\n]/);
-  const line = (end >= 0 ? rest.slice(0, end) : rest).trim();
+  const line = logDelta.slice(idx + prefix.length).split(/[\r\n]/, 1)[0].trim();
   if (!line) return "";
-  if (/context deadline exceeded|timed? ?out|i\/o timeout/i.test(line)) return "timeout";
-  if (/context cance(l|ll)ed/i.test(line)) return "canceled";
-  if (/connection refused|econnrefused/i.test(line)) return "connection_refused";
-  if (/connection reset|econnreset|broken pipe|epipe/i.test(line)) return "connection_reset";
-  if (/\beof\b|closed pipe/i.test(line)) return "eof";
-  if (/no such host|\bdns\b|eai_again|enotfound/i.test(line)) return "dns_error";
-  if (/executable file not found|no such file or directory|\benoent\b/i.test(line)) return "not_found";
-  if (/permission denied|\beacces\b|\beperm\b/i.test(line)) return "permission_denied";
-  if (/\b40[13]\b|unauthorized|forbidden|authentication/i.test(line)) return "auth_error";
-  if (/\b50[0234]\b|bad gateway|service unavailable/i.test(line)) return "http_5xx";
-  if (/\btls\b|x509|certificate/i.test(line)) return "tls_error";
+  for (const [pattern, cause] of MCP_PRELOAD_ERROR_RULES) if (pattern.test(line)) return cause;
   return "other";
 }
 
 function isPidDead(pid, killFn = process.kill) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (!isPositivePid(pid)) return false;
   try { killFn(pid, 0); return false; } catch (error) { return error?.code === "ESRCH"; }
 }
 
@@ -1232,20 +1398,24 @@ function writeOwnerFile(directory, pid, childPid) {
   });
 }
 
+function readFdRange(fd, start, len) {
+  const buf = Buffer.allocUnsafe(len);
+  let off = 0;
+  while (off < len) {
+    const n = readSync(fd, buf, off, len - off, start + off);
+    if (n <= 0) break;
+    off += n;
+  }
+  return buf.subarray(0, off).toString("utf8");
+}
+
 function readOwnerFile(filePath, expectedUid) {
   let fd;
   try {
     fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
     const st = fstatSync(fd);
     if (!st.isFile() || st.size <= 0 || st.size > 1024 || (expectedUid !== undefined && st.uid !== expectedUid)) return null;
-    const buf = Buffer.allocUnsafe(st.size);
-    let off = 0;
-    while (off < st.size) {
-      const n = readSync(fd, buf, off, st.size - off, off);
-      if (n <= 0) break;
-      off += n;
-    }
-    return JSON.parse(buf.subarray(0, off).toString("utf8"));
+    return JSON.parse(readFdRange(fd, 0, st.size));
   } catch { return null; } finally { if (fd !== undefined) try { closeSync(fd); } catch {} }
 }
 
@@ -1267,7 +1437,7 @@ function trackLaunchDir(paths, child = null) {
     exitHookRegistered = true;
     process.on("exit", () => {
       for (const { child: c, paths: p } of [...activeLaunchDirs.values()]) {
-        if (!c?.pid || c.exitCode !== null || c.signalCode !== null || isPidDead(c.pid)) {
+        if (isChildExited(c) || isPidDead(c.pid)) {
           removeLaunchPathsSync(p);
           untrackLaunchDir(p);
         }
@@ -1288,26 +1458,27 @@ function untrackLaunchDir(paths) {
 }
 
 function canRemoveLaunchDir(fullPath, st, { now, legacyMaxAgeMs, kill, uid }) {
+  const isOwnedFile = (fileSt) => !!fileSt && !fileSt.isSymbolicLink() && fileSt.isFile() && (uid === undefined || fileSt.uid === uid);
   let ownerSt;
   try { ownerSt = lstatSync(join(fullPath, OWNER_FILE), { throwIfNoEntry: false }); } catch { return false; }
   if (ownerSt) {
-    if (ownerSt.isSymbolicLink() || !ownerSt.isFile() || (uid !== undefined && ownerSt.uid !== uid)) return false;
+    if (!isOwnedFile(ownerSt)) return false;
     const meta = readOwnerFile(join(fullPath, OWNER_FILE), uid);
     const ownerPid = meta?.pid, childPid = meta?.childPid;
-    if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0 || ownerPid === process.pid) return false;
-    if (childPid !== undefined && (!Number.isSafeInteger(childPid) || childPid <= 0 || childPid === process.pid)) return false;
+    if (!isPositivePid(ownerPid) || ownerPid === process.pid) return false;
+    if (childPid !== undefined && (!isPositivePid(childPid) || childPid === process.pid)) return false;
     return isPidDead(ownerPid, kill) && (childPid === undefined || isPidDead(childPid, kill));
   }
   if (!(legacyMaxAgeMs > 0) || now - Number(st.mtimeMs) < legacyMaxAgeMs) return false;
   let logSt, names;
   try {
     logSt = lstatSync(join(fullPath, "native.log"), { throwIfNoEntry: false });
-    if (!logSt || logSt.isSymbolicLink() || !logSt.isFile() || (uid !== undefined && logSt.uid !== uid) || now - logSt.mtimeMs < legacyMaxAgeMs) return false;
+    if (!isOwnedFile(logSt) || now - logSt.mtimeMs < legacyMaxAgeMs) return false;
     names = readdirSync(fullPath);
     if (names.length > 16) return false;
     for (const name of names) {
       const cs = lstatSync(join(fullPath, name));
-      if (cs.isSymbolicLink() || !cs.isFile() || (uid !== undefined && cs.uid !== uid) || now - cs.mtimeMs < legacyMaxAgeMs) return false;
+      if (!isOwnedFile(cs) || now - cs.mtimeMs < legacyMaxAgeMs) return false;
     }
     return true;
   } catch { return false; }
@@ -1325,6 +1496,7 @@ function sweepOrphanLaunchDirs({
   const normPath = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
   let cwdId = "", cwdReal = "";
   try { const cs = statSync(process.cwd(), { bigint: true }); cwdId = `${cs.dev}:${cs.ino}`; cwdReal = normPath(realpathSync(process.cwd())); } catch {}
+  const isOwnedDir = (entry) => !entry.isSymbolicLink() && entry.isDirectory() && (uid === undefined || Number(entry.uid) === uid);
   for (const name of entries) {
     if (!name.startsWith(LAUNCH_PREFIX)) continue;
     if (stats.scanned >= maxEntries) break;
@@ -1338,14 +1510,13 @@ function sweepOrphanLaunchDirs({
     if (!inCwd && cwdReal && !st.isSymbolicLink() && st.isDirectory()) {
       try { const rp = normPath(realpathSync(fullPath)); inCwd = cwdReal === rp || cwdReal.startsWith(rp + (rp.endsWith(sep) ? "" : sep)); } catch {}
     }
-    if (st.isSymbolicLink() || !st.isDirectory() || (uid !== undefined && Number(st.uid) !== uid) ||
-        activeLaunchIds.has(dirId) || inCwd || !canRemoveLaunchDir(fullPath, st, { now, legacyMaxAgeMs, kill, uid })) {
+    if (!isOwnedDir(st) || activeLaunchIds.has(dirId) || inCwd || !canRemoveLaunchDir(fullPath, st, { now, legacyMaxAgeMs, kill, uid })) {
       stats.skipped++;
       continue;
     }
     try {
       const again = lstatSync(fullPath, { bigint: true });
-      if (again.isSymbolicLink() || !again.isDirectory() || `${again.dev}:${again.ino}` !== dirId || (uid !== undefined && Number(again.uid) !== uid)) {
+      if (!isOwnedDir(again) || `${again.dev}:${again.ino}` !== dirId) {
         stats.skipped++;
         continue;
       }

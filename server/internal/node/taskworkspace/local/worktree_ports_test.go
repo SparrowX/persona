@@ -1,15 +1,19 @@
 package local
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 )
 
 func TestWorktreePortSlotDeterministicAndInRange(t *testing.T) {
-	if WorktreePortLast != 29999 {
-		t.Fatalf("range ends at %d", WorktreePortLast)
+	if worktreePortLast != 29999 {
+		t.Fatalf("range ends at %d", worktreePortLast)
 	}
 	seen := map[int]bool{}
 	for i := range 20000 {
@@ -18,9 +22,9 @@ func TestWorktreePortSlotDeterministicAndInRange(t *testing.T) {
 		if slot != worktreePortSlot(key) {
 			t.Fatalf("%s: not deterministic", key)
 		}
-		base := WorktreePortBase(slot)
-		if slot < 0 || slot >= worktreePortBlocks || base < WorktreePortFirst || base+WorktreePortBlockSize-1 > WorktreePortLast ||
-			(base-WorktreePortFirst)%WorktreePortBlockSize != 0 {
+		base := worktreePortBase(slot)
+		if slot < 0 || slot >= worktreePortBlocks || base < worktreePortFirst || base+worktreePortBlockSize-1 > worktreePortLast ||
+			(base-worktreePortFirst)%worktreePortBlockSize != 0 {
 			t.Fatalf("%s: slot %d base %d out of range", key, slot, base)
 		}
 		seen[slot] = true
@@ -29,7 +33,7 @@ func TestWorktreePortSlotDeterministicAndInRange(t *testing.T) {
 		t.Fatalf("only %d of %d blocks used", len(seen), worktreePortBlocks)
 	}
 	// a fixed key's block, so a change of the hash is a deliberate one
-	if got := WorktreePortBase(worktreePortSlot("task/todo_c321f404ffcec6bd")); got != WorktreePortBase(worktreePortSlot("task/todo_c321f404ffcec6bd")) {
+	if got := worktreePortBase(worktreePortSlot("task/todo_c321f404ffcec6bd")); got != worktreePortBase(worktreePortSlot("task/todo_c321f404ffcec6bd")) {
 		t.Fatal("unstable")
 	}
 	if r := WorktreePortRange(24130); r != "24130-24139" {
@@ -57,7 +61,7 @@ func TestAssignWorktreePortSlotsResolvesCollisions(t *testing.T) {
 		}
 	}
 	keys := append(append([]string{"a"}, same...), last...)
-	got := AssignWorktreePortSlots(keys)
+	got := assignWorktreePortSlots(keys)
 	if len(got) != len(slices.Compact(slices.Sorted(slices.Values(keys)))) {
 		t.Fatalf("assigned %d of %d keys", len(got), len(keys))
 	}
@@ -83,7 +87,7 @@ func TestAssignWorktreePortSlotsResolvesCollisions(t *testing.T) {
 			k := (j*7 + i*13) % len(shuffled)
 			shuffled[j], shuffled[k] = shuffled[k], shuffled[j]
 		}
-		again := AssignWorktreePortSlots(shuffled)
+		again := assignWorktreePortSlots(shuffled)
 		for k, slot := range got {
 			if again[k] != slot {
 				t.Fatalf("order %d: %s got %d, before %d", i, k, again[k], slot)
@@ -96,7 +100,7 @@ func TestAssignWorktreePortSlotsResolvesCollisions(t *testing.T) {
 	for i := range many {
 		many[i] = strconv.Itoa(i)
 	}
-	if all := AssignWorktreePortSlots(many); len(all) != worktreePortBlocks {
+	if all := assignWorktreePortSlots(many); len(all) != worktreePortBlocks {
 		t.Fatalf("%d keys assigned with %d blocks", len(all), worktreePortBlocks)
 	}
 }
@@ -106,38 +110,123 @@ func TestParseWorktreeListAndPortFor(t *testing.T) {
 	out := "worktree /r/main\nHEAD 1111\nbranch refs/heads/main\n\n" +
 		"worktree /r/a\nHEAD 2222\nbranch refs/heads/task/todo_1\n\n" +
 		"worktree /r/b\nHEAD 3333\ndetached\nlocked\n\n"
-	list := ParseWorktreeList(out)
+	list := parseWorktreeList(out)
 	if len(list) != 3 || list[0].key != "main" || list[1].key != "task/todo_1" || list[2].key != "/r/b" {
 		t.Fatalf("parsed %+v", list)
 	}
-	if _, ok := WorktreePortFor(list, "/r/main"); ok {
+	if _, ok := worktreePortFor(list, "/r/main"); ok {
 		t.Error("the main checkout got a block")
 	}
-	if _, ok := WorktreePortFor(list, "/r/elsewhere"); ok {
+	if _, ok := worktreePortFor(list, "/r/elsewhere"); ok {
 		t.Error("a folder the list does not name got a block")
 	}
-	a, okA := WorktreePortFor(list, "/r/a")
-	b, okB := WorktreePortFor(list, "/r/b")
+	a, okA := worktreePortFor(list, "/r/a")
+	b, okB := worktreePortFor(list, "/r/b")
 	if !okA || !okB || a == b {
 		t.Fatalf("blocks %d %v, %d %v", a, okA, b, okB)
 	}
 	// the order git lists linked worktrees in does not matter
 	swapped := []listedWorktree{list[0], list[2], list[1]}
-	if a2, _ := WorktreePortFor(swapped, "/r/a"); a2 != a {
+	if a2, _ := worktreePortFor(swapped, "/r/a"); a2 != a {
 		t.Fatalf("listing order moved a's block: %d, before %d", a2, a)
 	}
 	// a bare repository: no main checkout to skip wrongly, and the bare entry itself gets none
-	bare := ParseWorktreeList("worktree /r/repo.git\nbare\n\nworktree /r/w\nHEAD 1\nbranch refs/heads/x\n\n")
+	bare := parseWorktreeList("worktree /r/repo.git\nbare\n\nworktree /r/w\nHEAD 1\nbranch refs/heads/x\n\n")
 	if !bare[0].bare {
 		t.Fatalf("bare not read: %+v", bare)
 	}
-	if _, ok := WorktreePortFor(bare, "/r/repo.git"); ok {
+	if _, ok := worktreePortFor(bare, "/r/repo.git"); ok {
 		t.Error("the bare repository got a block")
 	}
-	if _, ok := WorktreePortFor(bare, "/r/w"); !ok {
+	if _, ok := worktreePortFor(bare, "/r/w"); !ok {
 		t.Error("a bare repository's worktree got none")
 	}
-	if _, ok := WorktreePortFor(nil, "/r/a"); ok {
+	if _, ok := worktreePortFor(nil, "/r/a"); ok {
 		t.Error("an empty listing gave a block")
+	}
+}
+
+// portRepo is a repository with one commit on main, and git configured only for the test.
+func portRepo(t *testing.T) string {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "Sample Dev")
+	t.Setenv("GIT_AUTHOR_EMAIL", "dev@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Sample Dev")
+	t.Setenv("GIT_COMMITTER_EMAIL", "dev@example.com")
+	repo := filepath.Join(t.TempDir(), "proj")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runPullGit(t, repo, "init", "--initial-branch=main")
+	if err := os.WriteFile(filepath.Join(repo, "app.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPullGit(t, repo, "add", "app.txt")
+	runPullGit(t, repo, "commit", "-m", "first")
+	return repo
+}
+
+// addPortWorktree adds a worktree of repo on a new branch, in a folder beside the repository.
+func addPortWorktree(t *testing.T, repo, branch string) string {
+	t.Helper()
+	dir := filepath.Join(filepath.Dir(repo), strings.ReplaceAll(branch, "/", "-"))
+	runPullGit(t, repo, "worktree", "add", "-b", branch, "--", dir)
+	return dir
+}
+
+func portEnvMap(entries []string) map[string]string {
+	out := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// Real worktrees: each linked worktree (and any folder inside it) gets its own block and the three variables; the
+// main checkout and a folder outside any repository get none.
+func TestWorktreePortEnvOnRealWorktrees(t *testing.T) {
+	ctx := context.Background()
+	repo := portRepo(t)
+	one := addPortWorktree(t, repo, "task/todo_one")
+	two := addPortWorktree(t, repo, "task/todo_two")
+	if err := os.MkdirAll(filepath.Join(one, "web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if env := WorktreePortEnv(ctx, repo); env != nil {
+		t.Errorf("the main checkout: %v", env)
+	}
+	if env := WorktreePortEnv(ctx, t.TempDir()); env != nil {
+		t.Errorf("outside a repository: %v", env)
+	}
+	if env := WorktreePortEnv(ctx, "relative/path"); env != nil {
+		t.Errorf("a relative path: %v", env)
+	}
+	e1, e2 := portEnvMap(WorktreePortEnv(ctx, one)), portEnvMap(WorktreePortEnv(ctx, two))
+	p1, _ := strconv.Atoi(e1["PERSONA_PORT"])
+	p2, _ := strconv.Atoi(e2["PERSONA_PORT"])
+	if p1 < worktreePortFirst || p1 > worktreePortLast || p2 < worktreePortFirst || p2 > worktreePortLast {
+		t.Fatalf("ports %v %v", e1, e2)
+	}
+	if p1/worktreePortBlockSize == p2/worktreePortBlockSize {
+		t.Fatalf("two worktrees share a block: %v %v", e1, e2)
+	}
+	if e1["PORT"] != e1["PERSONA_PORT"] || e1["PERSONA_PORT_RANGE"] != WorktreePortRange(p1) {
+		t.Fatalf("variables %v", e1)
+	}
+	if sub := portEnvMap(WorktreePortEnv(ctx, filepath.Join(one, "web"))); sub["PERSONA_PORT"] != e1["PERSONA_PORT"] {
+		t.Fatalf("a folder inside the worktree: %v, the worktree: %v", sub, e1)
+	}
+	// deterministic: asked again, the same; the expected block from the keys alone
+	if again := portEnvMap(WorktreePortEnv(ctx, one)); again["PERSONA_PORT"] != e1["PERSONA_PORT"] {
+		t.Fatalf("again %v, before %v", again, e1)
+	}
+	slots := assignWorktreePortSlots([]string{"task/todo_one", "task/todo_two"})
+	if p1 != worktreePortBase(slots["task/todo_one"]) {
+		t.Fatalf("port %d, want %d", p1, worktreePortBase(slots["task/todo_one"]))
 	}
 }

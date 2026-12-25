@@ -30,8 +30,8 @@ func TestPrefilterLineHoldsNamedCases(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			words := searchtext.Words(c.query)
-			if !PrefilterLineHolds(c.line, words) {
-				t.Errorf("PrefilterLineHolds(%q, %q) = false, want true (must never rule out a real match)", c.line, c.query)
+			if !prefilterLineHolds(c.line, words) {
+				t.Errorf("prefilterLineHolds(%q, %q) = false, want true (must never rule out a real match)", c.line, c.query)
 			}
 		})
 	}
@@ -41,7 +41,7 @@ func TestPrefilterLineHoldsNamedCases(t *testing.T) {
 // saves work; otherwise it would be a no-op and sessions.search's scan would parse every candidate regardless.
 func TestPrefilterLineHoldsRulesOutAClearMiss(t *testing.T) {
 	words := searchtext.Words("zzzznotpresent")
-	if PrefilterLineHolds(`{"type":"user","message":{"content":"hello world, nothing like that here"}}`, words) {
+	if prefilterLineHolds(`{"type":"user","message":{"content":"hello world, nothing like that here"}}`, words) {
 		t.Fatal("PrefilterLineHolds ruled nothing out for a line with no letters in common with the query")
 	}
 }
@@ -58,8 +58,8 @@ func TestPrefilterLineHoldsFoldsLikeTheRealMatch(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			words := searchtext.Words(c.query)
-			if !PrefilterLineHolds(c.line, words) {
-				t.Errorf("PrefilterLineHolds(%q, %q) = false, want true", c.line, c.query)
+			if !prefilterLineHolds(c.line, words) {
+				t.Errorf("prefilterLineHolds(%q, %q) = false, want true", c.line, c.query)
 			}
 		})
 	}
@@ -70,14 +70,14 @@ func TestPrefilterLineHoldsFoldsLikeTheRealMatch(t *testing.T) {
 func TestPrefilterLineHoldsUnescapesJSON(t *testing.T) {
 	raw := `{"text":"line one\nthe RELAY_RETRY_BUDGET fix\nline three"}`
 	words := searchtext.Words("RELAY_RETRY_BUDGET")
-	if !PrefilterLineHolds(raw, words) {
+	if !prefilterLineHolds(raw, words) {
 		t.Fatalf("PrefilterLineHolds did not see the word across a JSON-escaped newline/\\u escape: %q", raw)
 	}
 }
 
 // No words at all (an empty or all-stopword-like query) holds trivially: there is nothing to rule out.
 func TestPrefilterLineHoldsEmptyWords(t *testing.T) {
-	if !PrefilterLineHolds("anything at all", nil) {
+	if !prefilterLineHolds("anything at all", nil) {
 		t.Fatal("PrefilterLineHolds with no words must hold")
 	}
 }
@@ -108,7 +108,7 @@ func TestPrefilterLineHoldsPropertyNeverFalseNegative(t *testing.T) {
 		tmpl := templates[rng.Intn(len(templates))]
 		line := strings.Replace(tmpl, "%s", w, 1)
 		q := searchtext.Words(w)
-		if !PrefilterLineHolds(line, q) {
+		if !prefilterLineHolds(line, q) {
 			t.Fatalf("PrefilterLineHolds ruled out a line that contains its own query literally: line=%q query=%q", line, w)
 		}
 	}

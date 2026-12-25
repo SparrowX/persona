@@ -1,5 +1,6 @@
 // Loaded when a sidebar conversation menu opens; the first screen does not carry its delete and arrange controls (#12017).
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { placementMenuItem } from "../lib/ui-placement-menu";
 import { canStartFreshSession, COMPACT_FEATURE, NEW_MAIN_FEATURE } from "../lib/compaction";
 import { canConvertDirectionToPin, canPinConversation, endDirectionAndPin, setConversationPinned } from "../lib/assistant-conversation-pin-actions";
 import { conversationPinsOrthogonal, isConversationPinned } from "../lib/assistant-conversation-pins";
@@ -650,6 +651,7 @@ function ConversationRowMenuBody({
     closedDetachedAnchorRef.current = anchor;
     onCloseRef.current();
   });
+  const hasDirections = useStore((st) => Boolean(st.assistant?.leaders?.length));
   const baseItems: MenuItem[] = hasCustomItems
     ? [...(controlledItems ?? [])]
     : (deps?.buildItems ?? conversationMenuItems)(
@@ -661,6 +663,7 @@ function ConversationRowMenuBody({
           canPin,
           canConvertToPin,
           orthogonalPins,
+          hasDirections,
           builtIn,
           canDelete,
           onDelete: openDelete,
@@ -683,7 +686,7 @@ function ConversationRowMenuBody({
       for (const action of overflow) context.push({ ...action, keepOpen: true });
     }
     baseItems.unshift(...context);
-    const project = leader && menuPlacements.showProject && assistantMenu.items.find((item) => item.key === "conversation-project");
+    const project = menuPlacements.showProject && assistantMenu.items.find((item) => item.key === "conversation-project");
     if (project) baseItems.unshift({ ...project, keepOpen: true });
   }
   if (leader && !main && !builtIn && !orthogonalPins) {
@@ -728,22 +731,38 @@ function ConversationRowMenuBody({
     [priorMainSessions, s.manager],
   );
   const projectedItems = applySidebarConversationMenuPlacements(baseItems, menuPlacements);
+  const pinnedKeys = new Set(
+    projectedItems
+      .filter((item) => {
+        const id = placementIDForConversationMenuKey(item.key);
+        return Boolean(id && menuPlacements.pinned.includes(id));
+      })
+      .map((item) => item.key),
+  );
+  const menuFormFactor = menuPlacements.formFactor ?? "regular";
+  const countedItems = projectedItems.map((item) => {
+    const id = placementIDForConversationMenuKey(item.key);
+    if (id) {
+      const surface = (mainContextMenuOn || sideChat) && !pinnedKeys.has(item.key) ? "overflow" : "direct";
+      return placementMenuItem(menuFormFactor, "core/navigation.sidebar-conversation-menu", id, surface, item);
+    }
+    if (item.key === CONVERSATION_NEW_SEGMENT || item.key === "new-segment") {
+      return placementMenuItem(menuFormFactor, "core/conversation.header", CONVERSATION_NEW_SEGMENT, "overflow", item);
+    }
+    if (item.key === "conversation-project") {
+      return placementMenuItem(menuFormFactor, "core/conversation.header-overflow", "core/conversation.project", "overflow", item);
+    }
+    return item;
+  });
   const groupedItems = mainContextMenuOn || sideChat
     ? groupMainSidebarMenu(
-        projectedItems,
-        new Set(
-          projectedItems
-            .filter((item) => {
-              const id = placementIDForConversationMenuKey(item.key);
-              return Boolean(id && menuPlacements.pinned.includes(id));
-            })
-            .map((item) => item.key),
-        ),
+        countedItems,
+        pinnedKeys,
         mainContextMenuOn ? priorMainItems : [],
         mainContextMenuOn && priorMainsLoading,
         mainContextMenuOn,
       )
-    : projectedItems;
+    : countedItems;
   const items = fenceMenuItems(groupedItems, effectiveEpoch, pendingActionsRef.current, isMenuCurrent, isOpCurrent);
   const viewProps: ConversationRowMenuViewProps = {
     s,
@@ -841,7 +860,14 @@ export function conversationGroupMenuItems(source: NonNullable<ConversationRowMe
 
 function sidebarGroupMenu(source: NonNullable<ConversationRowMenuProps["groupSource"]>, anchor: HTMLElement): ConversationRowMenuBodyProps["groupMenu"] {
   const { chat, onChoose, edit } = source;
-  if (!source.action) return { groups: source.groups, group: groupOf(chat.tags, source.groups), blocked: groupHoldText(source.hold), choose: () => {} };
+  if (!source.action) {
+    // The structural role decides group membership independently of the hold text shown above: a pinned or scheduled
+    // task row has no group, so Remove from group stays hidden even when a loading/changed hold is displayed.
+    const structural = source.structuralHold === "pinned" || source.structuralHold === "task"
+      || source.hold === "pinned" || source.hold === "task";
+    const group = structural ? "" : groupOf(chat.tags, source.groups);
+    return { groups: source.groups, group, blocked: groupHoldText(source.hold), choose: () => {} };
+  }
   const { action } = source;
   return {
     groups: action.expected,

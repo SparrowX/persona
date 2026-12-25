@@ -81,10 +81,13 @@ func OwnerReplyFor(channelID string, declared bool) bool {
 }
 
 // ChannelAnswerAgain asks a conversation for the answer a turn from a chat app did not give (it ended with nothing,
-// or a placeholder like "No response requested."): channel/answer_again.
+// or a placeholder like "No response requested."), or gave together with answers for other places (Mixed):
+// channel/answer_again.
 type ChannelAnswerAgain struct {
-	Name     string // the chat app: Lark, WeChat
-	Language string // owner language; empty preserves the original Chinese instructions
+	Name     string   // the chat app: Lark, WeChat
+	Language string   // owner language; empty preserves the original Chinese instructions
+	Mixed    bool     // the turn also handled messages from elsewhere, so its words were not sent
+	Requests []string // with Mixed: the messages to answer, shortened
 }
 
 func RenderChannelAnswerAgain(m ChannelAnswerAgain) string { return render("channel/answer_again", m) }

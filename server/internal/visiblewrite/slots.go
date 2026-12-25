@@ -511,27 +511,51 @@ func authorizedAtTagSlot(ids []string, table SlotTable) (string, bool) {
 // `nil`), ratios (`0/0`, `50/53`), and enums (`UNPRICED`) while skipping `\u27e6rN\u27e7`
 // placeholders, URLs, `@mentions`, and ordinary prose words.
 func ExtractASCIIRuns(text string) []string {
+	raw := extractASCIIRunOccurrences(text)
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, tok := range raw {
+		if _, dup := seen[tok]; dup {
+			continue
+		}
+		seen[tok] = struct{}{}
+		out = append(out, tok)
+	}
+	return out
+}
+
+func extractASCIIRunOccurrences(text string) []string {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
 	cleaned := stripURLTokens(stripSlotPlaceholders(normalizeLF(text)))
 
-	seen := make(map[string]struct{})
 	var out []string
 	record := func(tok string) {
 		t := strings.TrimSpace(tok)
 		if t == "" {
 			return
 		}
-		if _, dup := seen[t]; dup {
-			return
-		}
-		seen[t] = struct{}{}
 		out = append(out, t)
 	}
 
 	// Scan inline backtick spans first so explicitly backticked technical literals (even short
 	// lowercase tokens like `nil`, `true`, `err`) are captured verbatim before scanning prose.
+	backtickRuns, residual := splitInlineBacktickRuns(cleaned)
+	for _, tok := range backtickRuns {
+		record(tok)
+	}
+	for _, tok := range scanASCIIRunSegment(residual, false) {
+		record(tok)
+	}
+	return out
+}
+
+func splitInlineBacktickRuns(cleaned string) ([]string, string) {
+	var runs []string
 	var residual strings.Builder
 	residual.Grow(len(cleaned))
 	for i := 0; i < len(cleaned); {
@@ -562,18 +586,12 @@ func ExtractASCIIRuns(text string) []string {
 			continue
 		}
 		if isSingleBacktickRun(inner) {
-			record(inner)
+			runs = append(runs, inner)
 		} else {
-			for _, sub := range scanASCIIRunSegment(inner, true) {
-				record(sub)
-			}
+			runs = append(runs, scanASCIIRunSegment(inner, true)...)
 		}
 	}
-
-	for _, tok := range scanASCIIRunSegment(residual.String(), false) {
-		record(tok)
-	}
-	return out
+	return runs, residual.String()
 }
 
 func isSingleBacktickRun(s string) bool {
@@ -648,11 +666,21 @@ func scanASCIIRunSegment(s string, fromBacktick bool) []string {
 		}
 
 		j := i + 1
+		isClockTime := false
 		for j < n {
 			c := s[j]
 			if isASCIIAlnum(c) {
 				j++
 				continue
+			}
+			// Keep clock times (`HH:MM`, `H:MM`, `HH:MM:SS`) intact and stop before `-` in ranges
+			// like `10:05-12:00` or `14:00-15:00` so interior digits never glue into fake dates.
+			if c == ':' && (i == 0 || (s[i-1] != ':' && s[i-1] != '.')) {
+				if end, ok := scanClockTimeEnd(s, i, j); ok {
+					j = end
+					isClockTime = true
+					break
+				}
 			}
 			if (c == '<' || c == '(' || c == '[') && j > i {
 				if end, ok := scanBalancedBracket(s, j, maxASCIIRunBracketDepth); ok {
@@ -686,12 +714,13 @@ func scanASCIIRunSegment(s string, fromBacktick bool) []string {
 			}
 			break
 		}
-		if j < n && s[j] == '%' && j > i && isASCIIDigit(s[j-1]) {
+		if !isClockTime && j < n && s[j] == '%' && j > i && isASCIIDigit(s[j-1]) {
 			j++
 		}
 
 		tok := strings.TrimRight(s[i:j], ".,;:!?")
-		// Coalesce `ALL_CAPS <digits>` compounds such as "HTTP 200", "MR 88", "PR 295".
+		// Coalesce `ALL_CAPS <digits>` compounds such as "HTTP 200", "MR 88", "PR 295", while
+		// stopping before structured date/time/version/percent suffixes (`ETA 12-25`, `AT 14:00`).
 		if isAllCapsASCII(tok) && j+1 < n && s[j] == ' ' {
 			k := j + 1
 			if k < n && isASCIIDigit(s[k]) {
@@ -699,7 +728,7 @@ func scanASCIIRunSegment(s string, fromBacktick bool) []string {
 				for dEnd < n && isASCIIDigit(s[dEnd]) {
 					dEnd++
 				}
-				if dEnd == n || !isASCIIAlnum(s[dEnd]) {
+				if dEnd == n || (!isASCIIAlnum(s[dEnd]) && s[dEnd] != '-' && s[dEnd] != '/' && s[dEnd] != ':' && s[dEnd] != '%' && !(s[dEnd] == '.' && dEnd+1 < n && isASCIIAlnum(s[dEnd+1]))) {
 					tok = tok + " " + s[k:dEnd]
 					j = dEnd
 				}
@@ -994,11 +1023,17 @@ func containsASCIIAlnum(s string) bool {
 	return false
 }
 
+// TrimmedNormalizedRuneCount returns the Unicode rune count of s after LF normalization and
+// leading/trailing whitespace trimming. Shared by ExceedsLengthBudget and length-anchor selection.
+func TrimmedNormalizedRuneCount(s string) int {
+	return utf8.RuneCountInString(strings.TrimSpace(normalizeLF(s)))
+}
+
 // ExceedsLengthBudget reports whether output exceeds the deterministic length inflation budget
 // relative to draft: runeLen(output) > ceil(runeLen(draft)*1.5) + coldStartAllowance.
 func ExceedsLengthBudget(draft, output string, coldStartAdded bool) bool {
-	draftRunes := utf8.RuneCountInString(strings.TrimSpace(normalizeLF(draft)))
-	outRunes := utf8.RuneCountInString(strings.TrimSpace(normalizeLF(output)))
+	draftRunes := TrimmedNormalizedRuneCount(draft)
+	outRunes := TrimmedNormalizedRuneCount(output)
 	budget := (draftRunes*3 + 1) / 2
 	if coldStartAdded {
 		budget += coldStartLengthAllowanceRunes
@@ -1025,13 +1060,44 @@ func ValidateSlotOutput(table SlotTable, composedText string, format ContentForm
 	return ValidateComposedOutput(table, "", composedText, RegisterExecutive, nil, format)
 }
 
+// ValidateOption configures optional post-generation validation behavior for
+// ValidateComposedOutputWithOptions without changing ValidateComposedOutput's default contract.
+type ValidateOption func(*validateOptions)
+
+type validateOptions struct {
+	allowOmitNonSlotASCII         bool
+	allowCalendarDateLocalization bool
+}
+
+// WithAllowOmitNonSlotASCII permits omitting non-slot technical ASCII runs (such as redundant dates,
+// secondary counts, or internal identifiers condensed away during conversational IM compression)
+// while keeping anti-fabrication (DiagASCIISymbolMutated), slot/URL/mention integrity, and raw <at>
+// rejection 100% active.
+func WithAllowOmitNonSlotASCII(allow bool) ValidateOption {
+	return func(o *validateOptions) {
+		o.allowOmitNonSlotASCII = allow
+	}
+}
+
+// WithAllowCalendarDateLocalization opts in to span-based calendar date localization and safe IM
+// natural-language equivalences (strict 2-digit MM-DD / MM/DD and full 4-digit dates <-> CJK date
+// spans, small CJK numeral + matching unit spans, word-bounded case-insensitive pure-letter ASCII
+// acronyms, and ALL_CAPS <digits> <-> ALL_CAPS #<digits>) without ever flattening bare digits into
+// global allowedRuns. Disabled by default so ValidateComposedOutput keeps verbatim engineer rules.
+func WithAllowCalendarDateLocalization(allow bool) ValidateOption {
+	return func(o *validateOptions) {
+		o.allowCalendarDateLocalization = allow
+	}
+}
+
 // ValidateComposedOutput enforces all Phase 1/2 deterministic Composer output invariants:
 //  1. Every `\u27e6rN\u27e7` placeholder exists in table and is authorized.
 //  2. Zero raw `<at` tags (or HTML-entity `&lt;at` / `&#60;at`) appear anywhere in Composer output.
 //  3. ASCII Subset Guard: every technical ASCII run in composedText belongs to draft or
 //     allowedContextSnippets (invented or mutated symbols always fail).
 //  4. Audience-Aware Coverage Guard: RegisterEngineer requires 100% of draft's technical ASCII runs
-//     verbatim; RegisterExecutive permits dropping internal runs while still forbidding invention.
+//     verbatim; non-engineer registers (r.AllowsOmittingInternalSymbols()) permit omitting internal
+//     runs while still forbidding invented or mutated symbols.
 //  5. Zero dangerous URL schemes, unauthorized http(s)/protocol-relative/www/non-http links, or
 //     unauthorized free-text @mentions appear in composedText.
 func ValidateComposedOutput(
@@ -1042,6 +1108,26 @@ func ValidateComposedOutput(
 	allowedContextSnippets []string,
 	format ContentFormat,
 ) SlotValidationResult {
+	return ValidateComposedOutputWithOptions(table, draft, composedText, register, allowedContextSnippets, format)
+}
+
+// ValidateComposedOutputWithOptions runs ValidateComposedOutput with optional explicit overrides
+// such as WithAllowOmitNonSlotASCII and WithAllowCalendarDateLocalization for IM compression.
+func ValidateComposedOutputWithOptions(
+	table SlotTable,
+	draft string,
+	composedText string,
+	register AudienceRegister,
+	allowedContextSnippets []string,
+	format ContentFormat,
+	opts ...ValidateOption,
+) SlotValidationResult {
+	var cfg validateOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	if !format.Valid() {
 		format = FormatPlain
 	}
@@ -1096,31 +1182,88 @@ func ValidateComposedOutput(
 
 	// 3. Audience-aware ASCII symbol subset & coverage guards (when a baseline draft is supplied).
 	if strings.TrimSpace(draft) != "" || len(allowedContextSnippets) > 0 {
-		draftRuns := ExtractASCIIRuns(draft)
-		allowedRuns := make(map[string]struct{}, len(draftRuns))
-		for _, r := range draftRuns {
-			allowedRuns[r] = struct{}{}
-		}
-		for _, snippet := range allowedContextSnippets {
-			for _, r := range ExtractASCIIRuns(snippet) {
+		var draftRuns []string
+		var allowedRuns map[string]struct{}
+		outRunsSource := normText
+		var allowedLowerWords map[string]struct{}
+		var matchedSourceDates map[calendarDate]struct{}
+		var ungroundedDates []string
+		if cfg.allowCalendarDateLocalization {
+			var equiv imEquivalenceIndex
+			maskedDraft := equiv.addSourceAndMaskStructuredSpans(draft)
+			draftOccurrences := extractASCIIRunOccurrences(maskedDraft)
+			draftRuns = make([]string, 0, len(draftOccurrences))
+			allowedRuns = make(map[string]struct{}, len(draftOccurrences))
+			for _, r := range draftOccurrences {
+				if _, dup := allowedRuns[r]; !dup {
+					allowedRuns[r] = struct{}{}
+					draftRuns = append(draftRuns, r)
+				}
+				if _, orig, ok := parseStrictCalendarDateToken(r); ok && orig == dateOriginShortSlash {
+					if equiv.draftShortSlashCounts == nil {
+						equiv.draftShortSlashCounts = make(map[string]int)
+					}
+					equiv.draftShortSlashCounts[r]++
+				}
+			}
+			for _, snippet := range allowedContextSnippets {
+				maskedSnippet := equiv.addSourceAndMaskStructuredSpans(snippet)
+				for _, r := range ExtractASCIIRuns(maskedSnippet) {
+					allowedRuns[r] = struct{}{}
+				}
+			}
+			allowedLowerWords = equiv.lowerWords
+			outRunsSource, matchedSourceDates, ungroundedDates = equiv.maskOutputSpans(normText)
+		} else {
+			draftRuns = ExtractASCIIRuns(draft)
+			allowedRuns = make(map[string]struct{}, len(draftRuns))
+			for _, r := range draftRuns {
 				allowedRuns[r] = struct{}{}
 			}
+			for _, snippet := range allowedContextSnippets {
+				for _, r := range ExtractASCIIRuns(snippet) {
+					allowedRuns[r] = struct{}{}
+				}
+			}
 		}
-		outRuns := ExtractASCIIRuns(normText)
+		outRuns := ExtractASCIIRuns(outRunsSource)
 		outSet := make(map[string]struct{}, len(outRuns))
 		for _, r := range outRuns {
 			outSet[r] = struct{}{}
-			if _, ok := allowedRuns[r]; !ok {
-				mutatedSymbols = append(mutatedSymbols, r)
-				diags = append(diags, NewDiagnostic(DiagASCIISymbolMutated, "ascii_run", "invented_or_mutated_symbol"))
+			if _, ok := allowedRuns[r]; ok {
+				continue
 			}
-		}
-		if register != RegisterExecutive {
-			for _, r := range draftRuns {
-				if _, present := outSet[r]; !present {
-					droppedSymbols = append(droppedSymbols, r)
-					diags = append(diags, NewDiagnostic(DiagASCIISymbolDropped, "ascii_run", "required_symbol_dropped"))
+			if cfg.allowCalendarDateLocalization && isAllCapsASCII(r) {
+				if _, okWord := allowedLowerWords[strings.ToLower(r)]; okWord {
+					continue
 				}
+			}
+			mutatedSymbols = append(mutatedSymbols, r)
+			diags = append(diags, NewDiagnostic(DiagASCIISymbolMutated, "ascii_run", "invented_or_mutated_symbol"))
+		}
+		for _, r := range ungroundedDates {
+			mutatedSymbols = append(mutatedSymbols, r)
+			diags = append(diags, NewDiagnostic(DiagASCIISymbolMutated, "ascii_run", "invented_or_mutated_symbol"))
+		}
+		if !register.AllowsOmittingInternalSymbols() && !cfg.allowOmitNonSlotASCII {
+			if cfg.allowCalendarDateLocalization {
+				for _, r := range ExtractASCIIRuns(normText) {
+					outSet[r] = struct{}{}
+				}
+			}
+			for _, r := range draftRuns {
+				if _, present := outSet[r]; present {
+					continue
+				}
+				if cfg.allowCalendarDateLocalization && len(matchedSourceDates) > 0 {
+					if d, orig, ok := parseStrictCalendarDateToken(r); ok && orig != dateOriginShortSlash {
+						if _, covered := matchedSourceDates[d]; covered {
+							continue
+						}
+					}
+				}
+				droppedSymbols = append(droppedSymbols, r)
+				diags = append(diags, NewDiagnostic(DiagASCIISymbolDropped, "ascii_run", "required_symbol_dropped"))
 			}
 		}
 	}
@@ -2432,4 +2575,942 @@ func stripAllWhitespaceAndInvisible(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+type calendarDate struct {
+	year  int // 0 when year is unspecified (short MM-DD / MM/DD or M<month>D<day>); 1900..2199 when specified
+	month int
+	day   int
+}
+
+const (
+	dateOriginShortDash uint8 = iota + 1
+	dateOriginShortSlash
+	dateOriginFull
+	dateOriginCJK
+)
+
+type calendarDateSpan struct {
+	date   calendarDate
+	origin uint8
+	start  int
+	end    int
+}
+
+type cjkCountUnit struct {
+	val  int
+	unit rune
+}
+
+type allCapsRefKey struct {
+	prefix string
+	digits string
+}
+
+const (
+	cjkYearRune      rune = '\u5e74'
+	cjkMonthRune     rune = '\u6708'
+	cjkDayRune       rune = '\u65e5'
+	cjkDayColloqRune rune = '\u53f7'
+)
+
+// scanClockTimeEnd matches valid 24-hour clock times (`H:MM`, `HH:MM`, optionally `:SS`) starting
+// at s[start:colonPos] and returns the exclusive end byte offset right after the clock token so
+// time ranges (`10:05-12:00`, `14:00-15:00`) split cleanly at `-` instead of gluing `05-12`.
+func scanClockTimeEnd(s string, start, colonPos int) (int, bool) {
+	hour, okH := parseExactUnsignedInt(s[start:colonPos], 1, 2)
+	if !okH || hour > 23 {
+		return 0, false
+	}
+	mStart := colonPos + 1
+	if mStart+2 > len(s) {
+		return 0, false
+	}
+	minute, okM := parseExactUnsignedInt(s[mStart:mStart+2], 2, 2)
+	if !okM || minute > 59 {
+		return 0, false
+	}
+	end := mStart + 2
+	if end < len(s) && s[end] == ':' {
+		sStart := end + 1
+		if sStart+2 <= len(s) {
+			if sec, okS := parseExactUnsignedInt(s[sStart:sStart+2], 2, 2); okS && sec <= 59 {
+				end = sStart + 2
+			}
+		}
+	}
+	if end < len(s) && (isASCIIAlnum(s[end]) || s[end] == ':' || (s[end] == '.' && end+1 < len(s) && isASCIIAlnum(s[end+1]))) {
+		return 0, false
+	}
+	return end, true
+}
+
+func maxDayInMonth(year, month int) int {
+	switch month {
+	case 1, 3, 5, 7, 8, 10, 12:
+		return 31
+	case 4, 6, 9, 11:
+		return 30
+	case 2:
+		if year == 0 || (year%4 == 0 && (year%100 != 0 || year%400 == 0)) {
+			return 29
+		}
+		return 28
+	default:
+		return 0
+	}
+}
+
+func parseExactUnsignedInt(s string, minLen, maxLen int) (int, bool) {
+	if len(s) < minLen || len(s) > maxLen {
+		return 0, false
+	}
+	v := 0
+	for i := 0; i < len(s); i++ {
+		if !isASCIIDigit(s[i]) {
+			return 0, false
+		}
+		v = v*10 + int(s[i]-'0')
+	}
+	return v, true
+}
+
+// parseStrictCalendarDateToken parses ONLY full 4-digit-year dates (YYYY-MM-DD, YYYY/MM/DD,
+// YYYY.MM.DD with 1900..2199) and strict 2-digit short dates (MM-DD, MM/DD). Single-digit ratios
+// or ranges (3/5, 1/10, 1-3, 8-10), semver (1.0.35), decimals, and invalid dates are rejected.
+func parseStrictCalendarDateToken(tok string) (calendarDate, uint8, bool) {
+	if len(tok) < 5 || len(tok) > 10 {
+		return calendarDate{}, 0, false
+	}
+	var sep byte
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		if c == '-' || c == '/' || c == '.' {
+			sep = c
+			break
+		}
+		if !isASCIIDigit(c) {
+			return calendarDate{}, 0, false
+		}
+	}
+	if sep == 0 {
+		return calendarDate{}, 0, false
+	}
+	parts := strings.Split(tok, string(sep))
+	switch len(parts) {
+	case 2:
+		if sep == '.' {
+			return calendarDate{}, 0, false
+		}
+		month, okM := parseExactUnsignedInt(parts[0], 2, 2)
+		day, okD := parseExactUnsignedInt(parts[1], 2, 2)
+		if !okM || !okD || month < 1 || month > 12 || day < 1 || day > maxDayInMonth(0, month) {
+			return calendarDate{}, 0, false
+		}
+		orig := dateOriginShortDash
+		if sep == '/' {
+			orig = dateOriginShortSlash
+		}
+		return calendarDate{month: month, day: day}, orig, true
+	case 3:
+		year, okY := parseExactUnsignedInt(parts[0], 4, 4)
+		month, okM := parseExactUnsignedInt(parts[1], 1, 2)
+		day, okD := parseExactUnsignedInt(parts[2], 1, 2)
+		if !okY || !okM || !okD || year < 1900 || year > 2199 || month < 1 || month > 12 || day < 1 || day > maxDayInMonth(year, month) {
+			return calendarDate{}, 0, false
+		}
+		return calendarDate{year: year, month: month, day: day}, dateOriginFull, true
+	default:
+		return calendarDate{}, 0, false
+	}
+}
+
+func isDateLeftAttachedByte(b byte) bool {
+	return isASCIIAlnum(b) || b == '_' || b == '.' || b == '-' || b == '/' || b == ':'
+}
+
+func isDateLeftAttached(s string, pos int) bool {
+	if pos <= 0 {
+		return false
+	}
+	b := s[pos-1]
+	if isDateLeftAttachedByte(b) {
+		return true
+	}
+	return (b == '=' || b == '+') && hasLeftAttachedTokenBefore(s, pos-1)
+}
+
+func isCJKDateLeftAttached(s string, pos int) bool {
+	if pos <= 0 {
+		return false
+	}
+	b := s[pos-1]
+	return isASCIIAlnum(b) || b == '_'
+}
+
+func hasRightAttachedASCIIBracket(s string, pos int) bool {
+	if pos >= len(s) {
+		return false
+	}
+	b := s[pos]
+	if b != '(' && b != '[' && b != '<' {
+		return false
+	}
+	_, ok := scanBalancedBracket(s, pos, maxASCIIRunBracketDepth)
+	return ok
+}
+
+func isDateRightBlocked(s string, pos int) bool {
+	if pos >= len(s) {
+		return false
+	}
+	b := s[pos]
+	if isASCIIAlnum(b) || b == '_' || b == ':' {
+		return true
+	}
+	if (b == '.' || b == '-' || b == '/') && pos+1 < len(s) && (isASCIIAlnum(s[pos+1]) || s[pos+1] == '-' || s[pos+1] == '/') {
+		return true
+	}
+	return false
+}
+
+// buildProseScanMasks marks byte positions inside inline backticks and @mentions so span-based
+// IM equivalences never alter explicit code literals or mention handles. mentionSkip marks only
+// @mentions so backticked CJK dates can be audited separately against code-literal fabrication.
+func buildProseScanMasks(s string) (proseSkip, mentionSkip []bool) {
+	proseSkip = make([]bool, len(s))
+	mentionSkip = make([]bool, len(s))
+	n := len(s)
+	for i := 0; i < n; {
+		if s[i] == '`' {
+			start := i
+			for i < n && s[i] == '`' {
+				i++
+			}
+			delim := s[start:i]
+			if len(delim) >= 3 {
+				for k := start; k < i; k++ {
+					proseSkip[k] = true
+				}
+				continue
+			}
+			closeRel := strings.Index(s[i:], delim)
+			if closeRel >= 0 && !strings.ContainsAny(s[i:i+closeRel], "\n\r") {
+				end := i + closeRel + len(delim)
+				for k := start; k < end; k++ {
+					proseSkip[k] = true
+				}
+				i = end
+				continue
+			}
+			continue
+		}
+		if s[i] == '@' {
+			start := i
+			i++
+			for i < n && (isASCIIAlnum(s[i]) || s[i] == '-' || s[i] == '.') {
+				i++
+			}
+			for k := start; k < i; k++ {
+				proseSkip[k] = true
+				mentionSkip[k] = true
+			}
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == '\uFF20' {
+			start := i
+			i += size
+			for i < n && (isASCIIAlnum(s[i]) || s[i] == '-' || s[i] == '.') {
+				i++
+			}
+			for k := start; k < i; k++ {
+				proseSkip[k] = true
+				mentionSkip[k] = true
+			}
+			continue
+		}
+		i += size
+	}
+	return proseSkip, mentionSkip
+}
+
+func spanOverlapsMask(skip []bool, start, end int) bool {
+	for i := start; i < end && i < len(skip); i++ {
+		if skip[i] {
+			return true
+		}
+	}
+	return false
+}
+
+// extractCalendarDateSpans extracts strictly validated ASCII and CJK calendar date spans with byte
+// offsets from cleaned prose (URLs and slot placeholders already stripped).
+func extractCalendarDateSpans(cleaned string, skip []bool) []calendarDateSpan {
+	var out []calendarDateSpan
+	n := len(cleaned)
+	// 1. Scan strict ASCII calendar dates (full YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD and strict
+	//    2-digit MM-DD / MM/DD) directly from raw prose so bracketed forms like `release(12-25)`
+	//    and `ETA 12-25` are recognized without matching ratios (`3/5`), ranges (`1-3`), or times.
+	for i := 0; i < n; {
+		if skip[i] || !isASCIIDigit(cleaned[i]) {
+			i++
+			continue
+		}
+		if isDateLeftAttached(cleaned, i) {
+			for i < n && isASCIIDigit(cleaned[i]) {
+				i++
+			}
+			continue
+		}
+		j := i
+		for j < n && (isASCIIDigit(cleaned[j]) || cleaned[j] == '-' || cleaned[j] == '/' || cleaned[j] == '.') {
+			j++
+		}
+		end := j
+		for end > i && (cleaned[end-1] == '-' || cleaned[end-1] == '/' || cleaned[end-1] == '.') {
+			end--
+		}
+		if end > i && !spanOverlapsMask(skip, i, end) && !isDateRightBlocked(cleaned, end) {
+			if d, orig, ok := parseStrictCalendarDateToken(cleaned[i:end]); ok {
+				out = append(out, calendarDateSpan{date: d, origin: orig, start: i, end: end})
+				i = end
+				continue
+			}
+		}
+		i = max(j, i+1)
+	}
+
+	// 2. Scan CJK calendar dates: `<optional YYYY [space] 年 [space]> M [space] 月 [space] D [space] (日|号)`.
+	//    Any invalid attached digits before 年 (e.g. `25年2月29日`, `1899年2月29日`, `v2026年12月18日`)
+	//    reject the match rather than silently degrading to year=0.
+	for i := 0; i < n; {
+		r, size := utf8.DecodeRuneInString(cleaned[i:])
+		if r != cjkMonthRune || skip[i] {
+			i += size
+			continue
+		}
+		mEnd := i
+		if mEnd > 0 && cleaned[mEnd-1] == ' ' {
+			mEnd--
+		}
+		mStart := mEnd
+		for mStart > 0 && isASCIIDigit(cleaned[mStart-1]) {
+			mStart--
+		}
+		month, okM := parseExactUnsignedInt(cleaned[mStart:mEnd], 1, 2)
+		if !okM || month < 1 || month > 12 {
+			i += size
+			continue
+		}
+		year := 0
+		spanStart := mStart
+		if mStart > 0 {
+			beforeM := mStart
+			if cleaned[beforeM-1] == ' ' {
+				beforeM--
+			}
+			prevR, prevSize := utf8.DecodeLastRuneInString(cleaned[:beforeM])
+			if prevR == cjkYearRune {
+				yEnd := beforeM - prevSize
+				if yEnd > 0 && cleaned[yEnd-1] == ' ' {
+					yEnd--
+				}
+				yStart := yEnd
+				for yStart > 0 && isASCIIDigit(cleaned[yStart-1]) {
+					yStart--
+				}
+				if yStart < yEnd {
+					y, okY := parseExactUnsignedInt(cleaned[yStart:yEnd], 4, 4)
+					if !okY || y < 1900 || y > 2199 || isCJKDateLeftAttached(cleaned, yStart) {
+						i += size
+						continue
+					}
+					year = y
+					spanStart = yStart
+				}
+			} else if isCJKDateLeftAttached(cleaned, mStart) {
+				i += size
+				continue
+			}
+		}
+		dStart := i + size
+		if dStart < n && cleaned[dStart] == ' ' {
+			dStart++
+		}
+		dEnd := dStart
+		for dEnd < n && isASCIIDigit(cleaned[dEnd]) {
+			dEnd++
+		}
+		day, okD := parseExactUnsignedInt(cleaned[dStart:dEnd], 1, 2)
+		if !okD || day < 1 || day > maxDayInMonth(year, month) {
+			i += size
+			continue
+		}
+		unitPos := dEnd
+		if unitPos < n && cleaned[unitPos] == ' ' {
+			unitPos++
+		}
+		nextR, nextSize := utf8.DecodeRuneInString(cleaned[unitPos:])
+		if nextR != cjkDayRune && nextR != cjkDayColloqRune {
+			i += size
+			continue
+		}
+		spanEnd := unitPos + nextSize
+		if !spanOverlapsMask(skip, spanStart, spanEnd) {
+			out = append(out, calendarDateSpan{
+				date:   calendarDate{year: year, month: month, day: day},
+				origin: dateOriginCJK,
+				start:  spanStart,
+				end:    spanEnd,
+			})
+		}
+		i = spanEnd
+	}
+	return out
+}
+
+func sourceDateAllowsOutput(src, out calendarDateSpan) bool {
+	if src.date.month != out.date.month || src.date.day != out.date.day {
+		return false
+	}
+	if out.date.year > 0 {
+		if src.date.year != out.date.year {
+			return false
+		}
+	}
+	if src.origin == dateOriginShortDash && out.origin == dateOriginShortSlash {
+		return false
+	}
+	// Short yearless slash tokens (`10/10`, `12/25`) are ambiguous with ratios/scores (`10/10 failed`);
+	// never convert a short-slash source span into a CJK or dash calendar date unless an established
+	// calendar date (`YYYY/MM/DD`, `YYYY-MM-DD`, `MM-DD`, or CJK date) is also present in source.
+	if src.origin == dateOriginShortSlash {
+		return false
+	}
+	return true
+}
+
+func cjkSmallDigitValue(r rune) (int, bool) {
+	switch r {
+	case '\u4e00': // one
+		return 1, true
+	case '\u4e8c', '\u4e24': // two
+		return 2, true
+	case '\u4e09': // three
+		return 3, true
+	case '\u56db': // four
+		return 4, true
+	case '\u4e94': // five
+		return 5, true
+	case '\u516d': // six
+		return 6, true
+	case '\u4e03': // seven
+		return 7, true
+	case '\u516b': // eight
+		return 8, true
+	case '\u4e5d': // nine
+		return 9, true
+	case '\u5341': // ten
+		return 10, true
+	default:
+		return 0, false
+	}
+}
+
+func isCJKNumeralNeighbor(r rune) bool {
+	if _, ok := cjkSmallDigitValue(r); ok {
+		return true
+	}
+	switch r {
+	case '\u96f6', '\u3007', '\u767e', '\u5343', '\u4e07', '\u4ebf', '\u7b2c', '\u51e0':
+		return true
+	}
+	return false
+}
+
+func extractCJKCountUnits(cleaned string, skip []bool) []cjkCountUnit {
+	var out []cjkCountUnit
+	for i := 0; i < len(cleaned); {
+		r, size := utf8.DecodeRuneInString(cleaned[i:])
+		if skip[i] {
+			i += size
+			continue
+		}
+		val, ok := cjkSmallDigitValue(r)
+		if !ok {
+			i += size
+			continue
+		}
+		if i > 0 {
+			prevR, _ := utf8.DecodeLastRuneInString(cleaned[:i])
+			if isCJKNumeralNeighbor(prevR) || (prevR < utf8.RuneSelf && isASCIIDigit(byte(prevR))) ||
+				prevR == '\u70b9' || prevR == '\u4e4b' || prevR == '\u8d1f' {
+				i += size
+				continue
+			}
+		}
+		nextPos := i + size
+		if nextPos >= len(cleaned) || skip[nextPos] {
+			i += size
+			continue
+		}
+		unitR, unitSize := utf8.DecodeRuneInString(cleaned[nextPos:])
+		if !unicode.Is(unicode.Han, unitR) || isCJKNumeralNeighbor(unitR) {
+			i += size
+			continue
+		}
+		// Reject decimal or fractional CJK phrases such as "三点五小时" and "三分之一天" while
+		// preserving clock/point phrases like "三点开会".
+		if afterUnitPos := nextPos + unitSize; afterUnitPos < len(cleaned) {
+			afterR, _ := utf8.DecodeRuneInString(cleaned[afterUnitPos:])
+			if unitR == '\u70b9' {
+				if _, isDigit := cjkSmallDigitValue(afterR); isDigit || afterR == '\u96f6' || afterR == '\u3007' {
+					i += size
+					continue
+				}
+			}
+			if unitR == '\u5206' && afterR == '\u4e4b' {
+				i += size
+				continue
+			}
+		}
+		out = append(out, cjkCountUnit{val: val, unit: unitR})
+		i += size
+	}
+	return out
+}
+
+func extractLowerASCIIWords(cleaned string, skip []bool) []string {
+	var out []string
+	n := len(cleaned)
+	for i := 0; i < n; {
+		if skip[i] || !isASCIILetterByte(cleaned[i]) {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < n && isASCIILetterByte(cleaned[j]) {
+			j++
+		}
+		leftOK := i == 0 || (!isASCIIAlnum(cleaned[i-1]) && cleaned[i-1] != '_' && !(cleaned[i-1] == '.' && i >= 2 && isASCIIAlnum(cleaned[i-2])))
+		rightOK := j == n || (!isASCIIAlnum(cleaned[j]) && cleaned[j] != '_' && !(cleaned[j] == '.' && j+1 < n && isASCIIAlnum(cleaned[j+1])))
+		if leftOK && rightOK && j-i >= 2 && !spanOverlapsMask(skip, i, j) {
+			out = append(out, strings.ToLower(cleaned[i:j]))
+		}
+		i = j
+	}
+	return out
+}
+
+type allCapsRefSpan struct {
+	key   allCapsRefKey
+	start int
+	end   int
+}
+
+func extractAllCapsRefSpans(cleaned string, skip []bool) []allCapsRefSpan {
+	var out []allCapsRefSpan
+	n := len(cleaned)
+	for i := 0; i < n; {
+		if skip[i] || cleaned[i] < 'A' || cleaned[i] > 'Z' {
+			i++
+			continue
+		}
+		if i > 0 && (isASCIIAlnum(cleaned[i-1]) || cleaned[i-1] == '_') {
+			for i < n && isASCIIAlnum(cleaned[i]) {
+				i++
+			}
+			continue
+		}
+		pEnd := i + 1
+		for pEnd < n && cleaned[pEnd] >= 'A' && cleaned[pEnd] <= 'Z' {
+			pEnd++
+		}
+		if pEnd-i < 2 || (pEnd < n && (isASCIIAlnum(cleaned[pEnd]) || cleaned[pEnd] == '_')) {
+			i = pEnd
+			continue
+		}
+		k := pEnd
+		hasSep := false
+		if k < n && cleaned[k] == ' ' {
+			k++
+			hasSep = true
+		}
+		if k < n && cleaned[k] == '#' {
+			k++
+			hasSep = true
+		}
+		if !hasSep || k >= n || !isASCIIDigit(cleaned[k]) {
+			i = pEnd
+			continue
+		}
+		dEnd := k
+		for dEnd < n && isASCIIDigit(cleaned[dEnd]) {
+			dEnd++
+		}
+		if dEnd < n && (isASCIIAlnum(cleaned[dEnd]) || cleaned[dEnd] == '_' || cleaned[dEnd] == '-' || cleaned[dEnd] == '/' || cleaned[dEnd] == ':' || cleaned[dEnd] == '%' || (cleaned[dEnd] == '.' && dEnd+1 < n && isASCIIAlnum(cleaned[dEnd+1]))) {
+			i = pEnd
+			continue
+		}
+		if !spanOverlapsMask(skip, i, dEnd) {
+			out = append(out, allCapsRefSpan{
+				key:   allCapsRefKey{prefix: cleaned[i:pEnd], digits: cleaned[k:dEnd]},
+				start: i,
+				end:   dEnd,
+			})
+			i = dEnd
+			continue
+		}
+		i = pEnd
+	}
+	return out
+}
+
+type imEquivalenceIndex struct {
+	dates                 []calendarDateSpan
+	codeCJKDates          map[calendarDate]struct{}
+	draftShortSlashCounts map[string]int
+	cjkCounts             map[cjkCountUnit]struct{}
+	lowerWords            map[string]struct{}
+	refPairs              map[allCapsRefKey]struct{}
+}
+
+// addSourceAndMaskStructuredSpans indexes IM-only equivalences from text and returns a copy with
+// recognized source-side CJK calendar dates (`12月18日`, `2026年12月18日`) and `ALL_CAPS #<digits>`
+// spans (`PR #295`) masked out so their internal bare digits never leak into standalone allowedRuns
+// (while independently occurring digits outside those spans remain intact).
+func (idx *imEquivalenceIndex) addSourceAndMaskStructuredSpans(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return text
+	}
+	cleaned := stripURLTokens(stripSlotPlaceholders(normalizeLF(text)))
+	skip, mentionSkip := buildProseScanMasks(cleaned)
+	buf := []byte(cleaned)
+	maskRange := func(start, end int) {
+		for i := start; i < end && i < len(buf); i++ {
+			buf[i] = ' '
+		}
+	}
+	dateSpans := extractCalendarDateSpans(cleaned, skip)
+	idx.dates = append(idx.dates, dateSpans...)
+	for _, ds := range dateSpans {
+		if ds.origin == dateOriginCJK {
+			maskRange(ds.start, ds.end)
+		}
+	}
+	for _, ds := range extractCalendarDateSpans(cleaned, mentionSkip) {
+		if ds.origin == dateOriginCJK && spanOverlapsMask(skip, ds.start, ds.end) {
+			if idx.codeCJKDates == nil {
+				idx.codeCJKDates = make(map[calendarDate]struct{})
+			}
+			idx.codeCJKDates[ds.date] = struct{}{}
+		}
+	}
+	for _, cu := range extractCJKCountUnits(cleaned, skip) {
+		if idx.cjkCounts == nil {
+			idx.cjkCounts = make(map[cjkCountUnit]struct{})
+		}
+		idx.cjkCounts[cu] = struct{}{}
+	}
+	for _, w := range extractLowerASCIIWords(cleaned, skip) {
+		if idx.lowerWords == nil {
+			idx.lowerWords = make(map[string]struct{})
+		}
+		idx.lowerWords[w] = struct{}{}
+	}
+	for _, rs := range extractAllCapsRefSpans(cleaned, skip) {
+		if idx.refPairs == nil {
+			idx.refPairs = make(map[allCapsRefKey]struct{})
+		}
+		idx.refPairs[rs.key] = struct{}{}
+		if strings.ContainsRune(cleaned[rs.start:rs.end], '#') && !insideAttachedASCIIBracket(cleaned, rs.start, rs.end) {
+			maskRange(rs.start, rs.end)
+		}
+	}
+	return string(buf)
+}
+
+// maskOutputSpans masks ONLY matched output spans (calendar dates, CJK small-numeral + matching
+// unit counts, and ALL_CAPS [#]<digits> refs) in a URL/slot-stripped copy of normText so bare
+// digits are never added globally to allowedRuns. Unmatched CJK calendar dates in output are
+// returned separately so independent bare numbers in source (`10 tests, 10/10 failed`) cannot
+// authorize a fabricated CJK date (`10月10日`).
+func (idx *imEquivalenceIndex) maskOutputSpans(normText string) (string, map[calendarDate]struct{}, []string) {
+	cleaned := stripURLTokens(stripSlotPlaceholders(normText))
+	skip, mentionSkip := buildProseScanMasks(cleaned)
+	buf := []byte(cleaned)
+	maskRange := func(start, end int) {
+		for i := start; i < end && i < len(buf); i++ {
+			buf[i] = ' '
+		}
+	}
+
+	var matchedDates map[calendarDate]struct{}
+	var ungroundedDates []string
+	// Compute per-literal short-slash localization quota using the exact same tokenizer as
+	// ExtractASCIIRuns: a short-slash token (`10/10`) in output may only localize an established
+	// full/CJK date to the extent output contains strictly MORE standalone occurrences of that
+	// literal than the draft already had.
+	var shortSlashQuota map[string]int
+	for _, tok := range extractASCIIRunOccurrences(normText) {
+		if _, orig, ok := parseStrictCalendarDateToken(tok); ok && orig == dateOriginShortSlash {
+			if shortSlashQuota == nil {
+				shortSlashQuota = make(map[string]int)
+			}
+			shortSlashQuota[tok]++
+		}
+	}
+	for lit, draftCount := range idx.draftShortSlashCounts {
+		if rem, ok := shortSlashQuota[lit]; ok {
+			if rem <= draftCount {
+				shortSlashQuota[lit] = 0
+			} else {
+				shortSlashQuota[lit] = rem - draftCount
+			}
+		}
+	}
+	// Audit backticked CJK calendar dates (`10月10日`) separately so wrapping a fabricated CJK date
+	// in backticks cannot bypass the ratio-to-date guard.
+	for _, outSpan := range extractCalendarDateSpans(cleaned, mentionSkip) {
+		if !spanOverlapsMask(skip, outSpan.start, outSpan.end) || outSpan.origin != dateOriginCJK {
+			continue
+		}
+		if _, okCode := idx.codeCJKDates[outSpan.date]; okCode {
+			continue
+		}
+		matched := false
+		for _, srcSpan := range idx.dates {
+			if sourceDateAllowsOutput(srcSpan, outSpan) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			ungroundedDates = append(ungroundedDates, strings.TrimSpace(cleaned[outSpan.start:outSpan.end]))
+		}
+	}
+	for _, outSpan := range extractCalendarDateSpans(cleaned, skip) {
+		if outSpan.origin != dateOriginCJK && insideAttachedASCIIBracket(cleaned, outSpan.start, outSpan.end) {
+			continue
+		}
+		if outSpan.origin == dateOriginShortSlash {
+			if hasRightAttachedASCIIBracket(cleaned, outSpan.end) {
+				continue
+			}
+			lit := cleaned[outSpan.start:outSpan.end]
+			if shortSlashQuota[lit] <= 0 {
+				continue
+			}
+		}
+		matched := false
+		for _, srcSpan := range idx.dates {
+			if sourceDateAllowsOutput(srcSpan, outSpan) {
+				if outSpan.origin == dateOriginShortSlash {
+					shortSlashQuota[cleaned[outSpan.start:outSpan.end]]--
+				}
+				maskRange(outSpan.start, outSpan.end)
+				if matchedDates == nil {
+					matchedDates = make(map[calendarDate]struct{})
+				}
+				matchedDates[srcSpan.date] = struct{}{}
+				matched = true
+				break
+			}
+		}
+		if !matched && outSpan.origin == dateOriginCJK {
+			if _, okCode := idx.codeCJKDates[outSpan.date]; !okCode {
+				ungroundedDates = append(ungroundedDates, strings.TrimSpace(cleaned[outSpan.start:outSpan.end]))
+			}
+		}
+	}
+
+	if len(idx.refPairs) > 0 {
+		for _, rs := range extractAllCapsRefSpans(cleaned, skip) {
+			if insideAttachedASCIIBracket(cleaned, rs.start, rs.end) {
+				continue
+			}
+			if _, ok := idx.refPairs[rs.key]; ok {
+				maskRange(rs.start, rs.end)
+			}
+		}
+	}
+
+	if len(idx.cjkCounts) > 0 {
+		n := len(cleaned)
+		for i := 0; i < n; {
+			if skip[i] || !isASCIIDigit(cleaned[i]) {
+				i++
+				continue
+			}
+			j := i
+			for j < n && isASCIIDigit(cleaned[j]) {
+				j++
+			}
+			leftBlocked := false
+			if i > 0 {
+				lb := cleaned[i-1]
+				if isDateLeftAttachedByte(lb) || lb == '#' || lb == '$' || lb == '+' || lb == '=' || lb == '%' {
+					leftBlocked = true
+				} else {
+					prevR, _ := utf8.DecodeLastRuneInString(cleaned[:i])
+					if prevR == '\u8d1f' || prevR == '\u70b9' || prevR == '\u4e4b' || prevR == '\u00a5' || prevR == '\uffe5' {
+						leftBlocked = true
+					}
+				}
+			}
+			if !leftBlocked {
+				numStr := cleaned[i:j]
+				if len(numStr) <= 2 && !(len(numStr) == 2 && numStr[0] == '0') && !spanOverlapsMask(skip, i, j) {
+					if val, ok := parseExactUnsignedInt(numStr, 1, 2); ok && val >= 1 && val <= 10 {
+						uPos := j
+						if uPos < n && cleaned[uPos] == ' ' {
+							uPos++
+						}
+						if uPos < n && !skip[uPos] {
+							unitR, unitSize := utf8.DecodeRuneInString(cleaned[uPos:])
+							rightBlocked := false
+							if afterUnitPos := uPos + unitSize; afterUnitPos < n {
+								afterR, _ := utf8.DecodeRuneInString(cleaned[afterUnitPos:])
+								if unitR == '\u70b9' {
+									if (afterR < utf8.RuneSelf && isASCIIDigit(byte(afterR))) || afterR == '\u96f6' || afterR == '\u3007' {
+										rightBlocked = true
+									} else if _, isCJKDigit := cjkSmallDigitValue(afterR); isCJKDigit {
+										rightBlocked = true
+									}
+								}
+								if unitR == '\u5206' && afterR == '\u4e4b' {
+									rightBlocked = true
+								}
+							}
+							if !rightBlocked {
+								if _, allowed := idx.cjkCounts[cjkCountUnit{val: val, unit: unitR}]; allowed {
+									maskRange(i, j)
+								}
+							}
+						}
+					}
+				}
+			}
+			i = j
+		}
+	}
+
+	return string(buf), matchedDates, ungroundedDates
+}
+
+// hasLeftAttachedTokenBefore reports whether cleaned[:pos] ends immediately with an ASCII
+// identifier byte or a chain of balanced ASCII bracket groups attached to one (such as `release`,
+// `release(v1)`, or `fn<T>(a)`), matching scanASCIIRunSegment's chained-bracket rule.
+func hasLeftAttachedTokenBefore(cleaned string, pos int) bool {
+	for pos > 0 {
+		b := cleaned[pos-1]
+		if isASCIIAlnum(b) || b == '_' {
+			return true
+		}
+		if b != ')' && b != ']' && b != '>' {
+			return false
+		}
+		depth := 0
+		matched := false
+		for k := pos - 1; k >= 0; k-- {
+			c := cleaned[k]
+			if c >= utf8.RuneSelf || c == '\n' || c == '\r' || c == '`' {
+				return false
+			}
+			switch c {
+			case ')', ']', '>':
+				depth++
+			case '(', '[', '<':
+				depth--
+				if depth == 0 {
+					if bEnd, ok := scanBalancedBracket(cleaned, k, maxASCIIRunBracketDepth); !ok || bEnd != pos {
+						return false
+					}
+					pos = k
+					matched = true
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return false
+}
+
+// insideAttachedASCIIBracket reports whether cleaned[start:end] lies inside a balanced ASCII
+// bracket group (including chained brackets like `release(v1)[12-25]`) attached to a left
+// identifier so unchanged bracketed tokens are never split apart by span masking.
+func insideAttachedASCIIBracket(cleaned string, start, end int) bool {
+	if start <= 0 || end <= start || end > len(cleaned) {
+		return false
+	}
+	closeDepth := 0
+	for p := start - 1; p >= 0; p-- {
+		c := cleaned[p]
+		if c >= utf8.RuneSelf || c == '\n' || c == '\r' || c == '`' {
+			return false
+		}
+		switch c {
+		case ')', ']', '>':
+			closeDepth++
+		case '(', '[', '<':
+			if closeDepth > 0 {
+				closeDepth--
+				continue
+			}
+			if hasLeftAttachedTokenBefore(cleaned, p) {
+				if bEnd, ok := scanBalancedBracket(cleaned, p, maxASCIIRunBracketDepth); ok && end < bEnd {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+const missingRefNoticePrefix = "__missing_ref__:"
+
+// StripMissingRefNoticePrefix normalizes invisible/control characters and removes all leading
+// internal missing-ref notice prefixes (including nested prefixes) so untrusted LLM warnings can
+// never spoof a deterministic missing-reference notice.
+func StripMissingRefNoticePrefix(raw string) string {
+	s := strings.TrimSpace(stripControlAndInvisibleKeepSpace(raw))
+	for strings.HasPrefix(s, missingRefNoticePrefix) {
+		s = strings.TrimSpace(strings.TrimPrefix(s, missingRefNoticePrefix))
+	}
+	return s
+}
+
+func containsUnsafeMissingRefURL(s string) bool {
+	return strings.Contains(s, "://") || len(extractHTTPURLs(s)) > 0 || hasDangerousURLScheme(s)
+}
+
+// EncodeMissingRefNotice encodes a safe display label (title, ID, or sanitized host/…/tail —
+// never a raw http(s) URL) as a structured sender-only warning token rendered into localized
+// user-facing copy by FormatPreSendWarningsHint.
+func EncodeMissingRefNotice(label string) string {
+	clean := StripMissingRefNoticePrefix(label)
+	if clean == "" || containsUnsafeMissingRefURL(clean) {
+		return ""
+	}
+	return missingRefNoticePrefix + clean
+}
+
+// DecodeMissingRefNotice extracts the safe display label from a token produced by
+// EncodeMissingRefNotice, rejecting invisible-char spoofing or raw URLs.
+func DecodeMissingRefNotice(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(stripControlAndInvisibleKeepSpace(raw))
+	if !strings.HasPrefix(trimmed, missingRefNoticePrefix) {
+		return "", false
+	}
+	label := StripMissingRefNoticePrefix(trimmed)
+	if label == "" || containsUnsafeMissingRefURL(label) {
+		return "", false
+	}
+	return label, true
 }

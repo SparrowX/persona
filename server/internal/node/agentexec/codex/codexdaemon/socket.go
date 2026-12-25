@@ -1,9 +1,11 @@
 package codexdaemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -45,6 +47,17 @@ func RestartEnv(environ []string, home string) []string {
 	return append(out, "CODEX_HOME="+home)
 }
 
+// RestartDaemon runs `codex app-server daemon restart` from the stable daemon
+// directory with the restart CODEX_HOME environment. It bounds process teardown
+// with a short WaitDelay so a stuck daemon cannot outlive the caller context.
+func RestartDaemon(ctx context.Context, cli, dir, home string) error {
+	cmd := exec.CommandContext(ctx, cli, "app-server", "daemon", "restart")
+	cmd.Dir = dir
+	cmd.Env = RestartEnv(os.Environ(), home)
+	cmd.WaitDelay = time.Second
+	return cmd.Run()
+}
+
 // pidRecord is one daemon.pid / app-server.pid JSON row.
 type pidRecord struct {
 	PID int32 `json:"pid"`
@@ -69,8 +82,8 @@ func HasLiveDaemonPID(home string) bool {
 	return false
 }
 
-// ResolveSocket maps a control alias to the real daemon socket target. The node
-// supplies its hardened codexSocketPath (symlink and directory-ownership checks).
+// ResolveSocket maps a control alias to the real daemon socket target. When
+// nil, SocketGone uses SocketPath directly.
 type ResolveSocket func(path string) (string, error)
 
 // SocketGone reports a missing control socket target while a daemon PID file
@@ -79,6 +92,9 @@ type ResolveSocket func(path string) (string, error)
 func SocketGone(home string, resolve ResolveSocket) error {
 	if home == "" {
 		return nil
+	}
+	if resolve == nil {
+		resolve = SocketPath
 	}
 	alias := filepath.Join(home, "app-server-control", "app-server-control.sock")
 	st, err := os.Lstat(alias)
@@ -92,4 +108,70 @@ func SocketGone(home string, resolve ResolveSocket) error {
 		return nil // no daemon running: codex starts one and makes the socket again
 	}
 	return &rpc.Error{Code: SocketGoneCode, Message: SocketGoneMessage, Data: json.RawMessage(`{"delivered":"none"}`)}
+}
+
+// HealPorts are the node-owned boundaries HealSocket needs for canonicalizing
+// the home, checking active turns, reserving the per-home restart rate limit,
+// running the restart command and dropping stale connections once recovered.
+// The underlying struct stays unexported behind this alias so the library adds
+// no app-exported-record count.
+type HealPorts = healPorts
+
+type healPorts struct {
+	CanonicalHome func(home string) string
+	ResolveSocket ResolveSocket
+	HasActiveTurn func(home string) bool
+	// ReserveRestart atomically checks the per-home rate-limit window and
+	// records this attempt when allowed, returning false when throttled.
+	ReserveRestart func(home string, interval time.Duration) bool
+	Restart        func(ctx context.Context, home string) error
+	RestartTimeout time.Duration
+	Logf           func(format string, args ...any)
+	OnHealed       func(home string)
+}
+
+// HealSocket heals a dangling Codex daemon control socket when the home is
+// idle and its per-home rate-limit window allows a restart. Any uncertainty
+// keeps the original SocketGone refusal; even failed restart attempts stay
+// reserved so periodic discovery cannot loop.
+func HealSocket(ctx context.Context, home string, p HealPorts) error {
+	if p.CanonicalHome != nil {
+		home = p.CanonicalHome(home)
+	}
+	gone := SocketGone(home, p.ResolveSocket)
+	if gone == nil {
+		return nil
+	}
+	if p.ReserveRestart == nil || ctx.Err() != nil || (p.HasActiveTurn != nil && p.HasActiveTurn(home)) {
+		return gone
+	}
+	if !p.ReserveRestart(home, RestartInterval) {
+		return gone
+	}
+	// Recheck after reserving: a hook or daemon notification may have arrived during the first scan.
+	if (p.HasActiveTurn != nil && p.HasActiveTurn(home)) || ctx.Err() != nil {
+		return gone
+	}
+	timeout := p.RestartTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if p.Restart == nil {
+		return gone
+	}
+	if err := p.Restart(rctx, home); err != nil {
+		if p.Logf != nil {
+			p.Logf("codex daemon restart: %v", err)
+		}
+		return gone
+	}
+	if SocketGone(home, p.ResolveSocket) != nil {
+		return gone
+	}
+	if p.OnHealed != nil {
+		p.OnHealed(home)
+	}
+	return nil
 }

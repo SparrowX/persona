@@ -25,7 +25,6 @@ import {
 } from './ComposerTalkCapsule';
 import type { ComposerFieldHoldCallbacks } from './ComposerTalkCapsule';
 import { PhoneDictationControl } from './PhoneDictationControl';
-import { SpeechSetupSheet } from './SpeechSetupSheet';
 import { VoiceBar } from './VoiceBar';
 
 const COMPOSER_GLOW_OUTSET: number = 14;
@@ -416,24 +415,6 @@ export struct ConversationVoiceStartButton {
   @Require @Param actionSize: number;
   @Param controlsActive: boolean = false;
   @Event onStopEditing: () => void = () => {};
-  @Local private speechSetupOpen: boolean = false;
-
-  @Builder speechSetupSheetContent() {
-    if (this.device.voiceCallsOffer) {
-      SpeechSetupSheet({
-        offer: this.device.voiceCallsOffer,
-        onSubmit: async (key: string): Promise<void> => {
-          await this.device.submitCallsSpeechSetup(key);
-        },
-        onDone: () => {
-          this.speechSetupOpen = false;
-        },
-        onClose: () => {
-          this.speechSetupOpen = false;
-        }
-      })
-    }
-  }
 
   build() {
     if (this.device.canStartVoiceInChat(this.model)) {
@@ -448,34 +429,15 @@ export struct ConversationVoiceStartButton {
         .height(this.actionSize)
         .padding(0)
         .responseRegion(ButtonStyles.touchRegion(this.actionSize))
-        .accessibilityText(
-          !this.device.canStartVoice() && !this.model.demo && this.device.voiceCallsOffer
-            ? tr('speech_setup_button').replace('{service}', this.device.voiceCallsOffer.name)
-            : tr('voice_start')
-        )
-        .bindTips(
-          !this.device.canStartVoice() && !this.model.demo && this.device.voiceCallsOffer
-            ? tr('speech_setup_button').replace('{service}', this.device.voiceCallsOffer.name)
-            : tr('voice_start')
-        )
+        .accessibilityText(tr('voice_start'))
+        .bindTips(tr('voice_start'))
         .enabled(this.controlsActive)
         .onClick(() => {
           Haptics.impactMedium();
           this.onStopEditing();
-          if (!this.device.canStartVoice() && !this.model.demo && this.device.voiceCallsOffer) {
-            this.speechSetupOpen = true;
-            return;
-          }
           this.device.startVoiceInChat(this.model).catch(() => {});
         })
         .id('chat.voice.start')
-
-        Column().width(0).height(0).bindSheet($$this.speechSetupOpen, this.speechSetupSheetContent(), {
-          height: SheetSize.LARGE,
-          showClose: false,
-          backgroundColor: Colors.sheetBackground,
-          onDisappear: () => { this.speechSetupOpen = false; }
-        })
       }
     }
   }

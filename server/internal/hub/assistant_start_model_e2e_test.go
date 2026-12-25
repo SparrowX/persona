@@ -30,10 +30,6 @@ func TestAssistantStartModelPersistsAcrossFollowUpsAndRefusesRemovedModel(t *tes
 	h.byID["box"] = m
 	h.machines = append(h.machines, m)
 
-	hubIn, nodeOut := io.Pipe()
-	nodeIn, hubOut := io.Pipe()
-	hubPeer, nodePeer := rpc.New("h", hubOut), rpc.New("n", nodeOut)
-
 	var (
 		mu       sync.Mutex
 		nextSeq  int
@@ -44,7 +40,7 @@ func TestAssistantStartModelPersistsAcrossFollowUpsAndRefusesRemovedModel(t *tes
 			{ID: "synth-gamma", Name: "Synth Gamma", Efforts: []string{"low", "high"}},
 		}
 	)
-	nodePeer.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+	hubPeer := pipedNodePeer(t, func(_ context.Context, method string, params json.RawMessage) (any, error) {
 		switch method {
 		case "launchers.list":
 			return map[string]any{"launchers": []any{}}, nil
@@ -76,12 +72,7 @@ func TestAssistantStartModelPersistsAcrossFollowUpsAndRefusesRemovedModel(t *tes
 			return map[string]any{"ok": true, "session_id": sid}, nil
 		}
 		return map[string]any{"ok": true}, nil
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(func() { cancel(); _ = hubOut.Close(); _ = nodeOut.Close() })
-	go func() { _ = hubPeer.Serve(ctx, hubIn) }()
-	go func() { _ = nodePeer.Serve(ctx, nodeIn) }()
+	})
 
 	m.mu.Lock()
 	m.peer, m.online = hubPeer, true
@@ -628,12 +619,9 @@ func TestUnpickedMainAndTaskKeepFollowingAssistantSetting(t *testing.T) {
 	h.byID["box"] = m
 	h.machines = append(h.machines, m)
 
-	hubIn, nodeOut := io.Pipe()
-	nodeIn, hubOut := io.Pipe()
-	hubPeer, nodePeer := rpc.New("h", hubOut), rpc.New("n", nodeOut)
 	var mu sync.Mutex
 	var got map[string]any
-	nodePeer.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+	hubPeer := pipedNodePeer(t, func(_ context.Context, method string, params json.RawMessage) (any, error) {
 		switch method {
 		case "session.send":
 			mu.Lock()
@@ -644,11 +632,7 @@ func TestUnpickedMainAndTaskKeepFollowingAssistantSetting(t *testing.T) {
 			return map[string]any{"launchers": []any{map[string]any{"name": "other"}, map[string]any{"name": "ccc"}}}, nil
 		}
 		return map[string]any{"ok": true}, nil
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(func() { cancel(); _ = hubOut.Close(); _ = nodeOut.Close() })
-	go func() { _ = hubPeer.Serve(ctx, hubIn) }()
-	go func() { _ = nodePeer.Serve(ctx, nodeIn) }()
+	})
 
 	m.mu.Lock()
 	m.peer, m.online = hubPeer, true

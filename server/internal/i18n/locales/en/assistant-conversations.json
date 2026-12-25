@@ -68,5 +68,7 @@
   "relay_wait_default": "waiting for the target conversation to accept queued delivery",
   "a2a_wait_behind_task": "Waiting behind an earlier active task in the receiving session's queue.",
   "a2a_wait_busy": "Waiting for the receiving session to become live and idle.",
-  "a2a_queue_timeout_alert": "Queue-wait timeout alert: A2A task {task} to {target} has been waiting in queue for {waited} without delivery. Current reason: {reason} You can keep waiting, inspect with a2a_read, cancel with a2a_cancel, or send an urgent request if the priority channel is enabled (one-time notice)."
+  "a2a_queue_timeout_alert": "Queue-wait timeout alert: A2A task {task} to {target} has been waiting in queue for {waited} without delivery. Current reason: {reason} You can keep waiting, inspect with a2a_read, cancel with a2a_cancel, or send an urgent request if the priority channel is enabled (one-time notice).",
+  "safety_refusal_hold_title": "Automatic updates paused",
+  "safety_refusal_hold_body": "Automatic updates to {name} are paused after a safety refusal so it won't keep refusing. Rewind, send a new message, or choose Resume updates when ready."
 }

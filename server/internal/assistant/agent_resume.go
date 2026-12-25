@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -53,7 +54,6 @@ type inboxAgentResumeKey struct{}
 func withInboxAgentResume(ctx context.Context) context.Context {
 	return context.WithValue(ctx, inboxAgentResumeKey{}, true)
 }
-
 func inboxAgentResumeAuthorized(ctx context.Context) bool {
 	ok, _ := ctx.Value(inboxAgentResumeKey{}).(bool)
 	return ok
@@ -89,7 +89,6 @@ func (s *Service) resumeAllowed(ctx context.Context, self string, am Device, c p
 	}
 	return nil
 }
-
 func resumeTodoCandidates(t Todo) []taskapp.ResumeTodoCandidate {
 	out := make([]taskapp.ResumeTodoCandidate, 0, len(t.Agents))
 	for _, a := range t.Agents {
@@ -167,7 +166,6 @@ func (s *Service) activateResumeTodo(ctx context.Context, self string, am Device
 	s.logf("resume todo %s: re-linked agent %s/%s (reopened=%v)", t.ID, am.ID, short(c.SessionID), needsReopen)
 	return formatTodo(relinked), undo, nil
 }
-
 func (s *Service) rollbackResumeState(ctx context.Context, undo resumeTodoUndo) {
 	if undo.todoID == "" {
 		return
@@ -179,7 +177,6 @@ func (s *Service) rollbackResumeState(ctx context.Context, undo resumeTodoUndo) 
 		s.rollbackReopenTodo(ctx, *undo.reopened)
 	}
 }
-
 func (s *Service) rollbackReopenTodo(ctx context.Context, prev Todo) {
 	now := time.Now().UTC()
 	doneAt := *cmp.Or(prev.DoneAt, &now)
@@ -209,7 +206,6 @@ func (s *Service) rollbackReopenTodo(ctx context.Context, prev Todo) {
 	}
 	s.logf("resume todo %s: rolled back reopen", prev.ID)
 }
-
 func (s *Service) confirmReopenForResume(ctx context.Context, machine, self string, t Todo, am Device, c proto.Session, why, text string, approvalInput json.RawMessage) (string, error) {
 	reopenLine := i18n.T(s.lang(ctx), "assistant-todos.reopen_card", i18n.Args{"title": clip(t.Title, 80)})
 	summary := taskapp.BuildReopenResumeCardSummary(reopenLine, s.resumeNote(ctx, c, am, why), text)
@@ -241,24 +237,34 @@ func (s *Service) reopenAndResumeTodo(ctx context.Context, machine, self string,
 	return s.runTool(ctx, machine, self, "agent_send", sendArgs)
 }
 
-// rollbackResumeTodo undoes an activateResumeTodo re-link when the send does not happen (a refusal after the link, a
-// declined confirmation, or a node start that failed for a known reason): the link is released again so the to-do is
-// unassigned as before. A start whose result is unknown keeps the link, as the session may still come up. Best
-// effort: a failure here only logs, the caller's original error stands.
-func (s *Service) rollbackResumeTodo(ctx context.Context, todoID, mid, sid string) {
+// rollbackResumeTodo undoes a controlled re-link when the send did not happen; when linkedAt is given, only that generation is released.
+func (s *Service) rollbackResumeTodo(ctx context.Context, todoID, mid, sid string, linkedAt ...time.Time) error {
 	now := time.Now().UTC()
 	s.todos.writing.Lock()
+	if len(linkedAt) > 0 {
+		s.todos.mu.RLock()
+		t := s.todos.todos[todoID]
+		matched := t != nil && agentdelivery.HasLinkGeneration(t.Agents, linkedAt[0], func(a TodoAgent) (time.Time, bool) {
+			return a.LinkedAt, a.MachineID == mid && a.SessionID == sid && a.active()
+		})
+		s.todos.mu.RUnlock()
+		if !matched {
+			s.todos.writing.Unlock()
+			return nil
+		}
+	}
 	if st, ok := s.todoDB().(todoAgentReleaser); ok {
 		if err := st.ReleaseTodoAgent(ctx, todoID, mid, sid, now); err != nil {
+			s.todos.writing.Unlock()
 			s.logf("resume todo %s: rollback release: %v", todoID, err)
+			return err
 		}
 	}
 	s.todos.mu.Lock()
 	if t, ok := s.todos.todos[todoID]; ok {
 		for i := range t.Agents {
 			if t.Agents[i].MachineID == mid && t.Agents[i].SessionID == sid && t.Agents[i].ReleasedAt == nil {
-				t.Agents[i].ReleasedAt = &now
-				t.UpdatedAt = now
+				t.Agents[i].ReleasedAt, t.UpdatedAt = &now, now
 			}
 		}
 	}
@@ -270,8 +276,8 @@ func (s *Service) rollbackResumeTodo(ctx context.Context, todoID, mid, sid strin
 	s.linksChanged(ctx)
 	s.todosChanged(ctx)
 	s.logf("resume todo %s: rolled back the re-link of %s/%s", todoID, mid, short(sid))
+	return nil
 }
-
 func eventMayResume(c proto.Session) error { return taskapp.EventMayResume(c, agentLabel(c)) }
 
 func contextFull(c proto.Session) bool { return taskapp.ContextFull(c) }
@@ -309,9 +315,6 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 	if err != nil {
 		return "", task.sendFailed(sctx, s, err)
 	}
-	var res struct {
-		Session proto.Session `json:"session"`
-	}
 	full := contextFull(c) // resumeAllowed let only a compactable one through
 	goalBeforeText := c.Agent == "codex" && c.Goal != nil
 	if c.Agent == "codex" {
@@ -326,7 +329,9 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 		}
 	}
 	startParams := taskapp.ResumeParams(c.SessionID, text)
-	if full || goalBeforeText {
+	durable := agentdelivery.DecisionUsesResume(ctx)
+	compact := full || goalBeforeText || agentdelivery.DecisionResumeCompaction(ctx)
+	if compact || durable {
 		// Resumed without a first message, then the text sent with compact_if_full: the node compacts it with its own
 		// /compact first and sends once that is done (#11137). A managed Codex wake uses the second send too,
 		// because a cached row can lack goal metadata while the node still owns a paused guard goal.
@@ -349,9 +354,9 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 		return "", task.sendFailed(sctx, s, err)
 	}
 	startParams["model_source"] = models.ResumeModelSource(s.conversationModelSource(sctx, am.ID, c.SessionID), resumeTodoID)
-	err = s.call(sctx, am.ID, DeviceSessionStart, startParams, &res)
+	err = agentdelivery.StartDecisionSession(sctx, am.ID, DeviceSessionStart, startParams, compact, s.call, answerResumeUncertain, afterNodeWrite)
 	if err != nil {
-		if full && sendUnknown(err) {
+		if full && !durable && sendUnknown(err) {
 			// This start carried no prompt. Keep supervision of the possibly resumed agent, but no turn is
 			// attributed to text that the second call never sent.
 			sendNote.sent(sctx, rpc.NotSent(err))
@@ -371,14 +376,19 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 	}
 	s.autonomyEngine().RecordSessionTaintFromParams(s.canonical(am.ID), c.SessionID, startParams, time.Now())
 	compacted := ""
-	if full || goalBeforeText {
+	if compact || durable {
 		send := maps.Clone(params)
 		send["session_id"] = c.SessionID
-		send["compact_if_full"] = true
-		var sent struct {
-			Compacted bool `json:"compacted"`
+		if compact {
+			send["compact_if_full"] = true
 		}
-		err = s.call(sctx, am.ID, DeviceSessionSend, send, &sent)
+		var sent proto.SessionSendReceipt
+		if owner, ok := ownerAnswerContext(ctx); ok && owner.guard != nil {
+			err = owner.guard()
+		}
+		if err == nil {
+			err = agentdelivery.SendTaskMessageWithReceipt(sctx, am.ID, DeviceSessionSend, send, &sent, s.call, afterNodeWrite)
+		}
 		sendNote.sent(sctx, err)
 		if err != nil {
 			if sendUnknown(err) {

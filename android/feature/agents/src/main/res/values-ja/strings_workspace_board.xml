@@ -143,7 +143,9 @@
     <string name="agents_workspace_board_activity_absent">なし</string>
     <string name="agents_workspace_board_activity_untitled">無題</string>
     <string name="agents_workspace_board_activity_unknown_column">列の情報なし</string>
-    <string name="agents_workspace_board_activity_order_count">%1$d 件のワークスペースの順序を変更しました。</string>
+    <plurals name="agents_workspace_board_activity_order_count">
+        <item quantity="other">%1$d 件のワークスペースの順序を変更しました。</item>
+    </plurals>
     <string name="agents_workspace_board_activity_details_unavailable">この変更の詳細はありません。</string>
     <string name="agents_workspace_board_activity_kind_card_added">ワークスペースを追加</string>
     <string name="agents_workspace_board_activity_kind_card_removed">ワークスペースを削除</string>

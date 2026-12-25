@@ -492,6 +492,7 @@ class HubChatRepository(
         override suspend fun stopBackgroundAndSendUndelivered(session: Session, messageId: String) =
             delegate.stopBackgroundAndSendUndelivered(session, messageId)
         override suspend fun info(session: Session) = delegate.info(session)
+        override suspend fun lookupLink(session: Session) = delegate.lookupLink(session)
         override suspend fun completeRow(session: Session) = delegate.completeRow(session)
         override suspend fun completeRow(session: Session, includeArchived: Boolean) =
             delegate.completeRow(session, includeArchived)
@@ -921,6 +922,12 @@ class HubChatRepository(
         val entry = existing(session)
         val canonical = entry?.lock?.withLock { entry.realtime.canonicalId(itemId) } ?: itemId
         return images.get("${session.path}:$canonical") { transport.image(session, canonical) }
+    }
+    override suspend fun loadVisualization(session: SessionKey, itemId: String): String {
+        val entry = existing(session)
+        val canonical = entry?.lock?.withLock { entry.realtime.canonicalId(itemId) } ?: itemId
+        return images.get("${session.path}:$canonical/visualization") { transport.visualization(session, canonical).encodeToByteArray() }
+            .decodeToString()
     }
     override suspend fun fullText(session: SessionKey, itemId: String): String {
         val entry = existing(session)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -36,6 +37,9 @@ var (
 	errOKRConflict    = errors.New("OKR record conflict")
 	errOKRForbidden   = errors.New("OKR operation is not permitted by the direction controls")
 	errOKRUnavailable = modapi.ErrRecordUnavailable
+	// errOKRProtected is a forbidden write into a source-protected cycle. It wraps errOKRForbidden so
+	// HTTP maps it to 403, while its message names the boundary and the bound collection path.
+	errOKRProtected = fmt.Errorf("%w: this cycle is source-protected; only the approved script collection path may write measurements", errOKRForbidden)
 )
 
 // okrStore owns the four declared record collections. It has no database or Core dependency beyond the narrow
@@ -44,8 +48,28 @@ var (
 type okrStore struct {
 	records            modapi.RecordsPort
 	directions         okrDirectionReader
+	directionLister    okrDirectionLister
+	delivery           mergeDeliveryPort
+	schedules          modapi.OwnedScheduleReader
+	owned              modapi.SchedulePort
+	lead               modapi.WorkspaceLeadAuthority
+	confirmer          modapi.WorkspaceWriteConfirmer
 	directionsRequired bool
 	now                func() time.Time
+}
+
+// okrDirectionLister lists every direction (including ended terms) so the
+// collection reconciler can retire bindings whose tenure ended.
+type okrDirectionLister interface {
+	Directions(context.Context) ([]modapi.WorkspaceDirection, error)
+}
+
+// mergeDeliveryPort is the narrow manager-scoped delivery adapter the event
+// path consumes: a fresh post-commit proof read plus authoritative lineage.
+// The root workspace config port satisfies it structurally; the frozen
+// WorkspaceConfigPort contract does not grow with this event feature.
+type mergeDeliveryPort interface {
+	ConfirmWorkspaceMerge(context.Context, modapi.WorkspaceTaskID, modapi.WorkspaceMergeProof) (modapi.WorkspaceMergeDelivery, bool, error)
 }
 
 func newOKRStore(records modapi.RecordsPort) *okrStore {
@@ -148,6 +172,16 @@ func okrControlsPrefix(direction string) []byte {
 	return []byte("p/" + okrIDHash(direction) + "/")
 }
 
+// okrProtectionKey holds the explicit source-protection boundary for one direction tenure. It is a
+// separate record from the cycle snapshot so an old client resaving a cycle cannot omit or clear it.
+func okrProtectionKey(direction, tenure string) string {
+	return "pr/" + okrIDHash(direction) + "/" + okrIDHash(tenure)
+}
+
+func okrProtectionSortKey(direction, tenure string) []byte {
+	return []byte(okrProtectionKey(direction, tenure))
+}
+
 func okrReceiptKey(direction, tenure, idempotencyKey string) string {
 	return "r/" + okrIDHash(direction) + "/" + okrIDHash(tenure) + "/" + okrReceiptHash(idempotencyKey)
 }
@@ -176,6 +210,70 @@ func okrRollupPrefix(direction, tenure, cycle string) []byte {
 	return []byte("l/" + okrIDHash(direction) + "/" + okrIDHash(tenure) + "/" + okrIDHash(cycle) + "/")
 }
 
+// Fact snapshots and their observation batch index live in the declared evidence collection under "f/"
+// and "fi/" prefixes. The existing change/milestone evidence stays under "e/", so the two never mix scans.
+func okrFactKey(direction, tenure, cycle, artifact string) string {
+	return "f/" + okrIDHash(direction) + "/" + okrIDHash(tenure) + "/" + okrIDHash(cycle) + "/" + okrIDHash(artifact)
+}
+
+func okrFactIndexKey(direction, tenure, cycle, observation string) string {
+	return "fi/" + okrIDHash(direction) + "/" + okrIDHash(tenure) + "/" + okrIDHash(cycle) + "/" + okrIDHash(observation)
+}
+
+func okrFactPrefix(direction, tenure, cycle string) []byte {
+	return []byte("f/" + okrIDHash(direction) + "/" + okrIDHash(tenure) + "/" + okrIDHash(cycle) + "/")
+}
+
+func okrFactIndexPrefix(direction, tenure, cycle string) []byte {
+	return []byte("fi/" + okrIDHash(direction) + "/" + okrIDHash(tenure) + "/" + okrIDHash(cycle) + "/")
+}
+
+func okrFactSortKey(direction, tenure, cycle string, measuredAt time.Time, artifact string) []byte {
+	return []byte("f/" + okrIDHash(direction) + "/" + okrIDHash(tenure) + "/" + okrIDHash(cycle) +
+		"/t/" + okrTimeKey(measuredAt) + "/" + okrIDHash(artifact))
+}
+
+// okrFactReading is the normalized scalar fact behind one derived observation in a code-scale or benchmark report.
+type okrFactReading struct {
+	SeriesID  string  `json:"series_id"`
+	Value     float64 `json:"value"`
+	Statistic string  `json:"statistic,omitempty"`
+}
+
+// okrFactSnapshot is the canonical, order-independent fact record committed in the same atomic batch as the
+// observations, rollups and durable receipt. The read path reaches it only through an authoritative observation
+// batch reference, never by picking the newest fact record.
+type okrFactSnapshot struct {
+	DirectionID    string                    `json:"direction_id"`
+	TenureID       string                    `json:"tenure_id"`
+	CycleID        string                    `json:"cycle_id"`
+	ArtifactID     string                    `json:"artifact_id"`
+	IdempotencyKey string                    `json:"idempotency_key"`
+	Kind           okrwire.ArtifactKind      `json:"kind"`
+	SourceRef      string                    `json:"source_ref"`
+	MeasuredAt     time.Time                 `json:"measured_at"`
+	Digest         string                    `json:"digest"`
+	Readings       []okrFactReading          `json:"readings,omitempty"`
+	Report         *okrwire.StructuredReport `json:"report,omitempty"`
+	FactSet        *okr.StructuredFactSet    `json:"fact_set,omitempty"`
+	ObservationIDs []okrwire.ObservationID   `json:"observation_ids"`
+	CreatedAt      time.Time                 `json:"created_at"`
+}
+
+// okrFactIndex is the batch reference from one authoritative observation to the snapshot that produced it.
+type okrFactIndex struct {
+	FactKey       string                `json:"fact_key"`
+	ArtifactID    string                `json:"artifact_id"`
+	ObservationID okrwire.ObservationID `json:"observation_id"`
+	BatchDigest   string                `json:"batch_digest"`
+}
+
+// okrFactContractProvider optionally supplies the versioned FactSpec for a structured_report schema. The manager
+// workspace port may implement it; until it does, structured reports fail closed instead of reducing unknown data.
+type okrFactContractProvider interface {
+	FactContract(ctx context.Context, direction string, schemaVersion string) (okrwire.FactSpec, bool, error)
+}
+
 type okrActivePointer struct {
 	DirectionID okrwire.DirectionID `json:"direction_id"`
 	TenureID    okrwire.TenureID    `json:"tenure_id"`
@@ -183,9 +281,22 @@ type okrActivePointer struct {
 	UpdatedAt   time.Time           `json:"updated_at"`
 }
 
+// okrProtection is the explicit, tenure-scoped source-protection state. Once present it covers every
+// cycle of the tenure, so cycle replacement, proposal acceptance and rollover cannot bypass it. It is
+// never inferred from collection controls: tenures without this record keep the legacy behavior and
+// existing facts are never re-provenanced.
+type okrProtection struct {
+	Direction string    `json:"direction_id"`
+	Tenure    string    `json:"tenure_id"`
+	Cycle     string    `json:"cycle_id,omitempty"`
+	EnabledAt time.Time `json:"enabled_at"`
+}
+
 type okrObservationReceipt struct {
-	Fingerprint string                         `json:"fingerprint"`
-	Result      okrwire.ObservationWriteResult `json:"result"`
+	// BoundMeasuredAt is present only on a receipt committed under the schedule fence.
+	BoundMeasuredAt time.Time                      `json:"bound_measured_at,omitzero"`
+	Fingerprint     string                         `json:"fingerprint"`
+	Result          okrwire.ObservationWriteResult `json:"result"`
 	// Artifact is set for batch artifact receipts. Result remains the zero value in that case.
 	Artifact *okrwire.ArtifactIngestResult `json:"artifact,omitempty"`
 }
@@ -290,19 +401,116 @@ func okrRemove(collection, key string, expected modapi.RecordRevision) modapi.Re
 }
 
 func (s *okrStore) commit(ctx context.Context, ops []modapi.RecordOperation) error {
-	if len(ops) == 0 {
+	return s.commitRequest(ctx, modapi.RecordCommitRequest{Ops: ops})
+}
+
+func (s *okrStore) commitRequest(ctx context.Context, req modapi.RecordCommitRequest) error {
+	if len(req.Ops) == 0 {
 		return nil
 	}
-	if _, err := s.records.Commit(ctx, modapi.RecordCommitRequest{Ops: ops}); err != nil {
+	if _, err := s.records.Commit(ctx, req); err != nil {
 		return classifyOKRRecordError(err)
 	}
 	return nil
 }
 
-func (s *okrStore) resolveTenure(ctx context.Context, direction, requested string) (string, error) {
-	if requested != "" {
-		return requested, nil
+// managerTenure returns the authoritative manager-scoped tenure for a direction. The manager is the source of
+// truth for a live lead seat. A missing port is a record-only deployment (the module stays on record discovery);
+// a lookup failure is returned to the caller so a transient Direction error can never be mistaken for "no manager
+// tenure" and let an explicit manager UUID bypass the tenure convergence checks.
+func (s *okrStore) managerTenure(ctx context.Context, direction string) (string, error) {
+	if s.directions == nil {
+		return "", nil
 	}
+	view, err := s.directions.Direction(ctx, modapi.WorkspaceDirectionID(direction))
+	if err != nil {
+		return "", err
+	}
+	return string(view.TenureID), nil
+}
+
+// tenureInUse reports whether the manager tenure already owns authoritative state (an active pointer,
+// controls, a collection binding or an explicit protection boundary). The scheduler binds under that tenure,
+// so once any of these records exists the whole direction is read and written there.
+func (s *okrStore) tenureInUse(ctx context.Context, direction, tenure string) (bool, error) {
+	if tenure == "" {
+		return false, nil
+	}
+	keys := []modapi.RecordLogicalKey{
+		okrKey(okrActiveKey(direction, tenure)),
+		okrKey(okrControlsKey(direction, tenure)),
+		okrKey(collectionKey(direction, tenure)),
+		okrKey(okrProtectionKey(direction, tenure)),
+	}
+	result, err := s.records.Get(ctx, modapi.RecordGetQuery{
+		Collection: modapi.RecordCollection(okrStateCollection),
+		Keys:       keys,
+	})
+	if err != nil {
+		return false, classifyOKRRecordError(err)
+	}
+	for i := range result.Results {
+		if result.Results[i].Found {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// resolveTenure is the single authority every read, HTTP route, scheduler-facing call and MCP write goes
+// through. The manager tenure is canonical once it owns state; before that the module stays on the legacy
+// discovered scope (the historical "current" fallback) so unbound data remains readable and both HTTP/UI and
+// MCP converge on one record. Only an omitted request means "the live tenure". An explicit "current" is the
+// literal legacy tenure ID and stays addressable as a historical scope even after the manager tenure owns
+// state; any other explicit tenure that is not the live manager tenure names a historical term and is honored
+// for reads and term-scoped writes. A manager lookup failure fails closed instead of downgrading the manager
+// tenure to a historical scope.
+func (s *okrStore) resolveTenure(ctx context.Context, direction, requested string) (string, error) {
+	requested = strings.TrimSpace(requested)
+	manager, err := s.managerTenure(ctx, direction)
+	if err != nil {
+		return "", err
+	}
+
+	if requested != "" {
+		if manager == "" || requested != manager {
+			// A client- or term-supplied scope different from the live manager tenure is an explicit
+			// historical/other-term scope. "current" is the legacy stored ID itself and is never rewritten
+			// into the omitted path, so Web board/history can still select it after migration.
+			return requested, nil
+		}
+		// The request names the live manager tenure. Still converge to an unbound legacy scope until the
+		// manager tenure owns state, so HTTP/UI and MCP do not split the same direction across two records.
+		inUse, err := s.tenureInUse(ctx, direction, manager)
+		if err != nil {
+			return "", err
+		}
+		if inUse {
+			return manager, nil
+		}
+		if legacy, err := s.discoverTenure(ctx, direction); err != nil {
+			return "", err
+		} else if legacy != "" {
+			return legacy, nil
+		}
+		return manager, nil
+	}
+
+	if manager != "" {
+		inUse, err := s.tenureInUse(ctx, direction, manager)
+		if err != nil {
+			return "", err
+		}
+		if inUse {
+			return manager, nil
+		}
+	}
+	return s.discoverTenureOrDefault(ctx, direction)
+}
+
+// discoverTenure finds the tenure already present in the OKR records without creating anything. It returns ""
+// when no tenure can be inferred.
+func (s *okrStore) discoverTenure(ctx context.Context, direction string) (string, error) {
 	records, err := s.scanAll(ctx, okrStateCollection, modapi.RecordScanSortAsc, okrActivePrefix(direction), okrPrefixEnd(okrActivePrefix(direction)))
 	if err != nil {
 		return "", err
@@ -363,6 +571,17 @@ func (s *okrStore) resolveTenure(ctx context.Context, direction, requested strin
 			return string(tenure), nil
 		}
 	}
+	return "", nil
+}
+
+func (s *okrStore) discoverTenureOrDefault(ctx context.Context, direction string) (string, error) {
+	tenure, err := s.discoverTenure(ctx, direction)
+	if err != nil {
+		return "", err
+	}
+	if tenure != "" {
+		return tenure, nil
+	}
 	return okrInitialTenure, nil
 }
 
@@ -385,6 +604,55 @@ func (s *okrStore) controls(ctx context.Context, direction, tenure string) (okrw
 	stored.DirectionID = state.DirectionID
 	stored.TenureID = state.TenureID
 	return stored, modapi.RecordRevision(record.Revision), nil
+}
+
+// protection reads the explicit protection state for a tenure. A nil state means legacy behavior.
+func (s *okrStore) protection(ctx context.Context, direction, tenure string) (*okrProtection, modapi.RecordRevision, error) {
+	record, err := s.get(ctx, okrStateCollection, okrProtectionKey(direction, tenure))
+	if err != nil {
+		return nil, 0, err
+	}
+	if record == nil {
+		return nil, 0, nil
+	}
+	state, err := okrDecode[okrProtection](record)
+	if err != nil {
+		return nil, 0, err
+	}
+	return &state, modapi.RecordRevision(record.Revision), nil
+}
+
+// requireOrdinaryWriteAllowed rejects manual/ordinary measurement writes into a protected tenure.
+// The bound collection path (ticket != nil) calls ensureProtection instead and is the only writer.
+func (s *okrStore) requireOrdinaryWriteAllowed(ctx context.Context, direction, tenure string) error {
+	state, _, err := s.protection(ctx, direction, tenure)
+	if err != nil {
+		return err
+	}
+	if state != nil {
+		return errOKRProtected
+	}
+	return nil
+}
+
+// protectionEnableOp builds the insert-only protection operation for a bound collection batch. The
+// expected revision is the protection record's current revision (0 when absent); an already enabled
+// tenure yields no operation, so replays and repeated scheduled runs are idempotent.
+func (s *okrStore) protectionEnableOp(ctx context.Context, direction, tenure, cycle string) (modapi.RecordOperation, bool, error) {
+	state, revision, err := s.protection(ctx, direction, tenure)
+	if err != nil {
+		return modapi.RecordOperation{}, false, err
+	}
+	if state != nil {
+		return modapi.RecordOperation{}, false, nil
+	}
+	value := okrProtection{Direction: direction, Tenure: tenure, Cycle: cycle, EnabledAt: s.now().UTC()}
+	op, err := okrPut(okrStateCollection, okrProtectionKey(direction, tenure), revision,
+		okrProtectionSortKey(direction, tenure), value)
+	if err != nil {
+		return modapi.RecordOperation{}, false, err
+	}
+	return op, true, nil
 }
 
 func (s *okrStore) setControls(ctx context.Context, in okrwire.ControlsPatch) (okrwire.ControlsState, error) {
@@ -453,6 +721,9 @@ func (s *okrStore) setControls(ctx context.Context, in okrwire.ControlsPatch) (o
 			return okrwire.ControlsState{}, err
 		}
 	}
+	// Explicit collection grant changes arming; reconcile without failing the
+	// control write if the scheduler is temporarily unavailable.
+	_ = s.reconcileCollections(ctx)
 	return current, nil
 }
 
@@ -492,6 +763,9 @@ func (s *okrStore) saveCycle(ctx context.Context, in okrwire.CycleSaveRequest) (
 	if err := s.commit(ctx, prepared.ops); err != nil {
 		return okrwire.CycleSaveResult{}, err
 	}
+	// A new active cycle can make a pending tenure eligible; reconcile arms it
+	// promptly. The periodic sweep covers any failure here.
+	_ = s.reconcileCollections(ctx)
 	return prepared.result, nil
 }
 
@@ -606,6 +880,12 @@ func (s *okrStore) prepareCycleSave(ctx context.Context, in okrwire.CycleSaveReq
 		snapshot.Series = []okrwire.MetricSeries{}
 	}
 
+	// Capture the revisions before loading samples. A collector that commits
+	// between these reads and the cycle write must invalidate this batch.
+	rollupRevisions, err := s.rollupRevisions(ctx, direction, tenure, string(cycle.ID))
+	if err != nil {
+		return okrCyclePreparation{}, err
+	}
 	observations, err := s.loadObservations(ctx, direction, tenure, string(cycle.ID))
 	if err != nil {
 		return okrCyclePreparation{}, err
@@ -615,10 +895,6 @@ func (s *okrStore) prepareCycleSave(ctx context.Context, in okrwire.CycleSaveReq
 		return okrCyclePreparation{}, err
 	}
 	states, err := s.reconcileAll(snapshot, observations, changes, now)
-	if err != nil {
-		return okrCyclePreparation{}, err
-	}
-	rollupRevisions, err := s.rollupRevisions(ctx, direction, tenure, string(cycle.ID))
 	if err != nil {
 		return okrCyclePreparation{}, err
 	}

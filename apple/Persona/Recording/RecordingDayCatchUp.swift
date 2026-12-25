@@ -71,7 +71,7 @@ enum RecordingDayCatchUp {
             guard !Task.isCancelled else { return run.cancel() }
             run.textLeft = await RecordingDaySync.shared.drain()
             guard !Task.isCancelled else { return run.cancel() }
-            await RecordingSync.shared.reconcileNow()
+            await RecordingSync.shared.reconcileNow(allowRemembered: true)
             guard !Task.isCancelled else { return run.cancel() }
             run.audioLeft = await RecordingDayAudioSync.shared.drain()
             guard !Task.isCancelled else { return run.cancel() }

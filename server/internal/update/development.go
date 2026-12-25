@@ -71,11 +71,16 @@ func (c DevelopmentBackupConfig) Coordinated() bool {
 	return !c.RequiresExternalQuiesce()
 }
 
+// MachineToolsBackupPolicyVersion is the first backup policy version that excludes
+// extensions/machine-tools/ and mounts machine-tools/ in extension sandboxes.
+const MachineToolsBackupPolicyVersion = 11
+
 type DevelopmentCandidate struct {
-	Branch    string `json:"branch"`
-	Commit    string `json:"commit"`
-	UpdatedAt string `json:"updated_at,omitempty"` // Pinned commit's committer date, not check time.
-	BackupID  string `json:"backup_id,omitempty"`
+	Branch              string `json:"branch"`
+	Commit              string `json:"commit"`
+	UpdatedAt           string `json:"updated_at,omitempty"` // Pinned commit's committer date, not check time.
+	BackupID            string `json:"backup_id,omitempty"`
+	BackupPolicyVersion int    `json:"backup_policy_version,omitempty"`
 	// Protocol floors are a best-effort, pre-compilation read of the pinned
 	// commit's server/internal/proto/features_protocol.go. They let the Hub run
 	// the read-only client-compatibility preview before building; the compiled
@@ -386,6 +391,17 @@ func DevelopmentBackupReason(err error) (string, int) {
 	return "", 0
 }
 
+type developmentQuiescedKey struct{}
+
+// WithDevelopmentQuiescedHook registers a callback invoked inside DevelopmentRequest("backup")
+// right after external quiesce hooks have paused writers and before archiving files.
+func WithDevelopmentQuiescedHook(ctx context.Context, fn func()) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, developmentQuiescedKey{}, fn)
+}
+
 // DevelopmentRequest runs one bounded phase in an owned private directory. Raw
 // subprocess output stays in log, since tools/hooks may print private details.
 func DevelopmentRequest(ctx context.Context, config *DevelopmentConfig, dir, operation string, input map[string]any, result any, resume func(), report func(DevelopmentProgress)) error {
@@ -466,6 +482,8 @@ func DevelopmentRequest(ctx context.Context, config *DevelopmentConfig, dir, ope
 	var releaseCapture func()
 	delete(input, "capture_fd")
 	delete(input, "resumed_fd")
+	delete(input, "quiesced_fd")
+	delete(input, "quiesced_ack_fd")
 	if operation == "backup" && config.Backup.Builtin && resume != nil {
 		captured, notify, err := os.Pipe()
 		if err != nil {
@@ -490,6 +508,33 @@ func DevelopmentRequest(ctx context.Context, config *DevelopmentConfig, dir, ope
 				_, _ = ack.Write(request[:])
 			}
 			ack.Close() // A helper that lost its acknowledgement cannot publish.
+		}
+	} else if operation == "backup" && !config.Backup.Builtin {
+		if onQuiesced, _ := ctx.Value(developmentQuiescedKey{}).(func()); onQuiesced != nil {
+			quiesced, notify, err := os.Pipe()
+			if err != nil {
+				return err
+			}
+			defer quiesced.Close()
+			defer notify.Close()
+			ackRead, ackWrite, err := os.Pipe()
+			if err != nil {
+				return err
+			}
+			defer ackRead.Close()
+			defer ackWrite.Close()
+			input["quiesced_fd"], input["quiesced_ack_fd"] = 3+len(extraFiles), 4+len(extraFiles)
+			extraFiles = append(extraFiles, notify, ackRead)
+			releaseCapture = func() {
+				notify.Close()
+				ackRead.Close()
+				var request [1]byte
+				if _, err := io.ReadFull(quiesced, request[:]); err == nil && request[0] == 'Q' {
+					onQuiesced()
+					_, _ = ackWrite.Write(request[:])
+				}
+				ackWrite.Close()
+			}
 		}
 	}
 	data, err := json.Marshal(input)

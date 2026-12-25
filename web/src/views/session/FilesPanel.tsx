@@ -244,7 +244,7 @@ export function FilesPanel({
   // without, the panel is a narrow one: the tree folds away while a file is open and lays over it when asked for.
   const compact = narrow || (panelWidth !== null && panelWidth < treePane.wanted + FILE_VIEWER_MIN);
   // where it is, kept when the page leaves the session so coming back opens it here again (#5150)
-  useEffect(() => notePlace({ mid, sid, cwd }, { path: dir === cwd ? undefined : dir, file: open.at(-1)?.path }), [mid, sid, cwd, dir, open]);
+  useEffect(() => notePlace({ mid, sid, cwd }, { path: dir === cwd ? undefined : dir, file: open.at(-1)?.path }, file), [mid, sid, cwd, dir, open, file]);
   const newMenu = useMenu();
   const features = useStore((s) => s.features);
   const [newKind, setNewKind] = useState<NewKind | null>(null);

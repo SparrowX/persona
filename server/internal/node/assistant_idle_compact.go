@@ -10,8 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-const idleCompactionDeliveryWait = compactbeforeinput.DeliveryWait
-
 type idleCompactionInputKey struct{}
 
 type idleCompactionInput struct {

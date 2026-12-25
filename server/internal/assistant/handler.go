@@ -61,7 +61,7 @@ type Handler interface {
 	TodoHandoff(ctx context.Context, h TodoHandoff) (TodoHandoffResult, error)
 	// TodoLink is assistant.todo_link: the agent handed the work works for the todo from now on; the todo's title.
 	TodoLink(ctx context.Context, p TodoLinkParams) (TodoLinkResult, error)
-	// TodoSpaceRenamed is todos.space_renamed: the hub renamed a workspace.
+	// TodoSpaceRenamed is todos.space_renamed: a workspace has another name.
 	TodoSpaceRenamed(ctx context.Context, r TodoSpaceRenamed)
 
 	// The Agents business (agents_*.go).

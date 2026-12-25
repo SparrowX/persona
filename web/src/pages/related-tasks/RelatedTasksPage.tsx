@@ -66,10 +66,11 @@ function corePhase(todo: Todo): string | undefined {
 
 /** What a live copy built from a Core summary may change on the related read's row, field by field: true takes the
  *  summary's value whenever the summary carries the field. A Record over every summary field, so a new one has to be
- *  decided here. The rich fields a summary does not carry (view, agents, supervision, origin) always keep the read's. */
+ *  decided here. The rich fields a summary does not carry (view, agents, supervision) always keep the read's. */
 const FROM_SUMMARY: Record<Exclude<keyof TaskSummary, "id" | "manager">, boolean> = {
   title: true, phase: true, updated_at: true, created_at: true, done_at: true, cancelled_at: true, due_at: true,
   priority: true, quiet: true, project: true, effective_direction_id: true, effective_direction_name: true,
+  origin: true, supervisor: true,
   ask_pending: true, idle: true, working: true, needs: true, role_pipeline: true, failed_start_superseded: true,
   seen_at: true, part_of: true, close_guard: true,
   // the summary's wait is the narrower Core wait (no waiting_on, no wake condition): handled in withLive

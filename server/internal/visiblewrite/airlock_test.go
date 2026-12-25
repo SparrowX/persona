@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/entityref"
+	"pgregory.net/rapid"
 )
 
 type fixtureFile struct {
@@ -212,9 +213,16 @@ func TestAirlockClosedEnumsAndLengthBudget(t *testing.T) {
 			t.Fatalf("ParsePrivacyScope(%q) = (%v, %v)", ps.String(), got, ok)
 		}
 	}
+	if len(AllAudienceRegisters()) != 5 {
+		t.Fatalf("AllAudienceRegisters() len = %d, want 5", len(AllAudienceRegisters()))
+	}
 	for _, ar := range AllAudienceRegisters() {
 		if got, ok := ParseAudienceRegister(ar.String()); !ok || got != ar {
 			t.Fatalf("ParseAudienceRegister(%q) = (%v, %v)", ar.String(), got, ok)
+		}
+		wantOmit := ar != RegisterEngineer
+		if ar.AllowsOmittingInternalSymbols() != wantOmit {
+			t.Fatalf("%s.AllowsOmittingInternalSymbols() = %v, want %v", ar, ar.AllowsOmittingInternalSymbols(), wantOmit)
 		}
 		raw, err := json.Marshal(ar)
 		if err != nil {
@@ -224,6 +232,17 @@ func TestAirlockClosedEnumsAndLengthBudget(t *testing.T) {
 		if err := json.Unmarshal(raw, &dec); err != nil || dec != ar {
 			t.Fatalf("AudienceRegister JSON roundtrip failed: %v %v", dec, err)
 		}
+	}
+	var zeroReg AudienceRegister
+	if zeroReg.Valid() || zeroReg.AllowsOmittingInternalSymbols() || zeroReg.String() != "" {
+		t.Fatalf("zero AudienceRegister must be invalid: valid=%v omit=%v str=%q", zeroReg.Valid(), zeroReg.AllowsOmittingInternalSymbols(), zeroReg.String())
+	}
+	if _, ok := ParseAudienceRegister("unknown_tier"); ok {
+		t.Fatal("ParseAudienceRegister accepted unknown register")
+	}
+	var badReg AudienceRegister
+	if err := json.Unmarshal([]byte(`"unknown_tier"`), &badReg); err == nil {
+		t.Fatal("AudienceRegister.UnmarshalJSON accepted unknown register")
 	}
 	for _, sl := range AllSlotKinds() {
 		if got, ok := ParseSlotKind(sl.String()); !ok || got != sl {
@@ -902,5 +921,575 @@ func TestListOrdinalMarkerRejectsNumericBypassesAndAllowsStructuredLists(t *test
 				t.Fatalf("ValidateComposedOutput(%q) failed unexpectedly: %+v", tc.out, res.Diagnostics())
 			}
 		})
+	}
+}
+
+func TestAudienceRegisterSymbolOmissionAndSubsetGuard(t *testing.T) {
+	draft := "Release summary for 2026-12-24: latency dropped to 42ms and success rate reached 99.2% after enabling EXP_42_STEP_A and daily_zero_guard."
+	omittedInternal := "Release summary for 2026-12-24: latency dropped to 42ms and success rate reached 99.2%."
+	fabricatedSym := "Release summary for 2026-12-24: latency dropped to 42ms and success rate reached 99.2% via retry_cap_v2."
+	mutatedMetric := "Release summary for 2026-12-24: latency dropped to 42ms and success rate reached 99.9%."
+	mutatedDate := "Release summary for 2026-12-25: latency dropped to 42ms and success rate reached 99.2%."
+	fabricatedURL := "Release summary for 2026-12-24: latency dropped to 42ms (see https://fabricated.example.com/report)."
+
+	for _, reg := range append(AllAudienceRegisters(), AudienceRegister{}) {
+		t.Run("register_"+reg.String(), func(t *testing.T) {
+			omitRes := ValidateComposedOutput(SlotTable{}, draft, omittedInternal, reg, nil, FormatMarkdown)
+			if reg.AllowsOmittingInternalSymbols() {
+				if !omitRes.Valid() {
+					t.Fatalf("%s must allow omitting internal codes: %+v", reg, omitRes.Diagnostics())
+				}
+			} else {
+				if omitRes.Valid() || !slices.Contains(omitRes.DroppedSymbols(), "EXP_42_STEP_A") {
+					t.Fatalf("%s must reject dropped internal code EXP_42_STEP_A: valid=%v dropped=%v", reg, omitRes.Valid(), omitRes.DroppedSymbols())
+				}
+			}
+
+			// ASCII subset guard and URL guard MUST stay 100% locked on EVERY register.
+			for label, bad := range map[string]string{
+				"fabricated_symbol": fabricatedSym,
+				"mutated_metric":    mutatedMetric,
+				"mutated_date":      mutatedDate,
+				"fabricated_url":    fabricatedURL,
+			} {
+				res := ValidateComposedOutput(SlotTable{}, draft, bad, reg, nil, FormatMarkdown)
+				if res.Valid() {
+					t.Fatalf("%s unexpectedly accepted %s: %q", reg, label, bad)
+				}
+			}
+		})
+	}
+}
+
+func TestAudienceRegisterSymbolGuardRegressions(t *testing.T) {
+	draft := "Canary update 2026-12-24: error rate fell to 0.3% under STEP_A1 and EXP_99."
+	// Regression 1: cross_team allows dropping internal codes while keeping metrics.
+	if res := ValidateComposedOutput(SlotTable{}, draft, "Canary update 2026-12-24: error rate fell to 0.3%.", RegisterCrossTeam, nil, FormatMarkdown); !res.Valid() {
+		t.Fatalf("cross_team rejected valid internal-code omission: %+v", res.Diagnostics())
+	}
+	// Regression 2: external still rejects mutated metric 0.3% -> 0.1%.
+	if res := ValidateComposedOutput(SlotTable{}, draft, "Canary update 2026-12-24: error rate fell to 0.1%.", RegisterExternal, nil, FormatMarkdown); res.Valid() {
+		t.Fatal("external accepted mutated metric 0.1%")
+	}
+	// Regression 3: general still rejects fabricated ASCII code NEW_CODE_7.
+	if res := ValidateComposedOutput(SlotTable{}, draft, "Canary update 2026-12-24: error rate fell to 0.3% with NEW_CODE_7.", RegisterGeneral, nil, FormatMarkdown); res.Valid() {
+		t.Fatal("general accepted fabricated ASCII symbol NEW_CODE_7")
+	}
+	// Regression 4: zero/invalid AudienceRegister fails closed as RegisterEngineer.
+	if res := ValidateComposedOutput(SlotTable{}, draft, "Canary update 2026-12-24: error rate fell to 0.3%.", AudienceRegister{}, nil, FormatMarkdown); res.Valid() {
+		t.Fatal("zero AudienceRegister allowed dropping internal symbols")
+	}
+}
+
+func TestAudienceRegisterSymbolGuardRapid(t *testing.T) {
+	registers := append(AllAudienceRegisters(), AudienceRegister{})
+	internalPool := []string{"STEP_A1", "EXP_99", "daily_zero_guard", "canary_v3"}
+	metricPool := []string{"98.5%", "42ms", "2026-12-24", "120req/s"}
+	fabricatedPool := []string{"INVENTED_X9", "fake_flag_v2", "99.9%", "2027-01-01"}
+	badURLPool := []string{"https://fabricated.example.com/a", "http://unapproved.example.org/b"}
+
+	regHits := make(map[AudienceRegister]int, len(registers))
+	var omitAllowed, omitRejected, fabricatedRejected, urlRejected int
+
+	rapid.Check(t, func(rt *rapid.T) {
+		reg := rapid.SampledFrom(registers).Draw(rt, "register")
+		internal := rapid.SampledFrom(internalPool).Draw(rt, "internal")
+		metric := rapid.SampledFrom(metricPool).Draw(rt, "metric")
+		fabricated := rapid.SampledFrom(fabricatedPool).Draw(rt, "fabricated")
+		badURL := rapid.SampledFrom(badURLPool).Draw(rt, "badURL")
+
+		regHits[reg]++
+
+		draft := "Summary metric " + metric + " tracked under internal code " + internal + "."
+		kept := "Summary metric " + metric + " with " + internal + "."
+		omitted := "Summary metric " + metric + "."
+		invented := "Summary metric " + metric + " with " + fabricated + "."
+		mintedURL := "Summary metric " + metric + " (" + badURL + ")."
+
+		if res := ValidateComposedOutput(SlotTable{}, draft, kept, reg, nil, FormatMarkdown); !res.Valid() {
+			rt.Fatalf("register=%s rejected symbol-preserving output: %+v", reg, res.Diagnostics())
+		}
+		omitRes := ValidateComposedOutput(SlotTable{}, draft, omitted, reg, nil, FormatMarkdown)
+		if omitRes.Valid() != reg.AllowsOmittingInternalSymbols() {
+			rt.Fatalf("register=%s omit valid=%v, want %v (dropped=%v)", reg, omitRes.Valid(), reg.AllowsOmittingInternalSymbols(), omitRes.DroppedSymbols())
+		}
+		if omitRes.Valid() {
+			omitAllowed++
+		} else {
+			omitRejected++
+		}
+		if invRes := ValidateComposedOutput(SlotTable{}, draft, invented, reg, nil, FormatMarkdown); invRes.Valid() {
+			rt.Fatalf("register=%s accepted fabricated symbol %q", reg, fabricated)
+		} else {
+			fabricatedRejected++
+		}
+		if urlRes := ValidateComposedOutput(SlotTable{}, draft, mintedURL, reg, nil, FormatMarkdown); urlRes.Valid() {
+			rt.Fatalf("register=%s accepted fabricated URL %q", reg, badURL)
+		} else {
+			urlRejected++
+		}
+	})
+
+	for _, reg := range registers {
+		if regHits[reg] == 0 {
+			t.Fatalf("rapid coverage gap: register %q hit 0 times", reg.String())
+		}
+	}
+	if omitAllowed == 0 || omitRejected == 0 || fabricatedRejected == 0 || urlRejected == 0 {
+		t.Fatalf("rapid coverage gap: omitAllowed=%d omitRejected=%d fab=%d url=%d",
+			omitAllowed, omitRejected, fabricatedRejected, urlRejected)
+	}
+}
+
+func TestTokenizerClockRangeAndAllCapsDateBoundaryFixes(t *testing.T) {
+	// Universal tokenizer bug fixes:
+	// 1. ALL_CAPS <digits> coalescing must stop before '-', '/', '.', ':', '%' so "ETA 12-25"
+	//    never splits into ["ETA 12", "25"] and "AT 14:00" never glues "AT 14".
+	// 2. Clock ranges like "10:05-12:00" and "14:00-15:00" must split into intact clock times
+	//    so interior digits never glue into fake dates like "05-12" or "00-15".
+	cases := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{"eta_short_date", "ETA 12-25 ready", []string{"ETA", "12-25"}},
+		{"eta_full_date", "ETA 2026-12-25 ready", []string{"ETA", "2026-12-25"}},
+		{"at_clock_time", "AT 14:00 sharp", []string{"AT", "14:00"}},
+		{"sla_percent", "SLA 99.9% target", []string{"SLA", "99.9%"}},
+		{"allcaps_coalesce_preserved", "HTTP 200 and MR 88 and PR 295", []string{"HTTP 200", "MR 88", "PR 295"}},
+		{"allcaps_sentence_ending_period", "Returned HTTP 200.", []string{"HTTP 200"}},
+		{"allcaps_version_dot_not_coalesced", "Upgrade VER 1.0 now", []string{"VER", "1.0"}},
+		{"clock_time_sentence_ending_period", "Meeting at 10:05.", []string{"10:05"}},
+		{"clock_range_no_fake_date", "Window 10:05-12:00 UTC", []string{"10:05", "12:00", "UTC"}},
+		{"clock_range_hours", "Meeting 14:00-15:00 today", []string{"14:00", "15:00"}},
+		{"clock_range_with_seconds", "Backup 09:05:30-10:15:00", []string{"09:05:30", "10:15:00"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ExtractASCIIRuns(tc.in)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("ExtractASCIIRuns(%q) = %v, want %v", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	// Because "14:00-15:00" splits cleanly into ["14:00", "15:00"], natural prose spacing passes
+	// even under default RegisterEngineer without IM localization options.
+	res := ValidateComposedOutput(SlotTable{}, "Meeting 14:00-15:00", "14:00 \u5230 15:00 \u5f00\u4f1a", RegisterEngineer, nil, FormatPlain)
+	if !res.Valid() {
+		t.Fatalf("expected clock time range prose rewrite to pass under default RegisterEngineer, got %+v", res.Diagnostics())
+	}
+	// Sentence-ending periods after clock times and ALL_CAPS <digits> MUST pass under default RegisterEngineer.
+	for _, tc := range []struct {
+		name, draft, out string
+	}{
+		{"clock_period", "Meeting at 10:05", "Meeting at 10:05."},
+		{"http_period", "Status HTTP 200", "Status HTTP 200."},
+	} {
+		if r := ValidateComposedOutput(SlotTable{}, tc.draft, tc.out, RegisterEngineer, nil, FormatPlain); !r.Valid() {
+			t.Fatalf("%s failed unexpectedly under default RegisterEngineer: %+v", tc.name, r.Diagnostics())
+		}
+	}
+	// And "10:05-12:00" must NEVER allow "05-12" or "5月12日" even under IM localization.
+	for _, bad := range []string{"05-12 \u540c\u6b65", "5\u670812\u65e5\u540c\u6b65"} {
+		badRes := ValidateComposedOutputWithOptions(
+			SlotTable{},
+			"Window 10:05-12:00",
+			bad,
+			RegisterEngineer,
+			nil,
+			FormatPlain,
+			WithAllowOmitNonSlotASCII(true),
+			WithAllowCalendarDateLocalization(true),
+		)
+		if badRes.Valid() {
+			t.Fatalf("clock range interior %q unexpectedly passed validation", bad)
+		}
+	}
+}
+
+func TestStructuredIMCalendarLocalizationAndAntiBypass(t *testing.T) {
+	imOpts := []ValidateOption{
+		WithAllowOmitNonSlotASCII(true),
+		WithAllowCalendarDateLocalization(true),
+	}
+
+	// 1. Default ValidateComposedOutput (without WithAllowCalendarDateLocalization) MUST keep the
+	//    exact verbatim RegisterEngineer contract (no implicit calendar rewriting).
+	for _, tc := range []struct {
+		name  string
+		draft string
+		out   string
+	}{
+		{"default_rejects_short_date_cjk", "12-18 sync", "12\u670818\u65e5\u540c\u6b65"},
+		{"default_rejects_full_date_cjk", "2026-12-18 release", "2026\u5e7412\u670818\u65e5\u53d1\u5e03"},
+		{"default_rejects_cjk_numeral", "\u4e09\u4e2a\u6307\u6807", "3\u4e2a\u6307\u6807"},
+		{"default_rejects_case_upgrade", "check api status", "check API status"},
+		{"default_rejects_pr_hash", "Review PR 295", "Review PR #295"},
+		{"default_rejects_omission", "12-18 relay_ci 3 metrics", "3 metrics"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if res := ValidateComposedOutput(SlotTable{}, tc.draft, tc.out, RegisterEngineer, nil, FormatPlain); res.Valid() {
+				t.Fatalf("default ValidateComposedOutput unexpectedly accepted %s", tc.name)
+			}
+		})
+	}
+
+	// 2. Positive IM natural-language transforms pass cleanly with IM opt-in options.
+	passCases := []struct {
+		name  string
+		draft string
+		out   string
+	}{
+		{"short_dash_to_cjk", "12-18\u7ea6\u5b9a\u6392\u671f\uff0c3\u4e2a\u6307\u6807\u3002", "12\u670818\u65e5\u7ea6\u5b9a\u6392\u671f\uff0c3\u4e2a\u6307\u6807\u3002"},
+		{"short_dash_to_cjk_colloq", "12-18\u7ea6\u5b9a\u6392\u671f", "12\u670818\u53f7\u7ea6\u5b9a\u6392\u671f"},
+		{"padded_short_to_unpadded_cjk", "03-05 \u540c\u6b65\u8fdb\u5c55", "3\u67085\u65e5\u540c\u6b65\u8fdb\u5c55"},
+		{"full_iso_to_full_cjk", "2026-12-18\u4e0a\u7ebf", "2026\u5e7412\u670818\u65e5\u4e0a\u7ebf"},
+		{"full_iso_to_short_cjk", "2026-12-18\u4e0a\u7ebf", "12\u670818\u65e5\u4e0a\u7ebf"},
+		{"full_iso_to_short_slash", "2026-12-18 release", "12/18 release"},
+		{"full_slash_date_to_cjk", "2026/10/10 release", "10\u670810\u65e5 release"},
+		{"cjk_label_equals_full_iso_to_cjk", "\u53d1\u5e03\u65e5\u671f=2026-10-10", "10\u670810\u65e5\u53d1\u5e03"},
+		{"short_slash_verbatim_preserved", "10/10 failed", "10/10 failed"},
+		{"backtick_cjk_date_verbatim_preserved", "`10\u670810\u65e5` failed", "`10\u670810\u65e5` failed"},
+		{"backtick_cjk_date_unwrapped_to_prose", "`10\u670810\u65e5` failed", "10\u670810\u65e5 failed"},
+		{"eta_short_date_to_cjk", "ETA 12-25 ready", "\u9884\u8ba112\u670825\u65e5\u5b8c\u6210"},
+		{"paren_date_to_cjk", "release(12-25) planned", "12\u670825\u65e5\u53d1\u5e03"},
+		{"paren_date_unchanged_preserved", "release(12-25) planned", "release(12-25) confirmed"},
+		{"chained_bracket_date_preserved", "release(v1)[12-25] planned", "release(v1)[12-25] confirmed"},
+		{"chained_bracket_date_to_cjk", "release(v1)[12-25] planned", "12\u670825\u65e5\u53d1\u5e03"},
+		{"spaced_cjk_to_short_dash", "3 \u6708 5 \u65e5 \u540c\u6b65", "03-05 \u540c\u6b65"},
+		{"cjk_date_verbatim_preserved", "12\u670818\u65e5\u540c\u6b65", "12\u670818\u65e5\u540c\u6b65"},
+		{"cjk_date_to_short_dash", "12\u670818\u65e5\u540c\u6b65", "12-18 \u540c\u6b65"},
+		{"cjk_date_with_independent_count_18", "12\u670818\u65e5\u540c\u6b65 18 \u4e2a\u6307\u6807", "18\u4e2a\u6307\u6807"},
+		{"cjk_to_short_slash", "12\u670818\u53f7\u7ea6\u597d\u4e86", "12/18 \u7ea6\u597d\u4e86"},
+		{"full_cjk_to_iso", "2026\u5e7412\u670818\u65e5\u53d1\u5e03", "2026-12-18 \u53d1\u5e03"},
+		{"prose_year_word_cjk_date", "\u53bb\u5e7412\u670818\u65e5\u7ea6\u5b9a", "12-18 \u7ea6\u5b9a"},
+		{"clock_range_to_prose", "14:00-15:00 \u8bc4\u5ba1", "14:00 \u5230 15:00 \u8bc4\u5ba1"},
+		{"clock_time_with_period", "Meeting at 10:05", "Meeting at 10:05."},
+		{"cjk_numeral_same_unit_three", "\u540c\u6b65\u4e09\u4e2a\u6307\u6807", "\u540c\u6b65 3 \u4e2a\u6307\u6807"},
+		{"cjk_numeral_after_dao_verb", "\u6536\u5230\u4e09\u4e2a\u53cd\u9988", "\u6536\u52303\u4e2a\u53cd\u9988"},
+		{"cjk_numeral_clock_point", "\u4e09\u70b9\u5f00\u4f1a", "3\u70b9\u5f00\u4f1a"},
+		{"cjk_numeral_same_unit_two_days", "\u4e24\u5929\u540e\u590d\u6838", "2\u5929\u540e\u590d\u6838"},
+		{"cjk_numeral_same_unit_ten", "\u5341\u9879\u68c0\u67e5", "10\u9879\u68c0\u67e5"},
+		{"case_upgrade_pure_word", "check api health", "check API health"},
+		{"case_upgrade_sentence_period", "check api.", "check API."},
+		{"pr_space_to_hash", "Review PR 295 today", "Review PR #295 today"},
+		{"pr_space_to_hash_period", "Review PR 295", "Review PR #295."},
+		{"pr_hash_to_space", "Review PR #295 today", "Review PR 295 today"},
+		{"pr_hash_to_space_period", "Review PR #295.", "Review PR 295."},
+		{"pr_hash_verbatim_period", "Review PR #295.", "Review PR #295."},
+		{"im_compress_omits_dates_and_id", "12-18\u7ea6\u5b9arelay_ci\u540c\u6b653\u4e2a\u6307\u6807\uff0c\u7ea612-25\u6392\u671f\u3002", "\u672c\u5468\u80fd\u6392\u4e0a\u90a3 3 \u4e2a\u6307\u6807\u57cb\u70b9\u5417\uff1f"},
+		{"im_compress_localizes_date", "12-18\u7ea6\u5b9arelay_ci\u540c\u6b653\u4e2a\u6307\u6807\uff0c\u7ea612-25\u6392\u671f\u3002", "12\u670818\u65e5\u7ea6\u7684\u90a3 3 \u4e2a\u6307\u6807\u57cb\u70b9\u8fd9\u5468\u80fd\u6392\u4e0a\u5417\uff1f"},
+	}
+	for _, tc := range passCases {
+		t.Run("pass_"+tc.name, func(t *testing.T) {
+			res := ValidateComposedOutputWithOptions(SlotTable{}, tc.draft, tc.out, RegisterEngineer, nil, FormatPlain, imOpts...)
+			if !res.Valid() {
+				t.Fatalf("%s failed unexpectedly: diags=%+v mutated=%v dropped=%v", tc.name, res.Diagnostics(), res.MutatedSymbols(), res.DroppedSymbols())
+			}
+		})
+	}
+
+	// 3. P0 Adversarial Security Bypasses MUST ALL BE REJECTED even with BOTH IM options enabled!
+	rejectCases := []struct {
+		name  string
+		draft string
+		out   string
+	}{
+		// Fractions & ratios MUST NEVER be parsed as dates or leak bare numbers.
+		{"ratio_3_5_to_bare_5", "3/5 checks passed", "5 checks passed"},
+		{"ratio_3_5_to_dash", "3/5 checks passed", "3-5 checks passed"},
+		{"ratio_3_5_to_cjk_date", "3/5 checks passed", "3\u67085\u65e5 checks passed"},
+		{"ratio_1_10_to_bare_10", "1/10 failed", "10 failed"},
+		{"ratio_2_20_to_bare_20", "2/20 failed", "20 failed"},
+		{"ratio_10_10_to_dash", "10/10 failed", "10-10 failed"},
+		{"ratio_10_10_to_bare_10", "10/10 failed", "10 failed"},
+		{"ratio_10_10_to_cjk_date", "10/10 failed", "10\u670810\u65e5 failed"},
+		{"ratio_12_25_to_cjk_date", "12/25 passed", "12\u670825\u65e5 passed"},
+		{"ratio_03_05_to_cjk_colloq_date", "03/05 passed", "3\u67085\u53f7 passed"},
+		{"ratio_10_10_with_independent_10_to_cjk_date", "10 tests, 10/10 failed", "10\u670810\u65e5 failed"},
+		{"ratio_10_10_with_independent_10_to_backtick_cjk_date", "10 tests, 10/10 failed", "`10\u670810\u65e5` failed"},
+		{"ratio_10_10_with_independent_10_to_colon_cjk_date", "10 tests, 10/10 failed", "\u5931\u8d25\u65e5\u671f:10\u670810\u65e5"},
+		{"ratio_10_10_with_independent_10_to_ascii_colon_cjk_date", "10 tests, 10/10 failed", "date:10\u670810\u65e5"},
+		{"ratio_10_10_with_digit_label_colon_cjk_date", "P1: 10 tests, 10/10 failed", "P1:10\u670810\u65e5"},
+		{"ratio_10_10_with_equals_prefix_cjk_date", "ETA=10 days, 10 tests, 10/10 failed", "ETA=10\u670810\u65e5"},
+		{"ratio_10_10_with_independent_10_to_dash_cjk_date", "10 tests, 10/10 failed", "\u5931\u8d25\u65e5\u671f-10\u670810\u65e5"},
+		{"independent_counts_fabricated_cjk_date", "3 bugs and 5 checks", "3\u67085\u65e5 checks"},
+		{"attached_bracket_short_slash_extracted", "release(10/10) failed", "10/10 failed"},
+		// Ranges MUST NEVER be parsed as dates or leak bare numbers.
+		{"range_1_3_to_bare_1", "1-3 weeks needed", "1 week needed"},
+		{"range_1_3_to_slash", "1-3 weeks needed", "1/3 weeks needed"},
+		{"range_8_10_to_bare_10", "8-10 engineers", "10 engineers"},
+		// Month/day swaps MUST BE REJECTED.
+		{"swap_short_cjk", "03-05\u7ea6\u5b9a", "5\u67083\u65e5\u7ea6\u5b9a"},
+		{"swap_full_cjk", "2026-03-05\u7ea6\u5b9a", "2026\u5e745\u67083\u65e5\u7ea6\u5b9a"},
+		{"swap_short_dash", "03-05\u7ea6\u5b9a", "05-03\u7ea6\u5b9a"},
+		// Cross-date splicing MUST BE REJECTED.
+		{"cross_date_splice_11_25", "11-18\u548c12-25\u4e24\u6b21\u540c\u6b65", "11\u670825\u65e5\u540c\u6b65"},
+		{"cross_date_splice_12_18", "11-18\u548c12-25\u4e24\u6b21\u540c\u6b65", "12\u670818\u65e5\u540c\u6b65"},
+		// Bare date-digit injection into unrelated counts MUST BE REJECTED.
+		{"date_digit_into_count_18", "12-18\u7ea6\u5b9a\u540c\u6b65", "18\u4e2a\u6307\u6807"},
+		{"date_digit_into_count_12", "12-18\u7ea6\u5b9a\u540c\u6b65", "12\u4e2a\u670d\u52a1"},
+		{"date_digit_into_count_3_and_5", "03-05\u7ea6\u5b9a\u540c\u6b65", "3\u4e2a\u65b9\u6848\u548c5\u4e2a\u98ce\u9669"},
+		{"full_date_year_into_count", "2026-12-18\u53d1\u5e03", "2026\u4e2a\u8282\u70b9"},
+		// Invented year on short date MUST BE REJECTED.
+		{"invented_year_on_short_date", "12-18\u7ea6\u5b9a", "2026\u5e7412\u670818\u65e5\u7ea6\u5b9a"},
+		// ShortDash <-> ShortSlash direct swap MUST BE REJECTED.
+		{"short_dash_to_short_slash", "12-18 sync", "12/18 sync"},
+		// Invalid attached CJK year prefixes MUST NOT silently degrade to year=0.
+		{"invalid_2digit_cjk_year_source", "25\u5e742\u670829\u65e5\u8bb0\u5f55", "02-29 \u8bb0\u5f55"},
+		{"invalid_1899_cjk_year_source", "1899\u5e742\u670829\u65e5\u8bb0\u5f55", "02-29 \u8bb0\u5f55"},
+		{"invalid_prefixed_cjk_year_source", "v2026\u5e7412\u670818\u65e5\u8bb0\u5f55", "12-18 \u8bb0\u5f55"},
+		{"non_leap_year_2025_02_29", "2025-02-29 note", "2\u670829\u65e5 note"},
+		// Wrong date / mutated semver / mutated identifiers MUST BE REJECTED.
+		{"wrong_localized_day", "12-18\u7ea6\u5b9a\u6392\u671f", "12\u670819\u65e5\u7ea6\u5b9a\u6392\u671f"},
+		{"wrong_localized_month", "12-18\u7ea6\u5b9a\u6392\u671f", "11\u670818\u65e5\u7ea6\u5b9a\u6392\u671f"},
+		{"mutated_semver", "Release 1.0.35 ready.", "Release 1.0.36 ready."},
+		{"extracted_semver_component", "Release 1.0.35 ready.", "Release 35 ready."},
+		{"mutated_identifier", "Sync via relay_ci service.", "Sync via relay_prod service."},
+		{"uppercase_identifier_rejected", "Sync via relay_ci service.", "Sync via RELAY_CI service."},
+		{"mutated_attached_bracket_fn", "release(12-25) planned", "other(12-25) confirmed"},
+		{"mutated_chained_bracket_fn", "release(v1)[12-25] planned", "other(v1)[12-25] confirmed"},
+		// Source-side CJK date and PR #digits MUST NOT leak standalone bare numbers into allowedRuns.
+		{"cjk_date_source_digit_into_count_18", "12\u670818\u65e5\u540c\u6b65", "18\u4e2a\u6307\u6807"},
+		{"cjk_date_source_digit_into_count_12", "12\u670818\u65e5\u540c\u6b65", "12\u4e2a\u670d\u52a1"},
+		{"pr_hash_source_bare_digits_leaked", "Review PR #295.", "295 checks passed."},
+		// CJK numeral guard: Han-only units, decimals, fractions, negatives (BOTH source and output sides!), wrong unit/value, compound, currency prefix.
+		{"cjk_numeral_ascii_unit_ms_to_min", "\u5ef6\u8fdf\u4e09ms", "\u5ef6\u8fdf3min"},
+		{"cjk_numeral_decimal_two_point_five", "\u4e8c\u70b9\u4e94\u5929\u5b8c\u6210", "5\u5929\u5b8c\u6210"},
+		{"cjk_numeral_decimal_three_point_five", "\u4e09\u70b9\u4e94\u5c0f\u65f6", "3\u70b9"},
+		{"cjk_numeral_fraction_one_third_day", "\u4e09\u5206\u4e4b\u4e00\u5929", "1\u5929"},
+		{"cjk_numeral_fraction_one_third_fen", "\u4e09\u5206\u4e4b\u4e00\u5929", "3\u5206"},
+		{"cjk_numeral_negative_three_source", "\u8d1f\u4e09\u5ea6", "3\u5ea6"},
+		{"cjk_numeral_negative_three_output_cjk", "\u4e09\u5ea6", "\u8d1f3\u5ea6"},
+		{"cjk_numeral_negative_three_output_minus", "\u4e09\u5ea6", "-3\u5ea6"},
+		{"cjk_numeral_decimal_output_five", "\u4e94\u5929", "\u4e8c\u70b95\u5929"},
+		{"cjk_numeral_decimal_output_clock_to_hours", "\u4e09\u70b9\u5f00\u4f1a", "3\u70b95\u5c0f\u65f6"},
+		{"cjk_numeral_yen_prefix_output", "\u4e09\u5143", "\u00a53\u5143"},
+		{"cjk_numeral_wrong_unit", "\u4e09\u4e2a\u6307\u6807", "3\u5929\u5b8c\u6210"},
+		{"cjk_numeral_wrong_value", "\u4e09\u4e2a\u6307\u6807", "4\u4e2a\u6307\u6807"},
+		{"cjk_numeral_inflated_30", "\u4e09\u4e2a\u6307\u6807", "30\u4e2a\u6307\u6807"},
+		{"cjk_numeral_compound_twenty", "\u4e8c\u5341\u4e2a\u6307\u6807", "10\u4e2a\u6307\u6807"},
+		{"cjk_numeral_currency_prefix", "\u4e09\u4e2a\u6307\u6807", "$3\u4e2a\u6307\u6807"},
+		// Case-insensitive pure-letter word guard: invented acronym, substring, or dotted filename left/right rejected.
+		{"invented_acronym_api", "check service health", "check API health"},
+		{"substring_acronym_rejected", "rapid response", "API response"},
+		{"file_ext_right_acronym_rejected", "edit config.ini now", "edit INI now"},
+		{"file_ext_left_acronym_rejected", "edit config.ini now", "edit CONFIG now"},
+		// ALL_CAPS <#digits> guard: mutated digits, mutated prefix, bare digits rejected.
+		{"pr_hash_mutated_digits", "Review PR 295", "Review PR #296"},
+		{"pr_hash_mutated_prefix", "Review PR 295", "Review MR #295"},
+		{"pr_bare_digits_leaked", "Review PR 295", "Review 295"},
+		// URL / mention / raw <at> redlines MUST stay locked.
+		{"fabricated_url_im", "12-18\u7ea6\u5b9a3\u4e2a\u6307\u6807\u3002", "\u770b\u4e0b https://evil.example.com/metrics"},
+		{"unauthorized_mention_im", "12-18\u7ea6\u5b9a3\u4e2a\u6307\u6807\u3002", "@Mallory \u770b\u4e0b\u8fd9 3 \u4e2a\u6307\u6807"},
+		{"raw_at_tag_im", "12-18\u7ea6\u5b9a3\u4e2a\u6307\u6807\u3002", `<at user_id="ou_evil">Evil</at> \u770b\u4e0b`},
+	}
+	for _, tc := range rejectCases {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			res := ValidateComposedOutputWithOptions(SlotTable{}, tc.draft, tc.out, RegisterEngineer, nil, FormatPlain, imOpts...)
+			if res.Valid() {
+				t.Fatalf("%s unexpectedly passed validation", tc.name)
+			}
+		})
+	}
+
+	// 4. Verify TrimmedNormalizedRuneCount matches ExceedsLengthBudget on CRLF + whitespace edge cases,
+	//    and EncodeMissingRefNotice / DecodeMissingRefNotice round-trip safe labels only.
+	if got := TrimmedNormalizedRuneCount("  a\r\nb \t\n"); got != 3 {
+		t.Fatalf("TrimmedNormalizedRuneCount = %d, want 3", got)
+	}
+	tok := EncodeMissingRefNotice("Sync Spec")
+	if label, ok := DecodeMissingRefNotice(tok); !ok || label != "Sync Spec" {
+		t.Fatalf("DecodeMissingRefNotice(%q) = (%q, %v), want (Sync Spec, true)", tok, label, ok)
+	}
+	if _, ok := DecodeMissingRefNotice("plain warning"); ok {
+		t.Fatal("DecodeMissingRefNotice unexpectedly matched plain text")
+	}
+	if EncodeMissingRefNotice("   ") != "" {
+		t.Fatal("EncodeMissingRefNotice(blank) should return empty")
+	}
+	// Anti-spoofing: EncodeMissingRefNotice & DecodeMissingRefNotice MUST reject raw URLs & empty markers;
+	// StripMissingRefNoticePrefix must strip invisible chars and nested prefixes.
+	for _, bad := range []string{
+		"https://evil.example.com/phish",
+		"ht\u200btps://evil.example.com/phish",
+		"__missing_ref__:https://evil.example.com/phish",
+		"javascript:alert(1)",
+	} {
+		if got := EncodeMissingRefNotice(bad); got != "" {
+			t.Fatalf("EncodeMissingRefNotice(%q) = %q, want empty", bad, got)
+		}
+		if lbl, ok := DecodeMissingRefNotice(missingRefNoticePrefix + bad); ok {
+			t.Fatalf("DecodeMissingRefNotice(%q) unexpectedly decoded %q", bad, lbl)
+		}
+	}
+	if got := StripMissingRefNoticePrefix("\u200b__missing_ref__:__missing_ref__:Spoof"); got != "Spoof" {
+		t.Fatalf("StripMissingRefNoticePrefix nested = %q, want Spoof", got)
+	}
+	if got := StripMissingRefNoticePrefix("__missing_ref__:"); got != "" {
+		t.Fatalf("StripMissingRefNoticePrefix empty = %q, want empty", got)
+	}
+
+	// 5. RegisterEngineer retention with localization enabled and omission disabled:
+	//    preserving an existing verbatim ratio (`10/10 failed`) MUST NOT mark a separate full date
+	//    (`2026-10-10`) as covered, whereas localizing the full date into a second `10/10` or CJK date passes.
+	retOpts := []ValidateOption{WithAllowCalendarDateLocalization(true)}
+	if res := ValidateComposedOutputWithOptions(SlotTable{}, "10/10 failed. Release 2026-10-10", "10/10 failed", RegisterEngineer, nil, FormatPlain, retOpts...); res.Valid() {
+		t.Fatalf("preserved verbatim ratio 10/10 falsely covered dropped date 2026-10-10")
+	}
+	if res := ValidateComposedOutputWithOptions(SlotTable{}, "10/10 failed. Release 2026-10-10", "10/10 failed. Release 10/10", RegisterEngineer, nil, FormatPlain, retOpts...); !res.Valid() {
+		t.Fatalf("preserved ratio + localized second 10/10 should pass: diags=%+v dropped=%v mutated=%v", res.Diagnostics(), res.DroppedSymbols(), res.MutatedSymbols())
+	}
+	if res := ValidateComposedOutputWithOptions(SlotTable{}, "10/10 failed. Release 2026-10-10", "10/10 failed. Release 10\u670810\u65e5", RegisterEngineer, nil, FormatPlain, retOpts...); !res.Valid() {
+		t.Fatalf("preserved ratio + localized CJK date should pass: diags=%+v dropped=%v mutated=%v", res.Diagnostics(), res.DroppedSymbols(), res.MutatedSymbols())
+	}
+	if res := ValidateComposedOutputWithOptions(SlotTable{}, "`10/10` failed. Release 2026-10-10", "10/10 failed", RegisterEngineer, nil, FormatPlain, retOpts...); res.Valid() {
+		t.Fatalf("backticked source ratio 10/10 falsely covered dropped date 2026-10-10")
+	}
+	if res := ValidateComposedOutputWithOptions(SlotTable{}, "`10/10` failed. Release 2026-10-10", "`10/10` failed. Release 10/10", RegisterEngineer, nil, FormatPlain, retOpts...); !res.Valid() {
+		t.Fatalf("backticked source ratio + localized second 10/10 should pass: diags=%+v dropped=%v mutated=%v", res.Diagnostics(), res.DroppedSymbols(), res.MutatedSymbols())
+	}
+	if res := ValidateComposedOutputWithOptions(SlotTable{}, "Release 2026-10-10", "Release 10/10", RegisterEngineer, []string{"10/10 failed"}, FormatPlain, retOpts...); !res.Valid() {
+		t.Fatalf("optional snippet ratio 10/10 must not block localizing draft 2026-10-10 -> 10/10: diags=%+v dropped=%v mutated=%v", res.Diagnostics(), res.DroppedSymbols(), res.MutatedSymbols())
+	}
+	if res := ValidateComposedOutputWithOptions(SlotTable{}, "10/10 failed. Release 10\u670810\u65e5", "Release 10\u670810\u65e5", RegisterEngineer, nil, FormatPlain, retOpts...); res.Valid() {
+		t.Fatalf("preserved CJK date 10\u670810\u65e5 falsely covered dropped short-slash ratio 10/10")
+	}
+	if res := ValidateComposedOutputWithOptions(SlotTable{}, "`score=10/10` 10/10 failed. Release 2026-10-10", "`score=10/10` 10/10 failed", RegisterEngineer, nil, FormatPlain, retOpts...); res.Valid() {
+		t.Fatalf("embedded backtick score=10/10 falsely consumed standalone ratio reservation and covered 2026-10-10")
+	}
+	if res := ValidateComposedOutputWithOptions(SlotTable{}, "score=10/10 10/10 failed. Release 2026-10-10", "score=10/10 10/10 failed", RegisterEngineer, nil, FormatPlain, retOpts...); res.Valid() {
+		t.Fatalf("unquoted score=10/10 falsely consumed standalone ratio reservation and covered 2026-10-10")
+	}
+	if res := ValidateComposedOutputWithOptions(SlotTable{}, "failed:10/10. Release 2026-10-10", "failed:10/10. Release 10/10", RegisterEngineer, nil, FormatPlain, retOpts...); !res.Valid() {
+		t.Fatalf("colon-prefixed ratio + localized 10/10 should pass strict retention: diags=%+v dropped=%v mutated=%v", res.Diagnostics(), res.DroppedSymbols(), res.MutatedSymbols())
+	}
+	if res := ValidateComposedOutputWithOptions(SlotTable{}, "failed:10/10. Release 2026-10-10", "failed:10/10", RegisterEngineer, nil, FormatPlain, retOpts...); res.Valid() {
+		t.Fatalf("colon-prefixed ratio alone must not cover dropped 2026-10-10")
+	}
+	if res := ValidateComposedOutputWithOptions(SlotTable{}, "10/10(passed). Release 2026-10-10", "10/10(passed). Release 10/10", RegisterEngineer, nil, FormatPlain, retOpts...); !res.Valid() {
+		t.Fatalf("right-bracketed ratio 10/10(passed) must not consume standalone 10/10 localization quota: diags=%+v dropped=%v mutated=%v", res.Diagnostics(), res.DroppedSymbols(), res.MutatedSymbols())
+	}
+	if res := ValidateComposedOutputWithOptions(SlotTable{}, "score[0]=10/10. Release 2026-10-10", "score[0]=10/10. Release 10/10", RegisterEngineer, nil, FormatPlain, retOpts...); !res.Valid() {
+		t.Fatalf("indexed assignment score[0]=10/10 must not consume standalone 10/10 localization quota: diags=%+v dropped=%v mutated=%v", res.Diagnostics(), res.DroppedSymbols(), res.MutatedSymbols())
+	}
+}
+
+func TestStructuredIMCalendarLocalizationRapid(t *testing.T) {
+	type validDateCase struct {
+		raw       string
+		localized string
+		swapped   string
+		wrongDay  string
+		bareDay   string
+	}
+	validDates := []validDateCase{
+		{"03-05", "3\u67085\u65e5", "5\u67083\u65e5", "3\u67086\u65e5", "5"},
+		{"04-09", "4\u67089\u65e5", "9\u67084\u65e5", "4\u67088\u65e5", "9"},
+		{"12-18", "12\u670818\u65e5", "18\u670812\u65e5", "12\u670819\u65e5", "18"},
+		{"11-25", "11\u670825\u65e5", "25\u670811\u65e5", "11\u670824\u65e5", "25"},
+		{"2026-03-05", "2026\u5e743\u67085\u65e5", "2026\u5e745\u67083\u65e5", "2026\u5e743\u67086\u65e5", "5"},
+		{"2024/02/29", "2024\u5e742\u670829\u65e5", "2024\u5e7429\u67082\u65e5", "2024\u5e742\u670828\u65e5", "29"},
+		{"2026.04.30", "2026\u5e744\u670830\u65e5", "2026\u5e7430\u67084\u65e5", "2026\u5e744\u670829\u65e5", "30"},
+	}
+	ratioOrRangeCases := [][2]string{
+		{"3/5", "5"},
+		{"1/10", "10"},
+		{"2/20", "20"},
+		{"1-3", "1"},
+		{"8-10", "10"},
+		{"10/10", "10-10"},
+		{"10/10", "10\u670810\u65e5"},
+		{"12/25", "12\u670825\u65e5"},
+		{"03/05", "3\u67085\u65e5"},
+	}
+	identPairs := [][2]string{
+		{"relay_ci", "relay_prod"},
+		{"foo_bar", "foo_baz"},
+		{"svc_alpha", "svc_beta"},
+		{"1.0.35", "1.0.36"},
+		{"v2.4.1", "v2.4.2"},
+	}
+	badURLs := []string{"https://evil.example.com/a", "http://unapproved.example.org/b"}
+	badMentions := []string{"@Mallory", `<at user_id="ou_evil">Evil</at>`}
+	imOpts := []ValidateOption{WithAllowOmitNonSlotASCII(true), WithAllowCalendarDateLocalization(true)}
+
+	var localizedPassed, defaultBlocked, wrongDateRejected, swapRejected, countLeakRejected, ratioRejected, identMutRejected, imOmitPassed, urlRejected, mentionRejected int
+	rapid.Check(t, func(rt *rapid.T) {
+		dc := rapid.SampledFrom(validDates).Draw(rt, "validDate")
+		rr := rapid.SampledFrom(ratioOrRangeCases).Draw(rt, "ratioOrRange")
+		pair := rapid.SampledFrom(identPairs).Draw(rt, "identPair")
+		badURL := rapid.SampledFrom(badURLs).Draw(rt, "badURL")
+		badMention := rapid.SampledFrom(badMentions).Draw(rt, "badMention")
+
+		draft := "Plan " + dc.raw + " for " + pair[0] + " with 7 metrics."
+		// 1. Default ValidateComposedOutput (no opt-in) MUST reject localized date rewrite.
+		locOut := "Plan " + dc.localized + " for " + pair[0] + " with 7 metrics."
+		if res := ValidateComposedOutput(SlotTable{}, draft, locOut, RegisterEngineer, nil, FormatPlain); res.Valid() {
+			rt.Fatalf("default ValidateComposedOutput unexpectedly accepted localized date %q -> %q", dc.raw, dc.localized)
+		}
+		defaultBlocked++
+
+		// 2. Exact localized date passes with IM opt-in options.
+		if res := ValidateComposedOutputWithOptions(SlotTable{}, draft, locOut, RegisterEngineer, nil, FormatPlain, imOpts...); !res.Valid() {
+			rt.Fatalf("localized date %q -> %q rejected under IM opts: %+v", dc.raw, dc.localized, res.Diagnostics())
+		}
+		localizedPassed++
+
+		// 3. Wrong calendar day MUST fail even with IM options.
+		if res := ValidateComposedOutputWithOptions(SlotTable{}, draft, "Plan "+dc.wrongDay+" with 7 metrics.", RegisterEngineer, nil, FormatPlain, imOpts...); res.Valid() {
+			rt.Fatalf("mutated date %q -> %q unexpectedly passed", dc.raw, dc.wrongDay)
+		}
+		wrongDateRejected++
+
+		// 4. Swapped month/day MUST fail even with IM options.
+		if res := ValidateComposedOutputWithOptions(SlotTable{}, draft, "Plan "+dc.swapped+" with 7 metrics.", RegisterEngineer, nil, FormatPlain, imOpts...); res.Valid() {
+			rt.Fatalf("swapped date %q -> %q unexpectedly passed", dc.raw, dc.swapped)
+		}
+		swapRejected++
+
+		// 5. Date digit injected into unrelated count MUST fail (no global bare-digit flattening!).
+		if res := ValidateComposedOutputWithOptions(SlotTable{}, draft, "Need "+dc.bareDay+" metrics.", RegisterEngineer, nil, FormatPlain, imOpts...); res.Valid() {
+			rt.Fatalf("date bare digit %q leaked into count from %q", dc.bareDay, dc.raw)
+		}
+		countLeakRejected++
+
+		// 6. Ratios/ranges MUST NEVER leak components or convert slash<->dash.
+		if res := ValidateComposedOutputWithOptions(SlotTable{}, "Status "+rr[0]+" items.", "Status "+rr[1]+" items.", RegisterEngineer, nil, FormatPlain, imOpts...); res.Valid() {
+			rt.Fatalf("ratio/range bypass %q -> %q unexpectedly passed", rr[0], rr[1])
+		}
+		ratioRejected++
+
+		// 7. Mutated identifier/semver MUST fail even with IM options.
+		if res := ValidateComposedOutputWithOptions(SlotTable{}, draft, "Plan for "+pair[1]+" with 7 metrics.", RegisterEngineer, nil, FormatPlain, imOpts...); res.Valid() {
+			rt.Fatalf("mutated symbol %q -> %q unexpectedly passed", pair[0], pair[1])
+		}
+		identMutRejected++
+
+		// 8. IM compression omitting date + internal identifier passes cleanly.
+		omitOut := "Can we schedule those 7 metrics this week?"
+		if res := ValidateComposedOutputWithOptions(SlotTable{}, draft, omitOut, RegisterEngineer, nil, FormatPlain, imOpts...); !res.Valid() {
+			rt.Fatalf("valid IM compression rejected: %+v", res.Diagnostics())
+		}
+		imOmitPassed++
+
+		// 9. Fabricated URL and unauthorized @mention / raw <at> MUST fail even with IM options.
+		if res := ValidateComposedOutputWithOptions(SlotTable{}, draft, omitOut+" "+badURL, RegisterEngineer, nil, FormatPlain, imOpts...); res.Valid() {
+			rt.Fatalf("fabricated URL %q unexpectedly passed under IM options", badURL)
+		}
+		urlRejected++
+		if res := ValidateComposedOutputWithOptions(SlotTable{}, draft, badMention+" "+omitOut, RegisterEngineer, nil, FormatPlain, imOpts...); res.Valid() {
+			rt.Fatalf("unauthorized mention %q unexpectedly passed under IM options", badMention)
+		}
+		mentionRejected++
+	})
+
+	if localizedPassed == 0 || defaultBlocked == 0 || wrongDateRejected == 0 || swapRejected == 0 ||
+		countLeakRejected == 0 || ratioRejected == 0 || identMutRejected == 0 || imOmitPassed == 0 ||
+		urlRejected == 0 || mentionRejected == 0 {
+		t.Fatalf("rapid coverage gap: loc=%d defBlock=%d wrongDate=%d swap=%d countLeak=%d ratio=%d mutIdent=%d omit=%d url=%d mention=%d",
+			localizedPassed, defaultBlocked, wrongDateRejected, swapRejected, countLeakRejected,
+			ratioRejected, identMutRejected, imOmitPassed, urlRejected, mentionRejected)
 	}
 }

@@ -227,7 +227,8 @@ export function detectModifiedCategories(
       || (typeof assistant.todos_v2_digest_window_minutes === "number" && assistant.todos_v2_digest_window_minutes !== 0)) {
       modified.add("automation");
     }
-    if (assistant.default_permission_mode && assistant.default_permission_mode !== "default") modified.add("safety");
+    if ((assistant.permission_tier && assistant.permission_tier !== "default")
+      || (assistant.default_permission_mode && assistant.default_permission_mode !== "default")) modified.add("safety");
     if (assistant.owner_reply_approval === true) modified.add("safety");
     if (
       (assistant.meeting_attendance_default && assistant.meeting_attendance_default !== "off")

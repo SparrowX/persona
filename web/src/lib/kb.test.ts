@@ -181,6 +181,7 @@ describe("tags", () => {
     expect(initial("「设计」评审")).toBe("设");
     expect(initial("  alice")).toBe("A");
     expect(initial("😀 group")).toBe("😀");
+    expect(initial("#👩‍💻 dev")).toBe("👩‍💻");
     expect(initial("")).toBe("");
   });
 });

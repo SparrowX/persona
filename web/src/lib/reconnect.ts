@@ -99,7 +99,22 @@ export function afterEvent(c: EventCursor, msg: Record<string, unknown>): EventC
   return { stream: c.stream, seq };
 }
 
-/** Whether a hello resumed the stream: the hub replays what was missed, so nothing needs refetching. */
+/**
+ * Whether a hello resumes this cursor: a resumed hello on the same non-empty stream only. An empty or absent
+ * stream is the same as no stream (the hub numbers nothing), so it never resumes and leaves no cursor to replay from.
+ */
+export function helloResumes(prev: EventCursor, hello: Record<string, unknown>): boolean {
+  const stream = typeof hello.event_stream === "string" ? hello.event_stream : "";
+  return hello.resumed === true && stream.length > 0 && stream === prev.stream;
+}
+
+/**
+ * Whether a hello resumed the stream: the hub replays what was missed, so nothing needs refetching. An explicit
+ * empty or non-string `event_stream` never resumes; a hello without one is only accepted when this helper is called
+ * directly, while store.ts normalizes every hello with helloResumes before dispatch.
+ */
 export function isResumed(hello: Record<string, unknown>): boolean {
-  return hello.resumed === true;
+  if (hello.resumed !== true) return false;
+  const stream = hello.event_stream;
+  return stream === undefined || (typeof stream === "string" && stream.length > 0);
 }

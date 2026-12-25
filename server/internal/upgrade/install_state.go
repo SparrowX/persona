@@ -168,14 +168,51 @@ func (m installMaterial) validate() error {
 	return nil
 }
 
+// recoveryArtifact is one candidate program artifact and its digest at the fence. The digest is recomputed from the
+// installed candidate file so an offline reviewer can confirm exactly which artifact crossed the commit boundary.
+type recoveryArtifact struct {
+	Target string `json:"target"`
+	SHA256 string `json:"sha256,omitempty"`
+}
+
+// recoveryGeneration snapshots one database track's admitted generation range. It is the DB-generation half of the
+// paired recovery set; the backup manifest carries the matching dump and park/restore commands.
+type recoveryGeneration struct {
+	Part     string `json:"part"`
+	Identity string `json:"identity,omitempty"`
+	From     int64  `json:"from_generation"`
+	To       int64  `json:"to_generation"`
+}
+
+// recoveryManifest is the complete paired recovery checklist persisted atomically with the commit-fence record. It
+// pairs the candidate identity/digest and failure stage with the database generation snapshot, the verified backup
+// manifest and the previous-program preimages, plus the exact paths an offline human or Agent reconciles against.
+// It deliberately records evidence for offline repair instead of driving a blind automatic rollback past the fence.
+type recoveryManifest struct {
+	CandidateID      string               `json:"candidate_id"`
+	CandidateLabel   string               `json:"candidate_label,omitempty"`
+	CandidateBuild   int64                `json:"candidate_build,omitempty"`
+	Artifacts        []recoveryArtifact   `json:"artifacts,omitempty"`
+	Stage            string               `json:"stage"`
+	Detail           string               `json:"detail,omitempty"`
+	Generations      []recoveryGeneration `json:"db_generations,omitempty"`
+	BackupPath       string               `json:"backup_path"`
+	BackupManifest   string               `json:"backup_manifest"`
+	PreviousPrograms []string             `json:"previous_programs"`
+	ReconcilePaths   []string             `json:"reconcile_paths,omitempty"`
+	RecordedAt       time.Time            `json:"recorded_at"`
+	UpdatedAt        time.Time            `json:"updated_at,omitempty"`
+}
+
 type installRecord struct {
 	Version   int    `json:"version"`
 	AttemptID string `json:"attempt_id"`
 	Phase     string `json:"phase"`
 	installMaterial
-	Reason    string           `json:"block_reason,omitempty"`
-	NextSteps []string         `json:"next_steps,omitempty"`
-	Rollback  *rollbackReceipt `json:"rollback,omitempty"`
+	Reason    string            `json:"block_reason,omitempty"`
+	NextSteps []string          `json:"next_steps,omitempty"`
+	Rollback  *rollbackReceipt  `json:"rollback,omitempty"`
+	Recovery  *recoveryManifest `json:"recovery_manifest,omitempty"`
 }
 
 func (r installRecord) rollbackVerdict() RollbackVerdict {
@@ -418,13 +455,27 @@ func (s InstallState) MarkQuiesced(id AttemptID) error {
 
 // Compare the complete intent after waiting for the journal lock. A supervisor
 // may have claimed rollback or rewritten the record while the dump was running.
-func (s InstallState) markCutoverMayCommit(ctx context.Context, expected InstallStatus) error {
+// manifest is the paired recovery checklist built from the verified backup; it is
+// persisted in the same locked write that crosses the commit fence.
+func (s InstallState) markCutoverMayCommit(ctx context.Context, expected InstallStatus, manifest *recoveryManifest) error {
 	return s.withAttempt(expected.AttemptID(), func(r installRecord) error {
 		if r.Phase != quiesced || !reflect.DeepEqual(r.installMaterial, expected.record.installMaterial) {
 			return ErrInstallTransition
 		}
 		if err := checkCommitBudget(ctx); err != nil {
 			return err
+		}
+		if manifest != nil {
+			if manifest.CandidateID == "" {
+				manifest.CandidateID = r.Candidate
+			}
+			if manifest.RecordedAt.IsZero() {
+				manifest.RecordedAt = time.Now().UTC()
+			}
+			if manifest.Stage == "" {
+				manifest.Stage = mayCommit
+			}
+			r.Recovery = manifest
 		}
 		return s.savePhase(r, mayCommit)
 	})
@@ -492,8 +543,40 @@ func (s InstallState) recordCutoverFailure(id AttemptID, operation string) error
 		if r.Phase != mayCommit && r.Phase != commitUnknown {
 			return ErrInstallTransition
 		}
+		s.stampRecoveryStage(&r, "migration_failed", operation)
 		return s.saveDiagnostic(r, commitUnknown, commitUnknown+": "+operation)
 	})
+}
+
+// recordCommitOutcomeUnknown retains the rollback fence and records that the commit receipt could not be proved. It
+// updates the paired manifest's failure stage in the same locked write; the verdict stays fail-closed (no automatic
+// rollback past the fence).
+func (s InstallState) recordCommitOutcomeUnknown(id AttemptID, detail string) error {
+	return s.withAttempt(id, func(r installRecord) error {
+		if r.Phase != mayCommit && r.Phase != commitUnknown {
+			return ErrInstallTransition
+		}
+		s.stampRecoveryStage(&r, commitUnknown, detail)
+		return s.saveDiagnostic(r, commitUnknown, commitUnknown+": "+detail)
+	})
+}
+
+// stampRecoveryStage updates the durable paired checklist's failure stage without changing its evidence. A record
+// written before this field existed simply gains the stage on the first fenced failure.
+func (s InstallState) stampRecoveryStage(r *installRecord, stage, detail string) {
+	if r.Recovery == nil {
+		r.Recovery = &recoveryManifest{
+			CandidateID:      r.Candidate,
+			CandidateBuild:   r.Build,
+			Generations:      recoveryGenerations(r.Changes),
+			BackupPath:       r.Backup,
+			PreviousPrograms: slices.Clone(r.PreviousPrograms),
+			RecordedAt:       time.Now().UTC(),
+		}
+	}
+	r.Recovery.Stage = stage
+	r.Recovery.Detail = detail
+	r.Recovery.UpdatedAt = time.Now().UTC()
 }
 
 func (s InstallState) savePhase(r installRecord, next string) error {

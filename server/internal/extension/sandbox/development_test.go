@@ -66,7 +66,20 @@ func TestDevelopmentChildRlimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err = run(python, "-I", "-c", "import os\nfds=[]\ntry:\n while True: fds.append(os.open('/dev/null', os.O_RDONLY))\nexcept OSError as e:\n print('opened='+str(len(fds))+' errno='+str(e.errno))\n if e.errno != 24: raise\n")
+	// The runner may pass open descriptors to the test process. Give the
+	// synthetic guest exactly stdin, stdout and stderr before counting slots.
+	out, err = run(python, "-I", "-c", `import os
+print("inherited="+str(sum(os.path.exists("/proc/self/fd/"+str(i)) for i in range(3, 128))))
+os.closerange(3, 128)
+fds = []
+try:
+    while True:
+        fds.append(os.open("/dev/null", os.O_RDONLY))
+except OSError as e:
+    print("opened="+str(len(fds))+" errno="+str(e.errno))
+    if e.errno != 24:
+        raise
+`)
 	if err != nil || !strings.Contains(string(out), "opened=125 errno=24") {
 		t.Fatalf("fd bound did not enforce: %s %v", out, err)
 	}

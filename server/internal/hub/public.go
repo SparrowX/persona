@@ -453,7 +453,7 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 }
 
 func (h *Hub) publicRoutes(api *http.ServeMux) {
-	api.HandleFunc("GET /api/v1/endpoints", h.serveEndpoints)
+	httpauth.RegisterEndpointsRoute(api, h.endpointsDeps())
 }
 
 // hubID also works for hubs built without a database in unit tests.

@@ -100,12 +100,13 @@ object LarkMeetingJoinStateSerializer : KSerializer<LarkMeetingJoinState> {
  * is wrong or has expired). bot_busy: the bot is in another meeting; it can be in one at a time. meeting_full,
  * meeting_locked, not_allowed (this meeting does not let the bot in), security_blocked (a security policy forbids
  * it). password_required, password_wrong, password_attempts (too many wrong passwords). agents_not_allowed: the host
- * has not turned on AI Summary and Allow agents to join meetings. no_permission: the bot's app lacks the meeting
- * permission (offer Enable meeting permissions). meeting_unavailable: the meeting cannot be joined in its state
- * (ended or cancelled). rate_limited: Feishu asked to slow down. not_started_timeout: the meeting did not start
- * before the hub stopped waiting. join_failed: anything else (the network, Feishu unavailable, a request Feishu calls
- * invalid). action and retryable on the answer say what to offer, so a client never maps reasons itself. A value this
- * app does not know decodes to Unknown with the raw value, and encodes back as it came.
+ * has not turned on AI Summary and Allow agents to join meetings. ai_summary_off: AI Summary is off in this meeting;
+ * the host can turn it on during the meeting. no_permission: the bot's app lacks the meeting permission (offer Enable
+ * meeting permissions). meeting_unavailable: the meeting cannot be joined in its state (ended or cancelled).
+ * rate_limited: Feishu asked to slow down. not_started_timeout: the meeting did not start before the hub stopped
+ * waiting. join_failed: anything else (the network, Feishu unavailable, a request Feishu calls invalid). action and
+ * retryable on the answer say what to offer, so a client never maps reasons itself. A value this app does not know
+ * decodes to Unknown with the raw value, and encodes back as it came.
  */
 @Serializable(with = LarkMeetingJoinReasonSerializer::class)
 sealed interface LarkMeetingJoinReason {
@@ -122,6 +123,7 @@ sealed interface LarkMeetingJoinReason {
     data object PasswordWrong : LarkMeetingJoinReason { override val raw: String = "password_wrong" }
     data object PasswordAttempts : LarkMeetingJoinReason { override val raw: String = "password_attempts" }
     data object AgentsNotAllowed : LarkMeetingJoinReason { override val raw: String = "agents_not_allowed" }
+    data object AiSummaryOff : LarkMeetingJoinReason { override val raw: String = "ai_summary_off" }
     data object NoPermission : LarkMeetingJoinReason { override val raw: String = "no_permission" }
     data object MeetingUnavailable : LarkMeetingJoinReason { override val raw: String = "meeting_unavailable" }
     data object RateLimited : LarkMeetingJoinReason { override val raw: String = "rate_limited" }
@@ -132,7 +134,7 @@ sealed interface LarkMeetingJoinReason {
     data class Unknown(override val raw: String) : LarkMeetingJoinReason
 
     companion object {
-        val ALL: List<LarkMeetingJoinReason> = listOf(LarkMeetingJoinReason.NotStarted, LarkMeetingJoinReason.MeetingNotFound, LarkMeetingJoinReason.BotBusy, LarkMeetingJoinReason.MeetingFull, LarkMeetingJoinReason.MeetingLocked, LarkMeetingJoinReason.NotAllowed, LarkMeetingJoinReason.SecurityBlocked, LarkMeetingJoinReason.PasswordRequired, LarkMeetingJoinReason.PasswordWrong, LarkMeetingJoinReason.PasswordAttempts, LarkMeetingJoinReason.AgentsNotAllowed, LarkMeetingJoinReason.NoPermission, LarkMeetingJoinReason.MeetingUnavailable, LarkMeetingJoinReason.RateLimited, LarkMeetingJoinReason.NotStartedTimeout, LarkMeetingJoinReason.JoinFailed)
+        val ALL: List<LarkMeetingJoinReason> = listOf(LarkMeetingJoinReason.NotStarted, LarkMeetingJoinReason.MeetingNotFound, LarkMeetingJoinReason.BotBusy, LarkMeetingJoinReason.MeetingFull, LarkMeetingJoinReason.MeetingLocked, LarkMeetingJoinReason.NotAllowed, LarkMeetingJoinReason.SecurityBlocked, LarkMeetingJoinReason.PasswordRequired, LarkMeetingJoinReason.PasswordWrong, LarkMeetingJoinReason.PasswordAttempts, LarkMeetingJoinReason.AgentsNotAllowed, LarkMeetingJoinReason.AiSummaryOff, LarkMeetingJoinReason.NoPermission, LarkMeetingJoinReason.MeetingUnavailable, LarkMeetingJoinReason.RateLimited, LarkMeetingJoinReason.NotStartedTimeout, LarkMeetingJoinReason.JoinFailed)
 
         fun of(raw: String): LarkMeetingJoinReason = when (raw) {
             "not_started" -> LarkMeetingJoinReason.NotStarted
@@ -146,6 +148,7 @@ sealed interface LarkMeetingJoinReason {
             "password_wrong" -> LarkMeetingJoinReason.PasswordWrong
             "password_attempts" -> LarkMeetingJoinReason.PasswordAttempts
             "agents_not_allowed" -> LarkMeetingJoinReason.AgentsNotAllowed
+            "ai_summary_off" -> LarkMeetingJoinReason.AiSummaryOff
             "no_permission" -> LarkMeetingJoinReason.NoPermission
             "meeting_unavailable" -> LarkMeetingJoinReason.MeetingUnavailable
             "rate_limited" -> LarkMeetingJoinReason.RateLimited

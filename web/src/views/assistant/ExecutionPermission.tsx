@@ -32,10 +32,27 @@ export function permissionSourceText(source: string): string {
   }
 }
 
-function restrictionText(reason?: string): string {
-  if (reason === "unsupported") return t("assistant-decisionrow.execution_unsupported");
-  if (reason === "readonly") return t("assistant-decisionrow.execution_readonly");
-  return t("assistant-decisionrow.execution_unverified");
+/** Why the option can't be chosen and what the owner can do, in the Start card's words (PlanPermissionPreview) where the
+ *  cause is the same. A server from before unverified_cause sends none: the generic sentence. */
+function restrictionCopy(offer: TodoExecutionPermission, machine: string): { why: string; next?: string } {
+  if (offer.reason === "unsupported") return { why: t("assistant-decisionrow.execution_unsupported") };
+  if (offer.reason === "readonly") return { why: t("assistant-decisionrow.execution_readonly") };
+  switch (offer.unverified_cause) {
+    case "agent_unknown":
+      return {
+        why: offer.launcher ? t("assistant-tasks.plan_permission_agent_unknown", { launcher: offer.launcher }) : t("assistant-tasks.plan_permission_agent_unknown_any"),
+        next: t("assistant-decisionrow.execution_agent_unknown_next"),
+      };
+    case "agent_settings":
+      return { why: t("assistant-decisionrow.execution_agent_settings"), next: t("assistant-decisionrow.execution_new_task_next") };
+    case "computer_offline":
+      return { why: t("assistant-tasks.plan_permission_offline", { name: machine }), next: t("assistant-decisionrow.execution_offline_next") };
+    case "target_unresolved":
+      return { why: t("assistant-tasks.plan_permission_target"), next: t("assistant-decisionrow.execution_target_next") };
+    case "card_outdated":
+      return { why: t("assistant-decisionrow.execution_outdated"), next: t("assistant-decisionrow.execution_outdated_next") };
+  }
+  return { why: t("assistant-decisionrow.execution_unverified") };
 }
 
 export function primaryExecutionOption(options: TodoDecisionOption[], recommended?: TodoDecisionOption) {
@@ -91,6 +108,8 @@ export function ExecutionPermission({ choice, disabled }: { choice: ExecutionCho
     const next = event.currentTarget.dataset.executionMode;
     if (next) choice.onChange(next);
   };
+  const machine = useStore((s) => offer.machine ? s.machines.find((item) => item.id === offer.machine) : undefined);
+  const restriction = restrictionCopy(offer, machine?.name || offer.machine || "");
   const openSettings = () => navigate(codingAgentPermissionHref(choice.manager, source === "role" ? ROLE_PERMISSIONS_ANCHOR : undefined));
   return (
     <div id={id} data-execution-permission className="flex min-w-0 flex-col gap-1.5 text-label [overflow-wrap:anywhere]">
@@ -124,7 +143,8 @@ export function ExecutionPermission({ choice, disabled }: { choice: ExecutionCho
         <div id={`${id}-detail`} aria-live="polite" className="mt-0.5 leading-relaxed">
           {blocked ? (
             <>
-              <p className="text-orange">{restrictionText(offer.reason)}</p>
+              <p data-execution-blocked={offer.unverified_cause || offer.reason || ""} className="text-orange">{restriction.why}</p>
+              {restriction.next && <p className="mt-0.5 text-submeta text-ink-2">{restriction.next}</p>}
               {choice.fallback && (
                 <Button tone="secondary" data-execution-mode="default" disabled={disabled} onClick={confirm} className="mt-1">
                   {t("assistant-decisionrow.execution_fallback", { mode: agentApprovalModeTitle("default") })}

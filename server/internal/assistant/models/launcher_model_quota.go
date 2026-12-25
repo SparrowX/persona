@@ -342,7 +342,7 @@ func (c *Component) forgetPreviousAgyAccountQuota(ctx context.Context, machine s
 		}
 		rec.State, rec.Kind, rec.Error, rec.Fails, rec.BlockedReason = HealthOK, "", "", 0, ""
 		rec.LimitModels, rec.LimitResets, rec.ResetsAt, rec.ModelCooldowns = nil, nil, nil, nil
-		rec.CheckedAt = now
+		rec.Source, rec.CheckedAt = "", now
 		changes = append(changes, change{out: *rec, before: before, models: models})
 	}
 	if save {

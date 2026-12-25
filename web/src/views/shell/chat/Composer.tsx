@@ -1,3 +1,4 @@
+import { countUse, withUse } from "../../../lib/ui-placement-activation";
 import { conversationDeletionScope, conversationKeyDeleted } from "../../../lib/conversation-deleted";
 import { storedValue } from "../../../lib/compatibility";
 // Beautiful UI's Prompt Bar, wired to a session: multi-line input, / commands, @ files and sessions, image attachments
@@ -25,6 +26,7 @@ import {
 } from "../../chat/composer-saved-prompt-placements";
 import { LOOP_TEXT, loopHint } from "../../../lib/loop-command";
 import { credentialOwner } from "../../../lib/api";
+import { registerSignInPreserver } from "../../../lib/sign-in-preservation";
 import { baseName } from "../../../lib/format";
 import { lazyPage } from "../../../lib/lazy-page";
 import { onDemand } from "../../../lib/on-demand";
@@ -38,13 +40,14 @@ import { FollowUpModeToggle, type FollowUpModeToggleProps } from "../../chat/Fol
 import { INPUT_MAX } from "../../chat/dock";
 import { ComposerStagedArea } from "../../chat/ComposerStagedArea";
 import { imageLimitsFor, MAX_PICTURE_SOURCE, pictureBudget, pictureRoom } from "../../../lib/image-limits";
-import { filesBusy, getComposerFiles, readyFiles, removeFile, restoreFiles, splitFileTags, takeReadyFiles, useComposerFiles, withFiles } from "../../../lib/composer-file-drafts";
+import { filesBusy, getComposerFiles, isComposerFileBusy, readyFiles, removeFile, restoreFiles, splitFileTags, takeReadyFiles, useComposerFiles, withFiles } from "../../../lib/composer-file-drafts";
 import {
   attachmentPictures,
   canMarkUp,
   cancelPreparingComposerImage,
   composerImageOrder,
   fromDraftImage,
+  flushComposerImages,
   getComposerImages,
   getComposerPreparingImages,
   moveComposerImages,
@@ -60,8 +63,8 @@ import {
 } from "../../../lib/composer-images";
 import { hasImageDraft } from "../../../lib/composer-images-index";
 import { addComposerPasted, getComposerPasted, getComposerPastedKeys, moveComposerPasted, removeComposerPasted, takeComposerPasted, useComposerPasted, type PastedBlock } from "../../../lib/composer-pasted";
-import { activateComposer, addContext, getContexts, moveContexts, newContext, registerComposer, removeContext, useContexts, withContexts, type ContextRef, type ComposerHandle } from "../../../lib/links";
-import { addQuote, getQuotes, hasDraftListener, linkTextKeepsDraft, moveQuotes, onDraftEvent, onStoredDraftChange, parseQuotes, removeQuote, replaceNeedsConfirm, restoreQuotes, sendDraft, setQuotes, splitQuotes, storeDraft, storedPageDraft, useQuotes, withQuoteBlock, type CommentImagePicker, type DraftEvent } from "../../../lib/drafts";
+import { activateComposer, addContext, flushContexts, getContexts, moveContexts, newContext, registerComposer, removeContext, useContexts, withContexts, type ContextRef, type ComposerHandle } from "../../../lib/links";
+import { addQuote, flushQuotePayloads, getQuotes, hasDraftListener, linkTextKeepsDraft, moveQuotes, onDraftEvent, onStoredDraftChange, parseQuotes, removeQuote, replaceNeedsConfirm, restoreQuotes, sendDraft, setQuotes, splitQuotes, storeDraft, storedPageDraft, useQuotes, withQuoteBlock, type CommentImagePicker, type DraftEvent } from "../../../lib/drafts";
 import { mentionAt, type MentionToken } from "../../../lib/mentions";
 import { skillContext, skillDraft, splitSkillDraft } from "../../../lib/skill-mentions";
 import { contextXML } from "../../../lib/context-xml";
@@ -183,7 +186,7 @@ function ComposerBody({
   needsYou,
   deliveryMode = "send",
   canSteer,
-  followUpMode,
+  followUpMode: rawFollowUpMode,
   disabled,
   keepDraftFocus,
   commands = AGENT_COMMANDS,
@@ -312,7 +315,7 @@ function ComposerBody({
   const quotes = useQuotes(draftKey).list;
   // files picked for this conversation (lib/composer-files.ts, #8361): tiles above the input, uploading or there
   const files = useComposerFiles(draftKey);
-  const uploading = files.some((f) => f.state === "waiting" || f.state === "uploading");
+  const uploading = files.some(isComposerFileBusy);
   const filesReady = files.some((f) => f.file);
   const pastedBlocks = useComposerPasted(editingPrompt ? null : draftKey);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
@@ -723,6 +726,19 @@ function ComposerBody({
     );
   };
   const flushForHide = useCallback((hiddenOnly: boolean) => {
+    if (canWriteDraft()) {
+      // A successful debounce may already have cleared unsaved.current while storage was full. The live editor is
+      // still authoritative for nonempty text, so put it back on the synchronous save path before a reload decision.
+      if (!editingPrompt && !recallRef.current) {
+        const liveText = skillDraft(getContexts(draftKey), writeInlineDraft(draftNow.current));
+        if (draftText(liveText).trim()) unsaved.current = { key: draftKey, text: liveText, current: canWriteDraft };
+      }
+      // Text is only one part of an unsent message. Re-write the context refs, quote metadata/pictures and attachment
+      // snapshots in the same hide/auth-reload pass; their stores are otherwise updated only on their own events.
+      flushContexts(draftKey);
+      flushQuotePayloads(draftKey);
+      flushComposerImages(draftKey);
+    }
     const pasted = editingPrompt || recallRef.current ? [] : getComposerPasted(draftKey);
     if (!pasted.length) {
       saveDraft();
@@ -747,6 +763,21 @@ function ComposerBody({
       }
     }
   }, [draftKey, editingPrompt, canWriteDraft, saveDraft]);
+  useEffect(() => registerSignInPreserver({
+    flush: () => { if (canWriteDraft()) flushForHide(false); },
+    hasWork: () => Boolean(
+      unsaved.current?.key === draftKey
+      || getComposerPasted(draftKey).length
+      || getComposerImages(draftKey).length
+      || getComposerPreparingImages(draftKey).length
+      || getContexts(draftKey).length
+      || getQuotes(draftKey).list.length
+      || getComposerFiles(draftKey).length
+      || (!editingPrompt && !recallRef.current && Boolean(draftText(
+        skillDraft(getContexts(draftKey), writeInlineDraft(draftNow.current)),
+      ).trim())),
+    ),
+  }), [draftKey, canWriteDraft, flushForHide]);
   // The render that moves the box to another conversation still holds the old words: they are not that one's draft
   // (the box reads its own next, and this runs again if it differs).
   const savedFor = useRef(draftKey);
@@ -917,12 +948,23 @@ function ComposerBody({
   const quickPrompts = useQuickPrompts(draft.startsWith("/"));
   const activeManager = useShownManager();
   const bottomActionEl = useContext(ComposerBottomActionSlot)?.[0];
+  const actionBase = offeredAction && composerPlacements.trailingActions.has(offeredAction.placementId)
+    ? (composerPlacements.inComposerRight.some(({ id }) => id === offeredAction.placementId) ? offeredAction : { ...offeredAction, primary: false })
+    : undefined;
+  const action = actionBase
+    ? (() => {
+        const next = { ...actionBase };
+        next.onClick = withUse(actionBase.placementId, actionBase.onClick, !composerPlacements.inComposerRight.some(({ id }) => id === actionBase.placementId));
+        return next;
+      })()
+    : undefined;
+  const followUpMode = rawFollowUpMode && {
+    ...rawFollowUpMode,
+    onToggle: withUse("core/composer.follow-up-mode", rawFollowUpMode.onToggle, !composerPlacements.inComposer.some(({ id }) => id === "core/composer.follow-up-mode")),
+  };
   const followUpControl = followUpMode && !editor && !blocked && !disabled
     ? <FollowUpModeToggle key="core/composer.follow-up-mode" {...followUpMode} />
     : null;
-  const action = offeredAction && composerPlacements.trailingActions.has(offeredAction.placementId)
-    ? (composerPlacements.inComposerRight.some(({ id }) => id === offeredAction.placementId) ? offeredAction : { ...offeredAction, primary: false })
-    : undefined;
   const privatePlacements = usePrivateUIPlacements();
   const privateGeneration = usePrivateUIPlacementsGeneration();
   const phoneViewport = useMedia(PHONE);
@@ -1076,18 +1118,22 @@ function ComposerBody({
   };
   const pickPanel = (p: PanelPick, at: MentionToken | null) => {
     if (p.kind === "browse") return replaceAtCaret([p.insert], at);
+    const overflow = !at;
     if (p.kind === "row") {
-      if (!at) setPlusOpen(false);
+      countUse(`core/composer.reference-${p.row.kind}`, overflow);
+      if (overflow) setPlusOpen(false);
       return pickRow(p.row, at);
     }
     if (at) replaceAtCaret([], at);
     else setPlusOpen(false);
     if (p.action === "attach") {
+      countUse("core/composer.attach-local", overflow);
       reselectFile.current = null;
       openFilePicker();
       // from the +, the caret goes back to the box as after any other pick (the dialog hands the focus back to it)
       if (!at && hasFinePointer()) requestAnimationFrame(focusBox);
     } else {
+      countUse("core/composer.attach-plan", overflow);
       planMode?.toggle();
       requestAnimationFrame(focusBox);
     }
@@ -1107,6 +1153,7 @@ function ComposerBody({
   }, []);
   const togglePlus = () => {
     if (plusOpen) return setPlusOpen(false);
+    countUse("core/composer.open-attachments");
     setPlusOpen(true);
     // one panel at a time: the / palette (and a typed @'s panel) close until the box is typed in again
     setDismissed(true);
@@ -1219,6 +1266,7 @@ function ComposerBody({
     if (!alive() || !canWriteDraft()) return;
     if (!input.current) return;
     if (item.manager !== shownManager() || item.generation !== privatePlacementsGeneration()) return;
+    countUse(item.placementId);
     fillDraft(readInlineDraft(item.text), true);
   };
   const typed = Boolean(draft.trim() || pastedBlocks.length || hasAttachments || contexts.length || quote);
@@ -1483,6 +1531,9 @@ function ComposerBody({
       setDraft([]);
       return;
     }
+    if (c.key?.startsWith("saved:") && savedPromptCatalog.manager === shownManager()) {
+      countUse(`saved-prompt/fill_draft/${c.key.slice(6)}`, true);
+    }
     changeText(c.text);
     focusBox();
   };
@@ -1583,6 +1634,7 @@ function ComposerBody({
               const { id } = entry;
               if (id === "module/voice/dictation") return !compact && !editor && !disabled && !blocked && !loadingDraft && (
                 <OverflowDictationButton key={id} onStart={() => {
+                  countUse("module/voice/dictation", true);
                   setPlusOpen(false);
                   setOverflowDictating(true);
                 }} />
@@ -1907,7 +1959,7 @@ function ComposerBody({
             ))}
           </div>
         )}
-        <div data-dictating={dictating || undefined} className={cx("flex items-center gap-1 [@media(pointer:coarse)]:gap-2", composerPlacements.inComposer.some(({ id }) => isStatusControl(id)) && "flex-wrap", dictating && "[&>*:not([data-dictation-control])]:!hidden")}>
+        <div data-composer-toolbar data-dictating={dictating || undefined} className={cx("flex min-w-0 flex-nowrap items-center", dictating && "[&>*:not([data-dictation-control])]:!hidden")}>
           <input
             ref={fileInput}
             type="file"
@@ -2001,7 +2053,7 @@ function ComposerBody({
                 {!toolbar.some((e) => e.id === "core/composer.open-attachments") && plusButton}
                 {inComposerLeft.map(({ id }) => slotNode(id))}
                 {/* not overflow-hidden: the chips' tap areas reach past this row (touch-hit); the footer truncates its own text */}
-                <div className="min-w-0 flex-1 px-1 text-[11.5px] whitespace-nowrap text-ink-3">{footer}</div>
+                <div className={cx("min-w-0 flex-1 text-[11.5px] whitespace-nowrap text-ink-3", Boolean(footer) && "px-1")}>{footer}</div>
                 {inComposerRight.map(({ id }) => slotNode(id))}
                 {!toolbar.some((e) => e.id === "module/voice/dictation") && (dictating || overflowDictating) && makeDictationNode(overflowDictating)}
                 {bottomActionEl && actionNode && bottomBar.some((e) => e.id === COMPOSER_VOICE_CALL) ? createPortal(actionNode, bottomActionEl) : null}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/writeboundary/ossandbox"
@@ -150,7 +151,7 @@ func TestCodexWriteBoundaryHookTrustedWithoutAPolicy(t *testing.T) {
 	fh.mu.Lock()
 	fh.larkErr = errors.New("the manager cannot answer now")
 	fh.mu.Unlock()
-	hook := map[string]any{"key": "here", "eventName": "preToolUse", "matcher": codexBoundaryMatcher,
+	hook := map[string]any{"key": "here", "eventName": "preToolUse", "matcher": codexhooks.BoundaryMatcher,
 		"handlerType": "command", "command": n.codexBoundaryCommand(c.key), "currentHash": "sha256:sample",
 		"enabled": true, "timeoutSec": nodeclient.CodexBoundaryTimeoutSeconds, "source": "sessionFlags", "trustStatus": "trusted"}
 	f.onCall = func(method string, raw json.RawMessage) (any, *codexError, bool) {

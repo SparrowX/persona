@@ -220,6 +220,35 @@ describe("multi-session IndexedDB transcript cache", () => {
     await waitFor(() => shown.cacheRefreshing === false);
   });
 
+  // Every finished turn ends with a turn_duration record, and a background task's notice may carry no status.
+  const turnEnd = (seq: number) => ({ id: `end-${seq}`, seq, role: "system", kind: "turn_duration", turn_duration: { duration_ms: 1000 } }) as unknown as Item;
+  const taskNotice = (seq: number) => ({ id: `task-${seq}`, seq, role: "system", kind: "notice", text: "Example", task: { kind: "task", title: "Example" } }) as unknown as Item;
+
+  it.each([["a finished turn", turnEnd], ["a task notice without a status", taskNotice]])("keeps saving a chat that holds %s, so a reload opens on its newest page", async (_name, record) => {
+    await render("agent");
+    await waitFor(() => calls.length === 1);
+    await answer({ history: "h1", items: [item("q1", 1, "user"), item("a1", 2)], to_seq: 2, has_more: false });
+    await hideAndFlush();
+    await waitFor(async () => (await idbCount()) === 1);
+    await unmount();
+    calls.length = 0;
+    mount();
+    await render("agent");
+    await waitFor(() => calls.length === 1);
+    await answer({ history: "h1", items: [record(3), item("q2", 4, "user"), item("a2", 5)], from_seq: 2, to_seq: 5 });
+    await hideAndFlush();
+    await unmount();
+    const feed = await import("../../lib/feed-cache");
+    const sync = await import("../../lib/feed-cache-sync");
+    let covered: number | undefined;
+    for (let i = 0; i < 20 && covered !== 5; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      covered = (await sync.hydrateCachedFeedPage(feed.feedCacheScope(), "m", "agent"))?.coveredSeq;
+    }
+    mount();
+    expect(covered).toBe(5);
+  });
+
   it("drops cached items at once when the live clear boundary is above the cached page", async () => {
     const feed = await import("../../lib/feed-cache");
     const sync = await import("../../lib/feed-cache-sync");

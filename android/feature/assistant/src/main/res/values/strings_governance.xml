@@ -69,11 +69,11 @@
     <string name="assistant_governance_task_trust_revoke_body">Future tasks matching %1$s will ask for your confirmation again.</string>
     <string name="assistant_governance_task_trust_revoked">Approval revoked</string>
 
-    <string name="assistant_governance_direction_notes_title">Direction notes</string>
-    <string name="assistant_governance_direction_notes_subtitle">Standing instructions shared with each leader and its Agents</string>
-    <string name="assistant_governance_direction_notes_empty_title">No active directions</string>
-    <string name="assistant_governance_direction_notes_empty_body">Turn a conversation into a leader direction to maintain standing notes for it here.</string>
-    <string name="assistant_governance_direction_notes_field">Direction notes</string>
+    <string name="assistant_governance_direction_notes_title">Conversation &amp; direction notes</string>
+    <string name="assistant_governance_direction_notes_subtitle">Standing instructions shared with each pinned chat, direction, and its Agents</string>
+    <string name="assistant_governance_direction_notes_empty_title">No pinned chats or directions</string>
+    <string name="assistant_governance_direction_notes_empty_body">Pin a conversation to maintain its standing notes here, or edit notes from any chat\'s Project &amp; notes menu.</string>
+    <string name="assistant_governance_direction_notes_field">Standing notes</string>
     <string name="assistant_governance_direction_notes_placeholder">Goals, boundaries, review standards…</string>
     <string name="assistant_governance_direction_notes_count">%1$d / %2$d characters</string>
     <string name="assistant_governance_direction_notes_too_long">Notes cannot exceed %1$d characters.</string>

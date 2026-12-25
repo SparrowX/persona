@@ -5,8 +5,6 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/hub/transcripttext"
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // featureCardRing: the client draws a ```persona-card of type ring (#3068). A client declares it in client_hello's
@@ -17,10 +15,10 @@ import (
 // persona-view of the same parts (ringReplacement), which every app has drawn since before #3068; one they cannot
 // becomes Markdown (the title in bold, the parts against the goal, a "label: value unit" line per part, the note).
 // Nothing is stored: the transcript keeps the ring, and a client that declares the feature later gets it whole.
-const featureCardRing = "persona_card_ring"
+const featureCardRing = transcripttext.FeatureCardRing
 
 // Clients that draw Markdown work reports keep the original text. Older cards strip the XML projection.
-const featureMarkdownCloseout = "closeout.markdown.v1"
+const featureMarkdownCloseout = transcripttext.FeatureMarkdownCloseout
 
 // featuresHeader is how a REST request declares what it can draw (the same names as client_hello's features).
 const featuresHeader = "X-Persona-Features"
@@ -60,7 +58,7 @@ func requestDeclares(r *http.Request, feature string) bool {
 	return false
 }
 
-// clientItemsCompat applies the client's card and tool-view capabilities before items leave the hub.
-func clientItemsCompat(l i18n.Lang, ring, markdownCloseout, toolViews bool, items []proto.Item) []proto.Item {
-	return transcripttext.ClientItems(l, ring, markdownCloseout, toolViews, items)
+// requestDraws is what the client of a REST request draws of an item by itself.
+func (h *Hub) requestDraws(r *http.Request) transcripttext.Draws {
+	return transcripttext.DrawsOf(requestClientOf(r.Context()).Platform, func(f string) bool { return h.requestWants(r, f) })
 }

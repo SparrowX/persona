@@ -1,8 +1,102 @@
 {
   "configuration": {
+    "agent_command_threads": {
+      "title": "Custom command conversations",
+      "description": "One entry per command such as /work, or a single-line JSON rule, for example {\"command\":\"/work\",\"mode\":\"per_chat_ttl\",\"ttl_hours\":72,\"group\":\"work\",\"reset_flag\":\"--new\",\"ack_text\":\"Got it\",\"reply_in_thread\":true}. The optional reply_in_thread must be a native boolean: true opens a thread under the request for this command's acknowledgement and final answer, false quotes the current request in the main chat stream, and omitting it follows the global agent_reply_in_thread setting. A request already inside a topic always stays in that topic regardless of this value. Plain commands and global rules share history across chats; per_chat_ttl isolates by chat for a fixed lifetime; per_message starts a fresh conversation per message. Commands are case-insensitive, enabled command hooks take precedence, and reserved commands cannot be configured. Leave the list empty to disable custom commands."
+    },
     "agent_reply_suffix": {
       "title": "/agent reply suffix",
       "description": "The AI disclosure added to replies to your own commands (default /agent) and self-mentions. Pushes and guest replies without a separate suffix also use it. Fewer than 4 characters after trimming restores the default. Messages ending with this line cannot trigger the assistant or command hooks."
+    },
+    "guest_dm_plain": {
+      "title": "Check ordinary direct messages",
+      "description": "Allow listed visitors to ask without a prefix or mention. The topic check runs before a reply."
+    },
+    "guest_group_scope": {
+      "title": "Group mentions",
+      "description": "Allow listed visitors to mention you in selected groups (allowlist) or all groups except exclusions (all_except). Replies are visible to everyone in the group."
+    },
+    "guest_groups": {
+      "title": "Allowed groups",
+      "description": "Group IDs for allowlist mode. Empty disables group replies."
+    },
+    "guest_excluded_groups": {
+      "title": "Excluded groups",
+      "description": "Group IDs to skip in all_except mode. Empty includes every group."
+    },
+    "guest_topic_allow": {
+      "title": "Allowed topics",
+      "description": "Describe what visitors may ask about. Other topics are silently ignored."
+    },
+    "guest_topic_deny": {
+      "title": "Prohibited topics",
+      "description": "Describe topics to ignore, even when an allowed topic matches."
+    },
+    "guest_topic_overrides": {
+      "title": "Visitor topic rules",
+      "description": "One entry per sender ID. Blank fields inherit the global rule.",
+      "properties": {
+        "sender_id": {
+          "title": "Sender ID"
+        },
+        "allow": {
+          "title": "Allowed topics"
+        },
+        "deny": {
+          "title": "Prohibited topics"
+        }
+      }
+    },
+    "guest_sender_rules": {
+      "title": "Rules by visitor",
+      "description": "One row per listed sender. Use inherit for defaults, true to enable or false to disable. Group mentions can be off, limited to selected groups (allowlist) or enabled everywhere except exclusions (all_except). Separate IDs with commas. Personal mode overrides the default unless globally off. Blank topics inherit. Prohibitions accumulate.",
+      "properties": {
+        "sender_id": {
+          "title": "Sender ID"
+        },
+        "dm_plain": {
+          "title": "Direct messages without a prefix"
+        },
+        "group_scope": {
+          "title": "Group mentions"
+        },
+        "groups": {
+          "title": "Allowed group IDs"
+        },
+        "excluded_groups": {
+          "title": "Excluded group IDs"
+        },
+        "topic_allow": {
+          "title": "Allowed topics"
+        },
+        "topic_deny": {
+          "title": "Prohibited topics"
+        },
+        "mode": {
+          "title": "Reply mode"
+        }
+      }
+    },
+    "guest_group_rules": {
+      "title": "Rules by group",
+      "description": "One row per group. Comma-separated sender IDs further restrict eligible visitors. Blank adds no restriction. Exclusions win. Group topics override allowed topics only. Prohibitions always apply. Use inherit or tighten the mode, from strictest to least strict: off, shadow (draft only), all_confirm (review each), auto (automatic). Everyone in the group sees replies.",
+      "properties": {
+        "chat_id": {
+          "title": "Group ID"
+        },
+        "allowed_senders": {
+          "title": "Allowed sender IDs"
+        },
+        "topic_allow": {
+          "title": "Allowed topics"
+        },
+        "topic_deny": {
+          "title": "Prohibited topics"
+        },
+        "mode": {
+          "title": "Reply mode"
+        }
+      }
     },
     "guest_dm_reply_suffix": {
       "title": "Guest DM reply suffix",

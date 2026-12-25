@@ -149,6 +149,275 @@ struct FileViewerTests {
         #expect(!presence.linkable("a.go", in: FileScope(machine: MachineRef(id: "mac"), cwd: "/other")))
     }
 
+    // MARK: A path whose name waits for the reader (#40074)
+
+    private static let mac = FileScope(machine: MachineRef(id: "mac"), cwd: "/w")
+
+    /// A chat's list, `up` points from its newest end.
+    private static func list(up: CGFloat) -> (pin: ChatPin, list: UIScrollView) {
+        let list = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        list.contentInsetAdjustmentBehavior = .never
+        list.contentSize = CGSize(width: 100, height: 1000)
+        list.contentOffset.y = up
+        let pin = ChatPin()
+        pin.attach(list, owner: ObjectIdentifier(list))
+        return (pin, list)
+    }
+
+    /// `kinds`: what the computer says of a path, `missing` for any other.
+    private static func hub(_ kinds: @escaping @Sendable (String) -> String) -> FakeHub {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/machines/mac/stat") { @Sendable req in
+            let paths = (req.query["paths"] ?? "").split(separator: "\n").map(String.init)
+            return Data(#"{"stats": [\#(paths.map { #"{"path": "\#($0)", "kind": "\#(kinds($0))"}"# }.joined(separator: ","))]}"#.utf8)
+        }
+        return hub
+    }
+
+    @Test func aRowReadAboveTheNewestEndKeepsItsLayoutUntilTheChatIsBackThere() async throws {
+        let hub = Self.hub { $0.hasSuffix(".go") ? "file" : "missing" }
+        let presence = FilePresence()
+        let (pin, list) = Self.list(up: 300), other = ChatPin()
+        presence.ask(["a.go", "gone.txt"], in: Self.mac, api: hub.client, on: pin)
+        try await Task.sleep(for: .milliseconds(400))
+        // A link at once; its name, its icon and its chip wait, in the lifted copy (no pin) too. Another chat draws it whole.
+        #expect(presence.linkable("a.go", in: Self.mac))
+        #expect(!presence.settled("a.go", in: Self.mac, on: pin) && !presence.shows("a.go", in: Self.mac, on: pin))
+        #expect(!presence.settled("a.go", in: Self.mac, on: nil))
+        #expect(presence.shows("a.go", in: Self.mac, on: other))
+        #expect(!presence.shows("gone.txt", in: Self.mac, on: other))
+        list.contentOffset.y = 120
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!presence.settled("a.go", in: Self.mac, on: pin))
+        list.contentOffset.y = 0
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(presence.shows("a.go", in: Self.mac, on: pin))
+        // A path it has the answer for is drawn whole the first time, wherever the chat is.
+        list.contentOffset.y = 300
+        #expect(presence.settled("a.go", in: Self.mac, on: pin))
+    }
+
+    /// The words of a card's reply are selected by the system, which copies all that is drawn: the path as it was written.
+    @Test func whereTheSystemSelectsAPathStaysAsWritten() async throws {
+        let hub = Self.hub { _ in "file" }
+        let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        model.filePresence.ask(["/work/a.md"], in: Self.mac, api: hub.client)
+        try await Task.sleep(for: .milliseconds(400))
+        let text = "看 /work/a.md", refs = PathRefs.find(in: text)
+        let bubble = try #require(PathText.linked(text, refs, web: false, link: .blue, model: model, scope: Self.mac, pin: nil))
+        #expect(String(bubble.words.characters) == "看 \(PathMarkdown.mark)a.md" && bubble.icons.count == 1)
+        let card = try #require(PathText.linked(text, refs, web: false, link: .blue, model: model, scope: Self.mac, pin: nil, asWritten: true))
+        #expect(String(card.words.characters) == text && card.icons.isEmpty && !card.files)
+        #expect(card.words.runs.contains { $0.link != nil })
+    }
+
+    /// The text view over a reply's words links the same paths as the reply, also where its bold was mended for Chinese punctuation.
+    @Test func selectedWordsLinkTheSamePaths() async throws {
+        let hub = Self.hub { _ in "file" }
+        let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        model.filePresence.ask(["src/app.ts", "/work/a.md"], in: Self.mac, api: hub.client)
+        try await Task.sleep(for: .milliseconds(400))
+        for text in ["**入口：**src/app.ts 里", "**见 /work/a.md**里", "**见 /work/a.md**，里"] {
+            let row = AssistantRowText(text).paths
+            let names = LinkedMarkdown.names(row, among: [])
+            let chat = row.linked(plainCode: true, names: names, marks: { _ in true }) { _ in true }.markdown
+            #expect(LinkedMarkdown.drawn(text, parts: [], model: model, scope: Self.mac) == chat, "\(text)")
+        }
+        #expect(AssistantRowText("**入口：**src/app.ts 里").paths.paths == ["src/app.ts"])
+        let under = "**注意：**请看\n\(ReplyTranslationText.translationLine)**注意：**请看" // the block's translation, as its slot draws it
+        #expect(LinkedMarkdown.drawn(under, parts: [], model: model, scope: Self.mac).hasSuffix("\(ReplyTranslationText.translationLine)**注意：**请看"))
+    }
+
+    @Test func atTheNewestEndANameIsDrawnAtOnce() async throws {
+        let hub = Self.hub { _ in "file" }
+        let presence = FilePresence()
+        let (pin, _) = Self.list(up: 0)
+        presence.ask(["a.go"], in: Self.mac, api: hub.client, on: pin)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(presence.shows("a.go", in: Self.mac, on: pin))
+    }
+
+    @Test func aFileGoneSinceKeepsItsNameWhileTheChatIsReadAboveItsEnd() async throws {
+        nonisolated(unsafe) var kind = "file"
+        let hub = Self.hub { _ in kind }
+        let presence = FilePresence()
+        let (pin, list) = Self.list(up: 0)
+        presence.ask(["a.go"], in: Self.mac, api: hub.client, on: pin)
+        try await Task.sleep(for: .milliseconds(400))
+        kind = "missing"
+        list.contentOffset.y = 300
+        presence.clock = { .now + FilePresence.lifetime(.file) + 1 }
+        presence.ask(["a.go"], in: Self.mac, api: hub.client, on: pin)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(hub.sent("GET", "/api/v1/machines/mac/stat").count == 2)
+        #expect(presence.shows("a.go", in: Self.mac, on: pin))
+        list.contentOffset.y = 0
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!presence.linkable("a.go", in: Self.mac))
+    }
+
+    @Test func aPageOverTheChatDoesNotLetGo() async throws {
+        let hub = Self.hub { _ in "file" }
+        let presence = FilePresence()
+        let (pin, list) = Self.list(up: 300), owner = ObjectIdentifier(list)
+        presence.ask(["a.go"], in: Self.mac, api: hub.client, on: pin)
+        pin.detach(owner: owner) // out of the window before the answer
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(presence.linkable("a.go", in: Self.mac) && !presence.settled("a.go", in: Self.mac, on: pin))
+        pin.attach(list, owner: owner)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!presence.settled("a.go", in: Self.mac, on: pin))
+        // Shown again at its newest end, without another move of the list.
+        pin.detach(owner: owner)
+        list.contentOffset.y = 0
+        pin.attach(list, owner: owner)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(presence.settled("a.go", in: Self.mac, on: pin))
+    }
+
+    @Test func nothingWaitsForAChatThatIsGone() async throws {
+        nonisolated(unsafe) var kind = "file"
+        let hub = Self.hub { _ in kind }
+        let presence = FilePresence()
+        do {
+            let (pin, list) = Self.list(up: 300)
+            defer { withExtendedLifetime(list) {} } // the pin holds it weakly
+            presence.ask(["new.go"], in: Self.mac, api: hub.client, on: pin)
+            try await Task.sleep(for: .milliseconds(400))
+            presence.ask(["old.go"], in: Self.mac, api: hub.client) // known before its row
+            try await Task.sleep(for: .milliseconds(400))
+            presence.ask(["old.go"], in: Self.mac, api: hub.client, on: pin)
+            kind = "missing"
+            presence.clock = { .now + FilePresence.lifetime(.file) + 1 }
+            presence.ask(["old.go"], in: Self.mac, api: hub.client, on: pin)
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(!presence.settled("new.go", in: Self.mac, on: pin) && presence.shows("old.go", in: Self.mac, on: pin))
+        }
+        #expect(presence.shows("new.go", in: Self.mac, on: nil))
+        #expect(!presence.linkable("old.go", in: Self.mac)) // the last answer holds, not the one it waited behind
+    }
+
+    @Test func eachOfTwoChatsReadAboveTheirEndsKeepsItsLayout() async throws {
+        let hub = Self.hub { _ in "file" }
+        let presence = FilePresence()
+        let (one, first) = Self.list(up: 300), (two, second) = Self.list(up: 200)
+        presence.ask(["a.go"], in: Self.mac, api: hub.client, on: one)
+        presence.ask(["a.go"], in: Self.mac, api: hub.client, on: two)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(!presence.settled("a.go", in: Self.mac, on: one) && !presence.settled("a.go", in: Self.mac, on: two))
+        first.contentOffset.y = 0
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(presence.settled("a.go", in: Self.mac, on: one) && !presence.settled("a.go", in: Self.mac, on: two))
+        second.contentOffset.y = 0
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(presence.settled("a.go", in: Self.mac, on: two))
+    }
+
+    @Test func aChatThatKeepsItsLineInPlaceDrawsNamesAtOnce() async throws {
+        let hub = Self.hub { _ in "file" }
+        let presence = FilePresence()
+        let (pin, list) = Self.list(up: 300)
+        defer { withExtendedLifetime(list) {} }
+        #expect(pin.movesReader)
+        pin.keepsPlace = { true } // just opened, landed at the start of the answer
+        presence.ask(["a.go"], in: Self.mac, api: hub.client, on: pin)
+        #expect(presence.asking(in: Self.mac))
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(!presence.asking(in: Self.mac) && presence.shows("a.go", in: Self.mac, on: pin))
+    }
+
+    @Test func messagesNotDrawnYetAreAskedAboutInOneQuestion() async throws {
+        let hub = Self.hub { _ in "file" }
+        let presence = FilePresence()
+        let path = "/api/v1/machines/mac/stat"
+        presence.askAhead((0..<300).map { "/w/\($0).go" }, in: Self.mac, api: hub.client)
+        presence.askAhead(["/w/more.go"], in: Self.mac, api: hub.client) // one at a time: not queued behind it
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(hub.sent("GET", path).map { ($0.query["paths"] ?? "").split(separator: "\n").count } == [FilePresence.aheadMost])
+        presence.askAhead(["/w/3.go", "/w/199.go"], in: Self.mac, api: hub.client) // known
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(hub.sent("GET", path).count == 1)
+        // A row above the newest end that asks now has the answer: nothing to hold.
+        let (pin, list) = Self.list(up: 300)
+        defer { withExtendedLifetime(list) {} }
+        presence.ask(["/w/3.go"], in: Self.mac, api: hub.client, on: pin)
+        #expect(presence.shows("/w/3.go", in: Self.mac, on: pin))
+    }
+
+    /// Answers that came before the chat was where it lands go in once it keeps its line there.
+    @Test func whatCameWhileLandingIsDrawnWhenTheLineIsKept() async throws {
+        let hub = Self.hub { _ in "file" }
+        let presence = FilePresence()
+        let (pin, list) = Self.list(up: 300)
+        defer { withExtendedLifetime(list) {} }
+        presence.ask(["a.go"], in: Self.mac, api: hub.client, on: pin)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(pin.waits && !presence.settled("a.go", in: Self.mac, on: pin))
+        pin.keepsPlace = { true }
+        pin.runWaiting()
+        #expect(!pin.waits && presence.settled("a.go", in: Self.mac, on: pin))
+    }
+
+    @Test func theSameAnswerAgainChangesNothing() async throws {
+        let hub = Self.hub { _ in "file" }
+        let presence = FilePresence()
+        let (waits, first) = Self.list(up: 300), (draws, second) = Self.list(up: 0)
+        defer { withExtendedLifetime(first) {} }
+        presence.ask(["a.go"], in: Self.mac, api: hub.client, on: waits)
+        presence.ask(["a.go"], in: Self.mac, api: hub.client, on: draws)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(!presence.settled("a.go", in: Self.mac, on: waits) && presence.settled("a.go", in: Self.mac, on: draws))
+        second.contentOffset.y = 200 // reads its history now, the name drawn
+        presence.clock = { .now + FilePresence.lifetime(.file) + 1 }
+        presence.ask(["a.go"], in: Self.mac, api: hub.client, on: draws)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(hub.sent("GET", "/api/v1/machines/mac/stat").count == 2)
+        #expect(!presence.settled("a.go", in: Self.mac, on: waits) && presence.settled("a.go", in: Self.mac, on: draws))
+    }
+
+    /// A finger that came down after the chat was opened: nothing moves under it, though the chat would keep its line.
+    @Test func aTouchCountsAsHavingScrolled() async throws {
+        let hub = Self.hub { _ in "file" }
+        let presence = FilePresence()
+        let (pin, list) = Self.list(up: 300)
+        pin.keepsPlace = { true }
+        #expect(!pin.movesReader)
+        let watch = try #require(list.gestureRecognizers?.first { String(describing: type(of: $0)) == "TouchWatch" })
+        #expect(!watch.cancelsTouchesInView && !watch.delaysTouchesBegan && !watch.delaysTouchesEnded)
+        watch.touchesBegan([], with: UIEvent())
+        #expect(pin.touched && pin.movesReader)
+        presence.ask(["a.go"], in: Self.mac, api: hub.client, on: pin)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(presence.linkable("a.go", in: Self.mac) && !presence.settled("a.go", in: Self.mac, on: pin))
+        list.contentOffset.y = 0
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(presence.settled("a.go", in: Self.mac, on: pin))
+    }
+
+    @Test func whatIsMissingAheadIsAskedByItsRow() async throws {
+        let hub = Self.hub { $0.hasSuffix(".go") ? "file" : "missing" }
+        let presence = FilePresence()
+        presence.askAhead(["/w/a.go", "/w/slow.txt"], in: Self.mac, api: hub.client)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(presence.linkable("/w/a.go", in: Self.mac) && presence.remembered("/w/slow.txt", in: Self.mac) == nil)
+    }
+
+    @Test func aComputerThatDoesNotAnswerIsNotAskedAheadAgain() async throws {
+        let hub = FakeHub() // no stat route: an old node, or one that is away
+        let presence = FilePresence()
+        let path = "/api/v1/machines/mac/stat"
+        presence.askAhead(["/w/a.go"], in: Self.mac, api: hub.client)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(hub.sent("GET", path).count == 1 && presence.remembered("/w/a.go", in: Self.mac) == nil)
+        presence.askAhead(["/w/a.go"], in: Self.mac, api: hub.client)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(hub.sent("GET", path).count == 1)
+        presence.clock = { .now + FilePresence.lifetime(nil) + 1 }
+        presence.askAhead(["/w/a.go"], in: Self.mac, api: hub.client)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(hub.sent("GET", path).count == 2)
+    }
+
     @Test func noAnswerLinksNothing() async throws {
         let hub = FakeHub() // no stat route: an old node
         let presence = FilePresence()

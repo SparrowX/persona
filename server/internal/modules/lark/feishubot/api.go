@@ -540,10 +540,24 @@ func (c *Client) UpdateCard(ctx context.Context, messageID, card string) error {
 }
 
 func (c *Client) Message(ctx context.Context, messageID string) ([]Item, error) {
+	return c.message(ctx, messageID, false)
+}
+
+// MessageCardContent reads one interactive message with card_msg_content_type=user_card_content so Feishu returns
+// the full Card JSON 2.0 payload instead of the simplified fallback. Callers must only opt in for single cards.
+func (c *Client) MessageCardContent(ctx context.Context, messageID string) ([]Item, error) {
+	return c.message(ctx, messageID, true)
+}
+
+func (c *Client) message(ctx context.Context, messageID string, userCardContent bool) ([]Item, error) {
 	var out struct {
 		Items []Item `json:"items"`
 	}
-	err := c.call(ctx, "read message", http.MethodGet, "/open-apis/im/v1/messages/"+url.PathEscape(messageID)+"?user_id_type=open_id", nil, &out)
+	q := "?user_id_type=open_id"
+	if userCardContent {
+		q += "&card_msg_content_type=user_card_content"
+	}
+	err := c.call(ctx, "read message", http.MethodGet, "/open-apis/im/v1/messages/"+url.PathEscape(messageID)+q, nil, &out)
 	return out.Items, err
 }
 

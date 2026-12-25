@@ -108,6 +108,7 @@ func applyWorkspaceConfig(c *config, raw json.RawMessage) {
 }
 
 func (c config) workspaceGrant(sender, chat string) (workspaceGrant, bool) {
+	c = c.resolve(sender, chat, false)
 	if !c.enabled || !c.workspaceEnabled || c.mode == modeOff ||
 		!c.senders[sender] || (len(c.chats) > 0 && !c.chats[chat]) || chat == "" {
 		return workspaceGrant{}, false
@@ -121,6 +122,9 @@ func (c config) workspaceGrant(sender, chat string) (workspaceGrant, bool) {
 			return workspaceGrant{}, false
 		}
 		found = grant
+		if mode := c.rules.people[sender].Mode; mode == modeConfirm || mode == modeShadow {
+			found.AutoSend = false
+		}
 	}
 	return found, found.Profile != ""
 }
@@ -190,7 +194,7 @@ func (s *Service) WorkspaceCall(ctx context.Context, h WorkspaceHost, req assist
 	case "check":
 		return out, nil
 	case "send", "auto_send":
-		cfg := parseConfig(h.ConfigRaw())
+		cfg := parseConfig(h.ConfigRaw()).resolve(string(req.SenderID), string(req.ChatID), false)
 		if cfg.mode != modeAuto && cfg.mode != modeConfirm {
 			return out, ErrWorkspaceUnavailable
 		}

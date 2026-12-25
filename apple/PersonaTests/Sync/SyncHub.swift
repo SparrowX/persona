@@ -161,6 +161,7 @@ final class SyncHub {
         case "/api/v1/machines": return Self.json(["machines": machinesFrame["machines"] ?? .array([])])
         case "/api/v1/interactions": return Self.json(["interactions": .array(interactions)])
         case base: return Self.json(["session": sessionJSON])
+        case base + "/info": return try? JSONEncoder().encode(sessionJSON) // a listed chat's row, asked for before the list (#41266)
         case base + "/items":
             if let after = req.query["after_seq"].flatMap(Int.init) {
                 let items = lines.filter { ($0["seq"]?.int ?? 0) > after }
@@ -182,6 +183,7 @@ final class SyncHub {
         if path.hasSuffix("/items") { return "/items" }
         if path.hasPrefix("/api/v1/ops/") { return "/ops" }
         if path == "/api/v1/interactions" { return "/interactions" }
+        if path.hasSuffix("/info") { return "/info" }
         if path.hasPrefix("/api/v1/sessions") { return "/sessions" }
         return path
     }

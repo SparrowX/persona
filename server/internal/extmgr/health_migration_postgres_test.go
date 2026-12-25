@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr/storage"
 	"github.com/nwverse/persona/server/internal/healthhost"
+	"github.com/nwverse/persona/server/internal/modapi"
 )
 
 const (
@@ -97,6 +100,15 @@ type e2eFixture struct {
 
 func newE2EFixture(t *testing.T) *e2eFixture {
 	t.Helper()
+	return newE2EFixtureWithRows(t, true)
+}
+
+func newE2EEmptyFixture(t *testing.T) *e2eFixture {
+	t.Helper()
+	return newE2EFixtureWithRows(t, false)
+}
+
+func newE2EFixtureWithRows(t *testing.T, insertRows bool) *e2eFixture {
 	database := storagePostgres(t)
 	ctx := t.Context()
 	resetHealthMigrationE2E(t, database)
@@ -133,7 +145,9 @@ func newE2EFixture(t *testing.T) *e2eFixture {
 	if err := database.EnableHealthAuthority(ctx); err != nil {
 		t.Fatal(err)
 	}
-	insertE2ELegacyRows(t, database)
+	if insertRows {
+		insertE2ELegacyRows(t, database)
+	}
 	f := &e2eFixture{t: t, ctx: ctx, database: database, target: target, grants: grants,
 		drain: &e2eDrain{}}
 	t.Cleanup(resetHealthMigrationE2EBestEffort(database))
@@ -163,6 +177,14 @@ func resetHealthMigrationE2E(t *testing.T, database *db.DB) {
 			`DELETE FROM health_authority`,
 			`INSERT INTO health_authority(singleton,state,epoch) VALUES(1,'LEGACY',1)`,
 			`ALTER TABLE health_authority ENABLE TRIGGER health_authority_row_guard`,
+			`TRUNCATE TABLE health_intake, health_strength_sets, health_strength_exercises, health_strength_workouts,
+				health_strength_drafts, health_tells, health_archive_samples, health_archive_batches,
+				health_archive_progress, health_archive_streams, health_archive_sources, health_archive_devices CASCADE`,
+			`DELETE FROM settings WHERE key='health.intake' OR key='health.items'
+				OR key='health.intake.water_reminder' OR key='health.intake.water_import' OR key='health.archive'
+				OR key='health.training_chat' OR key='health.main_chat'
+				OR key IN ('assistant.tasks', 'assistant.runs')
+				OR left(key,length('health.workout.receipt.'))='health.workout.receipt.'`,
 		}
 		for _, statement := range statements {
 			var args []any
@@ -456,8 +478,7 @@ func TestHealthMigrationRealPluginTaskOnlyWorkout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	process := f.startConverter()
-	service := f.service(&e2eConverter{process: process}, 0)
+	service := f.service(&rebuildingE2EConverter{f: f}, 0)
 	preflight := f.preflight(service)
 	migrationID, _ := healthhost.NewMigrationID()
 	if _, err := service.FreezeAndBegin(f.ctx, preflight, e2eConfirmation(preflight), migrationID); err != nil {
@@ -505,8 +526,7 @@ func TestHealthMigrationRealPluginTaskOnlyWorkout(t *testing.T) {
 
 func TestHealthMigrationRealPluginAbortAndMismatch(t *testing.T) {
 	f := newE2EFixture(t)
-	process := f.startConverter()
-	service := f.service(&e2eConverter{process: process}, 0)
+	service := f.service(&rebuildingE2EConverter{f: f}, 0)
 	report := f.preflight(service)
 	migrationID, _ := healthhost.NewMigrationID()
 	if _, err := service.FreezeAndBegin(f.ctx, report, e2eConfirmation(report), migrationID); err != nil {
@@ -581,8 +601,7 @@ func TestHealthMigrationRealPluginCrashResumeVerifyClaimAndSeq(t *testing.T) {
 		t.Fatalf("first bounded import = %v, want paused", err)
 	}
 	_ = process1.Close()
-	process2 := f.startConverter()
-	service2 := f.service(&e2eConverter{process: process2}, 0)
+	service2 := f.service(&rebuildingE2EConverter{f: f}, 0)
 	if err := service2.Import(f.ctx, migrationID); err != nil {
 		t.Fatalf("resume import with new process: %v", err)
 	}
@@ -668,5 +687,293 @@ func TestHealthMigrationRealPluginCrashResumeVerifyClaimAndSeq(t *testing.T) {
 	usage, err := f.database.ExtensionRecordUsage(f.ctx, e2eSpaceID)
 	if err != nil || usage.Rows == 0 {
 		t.Fatalf("usage = %+v, %v", usage, err)
+	}
+}
+
+type e2eEmptyConverter struct {
+	calls int
+}
+
+func (c *e2eEmptyConverter) ConvertHealthLegacy(context.Context, string, json.RawMessage) (healthhost.MigrationDomainResult, error) {
+	c.calls++
+	return healthhost.MigrationDomainResult{Version: healthhost.MigrationFormatVersion}, nil
+}
+
+func (c *e2eEmptyConverter) Close() error { return nil }
+
+func TestHealthMigrationEmptySourceClaimWithoutBackupOrFabricatedRows(t *testing.T) {
+	f := newE2EEmptyFixture(t)
+	converter := &e2eEmptyConverter{}
+	service := f.service(converter, 0)
+
+	report, err := service.Preflight(f.ctx, healthhost.MigrationPreflightInput{
+		Epoch:          1,
+		AvailableBytes: 1 << 40,
+	})
+	if err != nil || !report.OK || !report.EmptySource || report.SourceRows != 0 {
+		t.Fatalf("empty-source preflight: ok=%v empty=%v rows=%d failed=%v err=%v",
+			report.OK, report.EmptySource, report.SourceRows, report.FailedChecks, err)
+	}
+	if converter.calls != 0 {
+		t.Fatalf("converter called before freeze: %d", converter.calls)
+	}
+
+	migrationID, err := healthhost.NewMigrationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.FreezeAndBegin(f.ctx, report, e2eConfirmation(report), migrationID); err != nil {
+		t.Fatalf("empty freeze/begin: %v", err)
+	}
+	if err := service.Import(f.ctx, migrationID); err != nil {
+		t.Fatalf("empty import: %v", err)
+	}
+	readback, err := service.Verify(f.ctx, migrationID)
+	if err != nil {
+		t.Fatalf("empty verify: %v", err)
+	}
+	if readback.RecordCount != 0 || len(readback.Domains) == 0 {
+		t.Fatalf("empty readback = %+v", readback)
+	}
+	authority, err := service.Claim(f.ctx, migrationID, healthhost.MigrationVerificationDigest(readback))
+	if err != nil {
+		t.Fatalf("empty claim: %v", err)
+	}
+	if authority.State != db.HealthAuthorityClaimed || authority.Epoch != 3 {
+		t.Fatalf("authority = %+v", authority)
+	}
+	retryAuthority, err := service.Claim(f.ctx, migrationID, healthhost.MigrationVerificationDigest(readback))
+	if err != nil {
+		t.Fatalf("response-loss claim retry should be idempotent: %v", err)
+	}
+	if retryAuthority.Epoch != authority.Epoch {
+		t.Fatalf("claim retry switched authority again: epoch %d -> %d", authority.Epoch, retryAuthority.Epoch)
+	}
+	afterRetry, err := f.database.HealthAuthoritySnapshot(f.ctx)
+	if err != nil || afterRetry.Epoch != authority.Epoch {
+		t.Fatalf("authority changed after retried claim: %+v err=%v", afterRetry, err)
+	}
+
+	reopened, err := db.Open(f.ctx, os.Getenv("PERSONA_TEST_DATABASE_URL"), db.ManagerSet)
+	if err != nil {
+		t.Fatalf("reopen claimed authority: %v", err)
+	}
+	defer reopened.Close()
+	if err := reopened.CheckHealthAuthorityStartup(f.ctx); err != nil {
+		t.Fatalf("claimed authority failed startup reconciliation: %v", err)
+	}
+
+	var rows int64
+	if err := f.database.Transaction(f.ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(f.ctx,
+			`SELECT count(*) FROM extension_records WHERE space_id=$1`, e2eSpaceID).Scan(&rows)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("empty-space claim fabricated %d target records", rows)
+	}
+}
+
+func TestHealthMigrationPreflightRejectsInsufficientCapacity(t *testing.T) {
+	f := newE2EFixture(t)
+	service := f.service(&e2eEmptyConverter{}, 0)
+	report, err := service.Preflight(f.ctx, healthhost.MigrationPreflightInput{
+		Epoch:          1,
+		Backup:         healthhost.MigrationBackupEvidence{ID: "backup-e2e", Digest: "sha256:backup", Verified: true, Protected: true},
+		AvailableBytes: 1,
+	})
+	if err == nil {
+		t.Fatal("capacity check passed for one available byte")
+	}
+	if report.OK || !slices.Contains(report.FailedChecks, "capacity") {
+		t.Fatalf("report = %+v", report)
+	}
+}
+
+type postgresHealthClaimStore struct {
+	*db.DB
+	target db.HealthMigrationTarget
+}
+
+func (s *postgresHealthClaimStore) ExtensionStorageSpaceID(
+	context.Context, string, time.Time) (string, bool, error) {
+	return s.target.SpaceID, true, nil
+}
+
+func (s *postgresHealthClaimStore) ReadMigrationTarget(_ context.Context, _, _, _, _ string,
+	_ time.Time) (db.HealthMigrationTarget, error) {
+	return s.target, nil
+}
+
+type rebuildingE2EConverter struct {
+	f       *e2eFixture
+	mu      sync.Mutex
+	process *OfflineMigrationProcess
+}
+
+func (c *rebuildingE2EConverter) ConvertHealthLegacy(ctx context.Context, domain string,
+	input json.RawMessage) (healthhost.MigrationDomainResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.process == nil {
+		c.process = c.f.startConverter()
+	}
+	process := c.process
+	result, err := process.ConvertMigrationDomain(ctx, domain, input)
+	if err != nil {
+		_ = process.Close()
+		c.process = nil
+	}
+	return result, err
+}
+
+func (c *rebuildingE2EConverter) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.process == nil {
+		return nil
+	}
+	err := c.process.Close()
+	c.process = nil
+	return err
+}
+
+func newPostgresClaimRouteManager(t *testing.T, f *e2eFixture) (*Manager, string) {
+	t.Helper()
+	h, _, _, token := newHealthClaimRouteTest(t, modapi.ModuleOwnershipLegacy, func(record *extension.Record) {
+		record.StorageID = f.target.StorageKey
+		record.InstalledAt = f.target.InstalledAt
+		record.UpdatedAt = f.target.InstalledAt
+		record.PackageDigest = f.target.PackageDigest
+	})
+	h.opts.ManagerID = "health-m4-e2e-manager"
+	h.opts.ClaimedModule = healthhost.ClaimedModule(f.database)
+	h.opts.Store = f.database
+	h.store = &postgresHealthClaimStore{DB: f.database, target: f.target}
+	h.healthClaimFreeBytes = func() (int64, error) { return 1 << 40, nil }
+	return h, token
+}
+
+func TestHealthClaimAPIResumesInterruptedFrozenRun(t *testing.T) {
+	f := newE2EFixture(t)
+	process1 := f.startConverter()
+	first := f.service(&e2eConverter{process: process1}, 1)
+	report := f.preflight(first)
+	migrationID, err := healthhost.NewMigrationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.FreezeAndBegin(f.ctx, report, e2eConfirmation(report), migrationID); err != nil {
+		t.Fatalf("freeze/begin: %v", err)
+	}
+	if err := first.Import(f.ctx, migrationID); !errors.Is(err, healthhost.ErrMigrationPaused) {
+		t.Fatalf("interrupted import = %v, want paused", err)
+	}
+	_ = process1.Close()
+
+	h, token := newPostgresClaimRouteManager(t, f)
+	h.opts.ClaimMigration = f.service(&rebuildingE2EConverter{f: f}, 0)
+	handler := h.routes()
+	path := healthClaimPath(healthhost.ProviderID, "/resume")
+
+	code, out := call(t, handler, http.MethodPost, path, token,
+		fmt.Sprintf(`{"migration_id":%q}`, migrationID))
+	if code != http.StatusOK || out["ok"] != true {
+		t.Fatalf("resume code=%d body=%v", code, out)
+	}
+	claim, ok := out["claim"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing claim body: %v", out)
+	}
+	if claim["state"] != db.HealthAuthorityClaimed || claim["claim_available"] != false {
+		t.Fatalf("resume claim state/availability = %v", claim)
+	}
+	run, ok := claim["run"].(map[string]any)
+	if !ok || run["phase"] != db.HealthMigrationClaimed || run["migration_id"] != migrationID {
+		t.Fatalf("latest run = %v", claim["run"])
+	}
+	authority, err := f.database.HealthAuthoritySnapshot(f.ctx)
+	if err != nil || authority.State != db.HealthAuthorityClaimed || authority.Epoch != 3 {
+		t.Fatalf("authority after API resume = %+v err=%v", authority, err)
+	}
+	if f.drain.started != 1 {
+		t.Fatalf("claimed runtime starts = %d, want 1", f.drain.started)
+	}
+}
+
+func TestHealthClaimAPIResumesRunWhenSnapshotMissing(t *testing.T) {
+	f := newE2EFixture(t)
+	if _, _, err := f.database.FreezeHealthMigration(f.ctx, 1, f.target); err != nil {
+		t.Fatalf("freeze before begin: %v", err)
+	}
+	source, err := f.database.SnapshotHealthLegacySource(f.ctx, 2, db.HealthLegacyWaterState{})
+	if err != nil {
+		t.Fatalf("snapshot frozen source: %v", err)
+	}
+	migrationID, err := healthhost.NewMigrationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := f.database.BeginHealthMigration(f.ctx, db.HealthMigrationBegin{
+		MigrationID: migrationID, ManagerID: "health-m4-e2e-manager", Epoch: 2, Target: f.target,
+		ApprovedCollections: append([]string(nil), healthMigrationAllCollections...),
+		ConfirmationDigest:  [32]byte{1}, PreflightDigest: [32]byte{2}, SourceDigest: source.Digest,
+		BackupID: "backup-e2e", BackupDigest: "sha256:backup",
+	})
+	if err != nil {
+		t.Fatalf("begin without snapshot: %v", err)
+	}
+	if run.HasSnapshot() {
+		t.Fatal("test setup must leave the run without a snapshot")
+	}
+
+	h, token := newPostgresClaimRouteManager(t, f)
+	h.opts.ClaimMigration = f.service(&rebuildingE2EConverter{f: f}, 0)
+	handler := h.routes()
+	path := healthClaimPath(healthhost.ProviderID, "/resume")
+
+	code, out := call(t, handler, http.MethodPost, path, token,
+		fmt.Sprintf(`{"migration_id":%q}`, migrationID))
+	if code != http.StatusOK || out["ok"] != true {
+		t.Fatalf("resume missing snapshot code=%d body=%v", code, out)
+	}
+	repaired, err := f.database.HealthMigrationRun(f.ctx, migrationID)
+	if err != nil {
+		t.Fatalf("read repaired run: %v", err)
+	}
+	if !repaired.HasSnapshot() || repaired.SnapshotDigest != source.Digest {
+		t.Fatalf("snapshot was not repaired from bound source: %+v", repaired)
+	}
+	if repaired.Phase != db.HealthMigrationClaimed {
+		t.Fatalf("repaired run phase = %s, want CLAIMED", repaired.Phase)
+	}
+	authority, err := f.database.HealthAuthoritySnapshot(f.ctx)
+	if err != nil || authority.State != db.HealthAuthorityClaimed || authority.Epoch != 3 {
+		t.Fatalf("authority after repaired resume = %+v err=%v", authority, err)
+	}
+}
+
+func TestHealthClaimAPIAbortsFrozenAuthorityWithoutRun(t *testing.T) {
+	f := newE2EFixture(t)
+	if _, _, err := f.database.FreezeHealthMigration(f.ctx, 1, f.target); err != nil {
+		t.Fatalf("freeze without begin: %v", err)
+	}
+
+	h, token := newPostgresClaimRouteManager(t, f)
+	h.opts.ClaimMigration = f.service(&rebuildingE2EConverter{f: f}, 0)
+	handler := h.routes()
+	path := healthClaimPath(healthhost.ProviderID, "/abort")
+
+	code, out := call(t, handler, http.MethodPost, path, token, `{}`)
+	if code != http.StatusOK || out["ok"] != true {
+		t.Fatalf("authority-only abort code=%d body=%v", code, out)
+	}
+	authority, err := f.database.HealthAuthoritySnapshot(f.ctx)
+	if err != nil || authority.State != db.HealthAuthorityLegacy || authority.Epoch != 3 {
+		t.Fatalf("authority after rollback = %+v err=%v", authority, err)
+	}
+	if f.drain.resumed != 1 {
+		t.Fatalf("legacy resume calls = %d, want 1", f.drain.resumed)
 	}
 }

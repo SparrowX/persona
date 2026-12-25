@@ -168,21 +168,22 @@ func TestStrengthWorkoutTaskAssemblesAtExecutionAndFallsBack(t *testing.T) {
 	if fallback.Prompt != stored {
 		t.Fatal("assembly failure lost fallback")
 	}
-	// Run the actual scheduler with the fault, then with the module absent.
-	for _, absent := range []bool{false, true} {
-		if absent {
-			s.healthMod = nil
-		}
-		task.ID = "fallback-" + randomHex(4)
-		setTasks(s, task)
-		if _, err := s.schedule().RunTask(task, time.Now(), time.Now(), true, true); err != nil {
-			t.Fatal(err)
-		}
-		text, _ = f.lastSend(t)["text"].(string)
-		if !strings.Contains(text, stored) || strings.Contains(text, `"weight":47.5`) {
-			t.Fatal("scheduler did not use stored fallback", text)
-		}
+	// A failed assembly can use the stored report only while Health is enabled.
+	task.ID = "fallback-" + randomHex(4)
+	setTasks(s, task)
+	if _, err := s.schedule().RunTask(task, time.Now(), time.Now(), true, true); err != nil {
+		t.Fatal(err)
 	}
+	text, _ = f.lastSend(t)["text"].(string)
+	if !strings.Contains(text, stored) || strings.Contains(text, `"weight":47.5`) {
+		t.Fatal("scheduler did not use stored fallback", text)
+	}
+
+	s.healthMod = nil
+	task.ID = "disabled-" + randomHex(4)
+	setTasks(s, task)
+	checkDisabledWorkout(t, s, f, task, true)
+
 	running := sampleWorkout()
 	raw, _ := json.Marshal(running)
 	plain := schedule.Task{Space: SpaceHealth, WorkoutID: running.ID, Prompt: string(raw)}
@@ -204,12 +205,19 @@ func TestStrengthWorkoutAbsentModuleKeepsStoredReport(t *testing.T) {
 	if !ok {
 		t.Fatal("missing legacy task")
 	}
-	stored := task.Prompt
-	if _, err := s.schedule().RunTask(task, time.Now(), time.Now(), true, false); err != nil {
-		t.Fatal(err)
+	checkDisabledWorkout(t, s, f, task, false)
+}
+
+func checkDisabledWorkout(t *testing.T, s *Service, f *fakeHub, task schedule.Task, retried bool) {
+	t.Helper()
+	before := f.sent()
+	if _, err := s.schedule().RunTask(task, time.Now(), time.Now(), true, retried); err == nil || err.Error() != "task space module is disabled" {
+		t.Fatalf("running a workout with Health disabled returned %v, want a disabled task space error", err)
 	}
-	text, _ := f.lastSend(t)["text"].(string)
-	if !strings.Contains(text, stored) || strings.Contains(text, "Sets with previous session") {
-		t.Fatal("absent module changed report", text)
+	if f.sent() != before {
+		t.Error("sent a workout report while Health was disabled")
+	}
+	if kept, ok := taskByID(s, task.ID); !ok || kept.Prompt != task.Prompt {
+		t.Error("disabling Health lost or changed the stored workout report")
 	}
 }

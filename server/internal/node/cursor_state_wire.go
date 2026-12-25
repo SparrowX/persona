@@ -28,7 +28,7 @@ type cursorACPBridgeState struct {
 	done        chan struct{}
 	instance    string
 	defaultMode string
-	active      *cursor.ECursorACPBridge
+	active      *cursor.ACPBridge
 }
 
 type cursorWatchHandle struct {

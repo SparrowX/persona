@@ -17,6 +17,8 @@ import (
 	_ "time/tzdata" // the markets' time zones on a hub machine without a zoneinfo database
 
 	"golang.org/x/text/encoding/simplifiedchinese"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // The Tencent sources: A-shares (cn), Hong Kong (hk) and US (us) stocks, ETFs and indices, from the endpoints
@@ -63,7 +65,7 @@ type tencent struct {
 }
 
 func newTencent(base tencentHosts) *tencent {
-	return &tencent{base: base, http: &http.Client{Timeout: 15 * time.Second}, cache: map[string]cached{},
+	return &tencent{base: base, http: ext.NewSafeHTTPClient(15 * time.Second), cache: map[string]cached{},
 		usCode: map[string]string{}}
 }
 

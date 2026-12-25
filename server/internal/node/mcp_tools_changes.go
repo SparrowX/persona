@@ -2,15 +2,9 @@ package node
 
 import (
 	"context"
-	"encoding/json"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/node/localext"
 )
-
-func mcpToolsParams(input json.RawMessage, session string, assistant, guest bool) assistantwire.MCPToolsQuery {
-	return localext.Query(input, session, assistant, guest)
-}
 
 // Read the launch snapshot under the same lock as runner handover.
 func (p *assistantProc) startupCatalog() string {
@@ -31,4 +25,8 @@ func (n *Node) launchCatalog(ctx context.Context, id, cwd, set string, guest, cl
 			n.prewarmMCPDiscovery(id, true, localext.ClaudePrewarmQuery(id, cwd, set))
 		}
 	})
+}
+
+func (n *Node) keepUnpersistedTraexCatalog(p *assistantProc, id string) bool {
+	return p != nil && localext.PreserveUnpersistedTraex(p.agent, p.alive(), n.traexPath(id) != "")
 }

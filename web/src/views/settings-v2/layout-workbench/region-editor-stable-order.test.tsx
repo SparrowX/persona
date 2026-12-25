@@ -474,7 +474,7 @@ describe("Workbench anti-jump stable list, popover, floatbar & filter retention 
     expect(rowIds(host)).toEqual(initialOrder);
   });
 
-  it("keeps slot-bearing composer actions row order completely stable across in-composer / bottom-bar / more / hidden transitions", () => {
+  it("groups slot-bearing composer actions by real UI slot aligned 1:1 with resolveComposerLayout across destination transitions and retains rows in Hidden filter (#41611)", () => {
     const regionDef = WORKBENCH_REGIONS.find((r) => r.id === COMPOSER_ACTIONS_REGION)!;
 
     function Harness() {
@@ -509,40 +509,48 @@ describe("Workbench anti-jump stable list, popover, floatbar & filter retention 
       root.render(<Harness />);
     });
 
-    assertSingleFlatList(host);
-    const initialOrder = rowIds(host);
-    expect(initialOrder).toContain("core/composer.model");
-    expect(initialOrder).toContain("core/composer.context-meter");
-    expect(initialOrder).toContain("core/composer.status-workspace");
+    const groupRowIds = (groupId: string) =>
+      [...host.querySelectorAll<HTMLElement>(`[data-composer-slot-group="${groupId}"] [data-deck-row]`)].map(
+        (el) => el.getAttribute("data-deck-row") ?? "",
+      );
 
-    const clickDest = (id: string, dest: ComposerDestination) => {
-      const btn = host.querySelector<HTMLButtonElement>(`[data-dest-btn="${id}:${dest}"]`);
-      expect(btn).not.toBeNull();
+    expect(host.querySelector('[data-testid="uil-composer-slot-groups"]')).not.toBeNull();
+    expect(groupRowIds("in-composer-left")).toEqual(["core/composer.open-attachments", "core/composer.permission-mode"]);
+    expect(groupRowIds("in-composer-right")).toEqual([
+      "core/composer.model",
+      "module/voice/call",
+      "module/voice/dictation",
+      "protected/composer.send",
+    ]);
+    expect(groupRowIds("bottom-bar")).toContain("core/composer.context-meter");
+    expect(groupRowIds("bottom-bar")).toContain("core/composer.status-source");
+    expect(groupRowIds("hidden")).toContain("core/composer.status-workspace");
+
+    const chooseDest = (id: string, dest: ComposerDestination) => {
+      const select = host.querySelector<HTMLSelectElement>(`[data-dest-select="${id}"]`);
+      expect(select).not.toBeNull();
       act(() => {
-        btn!.click();
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, dest);
+        select!.dispatchEvent(new Event("change", { bubbles: true }));
       });
-      expect(host.querySelector<HTMLButtonElement>(`[data-dest-btn="${id}:${dest}"]`)?.getAttribute("aria-pressed")).toBe("true");
+      expect(host.querySelector<HTMLSelectElement>(`[data-dest-select="${id}"]`)?.value).toBe(dest);
     };
 
-    clickDest("core/composer.model", "bottom-bar");
-    assertSingleFlatList(host);
-    expect(rowIds(host)).toEqual(initialOrder);
+    chooseDest("core/composer.model", "bottom-bar");
+    expect(groupRowIds("bottom-bar")).toContain("core/composer.model");
+    expect(groupRowIds("in-composer-right")).not.toContain("core/composer.model");
 
-    clickDest("core/composer.model", "more");
-    assertSingleFlatList(host);
-    expect(rowIds(host)).toEqual(initialOrder);
+    chooseDest("core/composer.model", "more");
+    expect(groupRowIds("more")).toContain("core/composer.model");
 
-    clickDest("core/composer.model", "hidden");
-    assertSingleFlatList(host);
-    expect(rowIds(host)).toEqual(initialOrder);
+    chooseDest("core/composer.model", "hidden");
+    expect(groupRowIds("hidden")).toContain("core/composer.model");
 
-    clickDest("core/composer.context-meter", "in-composer");
-    assertSingleFlatList(host);
-    expect(rowIds(host)).toEqual(initialOrder);
+    chooseDest("core/composer.context-meter", "in-composer");
+    expect(groupRowIds("in-composer-right")).toContain("core/composer.context-meter");
 
-    clickDest("core/composer.status-workspace", "in-composer");
-    assertSingleFlatList(host);
-    expect(rowIds(host)).toEqual(initialOrder);
+    chooseDest("core/composer.status-workspace", "in-composer");
+    expect(groupRowIds("in-composer-right")).toContain("core/composer.status-workspace");
 
     // Filter to "Hidden (N)" -> core/composer.model is hidden (status-workspace was restored to in-composer).
     const hiddenTab = host.querySelector<HTMLButtonElement>('[data-deck-filter="hidden"]');
@@ -550,12 +558,13 @@ describe("Workbench anti-jump stable list, popover, floatbar & filter retention 
     act(() => {
       hiddenTab!.click();
     });
-    assertSingleFlatList(host);
     const hiddenRows = rowIds(host);
     expect(hiddenRows).toContain("core/composer.model");
     expect(hiddenRows).not.toContain("core/composer.status-workspace");
-    const hiddenIndexes = hiddenRows.map((id) => initialOrder.indexOf(id));
-    expect(hiddenIndexes).toEqual([...hiddenIndexes].sort((a, b) => a - b));
+
+    // Restoring core/composer.model while Hidden filter is active retains the row in place until filter changes.
+    chooseDest("core/composer.model", "in-composer");
+    expect(rowIds(host)).toContain("core/composer.model");
   });
 
   it("keeps PrivateSavedPromptsEditor row order completely stable when toggling pinned / more / hidden and retains edited rows during Hidden filter", () => {

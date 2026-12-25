@@ -7,9 +7,9 @@ import (
 	"sync"
 )
 
-// SeenFile is the state-directory file holding when the node found someone
+// seenFile is the state-directory file holding when the node found someone
 // attending a desktop session (ms, by transcript), kept across restarts.
-const SeenFile = "desktop-seen.json"
+const seenFile = "desktop-seen.json"
 
 // SeenStore remembers the last time a desktop session was found attended. It
 // is a process-local, file-backed monotonic book: a note only retains a session
@@ -29,7 +29,7 @@ func (s *SeenStore) load(dir string) {
 	if dir == "" {
 		return
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, SeenFile)); err == nil {
+	if b, err := os.ReadFile(filepath.Join(dir, seenFile)); err == nil {
 		_ = json.Unmarshal(b, &s.seenAt)
 	}
 }
@@ -59,9 +59,9 @@ func (s *SeenStore) Note(dir, id string, at int64, x ClaudeDesktopIndex) {
 		return
 	}
 	b, _ := json.Marshal(s.seenAt)
-	tmp := filepath.Join(dir, "."+SeenFile+".tmp")
+	tmp := filepath.Join(dir, "."+seenFile+".tmp")
 	if os.WriteFile(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, filepath.Join(dir, SeenFile))
+		_ = os.Rename(tmp, filepath.Join(dir, seenFile))
 	}
 }
 

@@ -11,16 +11,13 @@ import (
 
 const supervisionFinishBareTool = "supervision_finish"
 
-// isSilentFinishTailNoise reports trailing empty-reply, generation-error, or
-// short-circuit cancel/interrupt errors that runtimes such as Antigravity/Gemini
-// emit after a supervision_finish(visibility="silent") tool receipt has already
-// settled the round.
+// isSilentFinishTailNoise reports only the known Gemini trailing empty-reply
+// / generation-error shapes that a completed silent supervision_finish round can
+// emit. Cancels, interruptions and disconnects are deliberately excluded: they stay
+// visible so a real user stop or connection failure is never folded away.
 func isSilentFinishTailNoise(text string) bool {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
-		return true
-	}
-	if promptnotice.InterruptedText(trimmed) {
 		return true
 	}
 	lower := strings.ToLower(trimmed)
@@ -57,7 +54,10 @@ func silentFinishDisposition(toolName string, toolArgs json.RawMessage, output s
 	if receipt.Visibility == "user" {
 		return "user"
 	}
-	if receipt.Visibility == "silent" && !receipt.Noop && !receipt.Downgraded {
+	if receipt.Visibility == "silent" {
+		if receipt.Noop || receipt.Downgraded {
+			return "invalid"
+		}
 		return "silent"
 	}
 	return ""
@@ -70,22 +70,39 @@ type pendingSilentTool struct {
 }
 
 // silentFinishTracker tracks whether the current turn has already completed a
-// non-promoted supervision_finish(visibility="silent") tool call so trailing
-// empty-reply / generation-error / short-circuit noise is folded cleanly.
+// non-promoted, non-invalid supervision_finish(visibility="silent") tool call so
+// trailing empty-reply / generation-error noise is folded cleanly. Any tool error
+// or a user interjection (including a mid-turn steer) blocks suppression for the
+// rest of the turn.
 type silentFinishTracker struct {
-	silent   bool
-	promoted bool
-	pending  []pendingSilentTool
+	silent      bool
+	promoted    bool
+	toolError   bool
+	invalid     bool
+	interjected bool
+	pending     []pendingSilentTool
 }
 
 func (t *silentFinishTracker) reset() {
 	t.silent = false
 	t.promoted = false
+	t.toolError = false
+	t.invalid = false
+	t.interjected = false
 	t.pending = t.pending[:0]
 }
 
 func (t *silentFinishTracker) clearPending() {
 	t.pending = t.pending[:0]
+}
+
+// noteSteeredInput records a user interjection delivered into the live turn. It
+// invalidates any earlier silent receipt: errors after the interjection belong to
+// the user's new request and must stay visible.
+func (t *silentFinishTracker) noteSteeredInput() {
+	t.interjected = true
+	t.silent = false
+	t.clearPending()
 }
 
 func (t *silentFinishTracker) observePlanner(step AgyStep) {
@@ -132,23 +149,26 @@ func (t *silentFinishTracker) observeGeneric(step AgyStep) {
 	call := t.pending[match]
 	t.pending = append(t.pending[:match], t.pending[match+1:]...)
 	isErr := step.error != "" || stepStatus(step.status) == "ERROR"
+	if isErr {
+		t.toolError = true
+	}
 	switch silentFinishDisposition(call.name, call.args, step.content, isErr) {
 	case "user":
 		t.promoted = true
 		t.silent = false
+	case "invalid":
+		t.invalid = true
+		t.silent = false
 	case "silent":
-		if !t.promoted {
+		if !t.promoted && !t.interjected && !t.invalid {
 			t.silent = true
 		}
 	}
 }
 
 func (t *silentFinishTracker) suppressFailure(kind, text string) bool {
-	if !t.silent || t.promoted {
+	if kind != promptnotice.FailureError || !t.silent || t.promoted || t.toolError || t.invalid || t.interjected {
 		return false
-	}
-	if kind == promptnotice.FailureCancelled || kind == promptnotice.FailureInterrupted {
-		return true
 	}
 	return isSilentFinishTailNoise(text)
 }

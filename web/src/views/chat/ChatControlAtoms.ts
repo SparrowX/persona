@@ -6,6 +6,13 @@ export const REPLY_BAR_BUTTON = "flex size-6 shrink-0 items-center justify-cente
 
 export const COMPOSER_ROUND_CLASS = "button-press touch-hit flex size-7 shrink-0 items-center justify-center rounded-full bg-ink text-surface enabled:hover:opacity-90 enabled:active:scale-[0.94] disabled:opacity-40";
 
+/** A toolbar chip with only its icon left is as wide as it is tall, so its round ends make a circle. The others say the
+ *  same for the composer width at which the chip loses its words. */
+export const ICON_CHIP = "aspect-square shrink-0 justify-center px-0!";
+export const ICON_CHIP_600 = "@max-[600px]/composer:aspect-square @max-[600px]/composer:shrink-0 @max-[600px]/composer:justify-center @max-[600px]/composer:px-0";
+export const ICON_CHIP_MD = "@max-md/composer:aspect-square @max-md/composer:justify-center @max-md/composer:px-0";
+export const ICON_CHIP_420 = "@max-[420px]/composer:aspect-square @max-[420px]/composer:justify-center @max-[420px]/composer:px-0";
+
 export const COMPOSER_SAVED_PROMPT_CHIP_CLASS = "inline-flex h-6 max-w-44 shrink-0 items-center gap-1 rounded-full border border-line bg-inset/80 px-2.5 text-xs font-medium whitespace-nowrap text-ink-2 transition-colors duration-150 hover:border-line-strong hover:bg-hover hover:text-ink active:scale-[0.98] disabled:opacity-50";
 
 export const AGENT_STATUS_ITEM_CLASS = "flex min-w-0 items-center gap-1 whitespace-nowrap text-submeta text-ink-3";

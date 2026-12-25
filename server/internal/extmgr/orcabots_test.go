@@ -75,7 +75,7 @@ func (p *orcaBotsPeer) set(fn func(p *orcaBotsPeer)) {
 func helperRoster() proto.OrcaBotRoster {
 	return proto.OrcaBotRoster{Running: true, Bots: []proto.OrcaBot{{BotID: "bot-1", Name: "Helper", Agent: "claude",
 		Specialty: "Tidies the workspace.", HomeSessionID: "chat-home", HomeTitle: "Home", LastActiveMs: 1795756238978,
-		NeedsYou: 1, Open: 1}}}
+		Folder: "/home/example/.orca/bots/helper", NeedsYou: 1, Open: 1}}}
 }
 
 // orcaBotsManager is a manager with one computer (machine-b) whose node announces the Orca bot calls.

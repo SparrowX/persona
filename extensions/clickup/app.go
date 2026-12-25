@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 const connectorID = "clickup"
@@ -22,6 +23,7 @@ type app struct {
 	receipts *writeStore
 	lastOK   time.Time
 	lastErr  error
+	timezone string // the user's time zone at start, for tool output when the hub cannot be asked
 }
 
 type hubNotifier interface{ Invalidate(string) error }
@@ -39,7 +41,30 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.client, a.hub, a.receipts = newClient("https://api.clickup.com/api/v2", in.Secrets["api_token"]), hub, store
+	a.timezone = in.Hub.Timezone
 	return nil, nil
+}
+
+// zoneSource is the hub call that names the user's current time zone (hub.context).
+type zoneSource interface {
+	RuntimeInfo(context.Context) (wire.HubInfo, error)
+}
+
+// zone is the user's time zone for one tool call: the hub's current one, so a change made after this program started
+// is picked up, or the one given at start when the hub cannot be asked.
+func (a *app) zone(ctx context.Context) string {
+	a.mu.RLock()
+	hub, zone := a.hub, a.timezone
+	a.mu.RUnlock()
+	if h, ok := hub.(*ext.Hub); ok && h == nil {
+		return zone
+	}
+	if src, ok := hub.(zoneSource); ok {
+		if info, err := src.RuntimeInfo(ctx); err == nil {
+			return info.Timezone
+		}
+	}
+	return zone
 }
 
 func (a *app) record(err error) {

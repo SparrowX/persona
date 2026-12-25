@@ -36,39 +36,46 @@ type VisualizationRef struct {
 // text and returns the remaining prose plus the references in order. Malformed markers or fenced examples are
 // kept verbatim in the prose.
 func SplitVisualizations(text string) (string, []VisualizationRef) {
-	return splitVisualizations(text)
+	return splitVisualizations(text, false)
 }
 
 // splitVisualizations removes the well-formed visualize markers from text and returns the prose that remains plus
-// the references in order. A malformed marker (bad JSON, a missing or relative path, an unknown mode) is kept in the
-// text verbatim, so nothing the model wrote is silently dropped.
-func splitVisualizations(text string) (string, []VisualizationRef) {
-	hasCodex := strings.ContainsRune(text, vizStart)
-	hasDirective := strings.Contains(text, personaVisualPrefix)
-	if !hasCodex && !hasDirective {
-		return text, nil
-	}
-	var refs []VisualizationRef
-	cur := text
-	if hasCodex {
-		cur, refs = splitCodexVisualizations(cur)
-	}
-	if hasDirective {
-		var dirRefs []VisualizationRef
-		cur, dirRefs = splitPersonaVisualDirectives(cur)
-		if len(dirRefs) > 0 {
-			refs = append(refs, dirRefs...)
+// the references in order; orca takes Orca's directive too (orca_visual.go). A malformed marker (bad JSON, a missing or
+// relative path, an unknown mode) is kept in the text verbatim, so nothing the model wrote is silently dropped.
+func splitVisualizations(text string, orca bool) (string, []VisualizationRef) {
+	clean, refs := text, []VisualizationRef(nil)
+	if strings.ContainsRune(text, vizStart) {
+		if cur, found := splitCodexVisualizations(text); len(found) > 0 {
+			clean, refs = strings.TrimSpace(cur), found
+			// A marker sits on its own line; removing it leaves blank lines behind. Collapse runs of them, never paragraphs.
+			for strings.Contains(clean, "\n\n\n") {
+				clean = strings.ReplaceAll(clean, "\n\n\n", "\n\n")
+			}
 		}
 	}
-	if len(refs) == 0 {
-		return text, nil
-	}
-	clean := strings.TrimSpace(cur)
-	// A marker sits on its own line; removing it leaves blank lines behind. Collapse runs of them, never paragraphs.
-	for strings.Contains(clean, "\n\n\n") {
-		clean = strings.ReplaceAll(clean, "\n\n\n", "\n\n")
+	if strings.Contains(clean, personaVisualPrefix) || orca && strings.Contains(clean, orcaVisualPrefix) {
+		if cur, found := splitVisualDirectives(clean, true, orca); len(found) > 0 {
+			clean, refs = cur, append(refs, found...)
+		}
 	}
 	return clean, refs
+}
+
+// name is what a reader of plain words is told of the page: its title, else its file.
+func (r VisualizationRef) name() string {
+	if r.Title != "" {
+		return r.Title
+	}
+	return r.Path[strings.LastIndexAny(r.Path, `/\`)+1:]
+}
+
+// visualizationNames is what previews and notifications quote of a reply that is pages alone.
+func visualizationNames(refs []VisualizationRef) string {
+	names := make([]string, len(refs))
+	for i, ref := range refs {
+		names[i] = ref.name()
+	}
+	return strings.Join(names, ", ")
 }
 
 func splitCodexVisualizations(text string) (string, []VisualizationRef) {
@@ -120,17 +127,26 @@ func splitCodexVisualizations(text string) (string, []VisualizationRef) {
 	return b.String(), refs
 }
 
-// splitPersonaVisualDirectives extracts standalone `::persona-visual{file="..." title="..." mode="wide"}` lines
-// outside Markdown fenced code blocks. Malformed directives and fenced code examples stay verbatim.
-func splitPersonaVisualDirectives(text string) (string, []VisualizationRef) {
+// splitVisualDirectives takes the standalone directive lines out of text, outside Markdown fenced code blocks: with
+// persona `::persona-visual{file="..." title="..." mode="wide"}`, with orca Orca's (orcaVisualOf). A line goes with the
+// blank line it leaves behind. Malformed directives and fenced code examples stay verbatim.
+func splitVisualDirectives(text string, persona, orca bool) (string, []VisualizationRef) {
 	lines := strings.Split(text, "\n")
 	var (
-		out       []string
-		refs      []VisualizationRef
-		fenceChar byte
-		fenceLen  int
+		out        []string
+		refs       []VisualizationRef
+		fenceChar  byte
+		fenceLen   int
+		orcaVisual int
+		gap        bool // a directive just went from between two blank lines: the second goes too
 	)
+	blank := func(line string) bool { return strings.TrimSpace(line) == "" }
 	for _, line := range lines {
+		if gap && blank(line) {
+			gap = false
+			continue
+		}
+		gap = false
 		cleanLine := strings.TrimSuffix(line, "\r")
 		if ch, n := markdownFenceMarker(cleanLine); n >= 3 {
 			if fenceLen == 0 {
@@ -142,13 +158,19 @@ func splitPersonaVisualDirectives(text string) (string, []VisualizationRef) {
 			continue
 		}
 		if fenceLen == 0 {
-			trimmed := strings.TrimSpace(cleanLine)
-			if strings.HasPrefix(trimmed, personaVisualPrefix) && strings.HasSuffix(trimmed, "}") {
-				inner := trimmed[len(personaVisualPrefix) : len(trimmed)-1]
-				if ref, ok := parsePersonaVisualDirective(inner); ok {
-					refs = append(refs, ref)
-					continue
+			var ref VisualizationRef
+			ok := false
+			if persona {
+				ref, ok = personaVisualOf(cleanLine)
+			}
+			if !ok && orca && orcaVisual < orcaVisualsMost {
+				if ref, ok = orcaVisualOf(cleanLine); ok {
+					orcaVisual++
 				}
+			}
+			if ok {
+				refs, gap = append(refs, ref), len(out) == 0 || blank(out[len(out)-1])
+				continue
 			}
 		}
 		out = append(out, line)
@@ -156,7 +178,19 @@ func splitPersonaVisualDirectives(text string) (string, []VisualizationRef) {
 	if len(refs) == 0 {
 		return text, nil
 	}
-	return strings.Join(out, "\n"), refs
+	for len(out) > 0 && blank(out[0]) {
+		out = out[1:]
+	}
+	return strings.TrimRight(strings.Join(out, "\n"), " \t\r\n"), refs
+}
+
+// personaVisualOf is the page a `::persona-visual{...}` line names.
+func personaVisualOf(line string) (VisualizationRef, bool) {
+	inner, ok := strings.CutPrefix(strings.TrimSpace(line), personaVisualPrefix)
+	if !ok || !strings.HasSuffix(inner, "}") {
+		return VisualizationRef{}, false
+	}
+	return parsePersonaVisualDirective(inner[:len(inner)-1])
 }
 
 func markdownFenceMarker(line string) (byte, int) {

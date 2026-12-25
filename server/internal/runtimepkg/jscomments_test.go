@@ -4,7 +4,13 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/tdewolff/parse/v2"
+	"github.com/tdewolff/parse/v2/js"
+	"pgregory.net/rapid"
 )
 
 func TestStripJSComments(t *testing.T) {
@@ -119,21 +125,210 @@ func TestRuntimePackagesStripCleanly(t *testing.T) {
 
 func TestPackedRuntimeIndentation(t *testing.T) {
 	src := []byte("#!/usr/bin/env node\n/*! keep */\n  const value = `a\n  b`\n\tread(value) // drop\n")
-	want := "#!/usr/bin/env node\n/*! keep */\nconst value = `a\n  b`\nread(value)\n"
+	want := "#!/usr/bin/env node\n/*! keep */\nconst value=`a\n  b`\nread(value)\n"
 	for _, rel := range []string{
 		"antigravity/lib/runtime.js", "antigravity/lib/map.js", "antigravity/mcp-proxy.mjs",
 		"opencode/lib/companion.js", "paseo/lib/bridge.js", "pi/lib/pi.js", "kiro/lib/runtime.js",
 		"runtime-sdk/lib/runtime.js", "runtime-sdk/lib/shell-gates.js", "runtime-sdk/lib/package.js", "runtime-sdk/lib/queue-journal.js",
+		"runtime-sdk/lib/other.js", "dsh/lib/other.js",
 	} {
 		if got := packedJS(rel, src); string(got) != want {
 			t.Fatalf("packed %s = %q, want %q", rel, got, want)
 		}
 	}
-	for _, rel := range []string{"antigravity/lib/other.js", "antigravity/other.mjs", "runtime-sdk/lib/other.js", "other/lib/runtime.js", "pi/index.js", "opencode/companion.mjs", "kiro/lib/not-js.mjs"} {
+	for _, rel := range []string{"antigravity/lib/other.js", "antigravity/other.mjs", "runtime-sdk/index.js", "other/lib/runtime.js", "pi/index.js", "opencode/companion.mjs", "kiro/lib/not-js.mjs"} {
 		if got := packedJS(rel, src); !bytes.Contains(got, []byte("\n  const value")) {
 			t.Fatalf("another script %s lost its indentation: %q", rel, got)
 		}
 	}
+}
+
+func TestPackedRuntimeSpacing(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		{"operators and blocks", "if (a && b !== 1) { c = d ? e : f } else { g += 2 }\n", "if(a&&b!==1){c=d?e:f}else{g+=2}\n"},
+		{"words stay apart", "export async function f() { return await new X(typeof a) }\n", "export async function f(){return await new X(typeof a)}\n"},
+		{"strings and templates need no space", "f = 'a' in b ? typeof 'c' : `d ${ e } f` in g\n", "f='a'in b?typeof'c':`d ${e} f`in g\n"},
+		{"text in literals stays", "f('a  =  b', `c  +  ${d + 1}  e`)\n", "f('a  =  b',`c  +  ${d+1}  e`)\n"},
+		{"signs that would join", "x = a + +b - -c + ++d - --e\n", "x=a+ +b- -c+ ++d- --e\n"},
+		{"a regular expression's flags", "x = /a/ in b\ny = /a/g in b\n", "x= /a/ in b\ny= /a/g in b\n"},
+		{"division by a regular expression", "x = a / /b/.c\n", "x=a/ /b/.c\n"},
+		{"comment look-alikes", "x = a < ! --b\ny = a-- > b\n", "x=a< ! --b\ny=a-- >b\n"},
+		{"a number before a dot", "x = 1 .toFixed()\ny = a ? .5 : b\n", "x=1 .toFixed()\ny=a? .5:b\n"},
+		{"private names", "class A { static #a = 1; b(c) { return #a in c } }\n", "class A{static #a=1;b(c){return #a in c}}\n"},
+		{"a name that ends in an escape", "let \\u{61} = \\u{62} in x ? \\u{63} .d : 1\n", "let \\u{61}=\\u{62} in x?\\u{63} .d:1\n"},
+		{"names outside ASCII", "let \u00e9 = \u00fc in x\n", "let \u00e9=\u00fc in x\n"},
+		{"line breaks stay", "let a = b\n  ++c\n", "let a=b\n++c\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := packedJS("antigravity/lib/runtime.js", []byte(tc.src)); string(got) != tc.want {
+				t.Fatalf("packed %q = %q, want %q", tc.src, got, tc.want)
+			}
+		})
+	}
+}
+
+// jsTokens reads src the way the packer does, without spaces and dropped comments; line breaks count one by one.
+func jsTokens(src []byte) (found []string) {
+	l := js.NewLexer(parse.NewInputBytes(append([]byte(nil), src...)))
+	prev, prevText := js.ErrorToken, []byte(nil)
+	for {
+		tt, text := l.Next()
+		if (tt == js.DivToken || tt == js.DivEqToken) && regexAfter(prev, prevText) {
+			tt, text = l.RegExp()
+		}
+		switch tt {
+		case js.ErrorToken:
+			return append(found, "end: "+l.Err().Error())
+		case js.WhitespaceToken:
+			continue
+		case js.LineTerminatorToken, js.CommentToken, js.CommentLineTerminatorToken:
+			if tt != js.LineTerminatorToken && keptComment(text) {
+				found = append(found, "kept "+string(text))
+			}
+			for range bytes.Count(text, []byte("\n")) {
+				found = append(found, "line break")
+			}
+			continue
+		}
+		found = append(found, tt.String()+" "+string(text))
+		prev, prevText = tt, append([]byte(nil), text...)
+	}
+}
+
+// Whatever two tokens meet, the space between them only goes when a reader still finds the same two.
+func TestPackedRuntimeSpacingKeepsTokensApart(t *testing.T) {
+	tokens := strings.Fields("a $b _c #d \u00e9 \\u{61} in of return 1 .5 1.5 0x1f 1n 's' \"s\" `t` { } ( ) [ ] ; , : ? ?. ?? ... . " +
+		"+ - * / % ** ++ -- += -= *= /= < > <= >= << >> >>> == != === !== & | ^ ! ~ && || &&= ||= ??= = =>")
+	dropped := 0
+	for _, a := range tokens {
+		for _, b := range tokens {
+			src := []byte("x\n" + a + " " + b + "\n")
+			want := jsTokens(src)
+			out, _, ok := withoutComments(src, true)
+			if !ok {
+				continue // the pair does not lex: `/` with nothing to end the regular expression
+			}
+			if got := jsTokens(out); !slices.Equal(want, got) {
+				t.Errorf("%q packed as %q reads %q, want %q", src, out, got, want)
+			}
+			if len(out) < len(src) {
+				dropped++
+			}
+		}
+	}
+	if dropped < len(tokens) {
+		t.Fatalf("only %d of the pairs lost their space", dropped)
+	}
+}
+
+// The same for whole runs of generated tokens, with comments, tabs and line breaks between them.
+func TestPackedRuntimeSpacingKeepsGeneratedTokens(t *testing.T) {
+	token := rapid.OneOf(
+		rapid.StringMatching(`[a-zA-Z_$\x{e0}-\x{f6}\x{4e00}-\x{4e20}][a-z0-9_$\x{e0}-\x{f6}]{0,4}`),
+		rapid.StringMatching(`#[a-z]{1,3}|(\\u\{6[1-9]\}|\\u006[1-9]){1,2}[a-z]?`),
+		rapid.StringMatching(`[1-9][0-9]{0,2}n?|[0-9]?\.[0-9]{1,2}|[1-9]\.|0x[0-9a-f]{1,3}|[1-9]e[+-]?[1-9]`),
+		rapid.StringMatching("'[a-z =/*]{0,6}'|\"[a-z +/*]{0,6}\"|`[a-z =/*]{0,6}`"),
+		rapid.StringMatching(`/[a-z =+][a-z =+]{0,4}/[gimsuy]{0,2}`),
+		rapid.SampledFrom(strings.Fields("{ } ( ) [ ] ; , : ? ?. ?? ... . + - * / % ** ++ -- += -= *= /= < > <= >= << >> >>> == != === !== & | ^ ! ~ && || &&= ||= ??= = => in of return typeof")),
+	)
+	gap := rapid.SampledFrom([]string{" ", "  ", "\t", " \t ", " /* c */", " /* c */ ", " /* c\n */ ", " /*! k */ ", " // c\n  ", "\n", " \n\t", "\r\n "})
+	rapid.Check(t, func(t *rapid.T) {
+		var src strings.Builder
+		for range rapid.IntRange(2, 14).Draw(t, "tokens") {
+			src.WriteString(token.Draw(t, "token"))
+			src.WriteString(gap.Draw(t, "gap"))
+		}
+		out, _, ok := withoutComments([]byte(src.String()), true)
+		if !ok {
+			t.Skip("does not lex")
+		}
+		if want, got := jsTokens([]byte(src.String())), jsTokens(out); !slices.Equal(want, got) {
+			t.Fatalf("%q packed as %q reads %q, want %q", src.String(), out, got, want)
+		}
+	})
+}
+
+// Generated programs keep their syntax tree, and none has to fall back to being packed as it is.
+func TestPackedRuntimeSpacingKeepsGeneratedPrograms(t *testing.T) {
+	gap := rapid.SampledFrom([]string{" ", "  ", "\t", " /* c */", " /* c */ "})
+	name := rapid.StringMatching(`v[0-9a-z]{0,2}|\$v|_v|\x{e9}v|\\u\{7[0-9]\}|\\u0076x`)
+	rapid.Check(t, func(t *rapid.T) {
+		join := func(parts ...string) string {
+			var b strings.Builder
+			for i, part := range parts {
+				if i > 0 {
+					b.WriteString(gap.Draw(t, "gap"))
+				}
+				b.WriteString(part)
+			}
+			return b.String()
+		}
+		id := func() string { return name.Draw(t, "name") }
+		var expr func(depth int) string
+		operand := func(depth int) string {
+			switch kind := rapid.IntRange(0, 13).Draw(t, "operand"); {
+			case kind == 0:
+				return rapid.SampledFrom([]string{"1", "1.5", ".5", "2.", "0x1f", "3n", "1e+2"}).Draw(t, "number")
+			case kind == 1:
+				return rapid.SampledFrom([]string{"'a  =  b'", `"c /* d */ e"`, "'// f'"}).Draw(t, "string")
+			case kind == 2:
+				return rapid.SampledFrom([]string{"/a  = b/", "/[/ ]+ c/g", `/\/ \/ d/iu`}).Draw(t, "regular expression")
+			case kind == 3 && depth > 0:
+				return "`g  ${" + join("", expr(depth-1), "") + "}  // h`"
+			case kind == 4 && depth > 0:
+				return join("(", expr(depth-1), ")")
+			case kind == 5 && depth > 0:
+				return join("[", expr(depth-1), ",", "...", id(), "]")
+			case kind == 6 && depth > 0:
+				return join("(", "{", id(), ":", expr(depth-1), ",", "[", id(), "]", ":", "1", "}", ")")
+			case kind == 7 && depth > 0:
+				return join(id(), "(", expr(depth-1), ",", id(), ")")
+			case kind == 8:
+				return join(id(), rapid.SampledFrom([]string{".", "?."}).Draw(t, "member"), id())
+			case kind == 9:
+				return join("new", id(), "(", ")")
+			case kind == 10 && depth > 0:
+				return join("(", "(", id(), ")", "=>", "{", "return", expr(depth-1), ";", "}", ")")
+			case kind == 11:
+				return join("1", ".", id())
+			}
+			return id()
+		}
+		expr = func(depth int) string {
+			switch kind := rapid.IntRange(0, 6).Draw(t, "expression"); {
+			case kind == 0:
+				return join(rapid.SampledFrom([]string{"+", "-", "!", "~", "typeof", "void", "delete"}).Draw(t, "sign"), operand(depth))
+			case kind == 1:
+				return join(rapid.SampledFrom([]string{"++", "--"}).Draw(t, "step"), id())
+			case kind == 2:
+				return join(id(), rapid.SampledFrom([]string{"++", "--"}).Draw(t, "step"))
+			case kind == 3 && depth > 0:
+				op := rapid.SampledFrom(strings.Fields("+ - * / % < > <= >= << >> >>> == != === !== & | ^ && || in instanceof")).Draw(t, "operator")
+				return join("(", expr(depth-1), op, expr(depth-1), ")")
+			case kind == 4 && depth > 0:
+				return join("(", expr(depth-1), "?", expr(depth-1), ":", expr(depth-1), ")")
+			case kind == 5:
+				return join(operand(depth), rapid.SampledFrom([]string{"**", "??"}).Draw(t, "operator"), operand(depth))
+			}
+			return operand(depth)
+		}
+		var src strings.Builder
+		for range rapid.IntRange(1, 3).Draw(t, "statements") {
+			src.WriteString(join(rapid.SampledFrom([]string{"var x =", "x =", "x +=", "if ( x ) x =", "for ( const x of y ) x ="}).Draw(t, "statement"), expr(3), ";"))
+			src.WriteString(rapid.SampledFrom([]string{"\n", " // c\n  ", "\n\t"}).Draw(t, "end"))
+		}
+		if _, ok := stripJSComments([]byte(src.String()), false); !ok {
+			t.Skip("the parser does not take it")
+		}
+		out, ok := stripJSComments([]byte(src.String()), true)
+		if !ok || !sameSyntax([]byte(src.String()), out) {
+			t.Fatalf("%q was packed as it is", src.String())
+		}
+		if want, got := jsTokens([]byte(src.String())), jsTokens(out); !slices.Equal(want, got) {
+			t.Fatalf("%q packed as %q reads %q, want %q", src.String(), out, got, want)
+		}
+	})
 }
 
 func TestPackedRuntimeSeparatorsPreserveSyntax(t *testing.T) {

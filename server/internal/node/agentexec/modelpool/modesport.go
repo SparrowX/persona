@@ -22,14 +22,11 @@ import (
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
-// ErrEffortPickerNotOpen is the engine-side counterpart of the node's
-// errEffortPickerNotOpen: the /effort picker never appeared. The node wrapper
-// maps it back to its own sentinel so white-box errors.Is checks keep working.
-var ErrEffortPickerNotOpen = errors.New("effort picker not open")
+// ErrEffortPickerNotOpen reports that the /effort picker never appeared on screen.
+var ErrEffortPickerNotOpen = errors.New("没打开思考强度的选择器（这个 Claude Code 版本可能不支持 /effort）")
 
-// ErrEffortPickerStuck is the engine-side counterpart of the node's
-// errEffortPickerStuck: the picker stayed on screen after confirming.
-var ErrEffortPickerStuck = errors.New("effort picker stuck open")
+// ErrEffortPickerStuck reports that the /effort picker stayed on screen after confirming or cancelling.
+var ErrEffortPickerStuck = errors.New("思考强度的选择器没有关闭，已取消")
 
 // Box is the typed state of Claude Code's input box as the TUI effort/mode
 // engines need it. Its fields stay unexported: node builds it through NewBox
@@ -62,13 +59,6 @@ func (b Box) Plain() bool { return b.plain }
 
 // Unclear reports the probe could not tell a draft from a suggestion.
 func (b Box) Unclear() bool { return b.unclear }
-
-// Waiter is the injectable clock behind every settle/poll delay in the mode
-// engines. Production node wires time.Sleep; rapid tests wire a no-op.
-type Waiter func(time.Duration)
-
-// NoWait is a Waiter that returns immediately, for tests and property runs.
-func NoWait(time.Duration) {}
 
 // PaneDriver is the cohesive port for driving one Claude Code TUI pane through
 // the permission-mode cycle and the /effort picker. Node implements it over
@@ -134,7 +124,7 @@ func PartialModesErr(err error, deliveredUnknown, notDelivered string) error {
 	if data == nil {
 		data = map[string]json.RawMessage{}
 	}
-	partialKey, appendOrig := ApplyPartialMode(data, code, origMsg, deliveredUnknown, notDelivered)
+	partialKey, appendOrig := applyPartialMode(data, code, origMsg, deliveredUnknown, notDelivered)
 	msg := i18n.T(i18n.Default, partialKey)
 	if appendOrig {
 		msg += "：" + origMsg
@@ -143,8 +133,8 @@ func PartialModesErr(err error, deliveredUnknown, notDelivered string) error {
 	return &rpc.Error{Code: code, Message: msg, Data: b}
 }
 
-// TraexAgent is the canonical TRAE CLI agent family name (node's traex.Agent).
-const TraexAgent = "traex"
+// traexAgent is the canonical TRAE CLI agent family name (node's traex.Agent).
+const traexAgent = "traex"
 
 // assistantEffortLevels is the closed Claude effort vocabulary including
 // EffortAuto, matching the node package var effortLevels.
@@ -208,14 +198,14 @@ func ValidateAssistantSessionModes(ctx context.Context, id, mode, effort string,
 		return p.ValidModes(mode, effort)
 	}
 	if agent, alive, found := p.SessionProc(id); found && alive {
-		if agent == "codex" || agent == TraexAgent {
+		if agent == "codex" || agent == traexAgent {
 			return nil
 		}
 		return p.ValidModes(mode, effort)
 	}
 	launcher := p.StateLauncher(id)
 	if launcher == "" {
-		if agent := p.ConversationAgent(id); agent == "codex" || agent == TraexAgent {
+		if agent := p.ConversationAgent(id); agent == "codex" || agent == traexAgent {
 			return nil
 		}
 	}
@@ -228,10 +218,10 @@ func ValidateAssistantSessionModes(ctx context.Context, id, mode, effort string,
 	return nil
 }
 
-// AutoModeServerEnv is the environment variable naming a configured
+// autoModeServerEnv is the environment variable naming a configured
 // auto-mode classifier server. A gateway start that already has one must not
 // downgrade the default permission mode.
-const AutoModeServerEnv = "CLAUDE_CODE_AUTO_MODE_SERVER"
+const autoModeServerEnv = "CLAUDE_CODE_AUTO_MODE_SERVER"
 
 // GatewayPort supplies the node-owned launcher/probe/settings facts the
 // gateway default-mode decision needs. Every method is a thin bind over an
@@ -290,7 +280,7 @@ func ClaudeGatewayDefaultMode(ctx context.Context, launcher, cwd, configDir stri
 			return ""
 		}
 		args = managed.Args
-		if ArgsPermissionMode(args) != "" {
+		if argsPermissionMode(args) != "" {
 			return ""
 		}
 		endpoint = p.ManagedBaseURL(managed)
@@ -306,12 +296,12 @@ func ClaudeGatewayDefaultMode(ctx context.Context, launcher, cwd, configDir stri
 		}
 		envHasAutoServer := false
 		for _, kv := range p.LauncherEnvVars(managed.Env) {
-			if kv[0] == AutoModeServerEnv {
+			if kv[0] == autoModeServerEnv {
 				autoServer, envHasAutoServer = strings.TrimSpace(kv[1]), true
 			}
 		}
 		if !envHasAutoServer {
-			autoServer = p.EffectiveEnv(nil, ownSettings, configDir, cwd, p.Home(), AutoModeServerEnv)
+			autoServer = p.EffectiveEnv(nil, ownSettings, configDir, cwd, p.Home(), autoModeServerEnv)
 		}
 	} else {
 		if launcher != "" && launcher != "claude" {
@@ -327,7 +317,7 @@ func ClaudeGatewayDefaultMode(ctx context.Context, launcher, cwd, configDir stri
 				}
 			}
 		}
-		if ArgsPermissionMode(args) != "" {
+		if argsPermissionMode(args) != "" {
 			return ""
 		}
 		if configDir == "" {
@@ -340,7 +330,7 @@ func ClaudeGatewayDefaultMode(ctx context.Context, launcher, cwd, configDir stri
 		if p.AnthropicEndpoint(endpoint) {
 			return ""
 		}
-		autoServer = p.EffectiveEnv(probe, ownSettings, configDir, cwd, p.Home(), AutoModeServerEnv)
+		autoServer = p.EffectiveEnv(probe, ownSettings, configDir, cwd, p.Home(), autoModeServerEnv)
 	}
 	if strings.TrimSpace(autoServer) != "" {
 		return ""
@@ -489,7 +479,7 @@ func SetAssistantModes(ctx context.Context, proc any, mode, effort string, expli
 			}
 			return err
 		}
-		p.RecordAssistantMode(proc, field, want, field == "mode" && explicit)
+		p.RecordAssistantMode(proc, field, want, explicit)
 	}
 	return nil
 }
@@ -503,7 +493,7 @@ const EffortPickerDefaultHint = "The default effort for this model"
 // tuiSetMode: every read, key send, delay and refusal is supplied by d.
 func DriveTuiMode(ctx context.Context, d PaneDriver, id, pane, target string) (bool, error) {
 	changed := false
-	for range len(TuiModeCycle) + 1 {
+	for range len(tuiModeCycle) + 1 {
 		text, err := d.ReadPane(ctx, pane)
 		if err != nil {
 			if d.PaneGone(err) {
@@ -511,12 +501,12 @@ func DriveTuiMode(ctx context.Context, d PaneDriver, id, pane, target string) (b
 			}
 			return changed, err
 		}
-		switch step, dialogHead := DecideTuiModeStep(text, target); step {
-		case TuiModeStepDone:
+		switch step, dialogHead := decideTuiModeStep(text, target); step {
+		case tuiModeStepDone:
 			return changed, nil
-		case TuiModeStepDialog:
+		case tuiModeStepDialog:
 			return changed, d.Refuse(screen.DialogOpen, "终端里没看到 Claude Code 的输入框（可能有对话框挡着）", rawJSON(refusalData{Delivered: "none", Dialog: dialogHead}))
-		case TuiModeStepNoComposer:
+		case tuiModeStepNoComposer:
 			return changed, d.Refuse(proto.CodeModesNoComposer, "终端里没看到 Claude Code 的输入框（可能有对话框挡着）", rawJSON(refusalData{Delivered: "none", Retryable: boolPtr(true)}))
 		}
 		if d.AwaitingInput(pane) {
@@ -604,7 +594,7 @@ func DriveEffort(ctx context.Context, d PaneDriver, pane, effort string) (err er
 	for range 15 {
 		d.Wait(200 * time.Millisecond)
 		if s, err := d.ReadPane(ctx, pane); err == nil {
-			if picker = EffortPicker(s); picker != "" {
+			if picker = effortPicker(s); picker != "" {
 				levels = pickerLevels(s)
 				break
 			}
@@ -617,7 +607,7 @@ func DriveEffort(ctx context.Context, d PaneDriver, pane, effort string) (err er
 		return effortDialog(ctx, d)
 	}
 	if effort == EffortAuto {
-		if err := PickDefaultEffort(ctx, d, pane); err != nil {
+		if err := pickDefaultEffort(ctx, d, pane); err != nil {
 			return err
 		}
 	} else if !slices.Contains(levels, effort) {
@@ -633,18 +623,18 @@ func DriveEffort(ctx context.Context, d PaneDriver, pane, effort string) (err er
 	if d.AwaitingInput(pane) {
 		return effortDialog(ctx, d)
 	}
-	selected := EffortPicker(s)
+	selected := effortPicker(s)
 	if selected == "" || selected != picker && (selected == "list" || picker == "list") {
 		return ErrEffortPickerNotOpen
 	}
-	confirm, _ := EffortConfirmKey(selected, false, "")
+	confirm, _ := effortConfirmKey(selected, false, "")
 	if err := d.SendKeys(ctx, pane, confirm); err != nil {
 		return err
 	}
 	for range 15 {
 		d.Wait(200 * time.Millisecond)
 		s, err := d.ReadPane(ctx, pane)
-		if err == nil && EffortPicker(s) == "" {
+		if err == nil && effortPicker(s) == "" {
 			pickerGone = true
 			return EffortOutcome(s, effort)
 		}
@@ -652,14 +642,14 @@ func DriveEffort(ctx context.Context, d PaneDriver, pane, effort string) (err er
 	return ErrEffortPickerStuck
 }
 
-// PickDefaultEffort walks the open /effort picker from the left until its
+// pickDefaultEffort walks the open /effort picker from the left until its
 // marker is on the model's default level (the picker shows
 // EffortPickerDefaultHint under it). That is auto for this session.
-func PickDefaultEffort(ctx context.Context, d PaneDriver, pane string) error {
-	if err := d.SendKeys(ctx, pane, EffortPickerKeys(EffortPickerLevels[0])...); err != nil {
+func pickDefaultEffort(ctx context.Context, d PaneDriver, pane string) error {
+	if err := d.SendKeys(ctx, pane, EffortPickerKeys(effortPickerLevels[0])...); err != nil {
 		return err
 	}
-	for i := range EffortPickerLevels {
+	for i := range effortPickerLevels {
 		if i > 0 {
 			if err := d.SendKeys(ctx, pane, "right"); err != nil {
 				return err
@@ -670,7 +660,7 @@ func PickDefaultEffort(ctx context.Context, d PaneDriver, pane string) error {
 		if err != nil {
 			return err
 		}
-		if d.AwaitingInput(pane) || EffortPicker(s) == "" {
+		if d.AwaitingInput(pane) || effortPicker(s) == "" {
 			return ErrEffortPickerNotOpen
 		}
 		if strings.Contains(s, EffortPickerDefaultHint) {
@@ -822,7 +812,7 @@ func SaveStoppedSettings(ctx context.Context, p StoppedSettingsPort, id, model, 
 	if picked := p.PickedModel(id); picked != "" {
 		prevModel = picked
 	}
-	patch := NewStoppedSettingsPatch(mode, effort, model, storedModel, p.NowNano(), prevMode, prevEffort, prevModel)
+	patch := newStoppedSettingsPatch(mode, effort, model, storedModel, p.NowNano(), prevMode, prevEffort, prevModel)
 	if had {
 		if !p.UpdateExisting(id, patch) {
 			return false, false, nil
@@ -1216,13 +1206,13 @@ func UpdateModes(ctx context.Context, id, mode, effort string, pending, changed 
 				if isInbox && err != nil {
 					return err
 				}
-				if err == nil && isGuest && GuestModeEscalation(permMode) {
+				if err == nil && isGuest && guestModeEscalation(permMode) {
 					p.RevokeGuest(id, guestKind)
 					p.CloseUnattested(ctx, h, id)
 					return errors.New("guest runtime session escalated permission mode")
 				}
 				if err == nil {
-					mode, autoDegraded = ReconcileRuntimeMode(permMode, requestedMode, mode, isInbox, isGuest)
+					mode, autoDegraded = reconcileRuntimeMode(permMode, requestedMode, mode, isInbox, isGuest)
 				}
 				if err == nil && mode != "" {
 					p.ClearPendingPlan(h, id)

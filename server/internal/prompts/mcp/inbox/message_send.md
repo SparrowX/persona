@@ -1,4 +1,4 @@
-IM (no CLI/ask_user); approval/oc_ grant; verify unsure. Titles/links (else role+ID), plain words. Optional `intent`: `disclosable_facts`=positive facts only (no negations/pitfalls; keep scope-cuts/triggers, distinct names/tables); `decision_evidence` optional, non-duplicative, no fake causality; omit `requested_action` for pure inform; drop unused shorthand & bare IDs not in `refs` (exec/doc); group `@mention` once; as-of dates (not "local records"); never upgrade in-progress to approved/done.{{template "shared/mcp_language" .}}
+IM (no CLI/ask_user); approval/oc_ grant; verify unsure. Act on low-risk reversible defaults: no fake A/B, empty syncs, or unneeded meetings; else 1 text ask. Cold/cross-context: 1-line premise+direct link, no bare ratios. Titles/links (else role+ID), plain words; no unused shorthand/unref IDs (exec/doc); group @mention 1x; as-of dates (no local records); in-progress!=approved/done.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -20,7 +20,7 @@ IM (no CLI/ask_user); approval/oc_ grant; verify unsure. Titles/links (else role
     "allow_truncated_url": { "type": "boolean" },
     "purpose": { "type": "string", "enum": ["inform", "ask", "review", "signoff", "handoff"] },
     "verbatim": { "type": "boolean" },
-    "intent": { "type": "object", "description": "{purpose,requested_action,disclosable_facts,refs[{id,title,url,missing_url_reason}],decision_evidence,audience_hint}" }
+    "intent": { "type": "object", "description": "{purpose,requested_action(no if inform),disclosable_facts(positive only,no negations/pitfalls;keep scope-cuts/triggers/names/tables),refs[{id,title,url,missing_url_reason}],decision_evidence(opt/non-dup/no fake causality),audience_hint}" }
   },
   "required": ["channel", "target", "text", "idempotency_key"],
   "additionalProperties": false

@@ -91,31 +91,25 @@ owner turns everything on in one place and the switch can never disagree with Re
 
 ## Recommending it
 
-Where meetings are started without a speech service (#23457), the web and the iPhone recommend this extension with three short
-steps and one button. The hub decides it (`server/internal/extmgr/speech_setup.go`, full credentials only; the wire shape is
-`schema/wire/speech-setup.schema.json`, fixtures in `spec/fixtures/speech-setup`):
+Core used to hardcode this extension's recommendation and setup flow in the extension manager's speech-setup logic
+(#23457): the hub built the offer's steps, console links and button, and the web and Apple clients showed a setup
+sheet on the Meetings page and beside the composer's call entry. That Core-owned flow is removed under the
+minimal-Core, plugin-first work (#41174, part of #38391): the hub sends no vendor recommendation or offer and the write
+endpoints are gone. The Apple client stopped querying the route in #41218 and the web client in this change; the
+Harmony removal follows. Turning the extension on, saving its API key and switching on **Use for Meeting
+Transcription** stay on the extension's own settings page (see "One switch" above); recommendation and onboarding now
+belong to the extension itself.
 
-- `GET /api/v1/extensions/-/speech-setup` answers `SpeechSetup`. `meetings.ready` is the assistant's `meeting_transcription_ready`,
-  read over `meeting.transcription_choice` (its `ready`). `calls.ready`: a voice extension runs with an upstream.
-- `meetings.offer`, only while not ready. With no key saved: the steps (turn the speech service on in the console, copy the API key,
-  paste it), the first two with the console page they happen on, a button that asks for the key (`asks_key`, `key_title`), and a
-  `note` saying where the audio goes. With a key saved and meetings on another service: no steps and a button that asks for nothing.
-  Nothing once meetings use this extension with a key (then it is set up but failing, and the meeting's own words say why), and
-  nothing in a build without it.
-- The button posts `POST /api/v1/extensions/-/speech-setup/meetings` `{key?}`, which turns the extension on when it is off, waits for
-  the program to run (at most 30 s), saves the key with the same check as Settings (a refused key is not saved: `check_failed` with
-  a localized message), and turns on **Use for Meeting Transcription** ("One switch"), then answers `SpeechSetup` again (after waiting at most
-  5 s for the assistant to find the hub ready). Saving the key from the meeting's steps means using it for meetings, so the steps
-  and the note say so instead of a second confirmation; the switch in the extension's settings turns it off again.
-- `calls.offer`, only while no voice extension can take a call and the built-in voice extension is in this build: the same steps
-  (the third says calls work right away) and key while this extension has no new-console key; a button that asks for nothing while
-  it has one and either it or the voice extension is off; nothing once both are on with it. Its button posts
-  `POST /api/v1/extensions/-/speech-setup/calls` `{key?}`: this extension on, the key saved with its check, then the built-in voice
-  extension on, which takes the key as its upstream ("Relation to #1229"); it waits at most 5 s for the voice extension to run. With
-  the old console's App ID set it refuses (409 `old_console`, saying to clear App ID first): that token is not a realtime key. The
-  note says what is said in a call goes to Volcengine; switching this extension off ends that.
-- The words come in the request's language (`hub-volc_extension.setup_*`). The console links open Volcengine's pages directly, so the
-  steps do not depend on its menu names.
+For rolling-upgrade compatibility with clients that still read the route (Harmony until its cleanup, and older
+Apple/Web builds), the hub keeps one read-only route (`server/internal/extmgr/speech_setup.go`, full credentials
+only; the wire shape is `schema/wire/speech-setup.schema.json`, fixtures in `spec/fixtures/speech-setup`):
+
+- `GET /api/v1/extensions/-/speech-setup` answers `SpeechSetup` with `meetings.ready` (the assistant's
+  `meeting_transcription_ready`, read over `meeting.transcription_choice`'s `ready`) and `calls.ready` (a voice
+  extension running or stopped). The `offer` field is always absent.
+- The former `POST /api/v1/extensions/-/speech-setup/meetings` and `POST /api/v1/extensions/-/speech-setup/calls`
+  setup routes and the `hub-volc_extension.setup_*` catalog strings were removed. Older clients that still render an
+  offer simply show none once the hub omits it.
 
 ## Connection test
 
@@ -265,10 +259,6 @@ off or on, or setting an App ID restarts the voice extension with what it now ha
   and handed over, the transcription's `/info`, speech through the apps' forward, the page's title in the request's language, the switch
   and the assistant's choice.
 - `server/internal/assistant` `TestMeetingTranscriptionChoice`.
-- `server/internal/extmgr` `TestSpeechSetupMeetingsOffer`, `TestSpeechSetupCallsOffer`, `TestSpeechSetupWithoutAssistantAndForExtensions`: the offer as the
-  extension and the choice change, in the request's language; the button's route (no key, a refused key, a key, turning it on
-  for meetings); both routes refused to extension tokens; `server/internal/extwire`
-  `TestSpeechSetupRoundTrip`: the fixtures.
 - `TestVolcLegacyConsentAndLifecyclePostgres` exercises approval, disable, official handoff and both uninstall choices
   across restarts. `TestVolcBuiltinMarketHandoff` checks the signed package, stable recording pin and rollback.
 - Nothing here calls the real service. A real check (latency, errors, which contribution transcribed) is done on a device once the owner

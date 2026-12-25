@@ -787,9 +787,12 @@ func (ps *extensions) setBadge(id string, params json.RawMessage) {
 	if p == nil || json.Unmarshal(params, &ev) != nil {
 		return
 	}
-	i := slices.IndexFunc(p.Manifest.UIs(), func(u extension.UIItem) bool { return u.ID == ev.Contribution })
+	matches := func(u extension.UIItem) bool { return u.ID == ev.Contribution }
+	i := slices.IndexFunc(p.Manifest.UIs(), matches)
 	if i < 0 {
-		ps.logf("plugin %s: ui.badge for %q, which it does not have: dropped", id, ev.Contribution)
+		if p.Full == nil || !slices.ContainsFunc(p.Full.UIs(), matches) {
+			ps.logf("plugin %s: ui.badge for %q, which it does not have: dropped", id, ev.Contribution)
+		}
 		return
 	}
 	if slot, _ := extension.Slot(p.Manifest.UIs()[i].Placement); !slot.Badge {

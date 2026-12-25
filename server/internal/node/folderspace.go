@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orcahost"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -201,7 +202,7 @@ func folderWorkspaceOf(ws []folderWorkspace, def string) (folderWorkspace, bool)
 			cmp.Compare(a.space.Number, b.space.Number), strings.Compare(a.space.ID, b.space.ID))
 	})
 	for _, w := range ws {
-		if w.space.Label == filepath.Base(w.space.Cwd) {
+		if orcahost.StandsForFolder(w.space, filepath.Base(w.space.Cwd)) {
 			return w, true
 		}
 	}

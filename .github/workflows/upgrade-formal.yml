@@ -36,9 +36,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      # Pinned tla2tools v1.8.0; run_suite.sh verifies this SHA-256 even on a
+      # Pinned tla2tools v1.7.4; run_suite.sh verifies this SHA-256 even on a
       # cache hit and re-downloads when the cached jar is missing or corrupt.
-      TLA_JAR_SHA256: 146093074e502bcb04763af8c32bb70d29f7ce7bc1a0f1107b139725385dcf89
+      TLA_JAR_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,7 +69,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: server/internal/upgrade/spec/build/tla2tools.jar
-          key: tla2tools-1.8.0-${{ env.TLA_JAR_SHA256 }}
+          key: tla2tools-1.7.4-${{ env.TLA_JAR_SHA256 }}
 
       - name: Run formal proof and trace refinement suite
         run: bash scripts/ci/upgrade_formal.sh

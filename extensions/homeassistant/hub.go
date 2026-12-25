@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // The hub's own API, for the watches (watch.go): a notification on the user's phone (POST /api/v1/notify, scope
@@ -67,7 +69,8 @@ func (h *hubAPI) post(ctx context.Context, scope, path string, body, out any) er
 	req.Header.Set("Content-Type", "application/json")
 	c := h.http
 	if c == nil {
-		c = http.DefaultClient
+		// Same timeout and redirect refusal as newHubAPI; the request context also bounds it.
+		c = ext.NewSafeHTTPClient(20 * time.Second)
 	}
 	resp, err := c.Do(req)
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/peer"
 )
 
 // TestLivePeerSend sends one message through the peer inbox of a claude started for the test (never a session the user
@@ -62,11 +63,11 @@ func TestLivePeerSend(t *testing.T) {
 		mode = n.peerAttest(ownerCtx, c, c.SessionID)
 	}
 	start := time.Now()
-	err = peerSend(context.Background(), p.WithFromMode(mode), c.SessionID, text)
-	t.Logf("peerSend from-mode %q: %v (%s)", mode, err, time.Since(start))
-	taken := peerTaken(context.Background(), find, offset, text, 30*time.Second)
+	err = peer.Send(context.Background(), p.WithFromMode(mode), c.SessionID, text, "")
+	t.Logf("peer.Send from-mode %q: %v (%s)", mode, err, time.Since(start))
+	taken := peer.Taken(context.Background(), find, offset, text, 30*time.Second)
 	t.Logf("taken: %v (%s) transcript found: %v", taken, time.Since(start), find() != "")
 	if !taken {
-		t.Logf("held notice in the transcript (peer_held): %v", peerHeldSeen(find(), offset))
+		t.Logf("held notice in the transcript (peer_held): %v", peer.HeldSeen(find(), offset))
 	}
 }

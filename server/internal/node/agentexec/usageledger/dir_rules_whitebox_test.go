@@ -45,44 +45,44 @@ func TestUsageRemote(t *testing.T) {
 		"https://www.github.com//Acme//App",
 		"https://GITHUB.COM/acme/app",
 	}
-	for _, remote := range same {
-		host, path, key, ok := Remote(remote)
+	for _, raw := range same {
+		host, path, key, ok := remote(raw)
 		if !ok || key != "git:github.com/acme/app" || host != "github.com" || !strings.EqualFold(path, "acme/app") {
-			t.Errorf("%s = %q %q %q %v", remote, host, path, key, ok)
+			t.Errorf("%s = %q %q %q %v", raw, host, path, key, ok)
 		}
 		for _, secret := range []string{"someone", "s3cret", "token", "22", "443"} {
 			if strings.Contains(key+path+host, secret) {
-				t.Errorf("%s leaked %q into %q %q %q", remote, secret, key, path, host)
+				t.Errorf("%s leaked %q into %q %q %q", raw, secret, key, path, host)
 			}
 		}
 	}
-	if _, path, _, _ := Remote("github.com:Acme/App.git"); path != "Acme/App" {
+	if _, path, _, _ := remote("github.com:Acme/App.git"); path != "Acme/App" {
 		t.Errorf("name %q: the remote's own case", path)
 	}
 	// Elsewhere a path keeps its case; a self-hosted server over SSH on another port is the same as over HTTPS.
-	for _, remote := range []string{"ssh://deploy@git.example.com:2222/Team/Tool.git", "https://git.example.com/Team/Tool",
+	for _, raw := range []string{"ssh://deploy@git.example.com:2222/Team/Tool.git", "https://git.example.com/Team/Tool",
 		"deploy@git.example.com:Team/Tool.git", "https://someone:s3cret-token@git.example.com:8443/Team/Tool.git"} {
-		host, path, key, ok := Remote(remote)
+		host, path, key, ok := remote(raw)
 		if !ok || key != "git:git.example.com/Team/Tool" {
-			t.Errorf("%s = %q %v", remote, key, ok)
+			t.Errorf("%s = %q %v", raw, key, ok)
 		}
 		for _, secret := range []string{"deploy", "someone", "s3cret", "token", "2222", "8443"} {
 			if strings.Contains(key+path+host, secret) {
-				t.Errorf("%s leaked %q into %q %q %q", remote, secret, key, path, host)
+				t.Errorf("%s leaked %q into %q %q %q", raw, secret, key, path, host)
 			}
 		}
 	}
 	// Azure DevOps over SSH and HTTPS.
-	_, _, a, _ := Remote("ssh.dev.azure.com:v3/Org/Project/Repo")
-	_, _, b, _ := Remote("https://dev.azure.com/Org/Project/_git/Repo")
+	_, _, a, _ := remote("ssh.dev.azure.com:v3/Org/Project/Repo")
+	_, _, b, _ := remote("https://dev.azure.com/Org/Project/_git/Repo")
 	if a != b || a != "git:dev.azure.com/org/project/_git/repo" {
 		t.Errorf("azure %q %q", a, b)
 	}
-	for _, remote := range []string{"", "/srv/git/app.git", "../app.git", "./app", "~/repos/app.git", "file:///srv/git/app.git",
+	for _, raw := range []string{"", "/srv/git/app.git", "../app.git", "./app", "~/repos/app.git", "file:///srv/git/app.git",
 		"https://github.com/acme/app?token=x", "https://github.com/acme/app#frag", "ftp://example.com/app", "github.com/acme/app",
 		"https://github.com/acme/../app", "https://github.com/acme/a pp", "host::path", "C:/repos/app", "https://[::1]/app"} {
-		if _, _, key, ok := Remote(remote); ok {
-			t.Errorf("%q = %q, want refused", remote, key)
+		if _, _, key, ok := remote(raw); ok {
+			t.Errorf("%q = %q, want refused", raw, key)
 		}
 	}
 }
@@ -102,15 +102,15 @@ func TestConfigRemote(t *testing.T) {
 		"[remote \"mine\"]\n\tURL = \"git@example.com:x/y.git\" ; a comment\n\turl = second\n":                                                        "mine git@example.com:x/y.git",
 		"[core]\n\tbare = false\n": " ",
 	} {
-		if name, url, read := ConfigRemote(write(body)); !read || name+" "+url != want {
+		if name, url, read := configRemote(write(body)); !read || name+" "+url != want {
 			t.Errorf("%q = %q %q %v, want %q", body, name, url, read, want)
 		}
 	}
-	if _, _, read := ConfigRemote(filepath.Join(dir, "missing")); read {
+	if _, _, read := configRemote(filepath.Join(dir, "missing")); read {
 		t.Error("a missing config was read")
 	}
 	// A huge config is read only so far: a remote past the limit is not seen, and nothing waits on it.
-	if _, url, read := ConfigRemote(write("[core]\n" + strings.Repeat("# filler line\n", DirConfigMost/14+10) + "[remote \"origin\"]\n\turl = x\n")); !read || url != "" {
+	if _, url, read := configRemote(write("[core]\n" + strings.Repeat("# filler line\n", dirConfigMost/14+10) + "[remote \"origin\"]\n\turl = x\n")); !read || url != "" {
 		t.Errorf("past the limit = %q", url)
 	}
 }
@@ -124,7 +124,7 @@ func TestFirstCwd(t *testing.T) {
 		`{"message":{"content":"he said \"cwd\":\"/no\""}}`:                                                                           "",
 		`{"cwd":"/cut-of`: "",
 	} {
-		if got := FirstCwd([]byte(in)); got != want {
+		if got := firstCwd([]byte(in)); got != want {
 			t.Errorf("%s = %q, want %q", in, got, want)
 		}
 	}
@@ -145,7 +145,7 @@ func TestResolveUsageDir(t *testing.T) {
 	home := t.TempDir()
 	resolve := func(dir string) proto.UsageDir {
 		t.Helper()
-		r, ok := ResolveDir(ctx, home, dir)
+		r, ok := resolveDir(ctx, home, dir)
 		if !ok {
 			t.Fatalf("%s not resolved", dir)
 		}
@@ -237,7 +237,7 @@ func TestResolveUsageDir(t *testing.T) {
 		}
 	}
 	// Gone: not resolved, so the manager keeps what it was.
-	if _, ok := ResolveDir(ctx, home, "~/gone"); ok {
+	if _, ok := resolveDir(ctx, home, "~/gone"); ok {
 		t.Fatal("a missing directory resolved")
 	}
 
@@ -272,7 +272,7 @@ func TestResolveUsageDirTemp(t *testing.T) {
 	ledgerTempRoots(t, tmp, other)
 	resolve := func(dir string) proto.UsageDir {
 		t.Helper()
-		r, ok := ResolveDir(ctx, home, dir)
+		r, ok := resolveDir(ctx, home, dir)
 		if !ok {
 			t.Fatalf("%s not resolved", dir)
 		}
@@ -328,7 +328,7 @@ func TestResolveUsageDirTemp(t *testing.T) {
 	if r := resolve(ledgerMkdir(t, base, "Trip")); r.Project != "folder:trip" {
 		t.Fatalf("folder = %+v", r)
 	}
-	if _, ok := ResolveDir(ctx, home, "~/gone"); ok {
+	if _, ok := resolveDir(ctx, home, "~/gone"); ok {
 		t.Fatal("a missing directory outside the temporary folders resolved")
 	}
 }
@@ -356,14 +356,14 @@ func TestUsageDirsResolver(t *testing.T) {
 			t.Fatal("not resolved")
 		}
 	}
-	got := u.Take(false)
+	got := u.take(false)
 	if len(got) != 2 || got[0].Dir != "~/a" || got[1].Dir != "~/b" {
 		t.Fatalf("taken %+v", got)
 	}
-	if again := u.Take(false); len(again) != 0 {
+	if again := u.take(false); len(again) != 0 {
 		t.Fatalf("taken again %+v", again)
 	}
-	if all := u.Take(true); len(all) != 2 {
+	if all := u.take(true); len(all) != 2 {
 		t.Fatalf("all %+v", all)
 	}
 	cancel()
@@ -416,5 +416,56 @@ func TestUsageMeterByDir(t *testing.T) {
 	raw, _ = json.Marshal(params)
 	if strings.Contains(string(raw), `"dir`) {
 		t.Fatalf("plain report %s", raw)
+	}
+}
+
+// A temporary folder is :temp for an older manager, and named by its path for one that takes them (temp_dirs, #16827).
+func TestUsageDirKey(t *testing.T) {
+	bindLedgerHost(t)
+	home := "/home/tester" // not under the temporary folder, as a home is (t.TempDir is)
+	inTemp := filepath.Join(os.TempDir(), "y")
+	for cwd, want := range map[string][2]string{
+		home:                               {"~", "~"},
+		filepath.Join(home, "code", "app"): {"~/code/app", "~/code/app"},
+		"~/code/app":                       {"~/code/app", "~/code/app"},
+		"/srv/work":                        {"/srv/work", "/srv/work"},
+		"/tmp/x":                           {proto.UsageDirTemp, "/tmp/x"},
+		"/tmp/x/../x/sub/":                 {proto.UsageDirTemp, "/tmp/x/sub"},
+		inTemp:                             {proto.UsageDirTemp, filepath.Clean(inTemp)},
+		"":                                 {proto.UsageDirUnknown, proto.UsageDirUnknown},
+		"relative/path":                    {proto.UsageDirUnknown, proto.UsageDirUnknown},
+	} {
+		for i, temps := range []bool{false, true} {
+			if got := DirKey(cwd, home, temps); got != want[i] {
+				t.Errorf("%q (temps %v) = %q, want %q", cwd, temps, got, want[i])
+			}
+		}
+	}
+	for dir, want := range map[string]bool{"/tmp/x": true, proto.UsageDirTemp: true, "~/code/app": false, "/srv/work": false,
+		proto.UsageDirAssistant: false, "": false} {
+		if tempKey(dir, home) != want {
+			t.Errorf("tempKey(%q) = %v", dir, !want)
+		}
+	}
+}
+
+// A backfill request carries what its buckets' directories resolve to, each resolved once a run; tokens and
+// directories that are gone carry nothing.
+func TestBackfillDirs(t *testing.T) {
+	bindLedgerHost(t)
+	ledgerTempRoots(t)
+	home := t.TempDir()
+	ledgerMkdir(t, home, "Notes")
+	resolved := map[string]*proto.UsageDir{}
+	buckets := []proto.UsageBucket{{Dir: "~/Notes"}, {Dir: "~/Notes"}, {Dir: "~/gone"}, {Dir: proto.UsageDirAssistant}, {}}
+	got := BackfillDirs(context.Background(), home, buckets, resolved)
+	if len(got) != 1 || got[0].Project != "folder:notes" || len(resolved) != 2 || resolved["~/gone"] != nil {
+		t.Fatalf("dirs = %+v, resolved = %v", got, resolved)
+	}
+	if err := os.RemoveAll(filepath.Join(home, "Notes")); err != nil {
+		t.Fatal(err)
+	}
+	if again := BackfillDirs(context.Background(), home, buckets[:1], resolved); len(again) != 1 || again[0].Name != "Notes" {
+		t.Fatalf("not resolved again: %+v", again)
 	}
 }

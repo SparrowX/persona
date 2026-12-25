@@ -19,6 +19,7 @@ import {
   CONVERSATION_NAV_RAIL,
   CONVERSATION_PINNED_ANCHOR_BAR,
   CONVERSATION_QUEUE_STRIP,
+  CONVERSATION_QUESTION_OUTLINE,
   CONVERSATION_RELATION_BAR,
   CONVERSATION_RUNNING_STATUS_BAR,
   CONVERSATION_TOPICS_BAR,
@@ -43,6 +44,7 @@ function makeChromeSnapshot(overrides: UIPlacementEntry[] = []): PublicPlacement
     webEntry(CONVERSATION_GOAL_BAR, "pinned"),
     webEntry(CONVERSATION_RUNNING_STATUS_BAR, "pinned"),
     webEntry(CONVERSATION_QUEUE_STRIP, "pinned"),
+    webEntry(CONVERSATION_QUESTION_OUTLINE, "hidden"),
   ];
   const region_id = uIPlacementRegionID(CONVERSATION_CHROME_REGION);
   return {
@@ -85,6 +87,7 @@ describe("core/conversation.chrome placements (#28869 Phase 8-2)", () => {
       showGoalBar: true,
       showRunningStatusBar: true,
       showQueueStrip: true,
+      showQuestionOutline: false,
     });
     // Cold start / placements not fetched yet
     expect(projectConversationChrome(undefined, "regular")).toEqual(DEFAULT_CONVERSATION_CHROME);
@@ -96,6 +99,15 @@ describe("core/conversation.chrome placements (#28869 Phase 8-2)", () => {
       recommendation: { digest: "digest-old", baseline: [] },
     };
     expect(projectConversationChrome(emptyHub, "regular")).toEqual(DEFAULT_CONVERSATION_CHROME);
+  });
+
+  it("keeps the opt-in question outline hidden until the owner pins it (#38708)", () => {
+    expect(projectConversationChrome(makeChromeSnapshot(), "regular").showQuestionOutline).toBe(false);
+    for (const visibility of ["hidden", "more"] as const) {
+      expect(projectConversationChrome(makeChromeSnapshot([webEntry(CONVERSATION_QUESTION_OUTLINE, visibility)]), "regular").showQuestionOutline).toBe(false);
+    }
+    const placed = projectConversationChrome(makeChromeSnapshot([webEntry(CONVERSATION_QUESTION_OUTLINE, "pinned")]), "regular");
+    expect(placed).toEqual({ ...DEFAULT_CONVERSATION_CHROME, showQuestionOutline: true });
   });
 
   it("ignores a historical core/conversation.leader-timeline override left in an old layout (#35466)", () => {
@@ -136,6 +148,7 @@ describe("core/conversation.chrome placements (#28869 Phase 8-2)", () => {
       showGoalBar: false,
       showRunningStatusBar: false,
       showQueueStrip: false,
+      showQuestionOutline: false,
     });
     expect(projectConversationChrome(snap, "compact")).toEqual(DEFAULT_CONVERSATION_CHROME);
   });

@@ -1,7 +1,7 @@
 {
-  "title": "项目",
-  "menu": "关联项目…",
-  "explain": "把这个对话放进一个知识库项目。之后它派出的任务和待办都会归到这个项目。",
+  "title": "项目与说明",
+  "menu": "项目与说明…",
+  "explain": "可选将此对话关联到一个知识库项目。之后它派出的任务和待办都会归到这个项目。",
   "search": "查找项目",
   "loading": "加载中…",
   "none": "没有找到项目",
@@ -9,5 +9,13 @@
   "current": "当前",
   "remove": "移出项目",
   "saved": "已放入 {name}",
-  "cleared": "已移出项目"
+  "cleared": "已移出项目",
+  "notes_title": "对话专属说明",
+  "notes_explain": "仅作为专属指令注入当前对话及其新派出的 Agent，可写目标、边界、验收标准或常用术语。",
+  "notes_placeholder": "目标、规范、验收标准或术语…",
+  "notes_save": "保存说明",
+  "notes_saved": "已保存对话说明",
+  "notes_conflict": "这份说明已在别处修改。请加载最新版本，或覆盖保存。",
+  "notes_load_latest": "加载最新",
+  "notes_overwrite": "覆盖保存"
 }

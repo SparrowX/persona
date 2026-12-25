@@ -58,7 +58,6 @@ export class ShellSheetState {
   @Trace agentSharingSheetOpen: boolean = false;
   @Trace agentSharingRow: ResourceRow | undefined = undefined;
   @Trace webPublishSheetOpen: boolean = false;
-  @Trace speechSetupSheetOpen: boolean = false;
   @Trace topicsSheetShown: boolean = false;
   @Trace topicsConversationId: string = '';
   @Trace closeSpaceSheetOpen: boolean = false;
@@ -111,7 +110,6 @@ export class ShellSheetState {
     if (this.weeklyReviewSheetShown) { this.weeklyReviewSheetShown = false; return true; }
     if (this.pushInterceptsSheetShown) { this.pushInterceptsSheetShown = false; return true; }
     if (this.ownerApprovalSheetShown) { this.ownerApprovalSheetShown = false; return true; }
-    if (this.speechSetupSheetOpen) { this.speechSetupSheetOpen = false; return true; }
     if (this.agentSharingSheetOpen) { this.agentSharingSheetOpen = false; return true; }
     if (this.webPublishSheetOpen) { this.webPublishSheetOpen = false; return true; }
     if (this.homeTerminalSheetOpen) { this.homeTerminalSheetOpen = false; return true; }

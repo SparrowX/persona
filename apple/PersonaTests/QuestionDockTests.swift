@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import PersonaWire
 @testable import Persona
 
 /// The assistant's pager over the composer (#12831): the order of its cards, which one shows after an answer, when it
@@ -71,6 +72,73 @@ struct QuestionDockTests {
         #expect(QuestionDockLogic.noSkip(kind: .question, command: false, canSkip: true) == nil)
         #expect(QuestionDockLogic.noSkip(kind: .elicitation, command: false, canSkip: false) == nil)
         #expect(QuestionDockLogic.noSkip(kind: .screen, command: false, canSkip: true) == nil)
+        // terminal-only cards already carry a blocked line directing the user to the original terminal
+        #expect(QuestionDockLogic.noSkip(kind: .screen, command: false, canSkip: false, terminalOnly: true) == nil)
+        #expect(QuestionDockLogic.noSkip(kind: .screen, command: true, canSkip: false, terminalOnly: true) == nil)
+        #expect(QuestionDockLogic.noSkip(kind: .permission, command: false, canSkip: false, terminalOnly: true) == nil)
+        #expect(QuestionDockLogic.noSkip(kind: .plan, command: false, canSkip: false, terminalOnly: true) == nil)
+    }
+
+    private func terminalOnlyHookCard(_ id: String = "scr_studio_codex_hooks") throws -> Interaction {
+        try JSON.decoder.decode(Interaction.self, from: Data(#"""
+        {"id":"\#(id)","machine_id":"studio","session_id":"codex-1","kind":"screen","agent":"codex",
+         "terminal_only":true,"created_at":"2026-12-05T12:00:00Z",
+         "screen":"Hooks need review\n1 hook is new or changed.\n\n› 1. Review hooks\n",
+         "dialog":{"question":"Hooks need review","options":[{"key":"1","label":"Review hooks","keys":["1"]}],"rev":"abc123def456"}}
+        """#.utf8))
+    }
+
+    private func unjoinedSession() throws -> Session {
+        try JSON.decoder.decode(Session.self, from: Data(#"""
+        {"machine_id":"studio","session_id":"codex-1","title":"Codex","status":"blocked",
+         "state":"needs_you","source_kind":"codex_app_server","agent":"codex",
+         "capabilities":{"read":true,"send":true,"approve":false,"attach":true}}
+        """#.utf8))
+    }
+
+    @MainActor @Test func taskOnlyTerminalOnlyCardDisablesAnswersAndKeepsTerminalGuidance() throws {
+        let hookIx = try terminalOnlyHookCard()
+        let cards = QuestionDock.mergeCards(
+            own: [],
+            taskEntries: [(title: "Review repo hooks", interactions: [hookIx])],
+            sessionFor: { _ in nil }
+        )
+        #expect(cards.count == 1)
+        #expect(cards[0].task)
+        #expect(cards[0].from == "Review repo hooks")
+        #expect(!cards[0].enabled)
+        #expect(!cards[0].localOnly)
+        #expect(cards[0].blocked == .codexTerminal)
+        #expect(QuestionDockLogic.noSkip(kind: hookIx.kind, command: false, canSkip: false, terminalOnly: hookIx.terminalOnly == true) == nil)
+
+        // A non-terminal-only task card on an unjoined session also inherits blocked attach guidance and disabled answers.
+        var attachable = hookIx
+        attachable.id = "scr_studio_codex_attach"
+        attachable.terminalOnly = false
+        let session = try unjoinedSession()
+        let attachCards = QuestionDock.mergeCards(
+            own: [],
+            taskEntries: [(title: "Unjoined task", interactions: [attachable])],
+            sessionFor: { $0 == session.key ? session : nil }
+        )
+        #expect(attachCards.count == 1)
+        #expect(!attachCards[0].enabled)
+        #expect(attachCards[0].blocked == .attach)
+    }
+
+    @MainActor @Test func taskAndOwnTerminalOnlyCardDeduplicatesKeepingOwnCard() throws {
+        let hookIx = try terminalOnlyHookCard()
+        let ownCard = DockCard.resolve(interaction: hookIx, session: nil, from: "Main", task: false)
+        let cards = QuestionDock.mergeCards(
+            own: [ownCard],
+            taskEntries: [(title: "Review repo hooks", interactions: [hookIx])],
+            sessionFor: { _ in nil }
+        )
+        #expect(cards.count == 1)
+        #expect(!cards[0].task)
+        #expect(cards[0].from == "Main")
+        #expect(!cards[0].enabled)
+        #expect(cards[0].blocked == .codexTerminal)
     }
 
     @Test func unavailableSkipReasonsUsePlainLanguage() {
@@ -89,11 +157,19 @@ struct QuestionDockTests {
 
     @MainActor @Test func footerFogDependsOnComposerStyle() {
         let overlap = ChatView.underDock
-        #expect(ChatView.footerFog(under: overlap, floatsComposer: true) == nil)
-        let fog = ChatView.footerFog(under: overlap, floatsComposer: false)
+        #expect(ChatView.footerFog(under: overlap, floatsComposer: true, hasStatusRows: false) == nil)
+        let fog = ChatView.footerFog(under: overlap, floatsComposer: false, hasStatusRows: true)
         #expect(fog?.height == ChatView.newestGap + overlap)
         #expect(fog?.solid == ChatView.underDockSolid)
-        #expect(ChatView.footerFog(under: 0, floatsComposer: false)?.solid == 0)
+        #expect(ChatView.footerFog(under: 0, floatsComposer: false, hasStatusRows: false)?.solid == 0)
+    }
+
+    @MainActor @Test func stackedGlassFooterShieldsEveryControlAndKeepsTheNewestGapClear() throws {
+        for overlap: CGFloat in [80, 156, 240] {
+            let fog = try #require(ChatView.footerFog(under: overlap, floatsComposer: true, hasStatusRows: true))
+            #expect(fog.solid == overlap)
+            #expect(fog.height - fog.solid == ChatView.newestGap)
+        }
     }
 
     @MainActor @Test func nonfloatingUnderFooterIsZeroWheneverDockOrTrayIsShowing() {

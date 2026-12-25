@@ -15,6 +15,7 @@ import { useCloseOnBack } from "../../../lib/back-close";
 import type { ForwardChat, ForwardPick } from "../../../lib/forward";
 import { forwardDraftOf } from "../../../lib/forward-draft";
 import { managerOf, useRoster } from "../../../lib/managers";
+import { useComposition } from "../../../lib/ime";
 import { agentLabel } from "../../../lib/mentions";
 import { exportMessages, exportSubtitle, pageHeight, pagePlan, type ExportMessage, type Slice } from "../../../lib/pick-export";
 import type { ShareImageSelectionSource, ShareImageSource } from "../../../lib/share-image";
@@ -232,6 +233,7 @@ export function ExportImage({ open = true, source, onClose }: ExportImageProps) 
   const [undoStack, setUndoStack] = useState<AnnotationSnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<AnnotationSnapshot[]>([]);
   const [termInput, setTermInput] = useState("");
+  const termIme = useComposition();
   const [hlPopover, setHlPopover] = useState<{ text: string; left: number; top: number } | null>(null);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [dragSide, setDragSide] = useState<"left" | "right" | null>(null);
@@ -1896,8 +1898,10 @@ export function ExportImage({ open = true, source, onClose }: ExportImageProps) 
                         aria-label={t("chat-exportimage.terms_placeholder")}
                         data-term-input
                         onChange={(e) => setTermInput(e.target.value)}
+                        {...termIme.handlers}
+                        onBlur={termIme.onBlur}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter") {
+                          if (e.key === "Enter" && !termIme.busy(e.nativeEvent)) {
                             e.preventDefault();
                             addCustomTerms(termInput);
                             setTermInput("");

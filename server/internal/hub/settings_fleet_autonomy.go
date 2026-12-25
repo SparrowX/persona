@@ -7,25 +7,31 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/managerconf"
 )
 
-// settings_fleet_autonomy.go owns the one switch of the owner's that the Web app's settings page toggles and no Agent
-// may reach: manager.json's assistant.internal_fleet_autonomy (the audited cardless pass for a pure internal periodic
-// check or patrol the owner asked for in a conversation).
+// settings_fleet_autonomy.go owns the persistence and audit side of the one switch of the owner's
+// that the Web app's settings page toggles and no Agent may reach: manager.json's
+// assistant.internal_fleet_autonomy (the audited cardless pass for a pure internal periodic check
+// or patrol the owner asked for in a conversation).
 //
-// The key is deliberately outside every surface an Agent has: it is not a persona_settings key (self_settings.go
-// lists none of it, so the tool answers "no setting ..."), it is not an MCP tool argument, and it is not in
-// extwire.RouteScopes, so an extension's, a scoped, a read-only or an answer-only credential is refused on the route
-// by auth before a handler runs. It is written straight into the manager's own file (never into hub.json, Postgres, or
-// the hello), which is where the manager reads it (assistant/ownconfig) — so the hub cannot turn it on by itself
+// The HTTP route, its owner-device gate and response records live in hub/httpauth; this file keeps
+// the manager.json read/write, the audit records and the manager signal.
+//
+// The key is deliberately outside every surface an Agent has: it is not a persona_settings key
+// (self_settings.go lists none of it, so the tool answers "no setting ..."), it is not an MCP tool
+// argument, and it is not in extwire.RouteScopes, so an extension's, a scoped, a read-only or an
+// answer-only credential is refused on the route by auth before a handler runs. It is written
+// straight into the manager's own file (never into hub.json, Postgres, or the hello), which is
+// where the manager reads it (assistant/ownconfig) — so the hub cannot turn it on by itself
 // either, and a hub.json that claims it changes nothing.
 //
-// Every switch of it is recorded: a durable record under hub_settings (one per change, plus the last one the page
-// shows) and a log line. A record that cannot be written leaves the file alone, so no change is ever unrecorded.
+// Every switch of it is recorded: a durable record under hub_settings (one per change, plus the
+// last one the page shows) and a log line. A record that cannot be written leaves the file alone,
+// so no change is ever unrecorded.
 
 const (
 	// fleetAutonomyKey is manager.json's key: the section and the field, as the file spells them.
@@ -39,27 +45,10 @@ const (
 	fleetAutonomyLastKey = "settings.fleet_autonomy.last_change"
 )
 
-// fleetAutonomyState is what the page shows and what it wrote.
-type fleetAutonomyState struct {
-	// Enabled is the value in manager.json now (false when the key is absent: the switch is off unless set).
-	Enabled bool `json:"enabled"`
-	// Configured is whether the key is in the file at all: false means "never set", which reads as off.
-	Configured bool `json:"configured"`
-	// Applied is whether a manager is connected to take the change; false means it applies when one connects.
-	Applied bool `json:"applied"`
-	// LastChange is the last recorded switch of it, when one was recorded.
-	LastChange *fleetAutonomyChange `json:"last_change,omitempty"`
-}
-
-// fleetAutonomyChange is one recorded switch: who set what, from what, and when.
-type fleetAutonomyChange struct {
-	At       time.Time `json:"at"`
-	Enabled  bool      `json:"enabled"`
-	Before   bool      `json:"before"`
-	Actor    string    `json:"actor"`
-	ActorDev string    `json:"device,omitempty"` // the device's own name, when it has one
-	Result   string    `json:"result"`           // saved | refused | not_applied
-}
+// The route records are owned by httpauth; these aliases keep the in-package white-box test and
+// the persistence signatures on the same strongly typed wire records.
+type fleetAutonomyState = httpauth.FleetAutonomyState
+type fleetAutonomyChange = httpauth.FleetAutonomyChange
 
 // fleetAutonomyFile is the manager.json the built-in manager reads: "" for a manager that is not the hub's own to
 // place (an external one, or one running as its own service on another machine), where the hub must not write.
@@ -152,89 +141,10 @@ func (h *Hub) recordFleetAutonomy(ctx context.Context, c fleetAutonomyChange) er
 	return h.store.PutSetting(ctx, fleetAutonomyLastKey, c)
 }
 
-// fleetAutonomyRoutes serves GET/PUT /api/v1/settings/fleet-autonomy for the owner's own signed-in device only.
+// fleetAutonomyRoutes mounts GET/PUT /api/v1/settings/fleet-autonomy in httpauth at the same
+// register point in registerAPIRoutes as before.
 func (h *Hub) fleetAutonomyRoutes(api *http.ServeMux) {
-	api.HandleFunc("GET /api/v1/settings/fleet-autonomy", h.getFleetAutonomy)
-	api.HandleFunc("PUT /api/v1/settings/fleet-autonomy", h.putFleetAutonomy)
-}
-
-func (h *Hub) getFleetAutonomy(w http.ResponseWriter, r *http.Request) {
-	p := principalOf(r.Context())
-	if !userDeviceWrite(p) {
-		writeErrCode(w, http.StatusForbidden, codeOwnerOnly, errFleetAutonomyOwnerOnly)
-		return
-	}
-	file, err := h.fleetAutonomyFile()
-	if err != nil {
-		writeErrCode(w, http.StatusConflict, codeFleetAutonomyNotLocal, err)
-		return
-	}
-	on, configured, err := readFleetAutonomy(file)
-	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, err)
-		return
-	}
-	state := fleetAutonomyState{Enabled: on, Configured: configured, Applied: h.busConnOf(assistantwire.AssistantID) != nil}
-	if last, err := h.fleetAutonomyLast(r.Context()); err != nil {
-		h.logf("settings: read the last %s change: %v", fleetAutonomySwitch, err)
-	} else {
-		state.LastChange = last
-	}
-	writeJSON(w, state)
-}
-
-func (h *Hub) putFleetAutonomy(w http.ResponseWriter, r *http.Request) {
-	p := principalOf(r.Context())
-	if !userDeviceWrite(p) {
-		writeErrCode(w, http.StatusForbidden, codeOwnerOnly, errFleetAutonomyOwnerOnly)
-		return
-	}
-	var body struct {
-		Enabled *bool `json:"enabled"`
-	}
-	if err := decodeJSONBody(w, r, &body, 1<<10); err != nil || body.Enabled == nil {
-		writeBodyErr(w, err, errors.New(`enabled is required`))
-		return
-	}
-	file, err := h.fleetAutonomyFile()
-	if err != nil {
-		writeErrCode(w, http.StatusConflict, codeFleetAutonomyNotLocal, err)
-		return
-	}
-	on, configured, err := readFleetAutonomy(file)
-	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, err)
-		return
-	}
-	change := fleetAutonomyChange{At: time.Now().UTC(), Enabled: *body.Enabled, Before: on, Actor: fleetAutonomyActor(p), ActorDev: p.Name}
-	if !configured || on != *body.Enabled {
-		if err := writeFleetAutonomy(file, *body.Enabled); err != nil {
-			h.logf("settings: write %s: %v", fleetAutonomySwitch, err)
-			change.Result = "not_applied"
-			_ = h.recordFleetAutonomy(r.Context(), change)
-			writeErr(w, http.StatusServiceUnavailable, errors.New("the setting could not be written"))
-			return
-		}
-		change.Result = "saved"
-	} else {
-		change.Result = "saved" // the same value asked for again: still recorded, so a page's retry leaves a trace
-	}
-	if err := h.recordFleetAutonomy(r.Context(), change); err != nil {
-		if change.Result == "saved" {
-			// No unrecorded change: the file goes back to exactly what it was (the key as it was, or absent).
-			if configured {
-				_ = writeFleetAutonomy(file, on)
-			} else {
-				_ = clearFleetAutonomy(file)
-			}
-		}
-		h.logf("settings: record %s: %v", fleetAutonomySwitch, err)
-		writeErr(w, http.StatusServiceUnavailable, errors.New("the change could not be recorded: nothing changed"))
-		return
-	}
-	h.logf("settings: %s = %v by %s (was %v)", fleetAutonomySwitch, *body.Enabled, change.Actor, on)
-	h.managerUpdated(assistantwire.AssistantID) // the manager reads its file again (manager.updated)
-	writeJSON(w, fleetAutonomyState{Enabled: *body.Enabled, Configured: true, Applied: h.busConnOf(assistantwire.AssistantID) != nil, LastChange: &change})
+	httpauth.RegisterFleetAutonomyRoutes(api, h.fleetAutonomyDeps())
 }
 
 // fleetAutonomyActor names who switched it, from the credential the hub authenticated: never what a client claims.
@@ -245,9 +155,25 @@ func fleetAutonomyActor(p principal) string {
 	return "hub-token"
 }
 
-// The answers the route gives when it refuses.
-var (
-	errFleetAutonomyOwnerOnly = errors.New("only your own signed-in device may read or change this switch")
-	codeOwnerOnly             = "owner_only"
-	codeFleetAutonomyNotLocal = "manager_not_local"
-)
+// fleetAutonomyDeps adapts the route in httpauth to the root's manager.json, audit store and manager signal.
+func (h *Hub) fleetAutonomyDeps() httpauth.FleetAutonomyDeps {
+	return httpauth.FleetAutonomyDeps{
+		OwnerDevice: func(r *http.Request) bool {
+			return userDeviceWrite(principalOf(r.Context()))
+		},
+		Actor: func(r *http.Request) (string, string) {
+			p := principalOf(r.Context())
+			return fleetAutonomyActor(p), p.Name
+		},
+		SwitchName:    fleetAutonomySwitch,
+		File:          h.fleetAutonomyFile,
+		Read:          readFleetAutonomy,
+		Write:         writeFleetAutonomy,
+		Clear:         clearFleetAutonomy,
+		LastChange:    h.fleetAutonomyLast,
+		Record:        h.recordFleetAutonomy,
+		Applied:       func() bool { return h.busConnOf(assistantwire.AssistantID) != nil },
+		Logf:          h.logf,
+		NotifyManager: func() { h.managerUpdated(assistantwire.AssistantID) },
+	}
+}

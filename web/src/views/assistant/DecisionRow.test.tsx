@@ -277,6 +277,33 @@ describe("a decision in the Needs you tray", () => {
     expect(posts.map((p) => p.body)).toEqual([{ asked_at: at, option: "Keep report" }]);
   });
 
+  // Each cause says why the option can't be chosen and what to do instead; "refresh" is left to a server that names none.
+  it.each([
+    ["agent_unknown", () => t("assistant-tasks.plan_permission_agent_unknown", { launcher: "cc-wrap" }), "assistant-decisionrow.execution_agent_unknown_next"],
+    ["agent_settings", () => t("assistant-decisionrow.execution_agent_settings"), "assistant-decisionrow.execution_new_task_next"],
+    ["computer_offline", () => t("assistant-tasks.plan_permission_offline", { name: "demo" }), "assistant-decisionrow.execution_offline_next"],
+    ["target_unresolved", () => t("assistant-tasks.plan_permission_target"), "assistant-decisionrow.execution_target_next"],
+    ["card_outdated", () => t("assistant-decisionrow.execution_outdated"), "assistant-decisionrow.execution_outdated_next"],
+  ] as const)("says why an unverified offer is blocked and what to do: %s", async (cause, why, next) => {
+    ask = repairDecision([]);
+    Object.assign(ask.options![0].execution_permission!, { reason: "unverified", unverified_cause: cause, launcher: "cc-wrap" });
+    await mount();
+    const blocked = row().querySelector<HTMLElement>("[data-execution-blocked]")!;
+    expect(blocked.dataset.executionBlocked).toBe(cause);
+    expect(blocked.textContent).toBe(why());
+    expect(row().textContent).toContain(t(next));
+    expect(row().textContent).not.toContain(t("assistant-decisionrow.execution_unverified"));
+    expect(optionButtons()[0].disabled).toBe(true);
+  });
+
+  it("falls back to the generic sentence for a cause a newer server sends", async () => {
+    ask = repairDecision([]);
+    Object.assign(ask.options![0].execution_permission!, { reason: "unverified", unverified_cause: "from_a_newer_server", launcher: "cc-wrap" });
+    await mount();
+    expect(row().querySelector("[data-execution-blocked]")!.textContent).toBe(t("assistant-decisionrow.execution_unverified"));
+    expect(optionButtons()[0].disabled).toBe(true);
+  });
+
   it("does not treat a changed permission as an answered decision", async () => {
     ask = repairDecision(["bypassPermissions"]);
     status = 409;

@@ -42,7 +42,7 @@ func TestPipelineConsistencyConsecutiveParallelStages(t *testing.T) {
 		<-gate
 		return nil
 	})
-	go func() { defer close(done); s.dispatchParallelVerify(ctx, todo.ID, 1) }()
+	go func() { defer close(done); s.dispatchParallelVerify(ctx, todo.ID, p) }()
 	defer func() { release(); recvWithin(t, done, 5*time.Second, "previous dispatch did not finish") }()
 	for range 2 {
 		recvWithin(t, entered, 5*time.Second, "seat did not start")
@@ -52,7 +52,7 @@ func TestPipelineConsistencyConsecutiveParallelStages(t *testing.T) {
 		_, _, err := s.applyRolePipelineReceipt(ctx, todo.ID, assistantwire.RolePipelineReceipt{StageIndex: 1, SeatRole: role, Kind: assistantwire.RoleReceiptDone, Head: head, Verdict: "pass"}, 0, time.Now())
 		require(t, err == nil, "%v", err)
 	}
-	s.dispatchParallelVerify(ctx, todo.ID, 2)
+	s.dispatchParallelVerify(ctx, todo.ID, mustRolePipeline(t, s, todo.ID))
 	for _, seat := range mustRolePipeline(t, s, todo.ID).Stages[2].VerifySeats {
 		require(t, seat.SessionID != "", "next stage suppressed during previous dispatch: %+v", seat)
 	}
@@ -253,7 +253,7 @@ func TestPipelineConsistencyLateWorkerCleanup(t *testing.T) {
 	for _, relink := range []bool{false, true} {
 		s := newServiceOn(t, pipelineTestHub(), newPipelineTestStore())
 		todo := roleTestTodo(t, s, "Handoff", "box", "previous", "claude", "/work")
-		host := rolePipelineManagerHost{s}.Delivery(todo.ID)
+		host := s.rolePipelineManagerHost().Delivery(todo.ID)
 		ss := assistantwire.RolePipelineStageSession{MachineID: "box", SessionID: "new", Cwd: "/work", Agent: "claude"}
 		require(t, host.Link(t.Context(), ss) == nil, "link failed")
 		if relink {
@@ -272,7 +272,7 @@ func TestPipelineConsistencyReportReleasesLateSibling(t *testing.T) {
 	enablePipeline(t, s, nil)
 	todo, head := parallelDoc(t, s, "Concurrent seats")
 	ctx := t.Context()
-	s.dispatchParallelVerify(ctx, todo.ID, 1)
+	s.dispatchParallelVerify(ctx, todo.ID, mustRolePipeline(t, s, todo.ID))
 	seats := mustRolePipeline(t, s, todo.ID).Stages[1].VerifySeats
 	// The reporting worker captured the task before its sibling finished linking.
 	snapshot := todoNow(s, todo.ID)

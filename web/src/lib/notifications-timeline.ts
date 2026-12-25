@@ -8,6 +8,7 @@ import { conversationPage } from "./conversation-page";
 import { conversationTitle } from "./conversations";
 import { sessionTitle } from "./format";
 import { homeNeedsYouDecisions } from "./home-needs-you";
+import { plainMarkdown } from "./plain-markdown";
 import type { Route } from "./router";
 import type { Run } from "./routines";
 import { decisionDismissed, latestReview, reviewState } from "./supervision";
@@ -270,9 +271,17 @@ function isAssistantConversation(
   return false;
 }
 
+/** A question's wording as History shows it: without Markdown marks on a `format: "markdown"` card (#41541),
+ *  and as it was written for any other card. Marks-only text falls back to the trimmed original so it never goes blank. */
+function shownQuestion(ix: Interaction, text: string | undefined): string {
+  const raw = text?.trim() ?? "";
+  if (!raw) return "";
+  return (ix.format === "markdown" && plainMarkdown(raw)) || raw;
+}
+
 /** What each of a card's questions is called, in order: its header, else its words. */
 function questionNames(ix: Interaction): string[] {
-  return (ix.questions ?? []).map((q) => q.header?.trim() || q.question?.trim() || "").filter(Boolean);
+  return (ix.questions ?? []).map((q) => q.header?.trim() || shownQuestion(ix, q.question)).filter(Boolean);
 }
 
 /** A card that asked several questions at once (#23282): its record names them all and pairs each answer with its
@@ -286,7 +295,7 @@ function interactionTitle(ix: Interaction): string {
   }
   const firstQuestion = ix.questions?.[0];
   const header = firstQuestion?.header?.trim();
-  const question = firstQuestion?.question?.trim();
+  const question = shownQuestion(ix, firstQuestion?.question);
   if (header) return header;
   if (question) return question;
   if (ix.kind === "plan") return t("notifications.plan_title");
@@ -299,8 +308,9 @@ function interactionSummary(ix: Interaction): string | undefined {
   // several questions: the answer pairs say each one's name; their full words stay in the conversation
   if (severalQuestions(ix)) return undefined;
   const firstQuestion = ix.questions?.[0];
-  if (firstQuestion?.question?.trim() && firstQuestion.question.trim() !== interactionTitle(ix)) {
-    return firstQuestion.question.trim();
+  const question = shownQuestion(ix, firstQuestion?.question);
+  if (question && question !== interactionTitle(ix)) {
+    return question;
   }
   if (ix.tool_input && typeof ix.tool_input === "object") {
     const input = ix.tool_input as Record<string, unknown>;
@@ -321,7 +331,7 @@ function pairedAnswers(answers: Record<string, string>, ix: Interaction): string
     const key = [q.question, q.header].find((k): k is string => Boolean(k && !used.has(k) && answers[k]?.trim()));
     if (!key) continue;
     used.add(key);
-    parts.push(t("notifications.answer_pair", { question: q.header?.trim() || q.question?.trim() || key, answer: answers[key].trim() }));
+    parts.push(t("notifications.answer_pair", { question: q.header?.trim() || shownQuestion(ix, q.question) || shownQuestion(ix, key), answer: answers[key].trim() }));
   }
   for (const [k, v] of Object.entries(answers)) if (!used.has(k) && v?.trim()) parts.push(v.trim());
   return parts.length > 0 ? parts.join(" · ") : undefined;
@@ -338,12 +348,12 @@ function answerPairs(res: InteractionHistoryResolution | undefined, ix: Interact
     const key = [q.question, q.header].find((k): k is string => Boolean(k && !used.has(k) && answers?.[k]?.trim()));
     if (key) used.add(key);
     const header = q.header?.trim();
-    const question = q.question?.trim();
+    const question = shownQuestion(ix, q.question);
     const label = header && question && header !== question ? t("notifications.answer_pair", { question: header, answer: question }) : header || question || "";
     if (!label) continue;
     out.push({ label, answer: (key && answers?.[key].trim()) || (out.length === 0 ? res?.option?.trim() : undefined) || undefined });
   }
-  for (const [k, v] of Object.entries(answers ?? {})) if (!used.has(k) && v?.trim()) out.push({ label: k, answer: v.trim() });
+  for (const [k, v] of Object.entries(answers ?? {})) if (!used.has(k) && v?.trim()) out.push({ label: ix.format === "markdown" ? shownQuestion(ix, k) : k, answer: v.trim() });
   return out;
 }
 

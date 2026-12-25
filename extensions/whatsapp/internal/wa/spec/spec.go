@@ -24,6 +24,9 @@ var ReadTools = []string{
 	"whatsapp_history_backfill",
 }
 
+// AgentReplyTool is the /agent reply delivery tool exposed alongside read tools (excluded from the read-only catalog).
+const AgentReplyTool = "whatsapp_agent_reply"
+
 // WriteActions are the write MCP tools; every one is listed in ConfirmAlways so the hub always requires
 // phone confirmation before execution.
 var WriteActions = []string{
@@ -50,5 +53,6 @@ func Manifest() connector.Manifest {
 		ConfirmAlways:    slices.Clone(WriteActions),
 		Kinds:            []string{"dm", "mention"},
 		KindDescriptions: prompts.KindDescriptions,
+		SendsAsUser:      true,
 	}
 }

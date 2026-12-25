@@ -8,7 +8,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/filetransfer"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
-	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -26,11 +25,7 @@ func (s *Service) fileTransferTools(ctx context.Context) []proto.Tool {
 }
 
 func (s *Service) fileTransferToolCall(ctx context.Context, machine, session string, args json.RawMessage, assistant bool) proto.ToolResult {
-	text, err := s.fileTransfer(ctx, machine, session, args, assistant)
-	if err != nil {
-		return proto.TextResult(err.Error(), true)
-	}
-	return proto.TextResult(text, false)
+	return filetransfer.ToolResult(s.fileTransfer(ctx, machine, session, args, assistant))
 }
 
 // fileTransferCallerMachine returns the physical computer running this turn so logical conversations whose
@@ -53,13 +48,13 @@ func (s *Service) fileTransfer(ctx context.Context, machine, session string, arg
 	if d := s.logicalHistory().PhysicalDevices(); d != nil {
 		phys = d
 	}
-	raw := s.devices(ctx)
-	catalog := make([]devices.Summary, len(raw))
-	for i, m := range raw {
-		catalog[i] = devices.Summary{ID: m.ID, Name: m.Name, SSHHost: m.SSHHost, Home: m.Home, Online: m.Online}
+	var bc *proto.BoundaryConstraints
+	var cwd string
+	if !assistant {
+		bc, cwd = s.sessionBoundaryContext(ctx, machine, session)
 	}
-	return filetransfer.Execute(ctx, s.hello(ctx).Agents.FileTransfer.On(), phys, catalog,
-		s.fileTransferCallerMachine(ctx, machine, session, assistant), session, assistant, args, s.sameMachine, s.machineTrust)
+	return filetransfer.ExecuteWithBoundary(ctx, s.hello(ctx).Agents.FileTransfer.On(), phys, filetransfer.Catalog(s.devices(ctx)),
+		s.fileTransferCallerMachine(ctx, machine, session, assistant), session, assistant, bc, cwd, args, s.sameMachine, s.machineTrust)
 }
 
 // attachments is how the pictures and files the user gave the assistant reach an agent on another of the user's
@@ -81,9 +76,7 @@ func (h attachmentsHost) Machine(id string) (home, dataDir string, ok bool) {
 	m, ok := h.s.fleetMachine(id)
 	return m.Home, m.DataDir, ok
 }
-
 func (h attachmentsHost) SameMachine(a string, b string) bool { return h.s.sameMachine(a, b) }
-
 func (h attachmentsHost) UploadBytesInto(ctx context.Context, machine string, name string, data []byte, dest string) (string, error) {
 	return h.s.uploadBytesInto(ctx, machine, name, data, dest)
 }
@@ -92,30 +85,22 @@ func (h attachmentsHost) UploadBytesInto(ctx context.Context, machine string, na
 // said and text.
 type handedAttachments attachments.Handed
 
-func (h handedAttachments) said() string { return attachments.Handed(h).Said() }
-
-func (h handedAttachments) text() string { return attachments.Handed(h).Text() }
-
+func (h handedAttachments) said() string             { return attachments.Handed(h).Said() }
+func (h handedAttachments) text() string             { return attachments.Handed(h).Text() }
 func cleanAttachments(in []string) ([]string, error) { return attachments.Clean(in) }
-
 func withAttachments(text string, h handedAttachments) string {
 	return attachments.With(text, attachments.Handed(h))
 }
-
 func sanitizeAttachmentName(raw string) string { return attachments.SanitizeName(raw) }
-
 func (s *Service) checkAttachments(ctx context.Context, from, self string, paths []string) ([]string, error) {
 	return s.attachments().Check(ctx, from, self, paths)
 }
-
 func (s *Service) mentionedAttachments(ctx context.Context, from, self, text string, named []string) []string {
 	return s.attachments().Mentioned(ctx, from, self, text, named)
 }
-
 func (s *Service) handAttachments(ctx context.Context, from, to string, named, mentioned []string) handedAttachments {
 	return handedAttachments(s.attachments().Hand(ctx, from, to, named, mentioned))
 }
-
 func (s *Service) readAttachment(ctx context.Context, machine, p string) (name, mime string, data []byte, err error) {
 	return s.attachments().Read(ctx, machine, p)
 }

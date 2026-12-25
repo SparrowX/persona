@@ -7,11 +7,12 @@ import (
 	"testing"
 	"time"
 
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestEchoWordsIgnoreInterject(t *testing.T) {
-	text := interjectNote(false)["text"].(string) + "Inspect the test diagram."
+	text := nodeassistant.InterjectNote(false)["text"].(string) + "Inspect the test diagram."
 	if got := string(echoWords(text)); got != "Inspectthetestdiagram." {
 		t.Fatalf("raw runtime input includes model instructions in echo words: %q", got)
 	}
@@ -39,7 +40,7 @@ func TestEchoInterjectionWithImageAndFollowingMessage(t *testing.T) {
 					}
 					log.expect(echoRecord{SessionID: "s", ClientMsgID: "picture-send", Text: "Sketch", Images: images, SentAt: at})
 					log.expect(echoRecord{SessionID: "s", ClientMsgID: "followup-send", Text: "Blue", SentAt: at.Add(time.Second)})
-					blocks := []map[string]any{{"type": "text", "text": "<persona-context>snapshot</persona-context>"}, interjectNote(false)}
+					blocks := []map[string]any{{"type": "text", "text": "<persona-context>snapshot</persona-context>"}, nodeassistant.InterjectNote(false)}
 					if photo {
 						blocks = append(blocks, map[string]any{"type": "image", "source": map[string]string{"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}})
 					}

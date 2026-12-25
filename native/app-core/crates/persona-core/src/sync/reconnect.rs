@@ -63,10 +63,12 @@ impl State {
         match meta.kind {
             FrameKind::PrivateExtension => (),
             FrameKind::Hello => {
-                let previous = self.cursor.as_ref().map_or("", |cursor| &cursor.stream);
-                self.resumed = meta.resumed && meta.stream.as_deref() == Some(previous);
+                let stream = meta.stream.filter(|stream| !stream.is_empty());
+                self.resumed = meta.resumed
+                    && stream.as_deref().is_some()
+                    && stream.as_deref() == self.cursor.as_ref().map(|cursor| cursor.stream.as_str());
                 let seq = meta.seq.unwrap_or(0);
-                match (meta.stream.filter(|stream| !stream.is_empty()), &mut self.cursor) {
+                match (stream, &mut self.cursor) {
                     (Some(stream), Some(cursor)) if stream == cursor.stream => {
                         if !self.resumed {
                             cursor.seq = cursor.seq.max(seq);
@@ -90,7 +92,92 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use crate::sync::{Config, SyncDriver, SyncEffect, SyncInput};
+
     use super::*;
+
+    fn hello(stream: Option<&str>, resumed: bool) -> SyncInput {
+        SyncInput::Frame {
+            generation: 1,
+            meta: FrameMeta {
+                kind: FrameKind::Hello,
+                stream: stream.map(str::to_owned),
+                seq: Some(0),
+                resumed,
+            },
+        }
+    }
+
+    fn did_connect_refetch(effects: &[SyncEffect]) -> Option<bool> {
+        let mut refetch = None;
+        for effect in effects {
+            if let SyncEffect::DidConnect { refetch: value, .. } = effect {
+                assert!(refetch.is_none(), "more than one DidConnect effect");
+                refetch = Some(*value);
+            }
+        }
+        refetch
+    }
+
+    #[test]
+    fn empty_stream_hello_never_resumes_on_a_fresh_driver() {
+        for stream in [Some(""), None] {
+            let mut driver = SyncDriver::new("trace_refinement".to_owned());
+            driver.step(
+                0,
+                SyncInput::Connect {
+                    config: Config { hub: 1, credential: 1 },
+                },
+            );
+            let effects = driver.step(1, hello(stream, true));
+            assert_eq!(driver.state().cursor, None, "stream {stream:?}");
+            assert!(!driver.state().resumed, "stream {stream:?}");
+            assert_eq!(did_connect_refetch(&effects), Some(true), "stream {stream:?}");
+        }
+    }
+
+    #[test]
+    fn empty_stream_hello_clears_an_established_cursor_without_resuming() {
+        for stream in [Some(""), None] {
+            let mut driver = SyncDriver::new("trace_refinement".to_owned());
+            driver.step(
+                0,
+                SyncInput::Connect {
+                    config: Config { hub: 1, credential: 1 },
+                },
+            );
+            driver.step(1, hello(Some("a"), false));
+            assert_eq!(
+                driver.state().cursor,
+                Some(Cursor {
+                    stream: "a".to_owned(),
+                    seq: 0,
+                })
+            );
+            // Reconnecting keeps the cursor and opens the next generation.
+            driver.step(
+                2,
+                SyncInput::Connect {
+                    config: Config { hub: 1, credential: 1 },
+                },
+            );
+            let effects = driver.step(
+                3,
+                SyncInput::Frame {
+                    generation: 2,
+                    meta: FrameMeta {
+                        kind: FrameKind::Hello,
+                        stream: stream.map(str::to_owned),
+                        seq: Some(0),
+                        resumed: true,
+                    },
+                },
+            );
+            assert_eq!(driver.state().cursor, None, "stream {stream:?}");
+            assert!(!driver.state().resumed, "stream {stream:?}");
+            assert_eq!(did_connect_refetch(&effects), Some(true), "stream {stream:?}");
+        }
+    }
 
     #[test]
     fn swift_jitter_endpoints_and_restart_boundary() {

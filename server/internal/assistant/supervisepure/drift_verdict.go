@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -112,4 +113,41 @@ func ParseDriftCheckVerdict(raw string, sanitize func(string, int) string) (Drif
 		return DriftCheckVerdict{}, errors.New("drift check: non-continue action requires non-empty guidance")
 	}
 	return v, nil
+}
+
+// DriftAdvisory renders a compact, injection-hardened read-only advisory for the supervisor's
+// prompt context. All model-generated strings go through sanitize and are quoted to prevent tag/delimiter
+// collisions. Returns "" when action=="continue" (completely silent pass-through).
+func DriftAdvisory(v DriftCheckVerdict, sanitize func(string, int) string) string {
+	if !validDriftAction(v.Action()) || !validDriftGoal(v.GoalDrift()) || v.Action() == driftActionContinue {
+		return ""
+	}
+	goalNote := sanitize(v.GoalNote(), driftOutputNoteMaxRunes)
+	loopNote := sanitize(v.LoopNote(), driftOutputNoteMaxRunes)
+	guidance := sanitize(v.Guidance(), driftOutputGuidanceMaxRunes)
+	if guidance == "" {
+		return ""
+	}
+	var parts []string
+	parts = append(parts, "action="+v.Action())
+	if goalNote != "" {
+		parts = append(parts, fmt.Sprintf("goal_drift=%s note=%s", v.GoalDrift(), strconv.Quote(goalNote)))
+	} else {
+		parts = append(parts, "goal_drift="+v.GoalDrift())
+	}
+	if v.FailureLoop() {
+		if loopNote != "" {
+			parts = append(parts, fmt.Sprintf("failure_loop=true note=%s", strconv.Quote(loopNote)))
+		} else {
+			parts = append(parts, "failure_loop=true")
+		}
+	} else {
+		parts = append(parts, "failure_loop=false")
+	}
+	parts = append(parts, "guidance="+strconv.Quote(guidance))
+	line := "[Drift Check] (read-only advisory) " + strings.Join(parts, " | ")
+	if v.Action() == driftActionEscalate {
+		line += " (if owner input is genuinely required, use task_review needs_user)"
+	}
+	return line
 }

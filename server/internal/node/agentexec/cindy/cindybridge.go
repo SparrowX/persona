@@ -27,7 +27,7 @@ import (
 // that talks to Cindy's loopback host API (`host-endpoint.json` / `CINDY_HOST_API`) or reads its profile database
 // (`cindy-<owner>.db`) when only the database is on disk.
 
-// cindyRuntimeID is the runtime id the Cindy bridge registers with (and its sessions' space kind and host).
+// RuntimeID is the runtime id the Cindy bridge registers with (and its sessions' space kind and host).
 const RuntimeID = proto.EngineCindy
 
 var (
@@ -35,8 +35,8 @@ var (
 	PollInterval = 1500 * time.Millisecond
 	// RestartInterval is the wait before the bridge reconnects after its loop ends.
 	RestartInterval = 2 * time.Second
-	// AskRetry is how long a card the node could not take (no hub connected yet) waits before retrying.
-	AskRetry = 5 * time.Second
+	// askRetry is how long a card the node could not take (no hub connected yet) waits before retrying.
+	askRetry = 5 * time.Second
 )
 
 // cindyBridge bridges a Cindy host API or SQLite profile database to the node's runtime protocol.
@@ -54,8 +54,6 @@ type cindyBridge struct {
 	pushed   string                // last marshalled sessions list
 	launches string                // last marshalled launchers list
 	watched  map[string]bool       // Persona session_ids being watched
-
-	pollInterval time.Duration // optional override; tests and the node shim set it
 }
 
 type cindyAsk struct {
@@ -136,11 +134,7 @@ func (b *cindyBridge) run(ctx context.Context, version string) error {
 	if w {
 		go b.watchSSE(ctx, wake)
 	}
-	interval := b.pollInterval
-	if interval <= 0 {
-		interval = PollInterval
-	}
-	t := time.NewTicker(interval)
+	t := time.NewTicker(PollInterval)
 	defer t.Stop()
 	for {
 		if err := b.refresh(ctx); err != nil {

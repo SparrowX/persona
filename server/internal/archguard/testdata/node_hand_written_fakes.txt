@@ -81,7 +81,6 @@ larkgate_card_context_test.go 3
 larkgate_custom_policy_test.go 1
 larkgate_test.go 4
 launcher_gateway_models_test.go 1
-launcher_models_default_test.go 1
 launcher_models_test.go 2
 launcher_purpose_test.go 1
 launchercheck_assistant_test.go 1
@@ -100,7 +99,7 @@ opencodebridge_test.go 4
 paseobridge_test.go 1
 pathlaunchers_agy_test.go 9
 pathlaunchers_forward_test.go 10
-pathlaunchers_test.go 48
+pathlaunchers_test.go 47
 prompts_golden_test.go 1
 readonly_start_test.go 2
 routine_check_test.go 1

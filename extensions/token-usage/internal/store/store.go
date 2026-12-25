@@ -100,13 +100,11 @@ func (s *Store) View(f func(st *State) error) error {
 func (s *Store) Update(loc *time.Location, f func(st *State) (bool, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.dir != "" {
-		unlock, err := s.lock()
-		if err != nil {
-			return err
-		}
-		defer unlock()
+	unlock, err := LockDir(s.dir)
+	if err != nil {
+		return err
 	}
+	defer unlock()
 	st, err := s.load()
 	if err != nil {
 		return err
@@ -376,12 +374,16 @@ func writeAtomic(path string, data []byte) (err error) {
 	return nil
 }
 
-// lock takes the exclusive cross-process lock of the data directory and returns the function that releases it.
-func (s *Store) lock() (func(), error) {
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+// LockDir serializes usage and budget writers across processes. The lock file stays in place
+// when either data file is replaced. In-memory stores have no shared directory to lock.
+func LockDir(dir string) (func(), error) {
+	if dir == "" {
+		return func() {}, nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(s.dir, lockName), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}

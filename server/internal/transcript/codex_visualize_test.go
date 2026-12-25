@@ -12,7 +12,7 @@ func vizMarker(raw string) string {
 func TestSplitVisualizations(t *testing.T) {
 	t.Run("no marker passes through", func(t *testing.T) {
 		in := "just prose, no markers"
-		clean, refs := splitVisualizations(in)
+		clean, refs := SplitVisualizations(in)
 		if clean != in || refs != nil {
 			t.Fatalf("got %q %v", clean, refs)
 		}
@@ -21,7 +21,7 @@ func TestSplitVisualizations(t *testing.T) {
 	t.Run("single wide marker with title", func(t *testing.T) {
 		marker := vizMarker(`{"path":"/home/u/.codex/visualizations/2026/10/28/sess/a.html","mode":"wide","title":"Chart"}`)
 		in := "Before prose.\n\n" + marker + "\n\nAfter prose."
-		clean, refs := splitVisualizations(in)
+		clean, refs := SplitVisualizations(in)
 		if clean != "Before prose.\n\nAfter prose." {
 			t.Fatalf("clean = %q", clean)
 		}
@@ -41,7 +41,7 @@ func TestSplitVisualizations(t *testing.T) {
 
 	t.Run("default mode is empty", func(t *testing.T) {
 		marker := vizMarker(`{"path":"/tmp/a.html"}`)
-		clean, refs := splitVisualizations(marker)
+		clean, refs := SplitVisualizations(marker)
 		if clean != "" || len(refs) != 1 || refs[0].Mode != "" || refs[0].Path != "/tmp/a.html" {
 			t.Fatalf("got %q %+v", clean, refs)
 		}
@@ -51,7 +51,7 @@ func TestSplitVisualizations(t *testing.T) {
 		m1 := vizMarker(`{"path":"/tmp/a.html"}`)
 		m2 := vizMarker(`{"path":"/tmp/b.html"}`)
 		in := m1 + "\ntext between\n" + m2
-		clean, refs := splitVisualizations(in)
+		clean, refs := SplitVisualizations(in)
 		if clean != "text between" {
 			t.Fatalf("clean = %q", clean)
 		}
@@ -62,7 +62,7 @@ func TestSplitVisualizations(t *testing.T) {
 
 	t.Run("marker only message yields no prose", func(t *testing.T) {
 		in := vizMarker(`{"path":"/tmp/a.html"}`)
-		clean, refs := splitVisualizations(in)
+		clean, refs := SplitVisualizations(in)
 		if clean != "" || len(refs) != 1 {
 			t.Fatalf("got %q %v", clean, refs)
 		}
@@ -76,7 +76,7 @@ func TestSplitVisualizations(t *testing.T) {
 		} {
 			escaped := strings.ReplaceAll(wantPath, `\`, `\\`)
 			in := vizMarker(`{"path":"` + escaped + `","mode":"wide"}`)
-			clean, refs := splitVisualizations(in)
+			clean, refs := SplitVisualizations(in)
 			if clean != "" || len(refs) != 1 || refs[0].Path != wantPath || refs[0].Mode != VisualizationModeWide {
 				t.Fatalf("path %q: got clean=%q refs=%+v", wantPath, clean, refs)
 			}
@@ -98,7 +98,7 @@ func TestSplitVisualizationsMalformedKeptVerbatim(t *testing.T) {
 	}
 	for name, in := range cases {
 		t.Run(name, func(t *testing.T) {
-			clean, refs := splitVisualizations("prose\n" + in)
+			clean, refs := SplitVisualizations("prose\n" + in)
 			if refs != nil {
 				t.Fatalf("refs = %v", refs)
 			}

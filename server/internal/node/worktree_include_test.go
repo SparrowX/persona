@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
-	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
 func includeWrite(t *testing.T, dir, name, body string) {
@@ -32,7 +31,8 @@ func includeRead(dir, name string) string {
 	return string(b)
 }
 
-// includeWorktree is a new linked worktree of repo on a new branch, nothing copied yet.
+// Every way the node makes a worktree brings the local files along: an Agent's own (git), "New worktree…" through
+// herdr, and a reviewer's copy.
 func TestNodeWorktreesGetLocalFiles(t *testing.T) {
 	w := worktreeNode(t)
 	ctx := context.Background()
@@ -62,30 +62,5 @@ func TestNodeWorktreesGetLocalFiles(t *testing.T) {
 		if st := runPullGit(t, p, "status", "--porcelain"); strings.Contains(st, ".env") {
 			t.Errorf("%s: status %q", p, st)
 		}
-	}
-}
-
-// A task workspace made from a computer's own checkout gets the local files too, and still cleans up as before (#20492).
-func TestLocalTaskWorkspaceGetsLocalFiles(t *testing.T) {
-	home := workspaceTemp(t)
-	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
-	repo := workspaceRemote(t, "trunk")
-	includeWrite(t, repo, ".gitignore", ".env\n")
-	includeWrite(t, repo, localws.WorktreeIncludeFile, ".env\n")
-	workspaceGit(t, repo, "add", ".")
-	workspaceGit(t, repo, "commit", "-m", "Local files")
-	includeWrite(t, repo, ".env", "TOKEN=1\n")
-	src := localWorkspaceSource(t, n, repo, "")
-	plan := localWorkspacePlan(t, n, src, "")
-	req := taskworkspace.Request{WorkspaceID: "ws_env", OperationID: "op_env", Plan: plan}
-	ready := workspaceCall(t, n, "prepare", req)
-	if ready.State != "ready" || len(ready.Repositories) != 1 || ready.Repositories[0].Dirty {
-		t.Fatal(ready)
-	}
-	if got := includeRead(plan.RootPath, ".env"); got != "TOKEN=1\n" {
-		t.Fatalf(".env in the task workspace = %q", got)
-	}
-	if got := workspaceCall(t, n, "cleanup", req); got.State != "removed" || got.Error != nil {
-		t.Fatal(got)
 	}
 }

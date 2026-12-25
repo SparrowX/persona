@@ -1,4 +1,4 @@
-Stage the recurring task's state note for this scheduled run. Call near the end of the run with the run key in the scheduled prompt and the full replacement state (up to 4096 UTF-8 bytes). Keep cursors, references, and what was already reported. The hub attempts to save the draft after confirming that the run succeeded. If it cannot track the run or write the note, later runs use the last saved note. An empty string clears the note when saved.{{template "shared/mcp_language" .}}
+Stage this recurring run's replacement state note near its end. `run_key` is the 32-hex value after `call schedule_state_set with run_key` in the scheduled prompt, not the schedule run ID (`schedule_run_id`, `run_...`). `text` is the full state (up to 4096 UTF-8 bytes); keep cursors and reported results. The hub saves the draft after confirming success; otherwise later runs use the last saved note. An empty string clears it when saved.{{template "shared/mcp_language" .}}
 
 ```json
 {

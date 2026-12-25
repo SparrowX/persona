@@ -1,7 +1,7 @@
 // The lazy forward dialog uses the same conversation order as the sidebar.
 // Keep its target headings and overflow calculation with the dialog.
 import { t } from "../../i18n";
-import { keyOf, type TargetGroup } from "../../lib/forward-targets";
+import { orderKey, type TargetGroup } from "../../lib/forward-targets";
 import type { Session } from "../../lib/types";
 import type { PersonaChatOrder, PersonaChatSectionVisibility } from "../sidebar-persona-order";
 import {
@@ -66,7 +66,7 @@ export function personaTargetGroups(
   // so hiding any sidebar section (such as Directions & Pinned or Recent) never drops or duplicates targets.
   const placed = new Set<string>();
   for (const g of groups) {
-    for (const s of g.sessions) placed.add(keyOf(s));
+    for (const s of g.sessions) placed.add(orderKey(s));
   }
   const rest: Session[] = [];
   const candidates: Session[] = [
@@ -79,7 +79,7 @@ export function personaTargetGroups(
     ...order.directions.flatMap((d) => d.conversation ?? []),
   ];
   for (const chat of candidates) {
-    const k = keyOf(chat);
+    const k = orderKey(chat);
     if (placed.has(k)) continue;
     placed.add(k);
     rest.push(chat);

@@ -92,9 +92,14 @@ function containingOrcaWorktree(s: Session, known: ReadonlyMap<string, OrcaWorkt
   return undefined;
 }
 
+/** Whether the Agents lists have it: an Agent, or a Persona chat the owner moved there (#37843; lib/sessions.ts listedAgents). */
+const listed = (s: Session) => !s.assistant || Boolean(s.listed_in_agents);
+
 /** Orca's exact project id wins for its own sessions and for any source running inside a known Orca worktree.
  *  Other sessions keep the host-supplied root or path inference. */
 function placementOf(s: Session, known: ReadonlyMap<string, OrcaWorktree>): Placement {
+  // a moved chat works in no repository: its folder is the assistant's own
+  if (s.assistant) return { repo: "", name: "", worktree: "", path: "", main: true };
   const git = gitPlaceOf(s);
   const orca = orcaSpace(s) ?? containingOrcaWorktree(s, known);
   if (orca) {
@@ -237,8 +242,12 @@ function buildRepos(sessions: Session[], machineId: string): RepoTree[] {
     const worktrees = nestWorktrees(tree.worktrees, bucket.bySpace)
       .sort((a, b) => Number(b.main) - Number(a.main) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
     return { ...tree, name: bucket.orca && !bucket.git ? orcaProjectName(tree.worktrees) : tree.name, worktrees };
-  }).sort((a, b) => a.name.localeCompare(b.name));
+  }).sort(byName);
 }
+
+/** By name, and what is in no repository, which has none (the sidebar words it), after the rest. The orders by urgency
+ *  and by time then place it by its rows, as any repository. */
+const byName = (a: RepoTree, b: RepoTree) => Number(!a.name) - Number(!b.name) || a.name.localeCompare(b.name);
 
 /** Exact runtime placement always wins. Directory inference is allowed only for an unbound Agent and a unique
  *  deepest containing directory, inside its Git working tree when the node reports one: a folder above that tree (the
@@ -306,6 +315,7 @@ const depthOf = (path: string) => (path === "/" ? 0 : path.split("/").length - 1
 /** Runtime logical spaces share a repository display row at a verified checkout. Action attribution continues
  *  to use sessionWorkspace and its native binding rules. */
 function repositoryWorkspace(s: Session, catalog: readonly HostWorkspace[], manager: string): HostWorkspace | undefined {
+  if (s.assistant) return undefined;
   const bound = sessionWorkspace(s, catalog, manager);
   if (bound || s.workspace_id || s.source_kind !== "runtime") return bound;
   const checkout = catalogPath(s.worktree);
@@ -314,10 +324,11 @@ function repositoryWorkspace(s: Session, catalog: readonly HostWorkspace[], mana
   return candidate && catalogPath(candidate.cwd) === checkout ? candidate : undefined;
 }
 
-/** Older hubs still get title navigation for pinned Agents, without rendering or counting them twice. */
+/** Older hubs still get title navigation for pinned Agents, without rendering or counting them twice. What is in no
+ *  repository has no title to go to: its group is there only for rows of its own. */
 function legacyNavigationRepos(sessions: Session[], machineId: string, options: RepoCatalogOptions): RepoTree[] {
   if (!options.navigationSessions) return buildRepos(sessions, machineId);
-  const navigation = options.navigationSessions.filter((s) => !s.assistant && s.machine_id === machineId);
+  const navigation = options.navigationSessions.filter((s) => listed(s) && s.machine_id === machineId);
   const drawn = new Set(sessions);
   const fill = (w: RepoWorktree): Session[] => {
     w.directSessions = [...w.sessions].sort(options.compareSessions ?? byAttention);
@@ -333,7 +344,7 @@ function legacyNavigationRepos(sessions: Session[], machineId: string, options: 
     }
     return w.tree;
   };
-  return buildRepos(navigation, machineId).map((repo) => ({ ...repo, count: repo.worktrees.flatMap(fill).length }));
+  return buildRepos(navigation, machineId).map((repo) => ({ ...repo, count: repo.worktrees.flatMap(fill).length })).filter((repo) => repo.name || repo.count);
 }
 
 /** Multi-root desktop projects give every root the project's name as its title: name colliding roots by their folder
@@ -391,7 +402,7 @@ function catalogRepos(sessions: Session[], machineId: string, options: RepoCatal
     if (node) node.sessions.push(s); else loose.push(s);
   }
   for (const s of options.navigationSessions ?? sessions) {
-    if (s.assistant || s.machine_id !== machineId) continue;
+    if (!listed(s) || s.machine_id !== machineId) continue;
     const w = repositoryWorkspace(s, inventory, options.manager);
     if (w) nodes.get(keyOf(w))?.directSessions!.push(s);
   }
@@ -495,7 +506,7 @@ function catalogRepos(sessions: Session[], machineId: string, options: RepoCatal
     shared.count += repo.count;
   }
   return [...repos.values(), ...sessionOnly]
-    .sort((a, b) => byWorkspacePin(a, b) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+    .sort((a, b) => byWorkspacePin(a, b) || byName(a, b) || a.key.localeCompare(b.key));
 }
 
 /**
@@ -541,7 +552,7 @@ function joinApart(repos: RepoTree[], sessions: readonly Session[], home?: strin
     into.count += r.count;
     if (r.leadingPin !== undefined && r.leadingPin > (into.leadingPin ?? -Infinity)) into.leadingPin = r.leadingPin;
   }
-  return out.sort((a, b) => byWorkspacePin(a, b) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+  return out.sort((a, b) => byWorkspacePin(a, b) || byName(a, b) || a.key.localeCompare(b.key));
 }
 
 export function buildRepoMachineTree(all: Session[], machines: Machine[], options?: RepoCatalogOptions): RepoMachine[] {
@@ -550,7 +561,7 @@ export function buildRepoMachineTree(all: Session[], machines: Machine[], option
   const byMachine = new Map<string, Session[]>();
   const atsByMachine = new Map<string, Session[]>();
   for (const s of all) {
-    if (s.assistant || (!online.has(s.machine_id) && !(options && hasWorkspacePin(s, options.workspaces, options.manager)))) continue;
+    if (!listed(s) || (!online.has(s.machine_id) && !(options && hasWorkspacePin(s, options.workspaces, options.manager)))) continue;
     const target = atsGroup && isAtsTaskSession(s) ? atsByMachine : byMachine;
     let list = target.get(s.machine_id);
     if (!list) {
@@ -565,7 +576,7 @@ export function buildRepoMachineTree(all: Session[], machines: Machine[], option
     const sessions = byMachine.get(m.id);
     const ats = atsByMachine.get(m.id) ?? [];
     const workspaces = options?.workspaces.some((w) => w.machine_id === m.id && w.source !== "session-directory" && (!atsGroup || !isAtsCatalogWorkspace(w)) && (m.online || workspacePin(w) !== undefined));
-    const navigation = m.online && options?.navigationSessions?.some((s) => !s.assistant && (!atsGroup || !isAtsTaskSession(s)) && s.machine_id === m.id);
+    const navigation = m.online && options?.navigationSessions?.some((s) => listed(s) && (!atsGroup || !isAtsTaskSession(s)) && s.machine_id === m.id);
     if ((!sessions || sessions.length === 0) && !ats.length && !workspaces && !navigation) continue;
     const regularNav = atsGroup ? options?.navigationSessions?.filter((s) => !isAtsTaskSession(s)) : options?.navigationSessions;
     const filteredOptions = options && regularNav !== options.navigationSessions ? { ...options, navigationSessions: regularNav } : options;

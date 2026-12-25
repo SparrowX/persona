@@ -56,11 +56,35 @@ nonisolated enum AgentPermissionCopy {
         }
     }
 
-    static func restrictionText(_ reason: String?) -> String {
-        switch reason {
-        case "unsupported": String(localized: "This computer does not support the requested permissions. [Agent Permissions]")
-        case "readonly": String(localized: "This environment is read-only. Choose one that allows edits. [Agent Permissions]")
-        default: String(localized: "Couldn’t verify permissions. Refresh and try again. [Agent Permissions]")
+    /// Why the option can't be chosen and what the owner can do, in the plan card's words (TaskViews) where the cause is
+    /// the same. A server from before unverified_cause sends none, and a newer one may send a cause this app does not
+    /// know: the generic sentence.
+    static func restriction(_ offer: TodoExecutionPermission, machine: String) -> (why: String, next: String?) {
+        switch (offer.reason, offer.unverifiedCause) {
+        case ("unsupported", _):
+            return (String(localized: "This computer does not support the requested permissions. [Agent Permissions]"), nil)
+        case ("readonly", _):
+            return (String(localized: "This environment is read-only. Choose one that allows edits. [Agent Permissions]"), nil)
+        case (_, .agentUnknown?):
+            let launcher = offer.launcher ?? ""
+            return (launcher.isEmpty
+                    ? String(localized: "Persona can’t tell which Agent this task’s launcher runs, so it can’t check this permission for you. [Agent Permissions]")
+                    : String(localized: "Persona can’t tell which Agent the launcher “\(launcher)” runs, so it can’t check this permission for you. [Agent Permissions]"),
+                    String(localized: "To go on: have Persona close this read-only task and start a new one, and confirm the permission yourself on its Start card. Or switch to a launcher it recognizes, such as Claude Code. [Agent Permissions]"))
+        case (_, .agentSettings?):
+            return (String(localized: "This Agent’s own settings decide its permission, so Persona can’t allow it here. [Agent Permissions]"),
+                    String(localized: "To go on: have Persona close this read-only task and start a new one. [Agent Permissions]"))
+        case (_, .computerOffline?):
+            return (String(localized: "\(machine) isn’t connected right now. [Agent Permissions]"),
+                    String(localized: "Choose this once the computer is back. To use another one, have Persona start a new task. [Agent Permissions]"))
+        case (_, .targetUnresolved?):
+            return (String(localized: "Persona couldn’t settle ahead of time the computer, folder or launcher this task needs. [Agent Permissions]"),
+                    String(localized: "To go on: have Persona close this read-only task and start a new one that names the computer and folder. [Agent Permissions]"))
+        case (_, .cardOutdated?):
+            return (String(localized: "This card no longer matches the task’s current conversation or folder. [Agent Permissions]"),
+                    String(localized: "If it still says this after a refresh, ask Persona for a new card. [Agent Permissions]"))
+        case (_, .unknown?), (_, nil):
+            return (String(localized: "Couldn’t verify permissions. Refresh and try again. [Agent Permissions]"), nil)
         }
     }
 
@@ -211,10 +235,18 @@ struct ExecutionPermissionBox: View {
                     }
                 }
                 if choice.blocked {
-                    Text(AgentPermissionCopy.restrictionText(offer.reason))
+                    let restriction = AgentPermissionCopy.restriction(offer, machine: machineDisplay)
+                    Text(restriction.why)
                         .font(Theme.Font.label)
                         .foregroundStyle(Theme.cautionText)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("execution-permission.blocked")
+                    if let next = restriction.next {
+                        Text(next)
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if choice.fallback {
                         let fallbackLabel = AgentPermissionCopy.modeTitle("default")
                         Button {

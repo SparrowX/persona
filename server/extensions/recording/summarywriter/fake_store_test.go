@@ -2,7 +2,9 @@ package summarywriter_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"sync"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
@@ -24,6 +26,10 @@ type fakeStore struct {
 	listOrder []kbdoc.DomainID
 	// commitCount counts Commit calls.
 	commitCount int
+	// aux holds the files beside a recording's documents (recap_notes.json), as the host's AuxRead and AuxWrite.
+	aux map[string][]byte
+	// refuse, when set, is asked before a commit is applied: its error is the store's answer.
+	refuse func(kbdoc.Commit) error
 }
 
 func newFakeStore() *fakeStore {
@@ -32,6 +38,37 @@ func newFakeStore() *fakeStore {
 
 var _ kbport.Store = (*fakeStore)(nil)
 
+func auxSHA(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+
+func (s *fakeStore) AuxRead(_ context.Context, id, file string) (bool, []byte, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, ok := s.aux[id+"/"+file]
+	if !ok {
+		return false, nil, "", nil
+	}
+	return true, append([]byte(nil), data...), auxSHA(data), nil
+}
+
+func (s *fakeStore) AuxWrite(_ context.Context, id, file string, data []byte, expectedSHA string, createOnly bool) (string, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refuse != nil {
+		if err := s.refuse(kbdoc.Commit{DomainID: kbdoc.DomainID(id)}); err != nil {
+			return "", 0, err
+		}
+	}
+	old, ok := s.aux[id+"/"+file]
+	if createOnly && ok || !createOnly && (!ok || auxSHA(old) != expectedSHA) {
+		return "", 0, &kbdoc.Error{Code: kbdoc.CodeConflict, Field: "expected_sha256", Message: "stale"}
+	}
+	if s.aux == nil {
+		s.aux = map[string][]byte{}
+	}
+	s.aux[id+"/"+file] = append([]byte(nil), data...)
+	return auxSHA(data), len(data), nil
+}
+
 func (s *fakeStore) Commit(ctx context.Context, c kbdoc.Commit) (kbdoc.CommitReceipt, error) {
 	if err := kbdoc.ValidateCommit(c); err != nil {
 		return kbdoc.CommitReceipt{}, err
@@ -39,6 +76,11 @@ func (s *fakeStore) Commit(ctx context.Context, c kbdoc.Commit) (kbdoc.CommitRec
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.commitCount++
+	if s.refuse != nil {
+		if err := s.refuse(c); err != nil {
+			return kbdoc.CommitReceipt{}, err
+		}
+	}
 	d, exists := s.domains[c.DomainID]
 	if !exists {
 		if c.BaseRevision != 0 {

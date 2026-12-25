@@ -16,10 +16,11 @@ struct InboxHistoryAnsweredTests {
     }
 
     private func record(_ id: String, kind: String = "permission", status: String = "resolved", at: Double = 10,
-                        questions: [[String: Any]]? = nil, resolution: [String: Any]? = nil,
+                        format: String? = nil, questions: [[String: Any]]? = nil, resolution: [String: Any]? = nil,
                         via: [String: Any]? = nil) throws -> InteractionRecord {
         var ix: [String: Any] = ["id": id, "machine_id": "studio", "session_id": "s1", "kind": kind, "created_at": iso(at + 1),
                                  "tool_name": "Bash", "tool_input": ["command": "npm run build"]]
+        if let format { ix["format"] = format }
         if let questions { ix["questions"] = questions }
         var r: [String: Any] = ["interaction": ix, "status": status, "resolved_at": iso(at)]
         if let resolution { r["resolution"] = resolution }
@@ -125,6 +126,107 @@ struct InboxHistoryAnsweredTests {
         let permission = try #require(InboxHistoryAnswered.answers([try record("p", resolution: ["allow": true])], pending: []).first)
         #expect(permission.pairs.isEmpty)
         #expect(permission.raw == "Bash\n{\"command\":\"npm run build\"}")
+    }
+
+    /// Questions of `format: "markdown"` cards show plain words in rows, titles, summaries, and details while matching
+    /// answers against the raw question as sent (#41541).
+    @Test func markdownQuestionsUsePlainWordsWithAndWithoutHeader() throws {
+        let raw = "**Publish the 2.4 notes**\n\nThe notes are drafted in `CHANGELOG.md`.\n\nPublish the 2.4 notes today?"
+        let plain = "Publish the 2.4 notes The notes are drafted in CHANGELOG.md. Publish the 2.4 notes today?"
+
+        let withHeader = try record("md-header", kind: "question", format: "markdown",
+                                    questions: [question(raw, header: "Release")],
+                                    resolution: ["answers": [raw: "Wait for Monday"]])
+        let withoutHeader = try record("md-no-header", kind: "question", format: "markdown",
+                                       questions: [question(raw)],
+                                       resolution: ["answers": [raw: "Wait for Monday"]])
+        let withOption = try record("md-option", kind: "question", format: "markdown",
+                                    questions: [question(raw, header: "Release")],
+                                    resolution: ["option": "Wait for Monday"])
+
+        let answers = InboxHistoryAnswered.answers([withHeader, withoutHeader, withOption], pending: [])
+        #expect(answers.count == 3)
+
+        #expect(answers[0].title == "Release")
+        #expect(answers[0].summary == plain)
+        #expect(answers[0].answer == "Wait for Monday")
+        #expect(answers[0].pairs == [.init(question: "Release · \(plain)", answer: "Wait for Monday")])
+
+        #expect(answers[1].title == plain)
+        #expect(answers[1].summary == nil)
+        #expect(answers[1].answer == "Wait for Monday")
+        #expect(answers[1].pairs == [.init(question: plain, answer: "Wait for Monday")])
+
+        #expect(answers[2].title == "Release")
+        #expect(answers[2].summary == plain)
+        #expect(answers[2].answer == "Wait for Monday")
+        #expect(answers[2].pairs == [.init(question: "Release · \(plain)", answer: "Wait for Monday")])
+    }
+
+    @Test func multiQuestionMarkdownCardsFormatTitleAnswersAndDetailsWithRawKeyMatching() throws {
+        let q1 = "**Publish** `CHANGELOG.md`?"
+        let q2 = "Notify *team*?"
+        let orphan = "**Legacy** question?"
+        let rec = try record("md-multi", kind: "question", format: "markdown",
+                             questions: [question(q1), question(q2)],
+                             resolution: ["answers": [q2: "Tomorrow", q1: "Yes", orphan: "Later"]])
+
+        let answer = try #require(InboxHistoryAnswered.answers([rec], pending: []).first)
+        #expect(answer.summary == nil)
+        #expect(answer.title.contains("Publish CHANGELOG.md?") && answer.title.contains("Notify team?"))
+        #expect(!answer.title.contains("**") && !answer.title.contains("`") && !answer.title.contains("*"))
+
+        let text = try #require(answer.answer)
+        let parts = text.components(separatedBy: " · ")
+        #expect(parts.count == 3)
+        #expect(parts[0].hasPrefix("Publish CHANGELOG.md?") && parts[0].hasSuffix("Yes"))
+        #expect(parts[1].hasPrefix("Notify team?") && parts[1].hasSuffix("Tomorrow"))
+        #expect(parts[2] == "Later")
+
+        #expect(answer.pairs == [
+            .init(question: "Publish CHANGELOG.md?", answer: "Yes"),
+            .init(question: "Notify team?", answer: "Tomorrow"),
+            .init(question: "Legacy question?", answer: "Later"),
+        ])
+    }
+
+    @Test func marksOnlyMarkdownQuestionFallsBackToTrimmedRawText() throws {
+        let rec = try record("md-marks", kind: "question", format: "markdown",
+                             questions: [question("  ---  ")],
+                             resolution: ["answers": ["  ---  ": "OK"]])
+
+        let answer = try #require(InboxHistoryAnswered.answers([rec], pending: []).first)
+        #expect(answer.title == "---")
+        #expect(answer.summary == nil)
+        #expect(answer.answer == "OK")
+        #expect(answer.pairs == [.init(question: "---", answer: "OK")])
+    }
+
+    @Test(arguments: [nil, "ansi"] as [String?])
+    func nonMarkdownQuestionCardsStayAsWritten(_ format: String?) throws {
+        let raw = "**Publish the 2.4 notes**\n\nThe notes are drafted in `CHANGELOG.md`."
+        let orphan = "**Legacy** question?"
+
+        let withHeader = try record("fmt-header", kind: "question", format: format,
+                                    questions: [question(raw, header: "Release")],
+                                    resolution: ["answers": [raw: "Wait for Monday", orphan: "Later"]])
+        let withoutHeader = try record("fmt-plain", kind: "question", format: format,
+                                       questions: [question(raw)],
+                                       resolution: ["answers": [raw: "Wait for Monday"]])
+
+        let answers = InboxHistoryAnswered.answers([withHeader, withoutHeader], pending: [])
+        #expect(answers.count == 2)
+
+        #expect(answers[0].title == "Release")
+        #expect(answers[0].summary == raw)
+        #expect(answers[0].pairs == [
+            .init(question: "Release · \(raw)", answer: "Wait for Monday"),
+            .init(question: orphan, answer: "Later"),
+        ])
+
+        #expect(answers[1].title == raw)
+        #expect(answers[1].summary == nil)
+        #expect(answers[1].pairs == [.init(question: raw, answer: "Wait for Monday")])
     }
 
     /// A permission card's title (#23884): the hub's sentence for the card wins, then the shared table (one of Persona's

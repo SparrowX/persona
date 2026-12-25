@@ -148,14 +148,17 @@ class ReadersTests(unittest.TestCase):
             "const cases = new URL('../../../spec/fixtures/answer/a.json', import.meta.url)\n",
         "integrations/clip/README.md": "Reads `spec/fixtures/other/c.json`.\n",
         "sdk/ts/src/fixtures.ts": 'const dir = new URL("../../../schema/extension/examples/", import.meta.url);\n',
-        "scripts/ci/paths.py": "", "scripts/ci/test_ci.py": "import unittest\nimport paths\n",
+        "scripts/ci/paths.py": "", "scripts/ci/test_ci.py": "import unittest\nimport paths\nunittest.main()\n",
         "scripts/operations/pr_watch_verify.py": "",
         "scripts/ci/test_drift.py": 'import unittest\nsys.path.insert(0, str(ROOT / "scripts/operations"))\n'
-                                    "import pr_watch_verify\n",
-        "scripts/test/test_elsewhere.py": "import unittest\nimport pr_watch_verify\n",  # never names its directory
+                                    "import pr_watch_verify\nclass T(unittest.TestCase): pass\n",
+        # A helper that only imports unittest.mock is no suite, as in scripts/ci/python-tests.py's is_suite (#40592).
+        "scripts/ci/test_support.py": 'from unittest import mock\nsys.path.insert(0, str(ROOT / "scripts/operations"))\n'
+                                      "import pr_watch_verify\nimport paths\n",
+        "scripts/test/test_elsewhere.py": "import unittest\nimport pr_watch_verify\nunittest.main()\n",  # never names its directory
         "scripts/test/test_verify.py": "import pr_watch_verify\n",  # not a unittest suite
         "scripts/test/compatibility_identifiers.py": "",
-        "scripts/test/test_external_service_refs.py": "import unittest\nfrom compatibility_identifiers import X\n",
+        "scripts/test/test_external_service_refs.py": "import unittest\nfrom compatibility_identifiers import X\nunittest.main()\n",
     }
 
     @classmethod

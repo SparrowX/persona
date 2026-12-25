@@ -171,3 +171,21 @@ type shortDirs struct {
 	mu   sync.Mutex
 	list []string
 }
+
+// FillSlots takes every free slot of a worker pool and returns what gives them back.
+func FillSlots(slots chan struct{}) func() {
+	taken := 0
+	for {
+		select {
+		case slots <- struct{}{}:
+			taken++
+			continue
+		default:
+		}
+		return func() {
+			for range taken {
+				<-slots
+			}
+		}
+	}
+}

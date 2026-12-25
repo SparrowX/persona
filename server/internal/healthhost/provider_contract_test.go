@@ -48,10 +48,29 @@ func TestClaimedModuleOwnsExactHealthInventoryAndDevelopmentPolicy(t *testing.T)
 type ownershipStoreStub struct {
 	authority db.HealthAuthority
 	err       error
+
+	refreshCalls []ownershipRefreshCall
+	refreshErr   error
 }
 
-func (s ownershipStoreStub) HealthAuthoritySnapshot(context.Context) (db.HealthAuthority, error) {
+type ownershipRefreshCall struct {
+	epoch   int64
+	target  db.HealthAuthorityTarget
+	version string
+	digest  string
+	actor   string
+}
+
+func (s *ownershipStoreStub) HealthAuthoritySnapshot(context.Context) (db.HealthAuthority, error) {
 	return s.authority, s.err
+}
+
+func (s *ownershipStoreStub) RefreshHealthAuthorityPackageEvidence(_ context.Context, epoch int64,
+	target db.HealthAuthorityTarget, version, digest, actor string) error {
+	s.refreshCalls = append(s.refreshCalls, ownershipRefreshCall{
+		epoch: epoch, target: target, version: version, digest: digest, actor: actor,
+	})
+	return s.refreshErr
 }
 
 func TestClaimedModuleMapsDurableOwnershipWithoutAnotherTruthSource(t *testing.T) {
@@ -62,7 +81,7 @@ func TestClaimedModuleMapsDurableOwnershipWithoutAnotherTruthSource(t *testing.T
 		},
 		Evidence: db.HealthAuthorityEvidence{PackageVersion: "1.2.3", PackageDigest: "sha256:abc"},
 	}}
-	got, err := ClaimedModule(store).ModuleOwnershipSnapshot(t.Context())
+	got, err := ClaimedModule(&store).ModuleOwnershipSnapshot(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,5 +98,36 @@ func TestClaimedModuleMapsDurableOwnershipWithoutAnotherTruthSource(t *testing.T
 	legacy, err := ClaimedModule(nil).ModuleOwnershipSnapshot(t.Context())
 	if err != nil || legacy.State != modapi.ModuleOwnershipLegacy {
 		t.Fatalf("nil store = %+v, %v; want legacy", legacy, err)
+	}
+}
+
+func TestClaimedModuleForwardsEvidenceRefreshToAuthorityStore(t *testing.T) {
+	store := &ownershipStoreStub{}
+	policy := ClaimedModule(store)
+	ownership := modapi.ModuleOwnership{
+		State: modapi.ModuleOwnershipClaimed, Epoch: 9,
+		Target: modapi.ClaimedInstallationTarget{
+			Extension: "health", StorageKey: "storage-key", SpaceID: "space-1", InstallationGeneration: 42,
+		},
+		Evidence: modapi.PackageEvidence{PackageVersion: "0.1.0", PackageDigest: "sha256:old"},
+	}
+	if err := policy.RefreshClaimEvidence(t.Context(), ownership,
+		modapi.PackageEvidence{PackageVersion: "0.1.1", PackageDigest: "sha256:new"}, "admin UI"); err != nil {
+		t.Fatal(err)
+	}
+	want := ownershipRefreshCall{
+		epoch: 9,
+		target: db.HealthAuthorityTarget{
+			Extension: "health", StorageKey: "storage-key", SpaceID: "space-1", InstallationGeneration: 42,
+		},
+		version: "0.1.1", digest: "sha256:new", actor: "admin UI",
+	}
+	if len(store.refreshCalls) != 1 || store.refreshCalls[0] != want {
+		t.Fatalf("refresh calls = %+v, want %+v", store.refreshCalls, want)
+	}
+
+	if err := ClaimedModule(nil).RefreshClaimEvidence(t.Context(), ownership,
+		modapi.PackageEvidence{PackageVersion: "0.1.1"}, "admin UI"); err == nil {
+		t.Fatal("a nil ownership store must fail closed on evidence refresh")
 	}
 }

@@ -28,18 +28,22 @@ const (
 // Sentinel failures let the trusted integration classify a result without
 // matching localized text.
 var (
-	ErrUnavailable       = errors.New("health devices: unavailable")
-	ErrOffline           = errors.New("health devices: phone offline")
-	ErrPermission        = errors.New("health devices: system permission not granted")
-	ErrNoDevice          = errors.New("health devices: no explicitly selected phone")
-	ErrDeviceNotFound    = errors.New("health devices: selected phone is no longer paired")
-	ErrDeviceMismatch    = errors.New("health devices: request names a different selected phone")
-	ErrUnsupported       = errors.New("health devices: protocol version unsupported")
-	ErrCursorExpired     = errors.New("health devices: query cursor expired")
-	ErrInvalidQuery      = errors.New("health devices: invalid query")
-	ErrInvalidWrite      = errors.New("health devices: invalid write request")
-	ErrWriteDenied       = errors.New("health devices: write access denied")
-	ErrDeliveryUnknown   = errors.New("health devices: delivery outcome unknown")
+	ErrUnavailable     = errors.New("health devices: unavailable")
+	ErrOffline         = errors.New("health devices: phone offline")
+	ErrPermission      = errors.New("health devices: system permission not granted")
+	ErrNoDevice        = errors.New("health devices: no explicitly selected phone")
+	ErrDeviceNotFound  = errors.New("health devices: selected phone is no longer paired")
+	ErrDeviceMismatch  = errors.New("health devices: request names a different selected phone")
+	ErrUnsupported     = errors.New("health devices: protocol version unsupported")
+	ErrCursorExpired   = errors.New("health devices: query cursor expired")
+	ErrInvalidQuery    = errors.New("health devices: invalid query")
+	ErrInvalidWrite    = errors.New("health devices: invalid write request")
+	ErrWriteDenied     = errors.New("health devices: write access denied")
+	ErrDeliveryUnknown = errors.New("health devices: delivery outcome unknown")
+	// ErrDeliveryDisabled means the Manager currently has Health delivery
+	// switched off. The worker must leave the tell received and retry after
+	// re-enablement without recording an attempt or a terminal failure.
+	ErrDeliveryDisabled  = errors.New("health devices: delivery disabled by host")
 	ErrInvalidTransition = errors.New("health devices: invalid tell state transition")
 	ErrNotFound          = errors.New("health devices: record not found")
 	ErrConflict          = errors.New("health devices: stored receipt conflicts")

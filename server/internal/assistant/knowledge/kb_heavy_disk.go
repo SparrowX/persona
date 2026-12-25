@@ -24,12 +24,13 @@ const kbHeavyDiskPressureMax = 30 * time.Minute
 
 // The steps, as the log names them.
 const (
-	kbHeavyStartup   = "startup_passes"
-	kbHeavyScan      = "archive_scan"
-	kbHeavyRecPrune  = "recordings_prune"
-	kbHeavyPrune     = "daily_prune"
-	kbHeavyIndex     = "search_index"
-	kbHeavyDiskStats = "disk_stats"
+	kbHeavyStartup     = "startup_passes"
+	kbHeavyScan        = "archive_scan"
+	kbHeavyRecPrune    = "recordings_prune"
+	kbHeavyPrune       = "daily_prune"
+	kbHeavyIndex       = "search_index"
+	kbHeavyDiskStats   = "disk_stats"
+	kbHeavyCountsStats = "counts_stats"
 )
 
 // kbHeavyDisk is the lock for the open data directory and what each step last told the log.

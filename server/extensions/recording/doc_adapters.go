@@ -132,6 +132,30 @@ func (a *runtimeApp) photoImage(ctx context.Context, id string, n int) (string, 
 	return st.PhotoImage(ctx, id, n)
 }
 
+// materialChanged has the minutes of recording id made again after a photo came or went or a document was shared.
+func (a *runtimeApp) materialChanged(ctx context.Context, id string) {
+	if a.summaries != nil {
+		_ = a.summaries.MaterialChanged(context.WithoutCancel(ctx), id) // what was sent is stored either way
+	}
+	if a.background != nil {
+		a.background.wakeUp()
+	}
+}
+
+// captureDocs is the document writer of a live capture: a document shared after the minutes has them made again.
+type captureDocs struct {
+	*docwriter.Service
+	app *runtimeApp
+}
+
+func (d captureDocs) AddArtifact(ctx context.Context, id string, in docwriter.ArtifactInput) (*docwriter.ArtifactOutcome, error) {
+	out, err := d.Service.AddArtifact(ctx, id, in)
+	if err == nil && out != nil && out.Material {
+		d.app.materialChanged(ctx, id)
+	}
+	return out, err
+}
+
 func (a *runtimeApp) mediaRevs(ctx context.Context, id string) (photos, artifacts int64) {
 	reader, ok := a.docs.(mediaRevisionReader)
 	if !ok || reader == nil {

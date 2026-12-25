@@ -126,6 +126,9 @@ func a2aReadTurn(items []proto.Item, current bool) a2aTurnView {
 			out.failed = false
 			out.reply = ReplyText(item.Text)
 		}
+		if item.CodexHeartbeatQuiet { // it ended with nothing to say: no result, whatever it wrote on the way
+			out.reply = ""
+		}
 		if out.closed && item.ID == end && item.Kind == proto.KindNotice && item.Text == transcript.InterruptedNotice {
 			out.interrupted = true
 		}

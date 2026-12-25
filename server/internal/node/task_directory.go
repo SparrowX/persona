@@ -3,12 +3,13 @@ package node
 import (
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/i18n"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -107,15 +108,15 @@ func (n *Node) assistantInstructionDirectoryPrepared(cwd string) bool {
 	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return false
 	}
-	mode, err := os.ReadFile(filepath.Join(key, assistantInstructionMode))
+	mode, err := os.ReadFile(filepath.Join(key, nodeassistant.AssistantInstructionMode))
 	if err != nil {
 		return false
 	}
 	switch strings.TrimSpace(string(mode)) {
-	case assistantInstructionModeViews, assistantInstructionModeFull:
+	case nodeassistant.AssistantInstructionModeViews, nodeassistant.AssistantInstructionModeFull:
 	default:
 		return false
 	}
-	full, err := os.Stat(filepath.Join(key, assistantInstructionFallback))
+	full, err := os.Stat(filepath.Join(key, nodeassistant.AssistantInstructionFallback))
 	return err == nil && full.Mode().IsRegular()
 }

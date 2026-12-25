@@ -36,8 +36,9 @@ func init() {
 	})
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module: "proposal-brief", Subcommand: "proposal-brief",
-		Summary:  "Run the proposal brief reference extension",
-		Manifest: proposalbrief.Manifest,
-		Run:      proposalbrief.Run,
+		Summary:     "Run the proposal brief reference extension",
+		Manifest:    proposalbrief.Manifest,
+		Run:         proposalbrief.Run,
+		AutoHandoff: true,
 	})
 }

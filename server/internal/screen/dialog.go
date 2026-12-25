@@ -492,7 +492,9 @@ func describe(d *Dialog, lines []string, first int) {
 	}
 	// No rule above the options: the dialog is taller than the read (or than the pane), which starts inside it.
 	cut := top == 0
-	var quoted, plain []string
+	var quoted, plain, plainRaw []string
+	var plainAfterBlank []bool
+	sawBlank := false
 	var box command // the rows between the dashed rules around a command (╌╌╌)
 	above := -1     // how many plain rows were above that box (-1: no box)
 	afterCommand := 0
@@ -501,27 +503,44 @@ func describe(d *Dialog, lines []string, first int) {
 		l := rows[i]
 		t := strings.TrimSpace(l)
 		if dashedRE.MatchString(t) {
-			if !box.open && above < 0 && cut && len(plain) == 0 && len(quoted) > 0 {
-				// The box's closing rule, its opening one (and the prompt's title) above the read: the │ rows over it
-				// are the command's last rows, what is asked. Taken for an opening rule, it made them the warning,
-				// which is not in Rev (another command ending in the same description and question passed for this
-				// one), and every row under it a command row: the countdown with them, which moved Rev every second
-				// (#23309). Not a Command: without the title it may be another box (a diff), and it is only the end of it.
-				above, d.CommandCut = 0, true
-				for _, row := range quoted {
-					if row != "" {
-						plain = append(plain, row)
-					}
+			ruleRune := []rune(t)[0]
+			if box.open {
+				// Close the command box only on a rule matching the opening dash rune and width so literal dashed lines
+				// (such as ASCII `--------`) inside a Unicode `╌╌╌` command box stay part of the command.
+				if ruleRune == box.rule && (box.width < 20 || displayWidth(l) >= box.width-4) {
+					box.open = false
+					box.width = max(box.width, displayWidth(l))
+					sawBlank = false
+					continue
 				}
-				quoted = nil
+			} else {
+				if above < 0 && cut && len(plain) == 0 && len(quoted) > 0 {
+					// The box's closing rule, its opening one (and the prompt's title) above the read: the │ rows over it
+					// are the command's last rows, what is asked. Taken for an opening rule, it made them the warning,
+					// which is not in Rev (another command ending in the same description and question passed for this
+					// one), and every row under it a command row: the countdown with them, which moved Rev every second
+					// (#23309). Not a Command: without the title it may be another box (a diff), and it is only the end of it.
+					above, d.CommandCut = 0, true
+					for _, row := range quoted {
+						if row != "" {
+							plain = append(plain, row)
+							plainRaw = append(plainRaw, row)
+							plainAfterBlank = append(plainAfterBlank, false)
+						}
+					}
+					quoted = nil
+					sawBlank = false
+					continue
+				}
+				if above < 0 {
+					above = len(plain)
+				}
+				box.open = true
+				box.rule = ruleRune
+				box.width = max(box.width, displayWidth(l))
+				sawBlank = false
 				continue
 			}
-			if !box.open && above < 0 {
-				above = len(plain)
-			}
-			box.open = !box.open
-			box.width = max(box.width, displayWidth(l))
-			continue
 		}
 		if box.open {
 			// The command, whatever its rows start with: 2.1.322 draws a │ before each, as before the warning under it,
@@ -530,6 +549,8 @@ func describe(d *Dialog, lines []string, first int) {
 			box.rows = append(box.rows, row)
 			if row != "" {
 				plain = append(plain, row)
+				plainRaw = append(plainRaw, l)
+				plainAfterBlank = append(plainAfterBlank, false)
 			}
 			continue
 		}
@@ -537,12 +558,14 @@ func describe(d *Dialog, lines []string, first int) {
 			// The countdown, wrapped onto two or three rows on a narrow pane: read as a question row, its seconds
 			// moved Rev every second, and every answer was refused (#5265).
 			d.Deadline, d.DeadlineAction, d.DeadlineIn = text, deadlineAction(text), deadlineSeconds(text)
+			sawBlank = false
 			i += n - 1
 			continue
 		}
 		m := tabsRE.FindStringSubmatch(t)
 		switch {
 		case t == "":
+			sawBlank = true
 		case m != nil:
 			// One question: its tab is the header. Several: which one is shown is only told by color, so no header;
 			// the steps say which are answered.
@@ -551,20 +574,32 @@ func describe(d *Dialog, lines []string, first int) {
 			} else {
 				d.Steps = st
 			}
+			sawBlank = false
 		case t == reviewTitle:
 			d.Review = true
+			sawBlank = false
 		case strings.HasSuffix(t, reviewIncomplete):
 			d.Incomplete = true
+			sawBlank = false
 		case strings.ContainsRune("☐□☒✔◻■", []rune(t)[0]):
 			d.Header = strings.TrimSpace(string([]rune(t)[1:]))
+			sawBlank = false
 		case strings.HasPrefix(t, "│") || strings.HasPrefix(t, "|"):
 			quoted = append(quoted, strings.TrimSpace(strings.TrimLeft(t, "│|")))
+			sawBlank = false
 		default:
 			plain = append(plain, t)
+			plainRaw = append(plainRaw, l)
+			plainAfterBlank = append(plainAfterBlank, sawBlank && len(plain) > 1)
+			sawBlank = false
 			if len(plain) == 1 && commandPromptRE.MatchString(t) {
 				if cmd, n := borderlessCommand(rows[i+1:]); len(cmd) > 0 {
 					d.Command = strings.Join(cmd, "\n")
-					plain = append(plain, cmd...)
+					for _, row := range cmd {
+						plain = append(plain, row)
+						plainRaw = append(plainRaw, row)
+						plainAfterBlank = append(plainAfterBlank, false)
+					}
 					afterCommand = len(plain)
 					i += n
 				}
@@ -573,9 +608,12 @@ func describe(d *Dialog, lines []string, first int) {
 	}
 	asks := len(plain) > 0 && strings.ContainsAny(plain[len(plain)-1], "?？")
 	// What is asked, in the order it is on screen, for Rev: which wrapped row holds the question mark moves with the
-	// pane's width, so Question and Detail are cut differently at another width (#5538).
+	// pane's width, so Question and Detail are cut differently at another width (#5538). Keeping every visible row above
+	// the options up to the solid rule in `asked` ensures no command content is ever dropped from Rev.
 	asked := strings.Join(append(slices.Clone(quoted), plain...), "\n")
 	var detail []string
+	legacyQuestion, legacyDetail := "", ""
+	useLegacy := false
 	switch {
 	case len(quoted) > 0 && asks:
 		// A boxed note above a question that is asked in plain words (a permission prompt's warning): the note is
@@ -588,16 +626,55 @@ func describe(d *Dialog, lines []string, first int) {
 		d.Question = joinWrapped(quoted)
 		detail = plain
 	case len(plain) > 0:
-		// The last line that asks something (a trust prompt ends in a "Security guide" link), else the last line.
-		q := len(plain) - 1
-		for i := q; i >= afterCommand; i-- {
+		// Compute the pre-#5538 LegacyRev (Question, Detail) over all rows of plain before filtering scrollback history
+		// or banner chrome for display, so older hubs/nodes and newer nodes always agree on LegacyRev and no visible
+		// row is ever omitted from LegacyRev.
+		legacyQ := -1
+		for i := len(plain) - 1; i >= afterCommand; i-- {
+			if strings.ContainsAny(plain[i], "?？") {
+				legacyQ = i
+				break
+			}
+		}
+		if legacyQ < 0 {
+			legacyQ = len(plain) - 1
+		}
+		legacyQuestion = plain[legacyQ]
+		legacyDetail = strings.Join(append(slices.Clone(plain[:legacyQ]), plain[legacyQ+1:]...), "\n")
+		useLegacy = true
+
+		// The last line that asks something (a trust prompt ends in a "Security guide" link), without reaching back
+		// into scrollback history above a non-command dialog. For command prompts without a question mark, the tail
+		// line stays the confirmation prompt so the description above it stays Description. For other heading prompts
+		// without a question mark (such as Codex's "Hooks need review"), pick the opening heading (joining lowercase
+		// wrapped heading continuations) instead of a wrapped prose tail word.
+		qMin := afterCommand
+		if afterCommand == 0 && above < 0 {
+			qMin = historyBodyStart(plain, plainRaw, plainAfterBlank)
+		}
+		q := -1
+		for i := len(plain) - 1; i >= qMin; i-- {
 			if strings.ContainsAny(plain[i], "?？") {
 				q = i
 				break
 			}
 		}
-		d.Question = plain[q]
-		detail = append(slices.Clone(plain[:q]), plain[q+1:]...)
+		if q >= 0 {
+			d.Question = plain[q]
+			detail = append(slices.Clone(plain[:q]), plain[q+1:]...)
+		} else if afterCommand > 0 || above >= 0 {
+			q = len(plain) - 1
+			d.Question = plain[q]
+			detail = plain[:q]
+		} else {
+			q = headingBodyStart(plain, plainRaw, plainAfterBlank)
+			end := q + 1
+			for end < len(plain) && !plainAfterBlank[end] && continuesHeading(plain[end-1], plain[end]) {
+				end++
+			}
+			d.Question = joinWrapped(plain[q:end])
+			detail = slices.Clone(plain[end:])
+		}
 	default:
 		d.Question, d.Header = d.Header, ""
 		asked = d.Question
@@ -613,7 +690,231 @@ func describe(d *Dialog, lines []string, first int) {
 	if strings.HasPrefix(d.Warning, "Dangerous rm operation") {
 		d.Risk = RiskDelete
 	}
-	hash(d, asked, "")
+	if useLegacy {
+		hashWithLegacy(d, asked, legacyQuestion, legacyDetail, "")
+	} else {
+		hash(d, asked, "")
+	}
+}
+
+// historyBodyStart locates the first row after scrollback history in plain, without trimming `asked`.
+func historyBodyStart(plain, plainRaw []string, plainAfterBlank []bool) int {
+	for i := len(plain) - 1; i >= 0; i-- {
+		if isHistory(plainRaw[i]) {
+			return codexHistoryDialogStart(plain, plainRaw, plainAfterBlank, i)
+		}
+	}
+	return 0
+}
+
+// headingBodyStart locates the opening heading row of a non-question, non-command dialog inside plain, skipping
+// scrollback history, a full-width column-0 picker edge, or Claude Code's startup welcome banner without trimming `asked`.
+func headingBodyStart(plain, plainRaw []string, plainAfterBlank []bool) int {
+	for i := len(plain) - 1; i >= 0; i-- {
+		if isFullPickerEdge(plainRaw[i]) {
+			if i+1 < len(plain) {
+				return i + 1
+			}
+			return 0
+		}
+		if isHistory(plainRaw[i]) {
+			return codexHistoryDialogStart(plain, plainRaw, plainAfterBlank, i)
+		}
+	}
+	return startupBannerEnd(plain, plainRaw, plainAfterBlank)
+}
+
+// codexHistoryDialogStart locates the first dialog row after a history row at histIdx. When a blank line separates a
+// Codex/TRAE bullet from the dialog, it advances past the bullet's output block (and any deeper-indented tool-output
+// paragraphs such as diff hunks or `+ Show details`), keeping a standalone heading directly under the bullet only when
+// the heading and aligned sentence prose match Codex's "Hooks need review" prompt rather than a new dialog below it.
+func codexHistoryDialogStart(plain, plainRaw []string, plainAfterBlank []bool, histIdx int) int {
+	s := histIdx + 1
+	if s >= len(plain) {
+		return 0
+	}
+	if !codexHistoryRE.MatchString(plainRaw[histIdx]) {
+		return s
+	}
+	firstBlank := -1
+	for k := s; k < len(plain); k++ {
+		if plainAfterBlank[k] {
+			firstBlank = k
+			break
+		}
+	}
+	if firstBlank < 0 {
+		for s < len(plain) && continuesCodexHistory(plain[s]) {
+			s++
+		}
+		if s == len(plain) {
+			return histIdx + 1
+		}
+		return s
+	}
+	if firstBlank > s && isHeadingParagraph(plain[s:firstBlank]) &&
+		isCodexHooksPrompt(plain[s:firstBlank], plain[firstBlank:]) &&
+		isProseBody(plain[firstBlank:], plainRaw[firstBlank:], plainAfterBlank[firstBlank:], leadingSpaces(plainRaw[s])) {
+		return s
+	}
+	s = firstBlank
+	lastPara := s
+	for k := len(plain) - 1; k > s; k-- {
+		if plainAfterBlank[k] {
+			lastPara = k
+			break
+		}
+	}
+	dialogIndent := leadingSpaces(plainRaw[lastPara])
+	for s < lastPara && leadingSpaces(plainRaw[s]) > dialogIndent {
+		next := s + 1
+		for next < lastPara && !plainAfterBlank[next] {
+			next++
+		}
+		s = next
+	}
+	return s
+}
+
+// isCodexHooksPrompt reports whether heading and body match Codex's native "Hooks need review" trust prompt when
+// placed directly under a Codex history bullet with a blank line before the explanatory body.
+func isCodexHooksPrompt(heading, body []string) bool {
+	if strings.Join(strings.Fields(joinWrapped(heading)), " ") != "Hooks need review" {
+		return false
+	}
+	prose := strings.ToLower(strings.Join(strings.Fields(joinWrapped(body)), " "))
+	return strings.Contains(prose, "new or changed") || strings.Contains(prose, "outside the sandbox")
+}
+
+// isProseBody reports whether every blank-separated paragraph in lines is sentence prose aligned with headingIndent
+// (rather than a new heading, question, or deeper-indented tool output).
+func isProseBody(lines, raw []string, afterBlank []bool, headingIndent int) bool {
+	if len(lines) == 0 {
+		return false
+	}
+	for pStart := 0; pStart < len(lines); {
+		pEnd := pStart + 1
+		for pEnd < len(lines) && !afterBlank[pEnd] {
+			pEnd++
+		}
+		if leadingSpaces(raw[pStart]) != headingIndent || !isProseParagraph(lines[pStart:pEnd]) {
+			return false
+		}
+		pStart = pEnd
+	}
+	return true
+}
+
+func isProseParagraph(lines []string) bool {
+	if len(lines) == 0 {
+		return false
+	}
+	for i := 0; i < len(lines); {
+		if lines[i] == "" || strings.ContainsAny(lines[i], "?？") || isCodexListOrToolLine(lines[i]) {
+			return false
+		}
+		end := i + 1
+		for end < len(lines) && continuesHeading(lines[end-1], lines[end]) {
+			if strings.ContainsAny(lines[end], "?？") {
+				return false
+			}
+			end++
+		}
+		if !endsWithAny(lines[end-1], ".!。！") {
+			return false
+		}
+		i = end
+	}
+	return true
+}
+
+func isCodexListOrToolLine(s string) bool {
+	return strings.HasPrefix(s, "└") || strings.HasPrefix(s, "⎿") ||
+		strings.HasPrefix(s, "• ") || strings.HasPrefix(s, "- ") || strings.HasPrefix(s, "+ ")
+}
+
+// startupBannerEnd reports the first plain index after Claude Code's startup welcome banner, or 0 when plain does not
+// begin with that banner. Requiring the opening welcome header, block-art rows, and a closing column-0 dotted divider
+// followed by a blank line prevents isolated dotted lines inside scrolled command output from being stripped.
+func startupBannerEnd(plain, plainRaw []string, plainAfterBlank []bool) int {
+	if len(plain) < 3 || !strings.HasPrefix(plainRaw[0], "Welcome to Claude Code") {
+		return 0
+	}
+	hasArt := false
+	for i := 1; i < len(plain)-1; i++ {
+		if strings.ContainsAny(plainRaw[i], "█▓░▐▛▜▝▘") {
+			hasArt = true
+		}
+		if hasArt && plainAfterBlank[i+1] && strings.HasPrefix(plainRaw[i], ".......") &&
+			strings.HasSuffix(strings.TrimRight(plainRaw[i], " "), ".......") &&
+			displayWidth(strings.TrimRight(plainRaw[i], " ")) >= 40 {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// isFullPickerEdge reports a column-0, wide ▔ picker edge (excluding short or indented ▔ lines inside snippets).
+func isFullPickerEdge(raw string) bool {
+	return strings.HasPrefix(raw, "▔▔▔") && displayWidth(strings.TrimRight(raw, " ")) >= 20
+}
+
+// continuesCodexHistory reports whether next (with no intervening blank line) is a wrapped lowercase continuation or
+// tool-output line of a Codex history entry rather than a new dialog heading placed immediately under a bullet.
+func continuesCodexHistory(next string) bool {
+	if next == "" {
+		return false
+	}
+	if strings.HasPrefix(next, "└") || strings.HasPrefix(next, "⎿") || strings.HasPrefix(next, "• ") || strings.HasPrefix(next, "- ") {
+		return true
+	}
+	return unicode.IsLower([]rune(next)[0])
+}
+
+func isHeadingParagraph(lines []string) bool {
+	if len(lines) == 0 || lines[0] == "" || continuesCodexHistory(lines[0]) {
+		return false
+	}
+	if !unicode.IsUpper([]rune(lines[0])[0]) || endsWithAny(lines[0], ".!?:。！？：") {
+		return false
+	}
+	for i := 1; i < len(lines); i++ {
+		if !continuesHeading(lines[i-1], lines[i]) {
+			return false
+		}
+	}
+	return !endsWithAny(lines[len(lines)-1], ".!?:。！？：")
+}
+
+func endsWithAny(s, chars string) bool {
+	r := []rune(s)
+	return len(r) > 0 && strings.ContainsRune(chars, r[len(r)-1])
+}
+
+func leadingSpaces(raw string) int {
+	n := 0
+	for _, r := range raw {
+		if r == ' ' {
+			n++
+		} else if r == '\t' {
+			n += 2
+		} else {
+			break
+		}
+	}
+	return n
+}
+
+// continuesHeading reports whether next is a lowercase wrapped continuation of a heading row that did not end a sentence.
+func continuesHeading(prev, next string) bool {
+	if prev == "" || next == "" {
+		return false
+	}
+	prevRunes := []rune(prev)
+	if strings.ContainsRune(".!?:。！？：", prevRunes[len(prevRunes)-1]) {
+		return false
+	}
+	return unicode.IsLower([]rune(next)[0])
 }
 
 // commandPromptRE is the first row of a permission prompt for a shell command.
@@ -647,6 +948,7 @@ func borderlessCommand(rows []string) (cmd []string, n int) {
 type command struct {
 	rows  []string
 	width int
+	rule  rune
 	open  bool
 }
 
@@ -691,6 +993,10 @@ func displayWidth(s string) int {
 // onto its detail row. Before #5538 that was another revision, and an answer to a card made before the resize was
 // refused.
 func hash(d *Dialog, asked, window string) {
+	hashWithLegacy(d, asked, d.Question, d.Detail, window)
+}
+
+func hashWithLegacy(d *Dialog, asked, legacyQuestion, legacyDetail, window string) {
 	h := sha256.New()
 	h.Write([]byte(squash(d.Header) + "\x00" + stoppedClocks(squash(asked))))
 	if window != "" {
@@ -704,7 +1010,7 @@ func hash(d *Dialog, asked, window string) {
 		h.Write([]byte("\x00" + o.Key + "\x00" + squash(label+o.Detail)))
 	}
 	d.Rev = hex.EncodeToString(h.Sum(nil))[:12]
-	legacyHash(d, window)
+	legacyHash(d, legacyQuestion, legacyDetail, window)
 }
 
 // countdownClockRE is the clock of Claude Code's countdown (deadlineRE) in what a dialog asks, white space squashed out:
@@ -721,9 +1027,9 @@ func stoppedClocks(asked string) string {
 }
 
 // legacyHash sets LegacyRev: Rev as hubs and nodes before #5538 compute it, wrapped rows and all.
-func legacyHash(d *Dialog, window string) {
+func legacyHash(d *Dialog, question, detail, window string) {
 	h := sha256.New()
-	h.Write([]byte(d.Header + "\x00" + d.Question + "\x00" + d.Detail))
+	h.Write([]byte(d.Header + "\x00" + question + "\x00" + detail))
 	if window != "" {
 		h.Write([]byte("\x00" + window))
 	}

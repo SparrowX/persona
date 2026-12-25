@@ -68,6 +68,12 @@ func TestSystemEventLaunchDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkDelivery()
+
+	watch.NewConversation = false // each hit waits outside a conversation whose latest turn was refused
+	h.setSessions(machine, proto.Session{SessionID: "conv1", MachineID: machine, Assistant: true, Status: proto.StatusDone, TurnError: "The model's safeguards flagged this request."})
+	if err := s.deliverExternalWatchWake(ctx, watch, work, time.Now()); err != nil || s.queuedFor("conv1") != 1 {
+		t.Fatalf("%v, %d wait", err, s.queuedFor("conv1"))
+	}
 }
 
 func TestSystemEventPayloadBoundary(t *testing.T) {

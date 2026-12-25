@@ -1867,10 +1867,19 @@ export struct InteractionDecisionForm {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private shouldShowPlainApprovalSummary(): boolean {
+    const plain = this.plainApprovalSummaryText().trim();
+    if (!plain) return false;
+    if (this.permissionDiff()) return true;
+    const subject = (this.isOutwardApproval() ? this.renderOutwardPlain(this.permissionSubject) : this.permissionSubject).trim();
+    if (subject && (plain === subject || subject.startsWith(plain))) return false;
+    return true;
+  }
+
   @Builder permissionPlainExplanationSection() {
-    if (this.plainApprovalSummaryText() || this.currentAiExplanationText()) {
+    if (this.shouldShowPlainApprovalSummary() || this.currentAiExplanationText()) {
       Column({ space: Tokens.spaceXs }) {
-        if (this.plainApprovalSummaryText()) {
+        if (this.shouldShowPlainApprovalSummary()) {
           Text(foldCardText(this.plainApprovalSummaryText(), { maxLines: 4 }).text)
             .fontSize(Tokens.typeSize('secondary', this.headerEnvironment.isCompactSlab))
             .minFontScale(Tokens.typeMinScale('secondary'))

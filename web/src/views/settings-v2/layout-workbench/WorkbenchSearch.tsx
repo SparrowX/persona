@@ -2,6 +2,7 @@
 // Consumes only lightweight catalog / resolved layout / sidebar metadata — NEVER imports preview scenes.
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { t } from "../../../i18n";
+import { useComposition } from "../../../lib/ime";
 import { DEFAULT_ROW_DISPLAY } from "../../../lib/sidebar-display";
 import type { PublicPlacements } from "../../../lib/ui-placements-client";
 import { Icon, type IconName } from "../../../ui/icons";
@@ -443,7 +444,12 @@ export function WorkbenchSearch({ controller }: WorkbenchSearchProps) {
     [locateTarget],
   );
 
+  const ime = useComposition();
   const handleInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (ime.busy(e.nativeEvent)) {
+      e.stopPropagation(); // fullscreen listens for Escape on the window
+      return;
+    }
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setOpen(true);
@@ -505,6 +511,8 @@ export function WorkbenchSearch({ controller }: WorkbenchSearchProps) {
             setQuery(e.target.value);
             if (!open) setOpen(true);
           }}
+          {...ime.handlers}
+          onBlur={ime.onBlur}
           onKeyDown={handleInputKeyDown}
         />
         {query ? (

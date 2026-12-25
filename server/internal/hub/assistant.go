@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"path"
 
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -68,7 +69,7 @@ func isAssistantOf(s proto.Session, dir, owner string) bool {
 
 // assistantRoutes are the skills the assistant's machine has and the assistant's own routes, relayed to it.
 func (h *Hub) assistantRoutes(api *http.ServeMux) {
-	api.HandleFunc("GET /api/v1/skills", h.serveSkills)
+	httpauth.RegisterSkillsRoute(api, h.skillsDeps())
 	h.assistantRoutesRelayed(api)
 	h.assistantSocketRoutesRelayed(api)
 }

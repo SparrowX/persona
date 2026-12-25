@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -33,9 +34,13 @@ func (h *Hub) startDevices(ctx context.Context) {
 	}
 	_ = h.loadMachinesKept(ctx)   // and the machines their managers keep out of hub.json (machines_kept.go)
 	_ = h.loadMachineEntries(ctx) // what each manager last reported of them (machine_entries.go)
-	var saved devicesWarm
+	saved := devicesWarm{Spaces: &h.reported.places}
 	if h.store != nil {
-		if ok, err := h.store.TakeSetting(ctx, devicesWarmKey, &saved); err != nil || !ok || time.Since(saved.SavedAt) > devicesWarmStale {
+		ok, err := h.store.TakeSetting(ctx, devicesWarmKey, &saved)
+		for id, w := range saved.Machines { // what an older hub's record says of the workspaces' names, however old
+			h.reported.places.Take(id, w.Sessions, saved.SavedAt)
+		}
+		if err != nil || !ok || time.Since(saved.SavedAt) > devicesWarmStale {
 			saved.Machines = nil
 		}
 	}
@@ -55,7 +60,7 @@ func (h *Hub) startDevices(ctx context.Context) {
 		if w, ok := saved.Machines[mc.ID]; ok && (w.Until.IsZero() || w.Until.After(time.Now())) {
 			m.info, m.sessions, m.listedOnce, m.warmUntil = w.Info, w.Sessions, true, until
 			if len(w.Archived) > 0 {
-				m.archived, m.archivedAt, m.archivedBy = w.Archived, archivedIndex(w.Archived), w.ArchivedBy
+				m.archived, m.archivedAt, m.archivedBy = w.Archived, sessioncache.ArchivedIndex(w.Archived), w.ArchivedBy
 			}
 			if !w.Until.IsZero() && w.Until.Before(until) {
 				m.warmUntil = w.Until

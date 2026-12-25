@@ -14,10 +14,10 @@ Nobody receives this: your work is not a task Persona supervises. Ask the user w
 Nobody receives this: the call came from outside an agent session.
 
 ## an unknown kind [error]
-kind must be progress, question, blocked or done
+kind must be progress, question, blocked or done (got "chat"); example: {"kind":"progress","text":"...","evidence":["..."]}
 
 ## an empty text [error]
-text is empty
+text is empty; required fields: "kind" and non-empty "text"; example: {"kind":"progress","text":"...","evidence":["..."]}
 
 ## urgent:false, queued for the briefing
 Queued: the owner sees it in the next morning or evening briefing, under "Can wait", and answers it in your chat when they get to it. Nobody is woken and nobody answers right away: go on with other work. If you cannot go on without the answer, ask it again without urgent:false.
@@ -35,7 +35,7 @@ urgent:false was ignored: no morning or evening briefing is switched on to list 
 Noted for your supervisor: it reads it with its next supervision message. Go on with the work.
 
 ## findings on a task not started with multi_issue_report [error]
-report_to_supervisor findings require a task started with multi_issue_report: true
+report_to_supervisor findings require a task started with multi_issue_report: true (or a read-only task); omit "findings" on ordinary writable tasks and put those details in "text" and "evidence" (example: {"kind":"done","text":"...","evidence":["..."]})
 
 ## a subagent's done while its primary works
 Noted as subagent progress for your supervisor (the primary agent is still active on this task).

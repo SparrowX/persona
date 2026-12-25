@@ -62,6 +62,9 @@ func (n *Node) sourceClaudeSettingsFor(ctx context.Context, launcher, cwd, setti
 	}
 	var probe Probe
 	if managed, ok := n.managedLauncher(launcher); ok {
+		if managed.Local {
+			return settings, nil // its program reaches its own gateway with its own sign-in
+		}
 		probe = Probe{Env: providerEnv(managed, "", "", false), Args: managed.Args}
 	} else {
 		if nativeHerdrCoreHost(n.startKind(ctx)) {

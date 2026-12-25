@@ -48,7 +48,9 @@ func TestHealthCompatRealPluginRoundTrip(t *testing.T) {
 			}
 		}
 		answer := httptest.NewRecorder()
-		if err := h.manager.forwardHealthCompatSlot(answer, req, suffix, slot); err != nil {
+		header := req.Header.Clone()
+		header.Set("X-Persona-Health-Compat", "1")
+		if err := slot.dispatchInternalHTTP(answer, req, "/__health_compat/v1"+suffix, header); err != nil {
 			t.Fatalf("%s %s: %v", method, suffix, err)
 		}
 		return answer
@@ -91,8 +93,18 @@ func TestHealthCompatRealPluginRoundTrip(t *testing.T) {
 	if parts := h.recordCount("devices_workout_parts"); parts < 3 {
 		t.Fatalf("large raw report persisted %d chunks, want at least 3", parts)
 	}
+	answer = call(http.MethodGet, "/assistant/health/workouts/"+workoutID, "", "")
+	if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), `"found":true`) {
+		t.Fatalf("lookup committed workout: %d %s", answer.Code, answer.Body.String())
+	}
+	answer = call(http.MethodGet, "/assistant/health/workouts/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "", "")
+	if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), `"found":false`) {
+		t.Fatalf("lookup unknown workout: %d %s", answer.Code, answer.Body.String())
+	}
 	answer = call(http.MethodPost, "/assistant/health/workouts", "", report, headers)
-	if answer.Code != http.StatusOK || answer.Body.String() != "{\"accepted\":true}" {
-		t.Fatalf("replayed large workout: %d %s", answer.Code, answer.Body.String())
+	if answer.Code != http.StatusOK || answer.Body.String() != "{\"accepted\":true}" ||
+		answer.Header().Get("X-Health-Workout-Duplicate") != "1" {
+		t.Fatalf("replayed large workout: %d %s duplicate=%q", answer.Code, answer.Body.String(),
+			answer.Header().Get("X-Health-Workout-Duplicate"))
 	}
 }

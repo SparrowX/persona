@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/node/screenport"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -32,7 +33,7 @@ func init() {
 const desktopPortEnv = "PERSONA_DESKTOP_VNC_PORT"
 
 // defaultDesktopPort is where a VNC server listens by default (display :0), the same port as a Mac's Screen Sharing.
-const defaultDesktopPort = screenPort
+const defaultDesktopPort = termhost.ScreenSharingPort
 
 // desktopPorts are the loopback ports desktop.status looks at, in order: the configured one alone, or the defaults.
 func desktopPorts(getenv func(string) string) []int {

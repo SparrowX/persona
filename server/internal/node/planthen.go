@@ -4,14 +4,18 @@ import (
 	"context"
 	"time"
 
+	claudedesktop "github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/secgate"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func planThenOf(mode, then string) string { return secgate.PlanThenOf(mode, then, permissionModes) }
+func planThenOf(mode, then string) string {
+	return secgate.PlanThenOf(mode, then, proto.PermissionModes)
+}
 func planThenFlags(mode, then string) string {
-	return secgate.PlanThenFlags(mode, then, permissionModes)
+	return secgate.PlanThenFlags(mode, then, proto.PermissionModes)
 }
 func (n *Node) isDispatchReadonly(id string) bool {
 	if n.state == nil {
@@ -32,7 +36,7 @@ func (n *Node) exitPlanThen(id string) string {
 	}
 	return ""
 }
-func preserveOrClearPlanThen(st *sessionState, fallbackPrev, newMode string) bool {
+func preserveOrClearPlanThen(st *sessionState, fallbackPrev, newMode string, keepSelf bool) bool {
 	if st == nil {
 		return false
 	}
@@ -40,13 +44,52 @@ func preserveOrClearPlanThen(st *sessionState, fallbackPrev, newMode string) boo
 	if changed {
 		st.PlanThen = next
 	}
+	if newMode != "" && !keepSelf && st.PlanSelfEntered {
+		st.PlanSelfEntered, changed = false, true
+	}
 	return changed
 }
 func (n *Node) preserveSessionPlanThen(id, prevMode, newMode string) {
 	if n.state == nil || newMode == "" {
 		return
 	}
-	n.state.update(id, func(st *sessionState) bool { return preserveOrClearPlanThen(st, prevMode, newMode) })
+	n.state.update(id, func(st *sessionState) bool { return preserveOrClearPlanThen(st, prevMode, newMode, false) })
+}
+func (n *Node) enterPlanMode(id, prevMode string) {
+	if n.state == nil || id == "" {
+		return
+	}
+	n.state.updateOrCreate(id, sessionState{}, func(st *sessionState) bool {
+		nextThen, nextSelf, changed := secgate.EnterPlanState(st.AppMode, st.PlanThen, prevMode, st.PlanSelfEntered, st.DispatchReadonly)
+		if changed {
+			st.PlanThen, st.PlanSelfEntered = nextThen, nextSelf
+		}
+		return changed
+	})
+}
+func (n *Node) prepareExitPlan(id string, raw []byte, ix *proto.Interaction) {
+	var self bool
+	if n.state != nil {
+		st, _ := n.state.get(id)
+		self = st.PlanSelfEntered
+	}
+	secgate.PrepareExitPlan(raw, ix, n.exitPlanThen(id), self)
+}
+func (n *Node) clearPlanSelfEntered(id string) {
+	if n.state != nil && id != "" {
+		n.state.update(id, func(st *sessionState) bool { ch := st.PlanSelfEntered; st.PlanSelfEntered = false; return ch })
+	}
+}
+func (n *Node) resolvePlanApproval(id, from string, ix proto.Interaction, res proto.Resolution, desktop bool) string {
+	n.clearPlanSelfEntered(id)
+	mode := secgate.ResolvedPlanAfterMode(ix.PlanThen, res.Mode, proto.ModeBypass, n.isDispatchReadonly(id))
+	if desktop {
+		mode = claudedesktop.StartMode(mode) // Desktop drops bypassPermissions, including a saved plan_then choice.
+	}
+	if n.peer != nil && res.ModeActor != nil {
+		_ = n.peer.Notify(proto.EventModeSet, proto.ModeSetEvent{SessionID: id, From: from, To: mode, Actor: res.ModeActor})
+	}
+	return mode
 }
 
 // How long, and how often, the node looks at the terminal while a plan waits to be decided. Long: a plan approved in

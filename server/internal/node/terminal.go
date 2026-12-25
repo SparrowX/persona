@@ -20,12 +20,6 @@ import (
 // runs the state machines behind termhost.Deps. These aliases keep names/tests.
 
 const (
-	termReplayLimit = termhost.ReplayLimit
-	maxPacingGap    = termhost.MaxPacingGap
-	gateBudget      = termhost.GateBudget
-	termSizeEvery   = termhost.SizeEvery
-	termGiveUp      = termhost.GiveUp
-
 	terminalFrameEvent = termhost.FrameEvent
 	terminalOutputOpen = termhost.OutputOpenKind
 )
@@ -39,11 +33,9 @@ var errNoTermStream = termhost.ErrNoStream
 type (
 	termStream      = termhost.Stream
 	termSize        = termhost.Size
-	frameGate       = termhost.FrameGate
 	localTermOutput = termhost.OutputHub
 	localTermWatch  = termhost.OutputWatch
 	localTermViewer = termhost.OutputViewer
-	fitBook         = termhost.FitBook
 )
 
 // termControl is the hub wire payload for terminal.watch control. It stays a node DTO.
@@ -133,36 +125,6 @@ func (n *Node) canFit() bool { return n.termManager().CanFit() }
 // onTerminalEvent forwards a phone-driven terminal event to the Manager.
 func (n *Node) onTerminalEvent(event string, params json.RawMessage) {
 	n.termManager().OnEvent(event, params)
-}
-
-// terminalLoop is the observe-epoch retry loop, kept as a node shim for white-box lifecycle tests.
-func (n *Node) terminalLoop(ctx context.Context, id string, s *termStream) {
-	n.termManager().Loop(ctx, id, s)
-}
-
-// controlLoop is the held-control lease loop, kept as a node shim for race/lifecycle tests.
-func (n *Node) controlLoop(ctx context.Context, id string, s *termStream, gate *frameGate) {
-	n.termManager().ControlLoop(ctx, id, s, gate)
-}
-
-// terminalControl starts one phone-driven control at the given size. It returns the raw host error so callers and
-// tests see the same cause; the RPC watch boundary maps attach_busy/unsupported via mapTerminalError.
-func (n *Node) terminalControl(ctx context.Context, id string, ctlr host.Controller, pane host.PaneRef, p termControl, gap time.Duration, local ...*localTermWatch) (map[string]any, error) {
-	var output *localTermWatch
-	if len(local) != 0 {
-		output = local[0]
-	}
-	req := termhost.NewControlRequest(p.Cols, p.Rows, p.Takeover, p.Fit)
-	out, err := n.termManager().Control(ctx, id, ctlr, pane, req, gap, output)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"cols":    out.Cols(),
-		"rows":    out.Rows(),
-		"control": true,
-		"pacing":  true,
-	}, nil
 }
 
 // mapTerminalError translates domain/host errors into the hub's RPC error vocabulary.

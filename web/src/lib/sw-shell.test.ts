@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ASSET_LIMIT, assetsIn } from "./sw-routes";
-import { dropShellIfMissingAsset, isShell, keepCompleteShell, mustFollow, onKeepShellMessage, shellKeeper, shellResponse, trimAssetCache, verifiedCachedShell, type CacheLike, type ShellDeps } from "./sw-shell";
+import { broughtByPage, dropShellIfMissingAsset, isShell, keepCompleteShell, mustFollow, onKeepShellMessage, shellKeeper, shellResponse, trimAssetCache, verifiedCachedShell, type CacheLike, type ShellDeps } from "./sw-shell";
 
 const html = (body = "<html>new</html>", status = 200) => new Response(body, { status, headers: { "Content-Type": "text/html; charset=utf-8" } });
 // What a navigation fetch (redirect: "manual") returns for a redirect: status 0, type "opaqueredirect"; not constructible.
@@ -397,5 +397,29 @@ describe("service worker keep-shell messages", () => {
       expect(message.postMessage).not.toHaveBeenCalled();
     }
     expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe("a file the page asks for later", () => {
+  const cacheOf = (kept: Map<string, Response>) => ({ match: async (url: RequestInfo | URL) => kept.get(String(url)) }) as unknown as CacheLike;
+
+  it("is taken from what the page brought, not fetched beside its first files", async () => {
+    vi.useFakeTimers();
+    const kept = new Map<string, Response>();
+    const got = broughtByPage(cacheOf(kept), "/assets/all.css", 15_000);
+    await vi.advanceTimersByTimeAsync(4_200);
+    const file = new Response("css");
+    kept.set("/assets/all.css", file);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(got).resolves.toBe(file);
+    vi.useRealTimers();
+  });
+
+  it("is left to the worker when the page never asks", async () => {
+    vi.useFakeTimers();
+    const got = broughtByPage(cacheOf(new Map()), "/assets/all.css", 1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(got).resolves.toBeUndefined();
+    vi.useRealTimers();
   });
 });

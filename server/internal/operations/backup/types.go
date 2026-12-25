@@ -23,6 +23,10 @@ const (
 	hubKeyPath      = "runtime/secret.key"
 )
 
+// ManifestFileName is the paired backup manifest written inside every controlled backup snapshot. Other packages
+// reference it to point an offline recovery checklist at the verified dump/program inventory.
+const ManifestFileName = manifestPath
+
 // Support describes whether an operation can run on this installation without
 // exposing configuration, database URLs, executable paths or raw errors.
 type Support struct {

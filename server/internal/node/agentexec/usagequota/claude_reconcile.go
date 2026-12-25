@@ -18,11 +18,11 @@ const (
 	ClaudeIdleBackoff = 30 * time.Minute
 )
 
-// IsClaudeStatusKey reports a status-line drop source key.
-func IsClaudeStatusKey(k string) bool { return strings.HasPrefix(k, "claude:") }
+// isClaudeStatusKey reports a status-line drop source key.
+func isClaudeStatusKey(k string) bool { return strings.HasPrefix(k, "claude:") }
 
-// IsClaudeStreamKey reports a stream-json source key.
-func IsClaudeStreamKey(k string) bool { return strings.HasPrefix(k, "claude-stream:") }
+// isClaudeStreamKey reports a stream-json source key.
+func isClaudeStreamKey(k string) bool { return strings.HasPrefix(k, "claude-stream:") }
 
 // ClaudeStreamUsageKey is the source of one launcher/config-dir pair's stream readings.
 func ClaudeStreamUsageKey(launcher, configDir string) string {
@@ -61,7 +61,7 @@ func ShouldProbeClaudeDir(now, prevAt time.Time, hasWindows bool, nextReset time
 // HasFreshClaudeStatusFile reports whether any status-line reading is fresh enough to win over CLI.
 func HasFreshClaudeStatusFile(found map[string]proto.UsageNodeAccount, now time.Time) bool {
 	for k, a := range found {
-		if IsClaudeStatusKey(k) && len(a.Windows) > 0 && now.Sub(a.SampledAt) <= ClaudeStatusFresh {
+		if isClaudeStatusKey(k) && len(a.Windows) > 0 && now.Sub(a.SampledAt) <= claudeStatusFresh {
 			return true
 		}
 	}
@@ -82,17 +82,17 @@ func SanitizeClaudeDetailsAccount(a *proto.UsageNodeAccount) bool {
 	return true
 }
 
-// SameClaudeNodeAccount reports whether two Claude node readings are the same account: a shared
+// sameClaudeNodeAccount reports whether two Claude node readings are the same account: a shared
 // non-empty AccountKey is authoritative, otherwise reset proximity decides.
-func SameClaudeNodeAccount(a, b proto.UsageNodeAccount) bool {
+func sameClaudeNodeAccount(a, b proto.UsageNodeAccount) bool {
 	if a.AccountKey != "" && b.AccountKey != "" {
 		return a.AccountKey == b.AccountKey
 	}
-	return SameClaudeAccount(a.UsageAccount, b.UsageAccount)
+	return sameClaudeAccount(a.UsageAccount, b.UsageAccount)
 }
 
-// SameClaudeAccount reports whether two readings share a plan window whose reset lands within 5s.
-func SameClaudeAccount(a, b proto.UsageAccount) bool {
+// sameClaudeAccount reports whether two readings share a plan window whose reset lands within 5s.
+func sameClaudeAccount(a, b proto.UsageAccount) bool {
 	const resetTolerance = 5 * time.Second
 	for _, wa := range a.Windows {
 		if wa.Model != "" || wa.ResetsAt == nil {
@@ -114,20 +114,20 @@ func SameClaudeAccount(a, b proto.UsageAccount) bool {
 	return false
 }
 
-// NamedDropsOf counts distinct emails of named status drops describing the same account.
-func NamedDropsOf(accounts map[string]proto.UsageNodeAccount, statusKeys []string, a proto.UsageNodeAccount) int {
+// namedDropsOf counts distinct emails of named status drops describing the same account.
+func namedDropsOf(accounts map[string]proto.UsageNodeAccount, statusKeys []string, a proto.UsageNodeAccount) int {
 	emails := map[string]bool{}
 	for _, sk := range statusKeys {
 		st, ok := accounts[sk]
-		if ok && st.Details != nil && st.Details.Email != "" && SameClaudeNodeAccount(st, a) {
+		if ok && st.Details != nil && st.Details.Email != "" && sameClaudeNodeAccount(st, a) {
 			emails[strings.ToLower(st.Details.Email)] = true
 		}
 	}
 	return len(emails)
 }
 
-// ApplyCarriedClaudePlan copies/updates an unnamed status drop's plan from a 1:1 CLI reading.
-func ApplyCarriedClaudePlan(stAcct *proto.UsageNodeAccount, cliAcct proto.UsageNodeAccount) bool {
+// applyCarriedClaudePlan copies/updates an unnamed status drop's plan from a 1:1 CLI reading.
+func applyCarriedClaudePlan(stAcct *proto.UsageNodeAccount, cliAcct proto.UsageNodeAccount) bool {
 	if cliAcct.Plan == "" || stAcct.Details != nil {
 		return false
 	}
@@ -145,9 +145,9 @@ func ApplyCarriedClaudePlan(stAcct *proto.UsageNodeAccount, cliAcct proto.UsageN
 	return true
 }
 
-// MergeClaudeUsageAccount combines two readings of the same account: primary's sample time and live
+// mergeClaudeUsageAccount combines two readings of the same account: primary's sample time and live
 // windows win, while identity/plan metadata and non-overlapping secondary windows are preserved.
-func MergeClaudeUsageAccount(primary, secondary proto.UsageNodeAccount, now time.Time) proto.UsageNodeAccount {
+func mergeClaudeUsageAccount(primary, secondary proto.UsageNodeAccount, now time.Time) proto.UsageNodeAccount {
 	merged := primary
 	if merged.AccountKey == "" && secondary.AccountKey != "" {
 		merged.AccountKey = secondary.AccountKey
@@ -192,16 +192,16 @@ func MergeClaudeUsageAccount(primary, secondary proto.UsageNodeAccount, now time
 	return merged
 }
 
-// DedupeClaudeUsage reconciles CLI, status-line and stream readings of one account in place.
+// dedupeClaudeUsage reconciles CLI, status-line and stream readings of one account in place.
 // A fresh status drop wins over a CLI probe; an aged drop yields to a newer CLI reading; matching
 // stream/CLI readings merge. See docs/server/usage-windows.md "Account details".
-func DedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time) {
+func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time) {
 	var statusKeys, streamKeys, cliKeys []string
 	for k := range accounts {
 		switch {
-		case IsClaudeStatusKey(k):
+		case isClaudeStatusKey(k):
 			statusKeys = append(statusKeys, k)
-		case IsClaudeStreamKey(k):
+		case isClaudeStreamKey(k):
 			streamKeys = append(streamKeys, k)
 		case strings.HasPrefix(k, ClaudeUsagePrefix):
 			cliKeys = append(cliKeys, k)
@@ -217,7 +217,7 @@ func DedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time
 	for _, sk := range statusKeys {
 		stAcct := accounts[sk]
 		for _, ck := range cliKeys {
-			if SameClaudeNodeAccount(stAcct, accounts[ck]) {
+			if sameClaudeNodeAccount(stAcct, accounts[ck]) {
 				cliMatchesByStatus[sk]++
 			}
 		}
@@ -227,10 +227,10 @@ func DedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time
 		if !ok {
 			continue
 		}
-		seats := NamedDropsOf(accounts, statusKeys, cliAcct)
+		seats := namedDropsOf(accounts, statusKeys, cliAcct)
 		matchingStatus := 0
 		for _, sk := range statusKeys {
-			if stAcct, ok := accounts[sk]; ok && SameClaudeNodeAccount(stAcct, cliAcct) {
+			if stAcct, ok := accounts[sk]; ok && sameClaudeNodeAccount(stAcct, cliAcct) {
 				matchingStatus++
 			}
 		}
@@ -238,7 +238,7 @@ func DedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time
 			if matchingStatus != 1 || seats > 0 || stAcct.Details != nil || cliMatchesByStatus[sk] != 1 {
 				return
 			}
-			changed := ApplyCarriedClaudePlan(&stAcct, cliAcct)
+			changed := applyCarriedClaudePlan(&stAcct, cliAcct)
 			if stAcct.AccountKey == "" && cliAcct.AccountKey != "" {
 				stAcct.AccountKey = cliAcct.AccountKey
 				changed = true
@@ -254,10 +254,10 @@ func DedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time
 			if !ok {
 				continue
 			}
-			if !SameClaudeNodeAccount(stAcct, cliAcct) {
+			if !sameClaudeNodeAccount(stAcct, cliAcct) {
 				continue
 			}
-			if now.Sub(stAcct.SampledAt) <= ClaudeStatusFresh {
+			if now.Sub(stAcct.SampledAt) <= claudeStatusFresh {
 				carryPlanToStatus(sk, stAcct)
 				delete(accounts, ck)
 				kept = false
@@ -302,28 +302,28 @@ func DedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time
 			if !ok {
 				continue
 			}
-			if !SameClaudeNodeAccount(streamAcct, cliAcct) {
+			if !sameClaudeNodeAccount(streamAcct, cliAcct) {
 				continue
 			}
 			if streamAcct.SampledAt.After(cliAcct.SampledAt) {
-				accounts[sk] = MergeClaudeUsageAccount(streamAcct, cliAcct, now)
+				accounts[sk] = mergeClaudeUsageAccount(streamAcct, cliAcct, now)
 				delete(accounts, ck)
 				break
 			}
-			cliAcct = MergeClaudeUsageAccount(cliAcct, streamAcct, now)
+			cliAcct = mergeClaudeUsageAccount(cliAcct, streamAcct, now)
 			accounts[ck] = cliAcct
 			delete(accounts, sk)
 		}
 	}
 }
 
-// CarryClaudeCLIPlansToStatus persists a 1:1 CLI reading's plan onto an unnamed matching status
+// carryClaudeCLIPlansToStatus persists a 1:1 CLI reading's plan onto an unnamed matching status
 // account so the tier survives refreshes and CLI sample expiry.
-func CarryClaudeCLIPlansToStatus(accounts map[string]proto.UsageNodeAccount) {
+func carryClaudeCLIPlansToStatus(accounts map[string]proto.UsageNodeAccount) {
 	var statusKeys, cliKeys []string
 	for k := range accounts {
 		switch {
-		case IsClaudeStatusKey(k):
+		case isClaudeStatusKey(k):
 			statusKeys = append(statusKeys, k)
 		case strings.HasPrefix(k, ClaudeUsagePrefix):
 			cliKeys = append(cliKeys, k)
@@ -342,7 +342,7 @@ func CarryClaudeCLIPlansToStatus(accounts map[string]proto.UsageNodeAccount) {
 		matchedKey := ""
 		matches := 0
 		for _, sk := range statusKeys {
-			if SameClaudeNodeAccount(accounts[sk], cliAcct) {
+			if sameClaudeNodeAccount(accounts[sk], cliAcct) {
 				matchedKey = sk
 				matches++
 			}
@@ -356,14 +356,14 @@ func CarryClaudeCLIPlansToStatus(accounts map[string]proto.UsageNodeAccount) {
 		}
 		cliMatches := 0
 		for _, otherCK := range cliKeys {
-			if SameClaudeNodeAccount(stAcct, accounts[otherCK]) {
+			if sameClaudeNodeAccount(stAcct, accounts[otherCK]) {
 				cliMatches++
 			}
 		}
 		if cliMatches != 1 {
 			continue
 		}
-		if ApplyCarriedClaudePlan(&stAcct, cliAcct) {
+		if applyCarriedClaudePlan(&stAcct, cliAcct) {
 			accounts[matchedKey] = stAcct
 		}
 	}

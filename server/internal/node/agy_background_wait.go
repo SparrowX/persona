@@ -74,7 +74,7 @@ func agyCommandProcesses(worker int, rows map[int]psRow) map[int]psRow {
 	return procs
 }
 
-func (n *Node) setAgyBackgroundWait(s *proto.Session, conversation string, tasks agyBackgroundTasks, at time.Time) {
+func (n *Node) setAgyBackgroundWait(s *proto.Session, conversation string, tasks agy.BackgroundTasks, at time.Time) {
 	if s.Starting || (s.Status != proto.StatusDone && s.Status != proto.StatusIdle) ||
 		len(s.Background) >= maxRuntimeBackground {
 		return

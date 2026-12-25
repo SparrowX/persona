@@ -4,6 +4,8 @@ package node
 
 import (
 	"context"
+	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,9 +13,9 @@ import (
 )
 
 // recordedFallbackList is a Codex launcher's list in the order of a recorded failure (#10277). The pure window-selection
-// cases that use it moved to internal/node/assistantrecovery/select_model_test.go; the Node-level fit and recovery
-// tests here still need the fixture.
-func recordedFallbackList() (proto.LauncherModels, map[string]int) {
+// and fit-value cases live in internal/node/assistantrecovery/select_model_test.go and
+// internal/node/assistant/fallback_window_test.go; the end-to-end Node recovery test here still needs the fixture.
+func recordedFallbackList() (proto.LauncherModels, []byte) {
 	list := proto.LauncherModels{Agent: "codex", Models: []proto.AgentModel{
 		{ID: "native-default", Default: true},
 		{ID: "earlier-1m"},
@@ -24,46 +26,35 @@ func recordedFallbackList() (proto.LauncherModels, map[string]int) {
 		{ID: "wide-2m"},
 		{ID: "wide-2m-reasoning"},
 	}}
-	windows := map[string]int{
-		"native-default": 1000000, "earlier-1m": 1000000, "earlier-272k": 272000, "big-1m": 1000000,
-		"small-131k": 124518, "small-131k-fast": 124518, "wide-2m": 2000000, "wide-2m-reasoning": 2000000,
+	type catalogEntry struct {
+		Slug   string `json:"slug"`
+		Window int    `json:"context_window"`
 	}
-	return list, windows
+	raw, _ := json.Marshal(map[string]any{
+		"models": []catalogEntry{
+			{Slug: "native-default", Window: 1000000},
+			{Slug: "earlier-1m", Window: 1000000},
+			{Slug: "earlier-272k", Window: 272000},
+			{Slug: "big-1m", Window: 1000000},
+			{Slug: "small-131k", Window: 124518},
+			{Slug: "small-131k-fast", Window: 124518},
+			{Slug: "wide-2m", Window: 2000000},
+			{Slug: "wide-2m-reasoning", Window: 2000000},
+		},
+	})
+	return list, raw
 }
 
-func TestAssistantFallbackFitReadsTheConversationAndTheCatalog(t *testing.T) {
-	list, windows := recordedFallbackList()
-	wins, ctxOf := assistantRecoveryWindows, assistantRecoveryContext
-	t.Cleanup(func() { assistantRecoveryWindows, assistantRecoveryContext = wins, ctxOf })
-	assistantRecoveryWindows = func(context.Context, *Node, string, proto.LauncherModels) map[string]int { return windows }
-	assistantRecoveryContext = func(*Node, string) (int, int) { return 193884, 1000000 }
-	n := assistantNode(t)
-	for _, c := range []struct {
-		configured, current string
-		prefer              int
-	}{
-		{"earlier-272k", "big-1m", 272000},   // the configured model's window, not the failed fallback's
-		{"", "small-131k", 1000000},          // the launcher default it stands for
-		{"custom-id", "big-1m", 1000000},     // a model the catalog does not know: the one that failed
-		{"custom-id", "custom-too", 1000000}, // neither known: the window the transcript recorded
-	} {
-		fit := n.assistantFallbackFit(context.Background(), "id", "codex", list, c.configured, c.current)
-		if fit.need != 242355 || fit.prefer != c.prefer {
-			t.Errorf("%s/%s: need %d prefer %d, want 242355 and %d", c.configured, c.current, fit.need, fit.prefer, c.prefer)
-		}
-	}
-}
-
-// The recorded failure end to end: the chain goes to a model that holds the conversation.
+// The recorded failure end to end: the chain reads the rollout context and Codex catalog and goes to a model that holds
+// the conversation.
 func TestAssistantRecoveryChoosesAFallbackThatHoldsTheConversation(t *testing.T) {
-	list, windows := recordedFallbackList()
-	models, send, wins, ctxOf := assistantRecoveryModels, assistantRecoverySend, assistantRecoveryWindows, assistantRecoveryContext
+	list, catalog := recordedFallbackList()
+	models, send, debugModels := assistantRecoveryModels, assistantRecoverySend, codexDebugModels
 	t.Cleanup(func() {
-		assistantRecoveryModels, assistantRecoverySend, assistantRecoveryWindows, assistantRecoveryContext = models, send, wins, ctxOf
+		assistantRecoveryModels, assistantRecoverySend, codexDebugModels = models, send, debugModels
 	})
 	assistantRecoveryModels = func(context.Context, *Node, string) (proto.LauncherModels, error) { return list, nil }
-	assistantRecoveryWindows = func(context.Context, *Node, string, proto.LauncherModels) map[string]int { return windows }
-	assistantRecoveryContext = func(*Node, string) (int, int) { return 193884, 1000000 }
+	codexDebugModels = func(context.Context, *Node, string) ([]byte, error) { return catalog, nil }
 	selected := ""
 	assistantRecoverySend = func(_ context.Context, _ *Node, _ *assistantProc, _, _ string, execution modelExecution) error {
 		selected = execution.Model
@@ -71,6 +62,11 @@ func TestAssistantRecoveryChoosesAFallbackThatHoldsTheConversation(t *testing.T)
 	}
 	n := assistantNode(t)
 	const id = "11111111-2222-3333-4444-555555555555"
+	rollout := filepath.Join(t.TempDir(), "rollout.jsonl")
+	writeFile(t, rollout,
+		`{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"`+id+`","cwd":"/example"}}`+"\n"+
+			`{"timestamp":"2026-01-01T00:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":193884},"last_token_usage":{"input_tokens":193884},"model_context_window":1000000}}}`+"\n")
+	n.setPath(id, rollout)
 	p := &assistantProc{id: id, agent: "codex"}
 	n.processes.Register(id, "", p)
 	r := &assistantTurnRecovery{retried: map[string]bool{"big-1m": true}, used: map[string]bool{"big-1m": true}, running: true,

@@ -12,10 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-const agySwarmMembersPath = ".system_generated/swarm/members.json"
-
-type agySwarmWorker = proto.SwarmWorker
-
 func (h *runtimeConn) agyDataDir() string {
 	if h == nil {
 		return ""
@@ -59,7 +55,7 @@ func (n *Node) agyAnyConversationID(id string) (string, bool) {
 	return "", false
 }
 
-func (n *Node) agySwarmInfoFor(rootDir, conversation string) ([]agySwarmWorker, *proto.SwarmSummary) {
+func (n *Node) agySwarmInfoFor(rootDir, conversation string) ([]proto.SwarmWorker, *proto.SwarmSummary) {
 	return agyswarm.ReadInfo(func(conv string) (*os.Root, error) { return agyBrain(rootDir, conv) }, conversation)
 }
 

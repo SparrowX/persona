@@ -35,7 +35,7 @@ func TestDeclarativeMentionChannelPurposeSendToolsAndOverrides(t *testing.T) {
 		ChatKind:      channel.ChatKindTopic,
 		TopicID:       "t200",
 		Text:          "check build status",
-		ModelOverride: &channel.ModelOverride{Launcher: "claude", Model: "claude-sonnet-4", Effort: "high"},
+		ModelOverride: &channelModelOverride{Launcher: "claude", Model: "claude-sonnet-4", Effort: "high"},
 	}
 	binding, resolvedView, err := s.threadBindingForTest(context.Background(), "chatmention", firstMsg)
 	if err != nil {
@@ -138,7 +138,7 @@ func TestModelOverrideForwardedOnExistingSessionSend(t *testing.T) {
 		Owner:          &owner,
 		Text:           "continue with opus",
 		TargetOverride: &channel.Target{Kind: channel.TargetConversation, MachineID: "server", SessionID: "existing-1"},
-		ModelOverride:  &channel.ModelOverride{Launcher: "claude", Model: "claude-opus-4", Effort: "xhigh"},
+		ModelOverride:  &channelModelOverride{Launcher: "claude", Model: "claude-opus-4", Effort: "xhigh"},
 	})
 	if err != nil {
 		t.Fatalf("prepareChannelTurn existing: %v", err)

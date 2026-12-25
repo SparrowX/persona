@@ -15,6 +15,17 @@ import time
 
 STATUS_CONTEXT = "release/android"
 VERSION_BASE = 100000
+# Low-order stride reserved for the channel rank inside a version code. First
+# parent count stays the high-order monotonic component, so every newer commit
+# advances the code by STRIDE while the same source can still order its channels:
+# beta rank 0 < stable rank 1. This fixes same-source beta and stable sharing
+# one versionCode, which made a beta install unable to see the stable build.
+VERSION_CHANNEL_STRIDE = 10
+VERSION_CODE_LIMIT = 2100000000
+CHANNEL_BETA = "beta"
+CHANNEL_STABLE = "stable"
+CHANNEL_RANK = {CHANNEL_BETA: 0, CHANNEL_STABLE: 1}
+BETA_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+-beta\.\d+(?:[.-][0-9A-Za-z]+)*$")
 
 
 def run(args, cwd=None, capture=False, env=None):
@@ -51,16 +62,46 @@ def gzip_file(source, destination):
     temporary.replace(destination)
 
 
-def version_code(checkout, sha, base=VERSION_BASE):
+def channel_rank(channel):
+    """Canonicalize a release channel to its monotonic rank within one source."""
+    channel = (channel or CHANNEL_STABLE).strip().lower()
+    if channel in ("dev", "canary"):
+        channel = CHANNEL_BETA
+    if channel not in CHANNEL_RANK:
+        raise ValueError("unknown android release channel: " + channel)
+    return CHANNEL_RANK[channel]
+
+
+def channel_for_version(version):
+    """A version tag's name selects beta versus stable, matching tag_release."""
+    if version and BETA_VERSION_RE.match(version.strip()):
+        return CHANNEL_BETA
+    return CHANNEL_STABLE
+
+
+def encode_version_code(count, channel=CHANNEL_STABLE, base=VERSION_BASE):
+    """Encode first-parent history count plus channel rank into one int.
+
+    The count is the monotonic high-order component and the channel rank the
+    low-order one. For one source the stable code is exactly one above beta;
+    the next commit's beta stays above the previous stable because the stride
+    is larger than the rank range.
+    """
+    if type(base) is not int or base < 0:
+        raise ValueError("version_base must be a nonnegative integer")
+    if type(count) is not int or count < 0:
+        raise ValueError("history count must be a nonnegative integer")
+    code = base + count * VERSION_CHANNEL_STRIDE + channel_rank(channel)
+    if not base < code <= VERSION_CODE_LIMIT:
+        raise ValueError("Android version range exhausted")
+    return code
+
+
+def version_code(checkout, sha, base=VERSION_BASE, channel=CHANNEL_STABLE):
     # First-parent history orders master merges independently of wall clocks,
     # queue timing and retries. A rewritten history is rejected before building.
     count = int(run(["git", "rev-list", "--first-parent", "--count", sha], checkout, True))
-    if type(base) is not int or base < 0:
-        raise ValueError("version_base must be a nonnegative integer")
-    version = base + count
-    if not base < version <= 2100000000:
-        raise ValueError("Android version range exhausted")
-    return version
+    return encode_version_code(count, channel, base)
 
 
 def status(config, sha, state, description):
@@ -95,14 +136,17 @@ def check_history(checkout, previous, sha):
         run(["git", "merge-base", "--is-ancestor", previous, sha], checkout)
 
 
-def build(config, checkout, sha, directory, name=None, release_only=False):
+def build(config, checkout, sha, directory, name=None, release_only=False, channel=None):
     """Build the unsigned release APK of sha. name is its version name: a version tag's release version
     (android_tag_release.py), else the main branch's 0.1.<code>-<commit>. release_only is valid only after
     the standard sharded CI has already passed every required test on this same source commit."""
     run(["git", "checkout", "--detach", "--force", sha], checkout)
     # The dedicated clone never contains user work. Do not remove its build caches.
     env = dict(os.environ, **config.get("build_environment", {}))
-    code = version_code(checkout, sha, config.get("version_base", VERSION_BASE))
+    if channel is None:
+        # The untagged main-branch build is the beta feed; a tag name classifies itself.
+        channel = channel_for_version(name) if name else CHANNEL_BETA
+    code = version_code(checkout, sha, config.get("version_base", VERSION_BASE), channel)
     name = name or f"0.1.{code}-{sha[:12]}"
     unsigned = directory / "unsigned.apk"
     receipt = directory / "build.json"
@@ -264,7 +308,8 @@ def cycle(config, verify_source=None):
         check_history(checkout, previous.get("source_sha"), sha)
         directory = state / "runs" / sha
         directory.mkdir(parents=True, exist_ok=True)
-        code = version_code(checkout, sha, config.get("version_base", VERSION_BASE))
+        # The untagged main-branch build is the beta feed, matching build(name=None).
+        code = version_code(checkout, sha, config.get("version_base", VERSION_BASE), CHANNEL_BETA)
         if previous and code <= previous["version_code"]:
             raise ValueError("new source version must exceed the published version")
         if (directory / "verified.json").exists():

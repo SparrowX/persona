@@ -4,11 +4,13 @@
 // on click. "Show details in Agent rows" does not gate it. Nothing renders while both window and token usage are unknown.
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { t } from "../../i18n";
+import { countUse } from "../../lib/ui-placement-activation";
 import { contextHint } from "../../lib/context-notes";
 import { contextLabel, contextTier, contextTooltip, contextUsage, currentContextTokens, type ContextTier, type ContextUsage } from "../../lib/context-usage";
 import { bareModel } from "../../lib/model-change";
 import { formatTokens } from "../../lib/tokens";
 import { cx } from "../../ui/atoms";
+import { ICON_CHIP_420, ICON_CHIP_600 } from "./ChatControlAtoms";
 import { ContextUsageBar } from "../../ui/ContextUsageBar";
 import { Icon } from "../../ui/icons";
 import type { Item, Session } from "../../lib/types";
@@ -26,45 +28,24 @@ const RING_RADIUS = 7;
 const RING_STROKE = 2.2;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-function ContextUsageRing({ usage, tip }: { usage: ContextUsage; tip: string }) {
-  const clamped = Math.min(100, Math.max(0, usage.used));
+function ContextUsageRing({ usage, tip, decorative = false }: { usage: ContextUsage | null; tip?: string; decorative?: boolean }) {
+  const clamped = usage ? Math.min(100, Math.max(0, usage.used)) : 35;
   const dashOffset = RING_CIRCUMFERENCE * (1 - clamped / 100);
   const center = RING_VIEWBOX / 2;
+  const accessible = Boolean(usage && !decorative);
   return (
     <span
-      role="progressbar"
-      aria-label={tip}
-      aria-valuenow={usage.used}
-      aria-valuemin={0}
-      aria-valuemax={100}
+      role={accessible ? "progressbar" : undefined}
+      aria-hidden={accessible ? undefined : "true"}
+      aria-label={accessible ? tip : undefined}
+      aria-valuenow={accessible ? usage!.used : undefined}
+      aria-valuemin={accessible ? 0 : undefined}
+      aria-valuemax={accessible ? 100 : undefined}
       className="inline-flex shrink-0 items-center justify-center"
     >
-      <svg
-        width={RING_SIZE}
-        height={RING_SIZE}
-        viewBox={`0 0 ${RING_VIEWBOX} ${RING_VIEWBOX}`}
-        fill="none"
-        aria-hidden="true"
-        className="context-meter-ring-svg"
-      >
-        <circle
-          cx={center}
-          cy={center}
-          r={RING_RADIUS}
-          strokeWidth={RING_STROKE}
-          className="context-meter-ring-track"
-        />
-        <circle
-          cx={center}
-          cy={center}
-          r={RING_RADIUS}
-          strokeWidth={RING_STROKE}
-          strokeLinecap="round"
-          strokeDasharray={RING_CIRCUMFERENCE}
-          strokeDashoffset={dashOffset}
-          strokeOpacity={clamped > 0 ? 1 : 0}
-          className="context-meter-ring-arc"
-        />
+      <svg width={RING_SIZE} height={RING_SIZE} viewBox={`0 0 ${RING_VIEWBOX} ${RING_VIEWBOX}`} fill="none" aria-hidden="true" className="context-meter-ring-svg">
+        <circle cx={center} cy={center} r={RING_RADIUS} strokeWidth={RING_STROKE} className="context-meter-ring-track" />
+        <circle cx={center} cy={center} r={RING_RADIUS} strokeWidth={RING_STROKE} strokeLinecap="round" strokeDasharray={RING_CIRCUMFERENCE} strokeDashoffset={dashOffset} strokeOpacity={clamped > 0 ? 1 : 0} className="context-meter-ring-arc" />
       </svg>
     </span>
   );
@@ -140,9 +121,11 @@ export interface ContextMeterPopoverProps {
   anchor: RefObject<HTMLElement | null>;
   session: Session;
   items?: readonly Item[];
+  hasUnloadedHistory?: boolean;
   assistant?: boolean;
   onCompact?: () => boolean | void | Promise<boolean | void | unknown>;
   compactBlocked?: boolean;
+  compactBusy?: boolean;
   onJumpToItem?: (id: string) => void;
   onClose: () => void;
 }
@@ -155,10 +138,14 @@ export interface ContextMeterProps {
   variant?: ContextMeterVariant;
   /** Show the short percent label alongside the bar in the status line trial. */
   refined?: boolean;
+  /** Rendered directly inside `@container/composer`: degrades to a compact ring at narrow widths. */
+  inComposer?: boolean;
   items?: readonly Item[];
+  hasUnloadedHistory?: boolean;
   assistant?: boolean;
   onCompact?: () => boolean | void | Promise<boolean | void | unknown>;
   compactBlocked?: boolean;
+  compactBusy?: boolean;
   onJumpToItem?: (id: string) => void;
   /** Controlled popover open state; omitted uses internal toggle state. */
   open?: boolean;
@@ -178,10 +165,13 @@ export function ContextMeter({
   compact = false,
   variant = "bar",
   refined = false,
+  inComposer = false,
   items,
+  hasUnloadedHistory,
   assistant,
   onCompact,
   compactBlocked,
+  compactBusy,
   onJumpToItem,
   open: controlledOpen,
   onOpenChange,
@@ -228,11 +218,22 @@ export function ContextMeter({
   const description = usage ? contextHint(usage) : undefined;
   const title = description ? [tip, description].join("\n") : tip;
   const compactTokenLabel = !usage && tokens > 0 ? t("chat-runningstatusbar.token_count", { tokens: formatTokens(tokens) }) : "";
+  const compactInComposer = inComposer && !menuLabel;
   const buttonClass = variant === "ring"
     ? "context-meter-ring-btn touch-hit inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 text-submeta whitespace-nowrap transition-colors duration-150 focus-visible:rounded-full!"
     : variant === "percent"
       ? "context-meter-percent-btn touch-hit inline-flex shrink-0 items-center gap-1 rounded-chip px-1.5 text-submeta whitespace-nowrap transition-colors duration-150"
       : cx("touch-hit -mx-1.5 flex shrink-0 items-center gap-1.5 rounded-chip px-1.5 text-submeta whitespace-nowrap text-ink-3 transition-colors", refined && "hover:bg-hover hover:text-ink", isOpen && "bg-hover");
+
+  const hideWide = compactInComposer ? "@max-[600px]/composer:hidden" : "";
+  const pctClass = tier === "danger" ? "font-semibold" : tier === "warn" ? "font-medium" : "";
+  const compactRing = compactInComposer ? (
+    <span data-context-compact-ring className="hidden items-center gap-1 @max-[600px]/composer:inline-flex">
+      <ContextUsageRing usage={usage} decorative />
+      {usage && variant === "bar" && <span className={cx("tabular-nums @max-[420px]/composer:hidden", pctClass)}>{usage.used}%</span>}
+      {usage && <ContextTierCue tier={tier} />}
+    </span>
+  ) : null;
 
   const trigger = (
     // renders the projected inline context meter
@@ -240,7 +241,10 @@ export function ContextMeter({
       ref={buttonRef}
       type="button"
       data-ui-placement="core/composer.context-meter"
-      onClick={() => setOpenState(!isOpen)}
+      onClick={() => {
+        if (!isOpen) countUse("core/composer.context-meter", Boolean(menuLabel));
+        setOpenState(!isOpen);
+      }}
       aria-haspopup="dialog"
       aria-expanded={isOpen}
       aria-label={tip}
@@ -248,41 +252,40 @@ export function ContextMeter({
       title={isOpen ? undefined : title}
       data-context-variant={variant}
       data-context-tier={usage ? tier : undefined}
-      className={cx(buttonClass, menuLabel && "mx-0! h-9 w-full rounded-control! px-2! text-meta hover:bg-hover")}
+      className={cx(
+        buttonClass,
+        compactInComposer && cx("mx-0 h-[30px] rounded-full px-1.5 hover:bg-hover",
+          // a warning beside the ring keeps the chip's own width
+          tier === "ok" && (!usage || variant === "percent" ? ICON_CHIP_600 : ICON_CHIP_420)),
+        menuLabel && "mx-0! h-9 w-full rounded-control! px-2! text-meta hover:bg-hover",
+      )}
     >
       {menuLabel && <span className="mr-auto min-w-0 truncate text-ink">{menuLabel}</span>}
-      {variant === "bar" ? (
-        usage ? (
-          <>
-            {!compact && <ContextUsageBar usage={usage} className={refined ? "h-1 w-8 @min-[28rem]/agent-status:w-10" : "h-1 w-10"} />}
-            <span className={cx("tabular-nums", TIER_TEXT[tier])}>{refined ? `${usage.used}%` : label}</span>
-          </>
-        ) : (
-          <span className="tabular-nums" data-context-tokens>{refined ? compactTokenLabel : label}</span>
-        )
+      {!usage ? (
+        <>
+          <span className={cx("tabular-nums", hideWide)} data-context-tokens>{variant === "bar" && !refined ? label : compactTokenLabel}</span>
+          {compactRing}
+        </>
+      ) : variant === "bar" ? (
+        <>
+          {!compact && <ContextUsageBar usage={usage} className={cx(refined ? "h-1 w-8 @min-[28rem]/agent-status:w-10" : "h-1 w-10", hideWide)} />}
+          <span className={cx("tabular-nums", TIER_TEXT[tier], hideWide)}>{refined ? `${usage.used}%` : label}</span>
+          {compactRing}
+        </>
       ) : variant === "ring" ? (
-        usage ? (
-          <>
-            <ContextUsageRing usage={usage} tip={tip} />
-            <span className={cx("tabular-nums", tier === "danger" ? "font-semibold" : tier === "warn" ? "font-medium" : "")}>
-              {usage.used}%
-            </span>
-            <ContextTierCue tier={tier} />
-          </>
-        ) : (
-          <span className="tabular-nums" data-context-tokens>{compactTokenLabel}</span>
-        )
+        <>
+          <ContextUsageRing usage={usage} tip={tip} />
+          <span className={cx("tabular-nums", compactInComposer && "@max-[420px]/composer:hidden", pctClass)}>{usage.used}%</span>
+          <ContextTierCue tier={tier} />
+        </>
       ) : (
-        usage ? (
-          <>
+        <>
+          <span className={cx("inline-flex items-center gap-1", hideWide)}>
             <ContextTierCue tier={tier} />
-            <span className={cx("tabular-nums", tier === "danger" ? "font-semibold" : "font-medium")}>
-              {usage.used}%
-            </span>
-          </>
-        ) : (
-          <span className="tabular-nums" data-context-tokens>{compactTokenLabel}</span>
-        )
+            <span className={cx("tabular-nums", tier === "danger" ? "font-semibold" : "font-medium")}>{usage.used}%</span>
+          </span>
+          {compactRing}
+        </>
       )}
     </button>
   );
@@ -294,9 +297,11 @@ export function ContextMeter({
           anchor: buttonRef,
           session,
           items,
+          hasUnloadedHistory,
           assistant,
           onCompact,
           compactBlocked,
+          compactBusy,
           onJumpToItem,
           onClose: close,
         })
@@ -306,9 +311,11 @@ export function ContextMeter({
             anchor={buttonRef}
             session={session}
             items={items}
+            hasUnloadedHistory={hasUnloadedHistory}
             assistant={assistant}
             onCompact={onCompact}
             compactBlocked={compactBlocked}
+            compactBusy={compactBusy}
             onJumpToItem={onJumpToItem}
             onClose={close}
           />

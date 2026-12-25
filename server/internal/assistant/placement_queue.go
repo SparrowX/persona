@@ -192,6 +192,9 @@ func (s *Service) machineMatchesPlacementConstraints(ctx context.Context, t Plan
 		m, _, _ = s.devs.MachineResources(d.ID)
 	}
 	isHub := s.isHubMachine(ctx, d, m)
+	if err := s.requireNodeBoundary(d, t.BoundaryConstraints); err != nil {
+		return "boundary_constraints_unsupported", nil, err
+	}
 	if key, args, err := admissionline.CheckPlacementHardConstraints(t.spaceWorkspace(), t.Machine, d.ID, d.Name, machinePlatformOS(m), machinePlatformArch(m), isHub, s.admissionSettings(ctx), s.canonical, t.PlacementConstraints); err != nil {
 		return key, args, err
 	}
@@ -480,7 +483,7 @@ func (s *Service) sweepPendingPlacement(ctx context.Context) time.Duration {
 		p, i, pt := e.plan, e.idx, e.pt
 		q := pt.Queue
 		todo, ok := s.todoNow(pt.TodoID)
-		if !ok || todo.DoneAt != nil || todo.Cancelled() {
+		if !ok || todo.DoneAt != nil || todo.Cancelled() || db.TodoPutOff(todo.SomedayUntil) {
 			if err := s.patchPlanTask(cctx, p.ID, i, func(t *PlanTask) {
 				if t.Queue != nil && t.Queue.Key == pendingPlacementQueueKey {
 					t.Queue = nil

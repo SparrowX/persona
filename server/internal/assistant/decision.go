@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
+	"github.com/nwverse/persona/server/internal/assistant/directionwake"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -20,19 +21,11 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// Decisions the owner can answer (#3804, docs/assistant/todos.md "Decisions the owner can answer"). A supervised task
-// reviewed needs_user reaches the owner only as a decision: it names why only they can decide (why_owner), what is to
-// be decided in one sentence, the option recommended, two to four options with what each leads to, and what waiting
-// costs; anything less is refused and the supervisor decides, sends the work back or closes it. The hub, not the
-// model, adds where the task came from and where it stands. A decision that can be undone takes its recommendation
-// after decisionDefaultAfter unless the review set its own deadline (decision_deadline.go); one that cannot, or that
-// other people will see, is never taken and is raised again once a day. One older than decisionRecheckAfter goes back
-// to its supervisor once to confirm its facts (recheck), and a needs_user task with nothing the owner can answer goes
-// back once to be restated (undecidable). Besides its options every decision takes three fixed answers that say the
-// owner cannot answer it; each goes to the supervisor as a signal (owner_cannot_answer) and is counted.
+// Decisions the owner can answer (#3804, docs/assistant/todos.md "Decisions the owner can answer"). A supervised task reviewed needs_user reaches the owner only as a decision: it names why only they can decide (why_owner), what is to be decided in one sentence, the option recommended, two to four options with what each leads to, and what waiting costs; anything less is refused and the supervisor decides, sends the work back or closes it. The hub, not the model, adds where the task came from and where it stands. A decision that can be undone takes its recommendation after decisionDefaultAfter unless the review set its own deadline (decision_deadline.go); one that cannot, or that other people will see, is never taken. One older than decisionRecheckAfter goes back to its supervisor once to confirm its facts (recheck), never before the owner was told of it (decision_wait.go), and a needs_user task with nothing the owner can answer goes back once to be restated (undecidable). Besides its options every decision takes three fixed answers that say the owner cannot answer it; each goes to the supervisor as a signal (owner_cannot_answer) and is counted.
 
 // Why only the owner can decide (task_review why_owner).
 const (
@@ -73,8 +66,7 @@ var (
 	decisionSettle = 10 * time.Minute
 )
 
-// DecisionOption is one option of a decision: its optional stable id, its
-// localizable label, and what choosing it leads to.
+// DecisionOption is one option of a decision: its optional stable id, its localizable label, and what choosing it leads to.
 type DecisionOption = assistantwire.TodoDecisionOption
 
 func terminalResumeInstruction(label string, agents []TodoAgent) (bool, string) {
@@ -82,14 +74,12 @@ func terminalResumeInstruction(label string, agents []TodoAgent) (bool, string) 
 		return slices.ContainsFunc(agents, func(a TodoAgent) bool { return taskapp.TerminalSessionMatches(a.SessionID, name) })
 	})
 }
-
 func terminalResumeLabel(label string, agents []TodoAgent) bool {
 	manual, _ := terminalResumeInstruction(label, agents)
 	return manual
 }
 
-// decisionTerminal returns a task-owned target. An archived/released binding is
-// never used to redirect an owner's recovery action to another Agent.
+// decisionTerminal returns a task-owned target. An archived/released binding is never used to redirect an owner's recovery action to another Agent.
 func decisionTerminal(t Todo, label string, asked time.Time) *SessionRef {
 	manual, name := terminalResumeInstruction(label, t.Agents)
 	if !manual || name == "" {
@@ -131,13 +121,17 @@ func decisionPushLevel(why string) string { return cardburst.DecisionPushLevel(w
 // neverDefault: the decision is never taken by default (it cannot be undone, or other people will see it).
 func neverDefault(why string) bool { return why == whyIrreversible || why == whyVisible }
 
+// grantsByPress: nor is a recommendation that only the owner's press can grant.
+func grantsByPress(options []DecisionOption, recommend string) bool {
+	return permconfirm.GrantsByPress(options, recommend)
+}
+
 // decisionElse is what a refused needs_user is told to do instead.
 const decisionElse = "When nothing needs the user, don't use needs_user: decide it yourself and send the agent on (agent_send), " +
 	"send the work back (rework), or close it (accepted or cancelled). A task that only waits for something or someone is no " +
 	"decision either: park it (parked, with reason, waiting_on, evidence and until), and it comes back to you at that time."
 
-// Shared rune caps for needs_user decision fields across validation (readDecisionSpec) and stored asks (askConclusion).
-// Long rationale, verification metrics, and overflow details go into EvidenceDetail (collapsed on Feishu cards).
+// Shared rune caps for needs_user decision fields across validation (readDecisionSpec) and stored asks (askConclusion). Long rationale, verification metrics, and overflow details go into EvidenceDetail (collapsed on Feishu cards).
 const (
 	decisionReasonMaxRunes        = 2000
 	decisionOptionLeadsToMaxRunes = 80
@@ -147,12 +141,10 @@ const (
 	decisionSummaryMaxRunes       = 200
 )
 
-// readDecision checks a review's decision: every part there, the recommended option first among two to four. The
-// error names everything missing at once, and what to do when nothing needs the owner.
+// readDecision checks a review's decision: every part there, the recommended option first among two to four. The error names everything missing at once, and what to do when nothing needs the owner.
 func readDecision(why, reason, recommend, cost string, options []DecisionOption) (reviewDecision, error) {
 	return readDecisionForPolicy(why, reason, recommend, cost, options, false)
 }
-
 func readDecisionForPolicy(why, reason, recommend, cost string, options []DecisionOption, modelLed bool) (reviewDecision, error) {
 	return readDecisionSpec(decisionSpec{
 		WhyOwner:      why,
@@ -211,15 +203,10 @@ func readDecisionSpec(in decisionSpec, modelLed bool) (reviewDecision, error) {
 	return d, nil
 }
 
-// askFrom is where a decision's task came from, as the hub knows it: the conversation that opened it (Main: the main
-// conversation; Title its name: a direction leader's direction name, else the conversation's own title, "" when it
-// has none), when, and the owner's message that led to it (the one its brief
-// froze, else the first one they typed to the task). ByAssistant: the
-// to-do records no message of the owner's, so it is told as started by the assistant, not guessed.
+// askFrom is where a decision's task came from, as the hub knows it: the conversation that opened it (Main: the main conversation; Title its name: a direction leader's direction name, else the conversation's own title, "" when it has none), when, and the owner's message that led to it (the one its brief froze, else the first one they typed to the task). ByAssistant: the to-do records no message of the owner's, so it is told as started by the assistant, not guessed.
 type askFrom = assistantwire.TodoDecisionOrigin
 
-// decisionBackground is what the hub adds to task t's decision: where it came from, and where it stands (its latest
-// agent's closeout when it wrote one, else its work line; "" when neither is known).
+// decisionBackground is what the hub adds to task t's decision: where it came from, and where it stands (its latest agent's closeout when it wrote one, else its work line; "" when neither is known).
 func (s *Service) decisionBackground(ctx context.Context, t Todo) (*askFrom, string) {
 	from := &askFrom{Conversation: wireids.ConversationID(t.Origin), At: t.CreatedAt, ByAssistant: true}
 	here := s.settings(ctx)
@@ -296,8 +283,7 @@ func (s *Service) decisionStands(t Todo) string {
 	return clip(oneLine(stands), 200)
 }
 
-// outsideKind is the authenticated kind of an outside decision's caller as its card and its to-do say it: a script, an
-// extension, else an app.
+// outsideKind is the authenticated kind of an outside decision's caller as its card and its to-do say it: a script, an extension, else an app.
 func outsideKind(a *acceptAsk) assistantwire.TodoDecisionOutsideKind {
 	if k := assistantwire.TodoDecisionOutsideKind(a.OutsideKind); k.Valid() {
 		return k
@@ -305,20 +291,23 @@ func outsideKind(a *acceptAsk) assistantwire.TodoDecisionOutsideKind {
 	return assistantwire.TodoDecisionOutsideKindApp
 }
 
-// decisionOriginShort returns a concise source title + date reference without quoting brief.Request.Text.
-// Full request context and stands live in backgroundText (inside the card's collapsible panel).
+// decisionOriginShort returns a concise source title + date reference without quoting brief.Request.Text. Full request context and stands live in backgroundText (inside the card's collapsible panel).
 func decisionOriginShort(l i18n.Lang, loc *time.Location, a *acceptAsk) string {
 	return permconfirm.DecisionOriginShort(l, loc, a.OutsideID, string(outsideKind(a)), a.OutsideSource, a.From, clipWordSafe)
 }
 
-// backgroundText is a decision's one line of background: where its task came from, when, and where it stands. "" for
-// an ask that has none (not a decision, or one from before #3804).
+// backgroundText is a decision's one line of background: where its task came from, when, and where it stands. "" for an ask that has none (not a decision, or one from before #3804).
 func backgroundText(l i18n.Lang, loc *time.Location, a *acceptAsk) string {
 	return permconfirm.DecisionBackgroundText(l, loc, a.OutsideID, string(outsideKind(a)), a.OutsideSource, a.OutsideBackground, a.Stands, a.From, briefByLeader, briefByRoutine, briefByHub)
 }
 
-// decisionLines are what a decision adds to its push and its card below the verdict and the recommendation: the
-// background, each option with what it leads to, what waiting costs, and that it is never taken by default.
+// neverTaken: decision a has no deadline, and nothing but the owner's answer ends it.
+func neverTaken(a *acceptAsk) bool {
+	return a.Deadline.IsZero() && (findingDropCard(a.Reason, a.Options) || grantsByPress(a.Options, a.Recommend) || neverDefault(a.WhyOwner) ||
+		optionFollowUpMessage(a, 0) != nil || !a.RaisedAt.IsZero() || a.OutsideID != "" && !a.DefaultAllowed)
+}
+
+// decisionLines are what a decision adds to its push and its card below the verdict and the recommendation: the background, each option with what it leads to, what waiting costs, and that it is never taken by default.
 func decisionLines(l i18n.Lang, loc *time.Location, a *acceptAsk) []string {
 	if !decideAsk(a) {
 		return nil
@@ -327,10 +316,9 @@ func decisionLines(l i18n.Lang, loc *time.Location, a *acceptAsk) []string {
 	if a.VisualEvidence.HasAny() {
 		visual = formatVisualEvidencePlain(l, a.VisualEvidence)
 	}
-	nd := (findingDropCard(a.Reason, a.Options) || neverDefault(a.WhyOwner) || optionFollowUpMessage(a, 0) != nil || a.OutsideID != "" && !a.DefaultAllowed) && a.Deadline.IsZero()
-	return permconfirm.DecisionLines(l, backgroundText(l, loc, a), a.Options, a.CostOfWaiting, nd, func(i int) string {
+	return permconfirm.DecisionLines(l, backgroundText(l, loc, a), a.Options, a.CostOfWaiting, neverTaken(a), func(i int) string {
 		if o := a.Options[i]; len(o.DropsFindings) > 0 {
-			return findingDropNotice(l, i, o)
+			return decisionformat.FindingDropNotice(l, i, o)
 		}
 		if fu := optionFollowUpMessage(a, i); fu != nil {
 			return formatCompositeFollowUpPlainLine(l, fu)
@@ -362,8 +350,7 @@ func ownerFindingDropRequested(ctx context.Context) bool {
 
 var errFindingDropOwnerRequired = i18n.ErrEnglish("assistant-reports.finding_drop_owner_required")
 
-// settleFindingDrop answers a current finding card under its action lock. Verify the entry point before touching
-// the dismissal, the ledger or the card. Keep and other answers are also reserved for a verified owner.
+// settleFindingDrop answers a current finding card under its action lock. Verify the entry point before touching the dismissal, the ledger or the card. Keep and other answers are also reserved for a verified owner.
 func (s *Service) settleFindingDrop(ctx context.Context, t Todo, a *acceptAsk, choice, leadsTo string) (acceptResult, error) {
 	if !ownerFindingDropRequested(ctx) || a.ByDefault {
 		return acceptResult{}, errFindingDropOwnerRequired
@@ -415,7 +402,9 @@ func (s *Service) settleFindingDrop(ctx context.Context, t Todo, a *acceptAsk, c
 		return acceptResult{}, err
 	}
 	s.deadlineAnswered(ctx, id, a.AskedAt)
-	s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", row.Choice, decisionTextRecorded)
+	if err := s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", row.Choice, decisionTextRecorded, nil); err != nil {
+		return acceptResult{}, err
+	}
 	completeDismissal()
 	s.signal(superviseSignal{
 		Todo: id, Kind: sigIdle, Key: "finding-drop|" + a.AskedAt.UTC().Format(time.RFC3339Nano), Handoff: true,
@@ -427,8 +416,7 @@ func (s *Service) settleFindingDrop(ctx context.Context, t Todo, a *acceptAsk, c
 // errDecisionOption: the option named is none of the decision's.
 var errDecisionOption = errors.New("option is not one of the decision's options")
 
-// askRound is task id's decision still waiting when asked is its round ("" from a card of its own: the round now); nil
-// when it is over or another round asks. errAcceptStore when the asks cannot be read.
+// askRound is task id's decision still waiting when asked is its round ("" from a card of its own: the round now); nil when it is over or another round asks. errAcceptStore when the asks cannot be read.
 func (s *Service) askRound(ctx context.Context, id, asked string) (*acceptAsk, error) {
 	a, err := s.acceptAskLocked(id)
 	if err != nil || a == nil {
@@ -468,12 +456,11 @@ func (s *Service) checkDecisionID(ctx context.Context, id string, ask acceptAsk)
 	return err
 }
 
-// chooseOption: the owner chose option label of task id's decision (asked: its round). The recommended one is taken as
-// "OK" takes it; another is their own choice, kept in the to-do's decisions and sent to the task's Agent, which ends
-// the decision. With no Agent that can receive it, the choice is still recorded and handed to the supervisor. A zero
-// result means the round is over. errDecisionOption: no such option; another delivery error leaves the round retryable.
-// A recurring check's decision (Check) goes to the supervisor, not the Agent, whichever option it is (checkDecided).
+// chooseOption: the owner chose option label of task id's decision (asked: its round). The recommended one is taken as "OK" takes it; another is their own choice, kept in the to-do's decisions and sent to the task's Agent, which ends the decision. With no Agent that can receive it, the choice is still recorded and handed to the supervisor. A zero result means the round is over. errDecisionOption: no such option; another delivery error leaves the round retryable. A recurring check's decision (Check) goes to the supervisor, not the Agent, whichever option it is (checkDecided).
 func (s *Service) chooseOption(ctx context.Context, id, asked, label string) (acceptResult, error) {
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return acceptResult{}, err
+	}
 	s.reviewDismissals.actions.acquire(id)
 	defer s.reviewDismissals.actions.release(id)
 	return s.chooseOptionLocked(ctx, id, asked, label)
@@ -496,8 +483,7 @@ func ownerDecisionProvenance(ctx context.Context, todo Todo, ask acceptAsk, opti
 	return row
 }
 
-// chooseOptionLocked is chooseOption for a caller that already holds the card's action lock (settleSupervisorChoice,
-// which must keep it from its look at the waiting choice until the choice is recorded).
+// chooseOptionLocked is chooseOption for a caller that already holds the card's action lock (settleSupervisorChoice, which must keep it from its look at the waiting choice until the choice is recorded).
 func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label string) (acceptResult, error) {
 	a, err := s.askRound(ctx, id, asked)
 	if err != nil || a == nil {
@@ -525,8 +511,9 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 		}
 		return s.settleFindingDrop(ctx, t, a, label, fullOptionLeadsTo(a, i))
 	}
+	settlement, relay := ctx.Value(supervisorDecisionSettlementKey{}).(supervisorSettle)
 	switch {
-	case label == a.Recommend && label != "":
+	case label == a.Recommend && label != "" && (!relay || a.Check != ""):
 		return s.acceptTryAsDismissalLocked(ctx, id, "", a.AskedAt, false)
 	case i < 0:
 		return acceptResult{}, errDecisionOption
@@ -538,13 +525,23 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 	l := s.botLang(ctx)
 	s.deadlineAnswered(ctx, id, a.AskedAt) // their own answer: no default at its deadline, even if the send fails
 	msg := decisionformat.RelayChosen(l, cmp.Or(a.Headline, a.Reason), label, a.WhyOwner, a.Options, a.OptionLeadsFull)
-	if a.Check == "" && !supervisorDecisionSettlement(ctx) {
-		at := decisionNow()
-		row := db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: id,
-			Question: cmp.Or(a.Reason, i18n.T(l, "assistant-reports.verdict_decide")), Choice: decisionText(label),
-			Source: db.DecisionManual, SourceMachine: relayedDecisionRef(ctx).MachineID, SourceSession: relayedDecisionRef(ctx).SessionID,
-			Reason: ownerChatDecisionProof(ctx).Reason, SourceMessage: ownerChatDecisionProof(ctx).SourceMessage, CreatedAt: at}
-		result, decisionID, err := s.takeRecordedDecisionAnswer(ctx, id, t, a, row, msg, label)
+	row := db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: id,
+		Question: cmp.Or(a.Reason, i18n.T(l, "assistant-reports.verdict_decide")), Choice: decisionText(label),
+		Source: db.DecisionManual, SourceMachine: relayedDecisionRef(ctx).MachineID, SourceSession: relayedDecisionRef(ctx).SessionID,
+		Reason: ownerChatDecisionProof(ctx).Reason, SourceMessage: ownerChatDecisionProof(ctx).SourceMessage}
+	if a.Check == "" {
+		var result acceptResult
+		decisionID := row.ID
+		if relay {
+			if label == a.Recommend {
+				msg = decisionformat.RelayRecommended(l, cmp.Or(a.Headline, a.Reason), label, a.WhyOwner, a.Options, a.OptionLeadsFull, false)
+			}
+			row.CreatedAt = settlement.at.UTC()
+			row = ownerDecisionProvenance(ctx, t, *a, a.Options[i], row)
+			result, err = s.observeDecision(ctx, t, a, row, label, msg, true)
+		} else {
+			result, decisionID, err = s.takeRecordedDecisionAnswer(ctx, id, t, a, row, msg, label)
+		}
 		if err != nil {
 			return acceptResult{}, err
 		}
@@ -552,59 +549,29 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 		completeDismissal()
 		return result, nil
 	}
-	var sendErr error
-	if a.Check == "" { // a recurring check's decision goes to the supervisor instead (checkDecided)
-		if err := s.requireUnrecordedDecision(ctx, id, a.AskedAt); err != nil {
-			return acceptResult{}, err
-		}
-		sendCtx := withTaskDecisionSend(ctx, a.AskedAt)
-		if _, err := s.relayToTask(sendCtx, t.Origin, id, msg, label, func(cur Todo) bool {
-			return cur.DoneAt == nil && !acceptAskStale(a, cur)
-		}); err != nil {
-			s.logf("task %s: decision to agent: %v", id, err)
-			if !decisionWaitsForSupervisor(err) {
-				return acceptResult{}, err
-			}
-			sendErr = err
-		}
-	}
 	decisionID := projection.DecisionAskID(a.AskedAt)
 	if st := s.todoDB(); st != nil {
-		at, dec := decisionNow(), "dec_"+randomHex(8)
-		row := db.TodoDecisionRow{ID: dec, TodoID: id,
-			Question: cmp.Or(a.Reason, i18n.T(l, "assistant-reports.verdict_decide")), Choice: decisionText(label),
-			Source: db.DecisionManual, SourceMachine: relayedDecisionRef(ctx).MachineID, SourceSession: relayedDecisionRef(ctx).SessionID,
-			Reason: ownerChatDecisionProof(ctx).Reason, SourceMessage: ownerChatDecisionProof(ctx).SourceMessage, CreatedAt: at}
+		row.CreatedAt = decisionNow()
 		if ok, err := s.insertDecision(ctx, st, ownerDecisionProvenance(ctx, t, *a, a.Options[i], row)); err != nil {
 			s.logf("task %s: decision: %v", id, err)
 		} else if ok {
-			decisionID = dec
-			s.ownerDecided(id, dec, a.WhyOwner)
-			s.decisionsChanged(ctx, id, at)
+			decisionID = row.ID
+			s.ownerDecided(id, row.ID, a.WhyOwner)
+			s.decisionsChanged(ctx, id, row.CreatedAt)
 		}
 	}
-	result := acceptSucceeded()
-	switch {
-	case a.Check != "":
-		err = s.checkDecided(ctx, t, a, label, false)
-	case sendErr != nil:
-		result, err = s.decisionNotDelivered(ctx, id, a.AskedAt, label, sendErr)
-	default:
-		if err := s.userDecided(ctx, id, a.AskedAt); err != nil {
-			return acceptResult{}, wordsSent{err}
-		}
-	}
-	if err != nil {
+	if err := s.checkDecided(ctx, t, a, label, false); err != nil {
 		return acceptResult{}, err
 	}
 	s.issueCompositeOneShot(ctx, t, a, i, decisionID)
-	s.endAsk(ctx, id, a.AskedAt, "", label)
+	if err := s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", label, "", nil); err != nil {
+		return acceptResult{}, err
+	}
 	completeDismissal()
-	return result, nil
+	return acceptSucceeded(), nil
 }
 
-// routeDecisionAnswer is an explicitly addressed chat answer, not an inference from arbitrary conversation text.
-// The original round fences stale tabs. A recurring check's answer is recorded for the supervisor and returns no routed item.
+// routeDecisionAnswer is an explicitly addressed chat answer, not an inference from arbitrary conversation text. The original round fences stale tabs. A recurring check's answer is recorded for the supervisor and returns no routed item.
 func (s *Service) routeDecisionAnswer(ctx context.Context, conversation, id, asked, text string) (FeedItem, assistantwire.TodoAskAnswered, error) {
 	var out assistantwire.TodoAskAnswered // what came of the answer: delivered and its delivery_ref (#25289)
 	s.reviewDismissals.actions.acquire(id)
@@ -645,10 +612,7 @@ func (s *Service) routeDecisionAnswer(ctx context.Context, conversation, id, ask
 	return item, out, err
 }
 
-// answerDecisionText is the owner's own words answering task id's decision (asked: its round) from the asks route
-// (todo_asks_routes.go), which names no conversation. A recurring check's answer goes to the supervisor. Other words
-// go where the hub's relays to the task go. If no Agent can receive them, the answer is recorded and handed to the
-// supervisor (result.undelivered). A zero result means the round is over.
+// answerDecisionText is the owner's own words answering task id's decision (asked: its round) from the asks route (todo_asks_routes.go), which names no conversation. A recurring check's answer goes to the supervisor. Other words go where the hub's relays to the task go. If no Agent can receive them, the answer is recorded and handed to the supervisor (result.undelivered). A zero result means the round is over.
 func (s *Service) answerDecisionText(ctx context.Context, id, asked, text string) (acceptResult, error) {
 	s.reviewDismissals.actions.acquire(id)
 	defer s.reviewDismissals.actions.release(id)
@@ -676,8 +640,7 @@ func (s *Service) answerDecisionTextFromAppLocked(ctx context.Context, id, asked
 	return result, err
 }
 
-// unquoteOption removes one pair of quotation marks around a whole answer. Internal punctuation, including
-// an identifier's separators or the quotes around a terminal button's name, belongs to the option.
+// unquoteOption removes one pair of quotation marks around a whole answer. Internal punctuation, including an identifier's separators or the quotes around a terminal button's name, belongs to the option.
 var unquoteOption = taskapp.UnquoteOption
 
 func (a *acceptAsk) manualTerminalAnswer(text string, agents []TodoAgent) bool {
@@ -691,10 +654,7 @@ func (a *acceptAsk) manualTerminalAnswer(text string, agents []TodoAgent) bool {
 	return matches(a.Recommend) || slices.ContainsFunc(a.Options, func(o DecisionOption) bool { return matches(o.Label) })
 }
 
-// answerDecisionTextLocked records the owner's text and ends the round under t's action lock. For a recurring check
-// it signals the supervisor. For an ordinary decision it relays to the Agent, using the routed item as the record's
-// source. If undeliverable is true, words no Agent can take are recorded for the supervisor. A zero result means
-// the round is over.
+// answerDecisionTextLocked records the owner's text and ends the round under t's action lock. For a recurring check it signals the supervisor. For an ordinary decision it relays to the Agent, using the routed item as the record's source. If undeliverable is true, words no Agent can take are recorded for the supervisor. A zero result means the round is over.
 func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t Todo, asked, text string, undeliverable bool) (FeedItem, acceptResult, error) {
 	id := t.ID
 	a, err := s.askRound(ctx, id, asked)
@@ -725,94 +685,67 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 		return FeedItem{}, acceptResult{}, err
 	}
 	s.deadlineAnswered(ctx, id, a.AskedAt)
-	var item FeedItem
-	var sendErr error
 	at := decisionNow()
-	ref, proof := relayedDecisionRef(ctx), ownerChatDecisionProof(ctx) // task_decided's words name their source (#33302)
+	ref, proof := relayedDecisionRef(ctx), ownerChatDecisionProof(ctx)
 	row := db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: id,
 		Question: cmp.Or(a.Reason, i18n.T(s.botLang(ctx), "assistant-reports.verdict_decide")), Choice: decisionText(text),
 		Reason: proof.Reason, Source: db.DecisionManual, SourceMachine: ref.MachineID, SourceSession: ref.SessionID,
-		SourceMessage: cmp.Or(proof.SourceMessage, item.ID), CreatedAt: at}
+		SourceMessage: proof.SourceMessage, CreatedAt: at}
 	if a.Check == "" {
 		result, _, err := s.takeRecordedDecisionAnswer(ctx, id, t, a, row, text, "")
 		if err != nil {
 			return FeedItem{}, acceptResult{}, err
 		}
 		completeDismissal()
+		var item FeedItem
 		if answered, _ := s.storedDecisionAnswer(ctx, id, a.AskedAt.Format(timeKeyLayout)); answered != nil && answered.Answer != nil {
 			item.ID = answered.Answer.FeedItemID
 		}
 		return item, result, nil
 	}
 	if _, err := s.insertDecision(ctx, st, row); err != nil {
-		if a.Check == "" && sendErr == nil { // The Agent already has the words.
-			err = wordsSent{err}
-		}
 		return FeedItem{}, acceptResult{}, err
 	}
 	completeDismissal()
 	s.decisionsChanged(ctx, id, at)
-	result := acceptSucceeded()
-	delivery := decisionTextAgent
-	switch {
-	case a.Check != "":
-		delivery = decisionTextRecorded
-		if err := s.checkDecided(ctx, t, a, row.Choice, false); err != nil {
-			return FeedItem{}, acceptResult{}, err
-		}
-	case sendErr != nil:
-		delivery = decisionTextRecorded
-		result, err = s.decisionNotDelivered(ctx, id, a.AskedAt, text, sendErr)
-		if err != nil {
-			return FeedItem{}, acceptResult{}, err
-		}
-	default:
-		if err := s.userDecided(ctx, id, a.AskedAt); err != nil {
-			return FeedItem{}, acceptResult{}, wordsSent{err}
-		}
+	if err := s.checkDecided(ctx, t, a, row.Choice, false); err != nil {
+		return FeedItem{}, acceptResult{}, err
 	}
-	s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", row.Choice, delivery)
-	return item, result, nil
+	if err := s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", row.Choice, decisionTextRecorded, nil); err != nil {
+		return FeedItem{}, acceptResult{}, err
+	}
+	return FeedItem{}, acceptSucceeded(), nil
 }
 
-// endAsk marks task id's decision asked at as answered (response: the fixed answer it got, or chosen: the option
-// taken that was not the recommended one), and redraws its cards.
-func (s *Service) endAsk(ctx context.Context, id string, asked time.Time, response, chosen string) {
-	s.endAskWithTextDelivery(ctx, id, asked, response, chosen, "")
-}
-
-// endAskWithTextDelivery persists the observed free-text outcome with the answer before redrawing any cards.
-func (s *Service) endAskWithTextDelivery(ctx context.Context, id string, asked time.Time, response, chosen string, delivery decisionTextDelivery) {
+func (s *Service) endAskWithTextDelivery(ctx context.Context, id string, asked time.Time, response, chosen string, delivery decisionTextDelivery, delivered *decisionAnswerReceipt) error {
 	b := &s.accept
 	b.mu.Lock()
 	a := b.asks[id]
-	if a == nil || !a.AskedAt.Equal(asked) {
+	if a == nil || !a.AskedAt.Equal(asked) || !a.AcceptedAt.IsZero() || !a.Answer.CanFinish(delivered) {
 		b.mu.Unlock()
-		return
+		return errAskStale
 	}
-	a.AcceptedAt, a.Response, a.Chosen, a.TextDelivery = time.Now().UTC(), response, chosen, delivery
-	// Only option/fixed-answer callers use endAsk; explicit text always supplies its delivery outcome.
-	a.OptionTaken = delivery == "" && response == "" && chosen != ""
-	s.saveAcceptLocked(ctx)
 	cp := *a
+	confirmed := time.Now().UTC()
+	cp.AcceptedAt, cp.Response, cp.Chosen, cp.TextDelivery = delivered.AnsweredAt(confirmed), response, chosen, delivery
+	cp.OptionTaken = delivery == "" && response == "" && chosen != ""
+	cp.Answer = delivered.Settled(confirmed)
+	b.asks[id] = &cp
+	if err := s.saveAcceptErrLocked(ctx); err != nil {
+		b.asks[id] = a
+		b.mu.Unlock()
+		return fmt.Errorf("%w: %w", errAcceptStore, err)
+	}
+	saved := cp
 	b.mu.Unlock()
 	s.askChanged(ctx)
-	s.todoPushOver(id) // answered: its next push may ring
-	s.updateAskCards(ctx, id, cp)
+	s.todoPushOver(id)
+	s.updateAskCards(ctx, id, saved)
+	s.cleanupTemporaryDecisionLink(ctx, id, saved)
+	return nil
 }
 
-// ownerCannotAnswer: the owner answered task id's decision (asked: its round) with one of ownerResponses instead of an
-// option. Nothing is taken, whatever the decision recommends. The task's supervisor hears it once as a signal carrying
-// the answer and the decision, and it is counted (a work event, summed per supervisor in the work statistics):
-//
-//   - decide_yourself: the supervisor decides and records its assumption. A decision that cannot be undone, or that
-//     others will see, still waits for the owner (the task stays needs_user): the supervisor restates it as a yes/no.
-//   - not_what_i_asked: the task's agent gets no automatic follow-up (followUpsHeld) until the supervisor reviews the
-//     task again or sends its agent on.
-//   - explain_first: the decision stays as it is, no longer taken by default; the supervisor re-issues it with the
-//     background.
-//
-// False: the round is over, or response is none of them.
+// ownerCannotAnswer: the owner answered task id's decision (asked: its round) with one of ownerResponses instead of an option. Nothing is taken, whatever the decision recommends. The task's supervisor hears it once as a signal carrying the answer and the decision, and it is counted (a work event, summed per supervisor in the work statistics):   - decide_yourself: the supervisor decides and records its assumption. A decision that cannot be undone, or that     others will see, still waits for the owner (the task stays needs_user): the supervisor restates it as a yes/no.   - not_what_i_asked: the task's agent gets no automatic follow-up (followUpsHeld) until the supervisor reviews the     task again or sends its agent on.   - explain_first: the decision stays as it is, no longer taken by default; the supervisor re-issues it with the     background. False: the round is over, or response is none of them.
 func (s *Service) ownerCannotAnswer(ctx context.Context, id, asked, response string) (bool, error) {
 	s.reviewDismissals.actions.acquire(id)
 	defer s.reviewDismissals.actions.release(id)
@@ -874,8 +807,8 @@ func (s *Service) ownerCannotAnswer(ctx context.Context, id, asked, response str
 		}
 		b.mu.Unlock()
 		s.askChanged(ctx)
-	} else {
-		s.endAsk(ctx, id, a.AskedAt, response, "")
+	} else if err := s.endAskWithTextDelivery(ctx, id, a.AskedAt, response, "", decisionTextRecorded, nil); err != nil {
+		return false, err
 	}
 	ag := lastAgent(t)
 	s.workEvent(ag.MachineID, ag.SessionID, workOwnerCannot, map[string]any{"todo": id, "response": response,
@@ -896,8 +829,7 @@ func (s *Service) signalDecision(ctx context.Context, a *acceptAsk) *prompts.Sup
 	return d
 }
 
-// followUpsHeld: the owner said the open task this session works for is not what they asked (not_what_i_asked), and
-// its supervisor has not looked at it since: the hub sends its agent nothing on its own (workGuard).
+// followUpsHeld: the owner said the open task this session works for is not what they asked (not_what_i_asked), and its supervisor has not looked at it since: the hub sends its agent nothing on its own (workGuard).
 func (s *Service) followUpsHeld(machine, session string) bool {
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
@@ -905,8 +837,7 @@ func (s *Service) followUpsHeld(machine, session string) bool {
 	return t != nil && ownerHeld(t.Supervision)
 }
 
-// releaseHold ends the hold "This isn't what I asked for" put on task id's agent, when its supervisor sent the agent
-// on without reviewing the task again.
+// releaseHold ends the hold "This isn't what I asked for" put on task id's agent, when its supervisor sent the agent on without reviewing the task again.
 func (s *Service) releaseHold(ctx context.Context, id string) {
 	if _, _, err := s.updateSupervision(ctx, id, func(v *Supervision) bool {
 		n := len(v.Reviews)
@@ -929,8 +860,7 @@ func ownerHeld(v *Supervision) bool {
 	return r.OwnerResponse == respondNotAsked && !r.HoldReleased
 }
 
-// ownerDecisionReturned says the latest needs_user review is back with its supervisor, so neither its ask nor the bare
-// review may still look like a live owner decision. Fixed responses deliberately keep their existing visibility rules.
+// ownerDecisionReturned says the latest needs_user review is back with its supervisor, so neither its ask nor the bare review may still look like a live owner decision. Fixed responses deliberately keep their existing visibility rules.
 func ownerDecisionReturned(v *Supervision) bool {
 	if v == nil || v.State != reviewNeedsUser || len(v.Reviews) == 0 {
 		return false
@@ -939,25 +869,24 @@ func ownerDecisionReturned(v *Supervision) bool {
 	return r.Verdict == reviewNeedsUser && (!r.RecheckAt.IsZero() || !r.RestateAt.IsZero() && r.OwnerResponse == "")
 }
 
-// agedTaskDecision is shared by the read-only digest and the recheck sweep.
-// Only the sweep requires a recommendation and excludes park extensions.
+// agedTaskDecision is shared by the read-only digest and the recheck sweep. Only the sweep requires a recommendation and excludes park extensions.
 func agedTaskDecision(a *acceptAsk, now time.Time) bool {
 	return a != nil && a.OutsideID == "" && decideAsk(a) && a.AgentReply == nil && now.Sub(a.AskedAt) >= decisionRecheckAfter
 }
 
-// decisionRecheckDue says a complete decision is old enough that it must not be pushed again before its supervisor
-// confirms the facts. The sweep persists the hand-back; owner projections also honor an already-persisted marker.
+// decisionRecheckDue says a complete decision is old enough that it must not be pushed again before its supervisor confirms the facts, once: one raised again since (RaisedAt) stays the owner's. The sweep persists the hand-back; owner projections also honor an already-persisted marker.
 func decisionRecheckDue(a *acceptAsk, now time.Time) bool {
-	return agedTaskDecision(a, now) && a.Recommend != "" && a.Check != parkDelayCheck
+	return agedTaskDecision(a, now) && a.Recommend != "" && a.Check != parkDelayCheck && a.RaisedAt.IsZero()
 }
 
 // ---- old and unanswerable decisions ----
 
-// markDecisionRecheck records the owner-facing hand-back on the same review round. A newer review that has not yet
-// replaced its ask cannot be marked by an older sweep. The ask write follows; if that write fails, the projection fails
-// closed (hidden) and the next sweep retries it before any signal goes out.
+// markDecisionRecheck records the owner-facing hand-back at at on the same review round, or takes it back (at zero). A newer review that has not yet replaced its ask cannot be marked by an older sweep. The ask write follows; if that write fails, the projection fails closed (hidden) and the next sweep retries it before any signal or push goes out.
 func (s *Service) markDecisionRecheck(ctx context.Context, id string, asked, at time.Time) bool {
-	eligible := true
+	eligible, guard := true, db.TodoSupervisionGuard{}
+	if !at.IsZero() {
+		guard.AnswerAskID = projection.DecisionAskID(asked)
+	}
 	_, _, err := s.updateSupervisionGuarded(ctx, id, nil, func(v *Supervision) bool {
 		n := len(v.Reviews)
 		if v.State != reviewNeedsUser || n == 0 {
@@ -970,12 +899,12 @@ func (s *Service) markDecisionRecheck(ctx context.Context, id string, asked, at 
 			eligible = false
 			return false
 		}
-		if r.RecheckAt.IsZero() {
+		changed := r.RecheckAt.IsZero() != at.IsZero()
+		if changed {
 			r.RecheckAt = at
-			return true
 		}
-		return false
-	}, db.TodoSupervisionGuard{AnswerAskID: projection.DecisionAskID(asked)})
+		return changed
+	}, guard)
 	if err != nil {
 		s.logf("task %s: decision: recheck review: %v", id, err)
 		return false
@@ -983,9 +912,7 @@ func (s *Service) markDecisionRecheck(ctx context.Context, id string, asked, at 
 	return eligible
 }
 
-// sweepDecisionAges returns decisions older than decisionRecheckAfter to their supervisor once. Until a fresh review
-// re-issues one, its old facts leave every owner queue and cannot be answered, defaulted or pushed again. A persisted
-// recheck from an older release gets the matching review marker without another signal.
+// sweepDecisionAges returns decisions older than decisionRecheckAfter to their supervisor once, one that waited for a briefing not before the owner was told of it and had time to answer (WithOwner). Until a fresh review re-issues one, its old facts leave every owner queue and cannot be answered, defaulted or pushed again; one its supervisor leaves there comes back to the owner as it was (RaiseAgain), without a default, and is pushed by sweepWaitingDecisions. A persisted recheck from an older release gets the matching review marker without another signal.
 func (s *Service) sweepDecisionAges(now time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -994,36 +921,59 @@ func (s *Service) sweepDecisionAges(now time.Time) {
 		if !decideAsk(&a) || a.AgentReply != nil {
 			continue
 		}
-		if !a.RecheckAt.IsZero() {
+		t, known := s.todoNow(w.todo)
+		if a.StoryRefresh && a.AcceptedAt.IsZero() && !a.RaisedAt.IsZero() && a.RecheckAt.IsZero() {
+			s.updateRaisedAskCards(ctx, w.todo, a)
+			continue
+		}
+		at := now.UTC()
+		switch {
+		case s.raiseAgain(ctx, t, a.RecheckAt, now):
+			at = time.Time{}
+		case !a.RecheckAt.IsZero():
 			s.markDecisionRecheck(ctx, w.todo, a.AskedAt, a.RecheckAt)
 			continue
-		}
-		if !decisionRecheckDue(&a, now) {
+		case !decisionRecheckDue(&a, now) || a.Unpushed || directionwake.WithOwner(waitFacts(&a), a.PushedAt, now):
 			continue
-		}
-		if t, ok := s.todoNow(w.todo); ok && s.reporterStopped(ctx, t.Origin) {
+		case known && s.reporterStopped(ctx, t.Origin):
 			continue // signal would drop it under /stop (#3308): the owner keeps the decision until they speak
 		}
-		if !s.markDecisionRecheck(ctx, w.todo, a.AskedAt, now.UTC()) {
+		s.reviewDismissals.actions.acquire(w.todo)
+		if !s.markDecisionRecheck(ctx, w.todo, a.AskedAt, at) {
+			s.reviewDismissals.actions.release(w.todo)
 			continue
 		}
 		b := &s.accept
 		b.mu.Lock()
 		cur := b.asks[w.todo]
-		if cur == nil || !cur.AskedAt.Equal(a.AskedAt) || !cur.AcceptedAt.IsZero() || cur.AgentReply != nil || !cur.RecheckAt.IsZero() {
+		if cur == nil || !cur.AskedAt.Equal(a.AskedAt) || !cur.AcceptedAt.IsZero() || cur.AgentReply != nil || !cur.RecheckAt.Equal(a.RecheckAt) {
 			b.mu.Unlock()
+			s.reviewDismissals.actions.release(w.todo)
 			continue
 		}
 		prev := *cur
-		cur.RecheckAt = now.UTC()
+		if cur.RecheckAt = at; at.IsZero() {
+			cur.RaisedAt, cur.DueAt, cur.StoryRefresh = now.UTC(), now.UTC(), true // no old default; redraw must recover after a failed write
+			if cur.Reversible {
+				cur.Deadline = time.Time{}
+			}
+		}
 		if err := s.saveAcceptErrLocked(ctx); err != nil {
 			*cur = prev
 			b.mu.Unlock()
+			s.reviewDismissals.actions.release(w.todo)
 			s.logf("task %s: decision: save: %v", w.todo, err)
 			continue
 		}
+		raised := copyAcceptAsk(cur)
 		b.mu.Unlock()
+		s.reviewDismissals.actions.release(w.todo)
 		s.askChanged(ctx)
+		if at.IsZero() {
+			s.updateRaisedAskCards(ctx, w.todo, raised) // its card no longer promises a default
+			s.logf("task %s: its decision was with its supervisor for %s and was not raised again: back in Needs you", w.todo, schedule.HumanDuration(now.Sub(a.RecheckAt)))
+			continue
+		}
 		s.todoPushOver(w.todo)
 		s.logf("task %s: its decision waited %s: back to its supervisor to confirm it", w.todo, schedule.HumanDuration(now.Sub(a.AskedAt)))
 		s.signal(superviseSignal{Todo: w.todo, Kind: sigRecheck, Key: "recheck@" + a.AskedAt.UTC().Format(time.RFC3339Nano),
@@ -1031,9 +981,61 @@ func (s *Service) sweepDecisionAges(now time.Time) {
 	}
 }
 
-// undecidableSignal: supervised task t waits for the owner (needs_user) with nothing they can answer — no decision of
-// its is up, or the one up recommends nothing — and its supervisor was not told yet: the signal that hands it back, once
-// (kept on its latest review, so a restart does not tell it again).
+// updateRaisedAskCards refreshes and saves a raised round before redrawing it, serialized with answers and replacements.
+func (s *Service) updateRaisedAskCards(ctx context.Context, id string, raised acceptAsk) {
+	s.reviewDismissals.actions.acquire(id)
+	defer s.reviewDismissals.actions.release(id)
+	t, ok := s.todoNow(id)
+	if !ok {
+		return
+	}
+	raised.Story = s.decisionStoryNoticeFor(ctx, t, &raised)
+	b := &s.accept
+	b.mu.Lock()
+	cur := b.asks[id]
+	if cur == nil || !sameDecisionState(cur, &raised) || !decisionOpen(cur, t) {
+		b.mu.Unlock()
+		return
+	}
+	previous := cur.Story
+	cur.Story, cur.StoryRefresh = raised.Story, true
+	if err := s.saveAcceptErrLocked(ctx); err != nil {
+		cur.Story, cur.StoryRefresh = previous, true
+		b.mu.Unlock()
+		s.logf("task %s: acceptance story redraw: %v", id, err)
+		return
+	}
+	current := copyAcceptAsk(cur)
+	b.mu.Unlock()
+	if err := s.updateAskCards(ctx, id, current); err != nil {
+		return // the durable refresh marker stays set for the next sweep
+	}
+	b.mu.Lock()
+	if cur := b.asks[id]; sameDecisionState(cur, &current) && decisionOpen(cur, t) {
+		cur.StoryRefresh = false
+		if err := s.saveAcceptErrLocked(ctx); err != nil {
+			cur.StoryRefresh = true
+			s.logf("task %s: acceptance story redraw confirmation: %v", id, err)
+		}
+	}
+	b.mu.Unlock()
+}
+
+// raiseAgain is directionwake.RaiseAgain for task t, whose Agents are asked only once the first day is over; not while the owner put the task off.
+func (s *Service) raiseAgain(ctx context.Context, t Todo, returnedAt, now time.Time) bool {
+	if !directionwake.RaiseAgain(returnedAt, time.Time{}, false, now) || directionwake.PutOff(t.SomedayUntil, now) {
+		return false
+	}
+	e, _ := s.turnOf(ctx, t.ID)
+	if s.devs != nil { // a computer that is off runs nothing
+		t.Agents = slices.DeleteFunc(slices.Clone(t.Agents), func(a TodoAgent) bool { d, _ := s.devs.Summary(a.MachineID); return !d.Online })
+	}
+	agents, known := s.taskAgentsReached(ctx, t) // not known, as right after a restart: one of them may be working
+	working := !known || slices.ContainsFunc(agents, func(c proto.Session) bool { return c.State == proto.StateWorking || c.Starting })
+	return directionwake.RaiseAgain(returnedAt, cmp.Or(e.RecoveredEndAt, e.At), working, now)
+}
+
+// undecidableSignal: supervised task t waits for the owner (needs_user) with nothing they can answer — no decision of its is up, or the one up recommends nothing — and its supervisor was not told yet: the signal that hands it back, once (kept on its latest review, so a restart does not tell it again).
 func (s *Service) undecidableSignal(ctx context.Context, t Todo, now time.Time) (superviseSignal, bool) {
 	v := t.Supervision
 	if v == nil || t.DoneAt != nil || v.state(t) != reviewNeedsUser || len(v.Reviews) == 0 {
@@ -1074,35 +1076,4 @@ func (s *Service) undecidableSignal(ctx context.Context, t Todo, now time.Time) 
 	s.logf("task %s: waits for the owner with nothing they can answer: back to its supervisor to restate it", t.ID)
 	return superviseSignal{Todo: t.ID, Kind: sigUndecidable, Key: "undecidable@" + r.At.UTC().Format(time.RFC3339Nano),
 		Minutes: int(now.Sub(r.At).Minutes()), Detail: clip(oneLine(cmp.Or(r.Reason, r.Note)), 300)}, true
-}
-
-// ---- counting ----
-
-// ownerCannotStats sums the owner_cannot_answer events by the supervisor conversation that asked, then by answer.
-func ownerCannotStats(events []db.WorkEvent) map[string]map[string]int {
-	out := map[string]map[string]int{}
-	for _, e := range events {
-		if e.Kind != workOwnerCannot {
-			continue
-		}
-		sup, _ := e.Detail["supervisor"].(string)
-		resp, _ := e.Detail["response"].(string)
-		if out[sup] == nil {
-			out[sup] = map[string]int{}
-		}
-		out[sup][resp]++
-	}
-	return out
-}
-
-// decisionLine is a decision as a line quotes it: the question and what was chosen.
-func decisionLine(d db.TodoDecisionRow) string {
-	q, c := clip(oneLine(d.Question), 40), clip(oneLine(d.Choice), 60)
-	switch {
-	case q == "":
-		return c
-	case c == "":
-		return q
-	}
-	return q + " → " + c
 }

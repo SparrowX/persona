@@ -38,6 +38,7 @@ type visitorHub struct {
 	n       int
 	apps    map[[2]string]func(json.RawMessage) (any, error)
 	starts  []map[string]any // the Agents' session.start params
+	guests  []map[string]any // the visitors' conversation starts: assistant.send params with new_session_id
 	stopped []string         // the sessions it was asked to stop
 	sent    int              // answers to the visitor (channels.send)
 	// during is what happens on a computer while a start (method) of session is under way, before it answers;
@@ -183,6 +184,8 @@ func (h *visitorHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) 
 	conversation, during, answer, early := call.Method == assistant.DeviceAssistantSend, h.during, h.answer, h.early
 	if !conversation {
 		h.starts = append(h.starts, p)
+	} else if p["new_session_id"] != nil {
+		h.guests = append(h.guests, p)
 	}
 	h.vmu.Unlock()
 	cwd, _ := p["cwd"].(string)

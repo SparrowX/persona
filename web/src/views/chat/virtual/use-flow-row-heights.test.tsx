@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useRef, useState } from "react";
+import { act, StrictMode, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useFlowRowHeights } from "./use-flow-row-heights";
@@ -69,6 +69,19 @@ describe("useFlowRowHeights (#36378)", () => {
     expect(ro.watched.has(row("c"))).toBe(true);
     act(() => ro.report([[row("b"), 96], [row("c"), 40]]));
     expect([...heights].sort()).toEqual([["b", 96], ["c", 40]]);
+  });
+
+  it("resumes observing a preview mounted in an existing scroller after Strict Mode replay", async () => {
+    const heights = new Map<string, number>();
+    function Preview() {
+      useFlowRowHeights(host, heights, useRef(null));
+      return <div data-flow-row="a"><section data-row="a" /></div>;
+    }
+    await act(async () => root.render(<StrictMode><Preview /></StrictMode>));
+    const active = FakeResizeObserver.all.filter((ro) => ro.watched.has(row("a")));
+    expect(active).toHaveLength(1);
+    active[0]!.report([[row("a"), 80]]);
+    expect(heights.get("a")).toBe(80);
   });
 
   it("observes every row again for a new map, and lets go once the window takes over", async () => {

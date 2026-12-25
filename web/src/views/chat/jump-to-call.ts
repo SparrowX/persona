@@ -2,6 +2,7 @@
 import type { Item } from "../../lib/types";
 import { openFoldRange } from "./expanded";
 import { openToCall } from "./jump";
+import { highlightLanded } from "./plan-step-anchors";
 
 /** Finds the call and opens what it is in. A long chat's first page folds runs of work (fold_work): a call not among
  *  the steps drawn may be in one of `folds`, which are fetched newest first (`expand`, then `settle` for the exchanges
@@ -48,6 +49,6 @@ export async function landOnCall({ call, scope, items, expand, current, scroller
   const sc = scroller();
   if (!row || !sc) return false;
   land(row, -(sc.clientHeight - row.getBoundingClientRect().height) / 2);
-  row.animate?.([{ backgroundColor: "var(--accent-tint)" }, { backgroundColor: "transparent" }], { duration: 1800, easing: "ease-out" });
+  highlightLanded(sc, row);
   return true;
 }

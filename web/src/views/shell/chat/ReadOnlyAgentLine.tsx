@@ -1,5 +1,5 @@
 import { t } from "../../../i18n";
-import { resumeAgent, terminalResume, useResume } from "../../../lib/agent-resume";
+import { terminalResume } from "../../../lib/agent-resume";
 import { sessionHost } from "../../../lib/agent-groups";
 import { sourceSubtitle, sessionTitle } from "../../../lib/format";
 import { forwardURL } from "../../../lib/forward-block";
@@ -11,12 +11,10 @@ import type { Session } from "../../../lib/types";
 import { Button } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 
-export default function ReadOnlyAgentLine({ session, onResumed }: { session: Session; onResumed: () => void }) {
+/** Footer for genuinely non-resumable read-only Agent sessions (offline computer, no terminal engine, external read-only history). */
+export default function ReadOnlyAgentLine({ session }: { session: Session }) {
   const { machine_id: mid, session_id: sid } = session;
   const machine = useStore((s) => s.machines.find((m) => m.id === mid));
-  const resume = useResume(mid, sid);
-  const canResume = machine?.online && machine.trust !== "pending" && terminalResume(session, machine) === "available";
-  const resuming = resume.phase === "resuming";
   const reason = terminalResume(session) === "available"
     ? t("chat-readonly-agent.stopped")
     : sourceSubtitle(session) || session.read_only_reason || t("chat-readonly-agent.reason");
@@ -44,19 +42,15 @@ export default function ReadOnlyAgentLine({ session, onResumed }: { session: Ses
       <div className="flex min-w-0 flex-1 basis-48 items-start gap-2">
         <Icon name="lock" className="shrink-0 text-ink-3" />
         <p role="status" className="min-w-0 break-words">
-          {resuming ? t("chat-readonly-agent.resuming") : reason}
+          {reason}
           {machine?.online === false && <> {t("chat-readonly-agent.computer_offline")}</>}
         </p>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        {canResume && <Button tone="secondary" className="min-h-11" icon="play" busy={resuming} onClick={() => {
-          void resumeAgent(mid, sid).then((resumed) => { if (resumed) onResumed(); });
-        }}>{t("chat-closed.resume")}</Button>}
-        <Button tone={canResume ? "quiet" : "secondary"} className="min-h-11" icon="plus" disabled={resuming} onClick={startNew}>
+        <Button tone="secondary" className="min-h-11" icon="plus" onClick={startNew}>
           {t("chat-readonly-agent.start_new")}
         </Button>
       </div>
-      {resume.phase === "failed" && <p role="alert" className="w-full break-words text-red">{t("chat-closed.resume_failed", { error: resume.error })}</p>}
     </div>
   );
 }

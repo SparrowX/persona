@@ -71,7 +71,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	fmt.Fprintln(stderr, i18n.T(lang, "chatexport.reading"))
-	h := hubclient.New(base, token, lang, 35*time.Second, "closeout.markdown.v1")
+	h := hubclient.New(base, token, lang, 35*time.Second, "closeout.markdown.v1", "visualizations")
 	var hello struct {
 		Type     string   `json:"type"`
 		Features []string `json:"features"`

@@ -5,6 +5,7 @@ import en from "../src/i18n/locales/en/public-review.json";
 import zh from "../src/i18n/locales/zh-Hans/public-review.json";
 import ja from "../src/i18n/locales/ja/public-review.json";
 import { resolveInviteToken } from "./api";
+import { markFocus, restoreFocus } from "./focus";
 import {
   applyQuoteHighlights,
   extractSelectionQuote,
@@ -12,7 +13,8 @@ import {
   type RenderedSection,
   type SelectionQuote,
 } from "./markdown";
-import { ReviewViewerController, threadsForSection, type CommentThreadNode, type ReviewViewerState } from "./viewer";
+import { reviewText } from "./text";
+import { isCommentForm, MAX_COMMENT_CHARS, ReviewViewerController, sendErrorText, threadsForSection, type CommentThreadNode, type ReviewViewerState } from "./viewer";
 
 // The public review page (/r/<token>, #25936; reworked in #29513): the frozen document in a readable column with each
 // paragraph's comment count in the gutter, quotes drawn as one continuous highlight, and a side panel (a bottom sheet on
@@ -22,16 +24,12 @@ import { ReviewViewerController, threadsForSection, type CommentThreadNode, type
 const primary = navigator.language.split("-")[0];
 const lang = primary === "zh" ? "zh-Hans" : primary === "ja" ? "ja" : "en";
 const strings = lang === "zh-Hans" ? zh : lang === "ja" ? ja : en;
-type Key = `public-review.${keyof typeof en}`;
-const t = (key: Key, vars?: Record<string, string | number>) => {
-  let out = strings[key.slice("public-review.".length) as keyof typeof en];
-  if (vars) {
-    for (const [k, v] of Object.entries(vars)) {
-      out = out.replace(`{${k}}`, String(v));
-    }
-  }
-  return out;
-};
+/** A text's name without the plural form it may end in: `comments_count_one` and `comments_count_other` are asked for as
+ *  `comments_count`. */
+type Base<K> = K extends `${infer B}_one` | `${infer B}_other` ? B : K;
+type Key = `public-review.${Base<keyof typeof en>}`;
+const plural = new Intl.PluralRules(lang);
+const t = (key: Key, vars?: Record<string, string | number>) => reviewText(strings, plural, key.slice("public-review.".length), vars);
 
 document.documentElement.lang = lang;
 const scheme = matchMedia("(prefers-color-scheme: dark)");
@@ -97,6 +95,43 @@ let pendingJump: { to: "text" | "card"; commentId: string } | { to: "section"; s
 let overviewOpen = false;
 /** The name typed in a composer, kept across renders until it is saved with the first comment. */
 let draftName = "";
+/** What is typed in the name popover while it is open: a save that fails draws the page again and must keep it. */
+let popoverName: string | null = null;
+/** The failed send (state.errorSeq) already read out: its note is an alert on the first draw only, plain text after. */
+let announcedError = 0;
+
+/** Why a form's send did not go through, in the page's error style. A screen reader hears it once, when it appears. */
+function errorNote(className: string, text: string, state: ReviewViewerState): HTMLElement {
+  const note = el("p", className, text);
+  if (state.errorSeq !== announcedError) {
+    note.setAttribute("role", "alert");
+    const seq = state.errorSeq;
+    queueMicrotask(() => {
+      announcedError = seq;
+    });
+  }
+  return note;
+}
+
+/** After a failed send drew the page again: the caret goes back to the form that says why (the name field when the
+ *  name is what was refused), so it can be put right and sent again from the keyboard. */
+function focusFailedForm() {
+  const s = controller.state;
+  const at = s.errorAt;
+  if (s.phase !== "ready" || !at || !s.errorCode) return;
+  if (at.form === "name") {
+    root?.querySelector<HTMLInputElement>(".review-name-pop input")?.focus({ preventScroll: true });
+    return;
+  }
+  if (s.nicknamePrompt.open) return; // the popover holds the caret
+  const form = at.parentId
+    ? root?.querySelector<HTMLElement>(`.review-thread[data-comment-id="${CSS.escape(at.parentId)}"] .review-composer-reply`)
+    : s.activeSection === at.sectionKey ? root?.querySelector<HTMLElement>(".review-composer-new") : null;
+  if (!form) return;
+  const text = sendErrorText(s.errorCode, "comment");
+  const name = text === "name_invalid" || text === "name_required" || text === "name_failed" ? form.querySelector<HTMLInputElement>(".review-composer-name") : null;
+  (name ?? form.querySelector<HTMLTextAreaElement>("textarea"))?.focus({ preventScroll: true });
+}
 let lastPanelKey = "";
 const PENDING_QUOTE = "__pending";
 
@@ -228,6 +263,8 @@ function allThreads(state: ReviewViewerState): CommentThreadNode[] {
 function render(state: ReviewViewerState) {
   if (!root) return;
   const panelScroll = root.querySelector<HTMLElement>(".review-panel-body")?.scrollTop ?? 0;
+  // taken before anything is built: building the page moves the document's own nodes out of the old one
+  const focused = markFocus(root);
   const masthead = el("header", "review-masthead");
 
   if (state.phase === "ready" && state.review) {
@@ -354,6 +391,7 @@ function render(state: ReviewViewerState) {
       nodes.push(renderFloatingCount(state));
     }
     root.replaceChildren(...nodes);
+    restoreFocus(root, focused);
     document.documentElement.classList.toggle("review-sheet-open", sheetOpen);
 
     const panelKey = `${state.activeSection ?? ""}|${overviewOpen}`;
@@ -447,6 +485,7 @@ function render(state: ReviewViewerState) {
   }
 
   root.replaceChildren(masthead, box, el("footer", "review-footer", t("public-review.footer_note")));
+  restoreFocus(root, focused);
 }
 
 /** Who you are on this page: your name and the invite it came with, and where to change it (a light popover). */
@@ -464,6 +503,7 @@ function renderWho(state: ReviewViewerState): HTMLElement {
   edit.addEventListener("click", () => (state.nicknamePrompt.open ? controller.closeNicknameModal() : controller.openNicknameModal()));
   who.append(edit);
   if (state.nicknamePrompt.open) who.append(renderNamePopover(state));
+  else popoverName = null;
   return who;
 }
 
@@ -475,11 +515,15 @@ function renderNamePopover(state: ReviewViewerState): HTMLElement {
   const input = el("input", "review-input");
   input.type = "text";
   input.maxLength = 40;
-  input.value = state.viewer.display_name || draftName;
+  input.value = popoverName ?? (state.viewer.display_name || draftName);
+  input.addEventListener("input", () => {
+    popoverName = input.value;
+  });
   input.placeholder = t("public-review.nickname_placeholder");
   input.setAttribute("aria-label", t("public-review.nickname_title"));
   const row = el("div", "review-actions");
   const cancel = button("review-btn review-btn-quiet", t("public-review.cancel"));
+  cancel.disabled = state.busy;
   cancel.addEventListener("click", () => controller.closeNicknameModal());
   const save = el("button", "review-btn review-btn-primary", t("public-review.save_name"));
   save.type = "submit";
@@ -487,9 +531,17 @@ function renderNamePopover(state: ReviewViewerState): HTMLElement {
   row.append(cancel, save);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    void controller.saveNickname(input.value);
+    void controller.saveNickname(input.value).then((ok) => {
+      if (!ok) focusFailedForm();
+    });
   });
-  form.append(el("p", "review-hint", t("public-review.nickname_help")), input, row);
+  form.append(el("p", "review-hint", t("public-review.nickname_help")), input);
+  const failed = state.errorAt?.form === "name" ? sendErrorText(state.errorCode, "name") : "";
+  if (failed) {
+    if (failed === "name_invalid") input.setAttribute("aria-invalid", "true");
+    form.append(errorNote("review-error", t(`public-review.${failed}`), state));
+  }
+  form.append(row);
   pop.append(form);
   queueMicrotask(() => input.focus());
   return pop;
@@ -724,13 +776,15 @@ function renderComposer(sectionKey: string, parentId: string | null, replyAuthor
   queueMicrotask(grow);
 
   const row = el("div", "review-actions");
-  if (state.errorCode === "display_name_required" || (nameInput && state.errorCode === "name_missing")) {
-    row.append(el("p", "review-error review-actions-note", t("public-review.name_required")));
-  } else if (state.errorCode && state.errorCode !== "locked" && !parentId) {
-    row.append(el("p", "review-error review-actions-note", t("public-review.error_help")));
+  // Why the last send did not go through, beside the form that was sent: a reply's form as well as a new comment's.
+  const failed = isCommentForm(state.errorAt, sectionKey, parentId) ? sendErrorText(state.errorCode, "comment") : "";
+  if (failed) {
+    if (nameInput && (failed === "name_invalid" || failed === "name_required")) nameInput.setAttribute("aria-invalid", "true");
+    row.append(errorNote("review-error review-actions-note", t(`public-review.${failed}`, { max: MAX_COMMENT_CHARS.toLocaleString(lang) }), state));
   }
   if (parentId) {
     const cancel = button("review-btn review-btn-quiet", t("public-review.cancel"));
+    cancel.disabled = state.busy; // a reply on its way cannot be called back
     cancel.addEventListener("click", () => controller.setReplyTo(null));
     row.append(cancel);
   }
@@ -751,7 +805,9 @@ function renderComposer(sectionKey: string, parentId: string | null, replyAuthor
       if (ok) {
         draftName = "";
         textarea.value = "";
+        return;
       }
+      focusFailedForm();
     });
   });
   form.append(textarea, row);

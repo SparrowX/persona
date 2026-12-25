@@ -42,8 +42,8 @@ older version can still use.
 | `managers/` | [Manager](../../server/internal/managerconf/managerconf.go) | Yes | Yes | Local Manager configurations, ownership, upgrade state, and keys paired with their database dumps. |
 | `assistant/` | [Manager and Node](../../server/internal/identity/paths.go) | Yes | Yes | The built-in Assistant's instructions, skills, and workspace state prepared by the Manager. |
 | `assistant-m-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/` | [Manager and Node](../../server/internal/identity/paths.go) | Yes | Yes | Assistant workspace for another Manager on this computer. |
-| `tracks/` | [Manager and Node](../../server/internal/node/assistant_space.go) | Yes | Yes | Assistant track instructions, history, and files referenced by the Manager. |
-| `tracks-m-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/` | [Manager and Node](../../server/internal/node/assistant_space.go) | Yes | Yes | Track workspaces for another Manager on this computer. |
+| `tracks/` | [Manager and Node](../../server/internal/node/assistant/space.go) | Yes | Yes | Assistant track instructions, history, and files referenced by the Manager. |
+| `tracks-m-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/` | [Manager and Node](../../server/internal/node/assistant/space.go) | Yes | Yes | Track workspaces for another Manager on this computer. |
 | `assistant-settings.json` | [Node Assistant integration](../../server/internal/node/generated.go) | Yes | Yes | Assistant hooks and settings that the installed tooling loads. |
 | `assistant-hooks/` | [Node Assistant integration](../../server/internal/node/generated.go) | Yes | Yes | Assistant hook plugin used with the saved Assistant configuration. |
 | `mcp.json` | [Node Assistant integration](../../server/internal/node/generated.go) | Yes | Yes | MCP launch configuration for Assistant tools and the local runtime. |

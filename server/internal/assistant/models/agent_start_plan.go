@@ -66,7 +66,7 @@ func (c *Component) checkLocalStartFolder(ctx context.Context, machine, launcher
 			}
 		}
 	}
-	if _, ok := c.ManagedNamed(ctx, launcher); ok {
+	if _, ok := c.ManagedOn(ctx, machine, launcher); ok {
 		return true
 	}
 	return launcher == "claude" || launcher == "codex" || launcher == "agy"

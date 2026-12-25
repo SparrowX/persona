@@ -150,7 +150,7 @@ func (c *Component) resetLauncherCompatibility(ctx context.Context, p *ModelPurp
 	if !launcher {
 		return assistantwire.ModelResetCompatibilityFalse, unsupportedResetLauncher(*p)
 	}
-	managed, isManaged := c.ManagedNamed(ctx, name)
+	managed, isManaged := c.ManagedOn(ctx, p.MachineID, name)
 	if isManaged && !c.usableOnAsking(ctx, managed, p.MachineID, false) {
 		return assistantwire.ModelResetCompatibilityFalse, assistantwire.ModelResetReasonLauncherOutOfScope
 	}

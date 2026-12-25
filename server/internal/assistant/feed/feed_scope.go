@@ -103,8 +103,19 @@ type ExtBriefBody struct {
 // plan as the caller keeps it, which a plan card's body decodes into, and tasks reads a plan's tasks: their to-dos and
 // directories, false for no plan. said are, for each of some texts, the to-dos kept that it tells of.
 func ExtensionFeed[P any](s *Component, ctx context.Context, items []assistantwire.FeedItem, plans map[string]P, tasks func(P) (todos, dirs []string, ok bool), said func(texts []string) [][]string) ([]assistantwire.FeedItem, map[string]P, func(assistantwire.TaskCard) bool) {
+	emptyNudgeNotice := func(it assistantwire.FeedItem) bool {
+		if it.Kind != feedNotice {
+			return false
+		}
+		var b assistantwire.FeedNoticeBody
+		_ = json.Unmarshal(it.Body, &b)
+		return b.EmptyNudgeExhausted
+	}
 	aboutTodo := func(it assistantwire.FeedItem) bool {
-		return slices.Contains(todoFeedKinds, it.Kind) || it.Kind == feedNotice && it.Ref != ""
+		// An exhaustion notice carries the owner item id in its body and Ref for older web clients; it is the
+		// conversation's own notice, never a to-do reference.
+		return slices.Contains(todoFeedKinds, it.Kind) ||
+			it.Kind == feedNotice && it.Ref != "" && !emptyNudgeNotice(it)
 	}
 	messageTodo := func(it assistantwire.FeedItem) string {
 		var c assistantwire.MessageCard

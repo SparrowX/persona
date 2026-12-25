@@ -25,7 +25,7 @@ Verify the actual workspace before editing: when this deterministic summary conf
 == Why the previous execution stopped ==
 {{ctx .KnownFailure}}
 {{- end}}
-{{- if or .Goal .Request .InitialPrompt .Criteria .OutOfBounds}}
+{{- if or .Goal .Request .InitialPrompt .Criteria .OutOfBounds .BoundaryConstraints}}
 
 == Task brief ==
 {{- if .Goal}}
@@ -45,8 +45,14 @@ Effective criteria:
 {{- end}}
 {{- end}}
 {{- if .OutOfBounds}}
-Out of bounds:
+Out of bounds (advisory prompt guidance):
 {{- range .OutOfBounds}}
+- {{ctx .}}
+{{- end}}
+{{- end}}
+{{- if .BoundaryConstraints}}
+Enforced boundary constraints:
+{{- range .BoundaryConstraints}}
 - {{ctx .}}
 {{- end}}
 {{- end}}

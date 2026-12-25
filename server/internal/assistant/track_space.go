@@ -55,6 +55,9 @@ func (s *Service) extensionSpaceCall(ctx context.Context, machine, session strin
 	if machine == "" && session == "" {
 		known = true
 	}
+	if space == SpaceHealth { // the builtin Health space binds only to the exact claimed installation generation
+		return space, known, s.healthTell().HealthSpaceBinding(ctx, known, session)
+	}
 	binding, _ := s.spaceExtensionBinding(ctx, space)
 	return space, known, binding
 }

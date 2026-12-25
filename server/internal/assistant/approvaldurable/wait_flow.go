@@ -24,16 +24,22 @@ type WaitPort interface {
 //
 // It is a verbatim move of the root awaitPrepared behind WaitPort.
 func (f ResolveFlow) AwaitPrepared(p WaitPort, ctx context.Context, card ClarifyCard, auxiliary bool) (proto.Resolution, error) {
-	p.FleetLock()
-	if card.Resolved() == nil {
-		card.SetResolved(make(chan struct{}))
-	}
-	resolved := card.Resolved()
-	p.FleetUnlock()
+	var (
+		resolved chan struct{}
+		release  chan struct{}
+	)
+	p.WithFleet(func(FleetTx) {
+		if card.Resolved() == nil {
+			card.SetResolved(make(chan struct{}))
+		}
+		resolved = card.Resolved()
+		release = card.Prepared().Release
+	})
 	terminal := func() (proto.Resolution, error) {
-		p.FleetLock()
-		r := card.Prepared().Result
-		p.FleetUnlock()
+		var r proto.Resolution
+		p.WithFleet(func(FleetTx) {
+			r = card.Prepared().Result
+		})
 		p.FinishPending(card)
 		return r, nil
 	}
@@ -47,7 +53,7 @@ func (f ResolveFlow) AwaitPrepared(p WaitPort, ctx context.Context, card Clarify
 	select {
 	case <-resolved:
 		return terminal()
-	case <-card.Prepared().Release:
+	case <-release:
 		select {
 		case <-resolved:
 			return terminal()
@@ -55,15 +61,18 @@ func (f ResolveFlow) AwaitPrepared(p WaitPort, ctx context.Context, card Clarify
 		}
 		return proto.Resolution{}, ErrApprovalClarifying
 	case <-ctx.Done():
-		p.FleetLock()
-		a := card.Prepared()
-		ix := *card.IxPtr()
-		settled := card.Claimed() || a.Terminal
-		orphaned := false
-		if !settled && !auxiliary && ix.Resumable && a.Durable == nil && p.CardCurrent(card) {
-			orphaned = p.OrphanLocked(card)
-		}
-		p.FleetUnlock()
+		var (
+			settled  bool
+			orphaned bool
+		)
+		p.WithFleet(func(tx FleetTx) {
+			a := card.Prepared()
+			ix := *card.IxPtr()
+			settled = card.Claimed() || a.Terminal
+			if !settled && !auxiliary && ix.Resumable && a.Durable == nil && tx.CardCurrent(card) {
+				orphaned = tx.Orphan(card)
+			}
+		})
 		if settled {
 			// A final claim made concurrently with the disconnect wins, exactly as
 			// in the ordinary waiter. Wait for its outcome rather than orphaning a

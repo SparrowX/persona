@@ -15,6 +15,10 @@ const (
 	// ArtifactBenchmarkReport is a repeated performance benchmark with one environment fingerprint and P50/P95
 	// readings. Quantiles from separate runs stay separate; the server never averages P95 values into a new P95.
 	ArtifactBenchmarkReport ArtifactKind = "benchmark_report"
+	// ArtifactStructuredReport is a generic typed flat-table fact report validated against a versioned FactSpec and
+	// reduced deterministically into scalar metrics. Cells are bounded scalars, enums, short identifiers or explicit
+	// missing values; nested JSON, HTML and free long text are rejected.
+	ArtifactStructuredReport ArtifactKind = "structured_report"
 )
 
 // ArtifactIngestRequest imports one verified build or benchmark artifact. The producer submits facts only; the
@@ -36,9 +40,10 @@ type ArtifactIngestRequest struct {
 	BaseCommit     string       `json:"base_commit,omitempty"`
 	MainlineOrder  *uint64      `json:"mainline_order,omitempty"`
 	// DefinitionVersion, when supplied, must equal each target metric's current definition version.
-	DefinitionVersion string           `json:"definition_version,omitempty"`
-	CodeScale         *CodeScaleReport `json:"code_scale,omitempty"`
-	Benchmark         *BenchmarkReport `json:"benchmark,omitempty"`
+	DefinitionVersion string            `json:"definition_version,omitempty"`
+	CodeScale         *CodeScaleReport  `json:"code_scale,omitempty"`
+	Benchmark         *BenchmarkReport  `json:"benchmark,omitempty"`
+	Structured        *StructuredReport `json:"structured,omitempty"`
 }
 
 // CodeScaleReport carries deterministic size readings keyed by target series ID. Values are raw counts in the
@@ -65,4 +70,74 @@ type ArtifactIngestResult struct {
 	ArtifactID ArtifactID               `json:"artifact_id"`
 	Replayed   bool                     `json:"replayed,omitempty"`
 	Results    []ObservationWriteResult `json:"results"`
+}
+
+// FactValueKind names the strict scalar form of one fact cell. A value has exactly one kind, and Missing is explicit:
+// it is never decoded into false, zero or an empty identifier by a reduction.
+type FactValueKind string
+
+const (
+	FactValueBool    FactValueKind = "bool"
+	FactValueNumber  FactValueKind = "number"
+	FactValueEnum    FactValueKind = "enum"
+	FactValueID      FactValueKind = "id"
+	FactValueMissing FactValueKind = "missing"
+)
+
+// FactCellID is a short identifier value held in an id-typed fact column.
+type FactCellID string
+
+// FactValue is one bounded scalar cell. The payload field matching Kind carries the value; every other payload
+// field must stay at its zero value. A number must be finite. Enum and ID text is length- and character-constrained
+// by the owning FactColumn.
+type FactValue struct {
+	Kind   FactValueKind `json:"kind"`
+	Bool   bool          `json:"bool,omitempty"`
+	Number *float64      `json:"number,omitempty"`
+	Enum   string        `json:"enum,omitempty"`
+	ID     FactCellID    `json:"id,omitempty"`
+}
+
+// FactRow is one table row. Its identity is the value of the FactSpec.RowKey column; Values maps column IDs to typed
+// cells. The map must not contain columns outside the spec.
+type FactRow struct {
+	Values map[FactColumnID]FactValue `json:"values"`
+}
+
+// FactProvenanceKind separates approved-script measurement from lead self-reporting.
+type FactProvenanceKind string
+
+const (
+	// FactProvenanceScriptMeasured marks a table emitted by an approved deterministic script. Reductions from it
+	// are QualityVerified.
+	FactProvenanceScriptMeasured FactProvenanceKind = "script_measured"
+	// FactProvenanceSelfReported marks a lead-submitted table for a direction without a script. Reductions from it
+	// are QualityProvisional; it can never be promoted to verified or overwrite script-measured facts.
+	FactProvenanceSelfReported FactProvenanceKind = "self_reported"
+)
+
+// FactScriptID identifies the approved script that produced a measured report.
+type FactScriptID string
+
+// FactApprovalID identifies the approval record for that script.
+type FactApprovalID string
+
+// FactReporterID identifies the direction lead that submitted a self-reported table.
+type FactReporterID string
+
+// FactProvenance is the explicit source boundary of one report. Script-measured reports must name the script and its
+// approval; self-reported reports must not carry script identity.
+type FactProvenance struct {
+	Kind       FactProvenanceKind `json:"kind"`
+	ScriptID   FactScriptID       `json:"script_id,omitempty"`
+	ApprovalID FactApprovalID     `json:"approval_id,omitempty"`
+	ReporterID FactReporterID     `json:"reporter_id,omitempty"`
+}
+
+// StructuredReport is the versioned flat two-dimensional fact table carried by a structured_report artifact. Its
+// SchemaVersion must equal the Version of the FactSpec used to validate and reduce it.
+type StructuredReport struct {
+	SchemaVersion string         `json:"schema_version"`
+	Rows          []FactRow      `json:"rows"`
+	Provenance    FactProvenance `json:"provenance"`
 }

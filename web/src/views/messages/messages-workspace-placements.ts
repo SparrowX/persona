@@ -1,5 +1,5 @@
 // Pure runtime projection for `core/messages.workspace-toolbar` (#28869 Phase 5-4).
-// Reconciles the six server-recommended Messages header and collaboration thread controls against
+// Reconciles the server-recommended Messages header and collaboration thread controls against
 // `usePublicUIPlacements` under Option A per-client scopes (`web:regular` / `web:compact`) with zero-surprise fallback.
 import type { PublicPlacements } from "../../lib/ui-placements-client";
 import { projectUIPlacements, webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
@@ -17,6 +17,12 @@ export const MESSAGES_COLLABORATION_MENTIONS =
   "core/messages.collaboration-mentions" satisfies WebUIPlacementEntryID;
 export const MESSAGES_COLLABORATION_QUARANTINE =
   "core/messages.collaboration-quarantine" satisfies WebUIPlacementEntryID;
+export const MESSAGES_COLLABORATION_NEXT_ROUND =
+  "core/messages.collaboration-next-round" satisfies WebUIPlacementEntryID;
+export const MESSAGES_COLLABORATION_CHAIR_ADVICE =
+  "core/messages.collaboration-chair-advice" satisfies WebUIPlacementEntryID;
+export const MESSAGES_COLLABORATION_RESULT_LINKS =
+  "core/messages.collaboration-result-links" satisfies WebUIPlacementEntryID;
 
 export const messagesWorkspaceToolbarPlacementBinding = {
   region: MESSAGES_WORKSPACE_TOOLBAR_REGION,
@@ -27,6 +33,9 @@ export const messagesWorkspaceToolbarPlacementBinding = {
     [MESSAGES_SETTINGS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [MESSAGES_COLLABORATION_MENTIONS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [MESSAGES_COLLABORATION_QUARANTINE]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [MESSAGES_COLLABORATION_NEXT_ROUND]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [MESSAGES_COLLABORATION_CHAIR_ADVICE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [MESSAGES_COLLABORATION_RESULT_LINKS]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -64,9 +73,14 @@ const BUNDLED_VISIBILITY: Readonly<Record<MessagesWorkspaceToolbarEntryID, UIPla
   [MESSAGES_SETTINGS]: "pinned",
   [MESSAGES_COLLABORATION_MENTIONS]: "pinned",
   [MESSAGES_COLLABORATION_QUARANTINE]: "pinned",
+  [MESSAGES_COLLABORATION_NEXT_ROUND]: "hidden",
+  [MESSAGES_COLLABORATION_CHAIR_ADVICE]: "hidden",
+  [MESSAGES_COLLABORATION_RESULT_LINKS]: "hidden",
 };
 
-const EMPTY_HIDDEN: ReadonlySet<MessagesWorkspaceToolbarEntryID> = new Set<MessagesWorkspaceToolbarEntryID>();
+const BUNDLED_HIDDEN: ReadonlySet<MessagesWorkspaceToolbarEntryID> = new Set(
+  ALL_ENTRIES.filter((id) => BUNDLED_VISIBILITY[id] === "hidden"),
+);
 
 export interface ProjectedMessagesWorkspaceToolbar {
   pinned: readonly MessagesWorkspaceToolbarEntryID[];
@@ -79,9 +93,9 @@ export interface ProjectedMessagesWorkspaceToolbar {
 }
 
 const BUNDLED_RESULT: ProjectedMessagesWorkspaceToolbar = {
-  pinned: ALL_ENTRIES,
+  pinned: ALL_ENTRIES.filter((id) => BUNDLED_VISIBILITY[id] === "pinned"),
   more: [],
-  hidden: EMPTY_HIDDEN,
+  hidden: BUNDLED_HIDDEN,
   visibility: BUNDLED_VISIBILITY,
   headerPinned: BUNDLED_HEADER_PINNED,
   headerMore: [],

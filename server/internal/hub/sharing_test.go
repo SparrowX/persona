@@ -386,11 +386,11 @@ type fakeReviewHubStore struct {
 func newTestReviewHub(t *testing.T) (*Hub, reviewtest.Fixture) {
 	t.Helper()
 	mem := reviewtest.NewMemory()
-	h := &Hub{
+	h := withLive(&Hub{
 		cfg:    &Config{dir: reviewtest.SiteDir(t), PublicURL: "https://hub.example.test", Token: "master-secret-token"},
 		store:  &fakeReviewHubStore{Memory: mem},
 		logger: log.New(io.Discard, "", 0),
-	}
+	})
 	setDefaultManagerFeatures(h, []string{"modules", "module.external-review"})
 	return h, reviewtest.Fixture{
 		Handler: withProtocol2(h.routes()), Token: h.cfg.Token, Store: mem,

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The outline reads and changes the rows of the manager it shows, and its rows lead to that manager's conversations:
-// the Overview follows the switcher, a direction's page its `?manager=`.
+// the Overview follows the switcher, a direction's page its `?manager=`, a pinned outline its conversation's manager.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +18,8 @@ vi.mock("../../lib/router", async (original) => ({ ...await original<typeof impo
 vi.mock("../../lib/store", () => ({ useStore: (pick: (s: unknown) => unknown) => pick({ assistant: { main: "main-1" } }) }));
 
 import OverviewOutline, { DirectionDetailOutline } from "./OverviewOutline";
+import { PinnedOutline } from "./PinnedOutline";
+import { resetOutlinePinForTest } from "./outline-pin";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -42,6 +44,7 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   resetManagerChoice();
+  resetOutlinePinForTest();
   localStorage.clear();
   apiMock.mockReset();
   apiMock.mockImplementation(async (path: string, init?: { headers?: Record<string, string> }) => (path === OUTLINE_PATH ? outlineOf(managerOf(init)) : { changed: 1 }));
@@ -116,4 +119,12 @@ describe("outline manager scoping", () => {
     expect(rows()).toEqual(["n-m3"]);
   });
 
+
+  it("scopes a pinned outline to its conversation's manager and opens rows there", async () => {
+    await render(<PinnedOutline conversation="dir-1" main={false} manager="m2" />);
+    expect(outlineReads()).toEqual(["m2"]);
+    await openRow("n-m2");
+    expect(pageMock).toHaveBeenLastCalledWith("c-m2", undefined, "m2", "segment:1");
+    expect(navigateMock).toHaveBeenCalled();
+  });
 });

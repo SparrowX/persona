@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codextakeover"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -441,7 +442,7 @@ func codexDiscoveryFromProcess(p codexProcess) codexdiscovery.Process {
 
 func (n *Node) sharedTakeoverCodex(ctx context.Context, src codexSource) ([]string, error) {
 	socket := filepath.Join(src.home, "app-server-control", "app-server-control.sock")
-	if _, err := codexSocketPath(socket); err != nil {
+	if _, err := codexdaemon.SocketPath(socket); err != nil {
 		dir := n.codexDaemonDir()
 		if dir == "" {
 			return nil, takeoverRefusal("shared_unavailable")

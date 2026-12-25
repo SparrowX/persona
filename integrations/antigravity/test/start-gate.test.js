@@ -9,7 +9,6 @@ import {
   readCpuCores,
   readAvailableMemoryBytes,
   resolveSharedAcpMax,
-  waitForColdStart,
 } from '../lib/start-gate.js'
 
 const GiB = 1024 * 1024 * 1024
@@ -97,7 +96,7 @@ test('resolveSharedAcpMax prioritizes explicit option and env override over memo
 test('deadline clamps the last poll instead of adding another full polling interval', async () => {
   const logs = []
   const since = performance.now()
-  await waitForColdStart({ busy: () => true, signal: new AbortController().signal, maxMs: 60, pollMs: 500, log: m => logs.push(m) })
+  await createColdStartGate().wait({ busy: () => true, signal: new AbortController().signal, maxMs: 60, pollMs: 500, log: m => logs.push(m) })
   const elapsed = performance.now() - since
   assert.ok(elapsed >= 55 && elapsed < 400, `elapsed=${elapsed}`)
   assert.match(logs.at(-1), /timeout/)
@@ -105,7 +104,7 @@ test('deadline clamps the last poll instead of adding another full polling inter
 
 test('an idle directory starts immediately and has no wait log', async () => {
   const logs = []
-  await waitForColdStart({ busy: () => false, signal: new AbortController().signal, log: m => logs.push(m) })
+  await createColdStartGate().wait({ busy: () => false, signal: new AbortController().signal, log: m => logs.push(m) })
   assert.deepEqual(logs, [])
 })
 
@@ -291,8 +290,8 @@ test('createColdStartGate.reset aborts active polling flight and releases waiter
   assert.equal(polls, pollsAfterReset, 'orphaned polling loop continued after reset()')
 })
 
-test('waitForColdStart and createColdStartGate.wait handle omitted signal', async () => {
-  assert.equal(await waitForColdStart({ busy: () => false, maxMs: 40, pollMs: 10 }), 'idle')
+test('createColdStartGate.wait handles an omitted signal', async () => {
   const gate = createColdStartGate({ cooldownMs: 100 })
+  assert.equal(await gate.wait({ busy: () => false, maxMs: 40, pollMs: 10 }), 'idle')
   assert.equal(await gate.wait({ busy: () => 'tracked', maxMs: 25, pollMs: 10 }), 'timeout')
 })

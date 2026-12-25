@@ -172,11 +172,13 @@ export interface ModelConfigurationBody extends Partial<ModelInheritanceCatalog>
   purposes: ModelPurpose[];
   providers: ModelProvider[];
   default_permission_mode?: string;
+  permission_tier?: string;
 }
 export interface ModelPurposeBody {
   purpose: ModelPurpose;
   providers: ModelProvider[];
   default_permission_mode?: string;
+  permission_tier?: string;
 }
 export interface ModelDraft {
   provider: string;

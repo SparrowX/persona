@@ -23,3 +23,26 @@ func (m *CatalogMatcher) Key(text string) string {
 	}
 	return ""
 }
+
+// Text is text in l when it is worded as one of the strings in the default language, as a node writes them for the hub to
+// word again, its placeholders' values kept as they are; any other text as it is. The other languages' wordings do not
+// count: a sentence some program wrote in English may happen to fit one.
+func (m *CatalogMatcher) Text(l Lang, text string) string {
+	x := m.index()
+	for _, i := range x.candidates(text) {
+		t := &x.forms[i]
+		if t.lang != Default {
+			continue
+		}
+		match := t.match(text)
+		if match == nil {
+			continue
+		}
+		args := Args{}
+		for n, name := range t.names {
+			args[name] = Verbatim(match[n+1])
+		}
+		return T(l, t.key, args)
+	}
+	return text
+}

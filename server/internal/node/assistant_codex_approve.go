@@ -3,17 +3,14 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/identity"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
-	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/writeboundary"
@@ -80,206 +77,22 @@ type codexRequest = nodekit.CodexRequest
 
 // decide works out the answer to one app-server request.
 func (c *codexConn) decide(ctx context.Context, method string, raw json.RawMessage) (any, error) {
-	n, p := c.p.ownerOr(c.n), c.p
 	ctx = context.WithValue(ctx, codexApprovalOwner{}, c)
-	if !p.writeLaunchPolicy.IsZero() {
-		ctx = withWriteBoundaryVouched(ctx) // started with the write boundary: checked as the main conversation's
+	out, err := nodeassistant.CodexDecide(ctx, w123CodexApproveDeps{c: c}, method, raw)
+	if err != nil {
+		return nil, err
 	}
-	var r codexRequest
-	_ = json.Unmarshal(raw, &r)
-	if p.model.IsRouter() {
-		if res, denyMsg, handled := nodekit.CodexRouterApproval(method, r.ServerName, r.Meta.Kind); handled {
-			c.tellModel(denyMsg)
-			return res, nil
-		}
+	var result any
+	if err := json.Unmarshal(out, &result); err != nil {
+		return nil, err
 	}
-	mode, _ := n.modesOf(p.id)
-	cwd := firstNonEmpty(r.Cwd, p.cwd) // where the request runs: what the gate and the memory checks go by
-	// The card is the conversation's: placed in its directory, where it started, not a subfolder the request runs in
-	// (identity.CardCwd, #2368).
-	ix := proto.Interaction{
-		ID: codexInteractionID(p.id, method, r.ItemID, r.ApprovalID, r.ServerName), SessionID: p.id, Cwd: identity.CardCwd(p.cwd, cwd),
-		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(nodeclient.HookTimeout).UTC(), ToolUseID: r.ItemID,
-		SessionTitle: n.assistantTitle(p.id, firstNonEmpty(p.cwd, r.Cwd)),
-	}
-	switch method {
-	case "item/commandExecution/requestApproval":
-		if p.visitor {
-			return map[string]any{"decision": "decline"}, nil
-		}
-		command := r.Command
-		if c.hasBoundaryApprovals() && !codexModeIsReadOnly(mode) {
-			if policy, generation, known := n.currentWritePolicy(ctx); known && c.takeBoundaryApproval(r.ItemID, r.TurnID, cwd, unwrapShell(command), nil, policy, generation) {
-				return map[string]any{"decision": "accept"}, nil
-			}
-		}
-		ix.ToolName = "Bash"
-		ix.ToolInput, _ = json.Marshal(map[string]any{"command": command})
-		decision, reason, err := n.larkCheck(ctx, p.id, cwd, command, ix)
-		if err != nil {
-			return map[string]any{"decision": "cancel"}, nil
-		}
-		switch decision {
-		case "allow":
-			return map[string]any{"decision": "accept"}, nil
-		case "deny":
-			c.tellModel(reason)
-			return map[string]any{"decision": "decline"}, nil
-		}
-		command = unwrapShell(command) // display and ordinary permission keys only, after the shared gate
-		if mode == proto.ModeBypass || readsOnlyMemory(command, cwd, c.memDir) {
-			return map[string]any{"decision": "accept"}, nil // Claude reads its auto-memory unasked too
-		}
-		ix.Kind, ix.Summary = proto.IxPermission, withReason(command, r.Reason)
-		ix.AlwaysKeys = []string{"codex-command:" + command} // keep the legacy command scope
-		// The hub remembers Always; accepting once keeps the next request revocable.
-		return c.askPhone(ctx, ix, "accept", "accept", "decline"), nil
-
-	case "item/fileChange/requestApproval":
-		if p.visitor {
-			return map[string]any{"decision": "decline"}, nil
-		}
-		c.mu.Lock()
-		paths := append([]string{}, c.files[r.ItemID]...)
-		c.mu.Unlock()
-		if p.origin == originInbox || n.assistantOrigin(p.id) == originInbox {
-			if n.codexPathsTouchSharedMemory(paths, r.GrantRoot, cwd, p.cwd) {
-				c.tellModel(inboxMemoryWriteRefusal)
-				return map[string]any{"decision": "decline"}, nil
-			}
-		}
-		ix.ToolName = "Edit"
-		targets := paths
-		if r.GrantRoot != "" {
-			targets = append(targets, r.GrantRoot)
-		}
-		ix.ToolInput, _ = json.Marshal(map[string]any{"paths": targets})
-		if r.GrantRoot == "" && !codexModeIsReadOnly(mode) && c.hasBoundaryApprovals() {
-			if policy, generation, known := n.currentWritePolicy(ctx); known && c.takeBoundaryApproval(r.ItemID, r.TurnID, cwd, "", targets, policy, generation) {
-				return map[string]any{"decision": "accept"}, nil
-			}
-		}
-		boundary := n.fileBoundaryDecision(ctx, p.id, cwd, ix.ToolName, ix.ToolInput, targets)
-		if res, handled, _ := n.resolveWriteBoundary(ctx, ix, boundary); handled {
-			if res.Allow != nil && *res.Allow && !codexModeIsReadOnly(mode) {
-				return map[string]any{"decision": "accept"}, nil
-			}
-			c.tellModel(res.Message)
-			return map[string]any{"decision": "decline"}, nil
-		}
-		if boundary.Action() == writeboundary.Allow && !codexModeIsReadOnly(mode) && r.GrantRoot == "" {
-			return map[string]any{"decision": "accept"}, nil
-		}
-		// Writing its memory is unasked, like Claude's auto-memory (not in read-only/plan mode, which writes nothing).
-		if mode == proto.ModeBypass || mode == "acceptEdits" || (!codexModeIsReadOnly(mode) && r.GrantRoot == "" && allUnder(paths, cwd, c.memDir)) {
-			return map[string]any{"decision": "accept"}, nil
-		}
-		ix.ToolName = "Edit"
-		file := firstNonEmpty(append(paths, r.GrantRoot)...)
-		ix.ToolInput, _ = json.Marshal(map[string]any{"file_path": file})
-		ix.Kind, ix.Summary = proto.IxPermission, withReason(strings.Join(paths, "\n"), r.Reason)
-		if ix.Summary == "" {
-			ix.Summary = "修改文件"
-		}
-		for _, p := range paths {
-			ix.AlwaysKeys = append(ix.AlwaysKeys, "codex-edit:"+p)
-		}
-		if r.GrantRoot != "" {
-			ix.AlwaysKeys = append(ix.AlwaysKeys, "codex-root:"+r.GrantRoot)
-		}
-		return c.askPhone(ctx, ix, "accept", "accept", "decline"), nil
-
-	case "mcpServer/elicitation/request":
-		if r.Meta.Kind != "mcp_tool_call" || p.visitor && !compat.IsMCPServer(r.ServerName) {
-			return map[string]any{"action": "decline", "content": nil, "_meta": nil}, nil // forms: nobody to fill them in
-		}
-		accept := map[string]any{"action": "accept", "content": map[string]any{}, "_meta": nil}
-		if compat.IsMCPServer(r.ServerName) || mode == proto.ModeBypass {
-			return accept, nil
-		}
-		ix.ToolName = "mcp__" + r.ServerName
-		ix.ToolInput, _ = json.Marshal(r.Meta.ToolParams)
-		ix.Kind, ix.Summary = proto.IxPermission, r.Message
-		res, ok, err := n.ask(ctx, ix)
-		if err != nil || !ok || res.Allow == nil || !*res.Allow {
-			if ok && res.Message != "" {
-				c.tellModel(res.Message)
-			}
-			return map[string]any{"action": "decline", "content": nil, "_meta": nil}, nil
-		}
-		return accept, nil
-
-	case "item/permissions/requestApproval":
-		deny := map[string]any{"permissions": map[string]any{}, "scope": "turn"}
-		if p.visitor {
-			return deny, nil
-		}
-		if _, main := n.writeBoundaryMain(p.id); (main || !p.writeLaunchPolicy.IsZero()) && n.codexBoundaryApplies(ctx, p.writeLaunchPolicy) {
-			return deny, nil
-		}
-		var granted map[string]any
-		_ = json.Unmarshal(r.Permissions, &granted)
-		for k, v := range granted {
-			if v == nil {
-				delete(granted, k)
-			}
-		}
-		if granted == nil {
-			granted = map[string]any{}
-		}
-		if mode != proto.ModeBypass {
-			ix.ToolName = "权限"
-			ix.ToolInput = r.Permissions
-			b, _ := json.Marshal(granted)
-			ix.Kind, ix.Summary = proto.IxPermission, withReason("Codex 要更多权限："+string(b), r.Reason)
-			ix.AlwaysKeys = []string{"codex-permissions:" + string(b)}
-			res, ok, err := n.ask(ctx, ix)
-			if err != nil || !ok || res.Allow == nil || !*res.Allow {
-				return deny, nil
-			}
-			// The hub remembers Always; a runtime session grant would bypass a later revocation.
-		}
-		return map[string]any{"permissions": granted, "scope": "turn"}, nil
-
-	case "item/tool/requestUserInput":
-		ix.Kind, ix.ToolName, ix.CanCancel = proto.IxQuestion, "request_user_input", true
-		for _, q := range r.Questions {
-			qq := proto.Question{Question: q.Question, Header: q.Header}
-			for _, o := range q.Options {
-				qq.Options = append(qq.Options, proto.QuestionOption{Label: o.Label, Description: o.Description})
-			}
-			ix.Questions = append(ix.Questions, qq)
-		}
-		answers := map[string]any{}
-		res, ok, err := n.ask(ctx, ix)
-		if err == nil && ok && !res.Cancel {
-			for _, q := range r.Questions {
-				if a, ok := res.Answers[q.Question]; ok {
-					answers[q.ID] = map[string]any{"answers": []string{a}}
-				}
-			}
-		}
-		return map[string]any{"answers": answers}, nil
-	}
-	return nil, fmt.Errorf("persona does not handle %s", method)
+	return result, nil
 }
 
 // askPhone asks about a command / file change and maps the answer to Codex's decision names.
 func (c *codexConn) askPhone(ctx context.Context, ix proto.Interaction, accept, always, decline string) map[string]any {
-	res, ok, err := c.askResumable(ctx, ix)
-	if err != nil || !ok || res.Allow == nil {
-		return map[string]any{"decision": "cancel"}
-	}
-	if !*res.Allow {
-		if res.Message != "" {
-			c.tellModel(res.Message)
-		}
-		return map[string]any{"decision": decline}
-	}
-	if res.Always {
-		return map[string]any{"decision": always}
-	}
-	return map[string]any{"decision": accept}
+	decision := nodeassistant.W123CodexAskPhoneDecision(ctx, w123CodexApproveDeps{c: c}, ix, accept, always, decline)
+	return map[string]any{"decision": decision}
 }
 
 // tellModel passes why something was refused (the user's words on the phone, the gate's reason) into the running
@@ -304,13 +117,6 @@ func (c *codexConn) tellModel(reason string) {
 	}()
 }
 
-func withReason(s, reason string) string {
-	if reason = strings.TrimSpace(reason); reason != "" && s != "" {
-		return s + "\n\n" + reason
-	}
-	return firstNonEmpty(s, reason)
-}
-
 func unwrapShell(cmd string) string { return nodekit.UnwrapShell(cmd) }
 
 func codexInteractionID(session, method, item, approval, server string) string {
@@ -327,3 +133,105 @@ func (n *Node) assistantTitle(id, cwd string) string {
 	}
 	return filepath.Base(cwd)
 }
+
+type w123CodexApproveDeps struct{ c *codexConn }
+
+func (d w123CodexApproveDeps) node() *Node { return d.c.p.ownerOr(d.c.n) }
+
+func (d w123CodexApproveDeps) SessionID() string { return d.c.p.id }
+func (d w123CodexApproveDeps) ProcCwd() string   { return d.c.p.cwd }
+func (d w123CodexApproveDeps) Visitor() bool     { return d.c.p.visitor }
+
+func (d w123CodexApproveDeps) InboxOrigin() bool {
+	return d.c.p.origin == originInbox || d.node().assistantOrigin(d.c.p.id) == originInbox
+}
+
+func (d w123CodexApproveDeps) WriteBoundaryPolicy() proto.AssistantWriteBoundary {
+	return d.c.p.writeLaunchPolicy
+}
+
+func (d w123CodexApproveDeps) ModelRouter() bool { return d.c.p.model.IsRouter() }
+
+func (d w123CodexApproveDeps) Mode() string {
+	mode, _ := d.node().modesOf(d.c.p.id)
+	return mode
+}
+
+func (d w123CodexApproveDeps) Title(cwd string) string {
+	return d.node().assistantTitle(d.c.p.id, cwd)
+}
+
+func (d w123CodexApproveDeps) BoundaryApplies(ctx context.Context, policy proto.AssistantWriteBoundary) bool {
+	return d.node().codexBoundaryApplies(ctx, policy)
+}
+
+func (d w123CodexApproveDeps) WriteBoundaryMain() bool {
+	_, main := d.node().writeBoundaryMain(d.c.p.id)
+	return main
+}
+
+func (d w123CodexApproveDeps) VouchWriteBoundary(ctx context.Context) context.Context {
+	return withWriteBoundaryVouched(ctx)
+}
+
+func (d w123CodexApproveDeps) HasBoundaryApprovals() bool {
+	return d.c.hasBoundaryApprovals()
+}
+
+func (d w123CodexApproveDeps) TakeCommandBoundary(ctx context.Context, itemID, turnID, cwd, command string) bool {
+	policy, generation, known := d.node().currentWritePolicy(ctx)
+	if !known {
+		return false
+	}
+	return d.c.takeBoundaryApproval(itemID, turnID, cwd, unwrapShell(command), nil, policy, generation)
+}
+
+func (d w123CodexApproveDeps) TakeFileBoundary(ctx context.Context, itemID, turnID, cwd string, paths []string) bool {
+	policy, generation, known := d.node().currentWritePolicy(ctx)
+	if !known {
+		return false
+	}
+	return d.c.takeBoundaryApproval(itemID, turnID, cwd, "", paths, policy, generation)
+}
+
+func (d w123CodexApproveDeps) ResolveFileBoundary(ctx context.Context, cwd string, ix proto.Interaction, targets []string) (bool, bool, string, bool) {
+	n := d.node()
+	boundary := n.fileBoundaryDecision(ctx, d.c.p.id, cwd, ix.ToolName, ix.ToolInput, targets)
+	res, handled, _ := n.resolveWriteBoundary(ctx, ix, boundary)
+	allow := res.Allow != nil && *res.Allow
+	return handled, allow, res.Message, boundary.Action() == writeboundary.Allow
+}
+
+func (d w123CodexApproveDeps) LarkCheck(ctx context.Context, sessionID, cwd, command string, ix proto.Interaction) (string, string, error) {
+	return d.node().larkCheck(ctx, sessionID, cwd, command, ix)
+}
+
+func (d w123CodexApproveDeps) TellModel(reason string) { d.c.tellModel(reason) }
+
+func (d w123CodexApproveDeps) Ask(ctx context.Context, ix proto.Interaction) (proto.Resolution, bool, error) {
+	return d.node().ask(ctx, ix)
+}
+
+func (d w123CodexApproveDeps) AskResumable(ctx context.Context, ix proto.Interaction) (proto.Resolution, bool, error) {
+	return d.c.askResumable(ctx, ix)
+}
+
+func (d w123CodexApproveDeps) Files(itemID string) []string {
+	d.c.mu.Lock()
+	defer d.c.mu.Unlock()
+	return append([]string{}, d.c.files[itemID]...)
+}
+
+func (d w123CodexApproveDeps) ReadOnlyMemory(command, cwd string) bool {
+	return readsOnlyMemory(command, cwd, d.c.memDir)
+}
+
+func (d w123CodexApproveDeps) AllUnderMemory(paths []string, cwd string) bool {
+	return allUnder(paths, cwd, d.c.memDir)
+}
+
+func (d w123CodexApproveDeps) TouchSharedMemory(paths []string, grantRoot, cwd string) bool {
+	return d.node().codexPathsTouchSharedMemory(paths, grantRoot, cwd, d.c.p.cwd)
+}
+
+func (d w123CodexApproveDeps) MemoryWriteRefusal() string { return inboxMemoryWriteRefusal }

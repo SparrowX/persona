@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -66,6 +67,7 @@ type collabHost struct {
 	engine     collabport.Engine
 	adapter    collabport.MessagingAdapter
 	handler    http.Handler
+	stopping   atomic.Bool // the manager is going: no turn sends or listens any more
 	// executor hands issued turns to the members (collab_executor.go).
 	executor collabport.Executor
 	// transport, when set, reaches the members instead of the real transports (the tests).
@@ -215,6 +217,7 @@ func (h *Manager) collabStarted(eng collabport.Engine, factory collabport.Engine
 
 // stopCollab cancels the turns in flight (the manager stopping, a test ending).
 func (h *Manager) stopCollab() {
+	h.collab.stopping.Store(true)
 	h.collab.mu.Lock()
 	x := h.collab.executor
 	h.collab.mu.Unlock()
@@ -330,6 +333,9 @@ func (h *Manager) collabRoutes(api *http.ServeMux) {
 	api.HandleFunc("POST /api/v1/collab/groups/{id}/runs/{run}/pause", h.collabAPI(h.collabRunControl("pause")))
 	api.HandleFunc("POST /api/v1/collab/groups/{id}/runs/{run}/stop", h.collabAPI(h.collabRunControl("stop")))
 	api.HandleFunc("POST /api/v1/collab/groups/{id}/runs/{run}/summary", h.collabAPI(h.requestCollabSummary))
+	api.HandleFunc("POST /api/v1/collab/groups/{id}/runs/{run}/advice", h.collabAPI(h.requestCollabAdvice))
+	api.HandleFunc("POST /api/v1/collab/groups/{id}/runs/{run}/next-round", h.collabAPI(h.startCollabNextRound))
+	api.HandleFunc("PUT /api/v1/collab/groups/{id}/runs/{run}/links", h.collabAPI(h.linkCollabResolution))
 	api.HandleFunc("POST /api/v1/collab/groups/{id}/messages/{msg}/relay", h.collabAPI(h.postCollabRelay))
 	api.HandleFunc("POST /api/v1/collab/groups/{id}/roundtable", h.collabAPI(h.startCollabRoundtable))
 	api.HandleFunc("POST /api/v1/collab/groups/{id}/messages/{msg}/annotations", h.collabAPI(h.annotateCollabMessage))
@@ -486,6 +492,8 @@ type collabGroupDetail struct {
 	Runs      []collabwire.GroupRun     `json:"runs"`
 	Messages  []collabwire.GroupMessage `json:"messages"`
 	Budget    collabwire.BudgetView     `json:"budget"`
+	// NextRound is there while a roundtable waits for the owner.
+	NextRound *collabwire.NextRoundOffer `json:"next_round,omitempty"`
 }
 
 func decodeCollabBody(w http.ResponseWriter, r *http.Request, out any) bool {
@@ -625,6 +633,9 @@ func collabDetail(ctx context.Context, eng collabport.Engine, id collabwire.Grou
 			if runs[i].ID == g.ActiveRunID {
 				r := runs[i]
 				out.ActiveRun = &r
+				if out.NextRound, err = eng.NextRoundOffer(ctx, r); err != nil {
+					return collabGroupDetail{}, err
+				}
 			}
 		}
 	}
@@ -750,6 +761,32 @@ func (h *Manager) startCollabRoundtable(w http.ResponseWriter, r *http.Request, 
 // requestCollabSummary schedules the same private chair approval as a paired owner request.
 // The 202 only acknowledges the request. The run carries its eventual answer or failure.
 func (h *Manager) requestCollabSummary(w http.ResponseWriter, r *http.Request, eng collabport.Engine) {
+	h.askCollabChair(w, r, eng, collabport.Executor.Summarize)
+}
+
+// requestCollabAdvice asks the chair, by the same approval, whether another round is worth it.
+func (h *Manager) requestCollabAdvice(w http.ResponseWriter, r *http.Request, eng collabport.Engine) {
+	h.askCollabChair(w, r, eng, collabport.Executor.Advise)
+}
+
+// startCollabNextRound opens another round: the owner's decision, whatever the chair suggested.
+func (h *Manager) startCollabNextRound(w http.ResponseWriter, r *http.Request, eng collabport.Engine) {
+	var in struct {
+		Order []collabwire.ParticipantID `json:"order"`
+	}
+	if !decodeCollabBody(w, r, &in) {
+		return
+	}
+	run, err := eng.NextRound(r.Context(), collabwire.GroupID(r.PathValue("id")), collabwire.GroupRunID(r.PathValue("run")), collabOwnerID, in.Order)
+	if err != nil {
+		h.writeCollabErr(w, err)
+		return
+	}
+	writeJSON(w, collabwire.RoundtableResult{Run: run})
+}
+
+func (h *Manager) askCollabChair(w http.ResponseWriter, r *http.Request, eng collabport.Engine,
+	ask func(collabport.Executor, collabwire.GroupID, collabwire.GroupRunID, string, func(error))) {
 	if !decodeCollabBody(w, r, &struct{}{}) {
 		return
 	}
@@ -770,7 +807,7 @@ func (h *Manager) requestCollabSummary(w http.ResponseWriter, r *http.Request, e
 		h.writeCollabErr(w, errCollabUnavailable)
 		return
 	}
-	x.Summarize(groupID, runID, i18n.T(h.requestLang(r), "hub-collab.lark_language_name"), nil)
+	ask(x, groupID, runID, i18n.T(h.requestLang(r), "hub-collab.lark_language_name"), nil)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(struct {

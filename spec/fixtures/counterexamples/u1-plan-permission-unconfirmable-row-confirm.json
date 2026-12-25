@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "fixture_id": "u1-plan-permission-unconfirmable-row-confirm",
+  "domain": "plan-permissions",
+  "invariant": "U1",
+  "source_layer": "web",
+  "seed": 20261230,
+  "original_length": 22,
+  "description": "The owner confirms an unverified plan row; the fresh preview says the computer is offline and the row is no longer owner-confirmable before the start request arrives.",
+  "minimized_steps": [
+    {
+      "kind": "preview",
+      "rows": [
+        {
+          "requested": "acceptEdits",
+          "effective": "",
+          "source": "launcher",
+          "reason": "unverified",
+          "unverified_cause": "agent_unknown",
+          "owner_confirmable": true,
+          "revision": "rev-1",
+          "allowed_modes": [],
+          "machine": "linux",
+          "workspace": "/project/b",
+          "launcher": "cc-wrap",
+          "host": "herdr",
+          "agent": "claude"
+        }
+      ],
+      "ready_count": 0,
+      "blocked_count": 1
+    },
+    {
+      "kind": "confirm",
+      "index": 0
+    },
+    {
+      "kind": "server_refresh",
+      "rows": [
+        {
+          "requested": "acceptEdits",
+          "effective": "",
+          "source": "launcher",
+          "reason": "unverified",
+          "unverified_cause": "computer_offline",
+          "owner_confirmable": false,
+          "revision": "rev-1",
+          "allowed_modes": [],
+          "machine": "linux",
+          "workspace": "/project/b",
+          "launcher": "cc-wrap",
+          "host": "herdr",
+          "agent": "claude"
+        }
+      ],
+      "ready_count": 0,
+      "blocked_count": 1
+    },
+    {
+      "kind": "start"
+    }
+  ],
+  "expected": {
+    "outcome": "refused",
+    "mutation": "retain_confirmation_across_refresh",
+    "violation": "U1: a confirmation of a row that is no longer owner-confirmable must never be applied"
+  }
+}

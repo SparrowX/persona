@@ -5,23 +5,24 @@ package approvaldurable
 import "github.com/nwverse/persona/server/internal/proto"
 
 // TurnStarted associates the new turn with questions accepted before it
-// started. The original approval turn does not count. Verbatim move of the root
-// clarificationTurnStarted behind the TurnCardsLocked enumeration seam.
+// started. The original approval turn does not count.
 func (f ClarifyFlow) TurnStarted(p ClarifyPort, machine, session string) {
-	p.TurnCardsLocked(machine, session, func(card ClarifyCard) {
-		a := card.Prepared()
-		if a == nil || a.Terminal {
-			return
-		}
-		if a.Attempt != nil && a.Attempt.Sending && a.AnsweredSeq == a.AcceptedSeq {
-			a.Attempt.TurnStarted = true
-			a.Attempt.TurnEnded = false
-		}
-		if !a.Clarified || a.AcceptedSeq == a.AnsweredSeq {
-			return
-		}
-		a.TurnActive = true
-		a.TurnSeq = a.AcceptedSeq
+	p.WithFleet(func(tx FleetTx) {
+		tx.TurnCards(machine, session, func(card ClarifyCard) {
+			a := card.Prepared()
+			if a == nil || a.Terminal {
+				return
+			}
+			if a.Attempt != nil && a.Attempt.Sending && a.AnsweredSeq == a.AcceptedSeq {
+				a.Attempt.TurnStarted = true
+				a.Attempt.TurnEnded = false
+			}
+			if !a.Clarified || a.AcceptedSeq == a.AnsweredSeq {
+				return
+			}
+			a.TurnActive = true
+			a.TurnSeq = a.AcceptedSeq
+		})
 	})
 }
 
@@ -29,22 +30,24 @@ func (f ClarifyFlow) TurnStarted(p ClarifyPort, machine, session string) {
 // interactions whose deadline changed so the root can push them.
 func (f ClarifyFlow) TurnEndedSync(p ClarifyPort, machine, session string) []proto.Interaction {
 	var tells []proto.Interaction
-	p.TurnCardsLocked(machine, session, func(card ClarifyCard) {
-		a := card.Prepared()
-		if a == nil || a.Terminal {
-			return
-		}
-		if a.Attempt != nil && a.Attempt.Sending && a.Attempt.TurnStarted {
-			a.Attempt.TurnEnded = true
-		}
-		if !a.Clarified || !a.TurnActive {
-			return
-		}
-		a.TurnActive = false
-		a.AnsweredSeq = max(a.AnsweredSeq, a.TurnSeq)
-		if ix, ok := p.ResumePreparedLocked(card); ok {
-			tells = append(tells, ix)
-		}
+	p.WithFleet(func(tx FleetTx) {
+		tx.TurnCards(machine, session, func(card ClarifyCard) {
+			a := card.Prepared()
+			if a == nil || a.Terminal {
+				return
+			}
+			if a.Attempt != nil && a.Attempt.Sending && a.Attempt.TurnStarted {
+				a.Attempt.TurnEnded = true
+			}
+			if !a.Clarified || !a.TurnActive {
+				return
+			}
+			a.TurnActive = false
+			a.AnsweredSeq = max(a.AnsweredSeq, a.TurnSeq)
+			if ix, ok := f.resume(p, tx, card); ok {
+				tells = append(tells, ix)
+			}
+		})
 	})
 	return tells
 }

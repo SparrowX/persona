@@ -80,9 +80,9 @@ func (c *Component) RollbackTask(ctx context.Context, action, taskID string, bef
 	}
 	tasks := slices.Clone(sc.Tasks)
 	switch action {
-	case recurringConsentCreate:
+	case scheduleActionCreate:
 		tasks = slices.Delete(tasks, i, i+1)
-	case recurringConsentEdit, recurringConsentPromote:
+	case scheduleActionEdit, scheduleActionPromote:
 		var prev Task
 		if len(beforeRaw) == 0 || json.Unmarshal(beforeRaw, &prev) != nil {
 			sc.Mu.Unlock()

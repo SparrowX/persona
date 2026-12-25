@@ -82,7 +82,8 @@ func parseProbe(out string) (Probe, bool) {
 }
 
 // readProbeFile reads the file a probe reported instead of running, with args in place of the script's own; when the
-// launcher's function forwarded to it, with what the function passed, the script's values over its environment.
+// launcher's function forwarded to it, with what the function passed, the script's values over what the script leaves of
+// the function's environment.
 func readProbeFile(p Probe, home string, args []string) (Probe, error) {
 	if p.called != nil {
 		args = p.called.Args
@@ -91,11 +92,8 @@ func readProbeFile(p Probe, home string, args []string) (Probe, error) {
 	if err != nil || p.called == nil {
 		return sp, err
 	}
-	sp.Env, sp.Unset = nodekit.LauncherProbeOver(p.called.Env, sp.Env, p.called.Unset)
-	sp.Shell = p.Shell
-	if _, ok := sp.Env["HOME"]; ok {
-		sp.envUnknown = true
-	}
+	over, unset, unsure := nodekit.LauncherProbeOver(p.called.Env, sp.Env, p.Shell, p.called.Unset, scriptHead, p.File, sp.helperPath)
+	sp.Env, sp.Unset, sp.Shell, sp.envUnknown = over, unset, p.Shell, sp.envUnknown || unsure
 	return sp, nil
 }
 
@@ -202,6 +200,7 @@ func (n *Node) launcherProbe(ctx context.Context, name string, args ...string) (
 	if n.isAgyRemoteCLI(name, true) { // reads the list first on a cold node: a probe's answer is kept for minutes
 		name = agyAgent // the built-in remote row is agy itself, no command a probe could find (agyPaneLauncherQ)
 	}
+	listed := n.managedKnown() // before the probe: a list that arrives during it does not explain what the probe missed
 	if path := n.scriptLauncher(ctx, name); path != "" {
 		// A wrapper script on PATH is read, not run: the stubs below would not reach into it (pathlaunchers.go).
 		p, err := scriptProbeIn(path, n.home, args)
@@ -225,6 +224,9 @@ func (n *Node) launcherProbe(ctx context.Context, name string, args ...string) (
 			return p, err
 		}
 		return withSettingsEnv(sp, n.home), nil
+	}
+	if !ok && !listed {
+		return Probe{}, nodekit.NotReady(errProbeUnseen) // it may be a launcher added in Persona, not one of the shell's
 	}
 	if !ok {
 		return Probe{}, errProbeUnseen
@@ -279,21 +281,7 @@ func settingsArg(args []string) string {
 	return arg
 }
 
-// settingsArgIndex gives the last settings value and the argument holding it, before any prompt separator.
-func settingsArgIndex(args []string) (string, int) {
-	s, index := "", -1
-	for i, a := range args {
-		if a == "--" {
-			break
-		}
-		if a == "--settings" && i+1 < len(args) {
-			s, index = args[i+1], i+1
-		} else if v, ok := strings.CutPrefix(a, "--settings="); ok {
-			s, index = v, i
-		}
-	}
-	return s, index
-}
+func settingsArgIndex(args []string) (string, int) { return nodekit.SettingsArgIndex(args) }
 
 // --- what the probe means ---
 

@@ -7,37 +7,25 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexlivetools"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usageledger"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sysmon"
 )
 
-// The token-usage ledger state machine (meter aggregation, fork dedupe,
-// backfill scanning) lives in node/agentexec/usageledger. These aliases keep the
-// node root's call sites and white-box tests on the historical names; the
-// *Node lifecycle and peer reporting stay here.
-
+// Keep aliases for node callers outside the usage ledger.
 const (
 	usageWindow  = usageledger.Window
-	usageEvery   = usageledger.Every
-	usageMaxRead = usageledger.MaxRead
 	usageMaxLine = usageledger.MaxLine
 )
 
-// usageOpen is the replaceable opener seam tests wrap to count opens.
-var usageOpen = os.Open
-
-type (
-	usageKey   = usageledger.Key
-	usageFile  = usageledger.File
-	usagePath  = usageledger.Path
-	usageMeter = usageledger.Meter
-)
+type usageMeter = usageledger.Meter
 
 func newUsageMeter() *usageMeter { return usageledger.NewLiveMeter() }
 
 // usageReportMap renders the typed leaf report as the historical "usage"
 // notification map. It keeps white-box tests and the wire payload identical.
-func usageReportMap(m *usageMeter, now time.Time) (map[string]any, bool) {
+func usageReportMap(m *usageledger.Meter, now time.Time) (map[string]any, bool) {
 	rep, ok := m.Report(now)
 	if !ok {
 		return nil, false
@@ -53,26 +41,24 @@ func usageReportMap(m *usageMeter, now time.Time) (map[string]any, bool) {
 	return params, true
 }
 
-func eachLine(r io.Reader, fn func([]byte)) int64 { return usageledger.EachLine(r, fn) }
-
-func firstTime(b []byte) time.Time { return usageledger.FirstTime(b) }
-
-func loadAverage() float64 { return usageledger.LoadAverage() }
+func eachLine(r io.Reader, fn func([]byte)) int64 {
+	return codexlivetools.ScanLines(r, func(line []byte, _, _ int64) bool { fn(line); return true })
+}
 
 // usageFiles lists the files that may hold usage of the window, every adapter's.
-func (n *Node) usageFiles(cutoff time.Time) []usagePath {
-	var out []usagePath
+func (n *Node) usageFiles(cutoff time.Time) []usageledger.Path {
+	var out []usageledger.Path
 	for _, ad := range n.usageAdapters() {
 		for _, p := range ad.Paths(cutoff) {
 			if st, err := os.Stat(p); err == nil && st.ModTime().After(cutoff) && n.scopedTranscriptAllows(p) {
-				out = append(out, usagePath{Path: p, Stat: st, Source: ad})
+				out = append(out, usageledger.Path{Path: p, Stat: st, Source: ad})
 			}
 		}
 	}
 	return out
 }
 
-// meterUsage scans every usageEvery and reports what changed.
+// meterUsage scans every usageledger.Every and reports what changed.
 func (n *Node) meterUsage(ctx context.Context, stateLoaded <-chan struct{}) {
 	select {
 	case <-ctx.Done():
@@ -82,13 +68,13 @@ func (n *Node) meterUsage(ctx context.Context, stateLoaded <-chan struct{}) {
 	if ctx.Err() != nil {
 		return
 	}
-	m := newUsageMeter()
+	m := usageledger.NewLiveMeter()
 	m.LauncherOf = func(session string) string {
 		st, _ := n.state.get(session)
 		return st.Launcher
 	}
 	if keeps, temps, sessions := n.usageKeepsDirs(ctx); keeps {
-		dirs := newUsageDirs(n.home)
+		dirs := usageledger.NewDirBook(n.home)
 		dirs.Temps, dirs.Sessions = temps, sessions
 		m.Sessions = sessions
 		if sessions && n.codices != nil {
@@ -100,12 +86,13 @@ func (n *Node) meterUsage(ctx context.Context, stateLoaded <-chan struct{}) {
 		n.meterDirs(m, dirs)
 	}
 	queries := n.usageQueries()
+	qenv := opencodeNodeEnv{n: n}
 	t := time.NewTicker(usageledger.LiveEvery)
 	defer t.Stop()
 	var lastUsage time.Time
 	for {
 		now := time.Now()
-		cutoff := now.Add(-usageWindow)
+		cutoff := now.Add(-usageledger.Window)
 		for _, f := range n.usageFiles(cutoff) {
 			if ctx.Err() != nil {
 				return
@@ -113,17 +100,17 @@ func (n *Node) meterUsage(ctx context.Context, stateLoaded <-chan struct{}) {
 			m.Scan(f, cutoff)
 		}
 		for _, q := range queries {
-			for _, r := range q.poll(ctx, n, cutoff) {
-				m.Add(&usageFile{Dir: m.DirOfRecord(ledgerQueryAdapter{q: q, n: n}, r.Session)}, r, cutoff)
+			for _, r := range q.Poll(ctx, qenv, cutoff) {
+				m.Add(&usageledger.File{Dir: m.DirOfRecord(q, r.Session)}, r, cutoff)
 			}
 		}
 		m.Prune(cutoff)
 		n.flushRuntimeUsage()
 		if n.peer != nil {
-			if now.Sub(lastUsage) >= usageEvery { // the minute-bucket report keeps its 10s cadence
+			if now.Sub(lastUsage) >= usageledger.Every { // the minute-bucket report keeps its 10s cadence
 				lastUsage = now
 				if params, ok := usageReportMap(m, now); ok {
-					params["load"], params["cpus"] = loadAverage(), runtime.NumCPU()
+					params["load"], params["cpus"] = sysmon.LoadAverage(), runtime.NumCPU()
 					_ = n.peer.Notify("usage", params)
 				}
 			}

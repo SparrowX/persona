@@ -17,6 +17,7 @@ func DeploymentText(l Lang, text string) string { return deploymentText(l, text,
 
 type deploymentTemplate struct {
 	key     string
+	lang    Lang // whose catalog it is from
 	pattern *templatePattern
 	names   []string
 	fixed   int
@@ -119,13 +120,13 @@ func makeCatalogTemplates(eligible func(string) bool) []deploymentTemplate {
 	for _, l := range Langs {
 		for key, text := range readCatalog(l) {
 			if eligible(key) {
-				out = append(out, catalogTemplate(key, text))
+				out = append(out, catalogTemplate(l, key, text))
 			}
 		}
 		for key, texts := range retired(l) {
 			if eligible(key) {
 				for _, text := range texts {
-					out = append(out, catalogTemplate(key, text))
+					out = append(out, catalogTemplate(l, key, text))
 				}
 			}
 		}
@@ -144,7 +145,7 @@ func makeCatalogTemplates(eligible func(string) bool) []deploymentTemplate {
 }
 
 // catalogTemplate is text's template under key, its plural forms under the base key.
-func catalogTemplate(key, text string) deploymentTemplate {
+func catalogTemplate(l Lang, key, text string) deploymentTemplate {
 	base := key
 	for _, suffix := range []string{"_zero", "_one", "_two", "_few", "_many", "_other"} {
 		if strings.HasSuffix(key, suffix) {
@@ -175,7 +176,7 @@ func catalogTemplate(key, text string) deploymentTemplate {
 	fixed += len(text[at:])
 	pattern.WriteString("$")
 	literals = append(literals, text[at:])
-	return deploymentTemplate{base, &templatePattern{src: pattern.String()}, names, fixed, literals}
+	return deploymentTemplate{base, l, &templatePattern{src: pattern.String()}, names, fixed, literals}
 }
 
 func deploymentText(l Lang, text string, depth int) string {

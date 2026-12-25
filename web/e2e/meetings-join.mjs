@@ -127,6 +127,7 @@ await moment("e-joining", "join=joined&delay=20", { act: liveJoin("joining") });
 await moment("e-waiting", "join=waiting", { act: liveJoin("waiting") });
 await moment("e-in-meeting", "join=joined", { act: liveJoin("joined") });
 await moment("f-failed", "join=failed&reason=agents_not_allowed", { act: liveJoin("failed") });
+await moment("f-failed-ai-summary", "join=failed&reason=ai_summary_off", { act: liveJoin("failed") });
 await moment("f-failed-passcode", "join=passcode", { act: liveJoin("failed") });
 await moment("g-needs-grant", "calendar=needs_grant&grant_after=600");
 await moment("g-grant-pending", "calendar=grant_pending&grant_after=600", {

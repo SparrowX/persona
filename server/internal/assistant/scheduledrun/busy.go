@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/runtimebusy"
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -67,7 +68,7 @@ func IsBusyRefusal(err error) bool {
 	if err == nil {
 		return false
 	}
-	if strings.Contains(err.Error(), legacyRunnerBusyText) {
+	if strings.Contains(err.Error(), legacyRunnerBusyText) || errors.Is(err, safetyrefusal.ErrWaits) {
 		return true
 	}
 	err = callerror.WithStartupDelivery(err)

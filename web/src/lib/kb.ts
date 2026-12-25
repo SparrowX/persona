@@ -5,6 +5,7 @@
 import type { TopicPoint } from "./kb-points";
 import { formatDate, t } from "../i18n";
 import { contextBody } from "./context-body";
+import { characters } from "./first-character";
 import type { Session } from "./types";
 
 export const KB_KINDS = ["projects", "topics", "chats", "people", "docs", "meetings", "events", "recordings"] as const;
@@ -726,7 +727,7 @@ const SKIP_INITIAL = new Set([..."#@（(【[「『《〈\"'“‘"]); // i18n-ig
 
 /** A person's or chat's tile: the first character that says something, uppercased. */
 export function initial(name: string): string {
-  for (const c of Array.from(name)) {
+  for (const c of characters(name)) {
     if (/\s/.test(c) || SKIP_INITIAL.has(c)) continue;
     return c.toUpperCase();
   }

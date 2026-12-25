@@ -7,8 +7,8 @@ import "strings"
 // iPhone clients differed (#24221). A question offers Skip when it can be taken back (a tool loop's check among them,
 // which offers nothing else), hand back unless no_hand_back or it is the assistant's own (ask_user), and an answer of
 // one's own; the other cards hand back unless no_hand_back (a command's input among them). A card its supervisor holds,
-// an independent review and a secret's run or hand-off answer only with their own choices; a kind the hub draws no
-// card for (a module's) has no card.
+// an independent review and a secret's run or hand-off answer only with their own choices, and one another app takes
+// the answer of (AnsweredElsewhere) has none; a kind the hub draws no card for (a module's) has no card.
 func (ix Interaction) card() *PendingCard {
 	c := &PendingCard{CardClass: ix.cardClass()}
 	question := ix.Kind == IxQuestion
@@ -16,7 +16,7 @@ func (ix Interaction) card() *PendingCard {
 	switch {
 	case c.CardClass == "":
 		return nil
-	case ix.Delegating && !question, question && ix.ToolName == "persona_session_review",
+	case ix.Delegating && !question, question && ix.ToolName == "persona_session_review", ix.AnsweredElsewhere(),
 		ix.Kind == IxPermission && (ix.ToolName == SecretRunTool || ix.ToolName == SecretHandoffTool):
 		return c
 	}

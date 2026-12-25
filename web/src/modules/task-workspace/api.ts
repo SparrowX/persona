@@ -1737,7 +1737,62 @@ export interface OkrMetricBoard {
   series: OkrSeriesState[];
 }
 
+export type OkrManualCollectionState =
+  | "accepted"
+  | "execution"
+  | "committed"
+  | "failed"
+  | "unknown";
+
+export interface OkrCollectionBinding {
+  state: "off" | "unbound" | "unavailable" | "bound";
+  next_run_at?: string;
+  last_attempt_at?: string;
+  last_measured_at?: string;
+  /** True only after the live, digest-approved collector allows manual runs. */
+  manual_allowed?: boolean;
+  manual_state?: "" | OkrManualCollectionState;
+  manual_request_id?: string;
+  manual_updated_at?: string;
+}
+
+export interface OkrCollectionRunResult {
+  request_id: string;
+  state: OkrManualCollectionState;
+  reason?: string;
+  /** Present only when the ledger batch committed a measurement. */
+  last_measured_at?: string;
+}
+
+export type OkrPresentationKind = "table" | "matrix_grid" | "chart";
+export type OkrPresentationStatus =
+  | "active"
+  | "unconfigured"
+  | "contract_changed"
+  | "coherence_conflict"
+  | "no_facts"
+  | "view_too_large";
+
+export interface OkrPresentationView {
+  status: OkrPresentationStatus;
+  reason?: string;
+  layout_revision?: number;
+  schema_version?: string;
+  contract_fingerprint?: string;
+  observation_id?: string;
+  fact_digest?: string;
+  measured_at?: string;
+  freshness_state?: OkrFreshnessState;
+  kind?: OkrPresentationKind;
+  page?: number;
+  page_size?: number;
+  total_rows?: number;
+  has_more?: boolean;
+  view?: unknown;
+}
+
 export interface OkrBoard {
+  collection_binding?: OkrCollectionBinding;
   direction_id: string;
   tenure_id: string;
   controls: OkrControls;
@@ -1745,6 +1800,7 @@ export interface OkrBoard {
   cycle?: OkrCycleSnapshot;
   metrics: OkrMetricBoard[];
   recent_changes?: OkrAttributionEntry[];
+  presentation?: OkrPresentationView;
 }
 
 export interface OkrEvidence {
@@ -1920,6 +1976,106 @@ export interface OkrDirectionQueryOptions extends WorkspaceRequestOptions {
   tenureId?: string;
 }
 
+export interface OkrBoardQueryOptions extends OkrDirectionQueryOptions {
+  /** Opt-in custom presentation projection (`presentation=view`); omitted on default board reads. */
+  presentation?: "view";
+  /** 1-indexed page number; only sent when `presentation === "view"`. */
+  page?: number;
+  /** Pinned observation identity echoed from page 1 to keep pagination within one snapshot. */
+  observationId?: string;
+}
+
+const OKR_PRESENTATION_STATUSES: ReadonlySet<string> = new Set<OkrPresentationStatus>([
+  "active",
+  "unconfigured",
+  "contract_changed",
+  "coherence_conflict",
+  "no_facts",
+  "view_too_large",
+]);
+
+const OKR_PRESENTATION_KINDS: ReadonlySet<string> = new Set<OkrPresentationKind>([
+  "table",
+  "matrix_grid",
+  "chart",
+]);
+
+const OKR_FRESHNESS_STATES: ReadonlySet<string> = new Set<OkrFreshnessState>([
+  "fresh",
+  "stale",
+  "missing",
+]);
+
+function nonNegInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : undefined;
+}
+
+function posInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 1
+    ? Math.floor(value)
+    : undefined;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+/** Decodes and normalizes the optional server-projected `presentation` payload from an OKR board response. */
+export function decodeOkrPresentation(raw: unknown): OkrPresentationView | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.status !== "string" || !OKR_PRESENTATION_STATUSES.has(obj.status)) {
+    return undefined;
+  }
+
+  let view: unknown = obj.view;
+  if (typeof view === "string") {
+    try {
+      view = JSON.parse(view);
+    } catch {
+      view = undefined;
+    }
+  }
+  if (view !== undefined && (typeof view !== "object" || view === null || Array.isArray(view))) {
+    view = undefined;
+  }
+
+  const out: OkrPresentationView = {
+    status: obj.status as OkrPresentationStatus,
+  };
+  const reason = nonEmptyString(obj.reason);
+  if (reason) out.reason = reason;
+  const layoutRevision = nonNegInt(obj.layout_revision);
+  if (layoutRevision !== undefined && layoutRevision > 0) out.layout_revision = layoutRevision;
+  const schemaVersion = nonEmptyString(obj.schema_version);
+  if (schemaVersion) out.schema_version = schemaVersion;
+  const contractFingerprint = nonEmptyString(obj.contract_fingerprint);
+  if (contractFingerprint) out.contract_fingerprint = contractFingerprint;
+  const observationId = nonEmptyString(obj.observation_id);
+  if (observationId) out.observation_id = observationId;
+  const factDigest = nonEmptyString(obj.fact_digest);
+  if (factDigest) out.fact_digest = factDigest;
+  const measuredAt = nonEmptyString(obj.measured_at);
+  if (measuredAt) out.measured_at = measuredAt;
+  if (typeof obj.freshness_state === "string" && OKR_FRESHNESS_STATES.has(obj.freshness_state)) {
+    out.freshness_state = obj.freshness_state as OkrFreshnessState;
+  }
+  if (typeof obj.kind === "string" && OKR_PRESENTATION_KINDS.has(obj.kind)) {
+    out.kind = obj.kind as OkrPresentationKind;
+  }
+  const page = posInt(obj.page);
+  if (page !== undefined) out.page = page;
+  const pageSize = posInt(obj.page_size);
+  if (pageSize !== undefined) out.page_size = pageSize;
+  const totalRows = nonNegInt(obj.total_rows);
+  if (totalRows !== undefined) out.total_rows = totalRows;
+  if (typeof obj.has_more === "boolean") out.has_more = obj.has_more;
+  if (view !== undefined) out.view = view;
+  return out;
+}
+
 export interface OkrHistoryQueryOptions extends OkrDirectionQueryOptions {
   cycleId?: string;
   seriesId?: string;
@@ -1943,15 +2099,24 @@ function okrQueryParams(params: Record<string, string | number | undefined>): Re
 
 export async function fetchDirectionOkrBoard(
   directionId: string,
-  opts: OkrDirectionQueryOptions = {},
+  opts: OkrBoardQueryOptions = {},
 ): Promise<OkrBoard> {
+  const optInPresentation = opts.presentation === "view";
+  const page = optInPresentation ? posInt(opts.page) : undefined;
+  const observationId = optInPresentation ? opts.observationId?.trim() || undefined : undefined;
   const res = await api<Partial<OkrBoard>>(`${PREFIX}/okr/directions/${enc(directionId)}`, {
-    query: okrQueryParams({ tenure_id: opts.tenureId }),
+    query: okrQueryParams({
+      tenure_id: opts.tenureId,
+      presentation: optInPresentation ? "view" : undefined,
+      page,
+      observation_id: observationId,
+    }),
     headers: managerHeaders(opts.manager),
     signal: opts.signal,
     dedupe: false,
     isAuthContextCurrent: authFence(opts.owner),
   });
+  const presentation = decodeOkrPresentation(res.presentation);
   return {
     direction_id: res.direction_id || directionId,
     tenure_id: res.tenure_id || "",
@@ -1962,9 +2127,11 @@ export async function fetchDirectionOkrBoard(
       alerts_subscribed: false,
     },
     controls_revision: typeof res.controls_revision === "number" ? res.controls_revision : 0,
+    collection_binding: res.collection_binding,
     cycle: res.cycle,
     metrics: Array.isArray(res.metrics) ? res.metrics : [],
     recent_changes: Array.isArray(res.recent_changes) ? res.recent_changes : [],
+    ...(presentation ? { presentation } : {}),
   };
 }
 
@@ -1994,6 +2161,40 @@ export async function updateDirectionOkrControls(
     signal: opts.signal,
     isAuthContextCurrent: authFence(opts.owner),
   });
+}
+
+export async function authorizeDirectionOkrCollection(
+  directionId: string,
+  opts: OkrDirectionQueryOptions = {},
+): Promise<OkrCollectionBinding> {
+  return api<OkrCollectionBinding>(
+    `${PREFIX}/okr/directions/${enc(directionId)}/collection/authorize`,
+    {
+      method: "POST",
+      query: okrQueryParams({ tenure_id: opts.tenureId }),
+      headers: managerHeaders(opts.manager),
+      signal: opts.signal,
+      isAuthContextCurrent: authFence(opts.owner),
+    },
+  );
+}
+
+export async function runDirectionOkrCollection(
+  directionId: string,
+  requestId: string,
+  opts: OkrDirectionQueryOptions = {},
+): Promise<OkrCollectionRunResult> {
+  return api<OkrCollectionRunResult>(
+    `${PREFIX}/okr/directions/${enc(directionId)}/collection/run`,
+    {
+      method: "POST",
+      json: { request_id: requestId },
+      query: okrQueryParams({ tenure_id: opts.tenureId }),
+      headers: managerHeaders(opts.manager),
+      signal: opts.signal,
+      isAuthContextCurrent: authFence(opts.owner),
+    },
+  );
 }
 
 export async function recordDirectionOkrObservation(

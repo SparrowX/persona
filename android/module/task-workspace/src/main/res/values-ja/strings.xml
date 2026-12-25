@@ -166,4 +166,73 @@
     <string name="task_workspace_mergetrain_policy_auto_merge">自動マージ</string>
     <string name="task_workspace_mergetrain_approved">承認済み</string>
     <string name="task_workspace_mergetrain_conflicts">マージ競合</string>
+
+    <string name="task_workspace_okr_heading">方向 OKR</string>
+    <string name="task_workspace_okr_loading">OKR サマリーを読み込み中…</string>
+    <string name="task_workspace_okr_refresh">OKR を更新</string>
+    <string name="task_workspace_okr_load_error_title">方向 OKR を読み込めませんでした</string>
+    <string name="task_workspace_okr_offline_body">アシスタントはオフラインです。再接続してから再試行してください。</string>
+    <string name="task_workspace_okr_conflict_body">OKR の状態が他の場所で更新されました。更新して最新状態を読み込んでください。</string>
+    <string name="task_workspace_okr_refresh_failed">OKR を更新できませんでした。前回読み込んだサマリーを表示しています。</string>
+    <string name="task_workspace_okr_no_metrics">この方向にはまだ指標が設定されていません。</string>
+    <string name="task_workspace_okr_no_measurement">まだ計測データがありません。</string>
+    <string name="task_workspace_okr_last_measured">最終計測 %1$s</string>
+
+    <string name="task_workspace_okr_phase_planning">計画中</string>
+    <string name="task_workspace_okr_phase_tracking">追跡中</string>
+    <string name="task_workspace_okr_phase_review">振り返り</string>
+    <string name="task_workspace_okr_phase_closed">終了</string>
+    <string name="task_workspace_okr_status_draft">下書き</string>
+    <string name="task_workspace_okr_status_paused">一時停止</string>
+    <string name="task_workspace_okr_status_completed">完了</string>
+    <string name="task_workspace_okr_status_archived">アーカイブ済み</string>
+
+    <string name="task_workspace_okr_freshness_fresh">最新</string>
+    <string name="task_workspace_okr_freshness_stale">期限切れ</string>
+    <string name="task_workspace_okr_freshness_missing">データなし</string>
+    <string name="task_workspace_okr_collection_unauthorized">収集未承認</string>
+    <string name="task_workspace_okr_collection_offline">収集オフライン</string>
+    <string name="task_workspace_okr_collection_unconfigured">収集未設定</string>
+
+    <string name="task_workspace_okr_metric_current">現在値</string>
+    <string name="task_workspace_okr_metric_target">目標値</string>
+    <string name="task_workspace_okr_metric_baseline">基準値</string>
+    <string name="task_workspace_okr_metric_delta">純変化</string>
+    <string name="task_workspace_okr_metric_progress">進捗</string>
+    <string name="task_workspace_okr_target_achieved">達成</string>
+    <string name="task_workspace_okr_target_in_progress">進行中</string>
+    <string name="task_workspace_okr_target_incomparable">比較不可</string>
+    <string name="task_workspace_okr_target_no_baseline">基準なし</string>
+    <string name="task_workspace_okr_target_no_measurement">計測待ち</string>
+    <string name="task_workspace_okr_budget_within">予算内</string>
+    <string name="task_workspace_okr_budget_exceeded">予算超過</string>
+
+    <string name="task_workspace_okr_presentation_disclosure">カスタム詳細ビュー</string>
+    <string name="task_workspace_okr_presentation_state_expanded">展開中</string>
+    <string name="task_workspace_okr_presentation_state_collapsed">折りたたみ中</string>
+    <string name="task_workspace_okr_presentation_loading">カスタムビューを読み込み中…</string>
+    <string name="task_workspace_okr_presentation_load_error">カスタムビューを読み込めませんでした。</string>
+    <string name="task_workspace_okr_presentation_refresh">ビューを更新</string>
+    <string name="task_workspace_okr_presentation_reload_latest">最新スナップショットを読み込む</string>
+    <string name="task_workspace_okr_presentation_unconfigured">この方向にはカスタムビューが設定されていません。</string>
+    <string name="task_workspace_okr_presentation_no_facts">このスナップショットには構造化データがありません。</string>
+    <string name="task_workspace_okr_presentation_too_large_title">表示上限を超えています</string>
+    <string name="task_workspace_okr_presentation_too_large_desc">カスタムビューが大きすぎるため表示できません。上の数値サマリーを参照してください。</string>
+    <string name="task_workspace_okr_presentation_contract_changed_title">スキーマが変更されました</string>
+    <string name="task_workspace_okr_presentation_contract_changed_desc">指標スキーマが変更されたため、レイアウトの再公開が必要です。</string>
+    <string name="task_workspace_okr_presentation_snapshot_changed_title">スナップショットが更新されました</string>
+    <string name="task_workspace_okr_presentation_snapshot_changed_desc">新しい計測バッチが到着しました。ページ混在を防ぐため最新スナップショットを読み込んでください。</string>
+    <string name="task_workspace_okr_presentation_layout_changed_title">レイアウトが更新されました</string>
+    <string name="task_workspace_okr_presentation_layout_changed_desc">ビューレイアウトが変更されました。最新スナップショットを読み込んで続行してください。</string>
+    <string name="task_workspace_okr_presentation_degraded_text">この視覚ビューは現在の環境で表示できないため、テキスト要約を表示しています。</string>
+    <string name="task_workspace_okr_presentation_degraded_native">カスタムビューを表示できません。上の数値サマリーを参照してください。</string>
+    <string name="task_workspace_okr_presentation_kind_table">テーブル</string>
+    <string name="task_workspace_okr_presentation_kind_matrix">マトリクス</string>
+    <string name="task_workspace_okr_presentation_kind_chart">チャート</string>
+    <string name="task_workspace_okr_presentation_scope_complete">全 %1$d 行</string>
+    <string name="task_workspace_okr_presentation_scope_paged">%1$d–%2$d 行目 / 全 %3$d 行</string>
+    <string name="task_workspace_okr_presentation_layout_version">v%1$d</string>
+    <string name="task_workspace_okr_presentation_page_status">ページ %1$d / %2$d · 全 %3$d 行</string>
+    <string name="task_workspace_okr_presentation_prev_page">前へ</string>
+    <string name="task_workspace_okr_presentation_next_page">次へ</string>
 </resources>

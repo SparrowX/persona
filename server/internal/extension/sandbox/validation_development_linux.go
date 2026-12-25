@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/osproc/sandboxinit"
 	"golang.org/x/sys/unix"
 )
 
@@ -144,12 +145,12 @@ func runDevelopmentValidation(args []string) int {
 		}
 	}
 	if args[0] == "development-validator-exec-v1" {
-		return runDevelopmentExec(append([]string{"2", "--"}, args[1:]...), os.Stderr)
+		return sandboxinit.RunDevelopmentExec(append([]string{"2", "--"}, args[1:]...), os.Stderr)
 	}
 	if args[0] == developmentValidationSupervisor {
 		// Inside the same narrow namespace, supervise a separately reaped native
 		// child. No V8 heap claim: Go-native runtime controls apply in Run.
-		return runDevelopmentNativeChild(append([]string{"2", "128", "5000", "--", SelfPath, args[1], developmentValidationPolicy}, args[2:]...), SelfPath, os.Stderr, policy)
+		return sandboxinit.RunDevelopmentNativeChild(append([]string{"2", "128", "5000", "--", SelfPath, args[1], developmentValidationPolicy}, args[2:]...), SelfPath, os.Stderr, policy)
 	}
 	if len(args) < 4 || args[0] != developmentValidationPolicy {
 		return 2

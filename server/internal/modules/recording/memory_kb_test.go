@@ -305,6 +305,10 @@ func (e *memoryKB) PutMeta(r *rw.Recording) error {
 	return nil
 }
 
+func (e *memoryKB) PutMetaChange(r *rw.Recording, _ rw.Change) error {
+	return e.PutMeta(r)
+}
+
 func (e *memoryKB) CommitRecording(r *rw.Recording, segs []kbwire.RecordingSegment) error {
 	d := &e.s.data
 	d.files.Lock()

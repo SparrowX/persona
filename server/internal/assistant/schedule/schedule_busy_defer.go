@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -155,6 +156,16 @@ func (c *Component) runDueBusyHold(ctx context.Context, t *Task, now time.Time, 
 	return true
 }
 
+// refusalStops reports whether t's run waits because the conversation it goes on in had its latest turn refused. A task
+// that starts a new conversation for each run waits for none.
+func (c *Component) refusalStops(ctx context.Context, t Task) bool {
+	machine, sid := t.MachineID, t.SessionID
+	if !t.ContinuesSource() {
+		machine, sid = cmp.Or(t.RunMachineID, t.MachineID), t.RunSessionID
+	}
+	return sid != "" && !t.startsFresh() && c.host.RunWaits(ctx, machine, sid, true)
+}
+
 func (c *Component) addBusyHold(key [2]string, taskID string) {
 	c.busyMu.Lock()
 	defer c.busyMu.Unlock()
@@ -228,6 +239,12 @@ func (c *Component) unregisterBusyWaiter(key [2]string, w *busyWake) {
 			delete(c.busyWaiters, key)
 		}
 	}
+}
+
+// defers reports whether a send that failed with err is tried again later under its durable wait: the target was busy,
+// or the message has to wait outside a refused conversation (safetyrefusal), which holds for an automatic retry too.
+func (tr *scheduledDispatchTracker) defers(err error) bool {
+	return tr.busyDeferrable && scheduledrun.IsBusyRefusal(err) || tr.waitID != "" && errors.Is(err, safetyrefusal.ErrWaits)
 }
 
 // markBusy records a busy target and its confirmed unsent occurrence.

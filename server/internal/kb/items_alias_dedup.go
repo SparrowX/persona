@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,6 +26,12 @@ const itemAliasReconcileInterval = 6 * time.Hour
 
 const itemAliasLookupTTL = 5 * time.Minute
 
+const (
+	defaultItemAliasCacheBytes = int64(4 << 20)
+	itemAliasCacheEnvBytes     = "KB_ITEM_ALIAS_CACHE_BYTES"
+	itemAliasEntryFixedBytes   = int64(96)
+)
+
 // itemAliasIndex maps every name of a stored canonical item to its ID. An empty target means that name is
 // ambiguous (several canonical records); callers then do not suppress a legacy write. Snapshots are built outside
 // every index and store lock and published atomically: invalidation never waits for a scan and a scan never blocks
@@ -32,12 +39,68 @@ const itemAliasLookupTTL = 5 * time.Minute
 type itemAliasIndex struct {
 	generation [3]atomic.Uint64
 	snapshot   [3]atomic.Pointer[itemAliasSnapshot]
+	// mu serializes publication and invalidation so the three kinds share one byte budget. maxBytes is read under
+	// it and configured before use; zero uses defaultItemAliasCacheBytes.
+	mu       sync.Mutex
+	maxBytes int64
 }
 
 type itemAliasSnapshot struct {
 	at         time.Time
 	generation uint64
 	names      map[string]string
+	bytes      int64
+}
+
+func (a *itemAliasIndex) configureFromEnv() {
+	a.mu.Lock()
+	a.maxBytes = itemMetaEnvLimit(itemAliasCacheEnvBytes, defaultItemAliasCacheBytes)
+	a.mu.Unlock()
+}
+
+func itemAliasNamesBytes(names map[string]string) int64 {
+	n := int64(0)
+	for name, target := range names {
+		n += itemAliasEntryFixedBytes + int64(len(name)+len(target))
+	}
+	return n
+}
+
+// publish retains names only while all three kinds' snapshots fit their shared byte budget. An oversized or stale
+// result is still returned to the current caller but is not kept, so a large corpus cannot pin it in memory.
+func (a *itemAliasIndex) publish(kind int, generation uint64, names map[string]string) {
+	size := itemAliasNamesBytes(names)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.generation[kind].Load() != generation {
+		return
+	}
+	limit := a.maxBytes
+	if limit <= 0 {
+		limit = defaultItemAliasCacheBytes
+	}
+	now := time.Now()
+	var total int64
+	for i := range a.snapshot {
+		if i == kind {
+			continue
+		}
+		snap := a.snapshot[i].Load()
+		if snap == nil {
+			continue
+		}
+		if now.Sub(snap.at) >= itemAliasLookupTTL {
+			// Invalidation and publication share a.mu, so clearing under it cannot race a newer build's publish.
+			a.snapshot[i].Store(nil)
+			continue
+		}
+		total += snap.bytes
+	}
+	if total+size > limit {
+		a.snapshot[kind].Store(nil)
+		return
+	}
+	a.snapshot[kind].Store(&itemAliasSnapshot{at: time.Now(), generation: generation, names: names, bytes: size})
 }
 
 func itemAliasKindIndex(kind string) int {
@@ -58,8 +121,10 @@ func (s *Store) invalidateItemAliases(kind string) {
 		return
 	}
 	if i := itemAliasKindIndex(kind); i >= 0 {
+		s.itemAliases.mu.Lock()
 		s.itemAliases.generation[i].Add(1)
 		s.itemAliases.snapshot[i].Store(nil)
+		s.itemAliases.mu.Unlock()
 	}
 }
 
@@ -89,8 +154,7 @@ func (s *Store) canonicalAliasTargets(kind string) map[string]string {
 		}
 	}
 	if s.itemAliases.generation[i].Load() == generation {
-		// A canonical write invalidated this kind while the scan was running; do not publish its stale snapshot.
-		s.itemAliases.snapshot[i].Store(&itemAliasSnapshot{at: time.Now(), generation: generation, names: idx})
+		s.itemAliases.publish(i, generation, idx)
 	}
 	return idx
 }

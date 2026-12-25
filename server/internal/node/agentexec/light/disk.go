@@ -18,15 +18,15 @@ import (
 )
 
 const (
-	DiskEvery = 15 * time.Second // a list this soon after the last scan reuses it
-	DiskDays  = 7                // how old a session file may be
-	DiskMax   = 80               // the most rows listed
-	DiskHead  = 8 << 10          // the head read for the title and the session line (over-long lines skipped)
+	diskEvery = 15 * time.Second // a list this soon after the last scan reuses it
+	diskDays  = 7                // how old a session file may be
+	diskMax   = 80               // the most rows listed
+	diskHead  = 8 << 10          // the head read for the title and the session line (over-long lines skipped)
 )
 
-// DefaultDiskTimeout is one scan's reading budget. A slower disk keeps the last list and what this scan read, so the
+// defaultDiskTimeout is one scan's reading budget. A slower disk keeps the last list and what this scan read, so the
 // next scan goes on from there.
-const DefaultDiskTimeout = 3 * time.Second
+const defaultDiskTimeout = 3 * time.Second
 
 // DiskSession is one stopped session as its file tells it.
 type diskSession struct {
@@ -69,9 +69,8 @@ func NewDiskStore() *DiskStore { return &DiskStore{} }
 func (d *DiskStore) Lock()   { d.mu.Lock() }
 func (d *DiskStore) Unlock() { d.mu.Unlock() }
 
-// SetTimeout records the scan time budget under the store lock. The node keeps an overridable package var for tests
-// and applies it on each list; writing it outside the lock would race with a concurrent scan reading it.
-func (d *DiskStore) SetTimeout(t time.Duration) {
+// setTimeout records the scan time budget under the store lock so concurrent scans never race with test overrides.
+func (d *DiskStore) setTimeout(t time.Duration) {
 	d.mu.Lock()
 	d.Timeout = t
 	d.mu.Unlock()
@@ -88,7 +87,7 @@ func (d *DiskStore) timeout() time.Duration {
 	if d.Timeout > 0 {
 		return d.Timeout
 	}
-	return DefaultDiskTimeout
+	return defaultDiskTimeout
 }
 
 // AgentDir is omp's agent directory, the one omp and its Persona extension use (integrations/omp/lib/compat.js):
@@ -102,13 +101,13 @@ func AgentDir(home string) string {
 	return filepath.Join(home, "."+AgentOmp, "agent")
 }
 
-// Sessions returns the recent stopped sessions, newest first: cached for DiskEvery, and a scan that runs out of time
+// Sessions returns the recent stopped sessions, newest first: cached for diskEvery, and a scan that runs out of time
 // keeps the last result. dir is the sessions directory (AgentDir(home)/sessions).
 func (d *DiskStore) Sessions(dir string) []DiskSession {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.clock()
-	if d.Dir == dir && now().Sub(d.At) < DiskEvery {
+	if d.Dir == dir && now().Sub(d.At) < diskEvery {
 		return d.Order
 	}
 	if d.Dir != dir {
@@ -123,7 +122,7 @@ func (d *DiskStore) Sessions(dir string) []DiskSession {
 	return d.Order
 }
 
-// scanLocked walks the session files (newest DiskMax within DiskDays) and parses the ones that changed.
+// scanLocked walks the session files (newest diskMax within diskDays) and parses the ones that changed.
 func (d *DiskStore) scanLocked(now func() time.Time) {
 	files, err := filepath.Glob(filepath.Join(d.Dir, "*", "*.jsonl"))
 	if err != nil {
@@ -137,14 +136,14 @@ func (d *DiskStore) scanLocked(now func() time.Time) {
 	nowT := now()
 	for _, p := range files {
 		st, err := os.Stat(p)
-		if err != nil || nowT.Sub(st.ModTime()) > DiskDays*24*time.Hour {
+		if err != nil || nowT.Sub(st.ModTime()) > diskDays*24*time.Hour {
 			continue
 		}
 		cands = append(cands, cand{p, st})
 	}
 	sort.Slice(cands, func(i, j int) bool { return cands[i].st.ModTime().After(cands[j].st.ModTime()) })
-	if len(cands) > DiskMax {
-		cands = cands[:DiskMax]
+	if len(cands) > diskMax {
+		cands = cands[:diskMax]
 	}
 	kept := make(map[string]diskEntry, len(cands))
 	seen := map[string]bool{}
@@ -195,7 +194,7 @@ func ReadSession(path string) DiskSession {
 		return s
 	}
 	defer f.Close()
-	head := make([]byte, DiskHead)
+	head := make([]byte, diskHead)
 	n, _ := io.ReadFull(f, head)
 	head = head[:n]
 	var titleLine string

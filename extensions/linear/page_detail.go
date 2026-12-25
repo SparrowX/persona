@@ -26,7 +26,11 @@ func (a *app) issueView(ctx context.Context, r *ext.UIRequest, st pageState) (*w
 	if err != nil {
 		return nil, err
 	}
-	return detailView(r, st, item, teams, ws), nil
+	v := detailView(r, st, item, teams, ws)
+	if row := a.issueSyncRow(textsFor(r.Locale), item); row != nil {
+		v.Sections[1].Items = append(v.Sections[1].Items, *row)
+	}
+	return v, nil
 }
 
 func choiceTitle(s string) string { return clipText(strings.TrimSpace(s), 200) }

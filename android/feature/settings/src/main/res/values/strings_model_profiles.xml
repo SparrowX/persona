@@ -15,7 +15,10 @@
     <string name="settings_model_profiles_conflict">Another device updated model profiles. Reload to get the latest version before saving.</string>
     <string name="settings_model_profiles_reload_discard">Reload and discard edits</string>
     <string name="settings_model_profiles_reload">Reload</string>
-    <string name="settings_model_profiles_changes">%1$d changes on switch</string>
+    <plurals name="settings_model_profiles_changes">
+        <item quantity="one">%1$d change on switch</item>
+        <item quantity="other">%1$d changes on switch</item>
+    </plurals>
     <string name="settings_model_profiles_no_changes">Matches current settings</string>
     <string name="settings_model_profiles_active_drift">Current settings differ from this active profile. Update this profile from current configuration to keep them, or apply it again to restore it.</string>
     <string name="settings_model_profiles_capture_from_current">Update from current configuration</string>

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -712,9 +713,15 @@ const (
 	CodeAgyMCPUnavailable = "agy_mcp_unavailable"
 	// CodeAgyChannelRequired: an Antigravity conversation made on an account or sign-in this computer no longer uses
 	// (native Antigravity switched between OAuth and an API key, #36259) refused the message. Nothing ran, and every
-	// later message is refused the same way. Data says delivered "none", retryable false and a reason
-	// ("sign_in_changed" or "channel_missing") (#36759).
+	// later message is refused the same way until the owner explicitly migrates the conversation or continues in a new
+	// one. Data says delivered "none", retryable false and a reason ("sign_in_changed" or "channel_missing") (#36759).
 	CodeAgyChannelRequired = "channel_required"
+	// CodeAgyChannelMismatch: an Antigravity request supplied a channel, profile, or native sign-in migration target
+	// that does not match the conversation's owner or the computer's current native sign-in (#36259). Nothing ran.
+	CodeAgyChannelMismatch = "channel_mismatch"
+	// Native Antigravity authentication modes reported by the companion and confirmed on explicit sign-in migration (#36259).
+	AgyAuthModeOAuth        = "oauth"
+	AgyAuthModeGeminiAPIKey = "gemini-api-key"
 	// CodeWorkspaceStartInFlight: another exclusive task start is already running for the same workspace directory
 	// on this computer (#21106). Nothing ran.
 	CodeWorkspaceStartInFlight = "workspace_start_in_flight"
@@ -722,6 +729,19 @@ const (
 	// this computer (#21106). Nothing ran.
 	CodeWorkspaceSessionActive = "workspace_session_active"
 )
+
+// CanonicalAgyNativeAuthMode validates and canonicalizes a native Antigravity sign-in mode
+// (`oauth` or `gemini-api-key`) for explicit sign-in migration controls (#36259).
+func CanonicalAgyNativeAuthMode(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case AgyAuthModeOAuth:
+		return AgyAuthModeOAuth, true
+	case AgyAuthModeGeminiAPIKey:
+		return AgyAuthModeGeminiAPIKey, true
+	default:
+		return "", false
+	}
+}
 
 // Codes session.modes refuses with (node/modes.go), the text in the request's language (apierr.Call). 409.
 const (
@@ -733,6 +753,10 @@ const (
 	// CodeModesUnsupported: the session does not support the requested mode or settings change here.
 	CodeModesUnsupported    = "modes_unsupported"
 	CodeEffortChangePending = "effort_change_pending"
+	// CodeAgyModelInTerminal: an Antigravity conversation open in a wrapped external-terminal agy. Persona reaches
+	// the running agy for messages, but agy has no remote switch for model, effort or permission mode: change it there
+	// with /model and /effort.
+	CodeAgyModelInTerminal = "agy_model_in_terminal"
 	// CodeModesProcessUnknown: Allow Everything needs a restart, and Persona cannot tell which Claude Code process runs
 	// the session yet, so it could not tell when that process exits.
 	CodeModesProcessUnknown = "modes_process_unknown"
@@ -805,6 +829,10 @@ const CodeResumeUnknown = "resume_unknown"
 type SessionPending struct {
 	PendingPermissionMode  *string `json:"pending_permission_mode,omitempty"`
 	PermissionChangeFailed bool    `json:"permission_change_failed,omitempty"`
+	// UpdatesPaused: automatic deliveries (supervision, relayed messages, notices, scheduled follow-ups)
+	// are held because the latest turn ended in a provider safety refusal.
+	UpdatesPaused      bool   `json:"updates_paused,omitempty"`
+	UpdatesPausedCount uint16 `json:"updates_paused_count,omitempty"`
 
 	PendingSwitch *PendingSwitch `json:"pending_switch,omitempty"`
 	PendingModel  *QueuedModel   `json:"pending_model,omitempty"`
@@ -828,6 +856,7 @@ func (s *Session) SetPendingChanges(launcher *PendingSwitch, model *QueuedModel)
 	pending := SessionPending{PendingSwitch: launcher, PendingModel: model}
 	if s.SessionPending != nil {
 		pending.PendingPermissionMode, pending.PermissionChangeFailed = s.PendingPermissionMode, s.PermissionChangeFailed
+		pending.UpdatesPaused, pending.UpdatesPausedCount = s.UpdatesPaused, s.UpdatesPausedCount
 	}
 	if pending == (SessionPending{}) {
 		s.SessionPending = nil
@@ -846,9 +875,46 @@ func (s *SessionPending) PendingPermission() (string, bool) {
 
 func (s *Session) SetPendingPermission(mode string, failed bool) {
 	pending := SessionPending{PendingSwitch: s.PendingSwitchValue(), PendingModel: s.PendingModelValue()}
+	if s.SessionPending != nil {
+		pending.UpdatesPaused, pending.UpdatesPausedCount = s.UpdatesPaused, s.UpdatesPausedCount
+	}
 	if mode != "" {
 		s.BypassPending = false
 		pending.PendingPermissionMode, pending.PermissionChangeFailed = &mode, failed
+	}
+	if pending == (SessionPending{}) {
+		s.SessionPending = nil
+		return
+	}
+	s.SessionPending = &pending
+}
+
+// UpdatesPausedState reports whether automatic updates are paused after a refusal and how many are waiting.
+func (s *SessionPending) UpdatesPausedState() (bool, int) {
+	if s == nil || !s.UpdatesPaused {
+		return false, 0
+	}
+	return true, int(s.UpdatesPausedCount)
+}
+
+// SetUpdatesPaused updates the refusal-pause projection while preserving all other SessionPending fields.
+func (s *Session) SetUpdatesPaused(paused bool, count int) {
+	var pending SessionPending
+	if s.SessionPending != nil {
+		pending = *s.SessionPending
+	}
+	if paused {
+		pending.UpdatesPaused = true
+		if count < 0 {
+			count = 0
+		}
+		if count > 65535 {
+			count = 65535
+		}
+		pending.UpdatesPausedCount = uint16(count)
+	} else {
+		pending.UpdatesPaused = false
+		pending.UpdatesPausedCount = 0
 	}
 	if pending == (SessionPending{}) {
 		s.SessionPending = nil

@@ -22,8 +22,10 @@ type QuestionMovedToTodo struct {
 	Title  string
 	// DefaultAt: when its recommended options are taken by default (a reversible question whose deadline is after its
 	// card's wait, #3127), MM-DD HH:MM; Overdue: its deadline passed, but it cannot be undone, so nothing was taken.
+	// OwnerOnly: with Overdue, because an option it recommends grants execution, which only the user's own answer does.
 	DefaultAt string
 	Overdue   bool
+	OwnerOnly bool
 }
 
 func RenderQuestionMovedToTodo(q QuestionMovedToTodo) string {

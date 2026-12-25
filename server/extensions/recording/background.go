@@ -27,6 +27,7 @@ type backgroundWriters interface {
 
 type backgroundRunner struct {
 	writers backgroundWriters
+	before  func(context.Context) // what every round starts with, when set
 	wake    chan struct{}
 	ticks   <-chan time.Time
 
@@ -90,6 +91,9 @@ func (r *backgroundRunner) run(ctx context.Context) {
 	}
 	r.mu.Unlock()
 	defer r.finish()
+	if r.before != nil {
+		r.before(ctx)
+	}
 
 	// Each lane has its own bounded batch. One model/KB failure does not stop
 	// the other durable queues; the next wake or two-minute poll retries it.

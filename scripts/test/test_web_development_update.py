@@ -1254,6 +1254,7 @@ pathlib.Path({str(resumed)!r}).touch()
             work = self.root / layout
             work.mkdir()
             out = webdev.prepare_backup(dict(request, backup_id=receipt["id"], work=str(work), candidate=None))
+            self.assertEqual(out["backup_policy_version"], webdev.BACKUP_POLICY_VERSION)
             self.assertEqual(gzip.decompress((Path(out["artifacts"]) / "personad-linux-amd64.gz").read_bytes()), original)
 
     def test_builtin_quiesce_custom_directory_and_retention(self):

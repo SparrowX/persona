@@ -28,7 +28,8 @@
   "window_7d": "Past 7 days",
   "window_30d": "Past 30 days",
   "earlier": "Earlier",
-  "earlier_hint": "{count} sessions last active before this window ({window})",
+  "earlier_hint_one": "{count} session last active before this window ({window})",
+  "earlier_hint_other": "{count} sessions last active before this window ({window})",
   "no_folder": "No folder",
   "no_space": "No project",
   "more_groups": "Show {count} more"

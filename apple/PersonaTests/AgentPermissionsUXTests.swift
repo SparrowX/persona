@@ -58,6 +58,35 @@ import PersonaWire
         #expect(!readonlyChoice.fallback)
     }
 
+    /// Each unverified_cause says why the option can't be chosen and what to do instead, naming the launcher or the
+    /// computer it is about; "refresh" is left to a server that sends no cause, or one this build does not know.
+    @Test func blockedOfferSaysWhyAndWhatToDo() {
+        func copy(_ cause: OfferUnverifiedCause?, launcher: String? = "cc-wrap") -> (why: String, next: String?) {
+            AgentPermissionCopy.restriction(TodoExecutionPermission(launcher: launcher, reason: "unverified", unverifiedCause: cause), machine: "Build box")
+        }
+        let generic = copy(nil)
+        #expect(generic.next == nil)
+        #expect(copy(OfferUnverifiedCause(rawValue: "from_a_newer_server")).why == generic.why)
+        #expect(copy(.agentUnknown).why.contains("cc-wrap"))
+        #expect(copy(.agentUnknown, launcher: nil).why != copy(.agentUnknown).why)
+        #expect(copy(.computerOffline).why.contains("Build box"))
+        let causes = OfferUnverifiedCause.all
+        #expect(Set(causes.map { copy($0).why }).count == causes.count)
+        #expect(Set(causes.compactMap { copy($0).next }).count == causes.count)
+        #expect(!causes.contains { copy($0).why == generic.why })
+    }
+
+    /// A cause from a newer server is kept as it came: read as unknown, never as another one, and sent back unchanged.
+    @Test func unknownCauseIsKeptAsItCame() throws {
+        let sent = Data(#"{"reason":"unverified","unverified_cause":"from_a_newer_server"}"#.utf8)
+        let offer = try JSONDecoder().decode(TodoExecutionPermission.self, from: sent)
+        #expect(offer.unverifiedCause == .unknown("from_a_newer_server"))
+        let back = try JSONSerialization.jsonObject(with: JSONEncoder().encode(offer)) as? [String: Any]
+        #expect(back?["unverified_cause"] as? String == "from_a_newer_server")
+        let row = try JSONDecoder().decode(TaskPermissionPreview.self, from: sent)
+        #expect(row.unverifiedCause == .unknown("from_a_newer_server"))
+    }
+
     @Test func decisionAnswersSendsExecutionFieldsAndRefreshesOnPermissionChange() async throws {
         let hub = FakeHub()
         var bodies: [[String: Any]] = []

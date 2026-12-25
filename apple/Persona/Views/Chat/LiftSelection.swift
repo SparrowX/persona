@@ -1,5 +1,6 @@
 import MarkdownUI
 import PersonaKit
+import PersonaWire
 import SwiftUI
 import CoreText
 import UIKit
@@ -116,7 +117,7 @@ private struct SelectableInLift: ViewModifier {
                         // knob over the first line or under the last is in it, to be dragged.
                         let reach = Theme.Lift.handleReach
                         let drawn = drawn
-                        LiftTextView(text: source(drawn.text), words: words, parts: drawn.parts, select: select, menu: menu,
+                        LiftTextView(text: source(drawn.text, parts: drawn.parts), written: drawn.text, words: words, parts: drawn.parts, select: select, menu: menu,
                                      place: place, segments: shown.segments)
                             .frame(width: geo.size.width + 2 * reach, height: geo.size.height + 2 * reach)
                             .offset(x: -reach, y: -reach)
@@ -141,15 +142,14 @@ private struct SelectableInLift: ViewModifier {
         return entry.selectable(parts: parts ?? [])
     }
 
-    /// The words as the chat draws them: a reply's paths that are there, written as code, are linked as words in the
-    /// body's font, not as code (`LinkedMarkdown.linkable`, `PathMarkdown.linked(plainCode:)`), and so laid out here.
-    private func source(_ text: String) -> String {
+    /// The words as the chat draws them: a file that is there is its name after its icon's place, in the body's font where
+    /// it was written as code (`LinkedMarkdown`, `PathText`), and so laid out here.
+    private func source(_ text: String, parts: [Int]) -> String {
         #if os(iOS)
-        guard case .reply = words, let scope else { return text }
-        let paths = PathMarkdown(text)
-        let there = LinkedMarkdown.linkable(paths, model: model, scope: scope)
-        guard !there.isEmpty else { return text }
-        return paths.linked(plainCode: true) { there.contains($0) }.markdown
+        guard case .reply = words else {
+            return PathText.linked(text, PathRefs.find(in: text), web: true, link: .clear, model: model, scope: scope, pin: nil).map { String($0.words.characters) } ?? text
+        }
+        return LinkedMarkdown.drawn(text, parts: parts, model: model, scope: scope)
         #else
         return text
         #endif
@@ -157,6 +157,34 @@ private struct SelectableInLift: ViewModifier {
 }
 
 #if os(iOS)
+extension LinkedMarkdown {
+    /// The view over the words is drawn again and again while they are selected: what does not change is worked out once (P4).
+    private static let mendedMemo = TextMemo<String>(limit: 8), pathsMemo = TextMemo<PathMarkdown>(limit: 64)
+
+    /// A reply's text with its files as its rows draw them, for the text view over them: its bold beside Chinese punctuation mended
+    /// first (`CJKEmphasis`), as the rows' is, or the two would not agree on which paths are links; a block's translation under it as
+    /// it is, as its slot draws it.
+    static func drawn(_ text: String, parts: [Int], model: AppModel?, scope: FileScope?) -> String {
+        guard let scope else { return text }
+        let written = text.components(separatedBy: "\n"), mended = Self.mendedMemo(text) { CJKEmphasis.apply($0) }
+        var lines = mended.components(separatedBy: "\n")
+        if lines.count == written.count {
+            for (n, line) in written.enumerated() where [ReplyTranslationText.translationLine, ReplyTranslationText.headingTranslationLine].contains(line.first) { lines[n] = line }
+        }
+        // Each part of a long answer by itself, as its row draws it.
+        let all = Self.pathsMemo(mended) { PathMarkdown($0) }.nameable, starts = parts.filter { $0 > 0 && $0 < lines.count }
+        return zip([0] + starts, starts + [lines.count]).map { from, to in
+            let part = lines[from..<max(from, to)].joined(separator: "\n"), paths = Self.pathsMemo(part) { PathMarkdown($0) }
+            let there = Self.linkable(paths, model: model, scope: scope)
+            guard !there.isEmpty else { return part }
+            let drawn = Self.settled(there, model: model, scope: scope, pin: nil)
+            let names = Self.names(paths, among: all).filter { drawn.contains($0.key) && model?.filePresence.kind($0.key, in: scope) == .file }
+            return paths.linked(plainCode: true, names: names, marks: drawn.contains, asCode: { !drawn.contains($0) }) { there.contains($0) }.markdown
+        }
+        .joined(separator: "\n")
+    }
+}
+
 /// A long press on the lifted message: where it landed, in the window, for its words to be selected there.
 /// iOS only: `UIGestureRecognizerRepresentable` is not available on visionOS.
 struct LiftPress: UIGestureRecognizerRepresentable {
@@ -223,6 +251,8 @@ private final class FingerFollower: UIGestureRecognizer {
 
 private struct LiftTextView: UIViewRepresentable {
     var text: String
+    /// The same before its files were linked, line for line (`LiftUITextView.show`).
+    var written: String
     var words: LiftWords
     /// The lines an answer's parts start on; empty: drawn whole.
     var parts: [Int]
@@ -245,7 +275,7 @@ private struct LiftTextView: UIViewRepresentable {
         let menu = menu
         v.place = place
         v.show(text, words, design: UIFontDescriptor.SystemDesign(StyleSpec.current.fontDesign), // the app's, as RootView sets it
-               parts: parts)
+               parts: parts, written: written)
         v.snap(to: segments)
         if let bar = menu.lift?.bar,
            let quote = menu.selectionQuote(of: SelectableText(text: bar.text, plain: bar.isUser, msg: bar.id, quotable: !bar.pending)) {
@@ -289,7 +319,7 @@ extension UIFontDescriptor.SystemDesign {
 /// The words in a read-only text view laid out by `ReplyLayout` (TextKit 1) over the chat's own, as wide as they are
 /// (`place`: the width they were offered), each line breaking where theirs does (`LiftLayout.follow`) and on theirs
 /// (`LiftLayout.snap`). Clear: only the highlight and handles show.
-final class LiftUITextView: UITextView, UITextViewDelegate, UIEditMenuInteractionDelegate {
+final class LiftUITextView: UITextView, UITextViewDelegate, UIEditMenuInteractionDelegate, UITextDragDelegate {
     private let storage = NSTextStorage()
     private let layout = ReplyLayout()
     /// What the words under it were offered (`RecordsOffer`).
@@ -307,6 +337,7 @@ final class LiftUITextView: UITextView, UITextViewDelegate, UIEditMenuInteractio
     /// its interaction is not among `interactions`; this one shows the same items.
     private lazy var menuInteraction = UIEditMenuInteraction(delegate: self)
     private var source: (text: String, words: LiftWords)?
+    private var written: String?
     /// The tables' sizes as the copy draws them, by part (`LiftTables`): kept for a part no longer laid out.
     private var tables: [Int: [CGSize]] = [:]
     /// The width the words were laid out for (a table's picture and columns depend on it).
@@ -352,6 +383,7 @@ final class LiftUITextView: UITextView, UITextViewDelegate, UIEditMenuInteractio
         clipsToBounds = false
         linkTextAttributes = [.foregroundColor: UIColor.clear]
         delegate = self
+        textDragDelegate = self
         accessibilityIdentifier = "lift-text"
         addInteraction(menuInteraction)
         addGestureRecognizer(FingerFollower { [weak self] in self?.follow($0) })
@@ -368,9 +400,11 @@ final class LiftUITextView: UITextView, UITextViewDelegate, UIEditMenuInteractio
     /// not held lays them out as they come.
     func holdWords() { wordsHeld = true }
 
-    func show(_ text: String, _ words: LiftWords, design: UIFontDescriptor.SystemDesign = .default, parts: [Int] = []) {
+    /// written: the words before their files were linked, line for line: what a table copies.
+    func show(_ text: String, _ words: LiftWords, design: UIFontDescriptor.SystemDesign = .default, parts: [Int] = [], written: String? = nil) {
         guard source?.text != text || source?.words != words || self.design != design || self.parts != parts else { return }
         source = (text, words)
+        self.written = written
         self.design = design
         self.parts = parts
         if !wordsHeld { render(width: laidOut > 0 ? laidOut : wrapWidth) }
@@ -384,7 +418,7 @@ final class LiftUITextView: UITextView, UITextViewDelegate, UIEditMenuInteractio
         let look = ReplyText.Look(source.words, design: design, traits: traitCollection)
         let words: NSAttributedString = switch source.words {
         case .plain: ReplyText.plain(source.text, look: look)
-        case .reply: ReplyText.attributed(source.text, look: look, width: width, tables: tables, parts: parts)
+        case .reply: ReplyText.attributed(source.text, look: look, width: width, tables: tables, parts: parts, written: written)
         }
         let shown = ReplyText.clear(words)
         partRanges = [:]
@@ -934,6 +968,29 @@ final class LiftUITextView: UITextView, UITextViewDelegate, UIEditMenuInteractio
         return UIMenu(children: [UIMenu(options: .displayInline, children: items)] + suggestedActions)
     }
 
+    /// What the system's own actions take, the selection (Share, Translate, Look Up) and the words up to it and after it (Look Up
+    /// reads them too): without the room kept beside code and for a file's icon. Any other range is as laid out.
+    override func text(in range: UITextRange) -> String? {
+        givenOut(range) ? ReplyText.withoutRoom(part(range)) : super.text(in: range)
+    }
+
+    private func givenOut(_ range: UITextRange) -> Bool {
+        guard !range.isEmpty, let picked = selectedTextRange, !picked.isEmpty else { return false }
+        func same(_ a: UITextPosition, _ b: UITextPosition) -> Bool { compare(a, to: b) == .orderedSame }
+        return same(range.start, picked.start) && same(range.end, picked.end) || same(range.end, picked.start) || same(range.start, picked.end)
+    }
+
+    /// Dragged out: what Copy copies.
+    func textDraggableView(_ textDraggableView: any UIView & UITextDraggable, itemsForDrag dragRequest: any UITextDragRequest) -> [UIDragItem] {
+        let words = ReplyText.copyText(part(dragRequest.dragRange))
+        return words.isEmpty ? [] : [UIDragItem(itemProvider: NSItemProvider(object: words as NSString))]
+    }
+
+    func part(_ range: UITextRange) -> NSAttributedString {
+        attributedText.attributedSubstring(from: NSRange(location: offset(from: beginningOfDocument, to: range.start),
+                                                         length: offset(from: range.start, to: range.end)))
+    }
+
     /// The words as the chat shows them; a table in it as its Markdown.
     override func copy(_ sender: Any?) {
         guard selectedRange.length > 0, let copyWords else { return super.copy(sender) }
@@ -1215,7 +1272,9 @@ enum ReplyText {
     static func plain(_ text: String, look: Look) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = look.size * ReplyMetrics.lineSpacing
-        return NSAttributedString(string: text, attributes: [.font: look.body, .foregroundColor: look.color, .paragraphStyle: style])
+        let out = NSMutableAttributedString(string: text, attributes: [.font: look.body, .foregroundColor: look.color, .paragraphStyle: style])
+        copyNoIcons(out)
+        return out
     }
 
     /// A reply laid out for `width` (what a table's picture is drawn at). parts: the lines its parts start on, for an
@@ -1223,10 +1282,11 @@ enum ReplyText {
     /// tables: its tables' sizes as the lifted copy draws them (`LiftTables`), by part, in order: each is left that much
     /// room, not drawn again; one whose part is not laid out gets about the room it takes (`tableRoom`). nil: each
     /// table is drawn as a picture.
+    /// written: `markdown` before its files were linked, line for line: what a table copies as.
     static func attributed(_ markdown: String, look: Look, width: CGFloat, tables: [Int: [CGSize]]? = nil,
-                           parts: [Int] = []) -> NSAttributedString {
+                           parts: [Int] = [], written: String? = nil) -> NSAttributedString {
         let b = Builder(look: look, width: width, tables: tables, parts: parts)
-        b.read(markdown)
+        b.read(markdown, copied: written)
         return b.finish()
     }
 
@@ -1265,11 +1325,30 @@ enum ReplyText {
         }
     }
 
+    /// The places of the icons before linked files (`PathMarkdown.mark`) keep their room and copy as nothing.
+    static func copyNoIcons(_ s: NSMutableAttributedString) {
+        let text = s.mutableString
+        var r = text.range(of: PathMarkdown.mark)
+        while r.location != NSNotFound {
+            s.addAttribute(.replySource, value: "", range: r)
+            r = text.range(of: PathMarkdown.mark, range: NSRange(location: NSMaxRange(r), length: text.length - NSMaxRange(r)))
+        }
+    }
+
     /// The text of a part of the words, a picture in it as what it copies as.
     static func copyText(_ part: NSAttributedString) -> String {
         var out = ""
         part.enumerateAttribute(.replySource, in: NSRange(location: 0, length: part.length)) { value, range, _ in
             out += (value as? String) ?? (part.string as NSString).substring(with: range)
+        }
+        return out
+    }
+
+    /// Without the characters that copy as nothing: the room beside code and for a file's icon.
+    static func withoutRoom(_ part: NSAttributedString) -> String {
+        var out = ""
+        part.enumerateAttribute(.replySource, in: NSRange(location: 0, length: part.length)) { value, range, _ in
+            if value as? String != "" { out += (part.string as NSString).substring(with: range) }
         }
         return out
     }
@@ -1356,7 +1435,7 @@ enum ReplyText {
         private var markerWidth: CGFloat { ReplyMetrics.markerRoom(of: look.size) }
         private var markerGap: CGFloat { ReplyMetrics.markerGap } // the words where the chat's lists put them (#6552)
 
-        func read(_ markdown: String) {
+        func read(_ markdown: String, copied: String? = nil) {
             // Bold next to CJK punctuation is read as the chat reads it (`CJKEmphasis`, line for line); a table still
             // copies as it was written.
             let written = markdown.components(separatedBy: "\n")
@@ -1366,6 +1445,8 @@ enum ReplyText {
             if source.count == written.count {
                 for (n, line) in written.enumerated() where Self.translationLine(line) != nil { source[n] = line }
             }
+            // What a table copies: its lines as they were written.
+            let copied = [copied?.components(separatedBy: "\n"), written].compactMap { $0 }.first { $0.count == source.count }
             var i = 0
             while i < source.count {
                 while nextPart < parts.count, i >= parts[nextPart] {
@@ -1436,7 +1517,7 @@ enum ReplyText {
                     }
                     let mark = String(ReplyText.gapMark), drawn = rows.joined(separator: "\n")
                     table(drawn.replacingOccurrences(of: mark, with: String(InlineCodeGap.thin)),
-                          copied: written.count == source.count ? written[first..<i].joined(separator: "\n") : drawn.replacingOccurrences(of: mark, with: ""))
+                          copied: copied?[first..<i].joined(separator: "\n") ?? drawn.replacingOccurrences(of: mark, with: ""))
                     continue
                 }
                 if !deep, Self.isRule(trimmed) {
@@ -1684,6 +1765,7 @@ enum ReplyText {
             // Blank lines at the start or the end of the reply take no part.
             while out.length > 0, out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
             ReplyText.unmarkGaps(out)
+            ReplyText.copyNoIcons(out)
             return out
         }
 
@@ -1829,7 +1911,7 @@ enum ReplyText {
         let plan = TablePlan.fit(m, width: width)
         // The table's style inside the theme: the nearer one wins, and the theme's own table scrolls (a renderer draws no
         // scroll views at all).
-        let table = Markdown(SingleTildeEscape.apply(source))
+        let table = Markdown(MarkdownContent(lines: source))
             .markdownBlockStyle(\.table) { config in
                 FittedTable.framed(FittedTable.drawn(config.label))
                     .environment(\.tableColumns, plan)

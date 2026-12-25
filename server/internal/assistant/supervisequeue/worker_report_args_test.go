@@ -2,6 +2,7 @@ package supervisequeue
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -75,5 +76,100 @@ func TestWorkerReportFindingsAdmission(t *testing.T) {
 				t.Fatalf("decoded findings = %v, want present: %t", args.Findings, tc.preserve)
 			}
 		})
+	}
+}
+
+func TestAdmitInvestigationOptIn(t *testing.T) {
+	args, err := DecodeWorkerReport(json.RawMessage(`{"kind":"done","findings":[{"id":"f1"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name            string
+		readonly, optIn bool
+		wantErr         bool
+	}{
+		{"writable without opt-in rejects", false, false, true},
+		{"writable with opt-in allows", false, true, false},
+		{"readonly without opt-in allows", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := AdmitInvestigationOptIn(args, tc.readonly, tc.optIn); (err != nil) != tc.wantErr {
+				t.Fatalf("AdmitInvestigationOptIn = %v, wantErr %t", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestDecodeWorkerReportNormalization(t *testing.T) {
+	raw := json.RawMessage(`{
+		"kind": " DONE ",
+		"text": "Completed checks",
+		"phase": " Waiting ",
+		"verdict": " PASS ",
+		"evidence": ["go test ./... ok"],
+		"criteria": [{"number": 1, "state": " MET ", "evidence": "verified", "artifacts": [{"kind": " FILE ", "path": "/tmp/a.log"}]}],
+		"wait_state": {"waiting_on": " EXTERNAL ", "wait_target": {"kind": " PR ", "ref": "PR #42"}, "reason": "CI running"}
+	}`)
+	args, err := DecodeWorkerReport(raw)
+	if err != nil {
+		t.Fatalf("DecodeWorkerReport failed: %v", err)
+	}
+	if args.Kind != "done" || args.Phase == nil || *args.Phase != "waiting" || args.Verdict != "pass" {
+		t.Fatalf("normalized enums = kind:%q phase:%v verdict:%q", args.Kind, args.Phase, args.Verdict)
+	}
+	if len(args.Criteria) != 1 || args.Criteria[0].State != "met" || len(args.Criteria[0].Artifacts) != 1 || args.Criteria[0].Artifacts[0].Kind != "file" {
+		t.Fatalf("normalized criteria = %+v", args.Criteria)
+	}
+	if args.Wait == nil || args.Wait.WaitingOn != "external" || args.Wait.Target.Kind != "pr" || args.Wait.Target.Ref != "PR #42" {
+		t.Fatalf("normalized wait_state = %+v", args.Wait)
+	}
+
+	// Whitespace-only phase normalizes to omitted.
+	blankPhase, err := DecodeWorkerReport(json.RawMessage(`{"kind":"done","text":"ok","phase":"   "}`))
+	if err != nil {
+		t.Fatalf("blank phase failed: %v", err)
+	}
+	if blankPhase.Phase != nil {
+		t.Fatalf("blank phase = %v, want nil", blankPhase.Phase)
+	}
+
+	// Invalid wait_state.until keeps "invalid JSON" and explains RFC 3339 format.
+	_, err = DecodeWorkerReport(json.RawMessage(`{"kind":"progress","text":"ok","phase":"waiting","wait_state":{"waiting_on":"date","wait_target":{"ref":"release"},"reason":"window","until":"not-a-timestamp"}}`))
+	if err == nil {
+		t.Fatal("expected error for invalid wait_state.until")
+	}
+	msg := FormatReportArgsError(err).Error()
+	for _, want := range []string{"invalid JSON", "RFC 3339"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q missing %q", msg, want)
+		}
+	}
+}
+
+func TestWorkerReportActionableErrors(t *testing.T) {
+	// Ordinary writable task passing findings stays rejected with explicit omit guidance.
+	args, err := DecodeWorkerReport(json.RawMessage(`{"kind":"done","text":"finished","findings":[{"id":"f1"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = AdmitInvestigationOptIn(args, false, false)
+	if err == nil {
+		t.Fatal("expected ordinary writable task with findings to be rejected")
+	}
+	for _, want := range []string{"multi_issue_report", "omit", `"findings"`, `"text"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("opt-in error %q missing %q", err.Error(), want)
+		}
+	}
+	if args.Findings == nil || len(*args.Findings) != 1 {
+		t.Fatalf("findings must not be silently dropped on refusal, got %v", args.Findings)
+	}
+
+	if err := ValidateReportKind("invalid"); err == nil || !strings.Contains(err.Error(), "kind must be progress, question, blocked or done") {
+		t.Fatalf("ValidateReportKind = %v, want actionable enum hint", err)
+	}
+	if _, err := ValidateReportText("   "); err == nil || !strings.Contains(err.Error(), `example: {"kind":"progress"`) {
+		t.Fatalf("ValidateReportText = %v, want actionable example", err)
 	}
 }

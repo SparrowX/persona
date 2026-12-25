@@ -40,12 +40,6 @@ func codexHookCommandLine(home, dir, bin string) (string, error) {
 	return codexhooks.StableCommand(home, dir, bin)
 }
 
-// codexHookCommandLineFor builds the session-scoped write-boundary hook command. Its declaration and trust are scoped
-// to one Codex session; the persistent observation hooks use codexHookCommandLine's stable launcher instead.
-func codexHookCommandLineFor(dir, bin, command string) string {
-	return codexhooks.CommandLineFor(dir, bin, command)
-}
-
 func (n *Node) ensureCodexHooks(homes []string) {
 	if n.sessionScope != nil || n.dir == "" || n.bin == "" {
 		return

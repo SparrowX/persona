@@ -3,14 +3,15 @@
 // while Agents open in the side panel (lib/agent-open.ts, #5424); loaded with the first one (SidePanel).
 
 import { lazy, Suspense, useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { askOptions, isCancelled, isClosedForHistory, isRemovable, isSupersededFailedStart, mostUrgentAgent, openAsk, TODO_STATUS_INFO, todoStatus, type Todo } from "../../lib/todos";
+import { isCancelled, isClosedForHistory, isRemovable, isSupersededFailedStart, mostUrgentAgent, openAsk, TODO_STATUS_INFO, todoStatus, type Todo } from "../../lib/todos";
 import { openTask, taskChatAgents } from "../../lib/handoff";
 import { supersededSummary } from "../../lib/todo-details";
 import { supersededFailedStartTargets } from "../../lib/todo-triage";
 import { reviewReportLab, subscribeReviewReportLab, useSidebarDerivedNav } from "../../lib/labs";
 import { decisionLaterKey } from "../../lib/assistant-entries";
 import { TodoAskLine } from "../TodoAsk";
-import { decisionDismissed, reviewState } from "../../lib/supervision";
+import { openDecisionAsk } from "../../lib/decision-card";
+import { reviewState } from "../../lib/supervision";
 import { progressLine } from "../../lib/supervision-more";
 import { VerificationReport } from "./VerificationReport";
 import { getPanel, openPanel, useSidePanelHeader, type TaskPanelAgent } from "../../lib/panel";
@@ -224,14 +225,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   const shown = target && (sessions[target.mid] ?? []).find((x) => x.session_id === target.sid);
   // The chat header prepends the usage-limit line of the agent it shows, so the status word is not said twice.
   const ask = openAsk(todo);
-  const hasStepAction = Boolean(
-    !todo.done_at
-    && !isCancelled(todo)
-    && !deferred
-    && !decisionDismissed(todo)
-    && ask?.outcome === "decide"
-    && (ask.questions?.length || askOptions(ask).length || ask.recommend),
-  );
+  const hasStepAction = !deferred && Boolean(openDecisionAsk(todo));
   const supersededTarget = todo.start_error ? supersededFailedStartTargets(todos, Date.now()).get(todo.id) : undefined;
   const supersededInfo = supersededSummary(todo, {
     superseded: Boolean(supersededTarget) || isSupersededFailedStart(todo),

@@ -6,6 +6,7 @@ const statusLabel = () => t("sidebar-row-hover.status");
 const sourceLabel = () => t("sidebar-row-hover.source");
 import { agentId, agentName } from "../lib/agent-kind";
 import { awaitsReply, justFinished, replyAsk, sessionSource, sourceName } from "../lib/agent-groups";
+import { agentRoute, botLine, botStateName, type BotState } from "../lib/agent-bot";
 import { providerLabel, type AgentSession } from "../lib/agents";
 import { fetchMessages, mergeMessages, personalAgentDraftKey } from "../lib/agent-more";
 import { sessionHarnessLabel } from "../lib/agent-chatlist-filter";
@@ -288,12 +289,17 @@ function SessionDetails({ detail, row, placement }: { detail: Extract<RowHoverDe
   );
 }
 
+const BOT_MARK = { needs_you: "needs_you", working: "working", paused: "idle", unavailable: "offline", idle: "idle" } as const satisfies Record<BotState, string>;
+
 function PersonalDetails({ title, agent, placement }: { title: string; agent: AgentSession; placement: ProjectedSidebarHoverCard }) {
-  const draft = draftLine({ text: storedPageDraft(personalAgentDraftKey(agent.id)), quoted: false });
-  const hasDraft = Boolean(draft);
+  const bot = agent.bot;
+  const to = agentRoute(agent);
+  const draft = draftLine({ text: storedPageDraft(to.name === "session" ? `${to.mid}/${to.sid}` : personalAgentDraftKey(agent.id)), quoted: false });
+  // a bot's row came with its newest words (#41197); any other agent's are read when its card opens
+  const known = Boolean(draft || bot);
   const [latest, setLatest] = useState("");
   useEffect(() => {
-    if (hasDraft) return;
+    if (known) return;
     const controller = new AbortController();
     void fetchMessages(agent.id, undefined, 5, controller.signal).then(({ messages }) => {
       if (controller.signal.aborted) return;
@@ -303,21 +309,32 @@ function PersonalDetails({ title, agent, placement }: { title: string; agent: Ag
       setLatest(preview ?? "");
     }).catch(() => {});
     return () => controller.abort();
-  }, [agent.id, hasDraft]);
+  }, [agent.id, known]);
   const at = new Date(agent.rankTimeMs);
   const atIso = agent.rankTimeMs > 0 && Number.isFinite(at.getTime()) ? at.toISOString() : undefined;
   const hasActivity = Boolean(atIso && exactTime(atIso).slice(0, -3));
-  const chips = <>
+  const { state } = botLine(agent);
+  const said = bot ? (state === "needs_you" && bot.ask) || agent.previewText : latest;
+  const chips = bot ? <>
+    <span className="flex items-center gap-1.5 rounded-full bg-hover px-2 py-0.5 text-ink-2">
+      <span className="sr-only">{statusLabel()}</span>
+      <StatusMark state={BOT_MARK[state]} size="sm" label={false} />{botStateName(state)}
+    </span>
+    <Chip label={t("sidebar-row-hover.tool")} icon="tool">{bot.agent !== undefined && agentName(bot.agent, bot.agentLabel)}</Chip>
+  </> : <>
     <Chip label={statusLabel()}>{stateName(agent.unreadCount > 0 ? "unread" : "idle")}</Chip>
     <Chip label={sourceLabel()} icon="link">{providerLabel(agent.provider)}</Chip>
   </>;
-  const details = placement.showActivity && hasActivity
-    ? [<Activity key={NAV_HOVER_ACTIVITY} at={atIso} placementId={NAV_HOVER_ACTIVITY} />]
-    : [];
+  const details = placement.detailOrder.flatMap((id) => {
+    if (id === NAV_HOVER_ACTIVITY && hasActivity) return [<Activity key={id} at={atIso} placementId={id} />];
+    if (id === NAV_HOVER_MACHINE && bot?.machineName) return [<Detail key={id} label={t("sidebar-row-hover.computer")} icon="machine" placementId={id}>{bot.machineName}</Detail>];
+    return [];
+  });
   return (
     <CardContent
       title={title}
-      preview={placement.showPreview ? (draft ? draft.lead + draft.text : latest) : undefined}
+      titleDetail={bot?.purpose}
+      preview={placement.showPreview ? (draft ? draft.lead + draft.text : said) : undefined}
       chips={placement.showChips ? chips : undefined}
       details={details}
     />

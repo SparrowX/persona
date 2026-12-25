@@ -93,6 +93,13 @@ type service struct {
 	qualify          func(context.Context) error
 	tellPollInterval time.Duration
 
+	// hostInstallation is the stable Manager installation ref from Init. It is
+	// the same value devices binds at assembly and the only installation id
+	// accepted by the mcp_tools namespace handler.
+	hostInstallation string
+	// hostState caches the host-owned enablement/notification gate.
+	hostState healthStatePort
+
 	// Tests replace the worker bodies to observe generation joining without
 	// constructing a full record store. Production leaves them nil.
 	reminderWorker func(context.Context, <-chan struct{})
@@ -148,6 +155,9 @@ func (svc *service) program() ext.Program {
 	if !svc.migrationMode {
 		// Offline converters run without an HTTP socket; only the ordinary claimed runtime exposes compat commands.
 		program.HTTP = svc.compatHTTP()
+		program.Namespaces = map[string]ext.Handler{
+			ext.MCPToolsNamespace: svc.mcpNamespace(),
+		}
 	}
 	if svc.migrationMode {
 		program.Namespaces = map[string]ext.Handler{
@@ -188,6 +198,12 @@ func (svc *service) initializeFeatures(_ context.Context, init *ext.Init, hub *e
 		granted = init.Granted.Storage
 		ownerRef, installationRef = init.Hub.OwnerRef, init.Hub.InstallationRef
 	}
+	svc.setHostInstallation(installationRef)
+	if hub != nil {
+		svc.runtimeMu.Lock()
+		svc.hostState = newHostStateClient(hub)
+		svc.runtimeMu.Unlock()
+	}
 	location := healthLocation(timezone)
 	recordsReady := hub != nil && ownerRef != "" && installationRef != "" &&
 		slices.Contains(capabilities, wire.HubCapabilityStorageRecords) && granted != nil
@@ -215,6 +231,7 @@ func (svc *service) initializeFeatures(_ context.Context, init *ext.Init, hub *e
 			current, err := intake.New(intake.Options{
 				Store: store, Notifier: notifier, LegacyWater: svc.options.LegacyWater,
 				DefaultItems: svc.options.DefaultItems, Clock: svc.clock, Location: location, Locale: locale,
+				SendAllowed: svc.reminderSendAllowed,
 			})
 			if err != nil {
 				return nil, err
@@ -295,9 +312,17 @@ func (svc *service) initializeFeatures(_ context.Context, init *ext.Init, hub *e
 				svc.setDevices(current)
 			}
 		} else {
+			delivery := svc.options.TellDelivery
+			tasks := svc.options.WorkoutTasks
+			if hub != nil && delivery == nil {
+				delivery = &hostTellDelivery{hub: hub}
+			}
+			if hub != nil && tasks == nil {
+				tasks = &hostWorkoutTasks{hub: hub}
+			}
 			current, err := devices.New(devices.Options{
 				Store: devices.NewRecordStore(hub), Transport: devices.NewRelayTransport(hub),
-				Delivery: svc.options.TellDelivery, Tasks: svc.options.WorkoutTasks,
+				Delivery: delivery, Tasks: tasks,
 				DeviceID: svc.options.DeviceID, UserTimezone: deviceTimezone(timezone),
 				Clock: svc.clock, Locale: locale, InstallationID: installationRef,
 			})

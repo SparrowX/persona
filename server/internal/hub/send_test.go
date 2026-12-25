@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/hub/clientop/clientoptest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -30,12 +32,7 @@ func newSentStore() *sentStore { return &sentStore{memStore: newMemStore()} }
 // the connection, which the test may close like a dropped ssh link.
 func pipeNode(t *testing.T, h *Hub, id string, send func(ctx context.Context) error) *rpc.Peer {
 	t.Helper()
-	return pipeNodeRPC(t, h, id, func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
-		if method != "session.send" {
-			return map[string]any{}, nil
-		}
-		return map[string]any{"ok": true}, send(ctx)
-	})
+	return pipeNodeRPC(t, h, id, clientoptest.ReplyToSend(send))
 }
 
 func pipeNodeRPC(t *testing.T, h *Hub, id string, reply func(context.Context, string, json.RawMessage) (any, error)) *rpc.Peer {
@@ -48,14 +45,7 @@ func pipeNodeRPC(t *testing.T, h *Hub, id string, reply func(context.Context, st
 		h.machines = append(h.machines, m)
 	}
 	h.fleet.mu.Unlock()
-	hubIn, nodeOut := io.Pipe()
-	nodeIn, hubOut := io.Pipe()
-	hubPeer, nodePeer := rpc.New("h", hubOut), rpc.New("n", nodeOut)
-	nodePeer.OnRequest = reply
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = hubPeer.Serve(ctx, hubIn) }()
-	go func() { _ = nodePeer.Serve(ctx, nodeIn) }()
+	hubPeer := pipedNodePeer(t, reply)
 	m.mu.Lock()
 	m.peer, m.online = hubPeer, true
 	m.mu.Unlock()
@@ -370,4 +360,80 @@ func TestSendReplaySkipsManagerSideEffects(t *testing.T) {
 		h.bus.current = map[string]*busConn{devicesOwner: {peer: peer}}
 		return sendAs(h, m, body)
 	})
+}
+
+func TestSendOnceReleasesNodeRestartingAndKeepsWrittenEvidence(t *testing.T) {
+	clientoptest.CheckSendOnceNodeRestarting(t, func(t *testing.T, handler rpc.Handler) func(map[string]any) error {
+		h := newTestHub(t)
+		h.store = newSentStore()
+		m := newMachine(h, MachineConfig{ID: "box"})
+		registerMachine(h, m)
+		m.peer, _ = testRPCPair(t, nil, handler, nil)
+		return func(params map[string]any) error {
+			_, err := h.sendOnce(t.Context(), m, "session.send", params, "")
+			return err
+		}
+	})
+}
+
+func TestSendOnceRPCLimitsEnforceInboundRejectVsOversizedReply(t *testing.T) {
+	clientoptest.CheckSendOnceRPCLimitsEnforce(t, func(t *testing.T, limits rpc.Limits, handler rpc.Handler) (*rpc.Peer, func(map[string]any) error) {
+		h := newTestHub(t)
+		h.store = newSentStore()
+		m := newMachine(h, MachineConfig{ID: "box"})
+		registerMachine(h, m)
+		client, _ := clientoptest.LimitedRPCPair(t, limits, handler)
+		m.peer = client
+		return client, func(params map[string]any) error {
+			_, err := h.sendOnce(t.Context(), m, "session.send", params, "")
+			return err
+		}
+	})
+}
+
+type hubManagerDeletionFaultStore struct {
+	assistant.Store
+	clientoptest.DeletionFault
+	clientoptest.LogicalFault
+}
+
+type hubManagerCountingDevices struct {
+	*mirrorDevices
+	calls    atomic.Int32
+	failOnce atomic.Bool
+	logical  *clientoptest.LogicalFault
+	onCall   func()
+}
+
+func (d *hubManagerCountingDevices) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
+	if out, ok := clientoptest.HandleManagerNodeCall(method); ok {
+		return out, nil
+	}
+	return d.mirrorDevices.CallNode(ctx, id, method, params)
+}
+func (d *hubManagerCountingDevices) Request(ctx context.Context, method string, params json.RawMessage) (any, bool, error) {
+	if method == devicewire.MethodCall {
+		return clientoptest.HandleManagerDeviceCall(params, &d.calls, &d.failOnce, d.logical, d.onCall)
+	}
+	return d.mirrorDevices.Request(ctx, method, params)
+}
+
+func TestSendOnceRealManagerDeletionReadErrorRecoversSameKey(t *testing.T) {
+	h := newTestHub(t)
+	h.store, h.bus.idents = newSentStore(), &memIdents{}
+	mux := http.NewServeMux()
+	h.busRoutes(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	st := &hubManagerDeletionFaultStore{Store: newMemStore()}
+	devs := &hubManagerCountingDevices{mirrorDevices: mirrorOf(h), logical: &st.LogicalFault, onCall: func() { st.Dispatched.Store(true) }}
+	dialAssistantWithStore(t, h, srv.URL, false, st, func(o *assistant.BusOptions) { o.Devices = devs })
+	setBusNodeReady(h)
+	m := h.newManagedMachine(MachineConfig{ID: "box"})
+	m.online = true
+	registerMachine(h, m)
+	clientoptest.CheckSendOnceManagerDeletionFault(t, func(params map[string]any) error {
+		_, err := h.sendOnce(t.Context(), m, "session.send", params, "")
+		return err
+	}, &st.FailPre, &st.FailPost, &st.Dispatched, &st.LogicalFault, &devs.failOnce, &devs.calls)
 }

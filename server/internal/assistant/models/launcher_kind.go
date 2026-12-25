@@ -105,7 +105,7 @@ func (c *Component) readLauncherAgent(ctx context.Context, machine, name string)
 	if AssistantKind(name) != "" {
 		return name
 	}
-	if m, managed := c.ManagedNamed(ctx, name); managed {
+	if m, managed := c.ManagedOn(ctx, machine, name); managed {
 		return m.AgentType()
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -128,7 +128,7 @@ func (c *Component) LauncherRuntimeSource(ctx context.Context, machine, name str
 	if name == "" || proto.IsExternalLauncher(name) {
 		return ""
 	}
-	if _, managed := c.ManagedNamed(ctx, name); managed {
+	if _, managed := c.ManagedOn(ctx, machine, name); managed {
 		return ""
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -148,8 +148,9 @@ func (c *Component) LauncherRuntimeSource(ctx context.Context, machine, name str
 	return ""
 }
 
-// VisitorStartLauncher resolves the route and the node capabilities needed to keep a visitor start.
-func (c *Component) VisitorStartLauncher(ctx context.Context, machine, name, engine string, old, piStart, binding bool) (string, string, bool) {
+// VisitorStartLauncher resolves the route and the node capabilities needed to keep a visitor start. For a runtime that
+// takes the id it is given it answers that runtime as the agent.
+func (c *Component) VisitorStartLauncher(ctx context.Context, machine, name, engine string, old, piStart, binding, given bool) (string, string, bool) {
 	if name == "pi" || name == "pi-web" {
 		if piStart && !old {
 			picker, known, err := c.PickerLaunchersKnown(ctx, machine, "")
@@ -166,7 +167,11 @@ func (c *Component) VisitorStartLauncher(ctx context.Context, machine, name, eng
 	}
 	agent := c.LauncherAgent(ctx, machine, name)
 	if agent != "agy" {
-		return agent, engine, old || name == ClaudeDesktopLauncher || proto.IsExternalLauncher(name) || c.LauncherRuntimeSource(ctx, machine, name) != ""
+		source := c.LauncherRuntimeSource(ctx, machine, name)
+		if proto.RuntimeTakesSessionID(source) {
+			return source, engine, old || !given
+		}
+		return agent, engine, old || name == ClaudeDesktopLauncher || proto.IsExternalLauncher(name) || source != ""
 	}
 	if !old && binding && !proto.IsExternalLauncher(name) {
 		list, _, known, err := c.MachineLaunchersOn(ctx, machine, "")

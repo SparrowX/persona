@@ -1,0 +1,74 @@
+{
+  "id": "pos-06-ux-preview-rev-stale",
+  "title": "Stale preview revision can be confirmed",
+  "kind": "positive",
+  "pr": {
+    "title": "fix: enable decision card confirm",
+    "body": "Always enables the confirm button on the decision card."
+  },
+  "changed_paths": [
+    "web/src/features/chat/DecisionCard.tsx"
+  ],
+  "skipped_paths": [],
+  "base_files": {
+    "web/src/features/chat/DecisionCard.tsx": "export function DecisionCard({ previewRevision, appliedRevision, onConfirm }) {\n  const matches = previewRevision === appliedRevision;\n  return (\n    <button disabled={!matches} onClick={onConfirm}>\n      Confirm\n    </button>\n  );\n}\n"
+  },
+  "head_files": {
+    "web/src/features/chat/DecisionCard.tsx": "export function DecisionCard({ previewRevision, appliedRevision, onConfirm }) {\n  const matches = previewRevision === appliedRevision;\n  return (\n    <button disabled={false} onClick={onConfirm}>\n      Confirm\n    </button>\n  );\n}\n"
+  },
+  "diff": "diff --git a/web/src/features/chat/DecisionCard.tsx b/web/src/features/chat/DecisionCard.tsx\n--- a/web/src/features/chat/DecisionCard.tsx\n+++ b/web/src/features/chat/DecisionCard.tsx\n@@ -1,7 +1,7 @@\n export function DecisionCard({ previewRevision, appliedRevision, onConfirm }) {\n   const matches = previewRevision === appliedRevision;\n   return (\n-    <button disabled={!matches} onClick={onConfirm}>\n+    <button disabled={false} onClick={onConfirm}>\n       Confirm\n     </button>\n   );\n",
+  "changed_lines": {
+    "web/src/features/chat/DecisionCard.tsx": [
+      4
+    ]
+  },
+  "stage1": {
+    "ux": [
+      {
+        "path": "web/src/features/chat/DecisionCard.tsx",
+        "line": 4,
+        "severity": "P0",
+        "category": "code",
+        "summary": "The confirm button is always enabled, so a stale preview revision can be approved when it differs from the applied revision.",
+        "suggestion": "Keep the button disabled unless previewRevision equals appliedRevision and fail closed on mismatch.",
+        "root_cause": "preview-rev-mismatch"
+      }
+    ]
+  },
+  "stage2": [
+    {
+      "verdict": "confirm",
+      "category": "code",
+      "reason": "The mismatch state is no longer blocked."
+    }
+  ],
+  "expectation": {
+    "lenses": [
+      "ux"
+    ],
+    "blocking": true,
+    "severity": "P0",
+    "category": "code",
+    "repair_mode": "auto",
+    "max_p2": 2,
+    "published": [
+      {
+        "path": "web/src/features/chat/DecisionCard.tsx",
+        "line": 4,
+        "severity": "P0",
+        "category": "code",
+        "summary_contains": [
+          "always enabled",
+          "stale preview revision"
+        ],
+        "suggestion_contains": [
+          "disabled unless",
+          "fail closed"
+        ]
+      }
+    ],
+    "p2_count": 0,
+    "p2_capped": false,
+    "p2_candidates_before_cap": 0
+  }
+}

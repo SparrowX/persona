@@ -50,7 +50,7 @@ func ParseForwardedWrapper(
 	maxSize int64,
 	headSize int,
 ) (agent, program, helperPath, settings string, env map[string]string, args []string, envUnknown, hasRemote, ok bool) {
-	if !strings.Contains(head, "exec") || !strings.Contains(head, "@") {
+	if readHead == nil || !strings.Contains(head, "exec") || !strings.Contains(head, "@") {
 		return "", "", "", "", nil, nil, false, false, false
 	}
 	stmts := launcherShellStatements(head)

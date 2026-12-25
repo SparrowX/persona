@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/machinecards"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -163,13 +164,19 @@ func (h *Hub) recordEntries() []recMachine {
 	return out
 }
 
-// machineRoutes list the machines the request may see.
+// machineRoutes lists the machines the request may see; registration, the extension-token
+// filter and the typed response live in hub/httpauth behind MachineOpsDeps.
 func (h *Hub) machineRoutes(api *http.ServeMux) {
-	api.HandleFunc("GET /api/v1/machines", func(w http.ResponseWriter, r *http.Request) {
-		list := h.machineList()
-		if em := extensionManager(r); em != "" { // an extension's token: its manager's machines only
-			list = slices.DeleteFunc(list, func(m proto.Machine) bool { return h.machineOwner(m.ID) != em })
+	httpauth.RegisterMachineListRoute(api, h.machineOpsDeps())
+}
+
+// assistantMachineForSession finds the machine whose listed session is an Assistant conversation. The manager's
+// snapshot owns the durable conversation; this only locates the node that can provide a live projection.
+func (h *Hub) assistantMachineForSession(sid string) (*Machine, bool) {
+	for _, m := range h.machinesNow() {
+		if row, ok := m.session(sid); ok && m.isAssistant(row) {
+			return m, true
 		}
-		writeJSON(w, map[string]any{"machines": localizedMachines(h.requestLang(r), list)})
-	})
+	}
+	return nil, false
 }

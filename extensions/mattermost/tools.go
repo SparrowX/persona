@@ -91,8 +91,9 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		var b strings.Builder
+		names := a.namer(c, "Direct message")
 		for _, item := range items {
-			fmt.Fprintf(&b, "- Channel %s (team %s): %s | unread: %d | mentions: %d\n", item.Channel.ID, item.Channel.TeamID, clipText(channelName(item.Channel), 500), item.Unread.MessageCount, item.Unread.MentionCount)
+			fmt.Fprintf(&b, "- Channel %s (team %s): %s | %s | unread: %d | mentions: %d\n", item.Channel.ID, item.Channel.TeamID, clipText(names.title(ctx, item.Channel), 500), kindWords(item.Channel.Type), item.Unread.MessageCount, item.Unread.MentionCount)
 		}
 		if len(items) == 0 {
 			b.WriteString("No unread channels.\n")
@@ -105,9 +106,10 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		var b strings.Builder
+		names := a.namer(c, "Direct message")
 		for _, item := range items {
 			if item.DeleteAt == 0 {
-				fmt.Fprintf(&b, "- Channel %s: %s | type: %s\n", item.ID, clipText(channelName(item), 500), item.Type)
+				fmt.Fprintf(&b, "- Channel %s: %s | type: %s\n", item.ID, clipText(names.title(ctx, item), 500), kindWords(item.Type))
 			}
 		}
 		return clipText(b.String(), 90000), nil
@@ -118,6 +120,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		users := map[string]user{}
+		zone := a.zone(ctx)
 		var b strings.Builder
 		for _, id := range page.Order {
 			post, ok := page.Posts[id]
@@ -128,7 +131,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			if err != nil {
 				return "", err
 			}
-			b.WriteString(fmt.Sprintf("- Post %s at %d by %s:\n%s\n", post.ID, post.CreateAt, clipText(author, 200), clipText(post.Message, 12000)))
+			b.WriteString(fmt.Sprintf("- Post %s at %s by %s:\n%s\n", post.ID, stamp(post.CreateAt, zone), clipText(author, 200), clipText(post.Message, 12000)))
 			if post.RootID != "" {
 				b.WriteString("  Thread root: " + post.RootID + "\n")
 			}
@@ -143,7 +146,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 
 func (a *app) postAuthor(ctx context.Context, c *client, cache map[string]user, id string) (string, error) {
 	if !validID(id) {
-		return "Mattermost user", nil
+		return unknownUser, nil
 	}
 	if cached, ok := cache[id]; ok {
 		return displayName(cached), nil
@@ -151,7 +154,7 @@ func (a *app) postAuthor(ctx context.Context, c *client, cache map[string]user, 
 	item, err := c.user(ctx, id)
 	if errors.Is(err, errNotFound) {
 		cache[id] = user{ID: id}
-		return "Mattermost user", nil
+		return unknownUser, nil
 	}
 	if err != nil {
 		return "", err
@@ -167,7 +170,7 @@ func displayName(item user) string {
 	if item.Username != "" {
 		return item.Username
 	}
-	return "Mattermost user"
+	return unknownUser
 }
 
 func channelName(item channel) string {

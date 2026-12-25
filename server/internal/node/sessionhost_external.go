@@ -361,12 +361,12 @@ type agyCompanion struct {
 func (c *agyCompanion) binPath() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.bin.path
+	return c.bin.Path
 }
 
 func (c *agyCompanion) updateBin(bin agyBinary) {
 	c.mu.Lock()
-	changed := c.bin.path != bin.path
+	changed := c.bin.Path != bin.Path
 	c.bin = bin
 	c.mu.Unlock()
 	if !changed || c.runner == nil || !runnerHandoverPossible() {

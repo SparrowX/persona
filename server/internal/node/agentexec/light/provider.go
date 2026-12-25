@@ -13,9 +13,9 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// ProviderPrefix starts the id of every provider pi gets from Persona, so it never takes the id of one the user
+// providerPrefix starts the id of every provider pi gets from Persona, so it never takes the id of one the user
 // configured in pi themselves.
-const ProviderPrefix = "persona-"
+const providerPrefix = "persona-"
 
 // Model is one model pi's registerProvider takes.
 type modelRecord struct {
@@ -70,7 +70,7 @@ func DefaultOf(providers []Provider, launcher, model, effort string) *Default {
 		return nil
 	}
 	p := providers[i]
-	model = cmp.Or(ModelID(model), p.Model)
+	model = cmp.Or(modelID(model), p.Model)
 	if model == "" || !slices.ContainsFunc(p.Models, func(m Model) bool { return m.ID == model }) {
 		return nil // registerProvider gets only the models listed: pi could not select another
 	}
@@ -84,7 +84,7 @@ func ProviderOf(l proto.ManagedLauncher) (Provider, bool) {
 	if api == "" || l.APIKey == "" {
 		return Provider{}, false
 	}
-	p := Provider{ID: ProviderPrefix + l.Name, Name: "Persona · " + l.Name, Launcher: l.Name, API: api, APIKey: l.APIKey,
+	p := Provider{ID: providerPrefix + l.Name, Name: "Persona · " + l.Name, Launcher: l.Name, API: api, APIKey: l.APIKey,
 		Headers: Headers(l.Headers)}
 	if api == "anthropic-messages" {
 		p.BaseURL = cmp.Or(l.LaunchBaseURL(), "https://api.anthropic.com")
@@ -100,7 +100,7 @@ func ProviderOf(l proto.ManagedLauncher) (Provider, bool) {
 	}
 	var ids []string
 	add := func(id string) {
-		if id = ModelID(id); id != "" && !slices.Contains(ids, id) {
+		if id = modelID(id); id != "" && !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
@@ -116,13 +116,13 @@ func ProviderOf(l proto.ManagedLauncher) (Provider, bool) {
 	}
 	p.Model = ids[0]
 	for _, id := range ids {
-		p.Models = append(p.Models, ModelOf(api, id, l.Models))
+		p.Models = append(p.Models, modelOf(api, id, l.Models))
 	}
 	return p, true
 }
 
-// ModelID is a model id as the gateway takes it: Claude Code's "[1m]" and the like are its own, not the model's.
-func ModelID(id string) string {
+// modelID is a model id as the gateway takes it: Claude Code's "[1m]" and the like are its own, not the model's.
+func modelID(id string) string {
 	id = strings.TrimSpace(id)
 	if i := strings.IndexByte(id, '['); i > 0 {
 		id = id[:i]
@@ -130,8 +130,8 @@ func ModelID(id string) string {
 	return id
 }
 
-// ModelOf describes model id for pi, from what the provider knows of it (its context window, its thinking levels).
-func ModelOf(api, id string, known []proto.ProviderModel) Model {
+// modelOf describes model id for pi, from what the provider knows of it (its context window, its thinking levels).
+func modelOf(api, id string, known []proto.ProviderModel) Model {
 	m := Model{ID: id, Name: id, Input: []string{"text"}}
 	lower := strings.ToLower(id)
 	if api == "anthropic-messages" {
@@ -145,7 +145,7 @@ func ModelOf(api, id string, known []proto.ProviderModel) Model {
 		m.Reasoning = strings.HasPrefix(lower, "gpt-5") || strings.HasPrefix(lower, "o3") || strings.HasPrefix(lower, "o4")
 	}
 	for _, k := range known {
-		if ModelID(k.ID) != id {
+		if modelID(k.ID) != id {
 			continue
 		}
 		if k.Name != "" {

@@ -3,6 +3,7 @@ package solusvm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -578,5 +580,54 @@ func TestV2Errors(t *testing.T) {
 		_, err = p.Action(ctx, wire.CloudActionParams{Instance: wire.CloudInstanceRef{Account: "main", ID: "101"},
 			Action: wire.CloudActionKindSnapshotCreate, Name: "dup", RequestID: wire.CloudRequestID(fmt.Sprint("snap-v", i))})
 		check(body, err, wire.CloudErrorCodeRefused)
+	}
+}
+
+func TestV2CanceledContextAbortsWithoutWaiting(t *testing.T) {
+	var hits atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	spy := &spyRoundTripper{base: srv.Client().Transport}
+	a, err := NewV2(V2Config{
+		BaseURL: srv.URL,
+		Token:   "main=" + v2TokenMain,
+		HTTP:    &http.Client{Transport: spy},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// Exercise the nil-body GET branch.
+	if _, err := a.Instance(ctx, wire.CloudInstanceRef{Account: "main", ID: "101"}); err == nil {
+		t.Fatal("expected error for canceled GET request")
+	}
+	if !errors.Is(spy.lastErr, context.Canceled) {
+		t.Fatalf("GET transport err = %v, want context.Canceled", spy.lastErr)
+	}
+
+	// Exercise the JSON-body POST branch.
+	if _, err := a.Action(ctx, core.Action{
+		Ref:  wire.CloudInstanceRef{Account: "main", ID: "101"},
+		Kind: wire.CloudActionKindForceStop,
+	}); err == nil {
+		t.Fatal("expected error for canceled POST request")
+	}
+	if !errors.Is(spy.lastErr, context.Canceled) {
+		t.Fatalf("POST transport err = %v, want context.Canceled", spy.lastErr)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("blocking server received %d request(s), want 0", hits.Load())
 	}
 }

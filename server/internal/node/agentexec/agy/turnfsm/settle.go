@@ -5,7 +5,7 @@ import "strings"
 // SettleReason is the closed set of foreground-settle rejection codes. The
 // values match the production selectForegroundCompletion / evaluateForegroundSettle
 // reason strings in integrations/antigravity/src/turn-lifecycle.ts and
-// src/turn-machine.ts so the Go decision and the TypeScript predicate speak the
+// test/turn-machine-model.js so the Go decision and the TypeScript predicate speak the
 // same vocabulary (the edge checker and TestSettleGate_MatchesProductionPredicate
 // pin the correspondence).
 type SettleReason struct{ v string }
@@ -22,7 +22,7 @@ var (
 	SettleStepUnaligned     = SettleReason{v: "step_unaligned"}
 	// SettleReplyUnaligned is the cycle-gate spelling of the same alignment
 	// miss: evaluateForegroundSettle rejects with reply_unaligned
-	// (turn-machine.ts), while the selector keeps step_unaligned.
+	// (turn-machine-model.js), while the selector keeps step_unaligned.
 	SettleReplyUnaligned   = SettleReason{v: "reply_unaligned"}
 	SettleStreamMismatch   = SettleReason{v: "stream_mismatch"}
 	SettleNoBGOrNativeIdle = SettleReason{v: "no_bg_or_native_idle"}
@@ -79,7 +79,7 @@ func (l SettleLatch) StreamingText() string { return l.streamingText }
 func (l SettleLatch) Cancelled() bool { return l.cancelled }
 
 // CanSettle mirrors canSettle in turn-lifecycle.ts:152 and canSettleCycle in
-// turn-machine.ts:90. The sticky latch and every terminal/guard flag block.
+// turn-machine-model.js. The sticky latch and every terminal/guard flag block.
 func CanSettle(l SettleLatch) bool {
 	return !l.hasSettledIndex && !l.failed && !l.cancelled && !l.pendingDetach && !l.compaction
 }
@@ -206,7 +206,7 @@ func SelectCompletion(l SettleLatch, e SettleEvidence) SettleDecision {
 	return SettleDecision{allowed: true}
 }
 
-// EvaluateCycle mirrors evaluateForegroundSettle (turn-machine.ts:231) for the
+// EvaluateCycle mirrors evaluateForegroundSettle (turn-machine-model.js) for the
 // cycle-level gate, including the finer guard reasons. It is the predicate
 // used by the property harness; SelectCompletion is the selection authority.
 func EvaluateCycle(l SettleLatch, e SettleEvidence) SettleDecision {
@@ -228,7 +228,7 @@ func EvaluateCycle(l SettleLatch, e SettleEvidence) SettleDecision {
 
 	silence := e.now - l.foregroundAt
 	quietDue := e.quietMs > 0 && silence >= e.quietMs
-	// Match turn-machine.ts:242: the grace predicate trims the stream before
+	// Match turn-machine-model.js: the grace predicate trims the stream before
 	// testing it, so whitespace-only text does not open the fast path.
 	graceDue := e.graceMs > 0 && silence >= e.graceMs && strings.TrimSpace(l.streamingText) != ""
 	latestEnded := l.hasLatestEnded
@@ -243,7 +243,7 @@ func EvaluateCycle(l SettleLatch, e SettleEvidence) SettleDecision {
 		return SettleDecision{reason: SettleNoCompletedReply}
 	}
 	if !e.stepAligned {
-		// The cycle gate speaks the turn-machine.ts reply_alignment code; the
+		// The cycle gate speaks the turn-machine-model.js reply_alignment code; the
 		// selector above keeps step_unaligned for the transcript-step cursor.
 		return SettleDecision{reason: SettleReplyUnaligned}
 	}

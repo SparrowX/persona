@@ -111,3 +111,20 @@ func TestRadarLimitsShortAlerts(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectionsIncludesPinnedAndActiveConversationsWithPrivacyFilter(t *testing.T) {
+	c := prompts.AssistantContext{Main: true, SpaceSupervisors: []prompts.BriefLeader{{ID: "space-1"}}}
+	names := map[string]string{
+		"lead-1":   "Core",
+		"pin-1":    "Release Watch (doing=Checking canary)",
+		"active-1": "Incident Triage",
+		"priv-1":   "Secret",
+	}
+	Directions(&c, []string{"lead-1", "space-1", "pin-1", "active-1", "priv-1", "pin-1"}, names, "main", map[string]bool{"priv-1": true})
+	if len(c.Directions) != 3 {
+		t.Fatalf("Directions = %+v, want 3 visible rows", c.Directions)
+	}
+	if c.Directions[0].ID != "lead-1" || c.Directions[1].ID != "pin-1" || !strings.Contains(c.Directions[1].Name, "Checking canary") || c.Directions[2].ID != "active-1" {
+		t.Fatalf("unexpected Directions order/names: %+v", c.Directions)
+	}
+}

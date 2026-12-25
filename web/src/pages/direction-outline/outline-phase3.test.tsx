@@ -10,6 +10,7 @@ import { DOUBLE_PRESS_MS } from "../../lib/click-intent";
 import { parseOutlineAnswer, parseOutlineNode, type OutlineAnswer, type OutlineClient, type OutlineNodeEdit, type OutlineQuery } from "../../lib/overview-outline";
 import { DirectionOutline, type DirectionOutlineProps } from "./DirectionOutline";
 import { OUTLINE_SORT_STEP } from "./outline-move";
+import { acceptCandidate } from "../../test/ime";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -123,6 +124,29 @@ describe("dragging by the ⋮⋮ handle", () => {
       expect(h.className).toContain("pointer-coarse:opacity-100");
     }
     expect(handle("a").getAttribute("aria-label")).toBe("Move “Item a”");
+  });
+
+  it("shows the rename ✎ of every group and row on a touch screen, where no hover can reveal it", async () => {
+    const f = fakeClient();
+    await render({ client: f.client });
+    const pencils = [
+      ...host.querySelectorAll<HTMLElement>("[data-outline-group-rename]"),
+      ...host.querySelectorAll<HTMLElement>('button[aria-label="Rename"]'),
+    ];
+    expect(pencils.length).toBe(6);
+    for (const p of pencils) expect(p.className).toContain("pointer-coarse:opacity-100");
+  });
+
+  it("shows a group's merge button on a touch screen as well (#40793)", async () => {
+    const f = fakeClient();
+    await render({ client: f.client });
+    const merges = [...host.querySelectorAll<HTMLElement>("[data-outline-group-merge]")];
+    expect(merges.length).toBeGreaterThan(0);
+    for (const m of merges) {
+      expect(m.className).toContain("pointer-coarse:opacity-100");
+      // with a mouse it stays hidden until the heading is hovered or the button is focused
+      expect(m.className).toContain("opacity-0 group-hover:opacity-100 focus-visible:opacity-100");
+    }
   });
 
   it("does not open the row's conversation when the handle is pressed, and a press that barely moves is no drag", async () => {
@@ -355,6 +379,21 @@ describe("editing titles in place", () => {
     await key(q("[data-outline-title-field]")!, "Enter");
     expect(f.edits).toEqual([]);
     expect(q('[data-outline-node="a"] [data-outline-open]')?.textContent).toBe("Item a");
+  });
+
+  it("leaves Enter and Esc to an input method while it composes", async () => {
+    const f = fakeClient();
+    await render({ client: f.client });
+    await press(q('[data-outline-node="a"] [aria-label="Rename"]'));
+    const input = q<HTMLInputElement>("[data-outline-title-field]")!;
+    await typeInto(input, "新标题");
+    for (const k of ["Enter", "Escape"]) {
+      await acceptCandidate(input, k);
+    }
+    expect(f.edits).toEqual([]);
+    expect(q<HTMLInputElement>("[data-outline-title-field]")?.value).toBe("新标题");
+    await key(input, "Enter");
+    expect(f.edits).toEqual([{ id: "a", edit: { title: "新标题" }, manager: undefined }]);
   });
 
   it("edits a group or a row on a double press of the whole row, and a double press inside the field keeps what is typed", async () => {

@@ -52,7 +52,10 @@
     <string name="settings_knowledge_selection_rule_viewed_about">Documents you opened</string>
     <string name="settings_knowledge_selection_on">On</string>
     <string name="settings_knowledge_selection_off">Off</string>
-    <string name="settings_knowledge_selection_days_value">%1$d days</string>
+    <plurals name="settings_knowledge_selection_days_value">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
     <string name="settings_knowledge_selection_store_matching">Store what matches</string>
     <string name="settings_knowledge_selection_days_text">Days to keep text</string>
     <string name="settings_knowledge_selection_days_attachments">Days to keep attachments</string>
@@ -89,7 +92,10 @@
     <string name="settings_knowledge_selection_no_documents">Once the knowledge base has stored a document, you can give it a setting of its own here.</string>
     <string name="settings_knowledge_selection_no_picker">This source doesn\'t offer a chat picker.</string>
     <string name="settings_knowledge_selection_cached">Showing the history import plan while the import is running or stopped.</string>
-    <string name="settings_knowledge_selection_estimate">%1$d messages estimated</string>
+    <plurals name="settings_knowledge_selection_estimate">
+        <item quantity="one">%1$d message estimated</item>
+        <item quantity="other">%1$d messages estimated</item>
+    </plurals>
     <string name="settings_knowledge_selection_read_whole">Whole chat</string>
     <string name="settings_knowledge_selection_read_personal">Mentions and mine</string>
     <string name="settings_knowledge_selection_read_none">Not read</string>

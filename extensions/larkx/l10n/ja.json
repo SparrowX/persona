@@ -1,8 +1,102 @@
 {
   "configuration": {
+    "agent_command_threads": {
+      "title": "カスタムコマンドの専用スレッド",
+      "description": "/work のようなコマンドを1件ずつ、または1行の JSON ルールで指定します。例: {\"command\":\"/work\",\"mode\":\"per_chat_ttl\",\"ttl_hours\":72,\"group\":\"work\",\"reset_flag\":\"--new\",\"ack_text\":\"Got it\",\"reply_in_thread\":true}。任意の reply_in_thread はネイティブの真偽値でなければなりません。true はそのコマンドの ack と最終返信を要求配下のスレッドで行い、false はメインチャットで現在の要求を引用します。省略時はグローバルの agent_reply_in_thread に従います。すでにトピック内の要求は、この値によらず常に元のトピックへ返信されます。通常コマンドと global ルールはチャットをまたいで履歴を共有し、per_chat_ttl はチャットごとに固定期間で分離、per_message はメッセージごとに新しい会話を開始します。コマンドは大文字小文字を区別せず、有効なコマンド Hook が優先され、予約コマンドは設定できません。空欄で無効になります。"
+    },
     "agent_reply_suffix": {
       "title": "/agent の返信の末尾",
       "description": "自分のコマンド（既定は /agent）や自分宛てのメンションへの返信に、AI による代答であることを示す一文を付けます。プッシュ通知や、末尾を個別に設定していないゲストへの返信にも使います。前後の空白を除いて 4 文字未満の場合は既定の文を使います。この文で終わるメッセージはアシスタントやコマンドフックを起動しません。"
+    },
+    "guest_dm_plain": {
+      "title": "通常の個人メッセージも確認",
+      "description": "許可したゲストは接頭辞やメンションなしで質問できます。返信前に話題を確認します。"
+    },
+    "guest_group_scope": {
+      "title": "グループのメンション",
+      "description": "許可したゲストによるメンションを指定グループ（allowlist）または除外先以外の全グループ（all_except）で受け付けます。返信は全員に表示されます。"
+    },
+    "guest_groups": {
+      "title": "許可グループ",
+      "description": "allowlist のグループ ID。空欄でグループ返信を無効にします。"
+    },
+    "guest_excluded_groups": {
+      "title": "除外グループ",
+      "description": "all_except で除外するグループ ID。空欄で全グループが対象です。"
+    },
+    "guest_topic_allow": {
+      "title": "許可する話題",
+      "description": "ゲストが質問できる話題を記述します。他の話題には返信しません。"
+    },
+    "guest_topic_deny": {
+      "title": "禁止する話題",
+      "description": "返信しない話題を記述します。許可より優先されます。"
+    },
+    "guest_topic_overrides": {
+      "title": "ゲスト別の話題ルール",
+      "description": "送信者 ID ごとに一件指定します。空欄は全体の設定を引き継ぎます。",
+      "properties": {
+        "sender_id": {
+          "title": "送信者 ID"
+        },
+        "allow": {
+          "title": "許可する話題"
+        },
+        "deny": {
+          "title": "禁止する話題"
+        }
+      }
+    },
+    "guest_sender_rules": {
+      "title": "訪客ごとのルール",
+      "description": "許可リストの送信者ごとに1件。inherit は既定値、true は有効、false は無効です。メンションは off（無効）、allowlist（指定のみ）、all_except（除外以外の全グループ）から選びます。ID は半角カンマ区切り。個別モードが優先されますが全体が off なら無効です。話題の空欄は継承し、禁止事項は追加されます。",
+      "properties": {
+        "sender_id": {
+          "title": "送信者 ID"
+        },
+        "dm_plain": {
+          "title": "接頭辞なしの個別メッセージ"
+        },
+        "group_scope": {
+          "title": "グループでのメンション"
+        },
+        "groups": {
+          "title": "許可するグループ ID"
+        },
+        "excluded_groups": {
+          "title": "除外するグループ ID"
+        },
+        "topic_allow": {
+          "title": "許可する話題"
+        },
+        "topic_deny": {
+          "title": "禁止する話題"
+        },
+        "mode": {
+          "title": "返信モード"
+        }
+      }
+    },
+    "guest_group_rules": {
+      "title": "グループごとのルール",
+      "description": "各グループに1件。許可済みの送信者を半角カンマ区切りの ID で絞り込みます。空欄なら追加制限なし。除外と禁止は常に優先し、許可する話題はグループ優先です。inherit は継承。モードは制限の強い順に off、shadow（下書き）、all_confirm（毎回確認）、auto（自動返信）で、緩和はできません。返信は全員に表示されます。",
+      "properties": {
+        "chat_id": {
+          "title": "グループ ID"
+        },
+        "allowed_senders": {
+          "title": "許可する送信者 ID"
+        },
+        "topic_allow": {
+          "title": "許可する話題"
+        },
+        "topic_deny": {
+          "title": "禁止する話題"
+        },
+        "mode": {
+          "title": "返信モード"
+        }
+      }
     },
     "guest_dm_reply_suffix": {
       "title": "ゲストへのダイレクトメッセージの返信の末尾",

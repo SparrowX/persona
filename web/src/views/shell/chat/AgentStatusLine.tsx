@@ -1,12 +1,15 @@
 import { Fragment, lazy, Suspense, useContext, type ReactNode } from "react";
 import { t } from "../../../i18n";
+import { countUse } from "../../../lib/ui-placement-activation";
 import { shortPath, sourceSubtitle } from "../../../lib/format";
 import { currentContextTokens } from "../../../lib/context-usage";
 import { useSessionInsightsLab } from "../../../lib/session-insights-lab";
-import { togglePanel } from "../../../lib/panel";
+import { togglePanel as openGitPanel } from "../../../lib/panel";
 import { countdown, liveAccounts, resetLabel, useUsageWindows, windowKey, type UsageAccount } from "../../../lib/usage-windows";
 import type { Item, Session } from "../../../lib/types";
-import { copyText, IconButton, Menu, useMenu, useNow, type MenuItem } from "../../../ui/atoms";
+import type { ChatLine } from "../../../lib/turns";
+import type { StretchesHost } from "../../chat/useEarlierStretches";
+import { copyText, cx, IconButton, Menu, useMenu, useNow, type MenuItem } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { ComposerBottomActionSlot, ComposerLayout, StandaloneLayout } from "./composer-layout/host";
 import { COMPOSER_VOICE_CALL, meterVariant, type ComposerEntry, type ComposerEntryID } from "../../chat/composer-layout/resolve";
@@ -30,8 +33,14 @@ export interface AgentStatusLineProps {
   showSource?: boolean;
   assistant?: boolean;
   items?: readonly Item[];
+  /** The raw transcript and switch boundary behind a filtered live stretch. */
+  stretch?: Pick<StretchesHost, "scope" | "live"> | null;
+  /** The chat's existing projection owns per-turn usage, including late subagent reports. */
+  lines?: readonly ChatLine[];
+  hasUnloadedHistory?: boolean;
   onCompact?: () => boolean | void | Promise<boolean | void | unknown>;
   compactBlocked?: boolean;
+  compactBusy?: boolean;
   onJumpToItem?: (id: string) => void;
   /** The plain main chat (#16898, lib/looks.ts): no context meter. */
   noContext?: boolean;
@@ -102,14 +111,15 @@ export function useStatusControls(entry?: ComposerEntry) {
   return { entries, variants, wants };
 }
 
-import { AGENT_STATUS_ITEM_CLASS } from "../../chat/ChatControlAtoms";
+import { AGENT_STATUS_ITEM_CLASS, ICON_CHIP, ICON_CHIP_MD } from "../../chat/ChatControlAtoms";
 
-function LegacyAgentStatusLine({ session, showSource, assistant, items, onCompact, compactBlocked, onJumpToItem, entry, leading, trailing, hasAction, noContext = false }: AgentStatusLineProps) {
+function LegacyAgentStatusLine({ session, showSource, assistant, items, hasUnloadedHistory, onCompact, compactBlocked, compactBusy, onJumpToItem, entry, leading, trailing, hasAction, noContext = false }: AgentStatusLineProps) {
   const setBottomActionEl = useContext(ComposerBottomActionSlot)?.[1];
   const { entries, variants, wants } = useStatusControls(entry);
+  const inComposer = Boolean(entry && entry.visibility === "pinned");
   const isAssistant = Boolean(assistant || session.assistant);
   const source = wants(COMPOSER_STATUS_SOURCE) && showSource && sourceSubtitle(session)
-    ? <ComposerSource session={session} assistant variant={variants[COMPOSER_STATUS_SOURCE]} /> : null;
+    ? <ComposerSource session={session} assistant variant={variants[COMPOSER_STATUS_SOURCE]} inComposer={inComposer} /> : null;
   const place = wants(COMPOSER_STATUS_WORKSPACE) && !isAssistant ? workingLocation(session) : null;
   const hasContext = !noContext && wants("core/composer.context-meter") && (currentContextTokens(session) > 0 || hasSessionTokenUsage(items));
   const needQuota = !isAssistant && wants(COMPOSER_STATUS_QUOTA);
@@ -123,14 +133,37 @@ function LegacyAgentStatusLine({ session, showSource, assistant, items, onCompac
   const placeContent = place && (
     <>
       <Icon name={place.branch ? "git" : "folder"} size={12} className="shrink-0" />
-      {placeVariant !== "compact" && (placeVariant !== "branch" || !place.branch) && <span className="min-w-0 truncate">
-        {place.name}
-        {place.subfolder && <span className="hidden @min-[28rem]/agent-status:inline">/{place.subfolder}</span>}
-      </span>}
-      {placeVariant !== "compact" && place.branch && <span className="min-w-0 truncate">{place.branch}</span>}
+      {placeVariant !== "compact" && (placeVariant !== "branch" || !place.branch) && (
+        <span
+          data-workspace-name
+          className={cx(
+            "min-w-0 truncate",
+            inComposer && (place.branch ? "@max-[600px]/composer:hidden" : "@max-md/composer:hidden"),
+          )}
+        >
+          {place.name}
+          {place.subfolder && <span className={inComposer ? "hidden" : "hidden @min-[28rem]/agent-status:inline"}>/{place.subfolder}</span>}
+        </span>
+      )}
+      {placeVariant !== "compact" && place.branch && (
+        <span data-workspace-branch className={cx("min-w-0 truncate", inComposer && "@max-md/composer:hidden")}>
+          {place.branch}
+        </span>
+      )}
     </>
   );
-  const placeClass = AGENT_STATUS_ITEM_CLASS;
+  const overflow = entry?.visibility === "more";
+  const togglePanel = (p: Parameters<typeof openGitPanel>[0]) => {
+    countUse(COMPOSER_STATUS_WORKSPACE, overflow);
+    openGitPanel(p);
+  };
+  const placeClass = inComposer
+    ? cx(
+        AGENT_STATUS_ITEM_CLASS,
+        "h-[30px] min-w-[30px]! max-w-44 shrink-[1000] rounded-full border border-transparent px-1.5 transition-colors duration-150 hover:border-line-strong hover:bg-hover hover:text-ink @max-[600px]/composer:max-w-[108px] @max-md/composer:shrink-0",
+        placeVariant === "compact" ? ICON_CHIP : ICON_CHIP_MD,
+      )
+    : AGENT_STATUS_ITEM_CLASS;
   const placeNode = place && (session.repo_root || session.worktree || session.current_worktree || session.current_cwd ? (
     <button
       type="button"
@@ -150,12 +183,17 @@ function LegacyAgentStatusLine({ session, showSource, assistant, items, onCompac
     <a
       href="/admin/usage"
       data-ui-placement={COMPOSER_STATUS_QUOTA}
-      className={`touch-hit min-w-0 items-center gap-2 whitespace-nowrap text-submeta text-ink-3 ${entry || quotaVariant ? "flex" : "hidden @min-[36rem]/agent-status:flex"}`}
+      onClickCapture={() => countUse(COMPOSER_STATUS_QUOTA, overflow)}
+      className={cx(
+        "touch-hit min-w-0 items-center gap-2 whitespace-nowrap text-submeta text-ink-3",
+        entry || quotaVariant ? "flex" : "hidden @min-[36rem]/agent-status:flex",
+        inComposer && "shrink truncate @max-md/composer:hidden",
+      )}
       aria-label={t("usage.title")}
       title={quota.windows.map((window) => [window.label, `${Math.round(window.used_percent)}%`, resetLabel(window.resets_at, now)].filter(Boolean).join(" ")).join(" · ")}
     >
-      {quota.windows.slice(0, 2).map((window) => (
-        <span key={windowKey(window)} className="tabular-nums">
+      {quota.windows.slice(0, 2).map((window, index) => (
+        <span key={windowKey(window)} className={cx("tabular-nums", inComposer && index > 0 && "@max-[600px]/composer:hidden")}>
           {quotaVariant !== "percent" && `${window.label} `}{Math.round(window.used_percent)}%
           {quotaVariant !== "percent" && window.resets_at && ` ↻${countdown(window.resets_at, now)}`}
         </span>
@@ -163,7 +201,8 @@ function LegacyAgentStatusLine({ session, showSource, assistant, items, onCompac
     </a>
   );
   const contextNode = hasContext ? (
-    <ContextMeter session={session} items={items} assistant={isAssistant} onCompact={onCompact} compactBlocked={compactBlocked}
+    <ContextMeter session={session} items={items} hasUnloadedHistory={hasUnloadedHistory} assistant={isAssistant} onCompact={onCompact} compactBlocked={compactBlocked} compactBusy={compactBusy}
+      inComposer={inComposer}
       menuLabel={entry?.visibility === "more" ? t("chat-agent-status.item_context") : undefined}
       onJumpToItem={onJumpToItem} variant={meterVariant(variants["core/composer.context-meter"])} />
   ) : null;
@@ -205,17 +244,17 @@ function composerSource(session: Session, assistant?: boolean): string[] {
 
 /** Under the composer at the left (#5324, as cindy's working-folder line): the source and folder in muted 12 px, truncating,
  *  with the full values on hover. At phone width (#3533) it would show a letter or two, so it is a button that lists them. */
-export function ComposerSource({ session, assistant, variant }: { session: Session; assistant?: boolean; variant?: string }) {
+export function ComposerSource({ session, assistant, variant, inComposer = false }: { session: Session; assistant?: boolean; variant?: string; inComposer?: boolean }) {
   const parts = composerSource(session, assistant);
   const info = useMenu();
   if (!parts.length) return <span />;
   return (
-    <span data-composer-source data-ui-placement={COMPOSER_STATUS_SOURCE} className="flex min-w-0 items-center gap-1 text-xs text-ink-3">
-      {variant !== "icon" && <span className={`flex min-w-0 items-center gap-1 ${variant === "label" ? "" : "max-sm:hidden"}`} title={[sourceSubtitle(session), session.cwd].filter(Boolean).join(" · ")}>
+    <span data-composer-source data-ui-placement={COMPOSER_STATUS_SOURCE} className={cx("flex min-w-0 items-center gap-1 text-xs text-ink-3", inComposer && "max-w-36 shrink")}>
+      {variant !== "icon" && <span className={cx("flex min-w-0 items-center gap-1", inComposer ? "@max-md/composer:hidden" : variant === "label" ? "" : "max-sm:hidden")} title={[sourceSubtitle(session), session.cwd].filter(Boolean).join(" · ")}>
         {!assistant && session.cwd && <Icon name="folder" size={12} className="shrink-0" />}
         <span className="min-w-0 truncate">{parts.join(" · ")}</span>
       </span>}
-      {variant !== "label" && <IconButton icon="info" label={t("chat-chatview.session_info")} onClick={info.open} active={Boolean(info.anchor)} size={22} iconSize={13} className={variant === "icon" ? undefined : "sm:hidden"} />}
+      {variant !== "label" || inComposer ? <IconButton icon="info" label={t("chat-chatview.session_info")} onClick={info.open} active={Boolean(info.anchor)} size={22} iconSize={13} className={variant === "icon" ? undefined : inComposer ? "hidden @max-md/composer:flex" : "sm:hidden"} /> : null}
       {info.anchor && <Menu anchor={info.anchor} onClose={info.close} side="top" align="left" width={280} header={t("chat-chatview.session_info")} items={footerRows(session, assistant)} />}
     </span>
   );

@@ -6,10 +6,9 @@ import (
 	"io"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // codexLineMax is the longest app-server line read; a var so tests can lower it.
@@ -80,62 +79,32 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 	}
 	c.startup.Observe(method, params)
 	n, p := c.p.ownerOr(c.n), c.p
-	var ev struct {
-		ThreadID string              `json:"threadId"`
-		Settings codex.SettingsEvent `json:"threadSettings"`
-		TurnID   string              `json:"turnId"`
-		Delta    string              `json:"delta"`
-		Turn     struct {
-			ID     string          `json:"id"`
-			Status string          `json:"status"`
-			Error  json.RawMessage `json:"error"`
-		} `json:"turn"`
-		Item struct {
-			Type    string `json:"type"`
-			ID      string `json:"id"`
-			Text    string `json:"text"`
-			Changes []struct {
-				Path string `json:"path"`
-			} `json:"changes"`
-		} `json:"item"`
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-		WillRetry bool            `json:"willRetry"`
-		RequestID json.RawMessage `json:"requestId"`
-		// TokenUsage: thread/tokenUsage/updated, a request's usage and the model's window (#10278).
-		TokenUsage struct {
-			Last struct {
-				InputTokens int64 `json:"inputTokens"`
-			} `json:"last"`
-			ModelContextWindow int64 `json:"modelContextWindow"`
-		} `json:"tokenUsage"`
-	}
-	if json.Unmarshal(params, &ev) != nil {
+	ev, ok := nodeassistant.ParseW123CodexNotification(params)
+	if !ok {
 		return
 	}
 	c.mu.Lock()
 	thread := c.threadID
-	turn := ev.TurnID
+	turn := ev.TurnID()
 	if method == "turn/completed" {
-		turn = ev.Turn.ID
+		turn = ev.TurnObjectID()
 	}
-	c.noteTurnActivityLocked(ev.ThreadID, turn)
+	c.noteTurnActivityLocked(ev.ThreadID(), turn)
 	c.mu.Unlock()
-	if ev.ThreadID != "" && thread != "" && ev.ThreadID != thread {
+	if ev.ThreadID() != "" && thread != "" && ev.ThreadID() != thread {
 		return // a subagent's thread: its items are in the main rollout's events anyway
 	}
 	switch method {
 	case "thread/queue/changed":
 		// The persistent queue changed out of band (TUI, another client, auto-drain). Refresh the
 		// projection cache so the next session list shows the new queue without a wire read on it.
-		if ev.ThreadID == "" || ev.ThreadID == thread {
+		if ev.ThreadID() == "" || ev.ThreadID() == thread {
 			n.refreshAssistantCodexQueue(c, thread)
 		}
 	case "turn/plan/updated":
 		c.mu.Lock()
-		applied := ev.ThreadID != "" && ev.ThreadID == c.threadID &&
-			codexChecklistTurn(ev.TurnID, c.turnID, c.endedTurnID) && c.checklist.update(params)
+		applied := ev.ThreadID() != "" && ev.ThreadID() == c.threadID &&
+			codexChecklistTurn(ev.TurnID(), c.turnID, c.endedTurnID) && c.checklist.update(params)
 		c.mu.Unlock()
 		if applied {
 			n.notifyCodex()
@@ -147,7 +116,7 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		n.notifyCodex()
 	case "thread/closed", "thread/archived":
 		c.mu.Lock()
-		if ev.ThreadID != "" && ev.ThreadID == c.threadID {
+		if ev.ThreadID() != "" && ev.ThreadID() == c.threadID {
 			c.policy = nodekit.CodexPolicy{}
 			c.permissions.Invalidate()
 		}
@@ -156,15 +125,15 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 	case "thread/settings/updated":
 		c.mu.Lock()
 		// An out-of-band policy change invalidates the thread acknowledgement.
-		if ev.Settings.HasPolicy() {
+		if ev.Settings().HasPolicy() {
 			c.policy = nodekit.CodexPolicy{}
-			if ev.ThreadID != "" && ev.ThreadID == c.threadID {
-				c.permissions.ApplySettings(ev.Settings)
-				c.configuredEffort = ev.Settings.Effort()
+			if ev.ThreadID() != "" && ev.ThreadID() == c.threadID {
+				c.permissions.ApplySettings(ev.Settings())
+				c.configuredEffort = ev.Settings().Effort()
 			}
 		}
-		c.speedModel = ev.Settings.ModelOr(c.speedModel)
-		if tier := codexServiceTier(ev.Settings.ServiceTier()); tier != "" {
+		c.speedModel = ev.Settings().ModelOr(c.speedModel)
+		if tier := codexServiceTier(ev.Settings().ServiceTier()); tier != "" {
 			c.serviceTier = tier
 			c.serviceTierRevision++
 		}
@@ -172,17 +141,17 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		n.notifyCodex()
 	case "turn/started":
 		c.mu.Lock()
-		ended := ev.Turn.ID != "" && c.endedTurnID == ev.Turn.ID
+		ended := ev.TurnObjectID() != "" && c.endedTurnID == ev.TurnObjectID()
 		if !ended {
-			c.turnID = ev.Turn.ID
+			c.turnID = ev.TurnObjectID()
 			c.loop = codexCompactionLoop{}
-			c.noteTurnActivityLocked(ev.ThreadID, ev.Turn.ID)
+			c.noteTurnActivityLocked(ev.ThreadID(), ev.TurnObjectID())
 		}
 		c.mu.Unlock()
 		if ended {
 			return // a duplicate notification after turn/completed cannot make the same turn active again
 		}
-		n.ttft.armIfUnarmed(p.id, time.Now(), ev.Turn.ID)
+		n.ttft.armIfUnarmed(p.id, time.Now(), ev.TurnObjectID())
 		p.mu.Lock()
 		had := p.partial.Len() > 0
 		p.partial.Reset()
@@ -201,16 +170,12 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 			n.emitDelta(p.id, "")
 		}
 	case "item/started":
-		if ev.Item.Type == "fileChange" {
-			var paths []string
-			for _, ch := range ev.Item.Changes {
-				paths = append(paths, ch.Path)
-			}
+		if ev.ItemType() == "fileChange" {
 			c.mu.Lock()
-			c.files[ev.Item.ID] = paths
+			c.files[ev.ItemID()] = ev.ItemChangePaths()
 			c.mu.Unlock()
 		}
-		if ev.Item.Type != "agentMessage" {
+		if ev.ItemType() != "agentMessage" {
 			return
 		}
 		// A new message: the last one is in the rollout by now; clear the live copy so it is not shown twice.
@@ -223,37 +188,37 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 			n.emitDelta(p.id, "")
 		}
 	case "item/agentMessage/delta":
-		if ev.Delta != "" {
-			n.ttft.firstToken(p.id, time.Now(), ev.TurnID)
+		if ev.Delta() != "" {
+			n.ttft.firstToken(p.id, time.Now(), ev.TurnID())
 		}
 		p.mu.Lock()
-		text := n.appendDeltaLocked(p, ev.Delta)
+		text := n.appendDeltaLocked(p, ev.Delta())
 		p.lastActive = time.Now()
 		p.mu.Unlock()
 		if text != "" {
 			n.emitDelta(p.id, text)
 		}
 	case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta":
-		if ev.Delta != "" {
-			n.ttft.firstToken(p.id, time.Now(), ev.TurnID)
+		if ev.Delta() != "" {
+			n.ttft.firstToken(p.id, time.Now(), ev.TurnID())
 		}
 	case "thread/tokenUsage/updated":
-		c.noteRequest(ev.TokenUsage.Last.InputTokens, ev.TokenUsage.ModelContextWindow, c.turnModel())
+		c.noteRequest(ev.InputTokens(), ev.ContextWindow(), c.turnModel())
 	case "thread/compacted":
 		c.compacted()
 	case "item/completed":
 		c.mu.Lock()
-		delete(c.files, ev.Item.ID)
-		delete(c.boundaryApprovals, ev.Item.ID)
+		delete(c.files, ev.ItemID())
+		delete(c.boundaryApprovals, ev.ItemID())
 		c.mu.Unlock()
-		if ev.Item.Type == "commandExecution" {
+		if ev.ItemType() == "commandExecution" {
 			c.requestTaskSync()
 		}
-		if ev.Item.Type == "contextCompaction" {
+		if ev.ItemType() == "contextCompaction" {
 			c.compacted()
 		}
-		if ev.Item.Type == "agentMessage" {
-			n.emitDelta(p.id, ev.Item.Text) // until the item arrives from the rollout
+		if ev.ItemType() == "agentMessage" {
+			n.emitDelta(p.id, ev.ItemText()) // until the item arrives from the rollout
 		}
 		if f, err := n.file(p.id); err == nil {
 			n.refresh(p.id, f)
@@ -261,24 +226,17 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 	case "turn/completed":
 		n.ttft.clearPending(p.id)
 		c.mu.Lock()
-		if ev.Turn.ID != "" {
-			c.endedTurnID = ev.Turn.ID
+		if ev.TurnObjectID() != "" {
+			c.endedTurnID = ev.TurnObjectID()
 		}
-		if c.turnID == ev.Turn.ID {
+		if c.turnID == ev.TurnObjectID() {
 			c.turnID = ""
 			c.policy.EndTurn()
 		}
 		c.mu.Unlock()
 		var failure, failureKind string
 		modelServiceFailure := false
-		if ev.Turn.Status != "interrupted" {
-			if len(ev.Turn.Error) > 0 && string(ev.Turn.Error) != "null" {
-				failure, failureKind, modelServiceFailure = transcript.CodexTurnErrorRecovery(ev.Turn.Error)
-			}
-			if failure == "" && (ev.Turn.Status == "failed" || (ev.Turn.Status != "completed" && ev.Turn.Status != "")) {
-				failure = transcript.CodexTurnFailed
-			}
-		}
+		failure, failureKind, modelServiceFailure = nodeassistant.W123CodexTurnFailure(ev.TurnStatus(), ev.TurnError())
 		if stop, model := c.endTurnLoop(); stop != "" {
 			// The loop's interrupt (assistant_codex_compaction_loop.go): the user's to act on, never a "Continue".
 			if failure == "" {
@@ -287,15 +245,9 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 			n.leaveLoopingFallback(p.id, model)
 		}
 		if failure != "" {
-			n.logger.Printf("assistant codex %s: turn %s: %s", short(p.id), ev.Turn.Status, failure)
+			n.logger.Printf("assistant codex %s: turn %s: %s", short(p.id), ev.TurnStatus(), failure)
 		}
-		failureKinds := []string{failureKind}
-		if modelServiceFailure {
-			failureKinds = append(failureKinds, assistantModelServiceFailure)
-			if failureKind != proto.TurnErrorUser && failureKind != proto.TurnErrorUsageLimit {
-				failureKind = proto.TurnErrorTransient
-			}
-		}
+		failureKinds, failureKind := nodeassistant.W123CodexFailureKinds(failureKind, modelServiceFailure, assistantModelServiceFailure)
 		recovering := n.recoverAssistantResult(p, failure != "", failure, failureKinds...)
 		if !recovering {
 			n.clearAssistantRecovery(p, failure == "")
@@ -307,7 +259,7 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		if !recovering {
 			p.busy = false
 		}
-		p.supervisionDecisions.Finish(ev.Turn.Status == "completed" && failure == "" && !recovering && !p.turnInterrupted)
+		p.supervisionDecisions.Finish(ev.TurnStatus() == "completed" && failure == "" && !recovering && !p.turnInterrupted)
 		p.turnError = failure
 		p.turnErrorKind = failureKind
 		p.turnInterrupted = false
@@ -332,13 +284,13 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		}
 		c.requestTaskSync()
 	case "error":
-		if !ev.WillRetry {
-			n.logger.Printf("assistant codex %s: %s", short(p.id), ev.Error.Message)
+		if !ev.WillRetry() {
+			n.logger.Printf("assistant codex %s: %s", short(p.id), ev.ErrorMessage())
 		}
 	case "serverRequest/resolved":
 		// Answered some other way (the turn was interrupted): drop the phone's question.
 		c.mu.Lock()
-		cancel := c.asks[string(ev.RequestID)]
+		cancel := c.asks[string(ev.RequestID())]
 		c.mu.Unlock()
 		if cancel != nil {
 			cancel()

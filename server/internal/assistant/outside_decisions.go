@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 	"github.com/nwverse/persona/server/internal/assistant/task/lifecycleapi"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -573,7 +574,7 @@ func (s *Service) recordOutsideDecision(ctx context.Context, id string, a *accep
 	row := db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: id, Question: a.Reason,
 		Choice: decisionText(choice), Source: db.DecisionManual, CreatedAt: at}
 	if a.ByDefault {
-		row.Source, row.Reason = db.DecisionAgent, defaultReason(s.botLang(ctx), s.location(ctx), a.Deadline)
+		row.Source, row.Reason = db.DecisionAgent, askround.DefaultReason(s.botLang(ctx), s.location(ctx), a.Deadline)
 	}
 	if ok, err := s.insertDecision(ctx, st, row); err != nil {
 		s.logf("outside decision %s: record answer: %v", a.OutsideID, err)

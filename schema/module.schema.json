@@ -53,6 +53,7 @@
         "background_jobs": {"description": "Loops the module runs.", "$ref": "#/$defs/Names"},
         "record_collections": {"description": "Exact private structured-record collections the module may read and commit through Host.Records. The host isolates them by manager and module and shares the extension record engine's bounds, optimistic revisions and atomic commits.", "$ref": "#/$defs/RecordCollections"},
         "schedules": {"description": "Scheduler contributions (#13402); facts: the facts a scheduled routine with facts on opens with.", "$ref": "#/$defs/Names"},
+        "events": {"description": "Internal event sources the module subscribes to; delivery is gated by the owner-reviewed event grant and only live generations receive callbacks.", "$ref": "#/$defs/Names"},
         "db_migrations": {"description": "Database migration file names the module owns.", "$ref": "#/$defs/Names"},
         "i18n_namespaces": {"description": "Localization namespaces.", "$ref": "#/$defs/Names"},
         "node_programs": {"description": "Programs a computer's node runs for the module.", "$ref": "#/$defs/Names"},

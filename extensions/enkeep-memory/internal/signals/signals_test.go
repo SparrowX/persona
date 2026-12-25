@@ -428,7 +428,9 @@ func signalsOf(hs []hit) []string {
 // Every kind of friction signal, one case each, found without a model.
 func TestScreenEverySignal(t *testing.T) {
 	st := newState()
-	st.Entries["t-1"] = &entry.Entry{ID: "t-1", Facet: entry.Tools, Object: "host-b", Status: entry.Stable}
+	// t-1 carries an established fix contract, so a single first error touching
+	// its anchor is a precise contract-fingerprint repeat hit.
+	st.Entries["t-1"] = &entry.Entry{ID: "t-1", Facet: entry.Tools, Object: "host-b", Fix: "invoke the remote command through the login shell", Status: entry.Stable}
 	cases := map[string][]hubapi.Item{
 		entry.SigAskInfra: items(0, [2]string{kAgent, "请问部署到哪台机器？端口是多少？"}),
 		entry.SigStuck:    items(0, [2]string{kAgent, "我卡住了，绕不过这个限制"}),

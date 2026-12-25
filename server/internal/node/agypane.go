@@ -5,17 +5,14 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
+	agytranscript "github.com/nwverse/persona/server/internal/node/agentexec/agy/transcript"
 	"github.com/nwverse/persona/server/internal/node/agysubagent"
 	"github.com/nwverse/persona/server/internal/node/agyswarm"
 	"github.com/nwverse/persona/server/internal/node/secgate"
@@ -30,14 +27,6 @@ type agyPaneBinding struct {
 	// verifiedFor caches the exact (herdr, hook) reporter pair that already resolved
 	// definitively to this verified binding, avoiding repeated disk probes while subagents run (#32816).
 	verifiedFor panebind.RawReports
-}
-
-func (b agyPaneBinding) toBind() panebind.Binding {
-	return panebind.NewBinding(b.conversation, b.verified, b.verifiedFor)
-}
-
-func agyBindingFrom(b panebind.Binding) agyPaneBinding {
-	return agyPaneBinding{conversation: b.Conversation(), verified: b.Verified(), verifiedFor: b.VerifiedFor()}
 }
 
 type agyParentSubagentInfo struct {
@@ -62,7 +51,7 @@ func (n *Node) agyBindEnv(rootFor func(string) string) panebind.Env {
 // hooks report too (agyhooks.go): agyReportedLocked is the two together.
 func reportedAgyConversation(a host.Agent) string {
 	s := a.AgentSession
-	if a.Agent == agyAgent && s != nil && (s.Source == "herdr:antigravity_cli" || s.Source == agyPresenceSource) &&
+	if a.Agent == agyAgent && s != nil && (s.Source == "herdr:antigravity_cli" || s.Source == panebind.PresenceSource) &&
 		s.Agent == agyAgent && s.Kind == "id" && uuidRe.MatchString(s.Value) {
 		return s.Value
 	}
@@ -298,140 +287,138 @@ func extractAgyParentSubagents(root *os.Root, raw []byte, parent string) (bool, 
 }
 
 func (n *Node) agyParentSubagents(dir, parent string) agyParentSubagentInfo {
-	if dir == "" || parent == "" || !uuidRe.MatchString(parent) {
-		return agyParentSubagentInfo{}
+	info := agy.PaneParentSubagents(n.paneFSMDeps(), dir, parent)
+	return agyParentSubagentInfo{
+		file:      info.File,
+		path:      info.Path,
+		hasInvoke: info.HasInvoke,
+		children:  info.Children,
 	}
-	root, err := agyBrain(dir, parent)
-	if err != nil {
-		return agyParentSubagentInfo{}
-	}
-	defer root.Close()
+}
 
-	rel := agyTranscriptPath
-	info, err := root.Stat(rel)
-	if err != nil || !info.Mode().IsRegular() {
-		rel = agyFullTranscriptPath
-		info, err = root.Stat(rel)
-		if err != nil || !info.Mode().IsRegular() {
-			return agyParentSubagentInfo{}
-		}
-	}
+// paneFSMDeps binds the node-owned state, locks and helpers the extracted
+// agy pane state machine needs. Closures read live Node fields, preserving the
+// exact lock boundaries of the historical bodies.
+func (n *Node) paneFSMDeps() agy.PaneFSMDeps {
+	return agy.PaneFSMDeps{
+		Lock:   n.mu.Lock,
+		Unlock: n.mu.Unlock,
 
-	key := filepath.Join(dir, parent)
-	n.mu.Lock()
-	if n.agyParentSubs != nil {
-		if cached, ok := n.agyParentSubs.get(key); ok && cached.path == rel && sameAgyFile(info, cached.file) && time.Since(info.ModTime()) > time.Second {
-			n.mu.Unlock()
-			return cached
-		}
-	}
-	n.mu.Unlock()
+		Conversation:     n.agyConversation,
+		RawReportsLocked: n.rawAgyReportsLocked,
+		BoundGet: func(pane string) agy.PaneBinding {
+			b := n.agyBound[pane]
+			return agy.PaneBinding{Conversation: b.conversation, Verified: b.verified, VerifiedFor: b.verifiedFor}
+		},
+		BoundDelete: func(pane string) { delete(n.agyBound, pane) },
+		BoundSet: func(pane string, b agy.PaneBinding) {
+			if n.agyBound == nil {
+				n.agyBound = map[string]agyPaneBinding{}
+			}
+			n.agyBound[pane] = agyPaneBinding{conversation: b.Conversation, verified: b.Verified, verifiedFor: b.VerifiedFor}
+		},
+		ClaimedElsewhereLocked: n.agyConversationClaimedElsewhereLocked,
+		IsClearedLocked:        n.agyIsClearedLocked,
+		ClearedCopyLocked:      n.agyClearedCopyLocked,
+		ClearedSetLocked:       func(pane string) map[string]bool { return n.agyCleared[pane] },
+		ReconcileReports: func(rep panebind.RawReports, bound panebind.Binding, cleared map[string]bool) (panebind.Binding, string, bool) {
+			return n.agyBindEnv(n.agyRootFor).ReconcileReports(rep, bound, cleared)
+		},
+		MarkShown: func(id, conversation string) {
+			if n.agyShown == nil {
+				n.agyShown = make(map[string]agyShown)
+			}
+			n.agyShown[id] = panebind.NewShownPane(conversation, time.Now())
+		},
 
-	raw, err := root.ReadFile(rel)
-	if err != nil {
-		return agyParentSubagentInfo{}
-	}
-	raw = raw[:bytes.LastIndexByte(raw, '\n')+1]
-	hasInvoke, children := extractAgyParentSubagents(root, raw, parent)
-	entry := agyParentSubagentInfo{file: info, path: rel, hasInvoke: hasInvoke, children: children}
+		RootFor:      n.agyRootFor,
+		Brain:        agyBrain,
+		Read:         n.agyRead,
+		StepsHistory: agyStepsHistory,
 
-	n.mu.Lock()
-	if n.agyParentSubs == nil {
-		n.agyParentSubs = newLRU[string, agyParentSubagentInfo](256)
+		EchoItems: n.agyEchoItems,
+
+		BaselineFor: func(id string) (string, map[int][32]byte, bool, bool) {
+			b, ok := n.agyWatchBaselineFor(id)
+			return b.history, b.stepHashes, b.fromWatch, ok
+		},
+		BaselineRecord: n.agyRecordWatchBaseline,
+
+		Peer: func() agy.PaneNotifier {
+			if n.peer == nil {
+				return nil
+			}
+			return n.peer
+		},
+		NotifySessionItems: func(ctx context.Context, id string, items []proto.Item, span transcript.Span) error {
+			if n.peer == nil {
+				return nil
+			}
+			return n.peer.NotifyContext(ctx, "session.items", withSpan(map[string]any{"session_id": id, "items": nonNil(items)}, span, true))
+		},
+		AttachUses:     n.toolViews.attachWithUses,
+		AttachUsesLazy: n.toolViews.attachWithUsesLazy,
+		ItemSize:       itemSize,
+
+		WatchAgy: func(ctx context.Context, id, pane, fixedConv string, since int, clientHistory string) {
+			n.watchAgy(rpc.ConnContext(ctx), id, pane, fixedConv, since, clientHistory)
+		},
+		OKResult: okResult,
+
+		MediaImage: func(media agyMedia, brain *os.Root) (*proto.Image, error) {
+			return agytranscript.MediaImage(media, brain, openNoBlock, openKnowledgeFile)
+		},
+		ReadVisualization: secgate.ReadAgyBrain,
+		ReadFile:          agyReadFile,
+		ToolOutput:        agyToolOutput,
+		ServeNavigation: func(ctx context.Context, h agyHistory, method string, raw json.RawMessage) (any, error) {
+			return serveSessionNavigation(ctx, agyNavHistory{h: h}, method, raw)
+		},
+		WrapPage: agyWrapPanePage,
+
+		ParentSubsGet: func(key string) (agy.PaneParentSubagentInfo, bool) {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			if n.agyParentSubs == nil {
+				return agy.PaneParentSubagentInfo{}, false
+			}
+			cached, ok := n.agyParentSubs.get(key)
+			return agy.PaneParentSubagentInfo{
+				File:      cached.file,
+				Path:      cached.path,
+				HasInvoke: cached.hasInvoke,
+				Children:  cached.children,
+			}, ok
+		},
+		ParentSubsPut: func(key string, info agy.PaneParentSubagentInfo) {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			if n.agyParentSubs == nil {
+				n.agyParentSubs = newLRU[string, agyParentSubagentInfo](256)
+			}
+			n.agyParentSubs.put(key, agyParentSubagentInfo{
+				file:      info.File,
+				path:      info.Path,
+				hasInvoke: info.HasInvoke,
+				children:  info.Children,
+			})
+		},
+		ExtractParentSubagents: extractAgyParentSubagents,
+		ValidUUID:              uuidRe.MatchString,
+		SameFile:               sameAgyFile,
 	}
-	n.agyParentSubs.put(key, entry)
-	n.mu.Unlock()
-	return entry
 }
 
 // agyConversation resolves the pane's active parent agy conversation while ignoring
 // built-in subagent conversation IDs reported via inherited HERDR_PANE_ID hooks (#13336, #32816).
 func (n *Node) agyConversation(id, pane string) string {
-	for range 3 {
-		n.mu.Lock()
-		rep, ok := n.rawAgyReportsLocked(id, pane)
-		if !ok {
-			delete(n.agyBound, pane)
-			n.mu.Unlock()
-			return ""
-		}
-		bound := n.agyBound[pane]
-		if bound.conversation != "" && n.agyConversationClaimedElsewhereLocked(pane, bound.conversation) {
-			bound = agyPaneBinding{}
-			delete(n.agyBound, pane)
-		}
-		if bound.verified && bound.conversation != "" && !n.agyIsClearedLocked(pane, bound.conversation) {
-			if single, isSingle := rep.Single(); isSingle && bound.conversation == single {
-				n.mu.Unlock()
-				return single
-			}
-			if bound.verifiedFor == rep && rep != (panebind.RawReports{}) {
-				n.mu.Unlock()
-				return bound.conversation
-			}
-		}
-		cleared := n.agyClearedCopyLocked(pane)
-		n.mu.Unlock()
-
-		nextBind, result, keepBound := n.agyBindEnv(n.agyRootFor).ReconcileReports(rep, bound.toBind(), cleared)
-		next := agyBindingFrom(nextBind)
-
-		n.mu.Lock()
-		cur, curOK := n.rawAgyReportsLocked(id, pane)
-		if !curOK || cur != rep {
-			n.mu.Unlock()
-			continue
-		}
-		if n.agyIsClearedLocked(pane, next.conversation) {
-			delete(n.agyBound, pane)
-			n.mu.Unlock()
-			return ""
-		}
-		if next.conversation != "" {
-			newCleared := false
-			for c := range n.agyCleared[pane] {
-				if !cleared[c] {
-					newCleared = true
-					break
-				}
-			}
-			if newCleared {
-				n.mu.Unlock()
-				continue
-			}
-		}
-		if next.conversation != "" && n.agyConversationClaimedElsewhereLocked(pane, next.conversation) {
-			delete(n.agyBound, pane)
-			n.mu.Unlock()
-			if keepBound {
-				continue
-			}
-			return ""
-		}
-		if next.conversation == "" {
-			delete(n.agyBound, pane)
-		} else {
-			if n.agyBound == nil {
-				n.agyBound = make(map[string]agyPaneBinding)
-			}
-			n.agyBound[pane] = next
-			if n.agyShown == nil {
-				n.agyShown = make(map[string]agyShown)
-			}
-			n.agyShown[id] = agyShown{conversation: next.conversation, at: time.Now()}
-		}
-		n.mu.Unlock()
-		return result
-	}
-	return ""
+	return agy.PaneConversation(n.paneFSMDeps(), id, pane)
 }
 
 // agyNotice is a pane's history while its conversation is not known: one notice, in the node's own language like its
 // other lines (one watch serves every client of the session); the hub says it in each client's (transcript_text.go).
 func agyNotice(id string) agyHistory {
-	return *newAgyHistory().SetToken("agy-pane:" + id).SetSeq(1).SetItems([]proto.Item{{
-		ID: "agy#0", Seq: 1, Role: "system", Kind: "notice", Text: i18n.T(i18n.Default, "node-engine.agy_pane_integration"), TS: time.Now().UTC(),
-	}})
+	return agy.PaneNotice(id)
 }
 
 type agyWatch struct {
@@ -448,19 +435,7 @@ type agyWatchBaseline struct {
 }
 
 func agyCopyStepHashes(src map[int][32]byte, maxSeq int) map[int][32]byte {
-	if len(src) == 0 {
-		return nil
-	}
-	hashes := make(map[int][32]byte, len(src))
-	for seq, sum := range src {
-		if seq <= maxSeq {
-			hashes[seq] = sum
-		}
-	}
-	if len(hashes) == 0 {
-		return nil
-	}
-	return hashes
+	return agy.PaneCopyStepHashes(src, maxSeq)
 }
 
 func (n *Node) agyWatchBaselineFor(id string) (agyWatchBaseline, bool) {
@@ -500,52 +475,16 @@ func sameAgyFile(a, b os.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime() == b.ModTime()
 }
 
-type agyPageParams struct {
-	ItemID            string   `json:"item_id"`
-	History           string   `json:"history,omitempty"`
-	SinceSeq          int      `json:"since_seq"`
-	BeforeSeq         int      `json:"before_seq"`
-	AfterSeq          *int     `json:"after_seq"`
-	Limit             int      `json:"limit"`
-	Turns             int      `json:"turns"`
-	FromSeq           int      `json:"from_seq"`
-	ThroughSeq        int      `json:"through_seq"`
-	UserInputs        bool     `json:"user_inputs"`
-	MetaOnly          bool     `json:"meta_only"`
-	Highlights        bool     `json:"highlights"`
-	PendingToolUseIDs []string `json:"pending_tool_use_ids,omitempty"`
-	StarredItemIDs    []string `json:"starred_item_ids,omitempty"`
-	FoldWork          bool     `json:"fold_work"`
-}
+// agyPageParams is the node-side name for the extracted history pager parameters;
+// the wire tags live on the agy package record.
+type agyPageParams = agy.PanePageParams
 
 func agyLightItems(items []proto.Item) []proto.Item {
-	out := make([]proto.Item, 0, len(items))
-	for _, it := range items {
-		out = append(out, transcript.LightItem(it))
-	}
-	return out
+	return agy.PaneLightItems(items)
 }
 
 func agyHistoryWithOutputFullSizes(h agyHistory, root *os.Root, items []proto.Item) {
-	if root == nil || len(h.Outputs()) == 0 {
-		return
-	}
-	for i := range items {
-		it := &items[i]
-		if it.Kind != proto.KindToolResult {
-			continue
-		}
-		step, ok := h.Outputs()[it.ID]
-		if !ok {
-			continue
-		}
-		path := filepath.Join(".system_generated", "steps", fmt.Sprint(step), "output.txt")
-		if info, err := root.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-			if size := int(info.Size()); size > it.FullSize {
-				it.FullSize = size
-			}
-		}
-	}
+	agy.PaneHistoryWithOutputFullSizes(h, root, items)
 }
 
 func agyIndex(items []proto.Item, seq int) int {
@@ -557,18 +496,7 @@ func agyAfter(items []proto.Item, seq int) int {
 }
 
 func agyHistoryAfter(h agyHistory, since int) (items []proto.Item, span transcript.Span, more bool) {
-	items = h.Items()[agyAfter(h.Items(), since):]
-	span = transcript.Span{History: h.Token(), From: since, To: max(since, h.Seq())}
-	if len(items) > 500 {
-		// Keep every item from the same native step on the same page.
-		end := agyAfter(items, items[499].Seq)
-		more = end < len(items)
-		items = items[:end]
-		if more {
-			span.To = items[end-1].Seq
-		}
-	}
-	return agyLightItems(items), span, more
+	return agy.PaneHistoryAfter(h, since)
 }
 
 func agyUserInput(it proto.Item) bool {
@@ -576,16 +504,26 @@ func agyUserInput(it proto.Item) bool {
 }
 
 func agyHistoryToolUses(h agyHistory) map[string]proto.Item {
-	var uses map[string]proto.Item
-	for _, it := range h.Items() {
-		if it.Kind == proto.KindToolUse && it.ToolUseID != "" {
-			if uses == nil {
-				uses = map[string]proto.Item{}
-			}
-			uses[it.ToolUseID] = it
-		}
+	return agy.PaneHistoryToolUses(h)
+}
+
+// agyWrapPanePage assembles the node-owned untyped span payload for a typed
+// pane page result. User-input index replies pass through verbatim.
+func agyWrapPanePage(page agy.PanePage) any {
+	if page.Result != nil {
+		return page.Result
 	}
-	return uses
+	m := map[string]any{"items": page.Items}
+	if page.More != nil {
+		m["more"] = *page.More
+	}
+	if page.HasMore != nil {
+		m["has_more"] = *page.HasMore
+	}
+	if page.MoreAfter != nil {
+		m["more_after"] = *page.MoreAfter
+	}
+	return withSpan(m, page.Span, page.Continues)
 }
 
 func agyHistoryPageWith(h agyHistory, p agyPageParams, id string, tv *toolViewTracker) any {
@@ -593,118 +531,18 @@ func agyHistoryPageWith(h agyHistory, p agyPageParams, id string, tv *toolViewTr
 }
 
 func agyHistoryPageWithRoot(h agyHistory, root *os.Root, p agyPageParams, id string, tv *toolViewTracker) any {
-	if p.UserInputs {
-		items := h.Items()
-		if p.BeforeSeq > 0 {
-			items = items[:agyIndex(items, p.BeforeSeq)]
-		}
-		if p.Highlights {
-			inputs := transcript.UserInputPositionsWithHighlights(items, p.MetaOnly, p.PendingToolUseIDs, p.StarredItemIDs)
-			return proto.UserInputIndex{History: h.Token(), Inputs: inputs, Total: len(inputs)}
-		}
-		if p.MetaOnly {
-			var compact transcript.CompactInputIndex
-			compact.Add(items)
-			return compact.Index(h.Token())
-		}
-		inputs := transcript.UserInputPositions(items)
-		return proto.UserInputIndex{History: h.Token(), Inputs: inputs, Total: len(inputs)}
-	}
-	items := h.Items()
-	if p.ThroughSeq > 0 {
-		from, to := agyIndex(items, p.FromSeq), agyAfter(items, p.ThroughSeq)
-		items = items[min(from, to):to]
-		more := false
-		if len(items) > 1000 {
-			end := agyAfter(items, items[999].Seq)
-			more = end < len(items)
-			items = items[:end]
-		}
-		light := agyLightItems(items)
-		agyHistoryWithOutputFullSizes(h, root, light)
-		tv.attachWithUses(id, light, false, nil)
-		spanFrom := max(0, p.FromSeq-1)
-		spanTo := min(h.Seq(), p.ThroughSeq)
-		if more && len(items) > 0 {
-			spanTo = items[len(items)-1].Seq
-		} else if len(items) > 0 {
-			spanTo = max(spanTo, items[len(items)-1].Seq)
-		}
-		if spanTo < spanFrom {
-			spanFrom = spanTo
-		}
-		span := transcript.Span{History: h.Token(), From: spanFrom, To: spanTo}
-		return withSpan(map[string]any{"items": light, "more": more}, span, true)
-	}
-	if p.AfterSeq != nil {
-		page, span, more := agyHistoryAfter(h, *p.AfterSeq)
-		agyHistoryWithOutputFullSizes(h, root, page)
-		tv.attachWithUsesLazy(id, page, true, func() map[string]proto.Item { return agyHistoryToolUses(h) })
-		return withSpan(map[string]any{"items": page, "has_more": false, "more_after": more}, span, true)
-	}
-	span := transcript.Span{History: h.Token(), To: h.Seq()}
-	if p.BeforeSeq > 0 {
-		items = items[:agyIndex(items, p.BeforeSeq)]
-		span.To = 0
-		if len(items) > 0 {
-			span.To = items[len(items)-1].Seq
-		}
-	}
-	limit := p.Limit
-	if limit <= 0 {
-		limit = 80
-	}
-	start := max(0, len(items)-min(limit, 500))
-	if p.Turns > 0 {
-		turns := min(p.Turns, 10)
-		start = max(0, len(items)-2000)
-		lastSeq := -1
-		for i := len(items) - 1; i >= start; i-- {
-			if agyUserInput(items[i]) && items[i].Seq != lastSeq {
-				lastSeq = items[i].Seq
-				turns--
-				if turns == 0 {
-					start = i
-					break
-				}
-			}
-		}
-	}
-	if start > 0 {
-		start = agyIndex(items, items[start].Seq)
-	}
-	items = agyLightItems(items[start:])
-	agyHistoryWithOutputFullSizes(h, root, items)
-	tv.attachWithUsesLazy(id, items, p.BeforeSeq == 0, func() map[string]proto.Item { return agyHistoryToolUses(h) })
-	if p.FoldWork && p.BeforeSeq == 0 {
-		items = transcript.FoldWorkLatest(items)
-	} else if p.FoldWork {
-		items = transcript.FoldWork(items)
-	}
-	return withSpan(map[string]any{"items": nonNil(items), "has_more": start > 0}, span, false)
+	page := agy.PaneHistoryPage(agy.PaneFSMDeps{
+		AttachUses:     tv.attachWithUses,
+		AttachUsesLazy: tv.attachWithUsesLazy,
+	}, h, root, p, id)
+	return agyWrapPanePage(page)
 }
 
 // agyEchoBase returns the current agy pane transcript sequence before a send is typed so echo matching only claims
 // USER_INPUT records written after this send.
 func (n *Node) agyEchoBase(id, pane string) echoAfter {
-	conversation := n.agyConversation(id, pane)
-	if conversation == "" {
-		return echoAfter{in: echoInTranscript}
-	}
-	if n.agyConversation(id, pane) != conversation {
-		return echoAfter{in: echoInTranscript}
-	}
-	dir := n.agyRootFor(conversation)
-	root, err := agyBrain(dir, conversation)
-	if err != nil {
-		return echoAfter{in: echoInTranscript}
-	}
-	defer root.Close()
-	h, _, err := n.agyRead(root, filepath.Join(dir, conversation), conversation, nil)
-	if err != nil {
-		return echoAfter{in: echoInTranscript}
-	}
-	return echoAfter{seq: h.Seq(), in: echoInTranscript, history: h.Token()}
+	base := agy.PaneResolveEchoBase(n.paneFSMDeps(), id, pane)
+	return echoAfter{seq: base.Seq, in: echoInTranscript, history: base.History}
 }
 
 // agyEchoItems matches expected sends against a real agy pane transcript (never placeholder agyNotice items) and
@@ -797,95 +635,7 @@ func (n *Node) agyPaneCall(ctx context.Context, method, id, pane string, raw jso
 }
 
 func (n *Node) agyServeConversation(ctx context.Context, method, id, pane, fixedConv string, raw json.RawMessage) (any, error, bool) {
-	var p agyPageParams
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, err, true
-	}
-	if method == "session.watch" {
-		n.watchAgy(rpc.ConnContext(ctx), id, pane, fixedConv, p.SinceSeq, p.History)
-		return okResult(nil), nil, true
-	}
-	convNow := func() string {
-		if fixedConv != "" {
-			return fixedConv
-		}
-		return n.agyConversation(id, pane)
-	}
-	var brainRoot *os.Root
-	h := agyNotice(id)
-	conversation := convNow()
-	if conversation != "" {
-		h = agyStepsHistory(conversation)
-		dir := n.agyRootFor(conversation)
-		root, err := agyBrain(dir, conversation)
-		if err == nil {
-			brainRoot = root
-			defer root.Close()
-			h, _, err = n.agyRead(root, filepath.Join(dir, conversation), conversation, nil)
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("read Antigravity transcript: %w", err), true
-		}
-		if err == nil && fixedConv == "" && convNow() == conversation {
-			h.SetItems(n.agyEchoItems(id, h.Items()))
-		}
-		if method == "session.image" {
-			media, found := h.Media()[p.ItemID]
-			if found && convNow() == conversation {
-				image, err := agyMediaImage(media, root)
-				if convNow() == conversation {
-					return image, err, true
-				}
-			}
-		}
-		if method == "session.visualization" {
-			for _, it := range h.Items() {
-				if it.ID == p.ItemID && it.Visualization != nil && convNow() == conversation {
-					html, err := secgate.ReadAgyBrain(dir, conversation, it.Visualization.Path)
-					if convNow() == conversation {
-						return html, err, true
-					}
-					break
-				}
-			}
-		}
-		if method == "session.item" {
-			for _, it := range h.Items() {
-				if it.ID != p.ItemID {
-					continue
-				}
-				if step, ok := h.Outputs()[it.ID]; ok {
-					path := filepath.Join(".system_generated", "steps", fmt.Sprint(step), "output.txt")
-					if output, err := agyReadFile(root, path); err == nil {
-						it.Text = agyToolOutput(string(output))
-					}
-				}
-				if convNow() == conversation {
-					one := []proto.Item{it}
-					n.toolViews.attachWithUses(id, one, false, nil)
-					return one[0], nil, true
-				}
-				break
-			}
-		}
-		if convNow() != conversation {
-			h = agyNotice(id)
-		}
-	}
-	if method == "session.item" {
-		return nil, &rpc.Error{Code: codeNotFound, Message: "no item"}, true // 404, not a gateway failure (#13470)
-	}
-	if method == "session.image" || method == "session.visualization" {
-		return nil, &rpc.Error{Code: codeNotFound, Message: "no " + strings.TrimPrefix(method, "session.")}, true
-	}
-	if method == proto.MethodSessionInputPreviews || method == proto.MethodSessionItemsWindow {
-		res, err := serveSessionNavigation(ctx, agyNavHistory{h: h}, method, raw)
-		return res, err, true
-	}
-	if method == "session.items" && conversation != "" && p.BeforeSeq == 0 && p.AfterSeq == nil && p.ThroughSeq == 0 && !p.UserInputs && len(h.StepHashes()) > 0 {
-		n.agyRecordWatchBaseline(id, h.Token(), agyCopyStepHashes(h.StepHashes(), h.Seq()), false)
-	}
-	return agyHistoryPageWithRoot(h, brainRoot, p, id, &n.toolViews), nil, true
+	return agy.PaneServeConversation(n.paneFSMDeps(), ctx, method, id, pane, fixedConv, raw)
 }
 
 func (n *Node) agyPaneSessionInfo(id, pane string) map[string]any {
@@ -1016,6 +766,10 @@ func (n *Node) watchAgy(parent context.Context, id, pane, fixedConv string, sinc
 	w.armed.Store(true)
 }
 
+// pollAgyPane runs one extracted agy watch tick and copies the mutable watch
+// state back into the node-owned record. The per-id push lock is held across
+// the whole tick (including both state copies), exactly as before extraction,
+// so concurrent pump/test ticks never interleave on the watch record.
 func (n *Node) pollAgyPane(w *watch) {
 	mu := n.pushLock(w.id)
 	mu.Lock()
@@ -1024,160 +778,31 @@ func (n *Node) pollAgyPane(w *watch) {
 		return
 	}
 	a := w.agy
-	convNow := func() string {
-		if a.fixedConv != "" {
-			return a.fixedConv
-		}
-		return n.agyConversation(w.id, a.pane)
+	state := agy.PaneWatchState{
+		Pane:          a.pane,
+		FixedConv:     a.fixedConv,
+		ClientHistory: a.clientHistory,
+		Since:         a.since,
+		History:       a.history,
+		Conversation:  a.conversation,
+		File:          a.file,
+		StepHashes:    a.stepHashes,
 	}
-	h := agyNotice(w.id)
-	conversation := convNow()
-	var info *agyPaneFiles
-	var brainRoot *os.Root
-	if conversation != "" {
-		h = agyStepsHistory(conversation)
-		dir := n.agyRootFor(conversation)
-		root, err := agyBrain(dir, conversation)
-		if err == nil {
-			brainRoot = root
-			defer root.Close()
-			var previous *agyPaneFiles
-			if a.conversation == conversation {
-				previous = a.file
-			}
-			h, info, err = n.agyRead(root, filepath.Join(dir, conversation), conversation, previous)
-		}
-		if err != nil && (!errors.Is(err, os.ErrNotExist) || a.file != nil && a.conversation == conversation) {
-			return
-		}
-		if h.Token() == "" || convNow() != conversation {
-			return
-		}
-		if a.fixedConv == "" {
-			h.SetItems(n.agyEchoItems(w.id, h.Items()))
-		}
-	}
-	since := a.since
-	initial := a.history == ""
-	clientSince := initial && since > 0
-	if initial && since == 0 {
-		a.since = h.Seq() // the first page is the subscriber's backlog
-		since = h.Seq()
-	}
-	var baseline agyWatchBaseline
-	var hasBaseline bool
-	if clientSince {
-		baseline, hasBaseline = n.agyWatchBaselineFor(w.id)
-	}
-	clientHistoryMismatch := initial && a.clientHistory != "" && a.clientHistory != h.Token()
-	reset := a.history != "" && a.history != h.Token() || since > h.Seq() ||
-		clientHistoryMismatch ||
-		(clientSince && hasBaseline && baseline.history != "" && baseline.history != h.Token())
-	if reset {
-		a.stepHashes = nil
-		if convNow() != conversation {
-			return
-		}
-		if !clientHistoryMismatch && a.conversation == "" && conversation != "" && !hasBaseline && agyCanInlineInitialBind(h.Items()) {
-			// First bind from the placeholder notice to a tiny brand-new conversation:
-			// push its initial items once so echo-tagged first prompts land immediately.
-			if n.peer != nil {
-				items := agyLightItems(h.Items())
-				agyHistoryWithOutputFullSizes(h, brainRoot, items)
-				span := transcript.Span{History: h.Token(), From: 0, To: h.Seq()}
-				n.toolViews.attachWithUsesLazy(w.id, items, true, func() map[string]proto.Item { return agyHistoryToolUses(h) })
-				err := n.peer.NotifyContext(w.ctx, "session.items", withSpan(map[string]any{"session_id": w.id, "items": nonNil(items)}, span, true))
-				if err != nil {
-					return
-				}
-			}
-		} else if n.peer != nil {
-			// Never replay the entire unfolded history from seq 0 over the watch stream:
-			// emit a single lightweight history-reset span at the new tip so subscribed
-			// clients reload only the folded latest window on demand.
-			span := transcript.Span{History: h.Token(), From: h.Seq(), To: h.Seq()}
-			err := n.peer.NotifyContext(w.ctx, "session.items", withSpan(map[string]any{"session_id": w.id, "items": []proto.Item{}}, span, true))
-			if err != nil {
-				return
-			}
-		}
-		a.since, since = h.Seq(), h.Seq()
-		a.history = h.Token()
-	} else if len(h.StepHashes()) > 0 {
-		var updated []proto.Item
-		var compare map[int][32]byte
-		if !initial && len(a.stepHashes) > 0 {
-			compare = a.stepHashes
-		} else if clientSince && hasBaseline && len(baseline.stepHashes) > 0 {
-			compare = baseline.stepHashes
-		}
-		if len(compare) > 0 {
-			// Push in-place updates for steps at or before `since` (such as a RUNNING step
-			// finishing with new content) without bumping the history token or resetting the watcher.
-			for _, it := range h.Items() {
-				if it.Seq > since {
-					break
-				}
-				curHash, ok := h.StepHashes()[it.Seq]
-				if !ok {
-					continue
-				}
-				if prevHash, seen := compare[it.Seq]; !seen || prevHash != curHash {
-					updated = append(updated, it)
-				}
-			}
-		} else if clientSince && !hasBaseline {
-			// Cold watch rebuild with client since > 0 and no prior step-hash baseline
-			// (for example after a node restart): push a bounded trailing turn at seq <= since
-			// so any in-place completion written while unwatched is reconciled.
-			updated = agyLastTurnItems(h.Items()[:agyAfter(h.Items(), since)])
-		}
-		if len(updated) > 0 {
-			if convNow() != conversation {
-				return
-			}
-			if n.peer != nil {
-				span := transcript.Span{History: h.Token(), From: since, To: since}
-				light := agyLightItems(updated)
-				agyHistoryWithOutputFullSizes(h, brainRoot, light)
-				n.toolViews.attachWithUsesLazy(w.id, light, true, func() map[string]proto.Item { return agyHistoryToolUses(h) })
-				err := n.peer.NotifyContext(w.ctx, "session.items", withSpan(map[string]any{"session_id": w.id, "items": light}, span, true))
-				if err != nil {
-					return
-				}
-			}
-		}
-	}
-	for since < h.Seq() {
-		items, span, more := agyHistoryAfter(h, since)
-		agyHistoryWithOutputFullSizes(h, brainRoot, items)
-		if convNow() != conversation {
-			return
-		}
-		if n.peer != nil {
-			n.toolViews.attachWithUsesLazy(w.id, items, true, func() map[string]proto.Item { return agyHistoryToolUses(h) })
-			err := n.peer.NotifyContext(w.ctx, "session.items", withSpan(map[string]any{"session_id": w.id, "items": items}, span, true))
-			if err != nil {
-				return
-			}
-		}
-		a.since, since = span.To, span.To
-		a.history = h.Token()
-		if !more {
-			break
-		}
-	}
-	a.stepHashes = agyCopyStepHashes(h.StepHashes(), a.since)
-	a.history, a.file, a.conversation = h.Token(), info, conversation
-	if len(a.stepHashes) > 0 {
-		n.agyRecordWatchBaseline(w.id, h.Token(), a.stepHashes, true)
-	}
+	agy.PanePollWatch(n.paneFSMDeps(), w.id, w.ctx, &state)
+	a.pane = state.Pane
+	a.fixedConv = state.FixedConv
+	a.clientHistory = state.ClientHistory
+	a.since = state.Since
+	a.history = state.History
+	a.conversation = state.Conversation
+	a.file = state.File
+	a.stepHashes = state.StepHashes
 }
 
 func agyLastTurnItems(items []proto.Item) []proto.Item {
-	return panebind.LastTurnItems(items, func(it proto.Item) int { return itemSize(transcript.LightItem(it)) })
+	return agy.PaneLastTurnItems(items, itemSize)
 }
 
 func agyCanInlineInitialBind(items []proto.Item) bool {
-	return panebind.CanInlineInitialBind(items, func(it proto.Item) int { return itemSize(transcript.LightItem(it)) })
+	return agy.PaneCanInlineInitialBind(items, itemSize)
 }

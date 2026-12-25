@@ -95,23 +95,23 @@ func resolve(rows []todo, id string) (todo, error) {
 
 func (o options) execute(ctx context.Context, c *hubclient.Client, out io.Writer) error {
 	var target todo
-	if o.command == "ls" || o.id != "" {
+	if o.command == "ls" {
 		listTodos, err := o.ownerLedger(ctx, c)
 		if err != nil {
 			return err
 		}
-		if o.command == "ls" {
-			rows := []todo{}
-			var lines []string
-			for _, t := range listTodos {
-				if o.matches(t) {
-					rows = append(rows, t)
-					lines = append(lines, t.line())
-				}
+		rows := []todo{}
+		var lines []string
+		for _, t := range listTodos {
+			if o.matches(t) {
+				rows = append(rows, t)
+				lines = append(lines, t.line())
 			}
-			return o.print(out, rows, lines...)
 		}
-		target, err = resolve(listTodos, o.id)
+		return o.print(out, rows, lines...)
+	} else if o.id != "" {
+		var err error
+		target, err = o.resolveTarget(ctx, c, o.id)
 		if err != nil {
 			return err
 		}
@@ -125,13 +125,9 @@ func (o options) execute(ctx context.Context, c *hubclient.Client, out io.Writer
 			return err
 		}
 		// Bindings written before the domain split carry only the ID and manager.
-		// Resolve the ID through the complete ledger before choosing a write
-		// route; on an N-1 hub the ledger itself is marked legacy.
-		listTodos, err := o.ownerLedger(ctx, c)
-		if err != nil {
-			return err
-		}
-		target, err = resolve(listTodos, b.ID)
+		// Resolve the ID through the owner ledger before choosing a write route;
+		// on an N-1 hub the ledger itself is marked legacy.
+		target, err = o.resolveTarget(ctx, c, b.ID)
 		if err != nil {
 			return err
 		}

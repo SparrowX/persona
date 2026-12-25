@@ -1,7 +1,9 @@
 {
   "delete_confirm": "Delete chat",
+  "end_direction_and_delete_confirm": "End direction and delete",
   "delete_title": "Delete “{title}”?",
   "delete_body": "Permanently deletes this chat and its messages. This can't be undone. Linked tasks, Agents, saved knowledge, and local transcript files are kept.",
+  "active_direction_notice": "This chat is an active direction. Deleting it ends the direction at the same time. Open tasks will try to return to the main chat's supervision; nothing is closed or deleted.",
   "dashboards_loading": "Counting dashboards…",
   "dashboards_unavailable": "The dashboard count is unavailable. Saved dashboards from this chat will move to Recently removed. Drafts cannot be recovered.",
   "dashboards_removed": "Dashboards to be removed (including drafts): {count}. Saved dashboards move to Recently removed.",

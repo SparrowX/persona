@@ -30,6 +30,31 @@ export interface AgentSession {
   onTopRankTimeMs?: number;
   /** What is left of the account's allowance at its service, when the source knows (quotaGauge reads it). */
   quota?: AgentQuota;
+  /** A bot on one of the user's computers: what it is doing, what it needs, and which chat is its own. */
+  bot?: AgentBot;
+}
+
+/** What the hub says of a bot (#41188, docs/protocol/protocol.md). Only a bot's row has it: every other row, and every
+ *  row from a hub before it, is drawn as it always was. The states and the counts are the hub's; lib/agent-bot.ts puts
+ *  them into words and works out none. */
+export interface AgentBot {
+  /** The computer it runs on, and that computer's name while the hub knows it. */
+  machineId: string;
+  machineName?: string;
+  /** The session of its open chat on that computer; absent while no list has it. */
+  sessionId?: string;
+  /** What it runs, as `Session.agent` and `agent_label`. */
+  agent?: string;
+  agentLabel?: string;
+  /** What it is for, one line. */
+  purpose?: string;
+  /** `needs_you`, `working`, `paused`, `idle` or `unavailable`. */
+  status: string;
+  /** Its items that wait for the user, and its items that are not finished. */
+  needsYou?: number;
+  openItems?: number;
+  /** The newest question that waits, one plain line. */
+  ask?: string;
 }
 
 /** A source's account allowance as the hub passes it on (server/internal/agents/wire.go AgentQuota). */
@@ -63,7 +88,7 @@ export interface QuotaGauge {
   resetsAt?: number;
 }
 
-// Blocks are open-ended: text and tool-call are known, anything else is shown raw.
+// Blocks are open-ended: lib/agent-more.ts blockView says how the page reads the known ones and any other.
 export interface AgentBlock {
   type: string;
   text?: string;
@@ -111,6 +136,9 @@ export interface SendResult {
 }
 
 export const agentPath = (id: string) => `/agents/sessions/${encodeURIComponent(id)}`;
+
+/** Where the words left in a conversation page's box are kept (lib/drafts.ts storedPageDraft). */
+export const personalAgentDraftKey = (id: string) => `agent:${id}`;
 
 export function fetchSessions() {
   return api<{ sessions: AgentSession[] | null }>("/agents/sessions").then((r) => r.sessions ?? []);
@@ -277,13 +305,6 @@ export function accountAvatar(
 }
 
 export const totalUnread = (list: AgentSession[]) => list.reduce((n, s) => n + (s.unreadCount || 0), 0);
-
-export type BlockView =
-  | { kind: "text"; text: string }
-  | { kind: "reaction"; emoji: string }
-  | { kind: "tool"; name: string; detail: string }
-  | { kind: "attachment"; name: string; image: boolean; url: string | null }
-  | { kind: "raw"; json: string };
 
 export const messageText = (m: AgentMessage) => m.blocks.filter((b) => b.type === "text").map((b) => b.text ?? "").join("\n");
 

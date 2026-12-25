@@ -410,8 +410,26 @@ class SessionItemsCacheTest {
         db.close()
     }
 
-    /** Opening a v7 items cache migrates in place to v8 via [ItemsDatabase.MIGRATION_7_8] rather than rebuilding. */
-    @Test fun openingVersionSevenDatabaseMigratesInPlaceToEight() {
+    /** Version 9 drops replies cached without the pages they show (#41216). */
+    @Test fun migratingToNineEmptiesTheCache() {
+        val db = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(RuntimeEnvironment.getApplication()).name(null)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(8) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE items (scope TEXT, machine TEXT, session TEXT, seq INTEGER, part INTEGER, id TEXT, json TEXT)")
+                        db.execSQL("CREATE TABLE cursors (scope TEXT, machine TEXT, session TEXT)")
+                        db.execSQL("INSERT INTO items VALUES ('s','m','x',1,0,'u','{}')")
+                        db.execSQL("INSERT INTO cursors VALUES ('s','m','x')")
+                    }
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                }).build()).writableDatabase
+        ItemsDatabase.MIGRATION_8_9.migrate(db)
+        db.query("SELECT (SELECT COUNT(*) FROM items) + (SELECT COUNT(*) FROM cursors)").use { it.moveToFirst(); assertEquals(0, it.getInt(0)) }
+        db.close()
+    }
+
+    /** Opening a v7 items cache migrates in place to today's version rather than rebuilding. */
+    @Test fun openingVersionSevenDatabaseMigratesInPlace() {
         val context = RuntimeEnvironment.getApplication()
         val dir = File(context.cacheDir, "items-v7-migrate-${java.util.UUID.randomUUID()}").apply { mkdirs() }
         val dbPath = File(dir, "items.db")
@@ -438,7 +456,7 @@ class SessionItemsCacheTest {
             val migrated = openItemsDatabase(context, dbPath)
             try {
                 val sqlite = migrated.openHelper.readableDatabase
-                assertEquals(8, sqlite.version)
+                assertEquals(9, sqlite.version)
                 sqlite.query("SELECT (SELECT COUNT(*) FROM items) + (SELECT COUNT(*) FROM cursors)").use {
                     it.moveToFirst()
                     assertEquals(0, it.getInt(0))

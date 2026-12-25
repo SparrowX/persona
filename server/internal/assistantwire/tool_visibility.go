@@ -180,6 +180,12 @@ type MCPToolsReply struct {
 	// CodeModeLevel is the V2 capability projection. Older peers ignore it and
 	// continue using CodeMode's boolean compatibility projection.
 	CodeModeLevel CodeModeLevel `json:"code_mode_level,omitempty"`
+	// CodeModeWriteTools lists the visible tools accepted by code_exec requestWrite.
+	// Absent means an older manager; a non-nil empty list means no write target.
+	CodeModeWriteTools *[]string `json:"code_mode_write_tools,omitempty"`
+	// CodeModePlanTools is the part of that list plan.add accepts. Absent means a
+	// manager that does not announce it separately.
+	CodeModePlanTools *[]string `json:"code_mode_plan_tools,omitempty"`
 	// SOTABudgets carries the manager's saved compact-surface byte budgets; absent keeps the shipped defaults.
 	SOTABudgets    *SOTAToolBudgets        `json:"sota_budgets,omitempty"`
 	Error          MCPDiscoveryFailure     `json:"error,omitempty"`

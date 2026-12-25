@@ -69,6 +69,7 @@ type HealthMigrationBegin struct {
 	ApprovedCollections []string
 	ConfirmationDigest  [32]byte
 	PreflightDigest     [32]byte
+	SourceDigest        [32]byte
 	BackupID            string
 	BackupDigest        string
 }
@@ -92,6 +93,7 @@ type HealthMigrationRun struct {
 	ApprovedCollections []string
 	ConfirmationDigest  [32]byte
 	PreflightDigest     [32]byte
+	SourceDigest        [32]byte
 	BackupID            string
 	BackupDigest        string
 	SourceWatermarks    map[string]int64
@@ -140,7 +142,7 @@ const healthMigrationRunColumns = `migration_id, manager_id, epoch, phase,
 	target_extension, target_storage_key, ` + healthMigrationTargetSpaceSQL + `, plugin_id, public_id, installation_id,
 	installed_at, installation_updated_at, installation_generation, package_version, package_digest,
 	grant_digest, runtime_pinned, approved_collections, confirmation_digest, preflight_digest,
-	backup_id, backup_digest, source_watermarks, snapshot, snapshot_digest, conversion, conversion_digest,
+	source_digest, backup_id, backup_digest, source_watermarks, snapshot, snapshot_digest, conversion, conversion_digest,
 	verification, verification_digest, expected_heads, last_batch_index, last_batch_id,
 	record_count, target_digest, failure_stage, error_class, recovery, created_at, updated_at`
 
@@ -155,7 +157,7 @@ func decodeHealthDigest(raw []byte) ([32]byte, bool) {
 
 func scanHealthMigrationRun(row pgx.Row) (*HealthMigrationRun, error) {
 	var run HealthMigrationRun
-	var grant, confirmation, preflight, snapshotDigest, conversionDigest, verificationDigest, targetDigest []byte
+	var grant, confirmation, preflight, sourceDigest, snapshotDigest, conversionDigest, verificationDigest, targetDigest []byte
 	var watermarks, snapshot, conversion, verification, expectedHeads, recovery []byte
 	err := row.Scan(
 		&run.MigrationID, &run.ManagerID, &run.Epoch, &run.Phase,
@@ -164,6 +166,7 @@ func scanHealthMigrationRun(row pgx.Row) (*HealthMigrationRun, error) {
 		&run.Target.InstalledAt, &run.Target.UpdatedAt, &run.Target.InstallationGeneration,
 		&run.Target.PackageVersion, &run.Target.PackageDigest, &grant, &run.Target.Runtime,
 		&run.ApprovedCollections, &confirmation, &preflight,
+		&sourceDigest,
 		&run.BackupID, &run.BackupDigest,
 		&watermarks, &snapshot, &snapshotDigest, &conversion, &conversionDigest,
 		&verification, &verificationDigest, &expectedHeads, &run.LastBatchIndex, &run.LastBatchID,
@@ -179,6 +182,9 @@ func scanHealthMigrationRun(row pgx.Row) (*HealthMigrationRun, error) {
 	copy(run.Target.GrantDigest[:], grant)
 	copy(run.ConfirmationDigest[:], confirmation)
 	copy(run.PreflightDigest[:], preflight)
+	if len(sourceDigest) == sha256.Size {
+		copy(run.SourceDigest[:], sourceDigest)
+	}
 	run.SnapshotDigest, run.hasSnapshot = decodeHealthDigest(snapshotDigest)
 	run.ConversionDigest, run.hasConversion = decodeHealthDigest(conversionDigest)
 	run.VerificationDigest, run.hasVerification = decodeHealthDigest(verificationDigest)
@@ -218,10 +224,14 @@ func (d *DB) CurrentHealthMigrationRun(ctx context.Context) (*HealthMigrationRun
 	if migrationID != "" {
 		return d.HealthMigrationRun(ctx, migrationID)
 	}
-	return scanHealthMigrationRun(d.pool.QueryRow(ctx,
+	run, err := scanHealthMigrationRun(d.pool.QueryRow(ctx,
 		`SELECT `+healthMigrationRunColumns+` FROM health_migration_runs
 		 WHERE phase IN ('FROZEN','IMPORTING','VERIFIED','MISMATCH')
 		 ORDER BY created_at DESC LIMIT 1`))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return run, err
 }
 
 func validateMigrationID(id string) error {
@@ -236,6 +246,15 @@ func ValidateHealthMigrationIDForHost(id string) error { return validateMigratio
 
 // HasConversion reports whether a deterministic conversion manifest is already bound to this run.
 func (r *HealthMigrationRun) HasConversion() bool { return r != nil && r.hasConversion }
+
+// HasSnapshot reports whether the frozen source manifest is bound to this run.
+func (r *HealthMigrationRun) HasSnapshot() bool { return r != nil && r.hasSnapshot }
+
+// HasVerification reports whether independent target verification is bound to this run.
+func (r *HealthMigrationRun) HasVerification() bool { return r != nil && r.hasVerification }
+
+// HasTargetDigest reports whether the chained target digest is bound to this run.
+func (r *HealthMigrationRun) HasTargetDigest() bool { return r != nil && r.hasTargetDigest }
 
 func validateApprovedCollections(collections []string) ([]string, error) {
 	if len(collections) == 0 || len(collections) > 32 {
@@ -545,13 +564,13 @@ func (d *DB) BeginHealthMigration(ctx context.Context, in HealthMigrationBegin) 
 			migration_id, manager_id, epoch, phase, target_extension, target_storage_key, target_space_id,
 			plugin_id, public_id, installation_id, installed_at, installation_updated_at, installation_generation, package_version,
 			package_digest, grant_digest, runtime_pinned, approved_collections, confirmation_digest,
-			preflight_digest, backup_id, backup_digest, source_watermarks)
-			VALUES($1,$2,$3,'FROZEN',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
+			preflight_digest, source_digest, backup_id, backup_digest, source_watermarks)
+			VALUES($1,$2,$3,'FROZEN',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
 			in.MigrationID, in.ManagerID, in.Epoch, in.Target.Extension, in.Target.StorageKey, in.Target.SpaceID,
 			in.Target.PluginID, in.Target.PublicID, in.Target.InstallationID, in.Target.InstalledAt,
 			in.Target.UpdatedAt, in.Target.InstallationGeneration, in.Target.PackageVersion, in.Target.PackageDigest,
 			in.Target.GrantDigest[:], in.Target.Runtime, collections, in.ConfirmationDigest[:],
-			in.PreflightDigest[:], in.BackupID, in.BackupDigest, watermarks)
+			in.PreflightDigest[:], in.SourceDigest[:], in.BackupID, in.BackupDigest, watermarks)
 		if err != nil {
 			return err
 		}

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 )
 
 // A runtime that starts a new native session when a conversation's policy changes (caps.supervision_policy_rotates,
@@ -51,8 +53,8 @@ func rotationCases(t *testing.T) []rotationCase {
 
 func TestRuntimePolicyRotatesMatchesSharedCases(t *testing.T) {
 	for _, c := range rotationCases(t) {
-		running := joinInstructionRemainderAndPolicy(c.Running.Policy, c.Running.Style)
-		sending := joinInstructionRemainderAndPolicy(c.Sending.Policy, c.Sending.Style)
+		running := nodeassistant.JoinInstructionRemainderAndPolicy(c.Running.Policy, c.Running.Style)
+		sending := nodeassistant.JoinInstructionRemainderAndPolicy(c.Sending.Policy, c.Sending.Style)
 		if running != c.RunningText || sending != c.SendingText {
 			t.Fatalf("%s: the node joins %q and %q, the shared case says %q and %q", c.Name, running, sending, c.RunningText, c.SendingText)
 		}

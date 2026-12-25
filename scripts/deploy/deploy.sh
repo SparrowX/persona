@@ -400,6 +400,7 @@ prepare_build_output() {
 prepare_build_outputs() {
   local target prog
   for target in "${PLATFORMS[@]}"; do
+    if [[ "$target" == linux-* ]]; then prepare_build_output "bin/persona-sandbox-init-$target"; fi
     for prog in personad persona-node persona-manager persona-link persona-hub; do
       prepare_build_output "bin/$prog-$target"
     done
@@ -497,6 +498,37 @@ machine_platform() {
   esac
 }
 
+# install_sandbox_init <machine-id> <platform>: verify and place the Linux helper next to personad. install_bin calls
+# it only after the candidate personad passed its own version check (and, for the hub, the recovery guard), so a
+# refused update never replaces the helper either.
+install_sandbox_init() {
+  local id=$1 plat=$2 role=node host via root helper probe relay escaped
+  [ "$id" != "$HUB" ] || role=hub
+  [[ "$plat" == linux-* ]] || return 0
+  host=$(field "$id" ssh); host=${host:-$id}
+  via=$(field "$id" via)
+  helper="bin/persona-sandbox-init-$plat"
+  probe='set -e
+    mkdir -p "$PERSONA_HOME/bin"
+    tmp=$(mktemp "$PERSONA_HOME/bin/.persona-sandbox-init.XXXXXXXX")
+    trap '\''rm -f "$tmp"'\'' EXIT
+    cat > "$tmp"
+    chmod 755 "$tmp"
+    "$tmp" version >/dev/null
+    mv -f "$tmp" "$PERSONA_HOME/bin/persona-sandbox-init"'
+  if is_here "$id"; then
+    root=$(state_root "$role") || return 1
+    PERSONA_HOME="$root" sh -c "$probe" < "$helper" || return 1
+  elif [ -n "$via" ]; then
+    relay=$(field "$via" ssh); relay=${relay:-$via}
+    escaped=$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$(state_prefix "$role")
+$probe") || return 1
+    ssh -o ConnectTimeout=10 "$relay" "ssh -o BatchMode=yes -o ConnectTimeout=15 $host $escaped" < "$helper" || return 1
+  else
+    remote_state "$host" "$probe" "$role" < "$helper" || return 1
+  fi
+}
+
 # install_bin <machine-id> <binary>: put the binary in place and check that it runs there before the node restarts
 # onto it: a build of another platform cannot exec, and that was the deploy saying "installed" anyway (#3103).
 install_bin() {
@@ -526,6 +558,7 @@ install_bin() {
       echo "$id: the $plat build does not run there: $out" >&2
       return 1
     fi
+    install_sandbox_init "$id" "$plat" || { rm -f "$root/bin/personad.new"; return 1; }
     if [ "$role" = hub ] && [ -f "$_PERSONA_HUB_BIN" ]; then
       cp -p "$_PERSONA_HUB_BIN" "$root/bin/personad.prev" || { rm -f "$root/bin/personad.new"; return 1; }
     fi
@@ -550,9 +583,10 @@ $command")
         echo "$id: the $plat build is not installed or does not run there: $out" >&2
         return 1
       fi
-      if [ "$role" != hub ]; then
-        python3 ../scripts/persona_identity.py --service node --prefix ../scripts/deploy/node-launchd.sh | ssh "$host" 'bash -s restart-idle' 2>/dev/null || true
-      fi
+    fi
+    install_sandbox_init "$id" "$plat" || return 1
+    if [ "$role" != hub ] && [ -z "$via" ]; then
+      python3 ../scripts/persona_identity.py --service node --prefix ../scripts/deploy/node-launchd.sh | ssh "$host" 'bash -s restart-idle' 2>/dev/null || true
     fi
   fi
 }
@@ -831,7 +865,7 @@ if [ ${#omitted[@]} -gt 0 ] && [[ " ${TARGETS[*]} " == *" $HUB "* ]]; then
   daemons=$(cd ../scripts && python3 -c 'import persona_identity as i; print(*i.BINARY_NAMES["node"])') || exit 2
   prune_packages="$check_cache
     for target in ${omitted[*]}; do
-      for program in $daemons persona-node persona-manager persona-link; do"'
+      for program in $daemons persona-node persona-manager persona-link persona-sandbox-init; do"'
         for file in "$nodes/$program-$target" "$nodes/$program-$target.exe"; do
           rm -f "$file.version" "$file"
         done
@@ -915,6 +949,13 @@ build_go() {
       GO_BUILD_PKG+=("./cmd/$p")
       PACKAGES+=("$p-$plat")
     done
+    if [[ "$plat" == linux-* ]]; then
+      GO_BUILD_OS+=(linux)
+      GO_BUILD_ARCH+=("${plat#*-}")
+      GO_BUILD_OUT+=("bin/persona-sandbox-init-$plat")
+      GO_BUILD_PKG+=("./cmd/persona-sandbox-init")
+      PACKAGES+=("persona-sandbox-init-$plat")
+    fi
   done
   # The Windows node programs, named with .exe as the release names them (publish.sh): no machine this script installs
   # runs Windows, but the hub keeps them for Redeploy. Without them the hub's version has no Windows build of its own,

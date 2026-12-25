@@ -8,6 +8,7 @@ import type { HostWorkspace, WorkspaceCatalogSnapshot } from "../lib/workspace-c
 import type { CreationDraft, CreationIntent, CreationSnapshot, RepositoryDraft } from "../lib/worktree-creation";
 import type { SparsePreset, WorktreeCreated, WorktreePrepare, WorktreeRequest } from "../lib/worktree";
 import type { NewWorktreeProps, WorktreeComposerSession, WorktreeSourcesResult } from "./NewWorktree";
+import { acceptCandidate } from "../test/ime";
 
 const mocks = vi.hoisted(() => ({
   creationSession: vi.fn(),
@@ -287,8 +288,19 @@ describe("NewWorktree controlled mode", () => {
     expect(onPrepare).toHaveBeenCalledWith(request.target, expect.objectContaining({ composer: true }));
     await setField(t("worktree-composer.name"), "Feature shell");
     await setField(t("worktree-composer.search_source"), "shell");
-    await act(async () => { button(t("worktree-composer.search"))!.click(); });
+    // the Enter that accepts an input method's candidate does not search
+    const sourceField = [...document.querySelectorAll("label")].find((l) => l.textContent === t("worktree-composer.search_source"))!;
+    const sourceInput = document.getElementById(sourceField.htmlFor)!;
+    const nameField = [...document.querySelectorAll("label")].find((l) => l.textContent === t("worktree-composer.name"))!;
+    // nor does it submit the form, from this field or one that has no action of its own
+    expect(await acceptCandidate(sourceInput)).toBe(true);
+    expect(await acceptCandidate(document.getElementById(nameField.htmlFor)!)).toBe(true);
+    expect(onSearchSources).not.toHaveBeenCalled();
+    await act(async () => {
+      sourceInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
     await flush();
+    expect(onSearchSources).toHaveBeenCalledTimes(1);
     expect(onSearchSources).toHaveBeenCalledWith(request.target, "shell", expect.any(AbortSignal));
     await act(async () => { button("#7 · Controlled issue")!.click(); });
 

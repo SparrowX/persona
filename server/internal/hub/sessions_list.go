@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -228,7 +227,7 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 		sessionListErr(w, err)
 		return
 	}
-	withSpaceOrder, err := spaceOrderAsked(r.URL.Query()) // a page's only: counts, a catalog and a search leave it out
+	withSpaceOrder, err := sessioncache.ParseSpaceOrderAsked(r.URL.Query()) // a page's only: counts, a catalog and a search leave it out
 	if err != nil {
 		sessionListErr(w, err)
 		return
@@ -507,21 +506,28 @@ func (h *Hub) sessionListNotice(c *client) {
 type spaceRef = sessioncache.SpaceRef
 type spaceOrderedPage = sessioncache.SpaceOrderedPage
 
-// spaceOrderAsked says whether a page read asks for the space order: with_space_order once, 1 or true; 0, false and
-// no key are no; the key repeated or another value is invalid_query.
-func spaceOrderAsked(q url.Values) (bool, error) {
-	return sessioncache.ParseSpaceOrderAsked(q)
-} // keepSpaces keeps machine's spaces as its manager told them with its list, and says whether they changed.
-func (h *Hub) keepSpaces(machine string, spaces []assistantwire.FleetSpace) bool {
+func (h *Hub) keepFleetMetadata(machine string, incoming, kept []proto.Session, muted []string, spaces []assistantwire.FleetSpace, incomplete bool) bool {
+	var pinned []string
+	if incomplete {
+		if p, ok := h.pinsEvent(); ok {
+			pinned = p.Pins.Sessions
+		}
+	}
 	f := &h.reported
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	changed := !slices.Equal(f.spaces[machine], spaces)
-	if f.spaces == nil {
-		f.spaces = map[string][]assistantwire.FleetSpace{}
-	}
-	f.spaces[machine] = spaces // none from an older manager, or when nothing there runs
+	var changed bool
+	f.muted, f.spaces, changed = sessioncache.KeepFleetMetadata(&f.retainedSpaces, f.muted, f.spaces, machine, incoming, kept, muted, spaces, pinned, incomplete)
 	return changed
+}
+
+func (h *Hub) reconcilePinnedSpaces(pinned []string) {
+	h.reported.mu.Lock()
+	changed := h.reported.retainedSpaces.ReconcilePins(h.reported.spaces, pinned)
+	h.reported.mu.Unlock()
+	if changed {
+		h.spaceOrderHint()
+	}
 }
 
 // listRevision is the paged list's revision now.
@@ -550,26 +556,13 @@ func (h *Hub) spaceOrderHint() {
 // token's own computers when they are not all of them: limited), in the order of the keys their managers told; a
 // computer the hub no longer has is none of them. Never nil.
 func (h *Hub) spaceOrder(opts sessionlist.Options, own []string, limited bool) []spaceRef {
-	var all []sessioncache.ToldSpace
-	f := &h.reported
-	f.mu.Lock()
-	for mid, spaces := range f.spaces {
-		for _, sp := range spaces {
-			all = append(all, sessioncache.ToldSpace{Machine: mid, Space: sp})
-		}
-	}
-	f.mu.Unlock()
-	covered := map[string]bool{}
-	covers := func(mid string) bool {
-		c, ok := covered[mid]
-		if !ok {
-			c = h.localMachine(mid) != nil && (opts.Machine == "" || mid == opts.Machine) &&
-				(opts.Manager == "" || h.machineOwner(mid) == opts.Manager) && (!limited || slices.Contains(own, mid))
-			covered[mid] = c
-		}
-		return c
-	}
-	return sessioncache.OrderSpaces(all, covers)
+	h.reported.mu.Lock()
+	all := sessioncache.CollectSpaces(h.reported.spaces)
+	h.reported.mu.Unlock()
+	return sessioncache.OrderSpaces(all, func(mid string) bool {
+		return h.localMachine(mid) != nil && (opts.Machine == "" || mid == opts.Machine) &&
+			(opts.Manager == "" || h.machineOwner(mid) == opts.Manager) && (!limited || slices.Contains(own, mid))
+	})
 }
 
 const featureSessionsSearch = "sessions_search"

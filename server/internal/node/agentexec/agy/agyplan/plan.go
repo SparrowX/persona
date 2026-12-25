@@ -38,8 +38,8 @@ type Parsed struct {
 	snapshotItems []proto.PlanSnapshotItem
 }
 
-// IsUpdateSteps reports whether name is Antigravity's update_steps tool.
-func IsUpdateSteps(name string) bool {
+// isUpdateSteps reports whether name is Antigravity's update_steps tool.
+func isUpdateSteps(name string) bool {
 	switch strings.TrimSpace(name) {
 	case "update_steps", "default_api:update_steps":
 		return true
@@ -58,9 +58,9 @@ func isArtifactWriteTool(name string) bool {
 	}
 }
 
-// ParseRaw decodes update_steps arguments from raw transcript JSON, supporting
+// parseRaw decodes update_steps arguments from raw transcript JSON, supporting
 // both native array values and compact-export JSON-stringified steps.
-func ParseRaw(raw json.RawMessage) (*Parsed, bool) {
+func parseRaw(raw json.RawMessage) (*Parsed, bool) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '{' {
 		return nil, false
@@ -205,9 +205,9 @@ func (p *Parsed) Snapshot() *proto.PlanSnapshot {
 	}
 }
 
-// ApplyPlanInfo updates prev with a confirmed update_steps checklist, clearing on an empty list
+// applyPlanInfo updates prev with a confirmed update_steps checklist, clearing on an empty list
 // and preserving At when the visible summary did not change.
-func (p *Parsed) ApplyPlanInfo(prev *proto.PlanInfo, resultAt, callAt time.Time) *proto.PlanInfo {
+func (p *Parsed) applyPlanInfo(prev *proto.PlanInfo, resultAt, callAt time.Time) *proto.PlanInfo {
 	if p == nil {
 		return prev
 	}
@@ -249,8 +249,8 @@ type resultPayload struct {
 	Error   json.RawMessage `json:"error"`
 }
 
-// ResultSucceeded reports whether a GENERIC step confirmed its update_steps call.
-func ResultSucceeded(errStr, status, content string) bool {
+// resultSucceeded reports whether a GENERIC step confirmed its update_steps call.
+func resultSucceeded(errStr, status, content string) bool {
 	if strings.TrimSpace(errStr) != "" {
 		return false
 	}
@@ -282,7 +282,7 @@ func ResultSucceeded(errStr, status, content string) bool {
 // writes/edits into ExitPlanMode so all Persona clients render them uniformly. The input values
 // are raw JSON tokens and the returned argument object is already canonical JSON.
 func MapTool(name string, args map[string]json.RawMessage) (string, json.RawMessage, bool) {
-	if IsUpdateSteps(name) {
+	if isUpdateSteps(name) {
 		parsed, ok := ParseArgs(args)
 		if !ok {
 			return "", nil, false
@@ -430,8 +430,8 @@ func (p *StepPairing) Reset() {
 	p.sawOther = false
 }
 
-// NoteOther marks a non-GENERIC step between planner calls and results, disabling offset indexing.
-func (p *StepPairing) NoteOther() {
+// noteOther marks a non-GENERIC step between planner calls and results, disabling offset indexing.
+func (p *StepPairing) noteOther() {
 	p.sawOther = true
 }
 
@@ -442,7 +442,7 @@ func (p *StepPairing) ObserveType(stepType string) {
 		p.Reset()
 	case "GENERIC":
 	default:
-		p.NoteOther()
+		p.noteOther()
 	}
 }
 
@@ -464,8 +464,8 @@ func (p *StepPairing) Record(k int, callID, name string, rawArgs json.RawMessage
 		return
 	}
 	var parsed *Parsed
-	if IsUpdateSteps(name) {
-		parsed, _ = ParseRaw(rawArgs)
+	if isUpdateSteps(name) {
+		parsed, _ = parseRaw(rawArgs)
 	}
 	p.slots[k] = pendingSlot{callID: callID, parsed: parsed, callAt: callAt}
 }
@@ -501,10 +501,10 @@ func (p *StepPairing) Resolve(
 	}
 	slot := &p.slots[slotIdx]
 	slot.used = true
-	if slot.parsed == nil || !ResultSucceeded(errStr, status, content) {
+	if slot.parsed == nil || !resultSucceeded(errStr, status, content) {
 		return slot.callID, nil
 	}
-	p.plan = slot.parsed.ApplyPlanInfo(p.plan, resultAt, slot.callAt)
+	p.plan = slot.parsed.applyPlanInfo(p.plan, resultAt, slot.callAt)
 	return slot.callID, slot.parsed.Snapshot()
 }
 

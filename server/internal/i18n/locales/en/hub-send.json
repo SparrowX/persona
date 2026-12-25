@@ -1,7 +1,11 @@
 {
+  "model_input_unconfirmed": "Message receipt unconfirmed. Check the conversation and send it again if needed.",
+  "model_input_recovery_unavailable": "Some queued messages could not be confirmed. Check the conversation and send them again if needed.",
   "guard_need_id": "Sending to this session needs a message ID, so it isn’t sent twice after a dropped connection",
   "guard_no_record": "Couldn’t record the message ID, so nothing was sent to this session",
   "invalid_steer": "Choose true or false for steer.",
+  "invalid_migrate_auth_mode": "Choose a valid Antigravity sign-in mode to switch this conversation.",
+  "migrate_forbidden": "Only the owner on a full device can switch a conversation’s sign-in mode.",
   "lost_before": "The connection dropped while this message was being sent earlier",
   "lost_during": "The connection to the computer dropped while sending",
   "reserved_id": "This message ID is reserved for Persona. Send the message again.",

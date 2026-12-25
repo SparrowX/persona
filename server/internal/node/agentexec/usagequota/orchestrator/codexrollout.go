@@ -18,11 +18,15 @@ func CodexRolloutUsageAccount(path string, now time.Time) (proto.UsageAccount, b
 		return proto.UsageAccount{}, false
 	}
 	windows := usagequota.LiveWindows(sample.Windows, now)
-	if len(windows) == 0 {
+	if len(windows) == 0 && sample.Balance == nil {
 		return proto.UsageAccount{}, false
 	}
+	if windows == nil {
+		windows = []proto.UsageWindow{}
+	}
 	return proto.UsageAccount{Provider: "codex", Name: usagequota.CodexAccountName(sample.Plan), Plan: sample.Plan,
-		Windows: windows, CreditsAvailable: sample.CreditsAvailable, SampledAt: sample.At, ReadingSource: proto.UsageReadingRollout}, true
+		Windows: windows, Balance: sample.Balance, CreditsAvailable: sample.CreditsAvailable,
+		SampledAt: sample.At, ReadingSource: proto.UsageReadingRollout}, true
 }
 
 // lastCodexRolloutSample returns the newest token_count rate limits in the tail of a rollout.

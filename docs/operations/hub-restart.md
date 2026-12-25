@@ -154,7 +154,7 @@ SIGTERM no longer cancels the hub's ctx directly; it runs `beginStop` first:
 
 1. Mark `stopping`;
 2. Send every client `{"type":"hub_restarting","back_in_ms":3000}`, waiting up to 300 ms for it to go out;
-3. Hand the `NodeInfo` and session lists of the machines online at this moment, as the managers reported them, to the next hub (its own settings, `hub_settings` `hub.devices_warm`), and write what each manager has (`hub.machine_entries`; a machine connected at this moment is last seen now);
+3. Hand the `NodeInfo` and session lists of the machines online at this moment, as the managers reported them, to the next hub (its own settings, `hub_settings` `hub.devices_warm`), with what every computer's workspaces are called (`spaces`, of the ones that are away too), and write what each manager has (`hub.machine_entries`; a machine connected at this moment is last seen now);
 4. Then cancel the ctx and stop in the original order: close the listener → close WebSockets with 1001 (reason changed to "hub restarting") → drain HTTP → wait for node connections → **hand over the event log** → close the database.
 
 The two machine writes form one bounded shutdown step. A stalled Store call or a wait for `reportedSave` cannot hold `beginStop` past the step and total shutdown budgets; the stop caller advances while an already-started Store call finishes with its context. If the handover was waiting for `reportedSave` when its context expired, it returns after acquiring the lock without starting another write. An already-running background machine-entries write keeps its own timeout and is not joined after the handover deadline.
@@ -186,6 +186,7 @@ The new hub first **takes** its own `hub.devices_warm` (what the stopping hub sa
 wait for it (up to 30 s) instead of returning "offline" immediately. The new manager **takes** this record on startup, restores `NodeInfo` and session lists for the machines online at the time, shows them online as usual **for 30 s**, and reconnects the nodes in the meantime:
 clients that reconnect do not see the Mac go offline and come back. If a node has not connected after 30 s, it is shown offline the old way (sessions marked unknown) and broadcast.
 This warm start is display only: when the hub's self-update confirms "everything that was online has reconnected" before updating each node, it waits for the node to really connect (`connected` reported by the manager), the same as the hub's own warm start used to.
+What the workspaces are called is used however old the record is: one that got another name at its computer meanwhile keeps its pins, mutes and to-do links ([protocol.md](../protocol/protocol.md) ("Renamed workspaces"), #41280). The record of a hub from before that says it in the session lists only.
 On the restart that upgrades to the split settings (#5457), the stopping hub has not written `hub.devices_warm` yet: for those seconds the hub shows the machines offline until the manager reports, while the manager's own warm start works as before.
 The 30 seconds end for every manager's machines alike: those no manager reported by then show offline (sessions unknown) even when another manager is back.
 

@@ -72,7 +72,7 @@ func (s *Service) questionTodo(ctx context.Context, ix proto.Interaction, notes 
 	id := askTodoID(ix)
 	questions := askround.Questions(ix)
 	var deadline *askround.Deadline
-	if d, ok := askDeadlineOf(ix); ok {
+	if d, ok := askround.DeadlineOf(ix); ok {
 		deadline = &d
 	}
 	rec := askround.TodoRecord(ix, questions, questionOwnerSource(ix), deadline)

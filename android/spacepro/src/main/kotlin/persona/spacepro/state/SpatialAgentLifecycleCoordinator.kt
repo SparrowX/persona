@@ -82,32 +82,49 @@ object SpatialAgentLifecycleModel {
     fun canClose(session: Session): Boolean =
         !isReadOnlySwarmStub(session) && !session.assistant && !session.archived && session.isLive && session.canClose
 
+    /**
+     * External `claude_cli` rows (including tmux rows with `capabilities.terminal = true`) are closed via
+     * SIGTERM to the Claude process alone while keeping the host terminal shell/pane open.
+     */
+    fun isProcessOnlyExternalClose(session: Session): Boolean =
+        session.sourceKind == "claude_cli"
+
     fun canDelete(session: Session): Boolean =
         !isReadOnlySwarmStub(session) && !session.assistant && !session.archived && session.canDelete
 
+    private fun isUnanswerableExternalClaude(session: Session): Boolean =
+        (session.sourceKind == "claude_bg" || session.sourceKind == "claude_cli") &&
+            session.status == "blocked" && session.pendingInteractions == 0 &&
+            session.capabilities?.terminal != true && session.capabilities?.approve != true
+
     /**
      * Exact parity with `AgentArchivesState.kt` `Session.canArchiveAgent` and `AgentsScreen.kt`:
-     * active foreground/background work or ANY pending interaction blocks archiving.
+     * active foreground/background work or ANY pending interaction blocks archiving, while
+     * unanswerable blocked external Claude sessions (`claude_bg` / `claude_cli`) stay archivable.
      */
     fun canArchive(
         session: Session,
         archivesSupported: Boolean,
         hasPendingInteraction: Boolean = false,
-    ): Boolean = archivesSupported &&
-        !isReadOnlySwarmStub(session) &&
-        !hasPendingInteraction &&
-        !session.assistant &&
-        !session.archived &&
-        !session.starting &&
-        session.status !in ACTIVE_ARCHIVE_BLOCKED_STATUSES &&
-        session.state !in ACTIVE_ARCHIVE_BLOCKED_STATES &&
-        !session.awaitsReply &&
-        session.pendingInteractions == 0 &&
-        session.backgroundWorking != true &&
-        session.backgroundCount == 0 &&
-        (session.runningWorkflowsCount ?: 0) == 0 &&
-        (session.runningSubagents ?: 0) == 0 &&
-        session.subagents.orEmpty().none { it.running }
+    ): Boolean {
+        val unanswerable = isUnanswerableExternalClaude(session)
+        return archivesSupported &&
+            !isReadOnlySwarmStub(session) &&
+            !hasPendingInteraction &&
+            !session.assistant &&
+            !session.archived &&
+            !session.starting &&
+            session.status != "working" &&
+            session.state != "working" &&
+            (unanswerable || (session.status !in ACTIVE_ARCHIVE_BLOCKED_STATUSES && session.state !in ACTIVE_ARCHIVE_BLOCKED_STATES)) &&
+            !session.awaitsReply &&
+            session.pendingInteractions == 0 &&
+            session.backgroundWorking != true &&
+            session.backgroundCount == 0 &&
+            (session.runningWorkflowsCount ?: 0) == 0 &&
+            (session.runningSubagents ?: 0) == 0 &&
+            session.subagents.orEmpty().none { it.running }
+    }
 
     fun operationKey(kind: String, key: SessionKey): String = "$kind:${key.path}"
 
@@ -1050,6 +1067,7 @@ internal class SpatialAgentLifecycleCoordinator(
             if (isDemoModeLocked()) {
                 state.update { current ->
                     current.copy(
+                        sessionsMutationSeq = current.sessionsMutationSeq + 1L,
                         sessions = current.sessions.map { if (it.key == sessionKey) it.copy(title = cleanTitle) else it },
                         agentLifecycle = current.agentLifecycle.copy(
                             pendingRenames = current.agentLifecycle.pendingRenames + (sessionKey to cleanTitle),
@@ -1388,11 +1406,22 @@ internal class SpatialAgentLifecycleCoordinator(
             if (isDemoModeLocked()) {
                 onClearPreservedSessionStubLocked(sessionKey)
                 state.update { current ->
+                    val nextSessions = current.sessions.filterNot { it.key == sessionKey }
+                    val nextRemovals = current.agentLifecycle.pendingRemovals + sessionKey
+                    // P1-10(R18): Attach an independently owned ports holder when within sync budget,
+                    // else clear the stale holder so this snapshot warms its own local index independently!
+                    val nextPortsHolder = if (SpatialPortPreviewModel.isWithinSyncIndexBudget(nextSessions)) {
+                        SpatialDiscoveredPortsHolder.of(nextSessions, nextRemovals)
+                    } else {
+                        SpatialDiscoveredPortsHolder.Empty
+                    }
                     current.copy(
-                        sessions = current.sessions.filterNot { it.key == sessionKey },
+                        sessionsMutationSeq = current.sessionsMutationSeq + 1L,
+                        sessions = nextSessions,
+                        discoveredPortsHolder = nextPortsHolder,
                         agentLifecycle = current.agentLifecycle.copy(
                             pendingRenames = current.agentLifecycle.pendingRenames - sessionKey,
-                            pendingRemovals = current.agentLifecycle.pendingRemovals + sessionKey,
+                            pendingRemovals = nextRemovals,
                         ).withSessionSuccess(sessionKey),
                     )
                 }

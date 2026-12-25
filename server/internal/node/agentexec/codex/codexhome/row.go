@@ -1,6 +1,8 @@
 package codexhome
 
 import (
+	"path/filepath"
+
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -156,4 +158,23 @@ func firstNonEmpty(v ...string) string {
 		}
 	}
 	return ""
+}
+
+// LiveRow is a live pane's row as remembered for a later unreadable list, with the identity the pane does not report
+// taken from the thread's previous row (zero when there is none).
+func LiveRow(row, prev proto.Session, thread string) proto.Session {
+	row.SourceKind = firstNonEmpty(row.SourceKind, prev.SourceKind, "codex_history")
+	row.AgentName = firstNonEmpty(row.AgentName, prev.AgentName)
+	row.AgentSurface = firstNonEmpty(row.AgentSurface, prev.AgentSurface)
+	row.Title = firstNonEmpty(row.Title, prev.Title)
+	row.SourceThreadID = firstNonEmpty(row.SourceThreadID, thread)
+	return row
+}
+
+// RowTitle is the title a row shows: its own, else its directory's name, else the agent's.
+func RowTitle(title, cwd string) string {
+	if title == "" && cwd != "" {
+		return filepath.Base(cwd)
+	}
+	return firstNonEmpty(title, "Codex")
 }

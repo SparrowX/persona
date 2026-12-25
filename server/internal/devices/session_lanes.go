@@ -76,7 +76,7 @@ type (
 
 func (e laneWaitError) Error() string   { return e.err.Error() }
 func (e laneWaitError) Unwrap() error   { return e.err }
-func (e laneWaitError) Is(t error) bool { return t == errLaneNotDispatched }
+func (e laneWaitError) Is(t error) bool { return t == errLaneNotDispatched || t == rpc.ErrNotSent }
 func laneRefused(c, m string) error {
 	return &rpc.Error{Code: c, Message: m, Data: json.RawMessage(`{"delivered":"none"}`)}
 }

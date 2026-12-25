@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit"
 )
 
@@ -32,6 +33,7 @@ func Check(t *testing.T, raw []byte, plan, distinct reflect.Type, machineFixed, 
 		start_permission supervisor terminal_authorized terminal_cleanup terminal_target todo_write_seq turn1_failover wait_input_id workspace_error
 		workspace_inferred workspace_resolved write_scope origin proposal_digest`, "blocked_by_pr changed_files exclude_families force_machine force_parallel force_reason pool role_pipeline unlock_contracts unlock_stage write_prefixes")
 	props["placement_constraints"].CheckFields(t, reflect.TypeFor[assistantwire.PlacementConstraints]())
+	props["boundary_constraints"].CheckFields(t, reflect.TypeFor[proto.BoundaryConstraints]())
 	props["distinct_from"].ItemSchema(t, "distinct_from").CheckFields(t, distinct)
 
 	props["machine_policy"].CheckEnum(t, "machine_policy", []string{machineFixed, machineFlexible}, validMachine)

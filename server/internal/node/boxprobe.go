@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 )
 
 // The box probe (#17042): telling Claude Code's grey suggested next message from a typed draft on a screen read
@@ -90,7 +91,7 @@ func boxText(ctx context.Context, b pinnedBox) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return tuiPromptText(s)
+	return modelpool.TuiPromptText(s)
 }
 
 // waitBoxChange reads the box until it is no longer was; ok false when it did not change in time or went away.
@@ -205,7 +206,7 @@ func clearBox(ctx context.Context, b pinnedBox, draft string) (v boxVerdict, lef
 	switch {
 	case !ok:
 		return boxUnclear(), draft, "the box did not settle after the clear"
-	case promptTextEmpty(now):
+	case modelpool.PromptTextEmpty(now):
 		return boxSuggestion(), "", ""
 	}
 	switch v, why := probeBox(ctx, b, now); v {

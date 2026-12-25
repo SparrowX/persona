@@ -63,7 +63,14 @@ async function fixture(t, runtimeOptions = {}) {
 
 test('managed Assistant mounts Persona MCP only after returning the prepared conversation id', async (t) => {
   const f = await fixture(t, { verifyPersonaMcp: true })
-  const { node } = await f.launch()
+  const { node } = await f.launch({
+    // The fake agy never starts the Persona proxy; keep the bounded reconnect rounds but remove real waits.
+    mcpReceiptWaitMs: 50,
+    mcpReceiptPollMs: 5,
+    mcpDiscoveryBackoffMs: [0, 0, 0],
+    mcpPreloadTimeoutBackoffMs: [0, 0, 0, 0, 0],
+    mcpPreloadRecoveryBudgetMs: 30_000,
+  })
   const { session_id: id } = (await f.prepare(node, { assistant: true })).session
   const allocated = f.calls().filter(({ method }) => method === 'session/new' || method === 'session/resume')
   assert.deepEqual(allocated.map(({ method }) => method), ['session/new'])
@@ -310,6 +317,182 @@ test('a native conversation made under OAuth is refused for good, with why, once
   assert.equal(f.calls().filter((call) => call.method === 'session/prompt').length, 0)
   const row = second.node.last('runtime.sessions')?.sessions.find((s) => s.session_id === session)
   assert.notEqual(row?.status, 'working')
+})
+
+test('a native OAuth conversation migrates to API key only with explicit migrate intent and resumes normally afterward (#36259)', { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t)
+  const first = await f.launch()
+  const sessionA = (await f.prepare(first.node)).session.session_id
+  const sessionB = (await f.prepare(first.node)).session.session_id
+  assert.equal(f.state(sessionA).channel.auth_mode, 'oauth')
+  assert.equal(f.state(sessionB).channel.auth_mode, 'oauth')
+  await first.runtime.stop()
+
+  writeFileSync(join(f.agyDir, 'settings.json'), '{"modelProvider":"gemini"}')
+  const second = await f.launch()
+
+  const signInChanged = (error) => error.code === 'channel_required' && error.data?.delivered === 'none' &&
+    error.data?.retryable === false && error.data?.reason === 'sign_in_changed' &&
+    error.data?.saved_auth_mode === 'oauth' && error.data?.current_auth_mode === 'gemini-api-key' &&
+    error.data?.migratable === true
+  // Implicit send and unconfirmed native channel both refuse before reaching Antigravity.
+  await assert.rejects(second.node.peer.call('session.send', { session_id: sessionA, text: 'Implicit send.' }), signInChanged)
+  await assert.rejects(second.node.peer.call('session.send', {
+    session_id: sessionA, text: 'Missing migrate flag.', channel: { id: 'native', auth_mode: 'gemini-api-key' },
+  }), signInChanged)
+  // Stale target auth mode and injected env overrides fail closed.
+  await assert.rejects(second.node.peer.call('session.send', {
+    session_id: sessionA, text: 'Stale target.', channel: { id: 'native', auth_mode: 'oauth', migrate: true },
+  }), signInChanged)
+  await assert.rejects(second.node.peer.call('session.send', {
+    session_id: sessionA, text: 'Injected env.', channel: { id: 'native', auth_mode: 'gemini-api-key', migrate: true, env: { GEMINI_API_KEY: 'injected' } },
+  }), (error) => error.code === 'channel_mismatch' && error.data?.delivered === 'none' && error.data?.retryable === false)
+  assert.equal(f.calls().filter((call) => call.method === 'session/prompt').length, 0)
+  assert.equal(f.state(sessionA).channel.auth_mode, 'oauth')
+
+  // Confirmed native migration resumes sessionA on the API key pool and persists the new auth mode.
+  await second.node.peer.call('session.send', {
+    session_id: sessionA, text: 'Continue with API key.', channel: { id: 'native', auth_mode: 'gemini-api-key', migrate: true },
+  })
+  await until('migrated API key prompt completes', () => f.calls().some((call) => call.ended === sessionA.slice(4)))
+  assert.equal(f.state(sessionA).channel.auth_mode, 'gemini-api-key')
+  assert.equal(f.state(sessionA).channel.id, 'native')
+  // Unmigrated sibling sessionB stays isolated on OAuth and still refuses implicit sends.
+  assert.equal(f.state(sessionB).channel.auth_mode, 'oauth')
+  await assert.rejects(second.node.peer.call('session.send', { session_id: sessionB, text: 'Sibling stays gated.' }), signInChanged)
+  await second.runtime.stop()
+
+  // After another restart on API key, sessionA resumes with a plain send (no channel or migrate needed).
+  const third = await f.launch()
+  const promptsBefore = f.calls().filter((call) => call.method === 'session/prompt').length
+  await third.node.peer.call('session.send', { session_id: sessionA, text: 'Follow-up after restart.' })
+  await until('plain post-restart prompt completes', () => f.calls().filter((call) => call.ended === sessionA.slice(4)).length >= 2)
+  assert.equal(f.calls().filter((call) => call.method === 'session/prompt').length, promptsBefore + 1)
+  await third.runtime.stop()
+
+  // Switching back from API key to OAuth works symmetrically.
+  writeFileSync(join(f.agyDir, 'settings.json'), '{}')
+  const fourth = await f.launch()
+  const backToOAuth = (error) => error.code === 'channel_required' && error.data?.delivered === 'none' &&
+    error.data?.retryable === false && error.data?.reason === 'sign_in_changed' &&
+    error.data?.saved_auth_mode === 'gemini-api-key' && error.data?.current_auth_mode === 'oauth' &&
+    error.data?.migratable === true
+  await assert.rejects(fourth.node.peer.call('session.send', { session_id: sessionA, text: 'Back to OAuth?' }), backToOAuth)
+  await fourth.node.peer.call('session.send', {
+    session_id: sessionA, text: 'Confirm switch back to OAuth.', channel: { id: 'native', auth_mode: 'oauth', migrate: true },
+  })
+  await until('migrated OAuth prompt completes', () => f.calls().filter((call) => call.ended === sessionA.slice(4)).length >= 3)
+  assert.equal(f.state(sessionA).channel.auth_mode, 'oauth')
+})
+
+test('failed native sign-in migration rolls back worker binding and keeps saved auth mode intact (#36259)', { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t)
+  const first = await f.launch()
+  const session = (await f.prepare(first.node)).session.session_id
+  assert.equal(f.state(session).channel.auth_mode, 'oauth')
+  await first.runtime.stop()
+
+  writeFileSync(join(f.agyDir, 'settings.json'), '{"modelProvider":"gemini"}')
+  const second = await f.launch({ agyArgs: ['acp', '--reject-model', 'test-model'] })
+  await assert.rejects(second.node.peer.call('session.send', {
+    session_id: session, text: 'Migrate fails during setup.', channel: { id: 'native', auth_mode: 'gemini-api-key', migrate: true },
+  }), /Unknown model test-model/)
+  assert.equal(f.state(session).channel.auth_mode, 'oauth')
+  assert.equal(f.calls().some((call) => call.method === 'session/prompt'), false)
+  // A follow-up plain send must still hit channel_required instead of reusing a leaked worker binding.
+  await assert.rejects(second.node.peer.call('session.send', { session_id: session, text: 'Must still require migrate.' }), (error) =>
+    error.code === 'channel_required' && error.data?.reason === 'sign_in_changed' && error.data?.saved_auth_mode === 'oauth')
+})
+
+test('native migrate intent cannot bypass managed channel ownership (#36259)', { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t)
+  const first = await f.launch()
+  const channel = { id: 'corp', auth_mode: 'oauth', rev: 'r1', env: { EXAMPLE_EXTENSION_CREDENTIAL: 'private-credential' } }
+  const session = (await f.prepare(first.node, { channel })).session.session_id
+  await first.runtime.stop()
+
+  writeFileSync(join(f.agyDir, 'settings.json'), '{"modelProvider":"gemini"}')
+  const second = await f.launch()
+  await assert.rejects(second.node.peer.call('session.send', {
+    session_id: session, text: 'Cannot hijack managed channel.', channel: { id: 'native', auth_mode: 'gemini-api-key', migrate: true },
+  }), (error) => error.code === 'channel_mismatch' && error.data?.delivered === 'none' && error.data?.retryable === false)
+  assert.equal(f.state(session).channel.id, 'corp')
+  assert.equal(f.calls().some((call) => call.method === 'session/prompt'), false)
+  // The original managed channel still resumes cleanly.
+  await second.node.peer.call('session.send', { session_id: session, text: 'Use original managed channel.', channel })
+  await until('managed channel prompt completes', () => f.calls().some((call) => call.ended === session.slice(4)))
+  assert.equal(f.state(session).channel.id, 'corp')
+})
+
+test('shared-pool native migration, rollback, and check_resume probe stay isolated (#36259)', { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t)
+  const first = await f.launch()
+  const shared = (await f.prepare(first.node, { assistant: false })).session.session_id
+  const asst = (await f.prepare(first.node, { assistant: true })).session.session_id
+  assert.equal(f.state(shared).assistant, false)
+  assert.equal(f.state(shared).channel.auth_mode, 'oauth')
+  assert.equal(f.state(asst).assistant, true)
+  await first.runtime.stop()
+
+  writeFileSync(join(f.agyDir, 'settings.json'), '{"modelProvider":"gemini"}')
+  const second = await f.launch({ agyArgs: ['acp', '--reject-model', 'test-model'] })
+  // Failed shared-pool migration rolls back sessionPools binding and leaves saved auth_mode unchanged.
+  await assert.rejects(second.node.peer.call('session.send', {
+    session_id: shared, text: 'Shared migrate fails setup.',
+    channel: { id: 'native', auth_mode: 'gemini-api-key', migrate: true },
+  }), /Unknown model test-model/)
+  assert.equal(f.state(shared).channel.auth_mode, 'oauth')
+  await assert.rejects(second.node.peer.call('session.send', { session_id: shared, text: 'Plain still blocked.' }), (error) =>
+    error.code === 'channel_required' && error.data?.reason === 'sign_in_changed' && error.data?.migratable === true)
+  await second.runtime.stop()
+
+  const third = await f.launch()
+  // session.check_resume with migrate: true probes on an unbound worker without mutating .persona-session.json.
+  const probed = await third.node.peer.call('session.check_resume', {
+    session_id: asst, channel: { id: 'native', auth_mode: 'gemini-api-key', migrate: true },
+  })
+  assert.equal(probed.loaded_session, asst)
+  assert.equal(f.state(asst).channel.auth_mode, 'oauth')
+  await assert.rejects(third.node.peer.call('session.send', { session_id: asst, text: 'Probe did not migrate.' }), (error) =>
+    error.code === 'channel_required' && error.data?.reason === 'sign_in_changed')
+
+  // Confirmed shared-pool migration succeeds and persists gemini-api-key.
+  await third.node.peer.call('session.send', {
+    session_id: shared, text: 'Shared migrate succeeds.',
+    channel: { id: 'native', auth_mode: 'gemini-api-key', migrate: true },
+  })
+  await until('shared migrated prompt completes', () => f.calls().some((call) => call.ended === shared.slice(4)))
+  assert.equal(f.state(shared).channel.auth_mode, 'gemini-api-key')
+})
+
+test('isolated profile conversations reject native migrate intent (#36259)', { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t)
+  const profileHome = join(f.home, '.persona', 'agy-profiles', 'work', 'home')
+  const profileDir = join(profileHome, '.gemini', 'antigravity-cli')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(join(profileDir, 'antigravity-oauth-token'), JSON.stringify({
+    id_token_email: 'work@example.com', refresh_token: 'work-first',
+  }))
+  const profileChannel = {
+    id: 'agy@work', auth_mode: 'oauth',
+    env: {
+      HOME: profileHome,
+      ANTIGRAVITY_CLI_CONFIG_DIR: profileDir,
+      PERSONA_AGY_PROFILE: 'work',
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+    },
+  }
+  const first = await f.launch()
+  const session = (await f.prepare(first.node, { channel: profileChannel })).session.session_id
+  await first.runtime.stop()
+
+  writeFileSync(join(f.agyDir, 'settings.json'), '{"modelProvider":"gemini"}')
+  const second = await f.launch()
+  await assert.rejects(second.node.peer.call('session.send', {
+    session_id: session, text: 'Cannot migrate isolated profile.',
+    channel: { id: 'native', auth_mode: 'gemini-api-key', migrate: true },
+  }), (error) => error.code === 'channel_mismatch' && error.data?.delivered === 'none' && error.data?.retryable === false)
+  assert.equal(f.calls().some((call) => call.method === 'session/prompt'), false)
 })
 
 test('a missing durable supervision policy blocks resume until the node supplies it explicitly', { timeout: 15_000 }, async (t) => {

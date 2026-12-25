@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,8 +86,6 @@ func TestWriteDayRecapsAdvancesRecapNotedTextAndSkipsUnchangedRound(t *testing.T
 
 	// A second round with no new transcript text must be a no-op and must not
 	// invoke the model again or bump recap_version.
-	model.setResponse(sw.PurposeCompress, chunkNote)
-	model.setResponse(sw.PurposeCompress, mergeAnswer)
 	n, err = svc.WriteDayRecaps(ctx, 5)
 	if err != nil {
 		t.Fatalf("second WriteDayRecaps: %v", err)
@@ -101,7 +101,8 @@ func TestWriteDayRecapsAdvancesRecapNotedTextAndSkipsUnchangedRound(t *testing.T
 		t.Fatalf("recap_version after unchanged round = %v, want 1", meta["recap_version"])
 	}
 
-	// Advancing text_rev must schedule one fresh recap and advance recap_noted_text.
+	// Text that comes after the final recap is read for its notes (here no hour changed: nothing to ask) and makes no
+	// recap due by itself: one asked for reads it all.
 	meta["text_rev"] = float64(2)
 	rawMeta, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
@@ -123,13 +124,21 @@ func TestWriteDayRecapsAdvancesRecapNotedTextAndSkipsUnchangedRound(t *testing.T
 	if err != nil {
 		t.Fatalf("third WriteDayRecaps: %v", err)
 	}
-	if n != 1 {
-		t.Fatalf("third WriteDayRecaps wrote %d after text_rev bump, want 1", n)
+	if got := len(model.Calls()); n != 0 || got != callsAfterFirst {
+		t.Fatalf("third WriteDayRecaps wrote %d with %d calls after text_rev bump, want none", n, got-callsAfterFirst)
 	}
 	meta = st.meta(kbdoc.DomainID(id))
 	if got, _ := meta["recap_noted_text"].(float64); got != 2 {
 		t.Fatalf("recap_noted_text after text_rev bump = %v, want 2", meta["recap_noted_text"])
 	}
+	if err := svc.ArmDayRecap(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	model.setResponse(sw.PurposeCompress, mergeAnswer)
+	if n, err := svc.WriteDayRecaps(ctx, 5); err != nil || n != 1 || len(model.Calls()) != callsAfterFirst+1 {
+		t.Fatalf("asked for: wrote %d (%v) with %d calls, want one recap of the notes there are", n, err, len(model.Calls())-callsAfterFirst)
+	}
+	meta = st.meta(kbdoc.DomainID(id))
 	if got, _ := meta["recap_version"].(float64); got != 2 {
 		t.Fatalf("recap_version after text_rev bump = %v, want 2", meta["recap_version"])
 	}
@@ -253,19 +262,18 @@ func TestWriteDayRecapsPreservesConfirmedRecapTodos(t *testing.T) {
 		t.Errorf("first recap Bo todo_id = %q, want %q (all=%v)", got["Bo:Add regression test"], "todo-bo", got)
 	}
 
-	// Second generation (oldDoc != nil): bump text_rev and confirm Ada's to-do
+	// Second generation (oldDoc != nil): asked for, with Ada's to-do confirmed
 	// concurrently while the merge call is in flight; both TodoIDs must appear.
-	updateMeta(func(meta map[string]any) {
-		meta["text_rev"] = float64(2)
-	})
+	if err := svc.ArmDayRecap(ctx, id); err != nil {
+		t.Fatal(err)
+	}
 	hm.onCall = func(callNum int, _ string) {
-		if callNum == 4 {
+		if callNum == 3 {
 			updateMeta(func(meta map[string]any) {
 				meta["recap_todos"] = []any{boTodo, adaTodo}
 			})
 		}
 	}
-	baseModel.setResponse(sw.PurposeCompress, chunkNote)
 	baseModel.setResponse(sw.PurposeCompress, mergeAnswer)
 	if n, err := svc.WriteDayRecaps(ctx, 5); err != nil || n != 1 {
 		t.Fatalf("second WriteDayRecaps = (%d, %v), want (1, nil)", n, err)
@@ -323,8 +331,8 @@ func TestWriteDayRecapsModelOutageLeavesRecordPending(t *testing.T) {
 	if meta["recap_state"] == "failed" {
 		t.Fatalf("recap_state = failed after outages, want pending/empty")
 	}
-	if meta["recap_due"] != nil {
-		t.Fatalf("recap_due = %+v after outages, want untouched nil", meta["recap_due"])
+	if due := storedDayMeta(t, st, id).RecapDue; due == nil || due.Reason != "complete" || due.Fails != 0 || due.Timeouts != 0 {
+		t.Fatalf("recap_due = %+v after outages, want the final one, no try counted", due)
 	}
 	if len(note.minutesFailed) != 0 {
 		t.Fatalf("failed notifications = %d after outages, want 0", len(note.minutesFailed))
@@ -340,102 +348,69 @@ func TestWriteDayRecapsModelOutageLeavesRecordPending(t *testing.T) {
 	}
 }
 
-func TestDayRecapFailurePreservesClassifiedReason(t *testing.T) {
-	ctx := context.Background()
-	st := newFakeStore()
-	model := newFakeModel()
-	model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
-	model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
-	model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
-	note := &fakeNotifier{}
-	svc := newTestService(t, st, model, note)
-
-	const id = "00000000-0000-4000-8000-000000000024"
-	segs := []map[string]any{
-		{"start": 0, "end": 60, "text": "Ada suggested keeping the 4 MB export limit for now", "n": 1},
-	}
-	seedEnglishDay(t, st, id, 1, segs)
-
-	for i := 0; i < 3; i++ {
-		if _, err := svc.WriteDayRecaps(ctx, 5); err == nil {
-			t.Fatalf("round %d: expected truncated failure", i+1)
+// The model's failures count for the hour it was asked about, and once no hour could be read, for the recap: three
+// answers nothing could be read from each. Then the recap has failed, no notice says so, and new text on the same base
+// starts nothing over; a request does.
+func TestWriteDayRecapsStopsAfterFailureCap(t *testing.T) {
+	st, model, note := newFakeStore(), &partsModel{fail: func(int) error { return sw.ErrModelTruncated }}, &fakeNotifier{}
+	now := fixedNow
+	svc := newTestService(t, st, model, note, sw.WithClock(func() time.Time { return now }))
+	seedHours(t, st, 2)
+	round := func(times int) {
+		for range times {
+			now = now.Add(2 * time.Minute)
+			_, _ = svc.WriteDayRecaps(t.Context(), 5)
 		}
 	}
-	if len(note.minutesFailed) != 1 {
-		t.Fatalf("failed notifications = %d, want 1", len(note.minutesFailed))
+	round(12)
+	due := storedDayMeta(t, st, testDayID).RecapDue
+	if state := st.meta(testDayID)["recap_state"]; model.calls != 6 || state != "failed" || due == nil || due.Fails != 3 || len(note.minutesFailed) != 0 {
+		t.Fatalf("%d calls, %v, %+v, %d notices; want three for each of two hours, failed, silent", model.calls, state, due, len(note.minutesFailed))
 	}
-	if got := note.minutesFailed[0].Reason; got != "truncated" {
-		t.Fatalf("failed reason = %q, want %q", got, "truncated")
+	model.fail = nil
+	bumpText(t, st, testDayID)
+	round(3)
+	if model.calls != 6 {
+		t.Fatalf("%d more calls for the same hours after new text", model.calls-6)
+	}
+	if err := svc.ArmDayRecap(t.Context(), testDayID); err != nil {
+		t.Fatal(err)
+	}
+	round(1)
+	if state := st.meta(testDayID)["recap_state"]; model.calls != 9 || state != "ready" {
+		t.Fatalf("asked for: %v after %d calls, want ready after 9", state, model.calls)
 	}
 }
 
-func TestWriteDayRecapsStopsAfterFailureCapAndRespectsTimeoutBackoff(t *testing.T) {
-	t.Run("stops calling model after failure cap even when text_rev exceeds recap_noted_text", func(t *testing.T) {
-		ctx := context.Background()
-		st := newFakeStore()
-		model := newFakeModel()
-		model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
-		model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
-		model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
-		model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
-		svc := newTestService(t, st, model, &fakeNotifier{})
+// A call that runs out of time counts for the hour and for the recap that waits for it, which then wait 2, 4, 8 minutes.
+func TestDayRecapWaitsAfterTimeouts(t *testing.T) {
+	st, now := newFakeStore(), fixedNow
+	var tried []time.Duration
+	model := &partsModel{fail: func(int) error { tried = append(tried, now.Sub(fixedNow)); return sw.ErrModelTimeout }}
+	svc := newTestService(t, st, model, &fakeNotifier{}, sw.WithClock(func() time.Time { return now }))
+	seedHours(t, st, 1)
+	for range 60 {
+		_, _ = svc.WriteDayRecaps(t.Context(), 5)
+		bumpText(t, st, testDayID)
+		now = now.Add(time.Minute)
+	}
+	if want := []time.Duration{0, 2 * time.Minute, 6 * time.Minute, 14 * time.Minute}; !slices.Equal(tried, want) {
+		t.Errorf("tried after %v, want %v", tried, want)
+	}
+	if m := storedDayMeta(t, st, testDayID); m.RecapState != "failed" || m.RecapDue == nil || m.RecapDue.Timeouts != 4 {
+		t.Errorf("in the end %q %+v", m.RecapState, m.RecapDue)
+	}
+}
 
-		const id = "00000000-0000-4000-8000-000000000025"
-		segs := []map[string]any{
-			{"start": 0, "end": 60, "text": "Ada suggested keeping the 4 MB export limit for now", "n": 1},
-		}
-		seedEnglishDay(t, st, id, 1, segs)
-
-		for i := 0; i < 3; i++ {
-			if _, err := svc.WriteDayRecaps(ctx, 5); err == nil {
-				t.Fatalf("round %d: expected failure", i+1)
-			}
-		}
-		callsAfterCap := len(model.Calls())
-
-		n, err := svc.WriteDayRecaps(ctx, 5)
-		if err != nil {
-			t.Fatalf("4th WriteDayRecaps returned error %v, want nil (failed recording must be skipped)", err)
-		}
-		if n != 0 {
-			t.Fatalf("4th WriteDayRecaps wrote %d, want 0", n)
-		}
-		if got := len(model.Calls()); got != callsAfterCap {
-			t.Fatalf("model calls after failure cap = %d, want %d (no retry)", got, callsAfterCap)
-		}
-	})
-
-	t.Run("respects timeout RetryAt backoff even when text_rev exceeds recap_noted_text", func(t *testing.T) {
-		ctx := context.Background()
-		st := newFakeStore()
-		model := newFakeModel()
-		model.setError(sw.PurposeCompress, sw.ErrModelTimeout)
-		model.setError(sw.PurposeCompress, sw.ErrModelTimeout)
-		svc := newTestService(t, st, model, &fakeNotifier{})
-
-		const id = "00000000-0000-4000-8000-000000000026"
-		segs := []map[string]any{
-			{"start": 0, "end": 60, "text": "Ada suggested keeping the 4 MB export limit for now", "n": 1},
-		}
-		seedEnglishDay(t, st, id, 1, segs)
-
-		if _, err := svc.WriteDayRecaps(ctx, 5); !errors.Is(err, sw.ErrModelTimeout) {
-			t.Fatalf("first round err = %v, want ErrModelTimeout", err)
-		}
-		callsAfterTimeout := len(model.Calls())
-
-		// Clock has not reached retry_at yet; the next round must skip this recording.
-		n, err := svc.WriteDayRecaps(ctx, 5)
-		if err != nil {
-			t.Fatalf("backoff round err = %v, want nil", err)
-		}
-		if n != 0 {
-			t.Fatalf("backoff round wrote %d, want 0", n)
-		}
-		if got := len(model.Calls()); got != callsAfterTimeout {
-			t.Fatalf("model calls during timeout backoff = %d, want %d", got, callsAfterTimeout)
-		}
-	})
+// bumpText is new text on the same base that left every hour as it was.
+func bumpText(t *testing.T, st *fakeStore, id string) {
+	t.Helper()
+	meta := st.meta(kbdoc.DomainID(id))
+	meta["revision"], meta["text_rev"] = meta["revision"].(float64)+1, meta["text_rev"].(float64)+1
+	if _, err := st.Commit(t.Context(), kbdoc.Commit{DomainID: kbdoc.DomainID(id), BaseRevision: st.revision(kbdoc.DomainID(id)),
+		Docs: []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: mustJSON(t, meta)}}}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestAskDayRecapSilentSkipsPushAndRejectsTrimmedWithoutCommit(t *testing.T) {
@@ -636,111 +611,99 @@ func (s *commitHookStore) Commit(ctx context.Context, c kbdoc.Commit) (kbdoc.Com
 	return s.fakeStore.Commit(ctx, c)
 }
 
-func TestRecordRecapFailurePreservesTargetAcrossAppends(t *testing.T) {
-	appendRev := func(t *testing.T, ctx context.Context, st *fakeStore, id string, rev, textRev int) {
-		t.Helper()
-		meta := st.meta(kbdoc.DomainID(id))
-		meta["revision"] = float64(rev)
-		meta["text_rev"] = float64(textRev)
-		rawMeta, err := json.MarshalIndent(meta, "", "  ")
-		if err != nil {
+// One all-day recording that cannot be saved does not hold up the others.
+func TestOneDayThatCannotBeSavedDoesNotHoldUpTheOthers(t *testing.T) {
+	st, model, note := newFakeStore(), &partsModel{}, &fakeNotifier{took: []string{"app"}}
+	now := fixedNow
+	svc := newTestService(t, st, model, note, sw.WithClock(func() time.Time { return now }), sw.WithPushChannels("app"))
+	const other = "00000000-0000-4000-8000-000000000062"
+	seedHours(t, st, 2)
+	seedEnglishDay(t, st, other, 1, []map[string]any{{"start": 0, "end": 30, "text": "Bo spoke about the plan", "n": 1}})
+	st.refuse = func(c kbdoc.Commit) error {
+		if c.DomainID == testDayID {
+			return &kbdoc.Error{Code: kbdoc.CodeUnavailable, Message: "input/output error"}
+		}
+		return nil
+	}
+	for range 3 {
+		_, _ = svc.WriteDayRecaps(t.Context(), 1)
+		now = now.Add(2 * time.Minute)
+	}
+	if state := st.meta(other)["recap_state"]; state != "ready" || len(note.recapWritten) != 1 {
+		t.Errorf("the other day is %v, told %d times", state, len(note.recapWritten))
+	}
+}
+
+// What becomes due after an outage is tried at once, not when the waits of the outage are over.
+func TestARecapThatComesDueDoesNotSitOutAnOutage(t *testing.T) {
+	st, now := newFakeStore(), time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
+	model := &partsModel{fail: func(int) error { return sw.ErrModelFailed }}
+	svc := newTestService(t, st, model, &fakeNotifier{}, sw.WithClock(func() time.Time { return now }))
+	seedHours(t, st, 3)
+	meta := st.meta(testDayID)
+	meta["complete"], meta["duration"] = false, 4*3600
+	if _, err := st.Commit(t.Context(), kbdoc.Commit{DomainID: testDayID, BaseRevision: st.revision(testDayID), Docs: []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: mustJSON(t, meta)}}}); err != nil {
+		t.Fatal(err)
+	}
+	evening := time.Date(2026, 11, 11, 21, 0, 0, 0, time.UTC)
+	for ; now.Before(evening); now = now.Add(2 * time.Minute) {
+		_, _ = svc.WriteDayRecaps(t.Context(), 1)
+	}
+	if model.calls > 12 {
+		t.Errorf("%d tries in nine hours of an outage", model.calls)
+	}
+	model.fail = nil
+	_, _ = svc.WriteDayRecaps(t.Context(), 1)
+	if state := st.meta(testDayID)["recap_state"]; state != "ready" {
+		t.Errorf("at the evening's time: %v", state)
+	}
+}
+
+// A finished day whose final recap an earlier version wrote is not written again because that version kept no mark of it.
+func TestAFinishedDayOfAnEarlierVersionStaysFinished(t *testing.T) {
+	st, model, note := newFakeStore(), &partsModel{}, &fakeNotifier{took: []string{"app"}}
+	svc := newTestService(t, st, model, note, sw.WithPushChannels("app"))
+	seedHours(t, st, 3)
+	meta := st.meta(testDayID)
+	for k, v := range map[string]any{"recap_state": "ready", "recap_version": 3, "recap_final": true, "recap_text": 1, "recap_noted_text": 1, "recap_pushed": true} {
+		meta[k] = v
+	}
+	if _, err := st.Commit(t.Context(), kbdoc.Commit{DomainID: testDayID, BaseRevision: st.revision(testDayID), Docs: []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: mustJSON(t, meta)}}}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := svc.WriteDayRecaps(t.Context(), 1); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.Commit(ctx, kbdoc.Commit{
-			DomainID:     kbdoc.DomainID(id),
-			BaseRevision: st.revision(kbdoc.DomainID(id)),
-			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: append(rawMeta, '\n')}},
-		}); err != nil {
-			t.Fatalf("append revision %d: %v", rev, err)
-		}
 	}
+	if m := storedDayMeta(t, st, testDayID); model.calls != 0 || len(note.recapWritten) != 0 || m.RecapVersion != 3 || !m.RecapComplete || m.RecapState != "ready" {
+		t.Errorf("%d calls, %d notices, version %d, mark %t, %q", model.calls, len(note.recapWritten), m.RecapVersion, m.RecapComplete, m.RecapState)
+	}
+	// More of the day arrives: its hour is read, and a request writes the recap from all of it.
+	bumpText(t, st, testDayID)
+	if _, err := svc.AskDayRecap(t.Context(), testDayID, false); err != nil || model.calls != 4 {
+		t.Errorf("asked: %v after %d calls, want 4", err, model.calls)
+	}
+}
 
-	t.Run("preserves Fails and Silent across appends on the same base", func(t *testing.T) {
-		ctx := context.Background()
-		st := newFakeStore()
-		model := newFakeModel()
-		model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
-		model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
-		model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
-		model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
-		note := &fakeNotifier{}
-		svc := newTestService(t, st, model, note)
-
-		const id = "00000000-0000-4000-8000-00000000002b"
-		segs := []map[string]any{
-			{"start": 0, "end": 60, "text": "Ada suggested keeping the 4 MB export limit for now", "n": 1},
-		}
-		seedEnglishDay(t, st, id, 1, segs)
-
-		// First attempt is a silent ask at revision 1 -> Fails=1, Silent=true.
-		if _, err := svc.AskDayRecap(ctx, id, true); err == nil {
-			t.Fatal("first AskDayRecap succeeded, want truncated error")
-		}
-		// Append arrives on the same base (revision 2, text_rev 2) -> second failure must keep Fails=2 and Silent=true.
-		appendRev(t, ctx, st, id, 2, 2)
-		if _, err := svc.WriteDayRecaps(ctx, 5); err == nil {
-			t.Fatal("second WriteDayRecaps succeeded, want truncated error")
-		}
-		m := storedDayMeta(t, st, id)
-		if m.RecapDue == nil || m.RecapDue.Fails != 2 || !m.RecapDue.Silent {
-			t.Fatalf("after 2nd failure across append: recap_due = %+v, want Fails=2 Silent=true", m.RecapDue)
-		}
-		// Another append on the same base (revision 3, text_rev 3) -> third failure reaches cap.
-		appendRev(t, ctx, st, id, 3, 3)
-		if _, err := svc.WriteDayRecaps(ctx, 5); err == nil {
-			t.Fatal("third WriteDayRecaps succeeded, want truncated error")
-		}
-		m = storedDayMeta(t, st, id)
-		if m.RecapDue == nil || m.RecapDue.Fails != 3 || !m.RecapDue.Silent || m.RecapState != "failed" {
-			t.Fatalf("after 3rd failure across append: state=%q due=%+v, want failed with Fails=3 Silent=true", m.RecapState, m.RecapDue)
-		}
-		callsAfterCap := len(model.Calls())
-
-		// A further append on the same base must not bypass the failure cap.
-		appendRev(t, ctx, st, id, 4, 4)
-		if n, err := svc.WriteDayRecaps(ctx, 5); err != nil || n != 0 {
-			t.Fatalf("post-cap WriteDayRecaps = (%d, %v), want (0, nil)", n, err)
-		}
-		if got := len(model.Calls()); got != callsAfterCap {
-			t.Fatalf("model calls after cap + append = %d, want %d", got, callsAfterCap)
-		}
-	})
-
-	t.Run("preserves Timeouts across appends on the same base", func(t *testing.T) {
-		ctx := context.Background()
-		st := newFakeStore()
-		model := newFakeModel()
-		model.setError(sw.PurposeCompress, sw.ErrModelTimeout)
-		model.setError(sw.PurposeCompress, sw.ErrModelTimeout)
-		now := fixedNow
-		svc := sw.New(st, model, sw.WithClock(func() time.Time { return now }))
-
-		const id = "00000000-0000-4000-8000-00000000002c"
-		segs := []map[string]any{
-			{"start": 0, "end": 60, "text": "Ada suggested keeping the 4 MB export limit for now", "n": 1},
-		}
-		seedEnglishDay(t, st, id, 1, segs)
-
-		if _, err := svc.WriteDayRecaps(ctx, 5); !errors.Is(err, sw.ErrModelTimeout) {
-			t.Fatalf("first timeout err = %v, want ErrModelTimeout", err)
-		}
-		// Append arrives during backoff -> must still respect backoff, and once backoff elapses Timeouts must accumulate to 2.
-		appendRev(t, ctx, st, id, 2, 2)
-		callsAfterFirst := len(model.Calls())
-		if n, err := svc.WriteDayRecaps(ctx, 5); err != nil || n != 0 {
-			t.Fatalf("during-backoff append WriteDayRecaps = (%d, %v), want (0, nil)", n, err)
-		}
-		if got := len(model.Calls()); got != callsAfterFirst {
-			t.Fatalf("model calls during backoff after append = %d, want %d", got, callsAfterFirst)
-		}
-
-		now = now.Add(3 * time.Minute)
-		if _, err := svc.WriteDayRecaps(ctx, 5); !errors.Is(err, sw.ErrModelTimeout) {
-			t.Fatalf("second timeout err = %v, want ErrModelTimeout", err)
-		}
-		m := storedDayMeta(t, st, id)
-		if m.RecapDue == nil || m.RecapDue.Timeouts != 2 {
-			t.Fatalf("after 2nd timeout across append: recap_due = %+v, want Timeouts=2", m.RecapDue)
-		}
-	})
+// The owner erases everything that was said: no notes of it stay.
+func TestAnErasedDayKeepsNoNotes(t *testing.T) {
+	st, model := newFakeStore(), &partsModel{}
+	svc := newTestService(t, st, model, nil)
+	seedHours(t, st, 3)
+	if _, err := svc.WriteDayRecaps(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	notes := func() string { return string(st.aux[testDayID+"/recap_notes.json"]) }
+	if !strings.Contains(notes(), "The cap stays") {
+		t.Fatalf("no notes to begin with: %s", notes())
+	}
+	m := storedDayMeta(t, st, testDayID)
+	m.Base++
+	if _, _, err := svc.RepairDay(t.Context(), testDayID, &m, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(notes(), "The cap stays") {
+		t.Errorf("still there: %s", notes())
+	}
 }

@@ -11,8 +11,8 @@ import (
 // FitCheckEvery is how often a drive looks whether its fit still holds and whether the hub still renews it.
 var FitCheckEvery = 2 * time.Second
 
-// FitSweepEvery is how often a connection looks again for fits it could not give back yet.
-var FitSweepEvery = time.Minute
+// fitSweepEvery is how often a connection looks again for fits it could not give back yet.
+var fitSweepEvery = time.Minute
 
 // Fit drives the session's terminal by fitting it to the app's grid. A drive before it on the same pane hands its
 // fit over (no size given back in between); the fit waits until a drive letting go of the pane has.
@@ -28,7 +28,7 @@ func (m *Manager) Fit(ctx context.Context, id string, f host.Fitter, pane host.P
 		m.d.SetTermStream(id, nil)
 	}
 	unlock := book.Lock(pane.String())
-	rec := fitRecord{ID: NewFitID(), Kind: pane.Kind, Pane: pane.String(), At: time.Now()}
+	rec := fitRecord{ID: newFitID(), Kind: pane.Kind, Pane: pane.String(), At: time.Now()}
 	kept := false
 	cols, rows, hold, err := f.Fit(ctx, pane, p.Cols(), p.Rows(), p.Takeover(), func(h string) error {
 		rec.Hold = h
@@ -43,11 +43,11 @@ func (m *Manager) Fit(ctx context.Context, id string, f host.Fitter, pane host.P
 		// handed over to this one that did not come (under this drive's record once kept, else still under its own).
 		switch {
 		case hold != "":
-			m.UnfitRecord(f, pane.String(), rec.ID, hold)
+			m.unfitRecord(f, pane.String(), rec.ID, hold)
 		case inherited != nil && kept:
-			m.UnfitRecord(f, pane.String(), rec.ID, rec.Hold)
+			m.unfitRecord(f, pane.String(), rec.ID, rec.Hold)
 		case inherited != nil:
-			m.UnfitRecord(inherited.f, pane.String(), inherited.id, inherited.hold)
+			m.unfitRecord(inherited.f, pane.String(), inherited.id, inherited.hold)
 		case kept:
 			book.Drop(pane.String(), rec.ID)
 		}
@@ -63,7 +63,7 @@ func (m *Manager) Fit(ctx context.Context, id string, f host.Fitter, pane host.P
 	}
 	unlock()
 	sctx, cancel := context.WithCancel(m.d.ConnContext(ctx)) // ends with the connection, as Watch's (#5331)
-	s := NewLeasedStream(cancel, nil, Size{}, 0, m.d.LeaseDuration())
+	s := newLeasedStream(cancel, nil, Size{}, 0, m.d.LeaseDuration())
 	s.mu.Lock()
 	s.fit = &fit{f: f, pane: pane, hold: hold, id: rec.ID, cols: cols, rows: rows}
 	s.mu.Unlock()
@@ -75,8 +75,8 @@ func (m *Manager) Fit(ctx context.Context, id string, f host.Fitter, pane host.P
 
 // unfitRecord gives a fit back (the pane's lock held) and drops its record, or leaves the record for a sweep when the
 // host could not tell.
-func (m *Manager) UnfitRecord(f host.Fitter, pane, id, hold string) {
-	ctx, cancel := context.WithTimeout(context.Background(), FitUnfitWait)
+func (m *Manager) unfitRecord(f host.Fitter, pane, id, hold string) {
+	ctx, cancel := context.WithTimeout(context.Background(), fitUnfitWait)
 	defer cancel()
 	book := BookFor(m.d.Dir())
 	if err := f.Unfit(ctx, hold); err != nil {
@@ -97,11 +97,11 @@ func (m *Manager) fitLoop(ctx context.Context, id string, s *Stream) {
 	for why == nil {
 		select {
 		case <-ctx.Done():
-			m.LetGoFit(s)
+			m.letGoFit(s)
 			return
 		case <-t.C:
 		}
-		if s.LeaseOver() {
+		if s.leaseOver() {
 			why = errors.New("the hub stopped renewing the terminal control")
 			continue
 		}
@@ -112,7 +112,7 @@ func (m *Manager) fitLoop(ctx context.Context, id string, s *Stream) {
 			why = err
 		}
 	}
-	m.LetGoFit(s)
+	m.letGoFit(s)
 	mine := m.d.RemoveTermStreamIfCurrent(id, s)
 	s.CancelFunc()()
 	m.d.Logf("terminal %s: the fit ended: %v", id, why)
@@ -122,7 +122,7 @@ func (m *Manager) fitLoop(ctx context.Context, id string, s *Stream) {
 }
 
 // letGoFit gives the drive's fit back, once, unless the next drive took it over as it is.
-func (m *Manager) LetGoFit(s *Stream) {
+func (m *Manager) letGoFit(s *Stream) {
 	s.mu.Lock()
 	if s.leaving {
 		s.mu.Unlock()
@@ -139,17 +139,17 @@ func (m *Manager) LetGoFit(s *Stream) {
 	if handover {
 		return // the next drive's record replaces this one
 	}
-	m.UnfitRecord(f.f, f.pane.String(), f.id, f.hold)
+	m.unfitRecord(f.f, f.pane.String(), f.id, f.hold)
 }
 
-// SweepFits gives back the fits no drive holds at once and then every FitSweepEvery, as long as the connection lasts.
+// SweepFits gives back the fits no drive holds at once and then every fitSweepEvery, as long as the connection lasts.
 func (m *Manager) SweepFits(ctx context.Context) {
 	for {
 		m.SweepFitsOnce(ctx)
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(FitSweepEvery):
+		case <-time.After(fitSweepEvery):
 		}
 	}
 }
@@ -176,10 +176,10 @@ func (m *Manager) sweepFit(r fitRecord) {
 		book.Drop(r.Pane, r.ID) // no host of that kind on this node: nothing can give it back
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), FitUnfitWait)
+	ctx, cancel := context.WithTimeout(context.Background(), fitUnfitWait)
 	defer cancel()
 	if err := f.Unfit(ctx, r.Hold); err != nil {
-		if time.Since(r.At) > FitRecordMaxAge {
+		if time.Since(r.At) > fitRecordMaxAge {
 			book.Drop(r.Pane, r.ID)
 		}
 		return

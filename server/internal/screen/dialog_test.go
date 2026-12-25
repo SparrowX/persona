@@ -917,3 +917,584 @@ func TestAngleRowsWithoutNavigateFooterAreNotOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestParseHeadingPromptWithoutQuestionMark(t *testing.T) {
+	const wrappedHooks = "  Hooks need review\n" +
+		"  1 hook is new or changed.\n" +
+		"  Hooks can run outside the sandbox after you trust\n" +
+		"  them.\n\n" +
+		"› 1. Review hooks\n" +
+		"  2. Trust all and continue\n" +
+		"  3. Continue without trusting (hooks won't run)\n\n" +
+		"  enter confirm · esc skip\n"
+	const wideHooks = "  Hooks need review\n" +
+		"  1 hook is new or changed.\n" +
+		"  Hooks can run outside the sandbox after you trust them.\n\n" +
+		"› 1. Review hooks\n" +
+		"  2. Trust all and continue\n" +
+		"  3. Continue without trusting (hooks won't run)\n\n" +
+		"  enter confirm · esc skip\n"
+
+	wrapped := ParseDialog(wrappedHooks)
+	if wrapped == nil {
+		t.Fatal("wrapped hooks review did not parse")
+	}
+	const wantWrappedDetail = "1 hook is new or changed.\nHooks can run outside the sandbox after you trust\nthem."
+	if wrapped.Question != "Hooks need review" || wrapped.Detail != wantWrappedDetail {
+		t.Fatalf("wrapped hooks: question %q detail %q", wrapped.Question, wrapped.Detail)
+	}
+	if !CodexHooksReview(wrappedHooks) {
+		t.Fatal("wrapped hooks review should be recognized by CodexHooksReview")
+	}
+
+	wide := ParseDialog(wideHooks)
+	if wide == nil || wide.Question != "Hooks need review" ||
+		wide.Detail != "1 hook is new or changed.\nHooks can run outside the sandbox after you trust them." {
+		t.Fatalf("wide hooks: %+v", wide)
+	}
+	if wide.Rev != wrapped.Rev {
+		t.Errorf("wrapping changed rev: wrapped %s vs wide %s", wrapped.Rev, wide.Rev)
+	}
+
+	withHistory := ParseDialog("• Checked local hooks.\n\n  Worked for 2s • 9:41 PM\n\n" + wrappedHooks)
+	if withHistory == nil || withHistory.Question != "Hooks need review" || withHistory.Detail != wantWrappedDetail {
+		t.Fatalf("hooks under history: %+v", withHistory)
+	}
+
+	withRuleAndHistory := ParseDialog("────────────────────────────────────────────────\n• Checked local hooks.\n\n  Worked for 2s • 9:41 PM\n\n" + wrappedHooks)
+	if withRuleAndHistory == nil || withRuleAndHistory.Question != "Hooks need review" || withRuleAndHistory.Detail != wantWrappedDetail {
+		t.Fatalf("hooks under old rule and history: %+v", withRuleAndHistory)
+	}
+
+	withWrappedHistory := ParseDialog("• Ran git status\n  modified: hooks.json\n\n" + wrappedHooks)
+	if withWrappedHistory == nil || withWrappedHistory.Question != "Hooks need review" || withWrappedHistory.Detail != wantWrappedDetail {
+		t.Fatalf("hooks under wrapped history: %+v", withWrappedHistory)
+	}
+
+	immediatelyAfterBullet := "• Done\n" + wrappedHooks
+	afterBullet := ParseDialog(immediatelyAfterBullet)
+	if afterBullet == nil || afterBullet.Question != "Hooks need review" || afterBullet.Detail != wantWrappedDetail {
+		t.Fatalf("hooks immediately after bullet without blank line: %+v", afterBullet)
+	}
+	if !CodexHooksReview(immediatelyAfterBullet) {
+		t.Fatal("hooks immediately after bullet should be recognized by CodexHooksReview")
+	}
+
+	const blankAfterTitleHooks = "  Hooks need review\n\n" +
+		"  1 hook is new or changed.\n" +
+		"  Hooks can run outside the sandbox after you trust\n" +
+		"  them.\n\n" +
+		"› 1. Review hooks\n" +
+		"  2. Trust all and continue\n" +
+		"  3. Continue without trusting (hooks won't run)\n\n" +
+		"  enter confirm · esc skip\n"
+	blankAfterTitle := ParseDialog(blankAfterTitleHooks)
+	if blankAfterTitle == nil || blankAfterTitle.Question != "Hooks need review" || blankAfterTitle.Detail != wantWrappedDetail {
+		t.Fatalf("hooks with blank line after title: %+v", blankAfterTitle)
+	}
+	if !CodexHooksReview(blankAfterTitleHooks) {
+		t.Fatal("hooks with blank line after title should be recognized by CodexHooksReview")
+	}
+
+	bulletThenBlankAfterTitle := "• Done\n" + blankAfterTitleHooks
+	afterBulletBlank := ParseDialog(bulletThenBlankAfterTitle)
+	if afterBulletBlank == nil || afterBulletBlank.Question != "Hooks need review" || afterBulletBlank.Detail != wantWrappedDetail {
+		t.Fatalf("hooks immediately after bullet with blank line after title: %+v", afterBulletBlank)
+	}
+	if !CodexHooksReview(bulletThenBlankAfterTitle) {
+		t.Fatal("hooks immediately after bullet with blank line after title should be recognized by CodexHooksReview")
+	}
+
+	const historicalHooksMention = "• We discussed Hooks need review\n\n" +
+		"  Choose an action\n" +
+		"› 1. Review hooks\n" +
+		"  2. Trust all and continue\n" +
+		"  3. Continue without trusting (hooks won't run)\n\n" +
+		"  enter confirm · esc skip\n"
+	if CodexHooksReview(historicalHooksMention) {
+		t.Fatal("historical mention of Hooks need review in history must not qualify")
+	}
+
+	const historicalHooksQuestion = "• Did you see Hooks need review?\n\n" +
+		"  Choose an action\n" +
+		"› 1. Review hooks\n" +
+		"  2. Trust all and continue\n" +
+		"  3. Continue without trusting (hooks won't run)\n\n" +
+		"  enter confirm · esc skip\n"
+	histQ := ParseDialog(historicalHooksQuestion)
+	if histQ == nil || histQ.Question != "Choose an action" {
+		t.Fatalf("historical question leaked into dialog heading: %+v", histQ)
+	}
+	if CodexHooksReview(historicalHooksQuestion) {
+		t.Fatal("historical question mentioning Hooks need review must not qualify")
+	}
+	// Pre-#5538 LegacyRev compatibility: older parsers picked the last `?` across all of plain.
+	baselineHistQ := &Dialog{Header: histQ.Header, Options: histQ.Options}
+	legacyHash(baselineHistQ, "• Did you see Hooks need review?", "Choose an action", "")
+	if histQ.LegacyRev != baselineHistQ.LegacyRev {
+		t.Fatalf("historicalHooksQuestion LegacyRev = %s, want baseline %s", histQ.LegacyRev, baselineHistQ.LegacyRev)
+	}
+
+	const ordinaryYesNoAfterHistoryQ = "• Did you see this?\n\n" +
+		"  Choose an action\n" +
+		"› 1. Yes\n" +
+		"  2. No\n\n" +
+		"  enter confirm · esc skip\n"
+	yesNoHist := ParseDialog(ordinaryYesNoAfterHistoryQ)
+	if yesNoHist == nil || yesNoHist.Question != "Choose an action" {
+		t.Fatalf("ordinary yes/no after historical question: %+v", yesNoHist)
+	}
+	baselineYesNo := &Dialog{Header: yesNoHist.Header, Options: yesNoHist.Options}
+	legacyHash(baselineYesNo, "• Did you see this?", "Choose an action", "")
+	if yesNoHist.LegacyRev != baselineYesNo.LegacyRev {
+		t.Fatalf("ordinary yes/no LegacyRev = %s, want baseline %s", yesNoHist.LegacyRev, baselineYesNo.LegacyRev)
+	}
+
+	const historicalHooksBodyThenChoose = "• Did you see this?\n" +
+		"  Hooks need review\n\n" +
+		"  Choose an action\n" +
+		"› 1. Review hooks\n" +
+		"  2. Trust all and continue\n" +
+		"  3. Continue without trusting (hooks won't run)\n\n" +
+		"  enter confirm · esc skip\n"
+	if d := ParseDialog(historicalHooksBodyThenChoose); d == nil || d.Question != "Choose an action" {
+		t.Fatalf("historical body line leaked into dialog heading: %+v", d)
+	}
+	if CodexHooksReview(historicalHooksBodyThenChoose) {
+		t.Fatal("Hooks need review in prior history paragraph must not qualify")
+	}
+
+	for name, tc := range map[string]struct {
+		text         string
+		wantQuestion string
+	}{
+		"new_heading_with_prose": {
+			text: "• Did you see this?\n" +
+				"  Hooks need review\n\n" +
+				"  Choose an action\n" +
+				"  Pick one option.\n" +
+				"› 1. Review hooks\n" +
+				"  2. Trust all and continue\n" +
+				"  3. Continue without trusting (hooks won't run)\n\n" +
+				"  enter confirm · esc skip\n",
+			wantQuestion: "Choose an action",
+		},
+		"new_heading_with_blank_prose": {
+			text: "• Did you see this?\n" +
+				"  Hooks need review\n\n" +
+				"  Choose an action\n\n" +
+				"  Pick one option.\n" +
+				"› 1. Review hooks\n" +
+				"  2. Trust all and continue\n" +
+				"  3. Continue without trusting (hooks won't run)\n\n" +
+				"  enter confirm · esc skip\n",
+			wantQuestion: "Choose an action",
+		},
+		"period_action_with_prose": {
+			text: "• Did you see this?\n" +
+				"  Hooks need review\n\n" +
+				"  Choose an action.\n" +
+				"  Pick one option.\n" +
+				"› 1. Review hooks\n" +
+				"  2. Trust all and continue\n" +
+				"  3. Continue without trusting (hooks won't run)\n\n" +
+				"  enter confirm · esc skip\n",
+			wantQuestion: "Choose an action.",
+		},
+		"period_action_with_blank_prose": {
+			text: "• Did you see this?\n" +
+				"  Hooks need review\n\n" +
+				"  Choose an action.\n\n" +
+				"  Pick one option.\n" +
+				"› 1. Review hooks\n" +
+				"  2. Trust all and continue\n" +
+				"  3. Continue without trusting (hooks won't run)\n\n" +
+				"  enter confirm · esc skip\n",
+			wantQuestion: "Choose an action.",
+		},
+		"wrapped_period_action": {
+			text: "• Did you see this?\n" +
+				"  Hooks need review\n\n" +
+				"  Choose an action\n" +
+				"  to continue.\n" +
+				"› 1. Review hooks\n" +
+				"  2. Trust all and continue\n" +
+				"  3. Continue without trusting (hooks won't run)\n\n" +
+				"  enter confirm · esc skip\n",
+			wantQuestion: "Choose an action to continue.",
+		},
+		"prose_then_new_heading": {
+			text: "• Did you see this?\n" +
+				"  Hooks need review\n\n" +
+				"  Earlier check passed.\n\n" +
+				"  Choose an action\n" +
+				"› 1. Review hooks\n" +
+				"  2. Trust all and continue\n" +
+				"  3. Continue without trusting (hooks won't run)\n\n" +
+				"  enter confirm · esc skip\n",
+			wantQuestion: "Earlier check passed.",
+		},
+		"deeper_indented_hooks_sub_output": {
+			text: "• Checked repository\n" +
+				"    Hooks need review\n\n" +
+				"  Hooks can run outside the sandbox after you trust them.\n" +
+				"› 1. Review hooks\n" +
+				"  2. Trust all and continue\n" +
+				"  3. Continue without trusting (hooks won't run)\n\n" +
+				"  enter confirm · esc skip\n",
+			wantQuestion: "Hooks can run outside the sandbox after you trust them.",
+		},
+	} {
+		d := ParseDialog(tc.text)
+		if d == nil || d.Question != tc.wantQuestion {
+			t.Fatalf("%s: question = %q, want %q", name, d.Question, tc.wantQuestion)
+		}
+		if CodexHooksReview(tc.text) {
+			t.Fatalf("%s: expected CodexHooksReview=false", name)
+		}
+	}
+
+	const historicalHooksQuestionWithRealQuestion = "• Did you see Hooks need review?\n\n" +
+		"  Choose an action?\n" +
+		"› 1. Review hooks\n" +
+		"  2. Trust all and continue\n" +
+		"  3. Continue without trusting (hooks won't run)\n\n" +
+		"  enter confirm · esc skip\n"
+	if d := ParseDialog(historicalHooksQuestionWithRealQuestion); d == nil || d.Question != "Choose an action?" {
+		t.Fatalf("dialog question after historical question: %+v", d)
+	}
+	if CodexHooksReview(historicalHooksQuestionWithRealQuestion) {
+		t.Fatal("historical mention above a different question must not qualify")
+	}
+
+	rateLimitLines := strings.Split(fixture(t, "codex-0.169-rate-limit-picker.txt"), "\n")
+	rateLimitPrefix := strings.Join(rateLimitLines[:10], "\n") + "\n"
+	asyncCollapsedLines := strings.Split(fixture(t, "codex-0.163.0-async-collapsed-120.txt"), "\n")
+	asyncCollapsedPrefix := strings.Join(asyncCollapsedLines[31:36], "\n") + "\n"
+	asyncCollapsedQuestionBullet := asyncCollapsedLines[23] + "\n"
+
+	const blankAfterTitleSingleLineHooks = "  Hooks need review\n\n" +
+		"  Hooks can run outside the sandbox after you trust them.\n\n" +
+		"› 1. Review hooks\n" +
+		"  2. Trust all and continue\n" +
+		"  3. Continue without trusting (hooks won't run)\n\n" +
+		"  enter confirm · esc skip\n"
+	const blankAfterTitleWrappedCountHooks = "  Hooks need review\n\n" +
+		"  1 hook is new or\n" +
+		"  changed.\n" +
+		"  Hooks can run outside the sandbox after you trust\n" +
+		"  them.\n\n" +
+		"› 1. Review hooks\n" +
+		"  2. Trust all and continue\n" +
+		"  3. Continue without trusting (hooks won't run)\n\n" +
+		"  enter confirm · esc skip\n"
+
+	for name, prefix := range map[string]string{
+		"bullet_done":               "• Done\n",
+		"bullet_done_colon":         "• Done:\n",
+		"bullet_question_direct":    asyncCollapsedQuestionBullet,
+		"50_col_bullet":             "• " + strings.Repeat("A", 48) + "\n",
+		"long_english_no_punct":     "• Checked the workspace hooks configuration across all active projects\n",
+		"historical_question":       "• Did you see Hooks need review?\n\n",
+		"rate_limit_edit_history":   rateLimitPrefix,
+		"git_status_multiline":      "• Ran git status\n  On branch main\n  Changes not staged for commit:\n    modified: hooks.json\n\n",
+		"wide_history_upper_q_wrap": "• Checked the repository and updated the configuration for the\n  API client?\n\n",
+		"async_collapsed_queued_q":  asyncCollapsedPrefix,
+	} {
+		for layout, tc := range map[string]struct {
+			body   string
+			detail string
+		}{
+			"wrapped":       {body: wrappedHooks, detail: wantWrappedDetail},
+			"blank_after_h": {body: blankAfterTitleHooks, detail: wantWrappedDetail},
+			"single_line":   {body: blankAfterTitleSingleLineHooks, detail: "Hooks can run outside the sandbox after you trust them."},
+			"wrapped_count": {body: blankAfterTitleWrappedCountHooks, detail: "1 hook is new or\nchanged.\nHooks can run outside the sandbox after you trust\nthem."},
+		} {
+			screenText := prefix + tc.body
+			got := ParseDialog(screenText)
+			if got == nil || got.Question != "Hooks need review" || got.Detail != tc.detail {
+				t.Fatalf("%s/%s: question %q detail %q", name, layout, got.Question, got.Detail)
+			}
+			if !CodexHooksReview(screenText) {
+				t.Fatalf("%s/%s: expected CodexHooksReview=true", name, layout)
+			}
+		}
+	}
+
+	const wrappedTitleHooks = "  Hooks need\n" +
+		"  review\n" +
+		"  1 hook is new or changed.\n" +
+		"  Hooks can run outside the sandbox after you trust\n" +
+		"  them.\n\n" +
+		"› 1. Review hooks\n" +
+		"  2. Trust all and continue\n" +
+		"  3. Continue without trusting (hooks won't run)\n\n" +
+		"  enter confirm · esc skip\n"
+	wrappedTitle := ParseDialog(wrappedTitleHooks)
+	if wrappedTitle == nil || wrappedTitle.Question != "Hooks need review" || wrappedTitle.Detail != wantWrappedDetail {
+		t.Fatalf("wrapped title hooks: %+v", wrappedTitle)
+	}
+	if wrappedTitle.Rev != wrapped.Rev {
+		t.Errorf("wrapped heading changed rev: %s vs %s", wrappedTitle.Rev, wrapped.Rev)
+	}
+	if !CodexHooksReview(wrappedTitleHooks) {
+		t.Fatal("wrapped title hooks review should be recognized by CodexHooksReview")
+	}
+
+	const wrappedUpdate = "────────────────────────────────────────────────\n" +
+		" Update available\n" +
+		" A new release is ready to install.\n" +
+		" Release notes are available after you restart the\n" +
+		" app.\n\n" +
+		" ❯ 1. Install now\n" +
+		"   2. Remind me later\n\n" +
+		" Enter to confirm · Esc to cancel\n"
+	upd := ParseDialog(wrappedUpdate)
+	if upd == nil || upd.Question != "Update available" ||
+		upd.Detail != "A new release is ready to install.\nRelease notes are available after you restart the\napp." {
+		t.Fatalf("wrapped update prompt: %+v", upd)
+	}
+
+	const borderlessNoQuestionMark = "────────────────────────────────────────────────\n" +
+		" Bash command\n" +
+		" │ echo hi | tr a-z A-Z\n" +
+		" Print the result\n" +
+		" Confirm to proceed\n\n" +
+		" ❯ 1. Yes\n" +
+		"   2. No\n\n" +
+		" Esc to cancel\n"
+	borderless := ParseDialog(borderlessNoQuestionMark)
+	if borderless == nil || borderless.Command != "echo hi | tr a-z A-Z" ||
+		borderless.Description != "Print the result" || borderless.Question != "Confirm to proceed" {
+		t.Fatalf("borderless non-question command prompt: %+v", borderless)
+	}
+
+	secNotes := ParseDialog(fixture(t, "claude-2.1.318-security-notes-120.txt"))
+	if secNotes == nil || secNotes.Question != "Security notes:" {
+		t.Fatalf("security notes question: %+v", secNotes)
+	}
+
+	bypass := ParseDialog(fixture(t, "claude-2.1.322-bypass-confirm-160.txt"))
+	if bypass == nil || bypass.Question != "WARNING: Claude Code running in Bypass Permissions mode" {
+		t.Fatalf("bypass confirm question: %+v", bypass)
+	}
+	picker := ParseDialog(fixture(t, "claude-2.1.312-model-picker-162.txt"))
+	if picker == nil || picker.Question != "Select model" || !strings.HasPrefix(picker.Detail, "Switch between Claude models.") {
+		t.Fatalf("model picker question/detail: %+v", picker)
+	}
+}
+
+func tailLines(text string, n int) string {
+	lines := strings.Split(text, "\n")
+	if len(lines) <= n {
+		return text
+	}
+	return strings.Join(lines[len(lines)-n:], "\n")
+}
+
+func TestParseDialogPreservesCommandBoxAndCutCommandRev(t *testing.T) {
+	// Counterexample A: a command body inside a dashed box containing BOTH a ▔▔▔ line and ASCII `--------` must not
+	// close the box early, split the dialog boundary, or make distinct commands share a Rev or LegacyRev (40-line read).
+	base := fixture(t, "claude-2.1.316-danger-rm-120.txt")
+	alphaScreen := tailLines(strings.Replace(base, "\n rm -f $LAB_SCRATCH/*\n", "\n printf alpha; cat <<'EOF'\n ▔▔▔▔▔▔▔▔\n --------\n EOF\n", 1), DialogLines)
+	betaScreen := tailLines(strings.Replace(base, "\n rm -f $LAB_SCRATCH/*\n", "\n printf beta; cat <<'EOF'\n ▔▔▔▔▔▔▔▔\n --------\n EOF\n", 1), DialogLines)
+	alpha := ParseDialog(alphaScreen)
+	beta := ParseDialog(betaScreen)
+	if alpha == nil || beta == nil {
+		t.Fatalf("command with picker-like and hyphen lines did not parse: alpha=%v beta=%v", alpha, beta)
+	}
+	for _, want := range []string{"printf alpha; cat <<'EOF'", "▔▔▔▔▔▔▔▔", "--------", "EOF"} {
+		if !strings.Contains(alpha.Command, want) {
+			t.Fatalf("alpha command lost %q: %q", want, alpha.Command)
+		}
+	}
+	if !strings.Contains(beta.Command, "printf beta; cat <<'EOF'") || !strings.Contains(beta.Command, "EOF") {
+		t.Fatalf("beta command lost rows: %q", beta.Command)
+	}
+	if alpha.CommandCut || beta.CommandCut {
+		t.Fatalf("full command box marked cut: alpha=%v beta=%v", alpha.CommandCut, beta.CommandCut)
+	}
+	if alpha.Rev == beta.Rev || alpha.LegacyRev == beta.LegacyRev || alpha.Rev == beta.LegacyRev || beta.Rev == alpha.LegacyRev {
+		t.Fatalf("distinct boxed commands collided: alpha=(%s,%s) beta=(%s,%s)", alpha.Rev, alpha.LegacyRev, beta.Rev, beta.LegacyRev)
+	}
+
+	// Counterexample B: a borderless Codex exec approval whose command body contains a ▔▔▔ here-doc line must preserve
+	// the command text and produce distinct Rev and LegacyRev in the 40-line read window.
+	codexBase := fixture(t, "codex-0.163.0-exec-approval-120.txt")
+	codexAlphaScreen := tailLines(strings.Replace(codexBase, "  $ curl -sI https://example.com | head -1\n",
+		"  $ curl -sI https://example.com | head -1\n  printf alpha; cat <<'EOF'\n  ▔▔▔▔▔▔▔▔\n  EOF\n", 1), DialogLines)
+	codexBetaScreen := tailLines(strings.Replace(codexBase, "  $ curl -sI https://example.com | head -1\n",
+		"  $ curl -sI https://example.com | head -1\n  printf beta; cat <<'EOF'\n  ▔▔▔▔▔▔▔▔\n  EOF\n", 1), DialogLines)
+	codexAlpha := ParseDialog(codexAlphaScreen)
+	codexBeta := ParseDialog(codexBetaScreen)
+	if codexAlpha == nil || codexBeta == nil {
+		t.Fatalf("borderless Codex exec approval with ▔▔▔ did not parse: alpha=%v beta=%v", codexAlpha, codexBeta)
+	}
+	if codexAlpha.Question == "EOF" || !strings.Contains(codexAlpha.Question, "?") {
+		t.Fatalf("Codex exec approval question degraded: %q", codexAlpha.Question)
+	}
+	if !strings.Contains(codexAlpha.Detail, "printf alpha") || !strings.Contains(codexBeta.Detail, "printf beta") {
+		t.Fatalf("Codex exec approval lost command body: alpha=%q beta=%q", codexAlpha.Detail, codexBeta.Detail)
+	}
+	if codexAlpha.Rev == codexBeta.Rev || codexAlpha.LegacyRev == codexBeta.LegacyRev || codexAlpha.Rev == codexBeta.LegacyRev || codexBeta.Rev == codexAlpha.LegacyRev {
+		t.Fatalf("distinct Codex exec commands collided: alpha=(%s,%s) beta=(%s,%s)", codexAlpha.Rev, codexAlpha.LegacyRev, codexBeta.Rev, codexBeta.LegacyRev)
+	}
+
+	// Counterexample C: an unboxed long Codex command whose opening question scrolled off the 40-line DialogRead window
+	// and whose body contains dotted lines, block characters, or even a column-0 44-dot banner-like line must still
+	// produce distinct Rev and LegacyRev.
+	rowPad := strings.Repeat("  Row\n", 30)
+	for name, marker := range map[string]string{
+		"indented_dots": "  ........",
+		"block_char":    "  █",
+		"col0_banner":   strings.Repeat(".", 44),
+	} {
+		build := func(tag string) string {
+			cmd := "  $ curl -sI https://example.com | head -1; printf " + tag + "; cat <<'EOF'\n" + marker + "\n" + rowPad + "  EOF\n"
+			return strings.Replace(codexBase, "  $ curl -sI https://example.com | head -1\n", cmd, 1)
+		}
+		readA, _ := DialogRead(build("alpha"))
+		readB, _ := DialogRead(build("beta"))
+		a := ParseDialog(readA)
+		b := ParseDialog(readB)
+		if a == nil || b == nil {
+			t.Fatalf("%s: scrolled unboxed command did not parse: a=%v b=%v", name, a, b)
+		}
+		if a.Rev == b.Rev || a.LegacyRev == b.LegacyRev || a.Rev == b.LegacyRev || b.Rev == a.LegacyRev {
+			t.Fatalf("%s: distinct scrolled unboxed commands collided: a=(%s,%s) b=(%s,%s)", name, a.Rev, a.LegacyRev, b.Rev, b.LegacyRev)
+		}
+		aShown := a.Question + "\n" + a.Detail
+		bShown := b.Question + "\n" + b.Detail
+		if !strings.Contains(aShown, "printf alpha") || !strings.Contains(bShown, "printf beta") || aShown == bShown {
+			t.Fatalf("%s: scrolled unboxed command hid leading command row: a=%q b=%q", name, aShown, bShown)
+		}
+	}
+
+	// Cut command taller than DialogLines (40 rows): remains CommandCut=true and hashes its earliest visible rows.
+	cutBase := fixture(t, "claude-2.1.337-danger-cut-80.txt")
+	var padA, padB strings.Builder
+	for i := range 25 {
+		if i == 0 {
+			padA.WriteString(" │ echo alpha-prefix\n")
+			padB.WriteString(" │ echo beta-prefix\n")
+			continue
+		}
+		padA.WriteString(" │ echo extra-line\n")
+		padB.WriteString(" │ echo extra-line\n")
+	}
+	cutA := ParseDialog(padA.String() + cutBase)
+	cutB := ParseDialog(padB.String() + cutBase)
+	if cutA == nil || cutB == nil {
+		t.Fatalf("tall cut command did not parse: a=%v b=%v", cutA, cutB)
+	}
+	if !cutA.CommandCut || !cutB.CommandCut {
+		t.Fatalf("tall cut command lost CommandCut: a=%v b=%v", cutA.CommandCut, cutB.CommandCut)
+	}
+	if cutA.Command != "" || cutB.Command != "" {
+		t.Fatalf("cut command should leave Command empty: a=%q b=%q", cutA.Command, cutB.Command)
+	}
+	if cutA.Rev == cutB.Rev || cutA.LegacyRev == cutB.LegacyRev {
+		t.Fatalf("distinct tall cut commands collided: a=(%s,%s) b=(%s,%s)", cutA.Rev, cutA.LegacyRev, cutB.Rev, cutB.LegacyRev)
+	}
+}
+
+func TestSameDialogRejectsCommandBodyCollisionsWithPickerAndDashedLines(t *testing.T) {
+	// Matches internal/node.sameDialog(d, rev): a hub from before #5538 may send LegacyRev.
+	sameDialog := func(d *Dialog, rev string) bool {
+		return d != nil && rev != "" && (d.Rev == rev || d.LegacyRev == rev)
+	}
+	tail := func(text string, n int) string {
+		lines := strings.Split(text, "\n")
+		if len(lines) <= n {
+			return text
+		}
+		return strings.Join(lines[len(lines)-n:], "\n")
+	}
+
+	// Counterexample A: boxed Claude command containing both ▔▔▔ and ASCII -------- in a 40-line window.
+	claudeBase := fixture(t, "claude-2.1.316-danger-rm-120.txt")
+	claudeAlpha := ParseDialog(tail(strings.Replace(claudeBase, "\n rm -f $LAB_SCRATCH/*\n",
+		"\n printf alpha; cat <<'EOF'\n ▔▔▔▔▔▔▔▔\n --------\n EOF\n", 1), DialogLines))
+	claudeBeta := ParseDialog(tail(strings.Replace(claudeBase, "\n rm -f $LAB_SCRATCH/*\n",
+		"\n printf beta; cat <<'EOF'\n ▔▔▔▔▔▔▔▔\n --------\n EOF\n", 1), DialogLines))
+	if claudeAlpha == nil || claudeBeta == nil {
+		t.Fatalf("boxed commands did not parse: alpha=%v beta=%v", claudeAlpha, claudeBeta)
+	}
+	if sameDialog(claudeBeta, claudeAlpha.Rev) || sameDialog(claudeBeta, claudeAlpha.LegacyRev) ||
+		sameDialog(claudeAlpha, claudeBeta.Rev) || sameDialog(claudeAlpha, claudeBeta.LegacyRev) {
+		t.Fatalf("sameDialog matched distinct boxed commands: alpha=(%s,%s) beta=(%s,%s)",
+			claudeAlpha.Rev, claudeAlpha.LegacyRev, claudeBeta.Rev, claudeBeta.LegacyRev)
+	}
+
+	// Counterexample B: borderless Codex exec approval containing ▔▔▔ in a 40-line window.
+	codexBase := fixture(t, "codex-0.163.0-exec-approval-120.txt")
+	codexAlpha := ParseDialog(tail(strings.Replace(codexBase, "  $ curl -sI https://example.com | head -1\n",
+		"  $ curl -sI https://example.com | head -1\n  printf alpha; cat <<'EOF'\n  ▔▔▔▔▔▔▔▔\n  EOF\n", 1), DialogLines))
+	codexBeta := ParseDialog(tail(strings.Replace(codexBase, "  $ curl -sI https://example.com | head -1\n",
+		"  $ curl -sI https://example.com | head -1\n  printf beta; cat <<'EOF'\n  ▔▔▔▔▔▔▔▔\n  EOF\n", 1), DialogLines))
+	if codexAlpha == nil || codexBeta == nil {
+		t.Fatalf("Codex exec approvals did not parse: alpha=%v beta=%v", codexAlpha, codexBeta)
+	}
+	if sameDialog(codexBeta, codexAlpha.Rev) || sameDialog(codexBeta, codexAlpha.LegacyRev) ||
+		sameDialog(codexAlpha, codexBeta.Rev) || sameDialog(codexAlpha, codexBeta.LegacyRev) {
+		t.Fatalf("sameDialog matched distinct Codex exec commands: alpha=(%s,%s) beta=(%s,%s)",
+			codexAlpha.Rev, codexAlpha.LegacyRev, codexBeta.Rev, codexBeta.LegacyRev)
+	}
+
+	// Counterexample C: unboxed long Codex command whose question scrolled off the 40-line DialogRead window and whose
+	// body contains dotted lines, block characters, or a column-0 dotted banner line.
+	rowPad := strings.Repeat("  Row\n", 30)
+	for name, marker := range map[string]string{
+		"indented_dots": "  ........",
+		"block_char":    "  █",
+		"col0_banner":   strings.Repeat(".", 44),
+	} {
+		build := func(tag string) *Dialog {
+			cmd := "  $ curl -sI https://example.com | head -1; printf " + tag + "; cat <<'EOF'\n" + marker + "\n" + rowPad + "  EOF\n"
+			read, _ := DialogRead(strings.Replace(codexBase, "  $ curl -sI https://example.com | head -1\n", cmd, 1))
+			return ParseDialog(read)
+		}
+		a, b := build("alpha"), build("beta")
+		if a == nil || b == nil {
+			t.Fatalf("%s: scrolled unboxed commands did not parse: a=%v b=%v", name, a, b)
+		}
+		if sameDialog(b, a.Rev) || sameDialog(b, a.LegacyRev) || sameDialog(a, b.Rev) || sameDialog(a, b.LegacyRev) {
+			t.Fatalf("%s: sameDialog matched distinct scrolled unboxed commands: a=(%s,%s) b=(%s,%s)",
+				name, a.Rev, a.LegacyRev, b.Rev, b.LegacyRev)
+		}
+	}
+
+	// Bidirectional cross-version LegacyRev compatibility when a historical question sits above a non-question heading:
+	// display Question drops the historical question, while LegacyRev matches the pre-#5538 formula so old/new nodes agree.
+	for name, tc := range map[string]struct {
+		text           string
+		baselineLegacy string
+	}{
+		"historical_hooks_question": {
+			text: "• Did you see Hooks need review?\n\n" +
+				"  Choose an action\n" +
+				"› 1. Review hooks\n" +
+				"  2. Trust all and continue\n" +
+				"  3. Continue without trusting (hooks won't run)\n\n" +
+				"  enter confirm · esc skip\n",
+			baselineLegacy: "88bd077e6ccc",
+		},
+		"ordinary_yes_no_after_history_question": {
+			text: "• Did you see this?\n\n" +
+				"  Choose an action\n" +
+				"› 1. Yes\n" +
+				"  2. No\n\n" +
+				"  enter confirm · esc skip\n",
+			baselineLegacy: "44309d74763e",
+		},
+	} {
+		parsed := ParseDialog(tc.text)
+		if parsed == nil || parsed.Question != "Choose an action" {
+			t.Fatalf("%s: parsed = %+v", name, parsed)
+		}
+		baseline := &Dialog{Rev: parsed.Rev, LegacyRev: tc.baselineLegacy}
+		if !sameDialog(parsed, tc.baselineLegacy) || !sameDialog(baseline, parsed.LegacyRev) {
+			t.Fatalf("%s: LegacyRev mismatch: got %s, want baseline %s", name, parsed.LegacyRev, tc.baselineLegacy)
+		}
+	}
+}

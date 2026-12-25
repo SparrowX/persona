@@ -97,9 +97,9 @@ func TestMeterObserveRuntimeWindowExpiry(t *testing.T) {
 			rep.ActiveSessions, rep.LatestTPS, rep.LatestRPM)
 	}
 
-	// Advance beyond the 30-minute retention ring; Drain prunes the bucket.
+	// Advance beyond the 30-minute retention ring; drain prunes the bucket.
 	*clock = now.Add(31 * time.Minute)
-	if fr := m.Live.Drain(*clock); fr != nil {
+	if fr := m.Live.drain(*clock); fr != nil {
 		for _, b := range fr.Buckets {
 			if b.Out != 0 || b.Req != 0 {
 				t.Fatalf("retained expired bucket %+v", b)
@@ -189,7 +189,7 @@ func TestMeterObserveRuntimeConcurrent(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 100; i++ {
-			_ = m.Live.Drain(now)
+			_ = m.Live.drain(now)
 		}
 	}()
 	wg.Wait()

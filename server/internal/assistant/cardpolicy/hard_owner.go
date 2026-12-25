@@ -14,10 +14,11 @@ func SecretOrForm(ix proto.Interaction) bool {
 	return ix.Secret || len(ix.Fields) > 0 || ix.Kind == proto.IxElicitation
 }
 
-// OrcaOwnerItemCard reports whether ix is an Orca bot item question (id prefix orcaitem_) that only the owner can
-// answer directly in Orca.
+// OrcaOwnerItemCard reports whether ix is an Orca bot item question (id prefix orcaitem_) — only the owner answers it,
+// in the apps or in Orca, since the bot takes the answer as its owner's own words — or any other card that only the app
+// that asked takes the answer to (AnsweredElsewhere): the owner gives it there.
 func OrcaOwnerItemCard(ix proto.Interaction) bool {
-	return ix.Kind == proto.IxQuestion && strings.HasPrefix(ix.ID, "orcaitem_")
+	return ix.Kind == proto.IxQuestion && strings.HasPrefix(ix.ID, "orcaitem_") || ix.AnsweredElsewhere()
 }
 
 // HardOwnerOnlyDirect reports whether ix is a hard owner-only card that no supervisor can approve or complete for the
@@ -192,7 +193,7 @@ func InputCardSourceWithWhy(ix proto.Interaction, outboundVerb, escalated bool, 
 	switch {
 	case ix.ToolName == proto.SecretHandoffTool || ix.ToolName == proto.SecretRunTool || SecretOrForm(ix):
 		return "agent_secret_form"
-	case OwnerAuthLinkQuestion(ix):
+	case OwnerAuthLinkQuestion(ix), ix.AnsweredElsewhere():
 		return "owner_in_person"
 	case ix.Kind == proto.IxPermission && ix.OutwardWrite:
 		return "outbound_write"

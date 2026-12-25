@@ -17,10 +17,31 @@ func okrRoutes(store *okrStore) []workspaceRoute {
 			if err != nil {
 				return okrwire.Board{}, err
 			}
-			return store.board(r.Context(), okrwire.DirectionQuery{
+			query := r.URL.Query()
+			board, err := store.board(r.Context(), okrwire.DirectionQuery{
 				DirectionID: direction,
-				TenureID:    okrwire.TenureID(r.URL.Query().Get("tenure_id")),
+				TenureID:    okrwire.TenureID(query.Get("tenure_id")),
 			})
+			if err != nil {
+				return okrwire.Board{}, err
+			}
+			// The read-only ContextView is opt-in so the default board response and every Guidance context stay
+			// compact and never carry raw fact rows. Pagination metadata only exists on this explicit read.
+			if presentationEnabled(query.Get("presentation"), query.Get("view")) {
+				page := 1
+				if raw := query.Get("page"); raw != "" {
+					parsed, parseErr := strconv.Atoi(raw)
+					if parseErr != nil || parsed < 1 {
+						return okrwire.Board{}, okrInvalidf("page must be a positive integer")
+					}
+					page = parsed
+				}
+				observationID := query.Get("observation_id")
+				if err := store.attachPresentation(r.Context(), &board, observationID, page); err != nil {
+					return okrwire.Board{}, err
+				}
+			}
+			return board, nil
 		})},
 		{"POST", "/okr/directions/{id}/cycles", serveWorkspaceBody(store, okrCycleBodyLimit, func(r *http.Request, in okrwire.CycleSaveRequest) (okrwire.CycleSaveResult, error) {
 			direction, err := okrPathDirection(r, in.DirectionID)
@@ -37,6 +58,20 @@ func okrRoutes(store *okrStore) []workspaceRoute {
 			}
 			in.DirectionID = direction
 			return store.setControls(r.Context(), in)
+		})},
+		{"POST", "/okr/directions/{id}/collection/authorize", serveWorkspace(store, func(r *http.Request) (okrwire.CollectionBindingView, error) {
+			direction, err := okrPathDirection(r, "")
+			if err != nil {
+				return okrwire.CollectionBindingView{}, err
+			}
+			return store.authorizeCollection(r.Context(), string(direction), r.URL.Query().Get("tenure_id"))
+		})},
+		{"POST", "/okr/directions/{id}/collection/run", serveWorkspaceBody(store, okrControlsBodyLimit, func(r *http.Request, in okrwire.ManualCollectionRequest) (okrwire.CollectionRunResult, error) {
+			direction, err := okrPathDirection(r, "")
+			if err != nil {
+				return okrwire.CollectionRunResult{}, err
+			}
+			return store.runCollection(r.Context(), string(direction), r.URL.Query().Get("tenure_id"), string(in.RequestID))
 		})},
 		{"POST", "/okr/directions/{id}/observations", serveWorkspaceBody(store, okrObservationBodyLimit, func(r *http.Request, in okrwire.ObservationWriteRequest) (okrwire.ObservationWriteResult, error) {
 			direction, err := okrPathDirection(r, in.DirectionID)
@@ -183,7 +218,7 @@ func (s *okrStore) WriteError(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case errors.Is(err, errOKRForbidden):
 		status = http.StatusForbidden
-	case errors.Is(err, errOKRConflict), errors.Is(err, modapi.ErrRecordConflict):
+	case errors.Is(err, errOKRConflict), errors.Is(err, modapi.ErrRecordConflict), errors.Is(err, modapi.ErrOwnedRunBusy):
 		status = http.StatusConflict
 	case errors.Is(err, errOKRInvalid), errors.Is(err, modapi.ErrRecordInvalid), errors.Is(err, modapi.ErrRecordCursor), errors.Is(err, modapi.ErrRecordQuota):
 		status = http.StatusBadRequest

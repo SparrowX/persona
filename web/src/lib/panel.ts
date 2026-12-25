@@ -3,7 +3,7 @@
 // One panel at a time: opening from outside replaces it and clears the back stack; drilling in from inside the active
 // side panel pushes the previous panel onto a bounded back stack. Session panels close when the page moves to another
 // conversation; a link, a task, an Agent and an extension's side panel stay until closed (they are not tied to the
-// conversation they came from).
+// conversation they came from), a link also until a conversation with a panel of its own (lib/panel-memory-session.ts).
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import type { DiffScope, MarkdownAnchor } from "./comments";
 import type { MessagePinRole } from "./message-pins";

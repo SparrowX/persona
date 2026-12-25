@@ -643,6 +643,33 @@ class ReviewMdLimitsAndSafetyTests(unittest.TestCase):
             self.assertTrue(path.is_file(), f"missing governed {rel}")
             self.assertFalse(path.is_symlink(), f"{rel} is a symlink")
 
+    def test_new_fsm_anti_rot_rule_is_present_in_section_one(self):
+        text = (ROOT / "REVIEW.md").read_text(encoding="utf-8")
+        section = text.split("## 1. Always check", 1)[1].split("## 2. Skip", 1)[0]
+        marker = "**New-FSM anti-rot [P1]**"
+        self.assertIn(marker, section)
+        rule = " ".join(section.split(marker, 1)[1].split("\n\n", 1)[0].split())
+        for phrase in (
+            "concurrency protocol",
+            "critical UX state machine",
+            "matching executable verification artifact",
+            "same PR",
+            "four anti-vacuity gates",
+            "--tamper-selftest",
+            "model-based test",
+            "`rapid`",
+            "bounded seeded property test",
+            "spec/fixtures/",
+            "P1 blocking gap",
+            "review-rule only",
+            "no new hosted CI",
+            "docs/operations/dual-track-verification.md",
+        ):
+            self.assertIn(phrase, rule, f"New-FSM anti-rot rule lost {phrase!r}")
+        for rel in ("server/REVIEW.md", "native/app-core/REVIEW.md"):
+            guide = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("New-FSM anti-rot", guide, f"{rel} lost the root New-FSM pointer")
+
 
 class MigrationCompletenessTests(unittest.TestCase):
     def test_old_flat_guides_are_removed_and_source_exists(self):

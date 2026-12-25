@@ -121,6 +121,13 @@ func sameDiscoveredHome(a, b string) bool {
 	return err == nil && os.SameFile(x, y)
 }
 
+// sqliteWritten reports whether a database file's time says something was written. Opening a WAL database only to read
+// it, as the node does, refreshes its -shm index and can leave an empty -wal. A -wal with content counts: a commit is
+// there alone until a checkpoint moves it to the database file.
+func sqliteWritten(name string, size int64) bool {
+	return !strings.HasSuffix(name, "-shm") && (size > 0 || !strings.HasSuffix(name, "-wal"))
+}
+
 const activityScanEntryBudget = 20000
 
 func latestHomeActivity(home string, fallback, now time.Time) time.Time {
@@ -128,7 +135,7 @@ func latestHomeActivity(home string, fallback, now time.Time) time.Time {
 	if entries, err := os.ReadDir(home); err == nil {
 		for _, entry := range entries {
 			if !entry.IsDir() && strings.Contains(entry.Name(), ".sqlite") {
-				if info, statErr := entry.Info(); statErr == nil && info.ModTime().After(latest) {
+				if info, statErr := entry.Info(); statErr == nil && sqliteWritten(entry.Name(), info.Size()) && info.ModTime().After(latest) {
 					latest = info.ModTime()
 				}
 			}

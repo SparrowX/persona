@@ -10,7 +10,15 @@ import (
 )
 
 func cleanCriterionArtifacts(t Todo, callerMachine string, input []assistantwire.CriterionArtifact) ([]assistantwire.CriterionArtifact, error) {
-	return taskapp.CleanCriterionArtifacts(input, wireids.MachineID(callerMachine), t.bindCriterionPRArtifact, func(machine wireids.MachineID) bool {
+	return cleanCriterionArtifactsForSession(t, callerMachine, "", input)
+}
+
+func cleanCriterionArtifactsForSession(t Todo, callerMachine, callerSession string, input []assistantwire.CriterionArtifact) ([]assistantwire.CriterionArtifact, error) {
+	baseDir := taskapp.ResolveAgentArtifactBase(callerMachine, callerSession, len(t.Agents), func(i int) (string, string, string, bool) {
+		a := t.Agents[i]
+		return a.MachineID, a.SessionID, a.Cwd, a.DismissedAt == nil && a.ReleasedAt == nil
+	})
+	return taskapp.CleanCriterionArtifactsWithBase(input, wireids.MachineID(callerMachine), baseDir, t.bindCriterionPRArtifact, func(machine wireids.MachineID) bool {
 		return slices.ContainsFunc(t.Agents, func(agent TodoAgent) bool {
 			return agent.MachineID == string(machine) && agent.DismissedAt == nil
 		})

@@ -24,6 +24,7 @@ import {
   pinnedConversationIds,
   readConversationPins,
   removeConversationFromSidebarConfig,
+  restoreConversationToSidebarConfig,
   serializeConversationPins
 } from '../entry/src/main/ets/core/ConversationPins.ts';
 
@@ -633,4 +634,45 @@ test('conversation_pins_orthogonal decouples directions from pins, strips capabi
   assert.match(readEts('components/SidebarConversationGroups.ets'), /orthogonalSidebarChats/);
   assert.match(readEts('components/SidebarConversationGroups.ets'), /isDirectionRow/);
   assert.match(readEts('components/RemovalActions.ets'), /conversationPinsOrthogonal/);
+  assert.match(readEts('components/RemovalActions.ets'), /matchesConversationPin\(effectiveConversationPins\(cfg\)/);
+  assert.match(readEts('components/RemovalActions.ets'), /isPinned,/);
+});
+
+test('restoreConversationToSidebarConfig restores only one conversation and preserves concurrent removals and order', () => {
+  const initial = {
+    leaders: ['a', 'b', 'c'],
+    pinned_conversations: [
+      { conversation_id: 'a', machine_id: 'studio' },
+      { conversation_id: 'b', machine_id: 'studio' },
+      { conversation_id: 'c', machine_id: 'studio' },
+    ],
+  };
+  // A and B were archived: their entries are gone from the current config.
+  const current = {
+    leaders: ['c'],
+    pinned_conversations: [{ conversation_id: 'c', machine_id: 'studio' }],
+  };
+  const restoredA = restoreConversationToSidebarConfig(current, initial, 'a');
+  assert.deepEqual(restoredA.leaders, ['a', 'c'], 'A returns at its relative position without reviving B');
+  assert.deepEqual(restoredA.pinned_conversations, [
+    { conversation_id: 'a', machine_id: 'studio' },
+    { conversation_id: 'c', machine_id: 'studio' },
+  ], 'only A pin returns and the concurrent B removal stays');
+
+  const restoredB = restoreConversationToSidebarConfig(restoredA, initial, 'b');
+  assert.deepEqual(restoredB.leaders, ['a', 'b', 'c'], 'B slots back between its surviving neighbours');
+  assert.deepEqual(restoredB.pinned_conversations.map((entry) => entry.conversation_id), ['a', 'b', 'c'],
+    'pin order follows the previous snapshot around surviving entries');
+
+  // A newer pin is not disturbed, and a conversation absent from the previous snapshot adds nothing.
+  const pinnedNew = {
+    leaders: [],
+    pinned_conversations: [{ conversation_id: 'new', machine_id: 'studio' }],
+  };
+  assert.deepEqual(restoreConversationToSidebarConfig(pinnedNew, initial, 'missing'), pinnedNew);
+  const restoredWithNew = restoreConversationToSidebarConfig(pinnedNew, initial, 'b');
+  assert.deepEqual(restoredWithNew.pinned_conversations.map((entry) => entry.conversation_id), ['new', 'b'],
+    'without a surviving previous neighbour the restored pin follows the newer pin');
+  // A conversation that is already present in the current config is left untouched.
+  assert.deepEqual(restoreConversationToSidebarConfig(current, initial, 'c'), current);
 });

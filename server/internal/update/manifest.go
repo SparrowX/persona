@@ -39,6 +39,11 @@ type Manifest struct {
 	// Ancestors is every commit the release's code contains (EncodeAncestors of git rev-list <commit>): a hub installs
 	// it by itself only when its own commit is one of them (Build.Hold).
 	Ancestors string `json:"ancestors,omitempty"`
+	// Supersedes attests the off-main stable release pins this candidate continues across a release branch whose
+	// cherry-picked pin commits are not reachable from the candidate's git history (issue #41294). It never changes
+	// Ancestors, which stays faithful to rev-list; Build.Hold accepts it only for a strict, exact stable-to-stable
+	// match. Older hubs ignore this field.
+	Supersedes []releasePin `json:"supersedes,omitempty"`
 	// Programs are the programs released with personad that the hub runs beside it (persona-hub and persona-manager): name ->
 	// "linux-amd64" -> its download. The hub swaps them with personad, and goes back with it. Older hubs ignore them.
 	Programs map[string]map[string]File `json:"programs,omitempty"`
@@ -66,7 +71,7 @@ type Manifest struct {
 var NodePrograms = []string{"persona-node"}
 
 // HelperPrograms are the programs in Manifest.Helpers: <name>-<os>-<arch>.gz.
-var HelperPrograms = []string{"persona-iphone-bridge", "persona-screen"}
+var HelperPrograms = []string{"persona-iphone-bridge", "persona-screen", "persona-sandbox-init"}
 
 // ProgramNames are the programs released with personad, each built from server/cmd/<name>: the
 // hub's and the manager's own programs (personad runs the same code: docs/server/server.md "Programs").
@@ -344,23 +349,16 @@ func describe(gz string) (File, error) {
 // served release's commit an ancestor of this one (isAncestor runs git), or a release from an older branch would
 // read as newer. Nothing served yet (served nil) passes.
 func CheckNext(served *Manifest, build int64, commit string, isAncestor func(older, newer string) (bool, error)) error {
-	if served == nil {
-		return nil
-	}
-	if build <= served.Build {
-		return fmt.Errorf("build %d is not newer than the one served (%d): is this machine's clock right?", build, served.Build)
-	}
-	if served.Commit == "" || served.Commit == commit {
-		return nil
-	}
-	ok, err := isAncestor(served.Commit, commit)
-	if err != nil {
-		return fmt.Errorf("cannot tell whether the served release's commit %.12s comes before this one (git fetch?): %w", served.Commit, err)
-	}
-	if !ok {
-		return fmt.Errorf("the served release's commit %.12s is not an ancestor of %.12s: this would publish an older branch as newer", served.Commit, commit)
-	}
-	return nil
+	return checkNext(served, build, commit, isAncestor, nil, "", "")
+}
+
+// CheckNextContinuity is the explicit opt-in release-publication exception for
+// an off-main stable pin (issue #41294). specs are the same "version=commit"
+// attestations the manifest generator writes. With an empty specs list it is
+// equivalent to CheckNext and keeps the strict ancestry gate unchanged.
+func CheckNextContinuity(served *Manifest, build int64, commit, version, channel string,
+	isAncestor func(older, newer string) (bool, error), specs []string) error {
+	return checkNext(served, build, commit, isAncestor, specs, version, channel)
 }
 
 // HelperFile is helper's download for plat ("darwin-arm64"), if the release has one.

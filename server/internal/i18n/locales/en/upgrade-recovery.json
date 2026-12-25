@@ -38,5 +38,22 @@
   "client_compat_field_protocol": "Client protocol",
   "client_compat_field_seen": "Last active",
   "client_compat_field_reason": "Reason",
-  "check_client_inventory": "The registered client version inventory could not be read."
+  "check_client_inventory": "The registered client version inventory could not be read.",
+  "client_coverage_recoverable_one": "1 listed device is behind the minimum but recoverable: update the Persona app on it.",
+  "client_coverage_recoverable_other": "{count} listed devices are behind the minimum but recoverable: update the Persona app on each.",
+  "client_coverage_server_mismatch_one": "1 listed device needs a newer server protocol; updating the app alone will not resolve it.",
+  "client_coverage_server_mismatch_other": "{count} listed devices need a newer server protocol; updating the app alone will not resolve them.",
+  "client_coverage_unobserved_devices": "{count} registered credential(s) have no fresh report and are not evaluated here; they may also be rejected.",
+  "client_coverage_unobserved_title": "Not observed by this inventory; absence here is not proof of compatibility:",
+  "client_coverage_surface_history": "Reports older than {days} days are pruned and are not evaluated, so long-idle devices are unknown.",
+  "client_coverage_surface_native_only": "The stored inventory covers native phone, tablet and watch apps only.",
+  "client_coverage_surface_web": "Web clients are served the Hub-selected build and are not part of this device inventory.",
+  "client_coverage_surface_cli": "CLI and automation clients use the protocol and send no native app build, so they are not inventoried.",
+  "client_coverage_surface_http": "Plain HTTP and other API integrations are not observed by this report.",
+  "client_coverage_surface_extensions": "Extensions are checked by their own compatibility gate and are not listed as devices here.",
+  "client_coverage_lockout_title": "High risk: every known manageable device is rejected by this minimum, which could lock out the last management entry.",
+  "client_coverage_lockout_body": "Before raising the minimum, keep a reachable way to manage this server and confirm it works.",
+  "client_coverage_lockout_web": "Open the Hub's bundled web interface in a browser; it is not subject to the native app minimum.",
+  "client_coverage_lockout_local": "On the Hub machine, run personad upgrade check, then the local switch with --allow-client-incompat if you accept the risk.",
+  "client_coverage_lockout_restore": "If the switch already happened, restore and start the previous Hub program; this direct path creates no controlled-upgrade recovery manifest or database backup."
 }

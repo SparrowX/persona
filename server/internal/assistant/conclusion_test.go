@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentdelivery/deliverytest"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
@@ -21,9 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/testkit/decisioncard"
 )
 
-// A supervised research task that ends with "cannot be done" is one card: that verdict, the reason, the link; its
-// closing is not a line of the task report as well. The supervisor checked it, so the card says so and nothing waits
-// for the owner's "OK" (#3240).
+// A supervised research task that ends with "cannot be done" is one card: that verdict, the reason, the link; its closing is not a line of the task report as well. The supervisor checked it, so the card says so and nothing waits for the owner's "OK" (#3240).
 func TestSupervisedCannotBeDoneIsOneConclusionCard(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, todo, posts, notes := conclusionService(t, false)
@@ -79,8 +78,7 @@ func TestConclusionFindsItsLink(t *testing.T) {
 	}
 }
 
-// Deployed work keeps its "Please verify" card, now with the verdict line on top; the review that accepts the task then
-// sends no second card.
+// Deployed work keeps its "Please verify" card, now with the verdict line on top; the review that accepts the task then sends no second card.
 func TestDeployedWorkKeepsPleaseVerifyWithTheVerdictOnTop(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, todo, posts, _ := conclusionService(t, false)
@@ -118,9 +116,7 @@ func TestDeployedWorkKeepsPleaseVerifyWithTheVerdictOnTop(t *testing.T) {
 	}
 }
 
-// A task sent back twice and still short goes to the owner only as a decision they can answer (#3804): a third rework
-// that states none is refused and changes nothing, so the supervisor states one; with one, the card asks that, not
-// with the rework the agent was told.
+// A task sent back twice and still short goes to the owner only as a decision they can answer (#3804): a third rework that states none is refused and changes nothing, so the supervisor states one; with one, the card asks that, not with the rework the agent was told.
 func TestReworkOverAsksTheOwnerHowToGoOn(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, todo, posts, _ := conclusionService(t, false)
@@ -150,8 +146,7 @@ func TestReworkOverAsksTheOwnerHowToGoOn(t *testing.T) {
 	}
 }
 
-// "Needs your decision" carries the recommended option: "OK" takes it, which goes into the task's agent; the card is
-// over then.
+// "Needs your decision" carries the recommended option: "OK" takes it, which goes into the task's agent; the card is over then.
 func TestDecisionCarriesTheRecommendationAndOKTakesIt(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, todo, posts, notes := conclusionService(t, false)
@@ -249,8 +244,7 @@ func TestBriefingSaysTheSameVerdictAsTheCard(t *testing.T) {
 	}
 }
 
-// A recommendation whose transport fails is still the owner's recorded choice. The web receipt says delivery is
-// pending, the round ends, and a repeat replays the same receipt instead of inserting another decision.
+// A recommendation whose transport fails is still the owner's recorded choice. The web receipt says delivery is pending, the round ends, and a repeat replays the same receipt instead of inserting another decision.
 func TestRecommendationCannotReachTheAgentStillRecordsTheAnswer(t *testing.T) {
 	database := todoTestDB(t)
 	s, f, todo, _, _ := conclusionServiceOn(t, database, false)
@@ -284,8 +278,7 @@ func TestRecommendationCannotReachTheAgentStillRecordsTheAnswer(t *testing.T) {
 	}
 }
 
-// Hold the automatic send's session lookup while the user completes the task.
-// The request context marks only that lookup, not completion's publication or outcome reads.
+// Hold the automatic send's session lookup while the user completes the task. The request context marks only that lookup, not completion's publication or outcome reads.
 type conclusionLookupKey struct{}
 type conclusionLookupHub struct {
 	*fakeHub
@@ -395,16 +388,13 @@ func TestCompletedTaskDirectMessageStillReachesAgent(t *testing.T) {
 	}
 }
 
-// A recommendation is recorded in the to-do's decisions only once it reached the agent: a send that fails records nothing,
-// and the retry that goes through records it once.
+// A recommendation is recorded in the to-do's decisions only once it reached the agent: a send that fails records nothing, and the retry that goes through records it once.
 func TestRecommendationIsRecordedOnlyOnceItReachedTheAgent(t *testing.T) {
 	database := todoTestDB(t)
-	reachA, reachB, reachM := agentReachAttempts, agentReachBackoff, agentReachMax
-	agentReachAttempts, agentReachBackoff, agentReachMax = 2, time.Millisecond, 200*time.Millisecond
-	t.Cleanup(func() { agentReachAttempts, agentReachBackoff, agentReachMax = reachA, reachB, reachM })
 	f := newFakeHub().withMachine()
 	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Title: "上线", Cwd: "/code/app", Agent: "claude", Status: proto.StatusIdle})
 	s := newKBServiceOn(t, f, database)
+	shortAgentReach(s)
 	ctx := context.Background()
 	todo, err := s.createTodo(ctx, "上线方式", "定上线方式", "conv1", "")
 	if err != nil {
@@ -441,8 +431,7 @@ func TestRecommendationIsRecordedOnlyOnceItReachedTheAgent(t *testing.T) {
 	}
 }
 
-// A failed recommendation transport returns 202 pending after committing the decision, not the old 502
-// accept_not_taken that claimed nothing had been recorded.
+// A failed recommendation transport returns 202 pending after committing the decision, not the old 502 accept_not_taken that claimed nothing had been recorded.
 func TestAcceptRouteRecordsRecommendationBeforeDeliveryFailure(t *testing.T) {
 	database := todoTestDB(t)
 	s, f, todo, _, _ := conclusionServiceOn(t, database, false)
@@ -467,9 +456,7 @@ func TestAcceptRouteRecordsRecommendationBeforeDeliveryFailure(t *testing.T) {
 	}
 }
 
-// The web button's answer says it in the request's language (whatever the bot's): a 502's error, and the reason a
-// recorded decision did not reach its Agent (an offline computer, which the hub words itself, #17431), not the
-// default language.
+// The web button's answer says it in the request's language (whatever the bot's): a 502's error, and the reason a recorded decision did not reach its Agent (an offline computer, which the hub words itself, #17431), not the default language.
 func TestAcceptRouteReasonReadsInTheRequestLanguage(t *testing.T) {
 	for _, tc := range []struct {
 		bot, request string
@@ -507,51 +494,47 @@ func TestAcceptRouteReasonReadsInTheRequestLanguage(t *testing.T) {
 	}
 }
 
-// A decision answered in words on Lark is made even when its agent cannot take it now: recorded, out of needs_user,
-// its ask answered, and its supervisor told what to pass on. The hub does not resend it, so a later reply to the same
-// card finds it answered and nothing reaches the agent twice.
+// A reply on a Lark card claims this exact decision. Only proven non-delivery
+// permits handing it back, including after a manager restart.
 func TestDecisionAnsweredInWordsStaysDecidedWhenTheSendFails(t *testing.T) {
 	needsLarkLayer(t)
-	s, f, todo, _, notes := conclusionService(t, false)
-	ctx := context.Background()
-	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
-	a := askOf(s, todo.ID)
-	f.mu.Lock()
-	f.failSend = errors.New("a dialog is open")
-	f.mu.Unlock()
-	sent := len(sentToAgent(f))
-	if !s.acceptReply(ctx, "om_words", "直接全量吧", false, a.MessageID) {
-		t.Fatal("reply not taken")
-	}
-	if got := todoNow(s, todo.ID).Supervision.State; got == reviewNeedsUser {
-		t.Fatalf("still waits on the owner: %q", got)
-	}
-	if got := askOf(s, todo.ID); got.AcceptedAt.IsZero() {
-		t.Fatalf("ask not answered: %+v", got)
-	}
-	want := i18n.T(s.botLang(ctx), "assistant-reports.accept_decided_not_sent", i18n.Args{"error": "a dialog is open"})
-	if n := notes(); len(n) == 0 || n[len(n)-1] != want {
-		t.Fatalf("reply note %q", n)
-	}
-	key := "undelivered|" + a.AskedAt.UTC().Format(time.RFC3339Nano)
-	// digestMu: a digest that took the signal out of pending has marked it sent by the time it lets go (#17838).
-	s.supervise.digestMu.Lock()
-	s.supervise.mu.Lock()
-	g, pending := s.supervise.pending[todo.ID+"|"+sigIdle]
-	told := s.supervise.sent[todo.ID+"|"+sigIdle] == key
-	s.supervise.mu.Unlock()
-	s.supervise.digestMu.Unlock()
-	if !(pending && g.Key == key && strings.Contains(g.Detail, "直接全量") && strings.Contains(g.Detail, "a dialog is open")) && !told {
-		t.Fatalf("supervisor not told: %+v (told %v)", g, told)
-	}
-	f.mu.Lock()
-	f.failSend = nil
-	f.mu.Unlock()
-	s.acceptReply(ctx, "om_again", "直接全量吧", false, a.MessageID)
-	if n := len(sentToAgent(f)); n != sent {
-		t.Fatalf("%d sends after the failed one: the hub resent it", n-sent)
-	}
+	deliverytest.CheckFeishuReplies(t, todoTestDB, func(t *testing.T, database *db.DB) deliverytest.Feishu {
+		s, f, todo, _, notes := conclusionServiceOn(t, database, false)
+		waitsForReview(t, s, f, todo.ID, "Two options are ready.")
+		reviewTask(t, s, todo.ID, rolloutDecision())
+		s.stopSuperviseTimers()
+		agentAtWork(f, todo)
+		a, link := askOf(s, todo.ID), todo.Agents[0]
+		return deliverytest.Feishu{
+			Handback: deliverytest.Handback{Task: todo.ID, Machine: link.MachineID, Session: link.SessionID, AskedAt: a.AskedAt,
+				OnNode: func(method string, reply deliverytest.NodeReply) { f.answerNode(method, reply) },
+				Restart: func() {
+					s = newServiceOn(t, f, database)
+					s.stopSuperviseTimers()
+					setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
+					if _, err := s.acceptAskLocked(todo.ID); err != nil {
+						t.Fatal(err)
+					}
+				},
+				Receipt: func() *decisionAnswerReceipt { return askOf(s, todo.ID).Answer },
+				Wake:    func() { wakeRound(s) },
+				Sent:    func() []map[string]any { return assistantSendsTo(f, "conv1") },
+			},
+			Lang: s.botLang(t.Context()), Notes: notes,
+			Reply: func(message, choice string) bool {
+				return s.acceptReply(t.Context(), message, choice, false, a.MessageID)
+			},
+			Answered: func() bool {
+				return !askOf(s, todo.ID).AcceptedAt.IsZero() && todoNow(s, todo.ID).Supervision.State != reviewNeedsUser
+			},
+			Reconcile: func() error {
+				if err := s.ensureTodosLoaded(t.Context()); err != nil {
+					return err
+				}
+				return s.deliverRecordedDecision(t.Context(), todo.ID, a.AskedAt)
+			},
+		}
+	})
 }
 
 func TestFeishuConclusionQuestionGoesToSupervisorWithoutAnswering(t *testing.T) {
@@ -586,8 +569,7 @@ func TestFeishuConclusionQuestionGoesToSupervisorWithoutAnswering(t *testing.T) 
 	}
 }
 
-// Verification asks (!a.Conclusion) reflect the to-do's effective delivery state across locales and every surface
-// (Lark card, GET /todos ask, briefing feed, briefing card, snapshot), while preserving empty outcome (#14539).
+// Verification asks (!a.Conclusion) reflect the to-do's effective delivery state across locales and every surface (Lark card, GET /todos ask, briefing feed, briefing card, snapshot), while preserving empty outcome (#14539).
 func TestConclusionVerificationCopyFollowsDeliveryState(t *testing.T) {
 	verifyAsk := &acceptAsk{}
 	for _, tc := range []struct {
@@ -700,9 +682,7 @@ func TestConclusionVerificationCopyFollowsDeliveryState(t *testing.T) {
 	}
 }
 
-// askConclusion preserves a legacy needs_user decision's full multi-paragraph Reason up to decisionReasonMaxRunes (2000)
-// for API clients, splits out a concise <=120-rune Headline plus collapsible EvidenceDetail, tightens leads_to and
-// cost_of_waiting to <=80 runes (routing overflow into EvidenceDetail without loss), and keeps summaries compact.
+// askConclusion preserves a legacy needs_user decision's full multi-paragraph Reason up to decisionReasonMaxRunes (2000) for API clients, splits out a concise <=120-rune Headline plus collapsible EvidenceDetail, tightens leads_to and cost_of_waiting to <=80 runes (routing overflow into EvidenceDetail without loss), and keeps summaries compact.
 func TestAskConclusionPreservesLongDecisionTextAndCompactSummary(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "MR is ready and waiting on reviewer assignment.")
@@ -779,8 +759,7 @@ func TestAskConclusionPreservesLongDecisionTextAndCompactSummary(t *testing.T) {
 	}
 }
 
-// conclusionLink follows the documented fallback order: explicit link -> stage PR / PRURL -> canonical saved
-// repository delivery PR/MR (skipping reference links) -> note/checks URL -> agent session -> to-do page (#14659).
+// conclusionLink follows the documented fallback order: explicit link -> stage PR / PRURL -> canonical saved repository delivery PR/MR (skipping reference links) -> note/checks URL -> agent session -> to-do page (#14659).
 func TestConclusionLinkFallbackOrderIncludesRepositoryDeliveryPRs(t *testing.T) {
 	const (
 		explicitLink = "https://docs.example.com/decision/1"
@@ -871,8 +850,7 @@ func TestConclusionLinkFallbackOrderIncludesRepositoryDeliveryPRs(t *testing.T) 
 	}
 }
 
-// Multi-paragraph long needs_user reasons stay single-line and bounded in boardRows / briefing summaries
-// while the decision card API (listedAsk) still delivers the full multi-paragraph text.
+// Multi-paragraph long needs_user reasons stay single-line and bounded in boardRows / briefing summaries while the decision card API (listedAsk) still delivers the full multi-paragraph text.
 func TestBoardRowsAndBriefAskKeepLongDecisionSummaryCompactSingleLine(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "Release candidate is ready for owner decision.")

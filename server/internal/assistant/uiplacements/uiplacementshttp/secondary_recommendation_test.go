@@ -86,7 +86,7 @@ func TestPublicRecommendationProjectsWebSecondaryPages(t *testing.T) {
 			core/inbox.history=pinned core/inbox.history-refresh=pinned core/inbox.selection-actions=pinned`, ""},
 		{"core/overview.header", "core/overview.follow-all=pinned", ""},
 		{"core/tasks.board-toolbar", "core/tasks.board-find=pinned core/tasks.open-detail=pinned", ""},
-		{"core/tasks.direction-okr", "module/task-workspace/direction-okr=pinned", ""},
+		{"core/tasks.direction-okr", "module/task-workspace/direction-okr=pinned module/task-workspace/direction-okr-collection=hidden", ""},
 		{"core/tasks.detail-toolbar", `
 			core/tasks.split=hidden core/tasks.merge=hidden core/tasks.parent=hidden
 			core/tasks.subtask=hidden core/tasks.trace=hidden core/tasks.add-gate=hidden
@@ -114,7 +114,8 @@ func TestPublicRecommendationProjectsWebSecondaryPages(t *testing.T) {
 		{"core/messages.workspace-toolbar", `
 			core/messages.pin=pinned core/messages.refresh=pinned core/messages.new-collaboration=pinned
 			core/messages.settings=pinned core/messages.collaboration-mentions=pinned
-			core/messages.collaboration-quarantine=pinned`, ""},
+			core/messages.collaboration-quarantine=pinned core/messages.collaboration-next-round=hidden
+			core/messages.collaboration-chair-advice=hidden core/messages.collaboration-result-links=hidden`, ""},
 		{"core/web-and-document-preview.toolbar", "core/web-and-document-preview.copy-link=more core/web-and-document-preview.open-tab=pinned", ""},
 	} {
 		t.Run(tc.region.String(), func(t *testing.T) {
@@ -186,7 +187,7 @@ func TestPublicRecommendationProjectsNativeSecondaryPages(t *testing.T) {
 			android: `
 				directory-search=more directory-filters=pinned directory-grouping=pinned directory-sort=more
 				directory-style=more directory-new-agent=pinned directory-terminal-history=more
-				directory-new-in-group=pinned directory-group-actions=more directory-include-hidden=hidden`,
+				directory-new-in-group=pinned directory-group-actions=more directory-include-hidden=hidden directory-bots=hidden`,
 			harmony: `
 				directory-search=more directory-filters=pinned directory-grouping=pinned directory-style=more
 				directory-new-agent=pinned directory-new-in-group=more directory-group-actions=more`,

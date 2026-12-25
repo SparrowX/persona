@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"sync"
 	"time"
 
@@ -44,19 +43,7 @@ func (m *Machine) codexConfig(ctx context.Context) proto.CodexConfig {
 	if m.cfg.CodexDiscovery != nil {
 		cfg.Discovery = m.cfg.CodexDiscovery
 	}
-	for _, h := range m.cfg.CodexHomes {
-		if !slices.Contains(cfg.Homes, h) {
-			cfg.Homes = append(cfg.Homes, h)
-		}
-	}
-	for _, s := range m.cfg.CodexServers {
-		i := slices.IndexFunc(cfg.Servers, func(v proto.CodexServer) bool { return v.ID == s.ID })
-		if i >= 0 {
-			cfg.Servers[i] = s
-		} else {
-			cfg.Servers = append(cfg.Servers, s)
-		}
-	}
+	cfg = cfg.WithConfigured(m.cfg.CodexHomes, m.cfg.CodexServers)
 	return proto.PruneCodexConfigForBlocked(cfg, m.nodeHome(), m.blockedCodexDirs(ctx))
 }
 

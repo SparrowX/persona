@@ -54,7 +54,7 @@ export function effectiveConfig(output, route) {
   for (const source of documents) {
     if (source === inline[0] || !route) continue
     const persona = personaServer(source.info?.mcp)
-    if (persona !== undefined && persona?.url !== route.remoteConfig.url) throw refusal()
+    if (persona !== undefined && (!route.remoteConfig || persona?.url !== route.remoteConfig.url)) throw refusal()
   }
   return inline[0].info
 }
@@ -97,6 +97,7 @@ export function policyEnvironment(env, file, route) {
   if (route) {
     if (config.mcp !== undefined && !isObject(config.mcp)) throw refusal()
     config.mcp = { ...config.mcp, persona: route.remoteConfig }
+    if (!route.remoteConfig && isObject(config.mcp.servers)) config.mcp.servers = { ...config.mcp.servers, persona: undefined }
   }
   return { ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }
 }
@@ -270,7 +271,7 @@ export function createSupervisionStore({ home, bin, env, directory, run = runFil
     if (!Array.isArray(config.instructions) || !config.instructions.includes(record.file)) throw refusal()
     const prior = env.OPENCODE_CONFIG_CONTENT ? JSON.parse(stripJsonc(env.OPENCODE_CONFIG_CONTENT)).instructions ?? [] : []
     if (prior.some((file) => !config.instructions.includes(file))) throw refusal()
-    if (route && (personaServer(config.mcp)?.url !== route.remoteConfig.url)) throw refusal()
+    if (route?.remoteConfig && (personaServer(config.mcp)?.url !== route.remoteConfig.url)) throw refusal()
     return workerEnv
   }
   return {

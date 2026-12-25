@@ -1,0 +1,133 @@
+{
+  "name": "ApprovalWaitU2",
+  "spec": "ApprovalWaitU2.tla",
+  "configs": {
+    "normal": "cfg/normal.cfg",
+    "fault": "cfg/reset.cfg",
+    "deadlock": "cfg/deadlock.cfg",
+    "graph": "cfg/graph.cfg"
+  },
+  "invariants": [
+    "I1_AssignmentSafety",
+    "I2_ScopeFenced",
+    "I3_SettledNeverResurrects",
+    "I4_DenialInputValid"
+  ],
+  "required_actions": [
+    "Assign",
+    "Recompute",
+    "Reconnect",
+    "SetScope",
+    "SetCardKind",
+    "FinishOld",
+    "FinishNew",
+    "Settle",
+    "ClassifyResult",
+    "Reset"
+  ],
+  "probes": [
+    {
+      "name": "CommandWaiting",
+      "cfg": "cfg/probe_CommandWaiting.cfg",
+      "invariant": "ProbeCommandWaiting",
+      "target": {
+        "assigned": "new",
+        "waitingNew": true,
+        "waitingOld": false
+      }
+    },
+    {
+      "name": "IdOldWaiting",
+      "cfg": "cfg/probe_IdOldWaiting.cfg",
+      "invariant": "ProbeIdOldWaiting",
+      "target": {
+        "cardKind": "id_old",
+        "assigned": "old",
+        "waitingOld": true
+      }
+    },
+    {
+      "name": "OutOfScope",
+      "cfg": "cfg/probe_OutOfScope.cfg",
+      "invariant": "ProbeOutOfScope",
+      "target": {
+        "scope": "other_session",
+        "assigned": "none",
+        "waitingOld": false,
+        "waitingNew": false
+      }
+    },
+    {
+      "name": "Settled",
+      "cfg": "cfg/probe_Settled.cfg",
+      "invariant": "ProbeSettled",
+      "target": {
+        "cardState": "approved",
+        "everSettled": true,
+        "assigned": "none"
+      }
+    },
+    {
+      "name": "FinishedPinned",
+      "cfg": "cfg/probe_FinishedPinned.cfg",
+      "invariant": "ProbeFinishedPinned",
+      "target": {
+        "newFinished": true,
+        "assigned": "new",
+        "waitingNew": false
+      }
+    },
+    {
+      "name": "DeniedOutcome",
+      "cfg": "cfg/probe_DeniedOutcome.cfg",
+      "invariant": "ProbeDeniedOutcome",
+      "target": {
+        "resultInput": "outcome",
+        "denialDetected": true
+      }
+    }
+  ],
+  "ablation": {
+    "cfg": "cfg/ablate.cfg",
+    "expect_invariant": "AllSafe"
+  },
+  "invariant_cfg": "CONSTANTS Strict = TRUE\nINIT Init\nNEXT Next\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n",
+  "mutants": [
+    {
+      "id": "M1_finished_call_waits",
+      "old": "  /\\ waitingNew' = ((AssignedStep = \"new\") /\\ ~newFinished)",
+      "new": "  /\\ waitingNew' = (AssignedStep = \"new\")",
+      "target": "I1_AssignmentSafety"
+    },
+    {
+      "id": "M2_drop_scope_fence",
+      "old": "InScope == IF Strict THEN scope = \"in_scope\" ELSE TRUE",
+      "new": "InScope == TRUE",
+      "target": "I2_ScopeFenced"
+    },
+    {
+      "id": "M3_both_steps_wait",
+      "old": "  /\\ waitingNew' = ((AssignedStep = \"new\") /\\ ~newFinished)",
+      "new": "  /\\ waitingNew' = ((AssignedStep = \"new\" \\/ AssignedStep = \"old\") /\\ ~newFinished)",
+      "target": "I1_AssignmentSafety"
+    },
+    {
+      "id": "M4_reconnect_resurrects",
+      "old": "  /\\ cardState' = cardState",
+      "new": "  /\\ cardState' = \"pending\"",
+      "target": "I3_SettledNeverResurrects"
+    },
+    {
+      "id": "M5_denial_on_success",
+      "old": "IsDenied(input) == (input = \"outcome\") \\/ (input = \"error_prefix\")",
+      "new": "IsDenied(input) == (input = \"outcome\") \\/ (input = \"error_prefix\") \\/ (input = \"success_prefix\")",
+      "target": "I4_DenialInputValid"
+    }
+  ],
+  "workers": 1,
+  "timeout": 60,
+  "java_args": [
+    "-XX:+UseParallelGC",
+    "-XX:TieredStopAtLevel=1"
+  ]
+}

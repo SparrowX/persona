@@ -152,6 +152,19 @@ struct PendingArrivalTests {
         #expect(PendingMessage.tied(user(9, "继续", at: nil), to: p.id) == nil)
     }
 
+    // One that never left the phone is no line of the chat, whatever its words; once a request with it left, or where nobody
+    // knows, only the words can tell. The hub's tie holds in every case.
+    @Test(arguments: [false, true, nil] as [Bool?]) func onlyAMessageThatWentOutIsSettledByItsWords(dispatched: Bool?) throws {
+        var p = PendingMessage(text: "继续", images: [])
+        p.dispatched = dispatched
+        let kept = try JSONDecoder().decode(PendingMessage.self, from: JSONEncoder().encode(p))
+        #expect(kept.dispatched == dispatched)
+        #expect(PendingMessage.arrived(kept, as: user(9, "继续", at: Date())) == (dispatched != false))
+        #expect(PendingMessage.arrived(kept, as: tagged(9, "继续", p.id)))
+        p.refused = true // nothing of it was typed
+        #expect(!PendingMessage.arrived(p, as: user(9, "继续", at: Date())))
+    }
+
     // The field decodes from the hub's JSON and is absent from an older hub's.
     @Test func theTieDecodes() throws {
         let tied = #"{"id":"a#0","seq":1,"role":"user","kind":"text","text":"好","client_msg_id":"6F9619FF-8B86-D011-B42D-00C04FC964FF"}"#
@@ -164,7 +177,7 @@ struct PendingArrivalTests {
     @Test func oldOutboxesDecode() throws {
         let old = #"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","text":"好","images":[],"state":{"waiting":{}}}"#
         let p = try JSONDecoder().decode(PendingMessage.self, from: Data(old.utf8))
-        #expect(p.createdAt == nil && p.state == .waiting)
+        #expect(p.createdAt == nil && p.state == .waiting && p.dispatched == nil)
         #expect(PendingMessage.arrived(p, as: user(1, "好", at: Date(timeIntervalSince1970: 0))))
     }
 }

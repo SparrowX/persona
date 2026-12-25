@@ -122,13 +122,9 @@ func deriveName(m *Meta, zone *time.Location) string {
 }
 
 func (s *Service) promptOwner(m *Meta, lang string, photos *materialalgo.PhotoBook, arts *materialalgo.ArtifactBook) swprompt.Owner {
-	name := s.ownerName
-	if name == "" {
-		name = "档案主人"
-	}
 	return swprompt.Owner{
-		Owner:        name,
-		Language:     languagePromptName(m.Language),
+		Owner:        s.ownerNameOrDefault(),
+		Language:     languagePromptName(s.languageOf(m)),
 		Artifacts:    arts != nil && len(arts.Artifacts) > 0,
 		Online:       m.Device == "lark",
 		PersonaSpoke: false,

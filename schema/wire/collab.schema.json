@@ -614,6 +614,22 @@
         },
         "decision_card_ref": {
           "type": "string",
+          "x-id": "InteractionID",
+          "maxLength": 200
+        },
+        "proposed_todo_ids": {
+          "description": "Todos the chair suggests linking. A suggestion only: the owner confirms it into linked_todo_ids.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "x-id": "TodoID"
+          }
+        },
+        "proposed_card_ref": {
+          "description": "Decision card the chair suggests linking. A suggestion only: the owner confirms it into decision_card_ref.",
+          "type": "string",
+          "x-id": "InteractionID",
           "maxLength": 200
         },
         "created_at": {

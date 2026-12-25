@@ -56,7 +56,7 @@ func TestPlaceClaudeDesktopDefaultResolverStillPlaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := []proto.Session{{Agent: "claude", SourceKind: proto.SourceClaudeDesktop, RepoRoot: root}}
-	desktop.PlaceClaudeDesktop(rows, nil, home)
+	desktop.PlaceClaudeDesktopWithResolver(rows, nil, home, nil)
 	if want := "codex-project:" + root; rows[0].SpaceID != want {
 		t.Fatalf("default placement = %q, want %s", rows[0].SpaceID, want)
 	}

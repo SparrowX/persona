@@ -106,3 +106,22 @@ func (p taskPatch) empty() bool {
 	return p.Content == nil && p.Description == nil && p.Priority == nil && p.DueString == nil && p.DueDate == nil &&
 		p.DueDatetime == nil && p.Labels == nil && p.ProjectID == nil && p.SectionID == nil
 }
+
+// Priority has two scales. The Todoist apps, and so this extension's tools, form and output, show P1 (highest) to P4
+// (the default). The API counts the other way: 1 is normal and 4 is urgent. flipPriority converts a valid priority
+// between the two in either direction; anything outside 1–4 is returned as it is.
+func flipPriority(p int) int {
+	if p < 1 || p > 4 {
+		return p
+	}
+	return 5 - p
+}
+
+// request is the patch as Todoist takes it: the same fields with priority on the API's scale. The patch itself stays
+// on the shown scale, which is what the confirmation and the write receipt record.
+func (p taskPatch) request() taskPatch {
+	if p.Priority != nil {
+		p.Priority = new(flipPriority(*p.Priority))
+	}
+	return p
+}

@@ -12,6 +12,13 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+// gatewayManaged says whether name is a launcher Persona runs on a gateway and key of its own, the only kind with a
+// private profile. A local launcher signs in as the computer's own does, and a switch treats it as one.
+func (c *Component) gatewayManaged(ctx context.Context, name string) bool {
+	l, ok := c.ManagedNamed(ctx, name)
+	return ok && !l.Local
+}
+
 // LeavesPrivateProfile reports whether moving a conversation in place from from to to leaves the managed private profile
 // its transcript lives in (ExecDecl.LeavesPrivateProfile). Such a pick is refused as a pick of another engine is
 // (explicit_switch_required), on a switched conversation's segment and in the pick book alike. External adapters keep
@@ -22,7 +29,7 @@ func (c *Component) LeavesPrivateProfile(ctx context.Context, from, to ModelPick
 		proto.IsExternalLauncher(from.Launcher) || proto.IsExternalLauncher(to.Launcher) {
 		return false
 	}
-	if _, managed := c.ManagedNamed(ctx, from.Launcher); !managed {
+	if !c.gatewayManaged(ctx, from.Launcher) {
 		return false
 	}
 	exec := func(p ModelPick) ConversationExecution {
@@ -65,7 +72,7 @@ func (c *Component) privateProfilePickRefusal(ctx context.Context, machine, sid 
 // pick book) and runs on a managed connection, the only kind with a private profile to leave.
 func (c *Component) unswitchedRow(ctx context.Context, machine, sid string) (proto.Session, bool) {
 	row, known := c.host.Session(ctx, machine, sid)
-	if _, managed := c.ManagedNamed(ctx, row.Launcher); !known || !managed {
+	if !known || !c.gatewayManaged(ctx, row.Launcher) {
 		return proto.Session{}, false // only a managed connection keeps a private profile
 	}
 	switched, err := c.host.LogicalPickConversation(ctx, machine, sid)
@@ -105,7 +112,7 @@ func (c *Component) DefaultChangesLauncher(ctx context.Context, def *Default, cu
 // conversation's connection. A default of another kind hands off (the root's followHandoff), and a runtime adapter's
 // waits for an explicit switch (MainDefaultExecution).
 func (c *Component) DefaultLeavesProfile(ctx context.Context, machine string, def *Default, current string) bool {
-	if _, managed := c.ManagedNamed(ctx, current); !managed {
+	if !c.gatewayManaged(ctx, current) {
 		return false // only a managed connection keeps a private profile; asks nothing further for the others
 	}
 	b, err := def.resolve(ctx)
@@ -144,7 +151,7 @@ func (c *Component) SignedOutFallback(ctx context.Context, machine, target, ran 
 	if ran == "" || ran == target || proto.IsExternalLauncher(target) || proto.IsExternalLauncher(ran) {
 		return false
 	}
-	if _, managed := c.ManagedNamed(ctx, target); managed || AssistantKind(c.LauncherAgent(ctx, machine, target)) != "claude" ||
+	if c.gatewayManaged(ctx, target) || AssistantKind(c.LauncherAgent(ctx, machine, target)) != "claude" ||
 		AssistantKind(c.LauncherAgent(ctx, machine, ran)) != "claude" || c.ModelPickRefusal(ctx, machine, ran, c.host.Lang(ctx), false) != nil {
 		return false
 	}

@@ -21,7 +21,7 @@
 .uil-float-bar-rich {
   width: auto;
   min-width: min(280px, calc(100vw - 24px));
-  max-width: min(384px, calc(100vw - 24px));
+  max-width: min(460px, calc(100vw - 24px));
 }
 
 .uil-float-card-head {
@@ -229,10 +229,18 @@
 .uil-float-seg {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
   gap: 1px;
   padding: 2px;
   border-radius: calc(var(--radius-control) - 2px);
   background: var(--field);
+}
+
+.uil-float-seg::-webkit-scrollbar {
+  display: none;
 }
 
 .uil-float-seg-btn {
@@ -247,6 +255,8 @@
   color: var(--ink-2);
   font-size: var(--text-submeta);
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
@@ -1924,6 +1934,8 @@
   .uil-seg-btn,
   .uil-style-chip,
   .uil-linear-row,
+  .uil-slot-group,
+  .uil-dest-select,
   .uil-all-row,
   .uil-rpop-row,
   .uil-rpop-full-btn,

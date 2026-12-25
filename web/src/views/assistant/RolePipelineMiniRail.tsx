@@ -3,12 +3,16 @@
 import { useCallback, useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
-import { hotSwapRole, readCollaborationRoles, shortHead, type CollaborationRole } from "../../lib/role-pipeline";
+import { hotSwapRole, newRolePipelineKey, readCollaborationRoles, shortHead, type CollaborationRole } from "../../lib/role-pipeline";
 import { refreshTodos, useStore } from "../../lib/store";
 import type { RolePipelineSummary } from "../../lib/task-core-wire";
 import { cx, Menu, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { normalizeRolePipelineSummary, rolePipelineEffectiveState, rolePipelineStateWord, rolePipelineTone, useStoppedStage, type StoppedStage } from "./role-pipeline-status";
+import {
+  normalizeRolePipelineSummary, rolePipelineAttention, rolePipelineEffectiveState, rolePipelineStateWord, rolePipelineTone,
+  useStoppedStage, type StoppedStage,
+} from "./role-pipeline-status";
+import { PipelineAttentionSummary, PipelineRecoveryActions, rolePipelineRecoveryError } from "./role-pipeline-recovery";
 import { VerifySeatPills } from "./role-pipeline-seats";
 
 const stageTone = (done: boolean, current: boolean, sentBack: boolean, rework: boolean, stopped?: StoppedStage) =>
@@ -26,7 +30,7 @@ export interface RolePipelineMiniSource {
 }
 
 /** A one- or two-line rail of the to-do's stages, state, last receipt and swap tag. */
-export default function RolePipelineMiniRail({ todo, className }: { todo: RolePipelineMiniSource; className?: string }) {
+export default function RolePipelineMiniRail({ todo, className, showAttention = true, showRecovery = true }: { todo: RolePipelineMiniSource; className?: string; showAttention?: boolean; showRecovery?: boolean }) {
   const on = useStore((s) => s.assistant?.collaboration_roles === true);
   const summary = todo.role_pipeline;
   const [roles, setRoles] = useState<CollaborationRole[] | null>(null);
@@ -44,14 +48,21 @@ export default function RolePipelineMiniRail({ todo, className }: { todo: RolePi
     }).catch((err) => toast(errorText(err), "error")).finally(() => setBusy(false));
   }, [menu, roles, todo.manager]);
 
-  const swapTo = useCallback((role: string) => {
+  const swapTo = useCallback((role: CollaborationRole) => {
     menu.close();
     setBusy(true);
-    void hotSwapRole(todo.id, todo.manager, role, t("role-pipeline.hot_swap_reason")).then(async () => {
+    void hotSwapRole(todo.id, todo.manager, role.role, t("role-pipeline.hot_swap_reason"), {
+      runtime: role.runtime, model: role.model, launcher: role.launcher,
+      expectedRevision: summary?.revision, idempotencyKey: newRolePipelineKey(),
+    }).then(async () => {
       await refreshTodos();
-      toast(t("role-pipeline.hot_swapped", { role }), "ok");
-    }).catch((err) => toast(errorText(err), "error")).finally(() => setBusy(false));
-  }, [menu, todo.id, todo.manager]);
+      toast(t("role-pipeline.hot_swapped", { role: role.role }), "ok");
+    }).catch((err) => {
+      const { text, refresh } = rolePipelineRecoveryError(err);
+      if (refresh) void refreshTodos();
+      toast(text, "error");
+    }).finally(() => setBusy(false));
+  }, [menu, summary?.revision, todo.id, todo.manager]);
 
   // The server's effective_state is authoritative; only an older manager without it falls back to the task status.
   const stopped = useStoppedStage(todo.id, todo.manager, summary);
@@ -60,20 +71,23 @@ export default function RolePipelineMiniRail({ todo, className }: { todo: RolePi
   const state = rolePipelineEffectiveState(data)!;
   const seatsLive = state === "running" || state === "rework";
   const tone = rolePipelineTone(state, stopped);
+  const attentionState = rolePipelineAttention(data);
+  const ownerAction = attentionState === "owner_action_required";
   const blocked = state === "blocked";
   const rework = state === "rework" || state === "needs_user";
-  const attention = rework || blocked;
+  const attention = ownerAction || rework || blocked;
   const active = state === "running" || state === "rework" || stopped !== undefined && state !== "task_waiting" && state !== "closed";
   const parallelCurrent = (data.stages[data.current]?.verify_seats?.length ?? 0) > 1;
   const currentActive = state === "ready" || state === "running" || attention || stopped !== undefined;
   // A review that already passed must not keep painting the old sent-back state orange. The projection clears these
   // while it is not actively reworking, and this guard keeps an older manager's summary from doing it too.
-  const finding = rework
-    ? data.last_finding || (data.last_swap ? `${data.last_swap.from_role} → ${data.last_swap.to_role}` : "")
-    : blocked ? data.last_finding || "" : "";
-  const swapTag = !attention && data.last_swap ? `${data.last_swap.from_role} → ${data.last_swap.to_role}` : "";
+  const finding = attention ? data.human_reason : undefined;
+  const swapTag = !finding && data.last_swap ? `${data.last_swap.from_role} → ${data.last_swap.to_role}` : "";
   return (
-    <section data-role-pipeline-mini={state} aria-label={t("role-pipeline.mini_title")} className={cx("mt-1 flex min-w-0 flex-col gap-1", className)}>
+    <section data-role-pipeline-mini={state} data-role-pipeline-attention={attentionState}
+      data-role-pipeline-handler={data.handler?.kind} aria-label={t("role-pipeline.mini_title")}
+      className={cx("mt-1 flex min-w-0 flex-col gap-1", className)}>
+      {showAttention && <PipelineAttentionSummary summary={data} className="text-xs" />}
       <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs">
         <Icon name="workflow" size={12} className="shrink-0 text-ink-3" />
         {data.stages.map((stage, i) => {
@@ -120,21 +134,21 @@ export default function RolePipelineMiniRail({ todo, className }: { todo: RolePi
           <VerifySeatPills seats={stage.verify_seats!} live={seatsLive && i === data.current} />
         </div>
       ) : null)}
-      {(data.last_head || data.last_artifact || finding || swapTag) && (
+      {(shortHead(data.last_head) || finding || swapTag) && (
         <div className="flex min-w-0 items-center gap-1.5 text-xs text-ink-3">
-          {data.last_head && <span className="shrink-0 font-mono">{shortHead(data.last_head)}</span>}
-          {data.last_artifact && <span className="max-w-[45%] shrink-0 truncate">{data.last_artifact}</span>}
+          {shortHead(data.last_head) && <span className="shrink-0 font-mono">{shortHead(data.last_head)}</span>}
           {finding && <span data-role-pipeline-mini-finding className={cx("min-w-0 truncate", attention && "text-orange")}>{finding}</span>}
           {swapTag && <span data-role-pipeline-mini-swap-tag className="min-w-0 truncate">{swapTag}</span>}
         </div>
       )}
+      {showRecovery && <PipelineRecoveryActions compact todoId={todo.id} manager={todo.manager} summary={data} revision={data.revision} />}
       {menu.anchor && (
         <Menu anchor={menu.anchor} onClose={menu.close} width={250} items={(roles ?? []).map((role) => ({
           key: role.role,
           label: `${role.role} · ${role.name}`,
           detail: [role.capability, role.readonly ? t("role-pipeline.readonly") : role.worktree ? t("role-pipeline.worktree") : ""].filter(Boolean).join(" · "),
           checked: data.stages[data.current]?.role === role.role,
-          onSelect: () => swapTo(role.role),
+          onSelect: () => swapTo(role),
         }))} />
       )}
     </section>

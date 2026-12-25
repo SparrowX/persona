@@ -90,7 +90,7 @@ func TestRapidFrameGateConcurrentFlow(t *testing.T) {
 
 		var mu sync.Mutex
 		var delivered int
-		gate := NewFrameGate(make(chan struct{}), func(host.Frame) {
+		gate := newFrameGate(make(chan struct{}), func(host.Frame) {
 			mu.Lock()
 			delivered++
 			mu.Unlock()
@@ -130,7 +130,7 @@ func TestFrameGateBackpressureReleasesOnClose(t *testing.T) {
 	var once sync.Once
 	var sendMu sync.Mutex
 	sent := 0
-	gate := NewFrameGate(stop, func(host.Frame) {
+	gate := newFrameGate(stop, func(host.Frame) {
 		once.Do(func() { close(entered); <-release })
 		sendMu.Lock()
 		sent++

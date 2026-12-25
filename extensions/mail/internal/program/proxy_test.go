@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -340,4 +341,78 @@ func TestDialTCPCancelClosesHungHTTPConnectProxy(t *testing.T) {
 			t.Fatal("canceled getConn left the HTTP CONNECT socket open")
 		}
 	})
+}
+
+func TestGoogleHTTPClientsDoNotFollowRedirects(t *testing.T) {
+	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			var targetHits atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				targetHits.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer target.Close()
+
+			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.URL+"/leak", code)
+			}))
+			defer source.Close()
+
+			// Default httpClient installed by oauth.go refuses redirects and keeps networkTimeout.
+			if httpClient.Timeout != networkTimeout {
+				t.Fatalf("httpClient.Timeout = %v, want %v", httpClient.Timeout, networkTimeout)
+			}
+			req, err := http.NewRequest(http.MethodGet, source.URL+"/oauth", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer mail-secret")
+			resp, err := httpClient.Do(req)
+			if err != nil {
+				t.Fatalf("httpClient.Do: %v", err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != code {
+				t.Fatalf("default client status = %d, want %d", resp.StatusCode, code)
+			}
+
+			// Proxied client created by SetGoogleProxy also refuses redirects and enforces networkTimeout.
+			var proxyHits atomic.Int32
+			proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				proxyHits.Add(1)
+				http.Redirect(w, r, target.URL+"/leak", code)
+			}))
+			defer proxySrv.Close()
+
+			s, _ := newOAuthService(t)
+			if err := s.SetGoogleProxy(proxySrv.URL); err != nil {
+				t.Fatalf("SetGoogleProxy: %v", err)
+			}
+			if s.googleHTTP.Timeout != networkTimeout {
+				t.Fatalf("googleHTTP.Timeout = %v, want %v", s.googleHTTP.Timeout, networkTimeout)
+			}
+			if s.googleHTTP.CheckRedirect == nil {
+				t.Fatal("googleHTTP.CheckRedirect is nil after SetGoogleProxy")
+			}
+			proxiedReq, err := http.NewRequest(http.MethodGet, "http://gmail.example.invalid/profile", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proxiedReq.Header.Set("Authorization", "Bearer gmail-proxy-secret")
+			proxiedResp, err := s.googleHTTP.Do(proxiedReq)
+			if err != nil {
+				t.Fatalf("proxied googleHTTP.Do: %v", err)
+			}
+			_ = proxiedResp.Body.Close()
+			if proxiedResp.StatusCode != code {
+				t.Fatalf("proxied client status = %d, want %d", proxiedResp.StatusCode, code)
+			}
+			if proxyHits.Load() != 1 {
+				t.Fatalf("proxy hits = %d, want 1", proxyHits.Load())
+			}
+			if got := targetHits.Load(); got != 0 {
+				t.Fatalf("redirect target contacted %d time(s), want 0", got)
+			}
+		})
+	}
 }

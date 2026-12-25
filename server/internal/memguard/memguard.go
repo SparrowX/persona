@@ -1,12 +1,15 @@
 // Package memguard keeps a long-running Persona process inside the memory its container gives it, and leaves evidence
 // behind when the process grows anyway (docs/operations/profiling.md "Memory guard").
 //
-// Start does two things. It sets the Go runtime's soft memory limit from the cgroup's memory limit when the
+// Start does three things. It sets the Go runtime's soft memory limit from the cgroup's memory limit when the
 // environment sets none, the way extmgr gives every extension a GOMEMLIMIT (extension_resources.go): a growing heap
 // turns into garbage-collection work before the kernel's OOM killer has to choose, and the process no longer takes its
-// extensions down first. And it watches the process's memory once a minute: past a threshold it writes a heap profile
-// and its goroutines' stacks to a local directory, at most once per cooldown, keeping the newest few. Nothing listens on
-// a port, and the files hold function names, source lines and counts, no data the process handles.
+// extensions down first. It watches the process's memory once a minute: past a threshold it writes a heap profile
+// and its goroutines' stacks to a local directory, at most once per cooldown, keeping the newest few. And when a soft
+// memory limit is active, it tracks live heap against that limit and emits a cooldown-throttled structured operational
+// warning after sustained breaches past 80% (and a recovery line once live heap stays below 70%). Nothing listens on a
+// port, nothing pushes user notifications, and the files hold function names, source lines and counts, no data the
+// process handles.
 //
 //persona:layer library
 package memguard
@@ -32,6 +35,12 @@ const (
 	// EnvSnapshotMB is the memory in use, in MiB, past which the guard writes a snapshot (default 75% of the soft
 	// limit, or half the cgroup's limit when there is no soft limit).
 	EnvSnapshotMB = "PERSONA_MANAGER_SNAPSHOT_MB"
+	// EnvLiveHeapAlertPercent is the live-heap share of the active GOMEMLIMIT soft limit (1-99, default 80) past which
+	// the guard emits a throttled structured self-report after consecutive breaches; 0 turns live-heap alerting off.
+	EnvLiveHeapAlertPercent = "PERSONA_MANAGER_LIVE_HEAP_ALERT_PERCENT"
+	// EnvLiveHeapAlertSamples is the number of consecutive sampling ticks at or above EnvLiveHeapAlertPercent required
+	// before emitting a live-heap soft-limit self-report (1-60, default 3).
+	EnvLiveHeapAlertSamples = "PERSONA_MANAGER_LIVE_HEAP_ALERT_SAMPLES"
 )
 
 const (
@@ -58,14 +67,21 @@ func Start(ctx context.Context, role, dir string, logf func(string, ...any)) {
 			logf("memguard: shared cgroup, GC target %d%%", gc)
 		}
 	}
-	if current := debug.SetMemoryLimit(-1); current != math.MaxInt64 {
+	if current := debug.SetMemoryLimit(-1); current > 0 && current != math.MaxInt64 {
 		limit = current
+	} else {
+		limit = 0
 	}
 	threshold, from := snapshotThreshold(os.LookupEnv, limit, cgroup, logf)
-	logf("memguard: soft memory limit %s (%s; cgroup limit %s); snapshots past %s (%s)",
-		sizeText(limit), why, sizeText(cgroup), sizeText(threshold), from)
-	if threshold > 0 && dir != "" {
-		go newWatcher(role, dir, threshold, logf).run(ctx)
+	alertPolicy, alertFrom := liveHeapPolicyFromEnv(os.LookupEnv, logf)
+	alertSummary := alertFrom
+	if alertPolicy.enabled() && limit <= 0 {
+		alertSummary = "inactive (no soft memory limit)"
+	}
+	logf("memguard: soft memory limit %s (%s; cgroup limit %s); snapshots past %s (%s); live-heap alert %s",
+		sizeText(limit), why, sizeText(cgroup), sizeText(threshold), from, alertSummary)
+	if (threshold > 0 && dir != "") || (alertPolicy.enabled() && limit > 0) {
+		go newWatcher(role, dir, threshold, alertPolicy, logf).run(ctx)
 	}
 }
 

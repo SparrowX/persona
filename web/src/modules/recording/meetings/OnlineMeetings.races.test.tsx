@@ -30,7 +30,6 @@ vi.mock("../../../lib/api", async (orig) => ({
       return out;
     }
     if (path === "/assistant") return { meeting_transcription_ready: true };
-    if (path === "/extensions/-/speech-setup") throw new Error("404");
     if (path === "/kb/recordings") return { items: [] };
     if (path === "/recordings") return { now: [] };
     return {};

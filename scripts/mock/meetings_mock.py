@@ -57,6 +57,7 @@ GRANT_LINK = "https://accounts.example.com/oauth/v1/device/verify?user_code=ABCD
 OFFERS = {
     "password_required": (True, "passcode"), "password_wrong": (True, "passcode"), "no_permission": (True, "provider_settings"),
     "meeting_not_found": (False, "none"), "not_started_timeout": (False, "none"), "agents_not_allowed": (True, "none"),
+    "ai_summary_off": (True, "none"),
     "bot_busy": (True, "none"), "meeting_full": (True, "none"), "join_failed": (True, "none"),
 }
 REFUSALS = {

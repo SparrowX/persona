@@ -1,0 +1,76 @@
+{
+  "cases": [
+    {
+      "name": "public_owner_daily_counts",
+      "input": {
+        "policy": {
+          "owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"},
+          "enabled": true,
+          "generation": 1
+        },
+        "bucket": {
+          "day": "2026-12-24",
+          "scope": "web:regular",
+          "region_id": "core/message.footer",
+          "id": "core/message.copy",
+          "direct": 2,
+          "overflow": 1
+        },
+        "batch": {
+          "owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"},
+          "generation": 1,
+          "buckets": [
+            {
+              "day": "2026-12-24",
+              "scope": "web:regular",
+              "region_id": "core/message.footer",
+              "id": "core/message.copy",
+              "direct": 2,
+              "overflow": 1
+            },
+            {
+              "day": "2026-12-23",
+              "scope": "web:compact",
+              "region_id": "core/composer.actions",
+              "id": "core/composer.send",
+              "direct": 5,
+              "overflow": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "private_saved_prompt_counts",
+      "input": {
+        "policy": {
+          "owner": {"kind": "assistant_private", "hub_scope": "example-hub", "manager_id": "assistant-manager"},
+          "enabled": false,
+          "generation": 3
+        },
+        "bucket": {
+          "day": "2026-12-24",
+          "scope": "web:regular",
+          "region_id": "core/composer",
+          "id": "saved-prompt/fill_draft/prompt-42",
+          "direct": 1,
+          "overflow": 0
+        },
+        "batch": {
+          "owner": {"kind": "assistant_private", "hub_scope": "example-hub", "manager_id": "assistant-manager"},
+          "generation": 3,
+          "buckets": [
+            {
+              "day": "2026-12-24",
+              "scope": "web:regular",
+              "region_id": "core/composer",
+              "id": "saved-prompt/fill_draft/prompt-42",
+              "direct": 1,
+              "overflow": 0
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

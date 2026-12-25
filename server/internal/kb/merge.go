@@ -92,7 +92,7 @@ func (s *Store) mergeMessages(c *Chat, ruled []ingestLine, selected bool, usual 
 	}
 	if selected {
 		if update := s.applyLedger(c.ID, usual, notes); update != nil {
-			if err := s.writeLedgerBaseline(c.ID, update.ledger); err != nil {
+			if err := s.writeLedgerDeltaBaseline(c.ID, update); err != nil {
 				return 0, err
 			}
 		}

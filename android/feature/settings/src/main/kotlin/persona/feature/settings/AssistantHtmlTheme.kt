@@ -34,6 +34,9 @@ internal data class HtmlThemeTokens(
         append("a{color:var(--p-accent);}</style>")
     }
 
+    /** These values for a page that lies on [surface] rather than on an assistant card. */
+    fun on(surface: Color): HtmlThemeTokens = copy(variables = variables + ("--p-surface" to cssHex(surface)))
+
     /**
      * In-place `:root` theme update script run on an already-mounted WebView when the user
      * switches Light/Dark, interface style, or theme color without destroying card state.

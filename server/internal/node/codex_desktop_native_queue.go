@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 )
 
 func missingCodexDesktopBus(err error) bool {
@@ -125,7 +126,7 @@ func codexQueueHelp(ctx context.Context, cli, home string) (string, error) {
 
 func codexQueueCommand(ctx context.Context, cli, home string, args ...string) (*exec.Cmd, error) {
 	base := withoutEnv(desktopSeedEnv(os.Environ()), []string{"CODEX_HOME"})
-	program, env, err := codexStartProgram(cli, true, append(base, "CODEX_HOME="+home))
+	program, env, err := codexstart.StartProgram(cli, true, append(base, "CODEX_HOME="+home))
 	if err != nil {
 		return nil, err
 	}

@@ -192,3 +192,49 @@ func TestWebClientDoesNotFollowRedirects(t *testing.T) {
 		})
 	}
 }
+
+func TestOfficialHTTPDoesNotFollowRedirects(t *testing.T) {
+	base := newOfficialHTTP()
+	if base.hc == nil {
+		t.Fatal("expected non-nil http.Client")
+	}
+	if base.hc.Timeout != 20*time.Second {
+		t.Fatalf("hc.Timeout = %v; want 20s", base.hc.Timeout)
+	}
+	if base.hc.Transport != nil {
+		t.Fatalf("hc.Transport = %T; want nil (default transport / sandbox proxy)", base.hc.Transport)
+	}
+
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusFound} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			target := newRedirectTarget(t, map[string]any{
+				"content": map[string]any{"data": map[string]any{
+					"t": "1", "ck": "leaked-ck", "codeContent": "https://example.invalid/qr",
+					"qrCodeStatus": "CONFIRMED",
+				}},
+			})
+			src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.srv.URL+r.URL.Path, code)
+			}))
+			defer src.Close()
+
+			c := newOfficialHTTP()
+			c.baseGen = src.URL + "/generate"
+			c.baseQuery = src.URL + "/query"
+			opened, closed := trackBodies(c.hc)
+
+			if _, err := c.Generate(context.Background()); err == nil || !strings.Contains(err.Error(), "passport HTTP 30") {
+				t.Fatalf("Generate error = %v; want passport HTTP 30x error", err)
+			}
+			if _, _, err := c.Query(context.Background(), "t-val", "ck-secret"); err == nil || !strings.Contains(err.Error(), "passport HTTP 30") {
+				t.Fatalf("Query error = %v; want passport HTTP 30x error", err)
+			}
+			if hits := target.hits.Load(); hits != 0 {
+				t.Fatalf("redirect target received %d request(s); want 0", hits)
+			}
+			if opened.Load() != 2 || closed.Load() != 2 {
+				t.Fatalf("bodies opened=%d closed=%d; want 2/2", opened.Load(), closed.Load())
+			}
+		})
+	}
+}

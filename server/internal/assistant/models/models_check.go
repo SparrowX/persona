@@ -1,6 +1,7 @@
 package models
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -65,6 +66,12 @@ func (c *Component) CheckModelProvider(ctx context.Context, provider ModelProvid
 		params["purpose"] = purpose
 	case purpose == "model_run" || slices.Contains(BackgroundModelGroupIDs, purpose):
 		params["purpose"] = "model_run"
+	}
+	// With a model named, a local launcher's node also checks that this is the model that answered.
+	if l, ok := c.ManagedOn(ctx, machine, name); ok && l.Local {
+		if model := cmp.Or(provider.Model, l.Model); model != "" {
+			params["model"] = model
+		}
 	}
 	if err := c.host.Call(ctx, machine, assistantwire.DeviceLaunchersCheck, params, &res); err != nil {
 		return "", proto.LauncherCheck{}, err

@@ -999,6 +999,9 @@ func (d *DB) SetTodoSomeday(ctx context.Context, id string, until *time.Time) (r
 		case !active && edit.record.Lifecycle == "someday":
 			change.Lifecycle = "open"
 		}
+		if active && edit.record.ExecutionState == "queued" {
+			change.ExecutionState = "idle" // a put-off start is cancelled: it must not read queued while in Someday
+		}
 		cur.SomedayUntil = until
 		setOwnerOverride := until != nil && cur.OwnerRequested && !cur.OwnerPriorityOverride
 		if setOwnerOverride {
@@ -1015,10 +1018,45 @@ func (d *DB) SetTodoSomeday(ctx context.Context, id string, until *time.Time) (r
 				return err
 			}
 		}
+		if active {
+			if err := clearTodoQueuedPlansTx(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		row = cur
 		return nil
 	})
 	return row, err
+}
+
+// clearTodoQueuedPlansTx removes the queued start of a put-off to-do from its started task plans in the same
+// transaction as the mark: the plan queue and the mark change together or not at all (#39660). The affected
+// plans are locked in id order before they are read and rewritten, so a sibling task another transaction edits
+// and commits while this one waits on the row lock is kept rather than overwritten by a stale snapshot.
+func clearTodoQueuedPlansTx(ctx context.Context, tx pgx.Tx, todoID string) error {
+	rows, err := tx.Query(ctx, `SELECT id FROM task_plans
+		WHERE state = 'started' AND has_queue IS NOT FALSE AND jsonb_typeof(tasks) = 'array'
+		  AND tasks @> jsonb_build_array(jsonb_build_object('todo_id', $1::text))
+		  AND jsonb_path_exists(tasks, '$[*] ? (@.todo_id == $id && @.queue.type() == "object")', jsonb_build_object('id', $1::text))
+		ORDER BY id FOR UPDATE`, todoID)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE task_plans p SET tasks = next.tasks,
+			has_queue = COALESCE(jsonb_path_exists(next.tasks, '$[*].queue ? (@.type() == "object")'), false),
+			updated_at = clock_timestamp()
+		FROM (
+			SELECT p2.id, jsonb_agg(CASE WHEN e->>'todo_id' = $1 AND jsonb_typeof(e->'queue') = 'object' THEN e - 'queue' ELSE e END ORDER BY o) AS tasks
+			FROM task_plans p2
+			JOIN LATERAL jsonb_array_elements(p2.tasks) WITH ORDINALITY AS a(e, o) ON true
+			WHERE p2.id = ANY($2::text[])
+			GROUP BY p2.id
+		) next WHERE p.id = next.id`, todoID, ids)
+	return err
 }
 
 // ClaimTodoReminder marks todo id reminded at now, but only while its reminder is still the one at remindAt, not yet

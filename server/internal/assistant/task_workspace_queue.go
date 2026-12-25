@@ -230,7 +230,7 @@ func (s *Service) preclaimWorkspaceWithOwner(ctx context.Context, machine, cwd, 
 func (s *Service) queueWorkspaceBusy(planID string, i int, t PlanTask, busy *workspaceBusyQueueError, retry bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), taskFailTimeout)
 	defer cancel()
-	if todo, ok := s.todoNow(t.TodoID); !ok || todo.DoneAt != nil || todo.Cancelled() || todo.StartError != "" {
+	if todo, ok := s.todoNow(t.TodoID); !ok || todo.DoneAt != nil || todo.Cancelled() || todo.StartError != "" || (todo.SomedayUntil != nil && todo.SomedayUntil.After(time.Now())) {
 		s.clearAdmissionQueue(ctx, planID, i, t.TodoID)
 		return
 	}
@@ -344,7 +344,7 @@ func (s *Service) drainWorkspaceQueueKey(ctx context.Context, machine, cwd strin
 				continue
 			}
 			todo, ok := s.todoNow(pt.TodoID)
-			if !ok || todo.DoneAt != nil || todo.Cancelled() || todo.StartError != "" || todoHasActiveAgent(todo) {
+			if !ok || todo.DoneAt != nil || todo.Cancelled() || todo.StartError != "" || todoHasActiveAgent(todo) || (todo.SomedayUntil != nil && todo.SomedayUntil.After(time.Now())) {
 				s.clearWorkspaceQueueEntry(dctx, p.ID, i, pt.TodoID)
 				continue
 			}

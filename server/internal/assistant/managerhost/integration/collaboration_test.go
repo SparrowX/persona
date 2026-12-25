@@ -48,6 +48,8 @@ type collabNodes struct {
 	mu       sync.Mutex
 	sends    []string
 	failNext bool
+	hold     bool // members work on until finish
+	held     []func()
 	items    map[string][]proto.Item
 }
 
@@ -87,15 +89,30 @@ func (n *collabNodes) CallNode(ctx context.Context, machine, method string, raw 
 	if p.Session == "chair-session" {
 		result = publicSummary
 	}
-	n.items[p.Session] = []proto.Item{
+	items := []proto.Item{
 		{Role: "user", ClientMsgID: "another-turn"},
 		{Role: "assistant", Kind: proto.KindText, Text: "unrelated private chat"},
 		{Role: "user", ClientMsgID: p.Client, Text: p.Text},
 		{Role: "assistant", Kind: proto.KindText, Text: result, IsError: n.failNext},
 		{Kind: "turn_duration", ID: "end-" + p.Client},
 	}
+	n.items[p.Session] = items
+	if n.hold {
+		n.items[p.Session] = items[:3]
+		n.held = append(n.held, func() { n.items[p.Session] = items })
+	}
 	n.failNext = false
 	return json.RawMessage(`{"ok":true}`), nil
+}
+
+// finish lets every held member write its answer.
+func (n *collabNodes) finish() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, answer := range n.held {
+		answer()
+	}
+	n.held, n.hold = nil, false
 }
 
 type collabRoom struct {
@@ -301,7 +318,12 @@ func (r *collabRoom) detail(group string) roomDetail {
 
 func (r *collabRoom) wait(what string, ok func() bool) {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(r.t.Context(), 12*time.Second)
+	r.waitFor(12*time.Second, what, ok)
+}
+
+func (r *collabRoom) waitFor(limit time.Duration, what string, ok func() bool) {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(r.t.Context(), limit)
 	defer cancel()
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
@@ -386,5 +408,31 @@ func TestCollaborationPendingRestart(t *testing.T) {
 	r.answer(stale, "full", true, 410)
 	if d := r.detail(group); len(d.Runs) != 1 || d.Runs[0].StopReason != collabwire.RunStopReasonDispatchInterrupted || d.Runs[0].ActiveTurn != nil || len(r.nodes.sent()) != 0 {
 		t.Fatalf("unsafe recovery: %+v, deliveries %v", d, r.nodes.sent())
+	}
+}
+
+// The owner takes over while a member is working. Its answer still arrives through the production A2A driver and lands
+// in the returned-after-takeover area: the next member is not asked, and the run stays taken over.
+func TestCollaborationLateReplyAfterTakeover(t *testing.T) {
+	r := newCollabRoom(t)
+	group := r.create()
+	r.nodes.mu.Lock()
+	r.nodes.hold = true
+	r.nodes.mu.Unlock()
+	r.call("full", "POST", "/api/v1/messaging/collab/conversations/"+group+"/messages", `{"client_id":"late","text":"@build check, then @research review"}`, 200)
+	r.answer(r.card(), "full", true, 200)
+	r.wait("delivery to build", func() bool { return len(r.nodes.sent()) == 1 })
+	r.call("full", "POST", groupsAPI+"/"+group+"/takeover", `{"reason":"mine now"}`, 200)
+	r.nodes.finish()
+	// The A2A loop looks at a working task again after its eight-second claim, on a tick at most fifteen seconds apart.
+	r.waitFor(40*time.Second, "late reply in the collapsed area", func() bool {
+		return slices.ContainsFunc(r.detail(group).Messages, func(m collabwire.GroupMessage) bool {
+			return m.SenderID == "build" && m.ReturnedAfterTakeover && m.Text == privateTurn+" by runtime.worker-0001"
+		})
+	})
+	d := r.detail(group)
+	if len(d.Runs) != 1 || d.Runs[0].StopReason != collabwire.RunStopReasonOwnerTakeover || d.Runs[0].ActiveTurn != nil ||
+		len(r.nodes.sent()) != 1 || len(r.cards) != 0 {
+		t.Fatalf("the late reply moved the run: %+v, deliveries %v, %d open cards", d.Runs, r.nodes.sent(), len(r.cards))
 	}
 }

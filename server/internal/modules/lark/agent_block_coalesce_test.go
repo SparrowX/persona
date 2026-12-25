@@ -128,6 +128,42 @@ func TestBlockCoalescerIdenticalRepeatsUpdateOneCard(t *testing.T) {
 	}
 }
 
+// Story-only changes are silent redraws of the same blocker episode, not new alert identity.
+func TestBlockCoalescerStoryRefreshIsSilent(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	s, f := blockTestService(t, false, &now)
+	ref := blockRef()
+	storyText := "Goal: Ship the fix · Why now: The release is waiting"
+	withStory := func(v *assistantwire.LarkAgentDone) {
+		v.StoryText, v.TaskLink = storyText, "https://hub.example/todos/todo_story"
+	}
+	s.layer.AgentDone(ref, blockView("⏳ Waiting on approval", "Need owner to approve #12", asBlocked, withStory))
+	updatedText := "Goal: Ship the fix · Why now: The owner asked for the latest context"
+	s.layer.AgentDone(ref, blockView("⏳ Waiting on approval", "Need owner to approve #12", asBlocked, func(v *assistantwire.LarkAgentDone) {
+		v.StoryText, v.TaskLink = updatedText, "https://hub.example/todos/todo_story"
+	}))
+
+	if posts := postCards(f); len(posts) != 1 {
+		t.Fatalf("story refresh produced %d alerting posts, want 1", len(posts))
+	}
+	updates := updateCards(f)
+	if len(updates) != 1 {
+		t.Fatalf("story refresh produced %d silent edits, want 1", len(updates))
+	}
+	card, _ := updates[0]["card"].(string)
+	for _, want := range []string{"Goal: Ship the fix", "Why now: The owner asked for the latest context", `"default_url":"https://hub.example/todos/todo_story"`} {
+		if !strings.Contains(card, want) {
+			t.Errorf("updated blocker card lacks %q: %s", want, card)
+		}
+	}
+	if strings.Contains(card, "Why now: The release is waiting") {
+		t.Errorf("updated blocker card kept stale story context: %s", card)
+	}
+	if strings.Contains(strings.ToLower(card), "verified") {
+		t.Errorf("reported blocker became a verified claim: %s", card)
+	}
+}
+
 // Whitespace-only re-renders of the same condition still coalesce.
 func TestBlockCoalescerWhitespaceTolerantIdentity(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)

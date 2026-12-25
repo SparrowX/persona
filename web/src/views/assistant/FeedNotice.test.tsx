@@ -202,4 +202,21 @@ describe("FeedLineView notice", () => {
     expect(card?.className).toContain("rounded-card");
     expect(card?.textContent).toBe("已移除收件箱关联");
   });
+
+  it("does not open a task for an empty-turn exhaustion notice whose owner id is in ref", async () => {
+    const ownerId = "u1#0";
+    todosFixture = [{ id: ownerId, title: "Owner item", created_at: now, updated_at: now }];
+    await refresh();
+
+    act(() => root.render(<FeedLineView item={item(
+      "notice",
+      { text: "Try sending your message again.", empty_nudge_exhausted: true, owner_item_id: ownerId },
+      ownerId,
+    )} />));
+    const card = host.querySelector('[data-testid="feed-notice"]');
+    expect(card?.textContent).toContain("Try sending your message again.");
+    expect(card?.textContent).not.toContain("Owner item");
+    click(card);
+    expect(getPanel()).toBeNull();
+  });
 });

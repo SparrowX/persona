@@ -18,6 +18,8 @@
   "reason_password_attempts": "密码错误次数过多。请向组织者确认密码，稍后再试。",
   "reason_agents_not_allowed": "这场会没允许 AI 助手加入：请主持人打开「AI 总结」，并在会议「安全」里打开「允许智能体加入会议」。",
   "reason_agents_not_allowed_organizer": "这场会还没允许 AI 助手加入。你是组织者：打开「AI 总结」，并在会议「安全」里打开「允许智能体加入会议」。",
+  "reason_ai_summary_off": "这场会没开「AI 总结」，Persona 进不了会。请主持人在会议里打开「AI 总结」后再试。",
+  "reason_ai_summary_off_organizer": "这场会没开「AI 总结」，Persona 进不了会。你是组织者：在会议里打开「AI 总结」后再试。",
   "reason_no_permission": "飞书机器人还缺入会权限。请在机器人设置里点“开通会议能力”。",
   "reason_meeting_unavailable": "这场会现在无法加入，可能已经结束。",
   "reason_rate_limited": "飞书让 Persona 慢一点，过一分钟再试。",

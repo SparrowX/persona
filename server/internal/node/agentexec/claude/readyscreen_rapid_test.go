@@ -14,13 +14,13 @@ func TestRapidGoneLooksConsecutiveReset(t *testing.T) {
 		n := 0
 		for i := 0; i < rapid.IntRange(1, 200).Draw(t, "looks"); i++ {
 			gone := rapid.Bool().Draw(t, "gone")
-			got := GoneLooks(n, gone)
+			got := goneLooks(n, gone)
 			want := 0
 			if gone {
 				want = n + 1
 			}
 			if got != want {
-				t.Fatalf("GoneLooks(%d,%v) = %d, want %d", n, gone, got, want)
+				t.Fatalf("goneLooks(%d,%v) = %d, want %d", n, gone, got, want)
 			}
 			n = got
 		}
@@ -33,15 +33,15 @@ func TestRapidStalledWrapsReason(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		reason := errors.New(rapid.StringMatching(`stall-[a-z0-9]{5}`).Draw(t, "reason"))
 		s := NewStalled(reason)
-		if !IsStalled(s) {
-			t.Fatal("IsStalled(NewStalled) = false")
+		if !isStalled(s) {
+			t.Fatal("isStalled(NewStalled) = false")
 		}
 		if !errors.Is(s, reason) {
 			t.Fatal("Stalled does not wrap its reason with errors.Is")
 		}
 		wrapped := wrapForTest(s)
-		if !IsStalled(wrapped) {
-			t.Fatal("IsStalled(wrapped) = false")
+		if !isStalled(wrapped) {
+			t.Fatal("isStalled(wrapped) = false")
 		}
 		var target *Stalled
 		if !errors.As(wrapped, &target) {
@@ -50,8 +50,8 @@ func TestRapidStalledWrapsReason(t *testing.T) {
 		if target.Error() != reason.Error() {
 			t.Fatalf("Error() = %q, want %q", target.Error(), reason.Error())
 		}
-		if IsStalled(errors.New("other")) {
-			t.Fatal("IsStalled matched an unrelated error")
+		if isStalled(errors.New("other")) {
+			t.Fatal("isStalled matched an unrelated error")
 		}
 	})
 }

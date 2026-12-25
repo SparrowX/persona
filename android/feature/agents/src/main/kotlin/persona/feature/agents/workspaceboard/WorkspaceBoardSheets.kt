@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -551,7 +552,7 @@ private fun WorkspaceActivityChangeCard(
 
         if (change.cardIds.isNotEmpty()) {
             Text(
-                text = stringResource(R.string.agents_workspace_board_activity_order_count, change.cardIds.size),
+                text = pluralStringResource(R.plurals.agents_workspace_board_activity_order_count, change.cardIds.size, change.cardIds.size),
                 style = type.caption,
                 color = palette.ink2,
             )

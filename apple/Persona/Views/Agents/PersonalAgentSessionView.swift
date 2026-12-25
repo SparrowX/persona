@@ -314,10 +314,15 @@ struct PersonalAgentAttachmentView: View {
     }
 
     private var chip: some View {
-        Label(label, systemImage: attachment.isImage ? Theme.Icon.photo : Theme.Icon.file)
-            .font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-            .padding(.horizontal, Theme.Space.s).padding(.vertical, Theme.Space.xxs)
-            .background(Capsule().fill(Theme.Fill.chip))
+        Label {
+            Text(label)
+        } icon: {
+            let kind = attachment.isImage ? FileGlyph.image : FileGlyph(label)
+            ThemedIcon(kind.symbol).foregroundStyle(kind.tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary)) // the words' own gray
+        }
+        .font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        .padding(.horizontal, Theme.Space.s).padding(.vertical, Theme.Space.xxs)
+        .background(Capsule().fill(Theme.Fill.chip))
     }
 }
 

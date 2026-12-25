@@ -35,7 +35,7 @@ const cursorTurnEnded = `{"type":"turn_ended","status":"success"}`
 // projects/<slug>/agent-transcripts/<uuid>/<uuid>.jsonl. It returns the transcript.
 func writeCursorPaneChat(t *testing.T, root, cwd, native, title string, created time.Time, lines ...string) string {
 	t.Helper()
-	chat := filepath.Join(cursor.ECursorWorkspaceDir(root, cwd), native)
+	chat := filepath.Join(cursor.WorkspaceDir(root, cwd), native)
 	if err := os.MkdirAll(chat, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -130,17 +130,17 @@ func TestCursorPaneReadsTheHookedConversation(t *testing.T) {
 	seen, linked := map[string]bool{}, map[string]string{}
 	n.decorateCursorPane(&s, id, a, seen, linked)
 	n.cursorPanes.SetLinked(linked)
-	if !seen[cursor.ECursorIDPrefix+cursorPaneConv] || s.Rev == 0 || s.LastText != "clean tree" || s.UpdatedAt.IsZero() {
+	if !seen[cursor.IDPrefix+cursorPaneConv] || s.Rev == 0 || s.LastText != "clean tree" || s.UpdatedAt.IsZero() {
 		t.Fatalf("row %+v seen %v", s, seen)
 	}
 	for _, r := range n.cursorOfflineRows(seen) {
-		if r.SessionID == cursor.ECursorIDPrefix+cursorPaneConv {
+		if r.SessionID == cursor.IDPrefix+cursorPaneConv {
 			t.Fatal("the pane's conversation is listed twice")
 		}
 	}
 	q, _ := historywire.Parse(time.Now().Add(-24*time.Hour).Format(time.RFC3339Nano), "", "", 0, time.Now())
 	for _, it := range n.cursorHistory(q, false, nil) {
-		if it.V.Session.SessionID == cursor.ECursorIDPrefix+cursorPaneConv {
+		if it.V.Session.SessionID == cursor.IDPrefix+cursorPaneConv {
 			t.Fatal("the pane's conversation is in the history twice")
 		}
 	}
@@ -164,145 +164,15 @@ func TestCursorPaneReadsTheHookedConversation(t *testing.T) {
 	}
 }
 
-// A report from before Persona started Cursor again in the pane is an earlier Cursor's.
-func TestCursorPaneIgnoresReportsFromBeforeTheLaunch(t *testing.T) {
-	n, home := testNode(t)
-	t.Setenv("PERSONA_CURSOR_HOME", "")
-	writeCursorPaneChat(t, filepath.Join(home, ".cursor"), cursorPaneCwd, cursorPaneConv, "Old", time.Now(), cursorLine("user", "x"))
-	cursorHook(t, n, cursorPane, "sessionStart", cursorPaneConv, nil)
-	n.noteCursorLaunch(cursorPane, cursorPaneCwd, time.Now().Add(time.Second))
-	id, a := cursorPaneAgent(proto.StatusIdle, "Something else")
-	if native, _, ok := n.cursorPaneLink(id, a); ok {
-		t.Fatalf("linked to the earlier Cursor's conversation %q", native)
-	}
-}
-
-// Without hooks, a pane Persona started is linked only when exactly one conversation was created in its working
-// directory after the start with the pane's title.
-func TestCursorPaneGuessMustBeUnique(t *testing.T) {
-	n, home := testNode(t)
-	t.Setenv("PERSONA_CURSOR_HOME", "")
-	root := filepath.Join(home, ".cursor")
-	launched := time.Now().Add(-time.Minute)
-	n.noteCursorLaunch(cursorPane, cursorPaneCwd, launched)
-	// One from before the start with the same title, one after with another title: neither fits.
-	writeCursorPaneChat(t, root, cursorPaneCwd, cursorPaneOther, "Go Superagent Review", launched.Add(-time.Hour), cursorLine("user", "old"))
-	id, a := cursorPaneAgent(proto.StatusIdle, "Go Superagent Review")
-	path := writeCursorPaneChat(t, root, cursorPaneCwd, cursorPaneConv, "Project Review Assistant", launched.Add(time.Second), cursorLine("user", "new"))
-	if native, _, ok := n.cursorPaneLink(id, a); ok {
-		t.Fatalf("guessed %q though no conversation fits", native)
-	}
-
-	// The pane's title now matches the new one: linked.
-	n.cursorPanes.ClearGuess(cursorPane)
-	_, a = cursorPaneAgent(proto.StatusIdle, "Project Review Assistant")
-	if native, got, ok := n.cursorPaneLink(id, a); !ok || native != cursorPaneConv || got != path {
-		t.Fatalf("guess = %q %q %v", native, got, ok)
-	}
-
-	// A second fitting conversation makes it ambiguous: none.
-	const third = "77777777-7777-4777-8777-777777777777"
-	writeCursorPaneChat(t, root, cursorPaneCwd, third, "Project Review Assistant", launched.Add(2*time.Second), cursorLine("user", "twin"))
-	n.cursorPanes.ClearGuess(cursorPane)
-	if native, _, ok := n.cursorPaneLink(id, a); ok {
-		t.Fatalf("guessed %q among two candidates", native)
-	}
-
-	// A Cursor the person started (no start recorded) is never guessed.
-	other := host.Agent{Agent: cursorAgent, PaneID: "w9:p1", Cwd: cursorPaneCwd, Title: "Project Review Assistant"}
-	if native, _, ok := n.cursorPaneLink(otherSession(other), other); ok {
-		t.Fatalf("guessed %q for a pane Persona did not start", native)
-	}
-}
-
-// The status follows the reported turn: working from the prompt to its end even when the screen reads idle, idle
-// after a stop or once the transcript ends the turn, and a blocked screen with no turn running is old words on it.
-func TestCursorPaneStatusFollowsTheTurn(t *testing.T) {
-	n, home := testNode(t)
-	t.Setenv("PERSONA_CURSOR_HOME", "")
-	path := writeCursorPaneChat(t, filepath.Join(home, ".cursor"), cursorPaneCwd, cursorPaneConv, "T", time.Now(),
-		cursorLine("user", "<user_query>\nq\n</user_query>"))
-	id, idle := cursorPaneAgent(proto.StatusIdle, "T")
-	_, blocked := cursorPaneAgent(proto.StatusBlocked, "T")
-	now := time.Now()
-
-	if got := n.cursorStatus(id, idle, now); got != proto.StatusIdle {
-		t.Fatalf("no hooks, an unlinked pane: %s", got)
-	}
-	cursorHook(t, n, cursorPane, "sessionStart", cursorPaneConv, nil)
-	if got := n.cursorStatus(id, blocked, time.Now()); got != proto.StatusIdle {
-		t.Fatalf("blocked with no turn running: %s", got)
-	}
-	cursorHook(t, n, cursorPane, "beforeSubmitPrompt", cursorPaneConv, nil)
-	if got := n.cursorStatus(id, idle, time.Now()); got != proto.StatusWorking {
-		t.Fatalf("a turn runs: %s", got)
-	}
-	if got := n.cursorStatus(id, blocked, time.Now()); got != proto.StatusBlocked {
-		t.Fatalf("an approval within the turn: %s", got)
-	}
-	// The transcript ends the turn (an aborted turn has no stop): idle.
-	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	_, _ = f.WriteString(cursorTurnEnded + "\n")
-	_ = f.Close()
-	later := time.Now().Add(time.Second)
-	_ = os.Chtimes(path, later, later)
-	if got := n.cursorStatus(id, idle, time.Now()); got != proto.StatusIdle {
-		t.Fatalf("after turn_ended: %s", got)
-	}
-	cursorHook(t, n, cursorPane, "beforeSubmitPrompt", cursorPaneConv, nil)
-	cursorHook(t, n, cursorPane, "stop", cursorPaneConv, &cursorHookExtra{Status: "completed"})
-	if got := n.cursorStatus(id, idle, time.Now()); got != proto.StatusIdle {
-		t.Fatalf("after stop: %s", got)
-	}
-}
-
-// Without hooks, a linked transcript written a moment ago that has not ended its turn reads as working.
-func TestCursorPaneStatusFromTheTranscriptAlone(t *testing.T) {
-	n, home := testNode(t)
-	t.Setenv("PERSONA_CURSOR_HOME", "")
-	n.noteCursorLaunch(cursorPane, cursorPaneCwd, time.Now().Add(-time.Minute))
-	path := writeCursorPaneChat(t, filepath.Join(home, ".cursor"), cursorPaneCwd, cursorPaneConv, "T", time.Now(),
-		cursorLine("user", "<user_query>\nq\n</user_query>"))
-	id, idle := cursorPaneAgent(proto.StatusIdle, "T")
-	if got := n.cursorStatus(id, idle, time.Now()); got != proto.StatusWorking {
-		t.Fatalf("fresh unfinished transcript: %s", got)
-	}
-	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	_, _ = f.WriteString(cursorTurnEnded + "\n")
-	_ = f.Close()
-	if got := n.cursorStatus(id, idle, time.Now()); got != proto.StatusIdle {
-		t.Fatalf("ended transcript: %s", got)
-	}
-}
-
-// Reports with a transcript outside Cursor's directory keep the link but not the path.
-func TestCursorHookKindRejectsForeignPaths(t *testing.T) {
+// cursorHookKind rejects hook socket requests that lack a valid conversation id or a pane.
+func TestCursorHookKindRequiresValidInputAndPane(t *testing.T) {
 	n, _ := testNode(t)
 	t.Setenv("PERSONA_CURSOR_HOME", "")
-	cursorHook(t, n, cursorPane, "beforeShellExecution", cursorPaneConv, &cursorHookExtra{TranscriptPath: new("/etc/" + cursorPaneConv + ".jsonl"), Command: "git status"})
-	r, ok := n.cursorPanes.Report(cursorPane)
-	if !ok || r.Path() != "" || r.Command() != "git status" {
-		t.Fatalf("report = %+v", r)
-	}
-	if got := n.cursorPaneCommand(cursorPane, time.Now()); got != "git status" {
-		t.Fatalf("command = %q", got)
-	}
 	if res := n.cursorHookKind(sockRequest{Kind: nodeclient.CursorHookKind, Input: json.RawMessage(`{"event":"stop","conversation":"x"}`), Pane: cursorPane}); res["ok"] != false {
 		t.Fatal("accepted a report without a conversation id")
 	}
 	if res := n.cursorHookKind(sockRequest{Kind: nodeclient.CursorHookKind, Input: json.RawMessage(`{"event":"stop","conversation":"` + cursorPaneConv + `"}`)}); res["ok"] != false {
 		t.Fatal("accepted a report without a pane")
-	}
-}
-
-// Recent stored rows read as idle, older ones offline.
-func TestCursorRowIdleWhenRecent(t *testing.T) {
-	now := time.Now()
-	if r := cursor.ECursorRowAt(cursor.ECursorChat{ID: cursor.ECursorIDPrefix + cursorPaneConv, Modified: now.Add(-71 * time.Hour)}, now); r.Status != proto.StatusIdle {
-		t.Fatalf("71 hours: %s", r.Status)
-	}
-	if r := cursor.ECursorRowAt(cursor.ECursorChat{ID: cursor.ECursorIDPrefix + cursorPaneConv, Modified: now.Add(-73 * time.Hour)}, now); r.Status != proto.StatusOffline {
-		t.Fatalf("73 hours: %s", r.Status)
 	}
 }
 
@@ -328,7 +198,7 @@ func TestCursorPaneSingleIDFromHookAndAlias(t *testing.T) {
 	// Hook names the conversation: the pane upgrades to cursor-cli-<uuid>, aliases cursor-w5-p1, and migrates state.
 	cursorHook(t, n, cursorPane, "sessionStart", cursorPaneConv, nil)
 	n.setAgents([]host.Agent{a})
-	want := cursor.ECursorIDPrefix + cursorPaneConv
+	want := cursor.IDPrefix + cursorPaneConv
 	if _, ok := n.agent(want); !ok {
 		t.Fatalf("linked pane not listed under canonical id %q", want)
 	}
@@ -367,7 +237,7 @@ func TestCursorPaneSingleIDFromHookAndAlias(t *testing.T) {
 		cursorLine("user", "<user_query>\nnext\n</user_query>"), cursorTurnEnded)
 	cursorHook(t, n, cursorPane, "sessionStart", cursorPaneOther, nil)
 	n.setAgents([]host.Agent{a})
-	nextID := cursor.ECursorIDPrefix + cursorPaneOther
+	nextID := cursor.IDPrefix + cursorPaneOther
 	if _, ok := n.agent(nextID); !ok {
 		t.Fatalf("pane did not move to %q after /new", nextID)
 	}
@@ -391,27 +261,23 @@ func TestCursorPaneSingleIDFromOpenFiles(t *testing.T) {
 	writeCursorPaneChat(t, root, cursorPaneCwd, cursorPaneConv, "Manual Chat", time.Now(),
 		cursorLine("user", "<user_query>\nhi\n</user_query>"), cursorTurnEnded)
 
-	storeDB := filepath.Join(cursor.ECursorWorkspaceDir(root, cursorPaneCwd), cursorPaneConv, "store.db")
-	// The open-files probe runs in the node pane wire, which reads the node
-	// cursorOpenFiles alias (a value copy), so override that node var directly.
-	origOpenFiles := cursor.ECursorOpenFiles
-	t.Cleanup(func() { cursor.ECursorOpenFiles = origOpenFiles })
-	cursor.ECursorOpenFiles = func(_ context.Context, pid int) ([]string, bool) {
+	storeDB := filepath.Join(cursor.WorkspaceDir(root, cursorPaneCwd), cursorPaneConv, "store.db")
+	t.Cleanup(cursor.SetOpenFilesForTest(func(_ context.Context, pid int) ([]string, bool) {
 		switch pid {
 		case 4242:
 			return []string{"/dev/pts/1", storeDB + " (deleted)"}, true
 		case 4243:
-			otherDB := filepath.Join(cursor.ECursorWorkspaceDir(root, cursorPaneCwd), cursorPaneOther, "store.db")
+			otherDB := filepath.Join(cursor.WorkspaceDir(root, cursorPaneCwd), cursorPaneOther, "store.db")
 			return []string{storeDB, otherDB}, true // ambiguous: two conversations
 		default:
 			return nil, false
 		}
-	}
+	}))
 
 	_, a := cursorPaneAgent(proto.StatusIdle, "cursor-agent")
 	a.ForegroundPID = 4242
 	n.setAgents([]host.Agent{a})
-	want := cursor.ECursorIDPrefix + cursorPaneConv
+	want := cursor.IDPrefix + cursorPaneConv
 	if _, ok := n.agent(want); !ok {
 		t.Fatalf("process open-file probe did not list pane as %q", want)
 	}
@@ -432,7 +298,7 @@ func TestCursorPaneSingleIDRestoresFromPersistedBinding(t *testing.T) {
 	writeCursorPaneChat(t, filepath.Join(home, ".cursor"), cursorPaneCwd, cursorPaneConv, "Restored", time.Now().Add(-time.Minute),
 		cursorLine("user", "<user_query>\nhi\n</user_query>"), cursorTurnEnded)
 
-	want := cursor.ECursorIDPrefix + cursorPaneConv
+	want := cursor.IDPrefix + cursorPaneConv
 	n.bindPane(cursorPane, want)
 
 	fallback, a := cursorPaneAgent(proto.StatusIdle, "Restored")
@@ -470,7 +336,7 @@ func TestCursorPaneManualHookPersistsAcrossRestart(t *testing.T) {
 	cursorHook(t, n1, cursorPane, "sessionStart", cursorPaneConv, nil)
 	n1.setAgents([]host.Agent{a})
 
-	want := cursor.ECursorIDPrefix + cursorPaneConv
+	want := cursor.IDPrefix + cursorPaneConv
 	if st, ok := saved[want]; !ok || st.Pane != cursorPane || st.Launcher != "" {
 		t.Fatalf("manual hook link did not persist pane-only state for %q: %+v %v", want, st, ok)
 	}
@@ -544,7 +410,7 @@ func TestCursorPaneFallbackAliasRoutesRPCs(t *testing.T) {
 		SessionID       string `json:"session_id"`
 		NativeSessionID string `json:"native_session_id"`
 	}
-	if err := json.Unmarshal(infoRaw, &infoRes); err != nil || infoRes.SessionID != cursor.ECursorIDPrefix+cursorPaneConv || infoRes.NativeSessionID != cursorPaneConv {
+	if err := json.Unmarshal(infoRaw, &infoRes); err != nil || infoRes.SessionID != cursor.IDPrefix+cursorPaneConv || infoRes.NativeSessionID != cursorPaneConv {
 		t.Fatalf("session.info via fallback = %s (%v)", infoRaw, err)
 	}
 
@@ -588,7 +454,7 @@ func TestCursorPanePersonaStartSurvivesRestartLink(t *testing.T) {
 	cursorHook(t, n2, cursorPane, "sessionStart", cursorPaneConv, nil)
 	n2.setAgents([]host.Agent{a})
 
-	want := cursor.ECursorIDPrefix + cursorPaneConv
+	want := cursor.IDPrefix + cursorPaneConv
 	if _, ok := n2.agent(want); !ok {
 		t.Fatalf("pane not listed as %q after restart", want)
 	}
@@ -616,13 +482,13 @@ func TestCursorHistoryOffKeepsLinkedPaneWatch(t *testing.T) {
 	cursorHook(t, n, cursorPane, "sessionStart", cursorPaneConv, nil)
 	n.setAgents([]host.Agent{a})
 
-	paneID := cursor.ECursorIDPrefix + cursorPaneConv
-	storedID := cursor.ECursorIDPrefix + cursorPaneOther
+	paneID := cursor.IDPrefix + cursorPaneConv
+	storedID := cursor.IDPrefix + cursorPaneOther
 	if _, ok := n.agent(paneID); !ok {
 		t.Fatalf("linked pane not registered under %q", paneID)
 	}
 
-	t.Cleanup(setCursorWatchEveryForTest(20 * time.Millisecond))
+	t.Cleanup(cursor.SetWatchEveryForTest(20 * time.Millisecond))
 
 	if err := hub.nodePeer.Call(t.Context(), "session.watch", map[string]any{"session_id": paneID}, nil); err != nil {
 		t.Fatalf("watch pane: %v", err)
@@ -696,7 +562,7 @@ func TestCursorWorkAgentResume(t *testing.T) {
 	if got := workAgentResume(cursorAgent, base, "cursor-w5-p1"); got != base {
 		t.Fatalf("placeholder id: got %q, want %q", got, base)
 	}
-	if got := workAgentResume(cursorAgent, base, cursor.ECursorIDPrefix+cursorPaneConv); got != base+" --resume "+cursorPaneConv {
+	if got := workAgentResume(cursorAgent, base, cursor.IDPrefix+cursorPaneConv); got != base+" --resume "+cursorPaneConv {
 		t.Fatalf("canonical id: got %q, want %q", got, base+" --resume "+cursorPaneConv)
 	}
 	if got := workAgentResume(cursorAgent, base, strings.ToUpper(cursorPaneConv)); got != base+" --resume "+cursorPaneConv {
@@ -780,7 +646,7 @@ func TestCursorHoldResumeUpdatesOnLinkAndSwitch(t *testing.T) {
 	// Hook links the pane to cursor-cli-<cursorPaneConv>: n.launches updates and herdr gets --resume <uuid>.
 	cursorHook(t, n, pane, "sessionStart", cursorPaneConv, nil)
 	n.setAgents([]host.Agent{a})
-	linkedID := cursor.ECursorIDPrefix + cursorPaneConv
+	linkedID := cursor.IDPrefix + cursorPaneConv
 	waitFor(t, "linked cursor resume report", func() bool {
 		return len(f.trace("pane.report_agent_session")) >= 2
 	})
@@ -801,7 +667,7 @@ func TestCursorHoldResumeUpdatesOnLinkAndSwitch(t *testing.T) {
 	// Switching conversation (/new) updates n.launches and reports --resume <cursorPaneOther>.
 	cursorHook(t, n, pane, "sessionStart", cursorPaneOther, nil)
 	n.setAgents([]host.Agent{a})
-	switchedID := cursor.ECursorIDPrefix + cursorPaneOther
+	switchedID := cursor.IDPrefix + cursorPaneOther
 	waitFor(t, "switched cursor resume report", func() bool {
 		return len(f.trace("pane.report_agent_session")) >= 3
 	})
@@ -838,8 +704,8 @@ func TestCursorBackfillResumeAfterRestart(t *testing.T) {
 		personaPane = "w1:p21"
 		manualPane  = "w1:p22"
 	)
-	personaID := cursor.ECursorIDPrefix + cursorPaneConv
-	manualID := cursor.ECursorIDPrefix + cursorPaneOther
+	personaID := cursor.IDPrefix + cursorPaneConv
+	manualID := cursor.IDPrefix + cursorPaneOther
 
 	n.state.put(personaID, sessionState{
 		Pane:      personaPane,

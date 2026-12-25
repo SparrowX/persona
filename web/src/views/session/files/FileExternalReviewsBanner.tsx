@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { t } from "../../../i18n";
+import { formatDate, t } from "../../../i18n";
 import { navigate } from "../../../lib/router";
 import {
   getReviewShare,
@@ -13,7 +13,7 @@ import { Icon } from "../../../ui/icons";
 
 function formatCommentTime(iso: string): string {
   const d = new Date(iso);
-  return Number.isFinite(d.getTime()) ? d.toLocaleString() : iso;
+  return Number.isFinite(d.getTime()) ? formatDate(d, { dateStyle: "medium", timeStyle: "medium" }) : iso;
 }
 
 export function FileExternalReviewsBanner({

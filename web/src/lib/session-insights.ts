@@ -110,10 +110,14 @@ export interface SessionInsightsOptions {
   ttftMs?: number | null;
 }
 
+export type CompactDisabledReason = "compacting" | "busy" | "routed" | "blocked";
+
 export interface CompactSupport {
   supported: boolean;
   mode: "assistant" | "agent" | null;
   running: boolean;
+  disabled: boolean;
+  disabledReason: CompactDisabledReason | null;
 }
 
 export interface StepTokenUsage {
@@ -226,6 +230,58 @@ export function normalizeContextBreakdown(
   };
 }
 
+// Accept increases only: a subagent can report again after a resume. Both Session
+// insights and the live status line must use the same per-field maxima.
+function tokenReader(add: (model: string, fast: boolean, input: number, output: number, read: number, write: number) => void) {
+  const reports = new Map<string, { input: number; output: number; read: number; write: number }>();
+  return (u: TokenUsage, fallbackModel = "") => {
+    const input = positive(u.in), output = positive(u.out);
+    const read = positive(u.cache_read), write = positive(u.cache_write);
+    if (input + output + read + write === 0) return;
+    const model = u.model ? bareModel(u.model) : u.id ? "" : fallbackModel;
+    const fast = Boolean(u.fast);
+    if (u.id) {
+      const key = `${u.id}\n${model}\n${fast ? 1 : 0}`;
+      const prev = reports.get(key);
+      if (prev) {
+        add(model, fast, Math.max(0, input - prev.input), Math.max(0, output - prev.output),
+          Math.max(0, read - prev.read), Math.max(0, write - prev.write));
+        prev.input = Math.max(prev.input, input);
+        prev.output = Math.max(prev.output, output);
+        prev.read = Math.max(prev.read, read);
+        prev.write = Math.max(prev.write, write);
+        return;
+      }
+      reports.set(key, { input, output, read, write });
+    }
+    add(model, fast, input, output, read, write);
+  };
+}
+
+/** Same accounting as the popover without building or sorting a model breakdown. */
+export function cacheHitCounter() {
+  let input = 0, read = 0, write = 0;
+  const add = tokenReader((_model, _fast, inp, _output, r, w) => {
+    input += inp;
+    read += r;
+    write += w;
+  });
+  return {
+    add,
+    rate: () => formatHitRate(hitRateOf(input, read, write).cacheHitRate),
+    get read() { return read; },
+    get prompt() { return input + read + write; },
+  };
+}
+
+type CacheCount = ReturnType<typeof cacheHitCounter>;
+
+// As in reply details, a prompt with zero reads is a miss. The protocol omits zero counts.
+export function turnHitRate(direct: CacheCount, agents?: CacheCount): string | null {
+  const prompt = direct.prompt + (agents?.prompt ?? 0);
+  return formatHitRate(prompt ? (direct.read + (agents?.read ?? 0)) / prompt : null);
+}
+
 /**
  * Aggregates cumulative token and cache usage across all loaded items of a session.
  * Deduplicates subagent reports (entries with a non-empty `id`) by `(id, model, fast)` using the max per field,
@@ -234,51 +290,21 @@ export function normalizeContextBreakdown(
 export function aggregateSessionTokens(items: readonly Item[]): SessionTokenSummary | null {
   if (!items.length) return null;
 
-  const reports = new Map<string, { model: string; fast: boolean; input: number; output: number; cacheRead: number; cacheWrite: number }>();
   const models = new Map<string, RawBucket>();
   let nextOrder = 0;
 
-  const ensureModel = (model: string, fast: boolean): RawBucket => {
+  const ingest = tokenReader((model, fast, input, output, read, write) => {
     const key = `${model}\n${fast ? 1 : 0}`;
     let bucket = models.get(key);
     if (!bucket) {
       bucket = { model, fast, order: nextOrder++, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
       models.set(key, bucket);
     }
-    return bucket;
-  };
-
-  const ingest = (u: TokenUsage, fallbackModel: string) => {
-    const inp = positive(u.in);
-    const out = positive(u.out);
-    const read = positive(u.cache_read);
-    const write = positive(u.cache_write);
-    if (inp + out + read + write === 0) return;
-
-    const model = u.model ? bareModel(u.model) : u.id ? "" : fallbackModel;
-    const fast = Boolean(u.fast);
-    ensureModel(model, fast);
-
-    if (u.id) {
-      const reportKey = `${u.id}\n${model}\n${fast ? 1 : 0}`;
-      const prev = reports.get(reportKey);
-      if (prev) {
-        prev.input = Math.max(prev.input, inp);
-        prev.output = Math.max(prev.output, out);
-        prev.cacheRead = Math.max(prev.cacheRead, read);
-        prev.cacheWrite = Math.max(prev.cacheWrite, write);
-      } else {
-        reports.set(reportKey, { model, fast, input: inp, output: out, cacheRead: read, cacheWrite: write });
-      }
-      return;
-    }
-
-    const bucket = ensureModel(model, fast);
-    bucket.input += inp;
-    bucket.output += out;
+    bucket.input += input;
+    bucket.output += output;
     bucket.cacheRead += read;
     bucket.cacheWrite += write;
-  };
+  });
 
   for (const item of items) {
     const fallbackModel = item.model ? bareModel(item.model) : "";
@@ -288,14 +314,6 @@ export function aggregateSessionTokens(items: readonly Item[]): SessionTokenSumm
     if (item.fold?.usage?.length) {
       for (const u of item.fold.usage) ingest(u, fallbackModel);
     }
-  }
-
-  for (const r of reports.values()) {
-    const bucket = ensureModel(r.model, r.fast);
-    bucket.input += r.input;
-    bucket.output += r.output;
-    bucket.cacheRead += r.cacheRead;
-    bucket.cacheWrite += r.cacheWrite;
   }
 
   const modelRows: (SessionModelUsage & { order: number })[] = [];
@@ -551,22 +569,104 @@ export function summarizeStepTelemetry(
   return { tokens, durationMs: validDuration, ttftMs };
 }
 
+export type DominantContextConsumer<K extends string = ContextBreakdownKey> =
+  | { kind: "category"; key: K; tokens: number; usedShare: number }
+  | { kind: "unattributed"; tokens: number; usedShare: number };
+
 /**
- * Determines whether one-click context compaction is supported for the session.
- * - Blocked (setup gate / offline / read-only composer) or routed (active task route): never offered.
+ * Computes the positive unaccounted context gap (`min(currentTokens, totalTokens) - occupiedTokens`)
+ * shown as a neutral gray segment in the stacked breakdown bar.
+ * Safely returns 0 when window capacity or current tokens are absent, or when occupiedTokens >= currentTokens.
+ */
+export function unattributedContextTokens(
+  breakdown: Pick<SessionContextBreakdown, "totalTokens" | "occupiedTokens"> | null | undefined,
+  currentTokens?: number | null,
+): number {
+  if (!breakdown || breakdown.totalTokens <= 0) return 0;
+  if (typeof currentTokens !== "number" || !Number.isFinite(currentTokens) || currentTokens <= 0) return 0;
+  const reportedUsed = Math.min(Math.round(currentTokens), breakdown.totalTokens);
+  return Math.max(0, reportedUsed - breakdown.occupiedTokens);
+}
+
+/**
+ * Picks the largest context consumer across attributed categories and any positive unattributed gap.
+ * Returns null for partial breakdowns or when no positive usage exists. When the unattributed gap is
+ * at least as large as the largest attributed category, returns `"unattributed"` so callers do not
+ * present conversation-history-specific advice over a larger unattributed portion.
+ */
+export function dominantContextConsumer<K extends string>(
+  breakdown: {
+    partial?: boolean;
+    occupiedTokens: number;
+    topConsumer: { key: K; tokens: number; usedShare: number } | null;
+  } | null | undefined,
+  unattributedTokens: number,
+): DominantContextConsumer<K> | null {
+  if (!breakdown || breakdown.partial) return null;
+  const gap = typeof unattributedTokens === "number" && Number.isFinite(unattributedTokens) && unattributedTokens > 0
+    ? Math.round(unattributedTokens)
+    : 0;
+  const attributedTop = breakdown.topConsumer && breakdown.topConsumer.tokens > 0 ? breakdown.topConsumer : null;
+  const totalUsed = Math.max(0, breakdown.occupiedTokens) + gap;
+  if (totalUsed <= 0) return null;
+  if (gap > 0 && (!attributedTop || gap >= attributedTop.tokens)) {
+    return { kind: "unattributed", tokens: gap, usedShare: (gap / totalUsed) * 100 };
+  }
+  if (!attributedTop) return null;
+  return {
+    kind: "category",
+    key: attributedTop.key,
+    tokens: attributedTop.tokens,
+    usedShare: gap > 0 ? (attributedTop.tokens / totalUsed) * 100 : attributedTop.usedShare,
+  };
+}
+
+const isSessionTurnRunning = (session: Session): boolean =>
+  session.state === "working" || session.status === "working" || Boolean(session.starting);
+
+/**
+ * Determines whether context compaction is supported for the session and whether it is temporarily disabled.
  * - Assistant chats: requires hub `assistant_compact` feature (uses POST …/compact).
  * - Agent chats: requires a terminal-command agent (`!source_kind`), send capability, and a send callback.
+ * - When supported, active compaction, task routing, running/in-flight turns (from hub state or caller busy state),
+ *   or composer/setup blocks keep the entry present in a disabled state with an explicit reason instead of hiding it.
  */
 export function compactActionSupport(
   session: Session | undefined,
-  opts: { assistant?: boolean; hubSupportsAssistantCompact?: boolean; hasSendCompact?: boolean; blocked?: boolean; routed?: boolean },
+  opts: {
+    assistant?: boolean;
+    hubSupportsAssistantCompact?: boolean;
+    hasSendCompact?: boolean;
+    busy?: boolean;
+    blocked?: boolean;
+    routed?: boolean;
+  },
 ): CompactSupport {
-  if (!session || opts.blocked || opts.routed) return { supported: false, mode: null, running: false };
-  const isAssistant = Boolean(opts.assistant || session.assistant);
-  if (isAssistant) {
-    const supported = Boolean(opts.hubSupportsAssistantCompact);
-    return { supported, mode: supported ? "assistant" : null, running: session.compaction?.state === "running" };
+  if (!session || session.unlisted || session.deleted || session.archived) {
+    return { supported: false, mode: null, running: false, disabled: false, disabledReason: null };
   }
-  const supported = Boolean(!session.source_kind && sessionCan(session, "send") && opts.hasSendCompact);
-  return { supported, mode: supported ? "agent" : null, running: false };
+  const isAssistant = Boolean(opts.assistant || session.assistant);
+  const supported = isAssistant
+    ? Boolean(opts.hubSupportsAssistantCompact && sessionCan(session, "send"))
+    : Boolean(!session.source_kind && sessionCan(session, "send") && opts.hasSendCompact);
+  if (!supported) {
+    return { supported: false, mode: null, running: false, disabled: false, disabledReason: null };
+  }
+  const running = session.compaction?.state === "running";
+  const disabledReason: CompactDisabledReason | null = running
+    ? "compacting"
+    : opts.routed
+      ? "routed"
+      : opts.busy || isSessionTurnRunning(session)
+        ? "busy"
+        : opts.blocked
+          ? "blocked"
+          : null;
+  return {
+    supported: true,
+    mode: isAssistant ? "assistant" : "agent",
+    running,
+    disabled: disabledReason !== null,
+    disabledReason,
+  };
 }

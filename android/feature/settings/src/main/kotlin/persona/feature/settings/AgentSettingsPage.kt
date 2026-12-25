@@ -40,6 +40,9 @@ internal fun AgentSettingsPage(
         if (displaySettings != null) item("herdr-tab-name") {
             AgentHerdrTabNameSetting(displaySettings)
         }
+        if (displaySettings != null) item("hide-dispatched-agents") {
+            AgentHideDispatchedAgentsSetting(displaySettings)
+        }
         if (displaySettings != null) item("hide-agent-introduced-unread") {
             AgentQuietIntroducedUnreadSetting(displaySettings)
         }

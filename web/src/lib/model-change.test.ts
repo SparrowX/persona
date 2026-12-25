@@ -269,3 +269,64 @@ describe("Antigravity folded variant effort resolution", () => {
     })).toBe(OPUS);
   });
 });
+
+describe("reply attribution across a zero-turn segment switch (#41644)", () => {
+  const AGY = "gemini-4-neon-medium";
+  const CODEX = "gpt-6.3-astra";
+  const retiredAnswer = (seq: number, model = AGY): Item => ({ ...said(seq, model), retired_segment: true });
+  const switchNotice = (seq: number, model: string): Item =>
+    ({ id: `n${seq}#0`, seq, role: "system", kind: "notice", text: `Set model to ${model}`, model_switch: model });
+
+  const replyModels = (items: Item[], asked?: string) =>
+    chatLines(items, { asked }).flatMap((l) => (l.kind === "segment" && l.seg.replyModel ? [l.seg.replyModel] : []));
+
+  it("does not attach the new segment's asked model to retired replies when the active segment has no turn yet", () => {
+    const items = [user(1, "q1"), retiredAnswer(2), user(3, "q2"), retiredAnswer(4), user(5, "q3"), retiredAnswer(6)];
+    expect(replyModels(items, CODEX)).toEqual([
+      { answered: AGY },
+      { answered: AGY },
+      { answered: AGY },
+    ]);
+  });
+
+  it("keeps every retired era quiet even when the trailing replies used different models", () => {
+    const items = [user(1, "q1"), retiredAnswer(2, OPUS), user(3, "q2"), retiredAnswer(4, SONNET)];
+    expect(replyModels(items, CODEX)).toEqual([
+      { answered: OPUS },
+      { answered: SONNET },
+    ]);
+  });
+
+  it("preserves an explicit turn_model on retired replies without comparing it to the new pick", () => {
+    const items = [user(1, "q1"), { ...retiredAnswer(2), turn_model: AGY }];
+    expect(replyModels(items, CODEX)).toEqual([{ answered: AGY, picked: AGY }]);
+  });
+
+  it("still warns when the active segment's own reply mismatches the asked model", () => {
+    const items = [user(1, "q1"), said(2, AGY)];
+    expect(replyModels(items, CODEX)).toEqual([{ answered: AGY, picked: CODEX, off: true }]);
+  });
+
+  it("keeps retired history quiet and warns only on the active segment's reply after the switch", () => {
+    const items = [
+      user(1, "old q1"), retiredAnswer(2),
+      user(3, "old q2"), retiredAnswer(4),
+      user(5, "new q"), said(6, AGY),
+    ];
+    expect(replyModels(items, CODEX)).toEqual([
+      { answered: AGY },
+      { answered: AGY },
+      { answered: AGY, picked: CODEX, off: true },
+    ]);
+  });
+
+  it("does not stamp history while a model switch notice is pending with no new reply", () => {
+    const items = [user(1, "q1"), said(2, AGY), switchNotice(3, CODEX)];
+    expect(replyModels(items, CODEX)).toEqual([{ answered: AGY }]);
+  });
+
+  it("leaves retired replies unattributed when no live asked model is known", () => {
+    const items = [user(1, "q1"), retiredAnswer(2), user(3, "q2"), retiredAnswer(4)];
+    expect(replyModels(items)).toEqual([{ answered: AGY }, { answered: AGY }]);
+  });
+});

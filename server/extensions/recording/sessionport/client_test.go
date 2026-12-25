@@ -378,3 +378,62 @@ func TestClientPolicySnapshot(t *testing.T) {
 		t.Fatalf("request body must not wrap DomainRef: %v", body)
 	}
 }
+
+func TestOptionalBoolJSON(t *testing.T) {
+	var unset PolicySnapshot
+	if err := json.Unmarshal([]byte(`{}`), &unset); err != nil {
+		t.Fatalf("unmarshal omitted: %v", err)
+	}
+	if unset.PrivateAskEnabled.Set() || unset.PrivateAskEnabled.Bool() || !unset.PrivateAskEnabled.IsZero() {
+		t.Fatalf("omitted PrivateAskEnabled = %+v, want unset", unset.PrivateAskEnabled)
+	}
+	rawUnset, err := json.Marshal(unset)
+	if err != nil {
+		t.Fatalf("marshal unset: %v", err)
+	}
+	if bytes.Contains(rawUnset, []byte("private_ask_enabled")) {
+		t.Fatalf("unset PrivateAskEnabled should omitzero, got %s", rawUnset)
+	}
+
+	var explicitFalse PolicySnapshot
+	if err := json.Unmarshal([]byte(`{"private_ask_enabled":false}`), &explicitFalse); err != nil {
+		t.Fatalf("unmarshal false: %v", err)
+	}
+	if !explicitFalse.PrivateAskEnabled.Set() || explicitFalse.PrivateAskEnabled.Bool() || explicitFalse.PrivateAskEnabled.IsZero() {
+		t.Fatalf("false PrivateAskEnabled = %+v, want set=true val=false", explicitFalse.PrivateAskEnabled)
+	}
+	rawFalse, err := json.Marshal(explicitFalse)
+	if err != nil {
+		t.Fatalf("marshal false: %v", err)
+	}
+	if !bytes.Contains(rawFalse, []byte(`"private_ask_enabled":false`)) {
+		t.Fatalf("explicit false must serialize, got %s", rawFalse)
+	}
+
+	var explicitTrue PolicySnapshot
+	if err := json.Unmarshal([]byte(`{"private_ask_enabled":true}`), &explicitTrue); err != nil {
+		t.Fatalf("unmarshal true: %v", err)
+	}
+	if !explicitTrue.PrivateAskEnabled.Set() || !explicitTrue.PrivateAskEnabled.Bool() {
+		t.Fatalf("true PrivateAskEnabled = %+v, want set=true val=true", explicitTrue.PrivateAskEnabled)
+	}
+	rawTrue, err := json.Marshal(explicitTrue)
+	if err != nil {
+		t.Fatalf("marshal true: %v", err)
+	}
+	if !bytes.Contains(rawTrue, []byte(`"private_ask_enabled":true`)) {
+		t.Fatalf("explicit true must serialize, got %s", rawTrue)
+	}
+
+	if err := json.Unmarshal([]byte(`{"private_ask_enabled":null}`), &explicitTrue); err != nil {
+		t.Fatalf("unmarshal null: %v", err)
+	}
+	if explicitTrue.PrivateAskEnabled.Set() || explicitTrue.PrivateAskEnabled.Bool() {
+		t.Fatalf("null PrivateAskEnabled = %+v, want reset to unset", explicitTrue.PrivateAskEnabled)
+	}
+
+	var invalid PolicySnapshot
+	if err := json.Unmarshal([]byte(`{"private_ask_enabled":"yes"}`), &invalid); err == nil {
+		t.Fatal("expected error for non-boolean private_ask_enabled")
+	}
+}

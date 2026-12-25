@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 
+SANDBOX_INIT = 'persona-sandbox-init'
 PLATFORMS = {'linux-amd64', 'darwin-arm64'}
 _BUILDINFO_MAGIC = b'\xff Go buildinf:'
 _BUILDINFO_START = bytes.fromhex('3077af0c9274080241e1c107e6d618e6')
@@ -22,6 +23,8 @@ def node_files(manifest):
     for program, files in manifest.get('nodes', {}).items():
         for platform, artifact in files.items():
             yield program, platform, artifact
+    for platform, artifact in manifest.get('helpers', {}).get(SANDBOX_INIT, {}).items():
+        yield SANDBOX_INIT, platform, artifact
 
 
 def validate_node_manifest(manifest):
@@ -37,6 +40,11 @@ def validate_node_manifest(manifest):
     files = manifest.get('files')
     if not isinstance(files, dict) or set(files) != PLATFORMS or manifest.get('programs'):
         raise ValueError('Unexpected node platform or program')
+    if 'helpers' in manifest:
+        helpers = manifest['helpers']
+        if (not isinstance(helpers, dict) or set(helpers) != {SANDBOX_INIT}
+                or not isinstance(helpers[SANDBOX_INIT], dict) or set(helpers[SANDBOX_INIT]) != {'linux-amd64'}):
+            raise ValueError('Unexpected sandbox helper or platform')
     if 'nodes' in manifest:
         nodes = manifest['nodes']
         if (not isinstance(nodes, dict) or set(nodes) != {'persona-node'}
@@ -231,7 +239,11 @@ def prepare_nodes(root, staged, manifest):
                     raise ValueError('Extracted node binary checksum mismatch')
                 binary.chmod(0o755)
                 verify_binary(binary, platform, manifest, program)
-                if platform == 'linux-amd64':
+                if program == SANDBOX_INIT:
+                    version = subprocess.check_output([str(binary), 'version'], timeout=20).decode().strip()
+                    if version != f"{SANDBOX_INIT} {manifest['version']}":
+                        raise ValueError('Sandbox helper version differs from its manifest')
+                elif platform == 'linux-amd64':
                     checked = json.loads(subprocess.check_output([str(binary), 'node-update-check'], timeout=20))
                     expected = dict(version=manifest['version'], os='linux', arch='amd64', program=program)
                     # The identity must match exactly; capabilities the node announces beside it
@@ -279,6 +291,12 @@ def activate_nodes(root, destination, manifest, health):
         raise ValueError('Prepared node manifest changed')
     verify_installed_nodes(destination, manifest)
     pointer = root / 'bin/nodes'
+    if SANDBOX_INIT in manifest.get('helpers', {}):
+        # Follow the same atomic package switch. Preserve a separately installed
+        # sibling, and let old releases without a helper use the server fallback.
+        sibling = pointer.parent / SANDBOX_INIT
+        if not sibling.exists() and not sibling.is_symlink():
+            sibling.symlink_to(f'nodes/{SANDBOX_INIT}-linux-amd64')
     next_pointer = root / 'bin/.nodes-next'
     next_pointer.unlink(missing_ok=True)
     next_pointer.symlink_to(destination, target_is_directory=True)

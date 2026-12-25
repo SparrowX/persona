@@ -395,12 +395,27 @@ test('Wave43D Area 3: Blocked claude_bg archive/delete (#26069), optimistic arch
     pending_interactions: 0,
     capabilities: { terminal: false, approve: false }
   };
+  const unanswerableCli = {
+    source_kind: 'claude_cli',
+    status: 'blocked',
+    pending_interactions: 0,
+    capabilities: { read: true, terminal: false, approve: false, close: true }
+  };
   assert.equal(archiveMod.isUnanswerableClaudeBg(unanswerable), true);
   assert.equal(archiveMod.isSessionArchiveBusy(unanswerable), false);
   assert.equal(archiveMod.canArchiveSessionRecord(unanswerable), true);
   assert.equal(archiveMod.canDeleteSessionRecord(unanswerable), true);
   // closeBusy stays strict for blocked/needs_you (#26069)
   assert.equal(archiveMod.isSessionCloseBusy(unanswerable), true);
+
+  // Blocked unanswerable external claude_cli (#40517)
+  assert.equal(archiveMod.isUnanswerableClaudeBg(unanswerableCli), true);
+  assert.equal(archiveMod.isSessionArchiveBusy(unanswerableCli), false);
+  assert.equal(archiveMod.canArchiveSessionRecord(unanswerableCli), true);
+  assert.equal(archiveMod.canDeleteSessionRecord(unanswerableCli), true);
+  assert.equal(archiveMod.isSessionCloseBusy(unanswerableCli), true);
+  assert.equal(archiveMod.canArchiveSessionRecord({ ...unanswerableCli, capabilities: { read: true, approve: true } }), false);
+  assert.equal(archiveMod.canArchiveSessionRecord({ ...unanswerableCli, capabilities: { read: true, terminal: true } }), false);
 
   // Negative cases (including starting & state === 'working' parity with proto/session_deleted.go:12)
   assert.equal(archiveMod.isUnanswerableClaudeBg({ ...unanswerable, capabilities: { terminal: true } }), false);
@@ -437,8 +452,10 @@ test('Wave43D Area 3: Blocked claude_bg archive/delete (#26069), optimistic arch
   assert.match(archivedSheetSrc, /setConversationArchived\?\.\(row\.machine,\s*id,\s*false\)/);
   assert.match(archivedSheetSrc, /setConversationArchived\?\.\(row\.machine,\s*id,\s*true\)/);
   const autoSheetSrc = readEts('components/AutoConversationsSheet.ets');
-  assert.match(autoSheetSrc, /setConversationArchived\?\.\(row\.machine,\s*sid,\s*true\)/);
-  assert.match(autoSheetSrc, /setConversationArchived\?\.\(row\.machine,\s*sid,\s*false\)/);
+  assert.match(autoSheetSrc, /await this\.actions\.archive\(this\.targetOf\(row\)\)/);
+  assert.match(autoSheetSrc, /this\.actions\.undoEntry\(undoEntry\)/);
+  assert.doesNotMatch(autoSheetSrc, /owner\.repo\(\)\.call\(/);
+  assert.doesNotMatch(autoSheetSrc, /setConversationArchived/);
   const allActionsSrc = readEts('models/AllChatActions.ets');
   assert.match(allActionsSrc, /setConversationArchived\?\.\(target\.machine,target\.session,true\)/);
   assert.match(allActionsSrc, /setConversationArchived\?\.\(target\.machine,target\.session,false\)/);

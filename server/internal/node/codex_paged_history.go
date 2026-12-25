@@ -118,7 +118,8 @@ func invalidateCodexPaginated(home string) {
 	rolloutCaches.Unlock()
 	if ok {
 		c.lock("invalidateCodexPaginated")
-		c.at, c.olderAt = time.Time{}, time.Time{}
+		c.at = time.Time{}
+		c.scanner.ExpireOlder()
 		c.unlock()
 	}
 }

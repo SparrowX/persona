@@ -21,8 +21,7 @@ const NewMainDialog = lazyDialog(() => import("../../assistant/NewMainDialog").t
 
 /** Continue in a new chat (POST …/continue-in-new-chat, docs/protocol/protocol.md): a fresh side conversation or Agent
  *  that carries the chat's latest compact summary or its recent messages, opened when the page has not moved on, with a
- *  toast to archive the previous one. `started` runs once creation is confirmed. The context restart notice and the expired prompt
- *  cache notice (PromptCacheNotice) both offer it. */
+ *  toast to archive the previous one. `started` runs once creation is confirmed. */
 export function useContinueInNewChat(session: Session, assistant: boolean | undefined, started: () => void) {
   const [starting, setStarting] = useState(false);
   const operation = useRef<string | undefined>(undefined);
@@ -96,7 +95,8 @@ export function ContextRestartNotice({ session, assistant, isMain, isDirectionLe
   const canNewSegment = useStore((s) => isDirectionLeader && hubHas(s.features, "assistant_new_segment"));
   const { newSegment, dialogs } = useAssistantMenu(canNewSegment ? session : undefined);
   const onNewSegment = canNewSegment ? newSegment?.open : undefined;
-  const supervisor = useStore((s) => isBackgroundSupervisor(s.assistant, session.session_id));
+  const isSupervisor = useStore((s) => isBackgroundSupervisor(s.assistant, session.session_id));
+  const supervisor = isSupervisor || Boolean(session.unlisted);
   const canNewMain = useStore((s) => hubHas(s.features, NEW_MAIN_FEATURE));
   const key = "context-restart-dismissed:" + JSON.stringify([session.manager, session.machine_id, session.session_id]);
   const [dismissed, setDismissed] = useState(() => {

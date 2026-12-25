@@ -44,13 +44,14 @@ func (s *testStore) PutSetting(_ context.Context, key string, value any) error {
 }
 
 type testStartCall struct {
-	machine     string
-	sessionID   string
-	key         string
-	prompt      string
-	tools       []string
-	purpose     string
-	fullSession bool
+	machine      string
+	sessionID    string
+	key          string
+	prompt       string
+	tools        []string
+	purpose      string
+	fullSession  bool
+	unrestricted bool
 }
 
 type testHost struct {
@@ -71,9 +72,12 @@ type testHost struct {
 	sendErr         error
 	raiseHook       func(context.Context, assistantwire.OutsideDecisionRequest) (string, error)
 	sessionReusable func(context.Context, string, string) bool
+	bindThread      func(chatID, requestID, machine, session string) bool
+	threadBindings  []threadBindingCall
 	reusableChecks  []string
 	lang            i18n.Lang
 	locale          string
+	unrestricted    bool
 }
 
 func (h *testHost) Store() Store                     { return h.store }
@@ -103,7 +107,7 @@ func (h *testHost) allocSessionID() string {
 	return "sess_new"
 }
 func (h *testHost) StartGuest(_ context.Context, machine, id, key, prompt string, tools []string, purpose string, fullSession bool) (string, error) {
-	req := testStartCall{machine: machine, sessionID: id, key: key, prompt: prompt, tools: append([]string(nil), tools...), purpose: purpose, fullSession: fullSession}
+	req := testStartCall{machine: machine, sessionID: id, key: key, prompt: prompt, tools: append([]string(nil), tools...), purpose: purpose, fullSession: fullSession, unrestricted: fullSession && h.unrestricted}
 	h.starts = append(h.starts, prompt)
 	h.startReqs = append(h.startReqs, req)
 	if !fullSession && (len(tools) > 1 || purpose != "") {
@@ -138,6 +142,21 @@ func (h *testHost) Audit(_ context.Context, action, reason string, _ assistantwi
 func (h *testHost) SendAnswer(_ context.Context, chatID, requestID, text, class string) error {
 	h.sends = append(h.sends, map[string]any{"chat_id": chatID, "reply_to": requestID, "text": text, "class": class})
 	return nil
+}
+
+type threadBindingCall struct {
+	chatID    string
+	requestID string
+	machine   string
+	session   string
+}
+
+func (h *testHost) BindFullSessionThread(_ context.Context, chatID, requestID, machine, session string) bool {
+	h.threadBindings = append(h.threadBindings, threadBindingCall{chatID, requestID, machine, session})
+	if h.bindThread != nil {
+		return h.bindThread(chatID, requestID, machine, session)
+	}
+	return true
 }
 
 // answerSends returns only reviewed draft deliveries, excluding the one-time hold placeholder.
@@ -183,6 +202,7 @@ func newTestService(mode string) (*Service, *testHost, *record) {
 	h := &testHost{store: &testStore{}}
 	s := &Service{newID: h.allocSessionID}
 	s.Bind(h)
+	s.SetUnrestrictedPolicy(func(context.Context) bool { return h.unrestricted })
 	rec := &record{Key: "u_guest/oc_dm", ChatID: "oc_dm", SenderID: "u_guest", MachineID: "mac",
 		SessionID: "sess_dm", RequestID: "om_1", State: stateAsked, Mode: mode, Review: "rules",
 		At: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}

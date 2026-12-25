@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError } from "../../lib/api";
 import { clientIdFor, ON_DOCUMENT, readComments, replyText, sendComment, sendKey, setResolved, writeErrorText, findDocPeople, type CommentTarget, type DocReply, type DocThread } from "../../lib/doc-comments";
+import { firstCharacter } from "../../lib/first-character";
 import { ago } from "../../lib/format";
 import { mentionsIn, type LarkPerson } from "../../lib/lark-people";
 import { clickLink, linkHref } from "../../lib/link-more";
@@ -242,7 +243,7 @@ function Reply({ reply }: { reply: DocReply }) {
   return (
     <div className="flex gap-2">
       <span aria-hidden className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-field text-[11px] font-semibold text-ink-2">
-        {[...reply.author.name][0] ?? "?"}
+        {firstCharacter(reply.author.name) || "?"}
       </span>
       <div className="min-w-0 flex-1">
         <div className="text-label text-ink-3">

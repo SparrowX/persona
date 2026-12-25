@@ -278,6 +278,9 @@ struct DirectionPage: View {
                                 .accessibilityIdentifier("direction-page-ended")
                         }
                     }
+                    #if os(iOS)
+                    DirectionOKRPageSection(directionID: id)
+                    #endif
                     if !tasks.isEmpty {
                         Section {
                             ForEach(tasks) { task in

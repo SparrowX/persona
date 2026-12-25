@@ -23,7 +23,9 @@ an `Authorization: Bearer` header. Redirects are not followed.
   time zone for day boundaries. A task with a time lands on the user's local day; a time fixed
   to another zone is converted to the user's zone. Today is not an alias for overdue.
 - Project, section, labels, priority, due date and time, and the recurring flag alongside each
-  task. Todoist priority **1 is highest and 4 is the default**, not the other way around.
+  task. Priority is shown as in the Todoist apps: **P1 is highest and P4 is the default**. The
+  Todoist API counts the other way (1 normal, 4 urgent); the extension converts on every read
+  and write.
 - Full descriptions on the detail page and through `todoist_task`.
 - `todoist_projects` resolves opaque project and section IDs before creating or moving work.
 - Cursor pagination uses the current `results` / `next_cursor` contract, with a six-page

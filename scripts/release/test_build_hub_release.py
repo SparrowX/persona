@@ -24,13 +24,15 @@ class PackageReleaseTests(unittest.TestCase):
                 for platform in platforms:
                     name = f'{program}-{platform}'
                     (binaries / name).write_bytes(name.encode())
+            helper = 'persona-sandbox-init-linux-amd64'
+            (binaries / helper).write_bytes(helper.encode())
             stale = out / ('persona-node-linux-amd64-' + 'a' * 64 + '.gz')
             stale.write_bytes(b'interrupted old build')
 
             def generate(args, root):
                 source = Path(args[args.index('--dir') + 1])
                 self.assertEqual({p.name for p in source.iterdir()},
-                                 {f'{program}-{platform}.gz' for program in programs for platform in platforms})
+                                 {f'{program}-{platform}.gz' for program in programs for platform in platforms} | {helper + ".gz"})
                 files = {}
                 for program in programs:
                     files[program] = {}
@@ -41,11 +43,17 @@ class PackageReleaseTests(unittest.TestCase):
                             'sha256': hashlib.sha256(data).hexdigest(),
                             'binary_sha256': hashlib.sha256(gzip.decompress(data)).hexdigest()}
                 manifest = {'files': files['personad'], 'nodes': {'persona-node': files['persona-node']}}
+                data = (source / (helper + '.gz')).read_bytes()
+                manifest['helpers'] = {'persona-sandbox-init': {'linux-amd64': {
+                    'name': helper + '.gz', 'sha256': hashlib.sha256(data).hexdigest()}}}
                 (source / 'manifest.json').write_text(json.dumps(manifest))
 
             with patch.object(builder, 'run', generate):
                 manifest = builder.package_release(binaries / 'personad-linux-amd64', binaries, out,
                     platforms, 'fixture', '202611070001', 'a' * 40, out, publish_nodes=True)
+            artifact = manifest['helpers']['persona-sandbox-init']['linux-amd64']
+            self.assertEqual(artifact['name'], f'{helper}-{artifact["sha256"]}.gz')
+            self.assertEqual(gzip.decompress((out / artifact['name']).read_bytes()), helper.encode())
             self.assertEqual(stale.read_bytes(), b'interrupted old build')
             self.assertFalse(list(out.glob('.packages-*')))
             for program, artifacts in [('personad', manifest['files']), ('persona-node', manifest['nodes']['persona-node'])]:
@@ -72,6 +80,7 @@ class ManagerPackageScopeTests(unittest.TestCase):
                         files={'linux-amd64': {}, 'darwin-arm64': {}})
 
         if nodes:
+            manifest['helpers'] = {'persona-sandbox-init': {'linux-amd64': {}}}
             manifest['nodes'] = {'persona-node': {'linux-amd64': {}, 'darwin-arm64': {}}}
 
         def output(args, cwd, **kwargs):
@@ -234,11 +243,14 @@ class ManagerPackageScopeTests(unittest.TestCase):
                 builds = [(args, env) for args, env in calls if args[:2] == ['go', 'build']]
                 self.assertEqual([(args[-1], env['GOOS'], env['GOARCH']) for args, env in builds], [
                     (f'./cmd/{program}', system, arch) for program in ('personad', 'persona-node')
-                    for system, arch in [('linux', 'amd64'), ('darwin', 'arm64')]])
+                    for system, arch in [('linux', 'amd64'), ('darwin', 'arm64')]]
+                    + [('./cmd/persona-sandbox-init', 'linux', 'amd64')])
                 self.assertTrue(all(env['CGO_ENABLED'] == '0' for _, env in builds))
                 for flag in ('-tags', '-ldflags'):
                     self.assertEqual(len({args[args.index(flag) + 1] for args, _ in builds}), 1)
                 nodes = json.loads((out / 'node-manifest.json').read_text())
+                self.assertEqual(set(nodes['helpers']['persona-sandbox-init']), {'linux-amd64'})
+                self.assertNotIn('helpers', json.loads((out / 'latest.json').read_text()))
                 self.assertEqual(set(nodes['nodes']['persona-node']), set(platforms))
                 self.assertNotIn('nodes', json.loads((out / 'latest.json').read_text()))
                 if manager:

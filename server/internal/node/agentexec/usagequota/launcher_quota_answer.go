@@ -49,10 +49,10 @@ type QuotaDo func(ctx context.Context, client *http.Client, base, key string, re
 // QuotaKeyHelper runs a launcher's apiKeyHelper and gives the key it prints.
 type QuotaKeyHelper func(ctx context.Context, keyHelper string) (string, error)
 
-// QuotaUnsupported is the metadata shape with no gateway: the manager maps the
+// quotaUnsupported is the metadata shape with no gateway: the manager maps the
 // empty base to the structured no_gateway answer and the web shows the
 // unsupported state.
-func QuotaUnsupported() QuotaMetadata { return quotaMetadata{} }
+func quotaUnsupported() QuotaMetadata { return quotaMetadata{} }
 
 // ProbeAnswer maps a probe failure to the quota metadata answer.
 // ErrProbeUnseen means the launcher reaches an agent through a script/absolute
@@ -61,7 +61,7 @@ func QuotaUnsupported() QuotaMetadata { return quotaMetadata{} }
 // failure stays a hard error.
 func ProbeAnswer(err error) (metadata QuotaMetadata, handled bool, out error) {
 	if errors.Is(err, ErrProbeUnseen) {
-		return QuotaUnsupported(), true, nil
+		return quotaUnsupported(), true, nil
 	}
 	return quotaMetadata{}, false, err
 }
@@ -74,7 +74,7 @@ func ProbeAnswer(err error) (metadata QuotaMetadata, handled bool, out error) {
 // error. The metadata answer says there is a key when there is a helper,
 // without running it.
 func QuotaAnswer(ctx context.Context, env map[string]string, keyHelper string, req *quota.Request, do QuotaDo, helper QuotaKeyHelper) (QuotaResult, error) {
-	base, key := LauncherGatewayEnv(env)
+	base, key := launcherGatewayEnv(env)
 	if base == "" {
 		return QuotaResult{Metadata: &quotaMetadata{}}, nil
 	}

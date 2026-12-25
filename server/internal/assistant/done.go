@@ -170,6 +170,7 @@ func (s *Service) taskReplies(ctx context.Context, t Todo) (out []taskDoneReply,
 			unlinked = append(unlinked, unlinkedPane{MachineID: a.MachineID, SessionID: a.SessionID, LinkedAt: a.LinkedAt})
 			continue // the list's preview can predate the loss of the pane's binding
 		}
+		earlier, items = turnread.Answering(earlier, items)
 		ask, text := turnread.Exchange(items)
 		text = s.taskAnswer(ctx, m.ID, a.SessionID, items, text)
 		from, source := taskTurnSource(t, items)
@@ -244,16 +245,7 @@ func (s *Service) lastTwoTurns(ctx context.Context, machine, sid string) (earlie
 }
 
 func fetchLastTurns(ctx context.Context, s *Service, machine, sid string, turns int) ([]proto.Item, []proto.Item, error) {
-	var res struct {
-		Items []proto.Item `json:"items"`
-	}
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	if err := s.call(cctx, machine, DeviceSessionItems, map[string]any{"session_id": sid, "turns": turns}, &res); err != nil {
-		return nil, nil, err
-	}
-	earlier, last := splitLastTurn(res.Items)
-	return earlier, last, nil
+	return turnread.FetchLastTurns(ctx, s, machine, sid, turns)
 }
 
 var splitLastTurn = turnread.SplitLastTurn
@@ -489,15 +481,10 @@ func judgeTaskDoneWith(ctx context.Context, m jsonModel, in taskDoneInput) (task
 // autoFinishTask: t's receipt went out (its agents all stopped). work is when one of them last started a turn. The
 // judge records delivery and waiting state when it finds the work finished; it never closes the todo.
 func (s *Service) autoFinishTask(t Todo, work time.Time, worked bool) {
-	s.autoFinishTaskMode(t, work, worked, true, nil)
+	s.autoFinishTaskMode(context.Background(), t, work, worked, true, nil)
 }
 
-// autoFinishTaskRetry is the supervision sweep's deferred pass. Its backoff replaces another inline three-second wait.
-func (s *Service) autoFinishTaskRetry(t Todo, work time.Time, worked bool) {
-	s.autoFinishTaskMode(t, work, worked, false, nil)
-}
-
-func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immediateRetry bool, recovery *taskTurn) {
+func (s *Service) autoFinishTaskMode(parent context.Context, t Todo, work time.Time, worked bool, immediateRetry bool, recovery *taskTurn) {
 	// The sweep leaves a turn alone while it is judged (resumeTurn). A service stopped for good judges nothing (the next
 	// one judges the turn), and stopped meanwhile, its writes and model calls fail with base (stopTasks).
 	base, leave, ok := s.tasks.turns.judging.Track(context.Background(), t.ID)
@@ -533,6 +520,10 @@ func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immedi
 		return
 	}
 	if s.tasks.turns.judging.Stopped() { // closed meanwhile: no model is asked, and the next service judges the turn
+		return
+	}
+	allowed, immediateRetry := roundbind.TakeJudgeAttempt(parent, immediateRetry)
+	if !allowed {
 		return
 	}
 	judgeCtx, j := s.models().BeginJudge(ctx, "done_auto", models.DoneRound(e.JudgeFailures, recovery != nil))

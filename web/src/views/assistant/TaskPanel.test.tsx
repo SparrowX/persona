@@ -341,6 +341,23 @@ it.each([
   expect(host.querySelector('aside [data-testid="todo-ask"]')).toBeNull();
 });
 
+it("shows a can-wait decision whole in the side panel while a delivery waits on the owner", async () => {
+  const decisionTask: Todo = {
+    ...task([]),
+    supervision: { state: "needs_user", supervisor: "example-conversation" },
+    delivery: { state: "pr", gate: "Approve the release", unblock: "user", at },
+    ask: {
+      asked_at: at, outcome: "decide", verdict: "Choose a cadence", question: "How often should the check run?", for_briefing: true,
+      options: [{ label: "Daily", leads_to: "Runs each morning" }, { label: "Weekly", leads_to: "Runs on Mondays" }],
+    },
+    view: { phase: "needs_you", section: "needs_you", reason: "can_wait", can_wait: true, rank: 0 },
+  };
+  await open({ kind: "task", todo: decisionTask.id }, decisionTask, []);
+  await expect.poll(() => host.querySelector("aside [data-decision-question]")?.textContent).toBe(decisionTask.ask?.question);
+  expect([...host.querySelectorAll("aside [data-decision-option]")].map((el) => el.textContent)).toEqual(["Daily", "Weekly"]);
+  expect(host.querySelector("aside [data-waiting-task]")).toBeNull();
+});
+
 it("displays finding drop scope on decision options with drops_findings in the side panel", async () => {
   const decisionTask: Todo = {
     ...task([]),

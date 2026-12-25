@@ -45,6 +45,7 @@ import (
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // Plugins (docs/extensions/extensions.md): one registry of every plugin — built into personad, written in hub.json, installed on
@@ -196,10 +197,6 @@ type hubExtension struct {
 	status  string       // when proc is nil
 	err     string
 
-	// standIn: its program is the built-in voice standing in for an outdated official voice package (voice_standin.go),
-	// decided when the program was started; it runs outside any sandbox and is restarted as the built-in is. Atomic:
-	// the voice upstreams' restart check reads it while a start may be setting it.
-	standIn     atomic.Bool
 	speechReady atomic.Bool
 
 	// sandboxRetry is set, before it is published, when it did not start only because the sandbox's probe was cut short
@@ -667,7 +664,8 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 		_ = reg.AddHubJSON(p.Manifest, p.Legacy, p.Record.Enabled)
 	}
 	reg.RemoteManifest = ps.remoteManifest
-	reg.Logf = h.logf                    // what Load did about an interrupted uninstall
+	reg.Logf = h.logf // what Load did about an interrupted uninstall
+	reg.LegacyReusedTools = func() bool { return hasUnconfirmedUpgrade(ps.dir, h.build) }
 	reg.CanEnable = h.canEnableExtension // the inbox's rules (extension_inbox.go)
 	reg.PlanCandidates = h.extensionPlanCandidates
 	reg.PlanGuard = h.guardExtensionPlan
@@ -701,6 +699,20 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 	// them (extension/mcp_tools.go), so an extension cannot declare ask_more beside ask_user or kb_newthing beside
 	// kb_search.
 	reg.Reserve("mcp_tools", prompts.ToolNames()...)
+	// The host-managed offer seam owns a reserved name for its implementing
+	// extension; that same extension may carry the declaration for older
+	// managers, while every other package stays refused by the reservation above.
+	reg.HostManagedTool = func(extensionID, toolID string) bool {
+		if h.opts.HostTools == nil {
+			return false
+		}
+		for _, decl := range h.opts.HostTools(extensionID) {
+			if string(decl.ID) == toolID {
+				return true
+			}
+		}
+		return false
+	}
 	// No agent_sources id is reserved: the hub has no personal agents source of its own (extension_agents.go).
 	if err := reg.AddBuiltinTranslated(cuaManifest(h), "", false, cuaTranslations()); err != nil { // off until the user turns it on (computer.go)
 		h.logf("plugin cua: %v", err)
@@ -740,6 +752,7 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 	ps.mu.Lock()
 	ps.reg = reg
 	ps.mu.Unlock()
+	h.reconcileClaimedModuleEvidenceAfterLoad(ctx)
 	// Adopt the host and proxy before either program can ask for a credential.
 	h.migrateGitHubConfig(ctx)
 	reg.OnChange = ps.changed
@@ -763,6 +776,100 @@ func (h *Manager) dataDirOrTemp() string {
 		return h.cfg.dir
 	}
 	return os.TempDir()
+}
+
+// hasUnconfirmedUpgrade reports whether this Hub or Manager runtime currently has an unconfirmed upgrade
+// marker on disk (Hub pending/adoption, standalone Manager launchd activation, an unpromoted Manager
+// development worker trial, or a worker supervised by an older N-1 supervisor that does not advertise
+// reused-tool rollback support). While true, Registry stays in legacy tools/<slot>/machine-<name>-<hash>
+// layout across both Load and Install/Upgrade so N-1 watchdog, edge, or supervisor rollbacks stay usable.
+func hasUnconfirmedUpgrade(dir string, build update.Build) bool {
+	if dir == "" {
+		return false
+	}
+	cleanDir := filepath.Clean(dir)
+	if hasHubUpgradeMarker(cleanDir) {
+		return true
+	}
+	// A manager under <home>/managers/<id> also follows a pending Hub upgrade in <home>/update/.
+	if parent := filepath.Dir(cleanDir); filepath.Base(parent) == "managers" {
+		if home := filepath.Dir(parent); home != parent && hasHubUpgradeMarker(home) {
+			return true
+		}
+	}
+	// Independent launchd manager activation marker written by managerupdate.
+	if _, err := os.Lstat(filepath.Join(cleanDir, ".manager-update-active.json")); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	// Development-manager worker: standalone managers keep worker state under <dir>/update/development-manager,
+	// while the built-in assistant service keeps it under <home>/managers/assistant/update/development-manager.
+	if work := os.Getenv("PERSONA_DEVELOPMENT_MANAGER_WORKER"); work != "" {
+		workParent := filepath.Clean(filepath.Dir(work))
+		devDirs := []string{
+			filepath.Join(cleanDir, "update", "development-manager"),
+			filepath.Join(cleanDir, "managers", "assistant", "update", "development-manager"),
+		}
+		for _, devDir := range devDirs {
+			if workParent != devDir {
+				continue
+			}
+			// An older N-1 supervisor cannot revert machine-tools/ if this worker later falls back.
+			if os.Getenv("PERSONA_MANAGER_UPDATE_REUSED_TOOL_ROLLBACK") != "1" {
+				return true
+			}
+			var state struct {
+				Current *struct {
+					Target struct {
+						Commit  string `json:"commit"`
+						Version string `json:"version"`
+						Build   int64  `json:"build"`
+					} `json:"target"`
+				} `json:"current"`
+			}
+			ok, err := update.Load(filepath.Join(devDir, "state.json"), &state)
+			if err != nil || !ok || state.Current == nil ||
+				state.Current.Target.Commit != build.Commit ||
+				state.Current.Target.Version != build.Version ||
+				state.Current.Target.Build != build.Number {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasHubUpgradeMarker(home string) bool {
+	updateDir := filepath.Join(home, "update")
+	if update.HasPendingRecovery(updateDir) {
+		return true
+	}
+	if _, err := os.Lstat(update.DevelopmentAdoptionPath(updateDir)); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	return false
+}
+
+// hasHubRollbackMarker reports whether a rollback marker (update/rolledback.json) is present for dir
+// or its parent Hub home. During rollback shutdown, pending.json has already been removed by markRolledBack,
+// so stopExtensions must check this marker to avoid migrating restored legacy links back to machine-tools/.
+func hasHubRollbackMarker(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	cleanDir := filepath.Clean(dir)
+	check := func(home string) bool {
+		_, err := os.Lstat(update.RolledBackPath(filepath.Join(home, "update")))
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	if check(cleanDir) {
+		return true
+	}
+	if parent := filepath.Dir(cleanDir); filepath.Base(parent) == "managers" {
+		if home := filepath.Dir(parent); home != parent && check(home) {
+			return true
+		}
+	}
+	return false
 }
 
 // startExtensions runs every plugin that is not running yet (connectors' ones run since attachExtensions).
@@ -854,17 +961,16 @@ func (ps *extensions) changed(c extension.Change) {
 	}
 	ps.notifyAssistantGateChange(ctx, c, p, hp)
 	ps.notifyModelChannelsLifecycle(ctx, c, p, hp)
-	if vid := ps.voiceUpstreamsID(); vid != "" && c.ID != vid {
+	if vid := ps.voiceID; vid != "" && c.ID != vid {
 		next, nextVolc := string(ps.voiceGatewaySpec(ctx)), string(ps.voiceVolcSpec(ctx, true))
 		nextDeepSeek := string(ps.voiceDeepSeekSpec(ctx, true))
 		ps.mu.Lock()
 		changedGW := next != ps.voiceGatewaySent || nextVolc != ps.voiceVolcSent || nextDeepSeek != ps.voiceDeepSeekSent
 		ps.mu.Unlock()
 		if changedGW {
-			// Only the built-in is given the gateway's and Volcengine's upstreams (voiceSpec), also where it stands in
-			// for an outdated package (voice_standin.go): a package running its own program is not restarted, which
-			// would drop its calls.
-			if vp := ps.reg.Get(vid); vp != nil && vp.Record.Enabled && (ps.isVoice(vp) || ps.voiceStandingIn(vid)) {
+			// Only the built-in is given the gateway's and Volcengine's upstreams (voiceSpec); an installed official
+			// package runs its own program and is not restarted, which would drop its calls.
+			if vp := ps.reg.Get(vid); vp != nil && vp.Record.Enabled && ps.isVoice(vp) {
 				ps.apply(ctx, vid)
 			}
 		}
@@ -964,6 +1070,9 @@ func (ps *extensions) changed(c extension.Change) {
 		}
 		ps.forgetWriteApproval(ctx, c.Old.Record.StorageKey())
 		ps.h.extensionUpgrades().forget(ctx, c.Old.Record.StorageKey()) // installed again later, it starts afresh (extension_autoupgrade.go)
+	}
+	if c.Kind == "upgraded" && ps.h != nil && p != nil {
+		ps.h.refreshClaimedModuleEvidenceAfterUpgrade(ctx, p, c.Actor)
 	}
 	if (c.Kind == "upgraded" || c.Kind == "renamed") && c.Old != nil && p != nil && p.Record.Source == extension.SourceInstalled {
 		from, to := c.Old.Record.Version, p.Record.Version
@@ -1515,11 +1624,9 @@ func (ps *extensions) spec(ctx context.Context, p *extension.Extension, hp *hubE
 	s, err := ps.specOf(ctx, p, hp)
 	if err == nil {
 		ps.applyResourcePolicy(p, &s)
-		if !hp.standIn.Load() { // the built-in standing in was chosen on the sandbox state read then (voiceStandIn)
-			err = ps.confine(ctx, sandboxProfile(p), hp, &s)
-			if err == nil && p.SpeechProvider() != nil {
-				err = ps.restrictSpeechEgress(p.Record.ID, &s)
-			}
+		err = ps.confine(ctx, sandboxProfile(p), hp, &s)
+		if err == nil && p.SpeechProvider() != nil {
+			err = ps.restrictSpeechEgress(p.Record.ID, &s)
 		}
 	}
 	// The machine programs it reuses (manifest.tools), as install found them; in a Linux sandbox (Wrap set), still ones
@@ -1551,11 +1658,6 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 	if !p.SpeechAllowed() {
 		return host.Spec{}, extension.ErrSettingsMoved
 	}
-	standIn := false
-	if q := ps.voiceStandIn(ctx, p); q != nil { // an outdated official voice package: the built-in in its slot (voice_standin.go)
-		p, standIn = q, true
-	}
-	hp.standIn.Store(standIn)
 	m := p.Manifest
 	id := p.Record.ID
 	s := host.Spec{ID: id, Name: m.Name, Logf: ps.hostLogf(), PrivateOutput: p.Record.Granted.Secrets != nil}
@@ -1689,7 +1791,7 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 			"PERSONA_PLUGIN_CONFIG=" + string(ps.reg.Config(p))}
 		s.Env = append(s.Env, managerEnv...)
 		// Its command-line programs (manifest.tools, installed with this version) first on PATH, for it and what it runs.
-		// Not for the built-in voice standing in for a package (voice_standin.go): it holds the hub's own credential.
+		// The built-in runs the hub's own binary and keeps the hub's own credential, so it never takes package tools.
 		if p.Record.Source != extension.SourceBuiltin && len(ps.reg.Tools(id, p.Record.Version)) > 0 {
 			s.Env = append(s.Env, "PATH="+ps.reg.ToolPath(id, p.Record.Version, os.Getenv("PATH")))
 		}
@@ -1721,7 +1823,7 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 			b, _ := json.Marshal(secrets)
 			s.Env = append(s.Env, "PERSONA_PLUGIN_CONFIG="+string(ps.reg.Config(p)), "PERSONA_PLUGIN_SECRETS="+string(b))
 		}
-		ps.voiceSpec(p, &s, standIn) // what the hub.json entry it took over had (voice_extension.go)
+		ps.voiceSpec(p, &s) // what the hub.json entry it took over had (voice_extension.go)
 	}
 	s.Init = func(ctx context.Context) (extension.InitializeParams, error) {
 		secrets, err := ps.programSecrets(ctx, id)
@@ -1909,6 +2011,11 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 				return nil, &rpc.Error{Code: extension.CodePermissionDenied, Message: "host CLI: no declared integration"}
 			}
 			return ps.h.extensionHostCLICall(ctx, id, p.Manifest.HostIntegrations[0], params)
+		}
+		if rest, ok := strings.CutPrefix(method, hostCallNamespace+"."); ok {
+			// Generic, domain-neutral host-action namespace. The extension manager only authenticates the exact active
+			// claimed runtime and forwards the method; each domain keeps its own method names and policy on the assistant.
+			return ps.hostCall(ctx, p, rest, params)
 		}
 		if rest, ok := strings.CutPrefix(method, serve.Namespace+"."); ok {
 			c := byID[contributionOf(params)]

@@ -25,6 +25,11 @@ Changes to `Continuity`, `Sync`, `Storage`, `Envelope`, `Gates`, `persona-core-r
 - **persona-core-ffi** keeps the boundary panic-safe: every entry point catches panics and returns its
   failure value, the C ABI and JNI declarations stay stable, and owned bytes transfer without a second copy.
 
+A new concurrency protocol or critical UX state machine added to this core, or new transitions or invariants
+on an existing one, also needs a matching executable verification artifact in the same PR (root `REVIEW.md`,
+section 1, New-FSM anti-rot): a TLA+ model, model-based or bounded property test, or minimized cross-client
+fixture under `spec/fixtures/`.
+
 ## Threading and main-thread budget
 
 Main-thread work in clients using this core must stay bounded and must not grow with chat size, history

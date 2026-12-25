@@ -1065,6 +1065,43 @@
       }
     },
     {
+      "name": "answered-in-another-app",
+      "description": "A question only another app takes the answer to (terminal_only with answer_in, #41220): shown to read, with where to answer it.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "question",
+          "created_at": "2026-12-01T09:00:00Z",
+          "terminal_only": true,
+          "answer_in": "orca",
+          "can_cancel": true,
+          "questions": [
+            {
+              "question": "Which branch?",
+              "options": [
+                {
+                  "label": "main"
+                },
+                {
+                  "label": "release"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "card_class": "answer"
+      },
+      "today": {
+        "web": "read-only, no actions",
+        "ios": "locked as a whole, with the line that says to answer on the computer"
+      }
+    },
+    {
       "name": "mcp-form",
       "description": "An MCP server's form.",
       "input": {

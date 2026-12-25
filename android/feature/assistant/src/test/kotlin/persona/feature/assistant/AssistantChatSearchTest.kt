@@ -66,6 +66,18 @@ class AssistantChatSearchTest {
         assertEquals("已加载", kept.single().session.title)
     }
 
+    @Test fun aSideChatIsNotASearchRowLoadedOrNot() {
+        val open = session("open")
+        val side = session("side").copy(origin = "aside")
+        val hit = AssistantSearchHit(itemId = "i1", snippet = "said", ranges = listOf(listOf(0, 4)))
+        val merged = mergeAssistantSearch(listOf(open), answer(
+            AssistantSearchResult(sessionId = "side", hits = listOf(hit)),
+            AssistantSearchResult(sessionId = "unloaded-side", machineId = "box", title = "aside", origin = "aside", hits = listOf(hit)),
+            AssistantSearchResult(sessionId = "open", hits = listOf(hit)),
+        ), known = listOf(open, side))
+        assertEquals(listOf("open"), merged.map { it.session.sessionId })
+    }
+
     @Test fun aNonBlankQueryKeepsTheResultsListUntilTheManagerAnswers() = runTest {
         val local = listOf(session("trip"))
         assertNull(shownSearchRows("青", enabled = false, local, local, null))

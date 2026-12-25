@@ -2,12 +2,16 @@ package httpauth
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
@@ -55,6 +59,18 @@ type deps struct {
 	RequestLang    func(*http.Request) i18n.Lang
 	PendingRestart func(i18n.Lang) RestartView
 
+	// Hub overview, hub name, doctor and restart routes.
+	ConfiguredName    func() string
+	DefaultName       func() string
+	StartedAt         func() time.Time
+	Supervised        func() bool
+	Restart           func()
+	ApplyHubName      func(name string)
+	SendLinkEndpoints func()
+	AdminManagers     func(ctx context.Context) (defaultID string, managers []AdminManager, err error)
+	DoctorDir         func() string
+	Doctor            func(ctx context.Context, dir string, lang i18n.Lang) DoctorReport
+
 	// Scope seams (test-overridable). The root binds these to the live adminState seam fields.
 	Prefixes   func() []InterfacePrefix
 	Container  func() bool
@@ -89,6 +105,17 @@ type AdminStore interface {
 	DeleteAdminSession(ctx context.Context, hash string) error
 }
 
+// AdminSessionExtender is an optional AdminStore capability that atomically extends an active
+// unexpired admin session's expiry in place. Returns false when the session is absent, expired,
+// revoked, or already valid at or beyond expiresAt.
+type AdminSessionExtender interface {
+	ExtendAdminSession(ctx context.Context, hash string, expiresAt time.Time) (bool, error)
+}
+
+type adminSessionTxStore interface {
+	Transaction(ctx context.Context, fn func(pgx.Tx) error) error
+}
+
 // DeviceTokenStore is the device-token surface.
 type DeviceTokenStore interface {
 	DeviceTokens(ctx context.Context) ([]db.DeviceToken, error)
@@ -115,6 +142,14 @@ type Admin struct {
 	fail     *LoginLimiter
 	public   *LoginLimiter
 	webauthn *webAuthnCeremonyBook
+	// doctorMu serializes POST /api/v1/admin/doctor runs; the CLI runs in another process.
+	doctorMu sync.Mutex
+
+	// renewMu coordinates per-session sliding renewal so concurrent requests for the same
+	// cookie do not race on duplicate DB updates or competing Set-Cookie headers.
+	renewMu       sync.Mutex
+	renewInFlight map[string]struct{}
+	renewedAt     map[string]time.Time
 }
 
 // New builds the component.
@@ -174,8 +209,11 @@ func (a *Admin) sessionHours() int { return a.d.File().SessionLifetime() }
 // --- cookies / sessions ------------------------------------------------------------------------------------------
 
 const (
-	adminCookiePath       = "/api/v1/admin/"
-	adminSecureCookiePath = "/"
+	adminCookiePath            = "/api/v1/admin/"
+	adminSecureCookiePath      = "/"
+	adminSessionRenewThreshold = 6 * time.Hour
+	adminSessionRenewCooldown  = time.Minute
+	adminSessionRenewCacheMax  = 256
 )
 
 func adminCookiePathFor(secure bool, name string) string {
@@ -183,6 +221,28 @@ func adminCookiePathFor(secure bool, name string) string {
 		return adminSecureCookiePath
 	}
 	return adminCookiePath
+}
+
+func adminRenewWindow(hours int) time.Duration {
+	lifetime := time.Duration(hours) * time.Hour
+	if lifetime <= 0 {
+		return 0
+	}
+	return min(adminSessionRenewThreshold, lifetime/2)
+}
+
+func setAdminSessionCookie(w http.ResponseWriter, r *http.Request, value string, hours int) {
+	secure := r.TLS != nil
+	name := compat.AdminCookieNames(secure)[0]
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     adminCookiePathFor(secure, name),
+		MaxAge:   hours * 3600,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteStrictMode,
+	})
 }
 
 // CompatibleAdminCookie returns the highest-precedence admin session cookie (same semantics as the root helper).
@@ -203,22 +263,31 @@ func CompatibleAdminCookie(r *http.Request) (*http.Cookie, error) {
 
 var errDuplicateCookie = errors.New("duplicate cookie")
 
-// CurrentSession resolves the request's admin session, or nil when absent/invalid.
-func (a *Admin) CurrentSession(r *http.Request) (*db.AdminSession, error) {
+func (a *Admin) currentSessionWithCookie(r *http.Request) (*db.AdminSession, string, error) {
 	c, err := CompatibleAdminCookie(r)
 	if err != nil || c.Value == "" || len(c.Value) > 128 {
-		return nil, nil
+		return nil, "", nil
 	}
 	store, ok := a.adminDB()
 	if !ok {
-		return nil, errors.New("no database")
+		return nil, "", errors.New("no database")
 	}
-	return store.AdminSessionByHash(r.Context(), SHA256Hex(c.Value))
+	s, err := store.AdminSessionByHash(r.Context(), SHA256Hex(c.Value))
+	if err != nil || s == nil {
+		return nil, "", err
+	}
+	return s, c.Value, nil
+}
+
+// CurrentSession resolves the request's admin session, or nil when absent/invalid.
+func (a *Admin) CurrentSession(r *http.Request) (*db.AdminSession, error) {
+	s, _, err := a.currentSessionWithCookie(r)
+	return s, err
 }
 
 // Session writes 401 login_required when there is no session.
 func (a *Admin) Session(w http.ResponseWriter, r *http.Request) (*db.AdminSession, bool) {
-	s, err := a.CurrentSession(r)
+	s, cookieValue, err := a.currentSessionWithCookie(r)
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err)
 		return nil, false
@@ -227,7 +296,127 @@ func (a *Admin) Session(w http.ResponseWriter, r *http.Request) (*db.AdminSessio
 		writeErrCode(w, http.StatusUnauthorized, "login_required", errors.New("sign in to the admin UI"))
 		return nil, false
 	}
+	if store, ok := a.adminDB(); ok {
+		a.maybeRenewSession(w, r, store, cookieValue, s)
+	}
 	return s, true
+}
+
+func (a *Admin) tryBeginSessionRenew(hash string, now time.Time) bool {
+	a.renewMu.Lock()
+	defer a.renewMu.Unlock()
+	if _, busy := a.renewInFlight[hash]; busy {
+		return false
+	}
+	if last, ok := a.renewedAt[hash]; ok {
+		elapsed := now.Sub(last)
+		if elapsed >= 0 && elapsed < adminSessionRenewCooldown {
+			return false
+		}
+	}
+	if a.renewInFlight == nil {
+		a.renewInFlight = make(map[string]struct{})
+	}
+	a.renewInFlight[hash] = struct{}{}
+	return true
+}
+
+func (a *Admin) finishSessionRenew(hash string, now time.Time, renewed bool) {
+	a.renewMu.Lock()
+	defer a.renewMu.Unlock()
+	delete(a.renewInFlight, hash)
+	if !renewed {
+		return
+	}
+	if a.renewedAt == nil {
+		a.renewedAt = make(map[string]time.Time)
+	}
+	if len(a.renewedAt) >= adminSessionRenewCacheMax {
+		for k, ts := range a.renewedAt {
+			if elapsed := now.Sub(ts); elapsed < 0 || elapsed >= adminSessionRenewCooldown {
+				delete(a.renewedAt, k)
+			}
+		}
+		if len(a.renewedAt) >= adminSessionRenewCacheMax {
+			clear(a.renewedAt)
+		}
+	}
+	a.renewedAt[hash] = now
+}
+
+func (a *Admin) forgetSessionRenew(hash string) {
+	a.renewMu.Lock()
+	delete(a.renewedAt, hash)
+	a.renewMu.Unlock()
+}
+
+func (a *Admin) clearOtherSessionRenews(keep string) {
+	a.renewMu.Lock()
+	for k := range a.renewedAt {
+		if k != keep {
+			delete(a.renewedAt, k)
+		}
+	}
+	a.renewMu.Unlock()
+}
+
+func extendAdminSession(ctx context.Context, store AdminStore, hash string, expiresAt time.Time) (bool, error) {
+	if ext, ok := store.(AdminSessionExtender); ok {
+		return ext.ExtendAdminSession(ctx, hash, expiresAt)
+	}
+	txs, ok := store.(adminSessionTxStore)
+	if !ok {
+		return false, nil
+	}
+	var extended bool
+	err := txs.Transaction(ctx, func(tx pgx.Tx) error {
+		tag, execErr := tx.Exec(ctx,
+			`UPDATE admin_sessions SET expires_at = $2 WHERE id_hash = $1 AND expires_at > now() AND expires_at < $2`,
+			hash, expiresAt)
+		if execErr != nil {
+			return execErr
+		}
+		extended = tag.RowsAffected() == 1
+		return nil
+	})
+	return extended, err
+}
+
+func (a *Admin) maybeRenewSession(w http.ResponseWriter, r *http.Request, store AdminStore, cookieValue string, s *db.AdminSession) {
+	if w == nil || r == nil || store == nil || s == nil || cookieValue == "" || s.IDHash == "" {
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead &&
+		(s.CSRF == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Persona-CSRF")), []byte(s.CSRF)) != 1) {
+		return
+	}
+	now := a.now()
+	hours := a.sessionHours()
+	threshold := adminRenewWindow(hours)
+	remaining := s.ExpiresAt.Sub(now)
+	if remaining <= 0 || remaining >= threshold {
+		return
+	}
+	nextExpires := now.Add(time.Duration(hours) * time.Hour)
+	if !nextExpires.After(s.ExpiresAt) {
+		return
+	}
+	if !a.tryBeginSessionRenew(s.IDHash, now) {
+		return
+	}
+	renewed := false
+	defer func() { a.finishSessionRenew(s.IDHash, now, renewed) }()
+	extended, err := extendAdminSession(r.Context(), store, s.IDHash, nextExpires)
+	if err != nil {
+		a.logf("admin: sliding session renewal failed: %v", err)
+		return
+	}
+	if !extended {
+		return
+	}
+	renewed = true
+	s.ExpiresAt = nextExpires
+	setAdminSessionCookie(w, r, cookieValue, hours)
 }
 
 func (a *Admin) startSession(w http.ResponseWriter, r *http.Request, store AdminStore) (*db.AdminSession, error) {
@@ -240,12 +429,7 @@ func (a *Admin) startSession(w http.ResponseWriter, r *http.Request, store Admin
 	if err := store.CreateAdminSession(r.Context(), s); err != nil {
 		return nil, err
 	}
-	secure := r.TLS != nil
-	name := compat.AdminCookieNames(secure)[0]
-	http.SetCookie(w, &http.Cookie{
-		Name: name, Value: value, Path: adminCookiePathFor(secure, name), MaxAge: hours * 3600,
-		HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode,
-	})
+	setAdminSessionCookie(w, r, value, hours)
 	return &s, nil
 }
 
@@ -345,6 +529,10 @@ func (a *Admin) StateView(r *http.Request, store AdminStore, s *db.AdminSession)
 	if err != nil {
 		return StateView{}, err
 	}
+	return a.stateViewWithHash(r, store, hash, s), nil
+}
+
+func (a *Admin) stateViewWithHash(r *http.Request, store AdminStore, hash string, s *db.AdminSession) StateView {
 	v := StateView{PasswordSet: hash != "", CanSetup: hash == "" && a.CanSetup(r), HubName: a.d.HubName(), Version: a.d.Version()}
 	v.SetupCodeRequired = v.CanSetup && a.SetupCodeRequired(r)
 	if _, _, ok := webAuthnOriginForRequest(r); ok {
@@ -360,7 +548,7 @@ func (a *Admin) StateView(r *http.Request, store AdminStore, s *db.AdminSession)
 		at := s.ExpiresAt
 		v.SessionExpiresAt = &at
 	}
-	return v, nil
+	return v
 }
 
 func (a *Admin) signedIn(w http.ResponseWriter, r *http.Request, store AdminStore) {

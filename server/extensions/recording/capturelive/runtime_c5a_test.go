@@ -40,7 +40,7 @@ func TestStalePutKeepsAcceptedProjection(t *testing.T) {
 	docs.mu.Lock()
 	docs.putHook = func(docwriter.PutRecordingRequest) (*docwriter.WriteOutcome, error) {
 		return &docwriter.WriteOutcome{
-			Status: docwriter.StatusStale, Revision: 2, Complete: true,
+			Status: docwriter.StatusStale, Revision: 7, MetaRevision: 2, Complete: true,
 		}, nil
 	}
 	docs.mu.Unlock()
@@ -54,8 +54,8 @@ func TestStalePutKeepsAcceptedProjection(t *testing.T) {
 	}
 	var resp putResponse
 	decodeBody(t, rec, &resp)
-	if resp.Status != string(docwriter.StatusStale) {
-		t.Fatalf("response status = %q, want stale", resp.Status)
+	if resp.Status != string(docwriter.StatusStale) || resp.Revision != 2 {
+		t.Fatalf("response %q at %d, want stale at the content's revision 2 (the saves are at 7)", resp.Status, resp.Revision)
 	}
 
 	s.recMu.RLock()

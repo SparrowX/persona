@@ -26,7 +26,7 @@ it("saves the chosen order and visibility, skipping groups unavailable in the cu
   const unsubscribe = subscribeStatusLinePrefs(notify);
   try {
     const original = readStatusLinePrefs();
-    expect(original.visible).toMatchObject({ speed: true, quota: false });
+    expect(original.visible).toMatchObject({ speed: true, quota: false, cache: false });
     const moved = moveStatusLineItem(original, "speed", "up", ["workspace", "speed"]);
     const next = toggleStatusLineItem(moved, "runtime");
     expect(writeStatusLinePrefs(next)).toBe(true);
@@ -41,11 +41,24 @@ it("saves the chosen order and visibility, skipping groups unavailable in the cu
   }
 });
 
+it("preserves an old status line and appends cache hit rate hidden until chosen", () => {
+  const order = ["runtime", "workspace", "quota", "context", "speed"];
+  localStorage.setItem(STATUS_LINE_PREFS_KEY, JSON.stringify({ v: 1, order, visible: { quota: true, speed: false } }));
+  const saved = readStatusLinePrefs();
+  expect(saved.order).toEqual([...order, "cache"]);
+  expect(saved.visible).toMatchObject({ quota: true, speed: false, cache: false });
+  writeStatusLinePrefs(moveStatusLineItem(toggleStatusLineItem(saved, "cache"), "cache", "up"));
+  expect(readStatusLinePrefs().order.slice(-2)).toEqual(["cache", "speed"]);
+  expect(readStatusLinePrefs().visible.cache).toBe(true);
+  resetStatusLinePrefs();
+  expect(readStatusLinePrefs()).toEqual(DEFAULT_STATUS_LINE_PREFS);
+});
+
 it("recovers from corrupt storage and ignores duplicate or unknown items", () => {
   localStorage.setItem(STATUS_LINE_PREFS_KEY, "{");
   expect(readStatusLinePrefs()).toEqual(DEFAULT_STATUS_LINE_PREFS);
   localStorage.setItem(STATUS_LINE_PREFS_KEY, JSON.stringify({ order: ["speed", "unknown", "speed"], visible: { speed: "invalid" } }));
   expect(readStatusLinePrefs()).toEqual({
-    ...DEFAULT_STATUS_LINE_PREFS, order: ["speed", "workspace", "context", "runtime", "quota"],
+    ...DEFAULT_STATUS_LINE_PREFS, order: ["speed", "workspace", "context", "runtime", "quota", "cache"],
   });
 });

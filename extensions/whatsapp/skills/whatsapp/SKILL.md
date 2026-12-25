@@ -28,6 +28,7 @@ WhatsApp 连接器以多设备协议（`whatsmeow`）实时维护本地索引，
 | `whatsapp_get_message` | 按 `chat` 和消息 `id` 读取单条消息详情（含引用、媒体元信息、表态汇总） |
 | `whatsapp_list_contacts` | 列出或按关键词过滤联系人（含规范化手机号 JID、LID 映射、推送名和备注名） |
 | `whatsapp_history_backfill` | 向用户主手机按需请求某会话更早的历史消息并写入本地库（不对外发送消息） |
+| `whatsapp_agent_reply` | 仅用于回复由 WhatsApp `/agent` 发起的请求（需传 `request` 与 `text`，可选 `final`）；普通发消息必须用 `whatsapp_send` |
 
 ### 写操作（必须经过手机确认审批）
 

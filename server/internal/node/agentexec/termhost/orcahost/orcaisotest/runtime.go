@@ -40,7 +40,7 @@ type Runtime struct {
 // Start starts the Orca server PERSONA_ORCA_ISO_SERVER names with a fresh HOME, profile and port, waits until
 // it is ready, checks it is the temporary one, and registers a throwaway repository (repo.add). Without the variable,
 // or off Linux, the test is skipped.
-func Start(t *testing.T) *Runtime {
+func Start(t *testing.T, prepare ...func(*testing.T, *Runtime)) *Runtime {
 	t.Helper()
 	server := os.Getenv("PERSONA_ORCA_ISO_SERVER")
 	if server == "" {
@@ -68,10 +68,13 @@ func Start(t *testing.T) *Runtime {
 	o := &Runtime{Root: root, Home: filepath.Join(root, "home")}
 	o.meta = filepath.Join(o.Home, ".local", "share", "Orca", "orca-runtime.json")
 	t.Cleanup(func() { o.stop(t) })
-	for _, d := range []string{filepath.Join(o.Home, ".config"), filepath.Join(o.Home, ".local", "share"), filepath.Join(o.Home, ".local", "state")} {
+	for _, d := range []string{o.bin(), filepath.Join(o.Home, ".config"), filepath.Join(o.Home, ".local", "share"), filepath.Join(o.Home, ".local", "state")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, change := range prepare {
+		change(t, o)
 	}
 	logFile, err := os.Create(filepath.Join(root, "serve.log"))
 	if err != nil {
@@ -81,7 +84,7 @@ func Start(t *testing.T) *Runtime {
 	o.cmd = exec.Command(nodes[0], script, "--bind", "127.0.0.1", "--port", strconv.Itoa(freeLoopbackPort(t)), "--no-pairing", "--refuse-public")
 	o.cmd.Dir = o.Home
 	// An environment of its own: no ORCA_* variable of the user's Orca, no HOME or XDG directory of theirs.
-	o.cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + o.Home, "USER=" + os.Getenv("USER"), "LANG=C.UTF-8", "SHELL=/bin/bash",
+	o.cmd.Env = []string{"PATH=" + o.bin() + ":/usr/bin:/bin", "HOME=" + o.Home, "USER=" + os.Getenv("USER"), "LANG=C.UTF-8", "SHELL=/bin/bash",
 		"XDG_CONFIG_HOME=" + filepath.Join(o.Home, ".config"), "XDG_DATA_HOME=" + filepath.Join(o.Home, ".local", "share"),
 		"XDG_STATE_HOME=" + filepath.Join(o.Home, ".local", "state"), "ORCA_USER_DATA_PATH=" + filepath.Join(o.Home, ".config", "orca"),
 		"GIT_CONFIG_NOSYSTEM=1"}
@@ -133,6 +136,48 @@ func Start(t *testing.T) *Runtime {
 		t.Fatalf("repo.add made no worktree for the repository (%d worktrees)", len(trees))
 	}
 	return o
+}
+
+// bin holds the programs the test adds to the server's PATH (ChatAgent).
+func (o *Runtime) bin() string { return filepath.Join(o.Root, "bin") }
+
+// Restart stops the isolated Orca server and starts it again on the same temporary HOME and profile.
+func (o *Runtime) Restart(t *testing.T) {
+	t.Helper()
+	old := o.cmd
+	_ = old.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-o.exited:
+	case <-time.After(30 * time.Second):
+		t.Fatal("isolated Orca server did not stop")
+	}
+	_ = os.Remove(o.meta)
+	logPath := filepath.Join(o.Root, "serve.log")
+	before, _ := os.ReadFile(logPath)
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cmd := exec.Command(old.Path, old.Args[1:]...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = old.Dir, old.Env, f, f
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	o.cmd, o.exited = cmd, exited
+	go func() { _ = cmd.Wait(); close(exited) }()
+	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(20 * time.Millisecond) { // sleep-ok: bounded poll for restarted isolated Orca readiness
+		b, _ := os.ReadFile(logPath)
+		_, err := os.Stat(o.meta)
+		if bytes.Contains(b[len(before):], []byte("Orca server ready")) && err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for restarted isolated Orca server ready")
+		}
+	}
+	o.guard(t)
 }
 
 // guard refuses to go on unless the client talks to the temporary runtime (checkMeta), and the runtime that answers is

@@ -29,7 +29,10 @@ func graphError(envelope graphResponse) error {
 	if strings.Contains(strings.ToLower(msg), "not found") {
 		return fmt.Errorf("%w: %s", errNotFound, clipText(msg, 200))
 	}
-	return errors.New("Linear rejected the operation: " + clipText(msg, 200))
+	if strings.EqualFold(first.Extensions.Code, "INTERNAL_SERVER_ERROR") {
+		return errors.New("Linear failed: " + clipText(msg, 200)) // may have been applied
+	}
+	return fmt.Errorf("%w: %s", errRejected, clipText(msg, 200))
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

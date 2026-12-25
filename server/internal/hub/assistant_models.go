@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -170,20 +171,34 @@ func (h *Hub) forwardSettingsCopyTarget(ctx context.Context, from string, p assi
 	return unknown
 }
 
-// agentSettingsRoutes read and write each agent's own settings on a machine, through its node.
+// agentSettingsRoutes mounts the ten agent settings routes in httpauth at the same point in
+// registerAPIRoutes as before. The root keeps the node proxy adapter (generic body decode, session
+// id and the timeout) and the request-language injection; the route literals and agent method
+// mapping live in httpauth.
 func (h *Hub) agentSettingsRoutes(api *http.ServeMux) {
-	api.HandleFunc("GET /api/v1/machines/{mid}/claude-settings", h.proxy("claude.settings", func(r *http.Request) any {
-		return map[string]any{"locale": h.requestLang(r)}
-	}))
-	api.HandleFunc("PUT /api/v1/machines/{mid}/claude-settings", h.proxyBodyFor("claude.settings.set", 90*time.Second, func(r *http.Request, p map[string]any) {
-		p["locale"] = h.requestLang(r)
-	}))
-	api.HandleFunc("GET /api/v1/machines/{mid}/codex-settings", h.proxy("codex.settings", nil))
-	api.HandleFunc("PUT /api/v1/machines/{mid}/codex-settings", h.proxyBody("codex.settings.set"))
-	api.HandleFunc("GET /api/v1/machines/{mid}/agy-settings", h.proxy("agy.settings", nil))
-	api.HandleFunc("PUT /api/v1/machines/{mid}/agy-settings", h.proxyBody("agy.settings.set"))
-	api.HandleFunc("GET /api/v1/machines/{mid}/omp-settings", h.proxy("omp.settings", nil))
-	api.HandleFunc("PUT /api/v1/machines/{mid}/omp-settings", h.proxyBody("omp.settings.set"))
-	api.HandleFunc("GET /api/v1/machines/{mid}/grok-settings", h.proxy("grok.settings", nil))
-	api.HandleFunc("PUT /api/v1/machines/{mid}/grok-settings", h.proxyBody("grok.settings.set"))
+	httpauth.RegisterAgentSettingsRoutes(api, h.agentSettingsDeps())
+}
+
+// agentSettingsDeps binds the httpauth agent-settings ports to the root proxy. The proxy owns the
+// arbitrary settings object shape, so the locale parameter/body mutation stays here rather than
+// weakening the httpauth wire contract with a map.
+func (h *Hub) agentSettingsDeps() httpauth.AgentSettingsDeps {
+	return httpauth.AgentSettingsDeps{
+		Get: func(method string, withLocale bool) http.HandlerFunc {
+			if withLocale {
+				return h.proxy(method, func(r *http.Request) any {
+					return map[string]any{"locale": h.requestLang(r)}
+				})
+			}
+			return h.proxy(method, nil)
+		},
+		Set: func(method string, withLocale bool) http.HandlerFunc {
+			if withLocale {
+				return h.proxyBodyFor(method, 90*time.Second, func(r *http.Request, p map[string]any) {
+					p["locale"] = h.requestLang(r)
+				})
+			}
+			return h.proxyBody(method)
+		},
+	}
 }

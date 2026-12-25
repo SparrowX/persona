@@ -33,14 +33,10 @@ func TestClaudeCLIUsageRefreshProtocolFallbackThrottleAndCancel(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("PERSONA_TEST_CLAUDE_DEFAULT_DIR", defaultDir)
 
-	n := &Node{home: home, dir: t.TempDir(), cdirs: newClaudeDirs()}
+	now := time.Now().UTC().Truncate(time.Second)
+	n := &Node{home: home, dir: t.TempDir(), cdirs: newClaudeDirs(), usageWin: usageWindowsState{now: func() time.Time { return now }}}
 	n.cdirs.scan = func() map[int]procEnv { return nil }
 	n.cdirs.known = []string{customDir}
-
-	now := time.Now().UTC().Truncate(time.Second)
-	prevNow := claudeUsageNow
-	claudeUsageNow = func() time.Time { return now }
-	t.Cleanup(func() { claudeUsageNow = prevNow })
 
 	// Default dir answers via structured get_usage; custom dir rejects get_usage and falls back to -p /usage.
 	writeClaudeUsageFixture(t, defaultDir, "control", fmt.Sprintf(`{
@@ -245,9 +241,6 @@ func TestClaudeCLIUsageInitializeFailureDoesNotFallbackAndModelTurnDisablesPrint
 	t.Setenv("PERSONA_TEST_CLAUDE_DEFAULT_DIR", defaultDir)
 
 	now := time.Now().UTC().Truncate(time.Second)
-	prevNow := claudeUsageNow
-	claudeUsageNow = func() time.Time { return now }
-	t.Cleanup(func() { claudeUsageNow = prevNow })
 
 	// defaultDir crashes during initialize: must NOT fall back to `-p /usage`.
 	writeClaudeUsageFixture(t, defaultDir, "control", "init-crash")
@@ -258,7 +251,7 @@ func TestClaudeCLIUsageInitializeFailureDoesNotFallbackAndModelTurnDisablesPrint
 	writeClaudeUsageFixture(t, fallbackDir, "control", "unsupported")
 	writeClaudeUsageFixture(t, fallbackDir, "print", `[{"type":"assistant","message":{"role":"assistant","content":"hi"}},{"type":"result","subtype":"success","total_cost_usd":0.01,"duration_api_ms":700,"result":"Current session: 50% used"}]`)
 
-	n := &Node{home: home, dir: t.TempDir(), cdirs: newClaudeDirs()}
+	n := &Node{home: home, dir: t.TempDir(), cdirs: newClaudeDirs(), usageWin: usageWindowsState{now: func() time.Time { return now }}}
 	n.cdirs.scan = func() map[int]procEnv { return nil }
 	n.cdirs.known = []string{fallbackDir}
 
@@ -307,9 +300,6 @@ func TestClaudeCLIUsageRetainsNewerCLISampleAfterStatusLineAges(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	prevNow := claudeUsageNow
-	claudeUsageNow = func() time.Time { return now }
-	t.Cleanup(func() { claudeUsageNow = prevNow })
 
 	resetAt := now.Add(2 * time.Hour)
 	writeClaudeUsageFixture(t, defaultDir, "control", fmt.Sprintf(`{
@@ -318,7 +308,7 @@ func TestClaudeCLIUsageRetainsNewerCLISampleAfterStatusLineAges(t *testing.T) {
 		"rate_limits":{"five_hour":{"utilization":45,"resets_at":%q}}
 	}`, resetAt.Format(time.RFC3339)))
 
-	n := &Node{home: home, dir: nodeDir, cdirs: newClaudeDirs()}
+	n := &Node{home: home, dir: nodeDir, cdirs: newClaudeDirs(), usageWin: usageWindowsState{now: func() time.Time { return now }}}
 	n.cdirs.scan = func() map[int]procEnv { return nil }
 
 	// First refresh collects the newer CLI sample (45% at now).
@@ -366,9 +356,6 @@ func TestClaudeCLIUsageFallsBackWhenGetUsageReturnsNoWindows(t *testing.T) {
 	t.Setenv("PERSONA_TEST_CLAUDE_DEFAULT_DIR", maxDir)
 
 	now := time.Now().UTC().Truncate(time.Second)
-	prevNow := claudeUsageNow
-	claudeUsageNow = func() time.Time { return now }
-	t.Cleanup(func() { claudeUsageNow = prevNow })
 
 	// Fresh process reports rate_limits_available: true with rate_limits: null; `-p /usage` returns limits[].
 	writeClaudeUsageFixture(t, maxDir, "control", `{"subscription_type":"max","rate_limits_available":true,"rate_limits":null}`)
@@ -393,7 +380,7 @@ func TestClaudeCLIUsageFallsBackWhenGetUsageReturnsNoWindows(t *testing.T) {
 	writeClaudeUsageFixture(t, apiDir, "control", `{"rate_limits_available":false,"rate_limits":null}`)
 	writeClaudeUsageFixture(t, apiDir, "print", fmt.Sprintf("Current session: 99%% used · resets %s\n", now.Add(2*time.Hour).Format(time.RFC3339)))
 
-	n := &Node{home: home, dir: t.TempDir(), cdirs: newClaudeDirs()}
+	n := &Node{home: home, dir: t.TempDir(), cdirs: newClaudeDirs(), usageWin: usageWindowsState{now: func() time.Time { return now }}}
 	n.cdirs.scan = func() map[int]procEnv { return nil }
 	n.cdirs.known = []string{apiDir}
 
@@ -458,9 +445,6 @@ func TestClaudeCLIUsageRunsThroughLoginShellWrapper(t *testing.T) {
 	t.Setenv("PERSONA_TEST_CLAUDE_DEFAULT_DIR", defaultDir)
 
 	now := time.Now().UTC().Truncate(time.Second)
-	prevNow := claudeUsageNow
-	claudeUsageNow = func() time.Time { return now }
-	t.Cleanup(func() { claudeUsageNow = prevNow })
 
 	// Default dir: wrapper-gated get_usage returns rate_limits: null, falling back to -p /usage through the wrapper.
 	writeClaudeUsageFixture(t, defaultDir, "control", `{"subscription_type":"max","rate_limits_available":true,"rate_limits":null}`)
@@ -472,7 +456,7 @@ func TestClaudeCLIUsageRunsThroughLoginShellWrapper(t *testing.T) {
 		now.Add(3*time.Hour).Format(time.RFC3339),
 	))
 
-	n := &Node{home: home, dir: t.TempDir(), cdirs: newClaudeDirs()}
+	n := &Node{home: home, dir: t.TempDir(), cdirs: newClaudeDirs(), usageWin: usageWindowsState{now: func() time.Time { return now }}}
 	n.cdirs.scan = func() map[int]procEnv { return nil }
 	n.cdirs.known = []string{customDir}
 
@@ -519,13 +503,10 @@ func TestClaudeUsageProbeLeavesNoRegistrationAndIsNotItsOwnActivity(t *testing.T
 	t.Setenv("PERSONA_TEST_CLAUDE_USAGE_REGISTER", "1")
 
 	var ahead time.Duration // the clock runs, so the probe's writes fall between its start and its end
-	prevNow := claudeUsageNow
-	claudeUsageNow = func() time.Time { return time.Now().Add(ahead) }
-	t.Cleanup(func() { claudeUsageNow = prevNow })
 	writeClaudeUsageFixture(t, defaultDir, "control", fmt.Sprintf(`{"subscription_type":"max","rate_limits_available":true,
 		"rate_limits":{"five_hour":{"utilization":12,"resets_at":%q}}}`, time.Now().Add(4*time.Hour).Format(time.RFC3339)))
 
-	n := &Node{home: home, dir: t.TempDir(), cdirs: newClaudeDirs()}
+	n := &Node{home: home, dir: t.TempDir(), cdirs: newClaudeDirs(), usageWin: usageWindowsState{now: func() time.Time { return time.Now().Add(ahead) }}}
 	n.cdirs.scan = func() map[int]procEnv { return nil }
 	n.refreshUsageWindows(t.Context())
 	if got := readProbeCount(t, defaultDir); got != 1 {
@@ -776,11 +757,11 @@ func TestRestoreUsageWindowsSanitizesContaminatedClaudeDetails(t *testing.T) {
 		t.Fatalf("restored named seat was not sanitized: %+v", restored)
 	}
 
-	// formatUsageSnapshot also sanitizes directly even if dedupeClaudeUsage returns early.
-	snap := formatUsageSnapshot(maps.Clone(legacy), now)
+	// usagequota.FormatSnapshot also sanitizes directly even if dedupeClaudeUsage returns early.
+	snap := usagequota.FormatSnapshot(maps.Clone(legacy), now, now)
 	if len(snap.Accounts) != 1 || snap.Accounts[0].Plan != "" || snap.Accounts[0].Name != "Claude" ||
 		snap.Accounts[0].Details == nil || snap.Accounts[0].Details.Email != "other@example.com" {
-		t.Fatalf("formatUsageSnapshot did not sanitize contaminated named seat: %+v", snap.Accounts)
+		t.Fatalf("usagequota.FormatSnapshot did not sanitize contaminated named seat: %+v", snap.Accounts)
 	}
 }
 
@@ -905,9 +886,6 @@ func TestClaudeConfigPathForDirDistinguishesExplicitDefaultProfile(t *testing.T)
 func TestCollectClaudeCLIUsageReadsLocalPlan(t *testing.T) {
 	useFakeClaudeUsageCLI(t)
 	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
-	prevNow := claudeUsageNow
-	claudeUsageNow = func() time.Time { return now }
-	t.Cleanup(func() { claudeUsageNow = prevNow })
 
 	home := t.TempDir()
 	defaultDir := filepath.Join(home, ".claude")
@@ -931,15 +909,15 @@ func TestCollectClaudeCLIUsageReadsLocalPlan(t *testing.T) {
 	writeClaudeUsageFixture(t, workDir, "control", `{"rate_limits_available":true,"subscription_type":"max","rate_limits":{"five_hour":{"utilization":44,"resets_at":"2026-11-21T17:00:00Z"}}}`)
 	t.Setenv("PERSONA_TEST_CLAUDE_DEFAULT_DIR", defaultDir)
 
-	n := &Node{home: home, dir: t.TempDir()}
+	n := &Node{home: home, dir: t.TempDir(), usageWin: usageWindowsState{now: func() time.Time { return now }}}
 	found := map[string]proto.UsageNodeAccount{}
 	n.collectClaudeCLIUsage(context.Background(), []string{defaultDir, workDir}, nil, found)
 
-	defaultAcct, ok := found[claudeUsagePrefix+codexUsageKey(realPath(defaultDir))]
+	defaultAcct, ok := found[usagequota.ClaudeUsagePrefix+usagequota.HashKey(realPath(defaultDir))]
 	if !ok || defaultAcct.Plan != "ultra" || defaultAcct.Name != "Claude Ultra" {
 		t.Fatalf("default dir account = %+v (ok=%v), want plan=ultra name=Claude Ultra", defaultAcct, ok)
 	}
-	workAcct, ok := found[claudeUsagePrefix+codexUsageKey(realPath(workDir))]
+	workAcct, ok := found[usagequota.ClaudeUsagePrefix+usagequota.HashKey(realPath(workDir))]
 	if !ok || workAcct.Plan != "max 20x" || workAcct.Name != "Claude Max 20x" {
 		t.Fatalf("work dir account = %+v (ok=%v), want plan=max 20x name=Claude Max 20x", workAcct, ok)
 	}

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 )
 
 // The information categories of an assistant process's conversation (#13246, docs/extensions/extensions.md
@@ -64,10 +65,10 @@ func (n *Node) setSessionCategories(id string, cats *[]string, unknown bool) {
 		st.value, st.known = categoriesValue(*cats)
 	}
 	n.mu.Lock()
-	if n.assistantCategories == nil {
-		n.assistantCategories = map[string]sessionCategoriesState{}
+	if n.assistantState.assistantCategories == nil {
+		n.assistantState.assistantCategories = map[string]sessionCategoriesState{}
 	}
-	n.assistantCategories[id] = st
+	n.assistantState.assistantCategories[id] = st
 	n.mu.Unlock()
 }
 
@@ -75,7 +76,7 @@ func (n *Node) setSessionCategories(id string, cats *[]string, unknown bool) {
 func (n *Node) processCategoriesLocked(cwd, session string) sessionCategoriesState {
 	key := assistantPrepareDir(cwd)
 	if session != "" {
-		if st, ok := n.assistantCategories[session]; ok {
+		if st, ok := n.assistantState.assistantCategories[session]; ok {
 			return st
 		}
 	}
@@ -153,15 +154,9 @@ func (n *Node) categoriesStaleSpareLocked(p *assistantProc) bool {
 	return p.categories != n.processCategoriesLocked(p.cwd, "")
 }
 
-// categoriesChangeWord says, for a log line, how the categories processCategories(cwd, p.id) now requires differ from
-// the ones live process p was started with: "are not known yet" (a turn waits to be tagged, the store cannot be read,
-// or the track cannot be placed) or "grew".
-func (n *Node) categoriesChangeWord(p *assistantProc, cwd string) string {
+func (n *Node) categoriesChangeWord(p *assistantProc, cwd string) string { // how required categories differ from p's start attestation; the caller logs the returned word
 	n.mu.Lock()
 	want := n.processCategoriesLocked(cmp.Or(cwd, p.cwd), p.id)
 	n.mu.Unlock()
-	if !want.known {
-		return "are not known yet"
-	}
-	return "grew"
+	return runtimeextras.CategoriesChangeWord(p.categories.value, p.categories.known, want.value, want.known, categoriesStricter(p.categories, want))
 }

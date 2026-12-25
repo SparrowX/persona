@@ -532,6 +532,7 @@ var errTaskEditGone = i18n.Err("assistant-schedule.gone")
 func taskEditConfig(t Task) Task {
 	t.RunMachineID, t.RunSessionID, t.RunLauncher, t.RunExecution = "", "", "", nil
 	t.LastRun, t.StatusRun = time.Time{}, time.Time{}
+	t.CalendarCursor = nil
 	t.LastPhase, t.LastPhaseAt = "", time.Time{}
 	t.LastSessionID, t.LastStatus, t.LastError = "", "", ""
 	t.TodoProgress, t.StateNote = nil, nil
@@ -582,6 +583,10 @@ func MergeTaskEditRuntime(task *Task, before, current Task) error {
 		task.RunLauncher, task.RunExecution = current.RunLauncher, current.RunExecution
 	}
 	task.LastRun, task.StatusRun = current.LastRun, current.StatusRun
+	task.CalendarCursor = current.CalendarCursor
+	if !task.Calendar() {
+		task.CalendarCursor = nil
+	}
 	task.LastPhase, task.LastPhaseAt = current.LastPhase, time.Time{}
 	task.LastSessionID, task.LastStatus, task.LastError = current.LastSessionID, current.LastStatus, current.LastError
 	task.TodoProgress = current.TodoProgress
@@ -760,6 +765,9 @@ func (c *Component) taskRecordSnapshot(ctx context.Context, t Task) (Task, taskR
 		t = sc.Tasks[i]
 	}
 	sc.Mu.Unlock()
+	if !t.agentMode() {
+		return t, taskRunModel{}, errUnsupportedTaskMode
+	}
 	if err := c.checkTaskExecutionSpace(ctx, t, c.TaskMachine(ctx, t)); err != nil {
 		return t, taskRunModel{}, err
 	}

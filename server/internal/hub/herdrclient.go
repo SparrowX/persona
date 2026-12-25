@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/hub/extterminal"
+	"github.com/nwverse/persona/server/internal/hub/extterminal/socketflow"
 )
 
 // Each full-device connection owns its terminal views. Nodes receive hub-generated client IDs.
@@ -21,23 +23,9 @@ type terminalCommand struct {
 	view   *fullRelay
 	event  string
 	params map[string]any
-	size   int
 }
 
-// One app reader orders commands for all its views. The sender only lives
-// while there is work; a full queue backpressures the reader until there is room.
-type terminalQueue struct {
-	pending []terminalCommand
-	bytes   int
-	space   chan struct{}
-}
-
-func (q *terminalQueue) wake() {
-	if q.space != nil {
-		close(q.space)
-		q.space = nil
-	}
-}
+type terminalQueue = socketflow.CommandBuffer[terminalCommand]
 
 type fullRelay struct {
 	pending           int // commands already accepted for this view
@@ -62,17 +50,7 @@ const (
 )
 
 func fullEndMessage(id, why, code string, unsupported bool) map[string]any {
-	msg := map[string]any{"type": "herdr_end", "id": id}
-	if why != "" {
-		msg["error"] = why
-	}
-	if code != "" {
-		msg["code"] = code
-	}
-	if unsupported {
-		msg["unsupported"] = true
-	}
-	return msg
+	return extterminal.FullEndMessage(id, why, code, unsupported)
 }
 
 // herdrOpen starts a view for an app. Anything wrong ends it with herdr_end.
@@ -93,6 +71,7 @@ func (h *Hub) herdrOpen(ctx context.Context, c *client, machineID, id, sessionID
 	}
 	// Key the relay by the resolved machine so node events find views opened through an alias.
 	r := &fullRelay{c: c, machineID: m.cfg.ID, id: id, nodeID: "hc_" + randomHex(8)}
+	c.terminal.Open("h\x00" + r.nodeID)
 	t := &h.fulls
 	t.mu.Lock()
 	for ready := c.endingViews[id]; ready != nil; ready = c.endingViews[id] {
@@ -161,7 +140,8 @@ func (h *Hub) fullRemove(r *fullRelay) bool {
 func (t *fullRelays) remove(r *fullRelay) {
 	delete(t.byNode, r.nodeID)
 	delete(r.c.fullViews, r.id)
-	r.c.terminalCommands.wake()
+	r.c.terminal.CloseView("h\x00" + r.nodeID)
+	r.c.terminalCommands.Wake()
 }
 
 // fullOf is an app's own view by the id it chose: nothing else of another app's is reachable through it.
@@ -223,53 +203,29 @@ func (h *Hub) queueTerminalCommand(r *fullRelay, event string, params map[string
 	t, q := &h.fulls, &r.c.terminalCommands
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for t.byNode[r.nodeID] == r {
-		if len(q.pending) < 64 && q.bytes+size <= fullHubWindow {
-			q.pending = append(q.pending, terminalCommand{r, event, params, size})
-			q.bytes += size
-			r.pending++
-			if len(q.pending) == 1 {
-				go h.drainTerminalCommands(q)
-			}
-			return
+	q.Send(&t.mu, func() bool { return t.byNode[r.nodeID] == r }, terminalCommand{r, event, params}, size, 64, fullHubWindow, r.c.done, func() {
+		r.pending++
+		if q.Len() == 1 {
+			go h.drainTerminalCommands(q)
 		}
-		if q.space == nil {
-			q.space = make(chan struct{})
-		}
-		space := q.space
-		t.mu.Unlock()
-		select {
-		case <-space:
-		case <-r.c.done:
-			t.mu.Lock()
-			return
-		}
-		t.mu.Lock()
-	}
+	})
 }
 
 func (h *Hub) drainTerminalCommands(q *terminalQueue) {
 	t := &h.fulls
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for len(q.pending) > 0 {
-		cmd := q.pending[0]
-		t.mu.Unlock()
+	q.Drain(&t.mu, func(cmd terminalCommand) {
 		if m := h.localMachine(cmd.view.machineID); m != nil {
 			_ = m.notify(cmd.event, cmd.params)
 		}
-		t.mu.Lock()
+	}, func(cmd terminalCommand) {
 		cmd.view.pending--
 		if cmd.view.pending == 0 && cmd.view.stopAfterCommands != nil {
 			go cmd.view.stopAfterCommands()
 			cmd.view.stopAfterCommands = nil
 		}
-		q.bytes -= cmd.size
-		q.pending[0] = terminalCommand{}
-		q.pending = q.pending[1:]
-		q.wake()
-	}
-	q.pending = nil
+	})
 }
 
 // fullStopNode tells the node to end a view's client.
@@ -301,12 +257,7 @@ func (h *Hub) fullDrop(c *client) {
 	}
 }
 
-// herdrDataPush preserves sorted legacy keys without allocating a map per output chunk.
-type herdrDataPush struct {
-	Data string `json:"data"`
-	ID   string `json:"id"`
-	Type string `json:"type"`
-}
+type herdrDataPush = extterminal.HerdrDataPush
 
 // onHerdrClientData gives a node's client output to the view's app.
 func (h *Hub) onHerdrClientData(machineID string, params json.RawMessage) {
@@ -335,9 +286,13 @@ func (h *Hub) onHerdrClientData(machineID string, params json.RawMessage) {
 	if err != nil {
 		return
 	}
-	select {
-	case r.c.out <- b:
-	default: // the app's queue is full: its view ends rather than the whole connection
+	if r.c.terminal == nil {
+		select {
+		case r.c.out <- b:
+		default:
+			h.fullAbort(r, "the browser is too slow")
+		}
+	} else if r.c.terminal.Push("h\x00"+r.nodeID, b) == socketflow.FrameOverflow {
 		h.fullAbort(r, "the browser is too slow")
 	}
 }
@@ -351,6 +306,7 @@ func (h *Hub) fullAbort(r *fullRelay, why string) {
 		return
 	}
 	t.remove(r)
+	h.traffic.flow.NoteFullAbort()
 	b, _ := json.Marshal(fullEndMessage(r.id, why, "", false))
 	b = compat.ProjectJSON(b, c.canonical())
 	select {

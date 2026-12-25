@@ -8,7 +8,7 @@ import { hubHas, useStore } from "../../lib/store";
 import { Switch } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Segmented } from "../assistant/parts";
-import { CheckMark, Disclosure, KeyField, Labelled } from "./ProviderFields";
+import { Disclosure, KeyField, Labelled, MachineChecks } from "./ProviderFields";
 import { t } from "../../i18n";
 
 export function ProviderScope({ scope, setScope, old, kind, agent, assign = false }: {
@@ -35,19 +35,7 @@ export function ProviderScope({ scope, setScope, old, kind, agent, assign = fals
   const keyed = [...keyMachines(scope, machines), ...stored].filter((id, i, all) => all.indexOf(id) === i);
   const ownKeys = Object.values(scope.keys).filter((k) => k.trim()).length;
 
-  const list = (ids: string[], label: string) => (
-    <ul aria-label={label} className="overflow-hidden rounded-card bg-surface shadow-btn">
-      {ids.map((id) => (
-        <li key={id} className="border-b border-line last:border-b-0">
-          <button type="button" role="checkbox" aria-checked={scope.machines.includes(id)} onClick={() => toggle(id)}
-            className="touch-hit flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-hover">
-            <CheckMark on={scope.machines.includes(id)} />
-            <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{name(id)}</span>
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
+  const list = (ids: string[], label: string) => <MachineChecks ids={ids} label={label} checked={scope.machines} name={name} onToggle={toggle} />;
 
   const shareHint = scope.share === "none" ? t("settings-providerscope.share_none_hint") : scope.share === "selected" ? t("settings-providerscope.share_selected_hint") : t("settings-providerscope.share_all_hint");
   const chosen = choosable(machines, scope.machines);

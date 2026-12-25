@@ -1109,6 +1109,54 @@
     else { const mw = /max-width:\s*(\d+)px/.exec(s); const nw = /min-width:\s*(\d+)px/.exec(s); if (mw || nw) matches = (!mw || W <= +mw[1]) && (!nw || W >= +nw[1]); }
     return { matches, media: s, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; } };
   };
+  // What a script reads of the theme, getComputedStyle(document.documentElement).getPropertyValue("--chart-1"). Nothing
+  // cascades here, so a custom property is the element's or an ancestor's own, else what the card's :root rules say,
+  // over the values the frame was given (info.vars), with every var() filled in.
+  let rootCss = null;
+  const rootDecls = new Map();
+  function rootValue(name) {
+    const css = query(document, "style", false).map((s) => s.textContent).join("\n");
+    if (css !== rootCss) {
+      rootCss = css;
+      rootDecls.clear();
+      const rules = css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/@media([^{]*)\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}/g, (_, q, inner) => (media(q).matches ? inner : ""));
+      for (const [, selectors, body] of rules.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
+        if (!selectors.split(",").some((x) => /^\s*(?::root|html)\s*$/.test(x))) continue;
+        for (const d of body.split(";")) {
+          const i = d.indexOf(":");
+          if (i > 0 && d.trim().startsWith("--")) rootDecls.set(d.slice(0, i).trim(), d.slice(i + 1).trim());
+        }
+      }
+    }
+    return rootDecls.get(name) ?? (info.vars && info.vars[name]);
+  }
+  /** `value` with each var(--x, fallback) filled in; null when one has no value, as the browser drops the declaration. */
+  function fillVars(value, depth) {
+    if (value === undefined || depth > 8) return null;
+    const at = value.indexOf("var(");
+    if (at < 0) return value;
+    let end = at + 4;
+    for (let open = 1; end < value.length && open; end++) open += value[end] === "(" ? 1 : value[end] === ")" ? -1 : 0;
+    const inner = value.slice(at + 4, end - 1);
+    const comma = inner.indexOf(",");
+    const got = fillVars(rootValue((comma < 0 ? inner : inner.slice(0, comma)).trim()), depth + 1) ??
+      (comma < 0 ? null : fillVars(inner.slice(comma + 1).trim(), depth + 1));
+    const rest = fillVars(value.slice(end), depth);
+    return got === null || rest === null ? null : value.slice(0, at) + got + rest;
+  }
+  function themeValue(el, name) {
+    for (let x = el; x && x.nodeType === 1; x = x.parentElement) {
+      const own = x.style.getPropertyValue(name);
+      if (own) return fillVars(own, 0) ?? "";
+    }
+    return fillVars(rootValue(name), 0) ?? "";
+  }
+  const computedStyle = (el) => {
+    const own = el && el.style ? el.style : styleOf(new Element("div", ""));
+    const read = (p) => (String(p).startsWith("--") ? themeValue(el, String(p)) : own.getPropertyValue(p));
+    return new Proxy(own, { get: (_, p) => (p === "getPropertyValue" ? read : own[p]) });
+  };
+
   const winTarget = new EventTarget();
   const define = (name, value) => Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
   // An accessor, not a read-only value: QuickJS lets a script redefine a non-configurable data property of the global
@@ -1161,7 +1209,7 @@
   define("queueMicrotask", (fn) => { Promise.resolve().then(fn).catch(reportError); });
   define("structuredClone", (v) => JSON.parse(JSON.stringify(v)));
   define("matchMedia", media);
-  define("getComputedStyle", (el) => (el && el.style ? el.style : styleOf(new Element("div", ""))));
+  define("getComputedStyle", computedStyle);
   define("alert", () => {});
   define("confirm", () => false);
   define("prompt", () => null);

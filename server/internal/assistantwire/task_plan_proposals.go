@@ -3,6 +3,7 @@ package assistantwire
 import (
 	"encoding/json"
 
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -63,6 +64,7 @@ type TaskPlanProposalRequest struct {
 	Goal                 string                     `json:"goal,omitempty"`
 	DoneWhen             []string                   `json:"done_when,omitempty"`
 	OutOfBounds          []string                   `json:"out_of_bounds,omitempty"`
+	BoundaryConstraints  *proto.BoundaryConstraints `json:"boundary_constraints,omitempty"`
 	WorkMode             *WorkMode                  `json:"work_mode,omitempty"`
 	CompletionMode       *CompletionMode            `json:"completion_mode,omitempty"`
 	ExpectMinutes        int                        `json:"expect_minutes,omitempty"`
@@ -100,6 +102,7 @@ type TaskPlanProposalExec struct {
 	Goal                 string
 	DoneWhen             []string
 	OutOfBounds          []string
+	BoundaryConstraints  *proto.BoundaryConstraints
 	WorkMode             WorkMode
 	WorkModeSet          bool
 	CompletionMode       CompletionMode

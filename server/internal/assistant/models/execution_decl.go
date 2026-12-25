@@ -75,6 +75,13 @@ func wrapsOwnRuntime(l proto.Launcher, runtime string) bool {
 	return kind != proto.ChannelNative && l.Name == runtime
 }
 
+// localChannel is a local launcher's channel: the shell's kind, so a conversation switches to and from it as with the
+// computer's own launcher by that name.
+func localChannel(l StoredLauncher) proto.ChannelSupply {
+	return proto.ChannelSupply{Name: proto.ShellChannel(l.Name), DisplayName: l.DisplayName, Kind: proto.ChannelExternalShell,
+		Runtime: l.AgentType(), Rev: l.SavedRev()}
+}
+
 // execAdd is list with v added at its end unless it is there.
 func execAdd(list []string, v string) []string {
 	if v == "" || slices.Contains(list, v) {
@@ -327,6 +334,9 @@ func (s *Component) buildExecDecl(ctx context.Context, computers, recent bool, p
 		storedByName[l.Name] = l
 		runtime := l.AgentType()
 		addRuntime(runtime)
+		if l.Local {
+			continue // a shell channel, on the computers it is registered for (below)
+		}
 		channel := cmp.Or(l.Channel, l.Name)
 		if runtime == "claude" {
 			a := execModelAliases{}
@@ -423,6 +433,15 @@ func (s *Component) buildExecDecl(ctx context.Context, computers, recent bool, p
 				continue
 			}
 			channel := cmp.Or(l.Channel, l.Name)
+			if l.Local {
+				// The computer's own CLI, registered: the shell channel its launcher by that name has, on a computer that
+				// has no claude of its own too.
+				channel = proto.ShellChannel(l.Name)
+				mr.Runtimes = execAdd(mr.Runtimes, l.AgentType())
+				if _, ok := d.Channels[channel]; !ok {
+					d.Channels[channel] = localChannel(l)
+				}
+			}
 			mr.Channels = execAdd(mr.Channels, channel)
 			if ch, ok := d.Channels[channel]; ok {
 				learnModels(ch, l.AgentType(), l.Name)
@@ -445,6 +464,9 @@ func (s *Component) buildExecDecl(ctx context.Context, computers, recent bool, p
 				}
 				if l.Source == "persona" || proto.IsExternalLauncher(l.Name) {
 					continue // a managed one is listed above; an external adapter is not a runtime
+				}
+				if local, ok := storedByName[l.Name]; ok && local.Local && s.RegisteredOn(local, dev.ID) {
+					continue // the registered one is what that name runs there, listed above when it can run
 				}
 				if !s.IsDiscoveredAllowed(ctx, dev.ID, l) {
 					continue
@@ -521,6 +543,20 @@ func (s *Component) buildExecDecl(ctx context.Context, computers, recent bool, p
 				}
 				d.assistantRuntimes[dev.ID] = rset
 			}
+		}
+	}
+	// A local launcher's alias is one for every computer, so it names no model or effort: where it is registered the
+	// computer passes the registered ones, and another computer's launcher by that name keeps its own.
+	for name, l := range storedByName {
+		if !l.Local {
+			continue
+		}
+		channel := proto.ShellChannel(name)
+		if _, ok := d.Channels[channel]; !ok {
+			d.Channels[channel] = localChannel(l)
+		}
+		if a, taken := aliases[name]; !taken || a.Spec.Runtime == l.AgentType() {
+			aliases[name] = ExecAlias{Name: name, Spec: proto.ExecutionSpec{Runtime: l.AgentType(), Channel: channel}}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(aliases)) {

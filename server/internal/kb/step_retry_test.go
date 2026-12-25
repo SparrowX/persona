@@ -154,10 +154,10 @@ func TestTagItemsStopsAtMax(t *testing.T) {
 	ctx := context.Background()
 	m := &itemTagModel{}
 	e := testEngine(t, m)
-	untaggedItems(t, e, 100)
+	untaggedItems(t, e, 60)
 	more, err := e.TagItems(ctx, 2)
-	if err != nil || !more || m.calls != 2 || untagged(e) != 100-2*tagItemsBatch {
-		t.Fatalf("more %v, err %v, %d call(s), %d untagged; want true, nil, 2, %d", more, err, m.calls, untagged(e), 100-2*tagItemsBatch)
+	if err != nil || !more || m.calls != 2 || untagged(e) != 60-2*tagItemsBatch {
+		t.Fatalf("more %v, err %v, %d call(s), %d untagged; want true, nil, 2, %d", more, err, m.calls, untagged(e), 60-2*tagItemsBatch)
 	}
 	more, err = e.TagItems(ctx, 2)
 	if err != nil || more || m.calls != 3 || untagged(e) != 0 {
@@ -171,17 +171,17 @@ func TestTagItemsBackOffPerBatch(t *testing.T) {
 	ctx := context.Background()
 	m := &itemTagModel{err: errors.New("ai: no JSON object in reply")}
 	e := testEngine(t, m)
-	untaggedItems(t, e, 50) // two batches
+	untaggedItems(t, e, 50) // three batches
 	more, err := e.TagItems(ctx, 3)
-	if err != nil || more || m.calls != 2 || e.retries().items.len() != 50 {
-		t.Fatalf("more %v, err %v, %d call(s), %d waiting; want false, nil, 2, 50", more, err, m.calls, e.retries().items.len())
+	if err != nil || more || m.calls != 3 || e.retries().items.len() != 50 {
+		t.Fatalf("more %v, err %v, %d call(s), %d waiting; want false, nil, 3, 50", more, err, m.calls, e.retries().items.len())
 	}
-	if _, err := e.TagItems(ctx, 3); err != nil || m.calls != 2 {
-		t.Fatalf("a run before the next try sent %d more (%v)", m.calls-2, err)
+	if _, err := e.TagItems(ctx, 3); err != nil || m.calls != 3 {
+		t.Fatalf("a run before the next try sent %d more (%v)", m.calls-3, err)
 	}
 	m.err = nil
 	e.retries().items.over()
-	if _, err := e.TagItems(ctx, 3); err != nil || m.calls != 4 || untagged(e) != 0 || e.retries().items.len() != 0 {
+	if _, err := e.TagItems(ctx, 3); err != nil || m.calls != 6 || untagged(e) != 0 || e.retries().items.len() != 0 {
 		t.Fatalf("after the wait: err %v, %d call(s), %d untagged, %d waiting", err, m.calls, untagged(e), e.retries().items.len())
 	}
 }

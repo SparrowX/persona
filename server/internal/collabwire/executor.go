@@ -1,6 +1,9 @@
 package collabwire
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // The member executor's contract (#18605 phase 3): the group budget it enforces, and one turn as it hands it to a
 // member and gets the member's answer back.
@@ -82,6 +85,15 @@ type TurnDispatchRequest struct {
 	Context TurnContextPack
 	Prompt  string
 }
+
+// ErrOwnerTookOver says that the owner paused, took over or ended a run whose turn was already on its way. It is the
+// cause a turn's context is cancelled with, and what a dispatcher's live check answers from then on. Nothing more may
+// be sent; a dispatcher whose message the member already has may listen for LateReplyWindow longer.
+var ErrOwnerTookOver = errors.New("collab: the owner took the run over")
+
+// LateReplyWindow is how long after a takeover a member's answer is still accepted (#18605, decision 3). The engine
+// files it as returned after takeover; it never advances the run or wakes anyone.
+const LateReplyWindow = 2 * time.Minute
 
 // TurnDispatchOutput is the member's answer to its turn. Tokens is what the turn cost when the transport knows it;
 // 0 estimates it.

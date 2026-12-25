@@ -2,16 +2,15 @@ package node
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
-	cdxdesktop "github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sqlitecli"
 )
@@ -73,22 +72,15 @@ func (t codexAppThread) origin() codexOrigin {
 }
 
 func (t codexAppThread) computeOrigin() codexOrigin {
-	ts := strings.TrimSpace(t.ThreadSource)
-	source := strings.TrimSpace(t.Source)
-	o := codexOrigin{
-		desktop:      true,
-		agentCreated: ts == "agent_created_thread",
-		exec:         source == "exec" || t.Originator == "codex_exec" || strings.HasPrefix(t.Originator, "codex_sdk"),
-		sub:          ts == "subagent",
+	o := codexdesktop.AppThreadOriginParts(t.ThreadSource, t.Source, t.Originator)
+	return codexOrigin{
+		desktop:      o.Desktop(),
+		agentCreated: o.AgentCreated(),
+		exec:         o.Exec(),
+		sub:          o.Sub(),
+		parent:       o.Parent(),
+		guardian:     o.Guardian(),
 	}
-	if !strings.HasPrefix(source, "{") {
-		o.sub = o.sub || source == "subagent"
-		return o
-	}
-	var sub bool
-	o.parent, o.guardian, sub = codexSourceObject(json.RawMessage(source))
-	o.sub = o.sub || sub
-	return o
 }
 
 type codexAppDB struct {
@@ -209,25 +201,14 @@ func cachedCodexArchivedInDBMaps(home string) [2]map[string]bool {
 			real = realPath(home)
 			realResolved = true
 		}
-		var merged map[string]bool
+		entries := make([]appdb.ArchivedEntry, 0, len(byHome))
 		for _, c := range byHome {
-			if c == nil || c.realHome != real || len(c.archived) == 0 {
+			if c == nil {
 				continue
 			}
-			if merged == nil {
-				merged = c.archived
-				continue
-			}
-			cp := make(map[string]bool, len(merged)+len(c.archived))
-			for k, v := range merged {
-				cp[k] = v
-			}
-			for k, v := range c.archived {
-				cp[k] = v
-			}
-			merged = cp
+			entries = append(entries, appdb.NewArchivedEntry(c.realHome, c.archived))
 		}
-		return merged
+		return appdb.MergeArchivedForRealHome(real, entries)
 	}
 	codexAppDBs.Lock()
 	appArch := lookup(codexAppDBs.byHome)
@@ -247,8 +228,6 @@ func cachedCodexArchivedInDB(home, thread string) bool {
 	return maps[0][thread] || maps[1][thread]
 }
 
-func codexDBTarget(db string) string { return sqlitecli.Target(db) }
-
 func fileStamp(path string) string { return codexdesktop.FileStamp(path) }
 
 // readCodexAppThreads reads the unarchived rows of ids (validID only: they are put in the query as they are), plus
@@ -261,7 +240,7 @@ func readCodexAppThreads(ctx context.Context, db string, ids []string) (map[stri
 	// The discovery filter and source classification live in
 	// codexdesktop.ReadDiscoverableAppThreads (W10-1a2); the node keeps its
 	// registry DTO and the injectable sqlite program seam.
-	rows, err := cdxdesktop.ReadDiscoverableAppThreads(ctx, db, ids, codexSQLiteProgram)
+	rows, err := codexdesktop.ReadDiscoverableAppThreads(ctx, db, ids, codexSQLiteProgram)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +338,7 @@ func (n *Node) linkCodexSidesIn(list []proto.Session, pass *codexListPass) {
 			parents[codexSourceID(home, id, cfg.LegacyHome)] = codexSourceID(home, row.AttachedParent, cfg.LegacyHome)
 		}
 	}
-	linkSideSessions(list, parents)
+	desktop.LinkSideSessions(list, parents)
 	n.codexPendingRows(list)
 }
 
@@ -390,10 +369,6 @@ func codexAppThreadOfIn(src codexSource, pass *codexListPass) (codexAppThread, b
 	}
 	t, ok := pass.appThreads(src.home)[src.thread]
 	return t, ok
-}
-
-func sameOrCompressedRolloutPath(existingPath, rawPath, home, canonical string) bool {
-	return appdb.SameOrCompressedRolloutPath(existingPath, rawPath, home, canonical)
 }
 
 // registerCodexAppThreads registers the chats the Codex App's sidebar lists, which rollouts misses when their rollout is
@@ -432,7 +407,7 @@ func (n *Node) registerCodexAppThreads(home string, pass *codexListPass) {
 		}
 		if cur, known := existing[t.ID]; known {
 			if cur.path == stripWinExtendedPath(cur.path) &&
-				(t.RolloutPath == "" || sameOrCompressedRolloutPath(cur.path, t.RolloutPath, home, canonical)) {
+				(t.RolloutPath == "" || appdb.SameOrCompressedRolloutPath(cur.path, t.RolloutPath, home, canonical)) {
 				continue
 			}
 		}

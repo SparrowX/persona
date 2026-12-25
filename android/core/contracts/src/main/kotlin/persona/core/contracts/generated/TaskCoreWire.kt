@@ -420,6 +420,16 @@ data class TaskSummary(
      */
     @SerialName("effective_direction_name") val effectiveDirectionName: String? = null,
     /**
+     * The conversation that started the task, when it has one. Absent for a task started outside a conversation and
+     * from an older manager.
+     */
+    val origin: ConversationID? = null,
+    /**
+     * The conversation supervising the task, when one is set. Absent for an unsupervised task and from an older
+     * manager.
+     */
+    val supervisor: ConversationID? = null,
+    /**
      * Whether the task currently has an open ask awaiting the owner.
      */
     @SerialName("ask_pending") val askPending: Boolean? = null,
@@ -830,6 +840,160 @@ data class RolePipelineSummaryStage(
     @SerialName("verify_seats") val verifySeats: List<RolePipelineSummarySeat>? = null,
 )
 
+/**
+ * The single authoritative attention category of a pipeline: owner_action_required means the owner must act (an open
+ * decision, a blocked stage, an escalated missing receipt, or a failed or interrupted start); auto_processing means
+ * Persona or the supervisor is handling it; terminal means the pipeline is settled and needs no action. A value this
+ * app does not know decodes to Unknown with the raw value, and encodes back as it came.
+ */
+@Serializable(with = RolePipelineAttentionStateSerializer::class)
+sealed interface RolePipelineAttentionState {
+    val raw: String
+
+    data object OwnerActionRequired : RolePipelineAttentionState { override val raw: String = "owner_action_required" }
+    data object AutoProcessing : RolePipelineAttentionState { override val raw: String = "auto_processing" }
+    data object Terminal : RolePipelineAttentionState { override val raw: String = "terminal" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : RolePipelineAttentionState
+
+    companion object {
+        val ALL: List<RolePipelineAttentionState> = listOf(RolePipelineAttentionState.OwnerActionRequired, RolePipelineAttentionState.AutoProcessing, RolePipelineAttentionState.Terminal)
+
+        fun of(raw: String): RolePipelineAttentionState = when (raw) {
+            "owner_action_required" -> RolePipelineAttentionState.OwnerActionRequired
+            "auto_processing" -> RolePipelineAttentionState.AutoProcessing
+            "terminal" -> RolePipelineAttentionState.Terminal
+            else -> RolePipelineAttentionState.Unknown(raw)
+        }
+    }
+}
+
+object RolePipelineAttentionStateSerializer : KSerializer<RolePipelineAttentionState> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.RolePipelineAttentionState", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): RolePipelineAttentionState {
+        val raw = decoder.decodeString()
+        val value = RolePipelineAttentionState.of(raw)
+        if (value is RolePipelineAttentionState.Unknown) TaskCoreWireDefects.unknownEnum?.invoke("RolePipelineAttentionState", raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: RolePipelineAttentionState) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * One user recovery action for a collaboration pipeline: retry the current stage, retry a failed start, ask the stage
+ * agent for its receipt again, unblock a stale blocked state, skip the pending review, hand the pipeline to the
+ * supervisor, or archive it. A value this app does not know decodes to Unknown with the raw value, and encodes back
+ * as it came.
+ */
+@Serializable(with = RolePipelineRecoveryKindSerializer::class)
+sealed interface RolePipelineRecoveryKind {
+    val raw: String
+
+    data object RetryStage : RolePipelineRecoveryKind { override val raw: String = "retry_stage" }
+    data object RetryStart : RolePipelineRecoveryKind { override val raw: String = "retry_start" }
+    data object NudgeReceipt : RolePipelineRecoveryKind { override val raw: String = "nudge_receipt" }
+    data object Unblock : RolePipelineRecoveryKind { override val raw: String = "unblock" }
+    data object SkipReview : RolePipelineRecoveryKind { override val raw: String = "skip_review" }
+    data object HandoffSupervisor : RolePipelineRecoveryKind { override val raw: String = "handoff_supervisor" }
+    data object Archive : RolePipelineRecoveryKind { override val raw: String = "archive" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : RolePipelineRecoveryKind
+
+    companion object {
+        val ALL: List<RolePipelineRecoveryKind> = listOf(RolePipelineRecoveryKind.RetryStage, RolePipelineRecoveryKind.RetryStart, RolePipelineRecoveryKind.NudgeReceipt, RolePipelineRecoveryKind.Unblock, RolePipelineRecoveryKind.SkipReview, RolePipelineRecoveryKind.HandoffSupervisor, RolePipelineRecoveryKind.Archive)
+
+        fun of(raw: String): RolePipelineRecoveryKind = when (raw) {
+            "retry_stage" -> RolePipelineRecoveryKind.RetryStage
+            "retry_start" -> RolePipelineRecoveryKind.RetryStart
+            "nudge_receipt" -> RolePipelineRecoveryKind.NudgeReceipt
+            "unblock" -> RolePipelineRecoveryKind.Unblock
+            "skip_review" -> RolePipelineRecoveryKind.SkipReview
+            "handoff_supervisor" -> RolePipelineRecoveryKind.HandoffSupervisor
+            "archive" -> RolePipelineRecoveryKind.Archive
+            else -> RolePipelineRecoveryKind.Unknown(raw)
+        }
+    }
+}
+
+object RolePipelineRecoveryKindSerializer : KSerializer<RolePipelineRecoveryKind> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.RolePipelineRecoveryKind", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): RolePipelineRecoveryKind {
+        val raw = decoder.decodeString()
+        val value = RolePipelineRecoveryKind.of(raw)
+        if (value is RolePipelineRecoveryKind.Unknown) TaskCoreWireDefects.unknownEnum?.invoke("RolePipelineRecoveryKind", raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: RolePipelineRecoveryKind) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * Who currently handles the pipeline: the bound stage agent, the supervisor, an external wait, or the owner. A value
+ * this app does not know decodes to Unknown with the raw value, and encodes back as it came.
+ */
+@Serializable(with = RolePipelineHandlerKindSerializer::class)
+sealed interface RolePipelineHandlerKind {
+    val raw: String
+
+    data object StageAgent : RolePipelineHandlerKind { override val raw: String = "stage_agent" }
+    data object Supervisor : RolePipelineHandlerKind { override val raw: String = "supervisor" }
+    data object ExternalWait : RolePipelineHandlerKind { override val raw: String = "external_wait" }
+    data object Owner : RolePipelineHandlerKind { override val raw: String = "owner" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : RolePipelineHandlerKind
+
+    companion object {
+        val ALL: List<RolePipelineHandlerKind> = listOf(RolePipelineHandlerKind.StageAgent, RolePipelineHandlerKind.Supervisor, RolePipelineHandlerKind.ExternalWait, RolePipelineHandlerKind.Owner)
+
+        fun of(raw: String): RolePipelineHandlerKind = when (raw) {
+            "stage_agent" -> RolePipelineHandlerKind.StageAgent
+            "supervisor" -> RolePipelineHandlerKind.Supervisor
+            "external_wait" -> RolePipelineHandlerKind.ExternalWait
+            "owner" -> RolePipelineHandlerKind.Owner
+            else -> RolePipelineHandlerKind.Unknown(raw)
+        }
+    }
+}
+
+object RolePipelineHandlerKindSerializer : KSerializer<RolePipelineHandlerKind> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.RolePipelineHandlerKind", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): RolePipelineHandlerKind {
+        val raw = decoder.decodeString()
+        val value = RolePipelineHandlerKind.of(raw)
+        if (value is RolePipelineHandlerKind.Unknown) TaskCoreWireDefects.unknownEnum?.invoke("RolePipelineHandlerKind", raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: RolePipelineHandlerKind) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * The current handler of an automatically processed pipeline and its retry progress.
+ */
+@Serializable
+data class RolePipelineHandler(
+    val kind: RolePipelineHandlerKind,
+    val role: CollaborationRoleSlug? = null,
+    @SerialName("machine_id") val machineId: String? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("retry_count") val retryCount: Int? = null,
+    @SerialName("max_retries") val maxRetries: Int? = null,
+    @SerialName("next_attempt_at") val nextAttemptAt: String? = null,
+)
+
 @Serializable
 data class RolePipelineSummary(
     val state: RolePipelineState,
@@ -852,4 +1016,32 @@ data class RolePipelineSummary(
     @SerialName("last_finding") val lastFinding: String? = null,
     @SerialName("last_swap") val lastSwap: RolePipelineSummarySwap? = null,
     @SerialName("updated_at") val updatedAt: String,
+    /**
+     * Whether the task dock should show this pipeline. Archived and settled pipelines are hidden.
+     */
+    @SerialName("visible_in_dock") val visibleInDock: Boolean? = null,
+    /**
+     * The authoritative attention category; older managers omit it and clients derive it from effective_state.
+     */
+    @SerialName("attention_state") val attentionState: RolePipelineAttentionState? = null,
+    /**
+     * True when the owner must act (attention_state is owner_action_required).
+     */
+    @SerialName("owner_action_required") val ownerActionRequired: Boolean? = null,
+    /**
+     * Who is handling the pipeline now, including automatic retry progress.
+     */
+    val handler: RolePipelineHandler? = null,
+    /**
+     * Plain-language explanation of the pipeline's current state, without raw paths or commands.
+     */
+    @SerialName("human_reason") val humanReason: String? = null,
+    /**
+     * Recovery actions the owner can take through POST /api/v1/todos/{id}/pipeline/recover.
+     */
+    @SerialName("suggested_actions") val suggestedActions: List<RolePipelineRecoveryKind>? = null,
+    /**
+     * Raw diagnostic detail for a folded technical-details view; never shown on the main row or subtitle.
+     */
+    @SerialName("technical_detail") val technicalDetail: String? = null,
 )

@@ -166,10 +166,6 @@ func pinSwitchRefusalClockAt(t *testing.T, now time.Time) {
 	t.Cleanup(func() { logicalSwitchRefusalNow = old })
 }
 
-func switchRefusalConversation(sw *db.ConversationSwitch) *db.LogicalConversation {
-	return &db.LogicalConversation{MachineID: "server", SessionID: "switch-chat", Epoch: 1, Switch: sw}
-}
-
 func assertSwitchingRefusalShape(t *testing.T, err error) *rpc.Error {
 	t.Helper()
 	var re *rpc.Error

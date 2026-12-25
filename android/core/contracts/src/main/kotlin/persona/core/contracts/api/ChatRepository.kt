@@ -107,6 +107,10 @@ interface ChatRepository {
     suspend fun loadImage(session: SessionKey, itemId: String): ByteArray =
         throw UnsupportedOperationException("Image unavailable")
 
+    /** The HTML page of a `visualization` item; kept for the session, so a page scrolled back to shows at once. */
+    suspend fun loadVisualization(session: SessionKey, itemId: String): String =
+        throw UnsupportedOperationException("Visualization unavailable")
+
     suspend fun fullText(session: SessionKey, itemId: String): String =
         throw UnsupportedOperationException("Full text unavailable")
 

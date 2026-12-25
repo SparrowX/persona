@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/acceptfeedback"
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -87,4 +88,41 @@ func PipelineSummary(p *assistantwire.RolePipeline, task rolepipeline.TaskFacts,
 		}
 	}
 	return rolepipeline.SummaryWithFacts(p, active, now, task)
+}
+
+// PipelineFacts uses the same task result, wait and decision as the list.
+// The manager supplies its ownership checks and the resolved supervision state.
+func PipelineFacts(f *projection.Facts, review assistantwire.ReconcileReviewState, hidden bool, task rolepipeline.TaskFacts) rolepipeline.TaskFacts {
+	task = task.WithTaskResult(f.DoneAt, f.StartError)
+	task.Waiting = f.WaitingKind != "" && f.WaitingKind != db.WaitingKindOwnerDecision && f.WaitingKind != db.WaitingKindOwnerAction ||
+		f.WaitState != nil && f.WaitState.WaitingOn != assistantwire.WaitUser || review == assistantwire.ReconcileReviewParked
+	task.Reworking = review == assistantwire.ReconcileReviewRework
+	var ask *assistantwire.TodoDecisionAsk
+	task.VerificationKey = ""
+	if f.Ask != nil {
+		ask = &assistantwire.TodoDecisionAsk{Outcome: f.Ask.Outcome}
+		if review != assistantwire.ReconcileReviewNeedsUser && !f.Ask.AskedAt.IsZero() && f.Ask.Delivery == "" &&
+			(f.Ask.Outcome == "" || f.Ask.Outcome == "done") {
+			task.VerificationKey = acceptfeedback.Key(f.ID, f.Ask.AskedAt)
+		}
+	}
+	task.DecisionOpen = rolepipeline.OpenDecision(task.Done, hidden, review == assistantwire.ReconcileReviewNeedsUser, review == assistantwire.ReconcileReviewUserCheck, ask)
+	return task
+}
+
+// ProjectPipelineTask binds a pipeline response to the exact document that was read or saved.
+// A probe without a document only needs the task-side action guards.
+func ProjectPipelineTask(doc *assistantwire.RolePipeline, task rolepipeline.TaskFacts, facts *projection.Facts, view assistantwire.TodoSummary, wait *assistantwire.TodoWait, now time.Time) (rolepipeline.TaskFacts, *assistantwire.RolePipelineSummary) {
+	task.Superseded = facts.Superseded
+	var sum *assistantwire.RolePipelineSummary
+	if doc != nil {
+		sessions := make(map[[2]string]proto.Session, len(facts.Sessions))
+		for _, session := range facts.Sessions {
+			sessions[[2]string{session.MachineID, session.SessionID}] = session
+		}
+		sum = PipelineSummary(doc, task, facts.Agents, sessions, now)
+		rolepipeline.ReconcileProjectedSummaryIn(sum, view, wait, task.Lang)
+	}
+	task.Waiting = task.Waiting || facts.BlockerReadFailed || rolepipeline.ProjectedWait(view, wait)
+	return task, sum
 }

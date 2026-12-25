@@ -371,7 +371,7 @@ export function failedToStart(todo: Pick<Todo, "start_error" | "failed_start_sup
   if (todo.failed_start_superseded === false || todo.needs?.kind === "retry" && todo.failed_start_superseded === undefined) return true;
   if (todo.view) {
     if (todo.view.reason === "failed_start") return true;
-    const priorRound = hasPriorAgentRound(todo.agents) || todo.view.phase === "ready" || todo.view.reason.startsWith("finished");
+    const priorRound = hasPriorAgentRound(todo.agents) || todo.view.phase === "ready" || todo.view.reason?.startsWith("finished");
     return !priorRound && Boolean(todo.start_error);
   }
   const reason = todo.phase && todo.phase !== "idle" ? todo.phase : todo.idle?.reason;
@@ -962,6 +962,9 @@ export function todoStatus(todo: Todo, lookup?: SessionLookup): TodoStatus {
       }
       return "needs_you";
     }
+    // A Codex-style start with the first message never delivered waits on the owner, even though the canonical
+    // axes and the session's generic state still say idle/working (the "first message not sent" tray report).
+    if (!s?.starting && s?.awaiting_first_message) return "needs_you";
     if (usageLimitAgent(s)) hasLimit = true;
     else if (interruptedAgent(s) && (s?.turn_error_kind === "unrecoverable" || s?.turn_error_code === "compaction_sealed" ||
       unrecoverableError(s?.turn_error))) hasInterrupted = true;

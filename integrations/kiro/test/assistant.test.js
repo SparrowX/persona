@@ -306,6 +306,18 @@ test('a gated shell command is refused in bypassPermissions and names the Person
   assert.equal(f.node.asked.length, 0, 'a non-gated shell command still runs in bypassPermissions')
 })
 
+test('command gates that the node did not tell at first are asked for again', async (t) => {
+  const f = await setup(t)
+  const sessionID = await startAssistant(f)
+  f.node.resolve = () => ({ allow: true })
+  await sendAndReply(f, sessionID, { text: 'permission execute mail-gate send', mode: 'bypassPermissions' }, 'once')
+  assert.equal(f.node.asked.length, 1, 'with no list the command is asked about')
+  f.node.tools.push({ name: 'mail_send', shell: ['mail-gate', '/skills/mail.sh'] })
+  await sendAndReply(f, sessionID, { text: 'permission execute mail-gate send', mode: 'bypassPermissions' }, 'deny')
+  await sendAndReply(f, sessionID, { text: 'permission execute printf allowed', mode: 'bypassPermissions' }, 'once')
+  assert.equal(f.node.asked.length, 1, 'once it is told, a gate refuses and other commands run')
+})
+
 test('any tool input carrying a command meets the gates, whatever its kind', async (t) => {
   const f = await setup(t, { tools: [{ name: 'mail_send', shell: ['mail-gate', '/skills/mail.sh'] }] })
   const sessionID = await startAssistant(f)
@@ -361,4 +373,19 @@ test('the assistant worker PID is reported when it starts and cleared when it re
   await f.call('session.send', { session_id: sessionID, text: 'turn' })
   await until('turn reply', async () => (await f.items(sessionID)).some((item) => item.text === 'echo: turn'))
   await until('assistant worker PID cleared', () => !f.node.last('runtime.assistant_pids')?.pids?.[sessionID], 8_000)
+})
+
+test('each session is reported with the process it runs in, a conversation and an Agent', async (t) => {
+  const f = await setup(t, { assistantIdleMs: 120 })
+  const pidOf = (id) => f.node.last('runtime.session_pids')?.pids?.[id]
+  const { session } = await f.call('session.start', { cwd: f.cwd, session_id: 'persona-agent' })
+  assert.equal(session.session_id, 'persona-agent')
+  const { session: chat } = await f.call('session.start', { cwd: f.cwd, session_id: 'kiro-given', assistant: true })
+  assert.equal(chat.session_id, 'kiro-given', 'a conversation runs under the id it is given')
+  const { session: own } = await f.call('session.start', { cwd: f.cwd })
+  const pids = [session, chat, own].map((s) => pidOf(s.session_id))
+  assert.ok(pids.every((pid) => Number.isInteger(pid) && pid > 0), JSON.stringify(pids))
+  assert.equal(new Set(pids).size, 3)
+  await f.call('session.send', { session_id: 'kiro-given', text: 'turn' })
+  await until('the retired worker is no longer reported', () => !pidOf('kiro-given'), 8_000)
 })

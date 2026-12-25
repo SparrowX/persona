@@ -26,14 +26,16 @@ func (m *Meta) applyQueue(op, content string) {
 	// Queued text keeps the <pasted_content> wrapper of long / voice input; show what the user wrote.
 	content = strings.TrimSpace(dropTagged(pastedRe, "pasted_content", content))
 	notice := strings.HasPrefix(content, queuedNoticePrefix)
-	if from, body, ok := CrossSession(content); ok {
+	if words, shown, ok := m.orcaQueued(content); ok {
+		content, notice = words, !shown
+	} else if from, body, ok := CrossSession(content); ok {
 		if from == PersonaPeer {
 			if sender, _, relayed := prompts.PeerRelayBody(body); relayed && sender != "" {
 				from = sender // someone else's words Persona relayed, under their name (peerItem, #25790)
 			}
 			body = personaWords(body) // the words without Persona's head, as the chat shows them (peerItem)
 		}
-		content = "【来自 " + from + "】" + body
+		content = queuedFrom(from, body)
 	}
 	removeOne := func() bool {
 		for i, q := range m.queued {
@@ -72,6 +74,10 @@ func (m *Meta) applyQueue(op, content string) {
 		}
 	}
 }
+
+// queuedFrom is a queued message of another session's as the queue shows it; the hub words the head in the reader's
+// language (assistant/fleetview/text.go).
+func queuedFrom(from, body string) string { return "【来自 " + from + "】" + body }
 
 // caveatRe drops Claude Code's note that the lines around it came from a local command (context for the model).
 var caveatRe = lazyre.New(`(?s)<local-command-caveat>.*?</local-command-caveat>`)

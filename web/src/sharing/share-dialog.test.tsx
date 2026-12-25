@@ -12,6 +12,7 @@ import { openConfirm } from "../ui/confirm";
 import { loadMarkdown } from "../ui/MarkdownOnDemand";
 import { SharesClient } from "./client";
 import { missingFor, publicBrowserOrigin, SharingModel } from "./model";
+import { plainHTTPClipboard } from "../test/plain-http-clipboard";
 import SharingDialog from "./SharingDialog";
 import type { Catalog, ShareMetadata, SharingSite } from "./types";
 
@@ -436,6 +437,13 @@ describe("the Share dialog", () => {
     try {
       expect(document.querySelector('[data-sharing-link="share-1"]')?.textContent).toBe(LINK);
       expect(document.querySelector('[data-sharing-copy="share-1"]')).not.toBeNull();
+      const plain = plainHTTPClipboard();
+      try {
+        const copy = document.querySelector<HTMLButtonElement>('[data-sharing-copy="share-1"]')!;
+        await act(async () => copy.click());
+        expect(plain.copied).toEqual([LINK]);
+        expect(copy.textContent).toBe("Copied");
+      } finally { plain.restore(); }
       const stop = document.querySelector<HTMLButtonElement>('[data-sharing-stop="share-1"]')!;
       expect(stop.textContent).toBe("Stop sharing");
       await act(async () => stop.click());

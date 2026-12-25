@@ -168,6 +168,13 @@ func (svc *service) runTellLoop(ctx context.Context, generation *loopGeneration,
 		if stopRequested(generation.stop) || ctx.Err() != nil {
 			return
 		}
+		if !svc.tellDeliveryAllowed(ctx) {
+			// Health disabled or the host state lookup failed: do not send and do
+			// not record attempts. Re-check on a short interval so re-enablement
+			// resumes the oldest received tell without a restart.
+			timer.Reset(min(interval, 10*time.Second))
+			continue
+		}
 		// One attempt per round keeps stop responsive and preserves oldest-first
 		// ordering: DeliverPending skips completed entries and stops on the first
 		// unresolved delivery. A failure backs off without a second scheduler.

@@ -6,7 +6,6 @@ import { openPanel } from "../../lib/panel";
 import type { ChecklistEntry } from "../../lib/supervision";
 import { useTodoMinute } from "../../lib/todo-owner-needs";
 import { normalizedPR, PR_STATUS_FRESH_MS, type Todo } from "../../lib/todos";
-import type { WebUIPlacementEntryID } from "../../lib/ui-placements-registry";
 import { Markdown } from "../../ui/Markdown";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -28,7 +27,7 @@ function freshObservation(at?: string): boolean {
 }
 
 /** Keep claims and dated external observations side by side; never infer a merge from prose. */
-export function AcceptanceEvidence({ todo, entry, preview }: { todo: Todo; entry: ChecklistEntry; preview?: "media" | "links"; placementId?: WebUIPlacementEntryID }) {
+export function AcceptanceEvidence({ todo, entry, preview }: { todo: Todo; entry: ChecklistEntry; preview?: "media" | "links" }) {
   useTodoMinute(); // Age labels expire even when provider reads fail and no task snapshot moves.
   const [image, setImage] = useState<ViewerImage>();
   const shortLinks = preview === "links";

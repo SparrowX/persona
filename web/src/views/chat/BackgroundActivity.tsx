@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, credentialOwner, errorText, getToken } from "../../lib/api";
-import { buildTaskIndex } from "../../lib/tasks";
+import { buildSessionTaskIndex } from "../../lib/tasks";
 import { chatLines, mergeItems, segments } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 import { lineItemIds } from "../../lib/chat-search";
@@ -264,7 +264,7 @@ function ActivityBody({ mid, sid, updatedAt, rev, live, collaborationRoles, focu
   };
 
   const bodyRef = useRef<HTMLDivElement>(null);
-  const tasks = useMemo(() => buildTaskIndex(mergedTranscript), [mergedTranscript]);
+  const tasks = useMemo(() => buildSessionTaskIndex(mergedTranscript, mid, sid, session), [mergedTranscript, mid, sid, session]);
   const ctx = useMemo<ChatContextValue>(() => ({ tasks, subagents: NO_SUBAGENTS, scope: `${mid}/${sid}:background:`, workflowCalls: NO_WORKFLOW_CALLS, collaborationRoles }), [tasks, mid, sid, collaborationRoles]);
   const focusedRoundId = useMemo(() => {
     if (!focusTarget?.itemId) return undefined;

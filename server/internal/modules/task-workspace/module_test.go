@@ -50,16 +50,21 @@ func (p *testTodoPort) WorkspaceHistory(_ context.Context, q modapi.WorkspaceHis
 
 type testHost struct {
 	modapi.Host
-	mux      *http.ServeMux
-	tasks    testTaskPort
-	todos    testTodoPort
-	words    modapi.OwnerUtterancePort
-	jobs     map[string]func(context.Context) error
-	settings []modapi.Setting
-	tools    []modapi.MCPTool
-	routes   []string
-	records  modapi.RecordsPort
+	mux       *http.ServeMux
+	tasks     testTaskPort
+	todos     testTodoPort
+	words     modapi.OwnerUtterancePort
+	jobs      map[string]func(context.Context) error
+	settings  []modapi.Setting
+	tools     []modapi.MCPTool
+	routes    []string
+	records   modapi.RecordsPort
+	schedules modapi.SchedulePort
+	events    modapi.EventPort
 }
+
+func (h *testHost) Schedules() modapi.SchedulePort { return h.schedules }
+func (h *testHost) Events() modapi.EventPort       { return h.events }
 
 func (h *testHost) AddSetting(s modapi.Setting) error {
 	h.settings = append(h.settings, s)
@@ -353,6 +358,7 @@ func TestOKRManifestMatchesRegisteredCollectionsRoutesAndTools(t *testing.T) {
 	wantTools := []string{
 		"workspace_okr_get", "workspace_okr_cycle_save", "workspace_okr_observation_record", "workspace_okr_artifact_ingest", "workspace_okr_controls_set",
 		"workspace_okr_guidance_propose", "workspace_okr_proposal_decide", "workspace_okr_cycle_rollover",
+		"workspace_okr_presentation_capabilities", "workspace_okr_presentation_publish", "workspace_okr_presentation_update", "workspace_okr_presentation_clear",
 	}
 	registeredTools := make([]string, 0, len(h.tools))
 	for _, tool := range h.tools {

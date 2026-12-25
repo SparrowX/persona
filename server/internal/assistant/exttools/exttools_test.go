@@ -1,6 +1,7 @@
 package exttools
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -105,7 +106,7 @@ type fakeSpaceOwner struct {
 func (f *fakeSpaceOwner) ToolOffers() Offers {
 	out := Offers{}
 	for name := range f.offered {
-		out[name] = NewOffer(wire.MCPToolAccessWrite, f.spaceTools[name], func(b SpaceBinding) bool {
+		out[name] = NewOffer(wire.MCPToolAccessWrite, f.spaceTools[name], func(_ context.Context, _ SpaceCall, b SpaceBinding) bool {
 			return b.Extension() == f.extension && b.Installation() == f.installation && f.spaceTools[name]
 		})
 	}
@@ -145,7 +146,8 @@ func TestSpaceCallAllowedMatchesDiscoveryAndInvocation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			filtered := FilterSpaceTools(slices.Clone(tools), owner, tc.assistant, tc.space, tc.known, tc.binding)
+			call := NewSpaceCall(tc.assistant, tc.space, tc.known, "", false, false)
+			filtered := FilterSpaceTools(context.Background(), slices.Clone(tools), owner, call, tc.binding)
 			listed := false
 			for _, tool := range filtered {
 				if tool.Name == "healthx_log" {
@@ -158,7 +160,7 @@ func TestSpaceCallAllowedMatchesDiscoveryAndInvocation(t *testing.T) {
 			if listed != tc.allowed {
 				t.Fatalf("listing allowed=%v, want %v: %+v", listed, tc.allowed, filtered)
 			}
-			_, _, refused := BeforeSpaceCall(owner, tc.assistant, "healthx_log", tc.space, tc.known, tc.binding)
+			_, _, refused := BeforeSpaceCall(context.Background(), owner, call, "healthx_log", tc.binding)
 			if refused == tc.allowed {
 				t.Fatalf("direct call refused=%v, want allowed=%v", refused, tc.allowed)
 			}
@@ -166,10 +168,10 @@ func TestSpaceCallAllowedMatchesDiscoveryAndInvocation(t *testing.T) {
 	}
 
 	// Ordinary main tools and non-extension tools keep their existing behavior.
-	if !SpaceCallAllowed(owner, true, "extx_find", "", true, SpaceBinding{}) {
+	if !SpaceCallAllowed(context.Background(), owner, NewSpaceCall(true, "", true, "", false, false), "extx_find", SpaceBinding{}) {
 		t.Fatal("an ordinary extension tool must remain available in main")
 	}
-	if !SpaceCallAllowed(owner, true, "connector_mail", "", false, SpaceBinding{}) {
+	if !SpaceCallAllowed(context.Background(), owner, NewSpaceCall(true, "", false, "", false, false), "connector_mail", SpaceBinding{}) {
 		t.Fatal("the space boundary does not own connector tools")
 	}
 }

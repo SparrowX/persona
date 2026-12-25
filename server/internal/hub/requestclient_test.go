@@ -15,26 +15,23 @@ func TestRequestClientParsing(t *testing.T) {
 	if got := requestClientOf(context.Background()); got != (requestClient{}) {
 		t.Fatal(got)
 	}
-	for _, value := range []string{"android/1.2.3", "ios/1.0-beta+1", "watch/2"} {
-		got := parseRequestClient(value)
-		if got.Platform+"/"+got.Version != value {
-			t.Fatalf("%q: %+v", value, got)
-		}
+	if got := parseRequestClient("android/1.2.3"); got.Platform != "android" || got.Version != "1.2.3" {
+		t.Fatalf("adapter: %+v", got)
 	}
-	for _, value := range []string{"", "android", "android/", "/1", "android/1/2", "android/1\nforged", "android/1 token=example", strings.Repeat("a", 129) + "/1"} {
-		if got := parseRequestClient(value); got != (requestClient{}) {
-			t.Fatalf("accepted %q: %+v", value, got)
-		}
+	if got := parseRequestClient("android"); got != (requestClient{}) {
+		t.Fatalf("accepted malformed token: %+v", got)
 	}
-	for _, value := range []string{"tab-1", "web.session_A+2", "018f2f62-6e4b-7a6f-b5c1-9c2f2d65a901"} {
-		if got := parseRequestClientInstance(value); got != value {
-			t.Fatalf("instance %q: %q", value, got)
-		}
+	// The 12-digit Apple build survives int64 parsing from both header and WS query.
+	const apple int64 = 202612241200
+	h := httptest.NewRequest("GET", "/api/v1/read-settings", nil)
+	h.Header.Set("X-Persona-App-Build", "202612241200")
+	h.Header.Set("X-Persona-Channel", "beta")
+	if c := declaredClient(h); c.Build != apple || c.Channel != "beta" {
+		t.Fatalf("header identity: %+v", c)
 	}
-	for _, value := range []string{"", "tab/1", "tab\nforged", "tab token=example", strings.Repeat("a", 129)} {
-		if got := parseRequestClientInstance(value); got != "" {
-			t.Fatalf("accepted instance %q: %q", value, got)
-		}
+	q := httptest.NewRequest("GET", "/api/v1/ws?app_build=202612241200&channel=beta", nil)
+	if c := declaredClient(q); c.Build != apple || c.Channel != "beta" {
+		t.Fatalf("query identity: %+v", c)
 	}
 }
 

@@ -3,46 +3,16 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 
+	light "github.com/nwverse/persona/server/internal/node/agentexec/light"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const piTestKey = "sk-test-pi-provider-secret"
-
-func TestPiModelMetadata(t *testing.T) {
-	image, noImage := true, false
-	for _, tc := range []struct {
-		name, api, id string
-		known         []proto.ProviderModel
-		want          piModel
-	}{
-		{"unknown Claude", "anthropic-messages", "claude-x", nil,
-			piModel{ID: "claude-x", Name: "claude-x", ContextWindow: 200000, MaxTokens: 32000, Reasoning: true, Input: []string{"text", "image"}}},
-		{"unknown other", "openai-responses", "other", nil,
-			piModel{ID: "other", Name: "other", ContextWindow: 128000, MaxTokens: 32000, Input: []string{"text"}}},
-		{"reported capabilities", "openai-responses", "other", []proto.ProviderModel{{ID: "other", Name: "Other", ContextWindow: 64000, MaxOutputTokens: 24000, ImageInput: &image, AllEfforts: []string{"minimal"}}},
-			piModel{ID: "other", Name: "Other", ContextWindow: 64000, MaxTokens: 24000, Reasoning: true, Input: []string{"text", "image"}}},
-		{"explicit no image or thinking", "anthropic-messages", "claude-x", []proto.ProviderModel{{ID: "claude-x", ImageInput: &noImage, NoEffort: true, Efforts: []string{"high"}, AllEfforts: []string{"max"}}},
-			piModel{ID: "claude-x", Name: "claude-x", ContextWindow: 200000, MaxTokens: 32000, Input: []string{"text"}}},
-		{"output capped at window", "openai-responses", "other", []proto.ProviderModel{{ID: "other", ContextWindow: 10000, MaxOutputTokens: 20000}},
-			piModel{ID: "other", Name: "other", ContextWindow: 10000, MaxTokens: 10000, Input: []string{"text"}}},
-		{"unknown fields retain old estimates", "anthropic-messages", "other", []proto.ProviderModel{{ID: "other", ContextWindow: 40000, Efforts: []string{"low"}}},
-			piModel{ID: "other", Name: "other", ContextWindow: 40000, MaxTokens: 10000, Reasoning: true, Input: []string{"text"}}},
-		{"unmatched metadata", "openai-responses", "gpt-5-x", []proto.ProviderModel{{ID: "another", MaxOutputTokens: 3, ImageInput: &image, NoEffort: true}},
-			piModel{ID: "gpt-5-x", Name: "gpt-5-x", ContextWindow: 128000, MaxTokens: 32000, Reasoning: true, Input: []string{"text"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := piModelOf(tc.api, tc.id, tc.known); !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("piModelOf() = %+v, want %+v", got, tc.want)
-			}
-		})
-	}
-}
 
 // piTestHub answers launchers.pull with a key for every provider but "own" (the manager's own-service refusal).
 func piTestHub(t *testing.T, n *Node, agentsDefault map[string]any) *pullHub {
@@ -80,7 +50,7 @@ func TestPiProvidersFromTheCatalog(t *testing.T) {
 	}
 	n.setCatalog(catalog)
 	got := n.piProviders(context.Background())
-	byLauncher := map[string]piProvider{}
+	byLauncher := map[string]light.Provider{}
 	for _, p := range got.Providers {
 		byLauncher[p.Launcher] = p
 	}
@@ -129,24 +99,9 @@ func TestPiProvidersOutOfScopeGetNothing(t *testing.T) {
 	}
 }
 
-// Model Settings › Agents counts only when it names a provider pi has here, and a model that provider lists; an older
-// manager (no launchers.agents_default) leaves pi's own choice.
+// An older manager (no launchers.agents_default) leaves pi's own choice; pure provider/model matching is covered in
+// server/internal/node/agentexec/light/provider_test.go.
 func TestPiAgentsDefault(t *testing.T) {
-	providers := []piProvider{{ID: "persona-gw", Launcher: "gw", Model: "m1", Models: []piModel{{ID: "m1"}, {ID: "m2"}}}}
-	for _, c := range []struct {
-		launcher, model string
-		want            *piDefault
-	}{
-		{"gw", "", &piDefault{Provider: "persona-gw", Model: "m1"}},
-		{"gw", "m2[1m]", &piDefault{Provider: "persona-gw", Model: "m2"}},
-		{"gw", "elsewhere", nil},
-		{"claude", "", nil},
-	} {
-		got := piDefaultOf(providers, c.launcher, c.model, "")
-		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
-			t.Errorf("%s/%s: %+v, want %+v", c.launcher, c.model, got, c.want)
-		}
-	}
 	n := &Node{}
 	piTestHub(t, n, nil)
 	n.setCatalog([]proto.ManagedLauncher{proto.ManagedLauncher{Name: "gw", Model: "claude-x", Delivery: proto.DeliveryOnDemand, Rev: "r1"}.Public()})
@@ -172,7 +127,7 @@ func TestPiProvidersNeedTheLaunchKey(t *testing.T) {
 			t.Errorf("without the key: %s", b)
 		}
 	}
-	got, ok := n.piProvidersFor(context.Background(), sockRequest{Kind: "launcher.pi", LaunchKey: key}).(piProvidersAnswer)
+	got, ok := n.piProvidersFor(context.Background(), sockRequest{Kind: "launcher.pi", LaunchKey: key}).(light.ProvidersAnswer)
 	if !ok || len(got.Providers) != 1 || got.Providers[0].APIKey != piTestKey {
 		t.Fatalf("with the key: %+v", got)
 	}

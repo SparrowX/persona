@@ -149,3 +149,126 @@ it("starts without replacing on a hub that does not know the field", async () =>
  expect(fake.paired).toHaveBeenCalledOnce();
  expect(localStorage.getItem("persona.unrevokedTokenId")).toBe("dev_old");
 });
+
+it.each([410, 404] as const)("auto-rebuilds once when an in-flight flow vanishes (%i) during a rolling switchover", async (lostStatus) => {
+ let firstChallengeLost = false;
+ vi.stubGlobal("fetch", vi.fn((url: string, options: RequestInit) => {
+  const body = JSON.parse(String(options.body)) as { id?: string };
+  if (url.endsWith("/start")) {
+   starts += 1;
+   return reply({ id: `switchover-${starts}`, secret: `sec-${starts}`, expires_at: new Date(Date.now() + 300000).toISOString(), qr: { rows: [String(starts)] } });
+  }
+  pollCount += 1;
+  if (body.id === "switchover-1") {
+   if (!firstChallengeLost) {
+    firstChallengeLost = true;
+    return reply({ state: "pending" });
+   }
+   return refuse(lostStatus, { code: "expired" });
+  }
+  return reply(approved);
+ }));
+ await mount();
+ expect(starts).toBe(1);
+ expect(fake.paired).not.toHaveBeenCalled();
+
+ // Next poll hits the new slot where switchover-1 is gone -> auto-rebuilds switchover-2 and completes sign-in.
+ await tick();
+ expect(starts).toBe(2);
+ expect(fake.paired).toHaveBeenCalledExactlyOnceWith("device-token", "device-id");
+ expect(onDone).toHaveBeenCalledOnce();
+});
+
+it("caps automatic flow rebuilds at one and resets the cap on manual refresh", async () => {
+ vi.stubGlobal("fetch", vi.fn((url: string) => {
+  if (url.endsWith("/start")) {
+   starts += 1;
+   return reply({ id: `capped-${starts}`, secret: `sec-${starts}`, expires_at: new Date(Date.now() + 300000).toISOString(), qr: { rows: ["1"] } });
+  }
+  pollCount += 1;
+  return refuse(410, { code: "expired" });
+ }));
+ await mount();
+ // Initial start + 1 automatic rebuild, then stops (no infinite rebuild loop).
+ expect(starts).toBe(2);
+ expect(pollCount).toBe(2);
+ expect(host.textContent).toContain(t("login.qr_expired"));
+ await tick(6000);
+ expect(starts).toBe(2);
+ expect(pollCount).toBe(2);
+
+ // Manual refresh resets the cap cleanly.
+ await act(async () => host.querySelector<HTMLButtonElement>("button")!.click());
+ expect(starts).toBe(4);
+ expect(pollCount).toBe(4);
+});
+
+it.each([
+  { name: "410 expired", response: () => refuse(410, { code: "expired" }) },
+  { name: "409 voided", response: () => refuse(409, { code: "number_mismatch", state: "voided" }) },
+])("ignores a late $name confirm failure from an older challenge after poll auto-rebuilt a fresh one", async ({ response }) => {
+  let resolveOldConfirm!: (r: Response) => void;
+  let oldPollLost = false;
+  let newChallengePolls = 0;
+  vi.stubGlobal("fetch", vi.fn((url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body)) as { id?: string };
+    if (url.endsWith("/start")) {
+      starts += 1;
+      return reply({
+        id: `race-${starts}`,
+        secret: `sec-${starts}`,
+        expires_at: new Date(Date.now() + 300000).toISOString(),
+        qr: { rows: [String(starts)] },
+      });
+    }
+    if (url.endsWith("/confirm")) {
+      confirmBodies.push(String(options.body));
+      return new Promise((resolve) => { resolveOldConfirm = resolve as unknown as (r: Response) => void; });
+    }
+    pollCount += 1;
+    pollBodies.push(String(options.body));
+    if (body.id === "race-1") {
+      if (!oldPollLost) {
+        oldPollLost = true;
+        return reply({ state: "confirm" });
+      }
+      return refuse(410, { code: "expired" });
+    }
+    newChallengePolls += 1;
+    return newChallengePolls === 1 ? reply({ state: "pending" }) : reply(approved);
+  }));
+
+  await mount();
+  expect(starts).toBe(1);
+  expect(field()).not.toBeNull();
+
+  // Start submitting the number on challenge 1 while keeping /confirm in flight.
+  await act(async () => {
+    const input = field()!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "47");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(confirmBodies).toHaveLength(1);
+
+  // Meanwhile poll for challenge 1 hits 410 and auto-rebuilds challenge 2.
+  await tick();
+  expect(starts).toBe(2);
+  expect(host.querySelector('svg[aria-label="sign-in QR"]')).not.toBeNull();
+
+  // Now the superseded /confirm for challenge 1 resolves with 410 or 409: challenge 2 must stay alive!
+  await act(async () => {
+    resolveOldConfirm(await response() as unknown as Response);
+    await Promise.resolve();
+  });
+  expect(host.querySelector('svg[aria-label="sign-in QR"]')).not.toBeNull();
+  expect(host.textContent).not.toContain(t("login.qr_expired"));
+  expect(host.textContent).not.toContain(t("login.qr_voided"));
+
+  // Next poll for challenge 2 still runs and completes sign-in cleanly.
+  await tick();
+  expect(fake.paired).toHaveBeenCalledExactlyOnceWith("device-token", "device-id");
+  expect(onDone).toHaveBeenCalledOnce();
+});

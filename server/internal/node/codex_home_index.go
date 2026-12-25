@@ -16,9 +16,6 @@ import (
 // the number of blocked filesystem workers across connections.
 var codexHomeScanSlots = make(chan struct{}, codexhome.ScanSlots)
 
-// Stuck title reads cannot consume the slots used to verify home availability.
-var codexTitleWarmSlots = make(chan struct{}, cap(codexHomeScanSlots))
-
 const (
 	codexHomeScanWait = codexhome.DefaultScanWait
 	codexHomeListWait = codexhome.DefaultListWait
@@ -29,19 +26,18 @@ const (
 const rolloutRefreshGrace = codexhome.DefaultGrace
 
 const (
-	codexHomeCacheBusy         = codexhome.ReasonCacheBusy
-	codexHomeNoRolloutSnapshot = codexhome.ReasonNoRolloutSnapshot
-	codexHomeRefreshPastGrace  = codexhome.ReasonRefreshPastGrace
-	codexHomeNoIndexSnapshot   = codexhome.ReasonNoIndexSnapshot
-	codexHomeSnapshotFailed    = codexhome.ReasonSnapshotFailed
-	codexHomeSnapshotAbsent    = codexhome.ReasonSnapshotAbsent
-	codexHomeSnapshotExpired   = codexhome.ReasonSnapshotExpired
-	codexHomeProbeRunning      = codexhome.ReasonProbeRunning
-	codexHomeStall             = codexhome.ReasonStall
-	codexHomeListBudgetSpent   = codexhome.ReasonListBudgetSpent
-	codexHomeWorkerSlotsBusy   = codexhome.ReasonWorkerSlotsBusy
-	codexHomeError             = codexhome.ReasonError
-	codexHomeAbsent            = codexhome.ReasonAbsent
+	codexHomeCacheBusy        = codexhome.ReasonCacheBusy
+	codexHomeRefreshPastGrace = codexhome.ReasonRefreshPastGrace
+	codexHomeNoIndexSnapshot  = codexhome.ReasonNoIndexSnapshot
+	codexHomeSnapshotFailed   = codexhome.ReasonSnapshotFailed
+	codexHomeSnapshotAbsent   = codexhome.ReasonSnapshotAbsent
+	codexHomeSnapshotExpired  = codexhome.ReasonSnapshotExpired
+	codexHomeProbeRunning     = codexhome.ReasonProbeRunning
+	codexHomeStall            = codexhome.ReasonStall
+	codexHomeListBudgetSpent  = codexhome.ReasonListBudgetSpent
+	codexHomeWorkerSlotsBusy  = codexhome.ReasonWorkerSlotsBusy
+	codexHomeError            = codexhome.ReasonError
+	codexHomeAbsent           = codexhome.ReasonAbsent
 )
 
 // Keep the runs and lock hold time observed by the rejecting check for the eventual log.
@@ -137,35 +133,8 @@ func (n *Node) codexHomeStatusWithFailure(home string, deadline time.Time) (ok, 
 		n.registerCodexAppThreads(home, nil)
 		return time.Second, true, false
 	}, func() <-chan struct{} {
-		return rolloutCacheFor(home).titles.warm(home)
+		return rolloutCacheFor(home).titles.Warm(home)
 	})
-}
-
-// warm starts at most one title read per home without queueing behind a title reader.
-// Only the first attempt supplies a completion channel for the initial title lookup.
-func (c *threadTitleCache) warm(home string) <-chan struct{} {
-	if !c.mu.TryLock() {
-		return nil
-	}
-	select {
-	case codexTitleWarmSlots <- struct{}{}:
-	default:
-		c.mu.Unlock()
-		return nil
-	}
-	var first chan struct{}
-	if c.published.Load() == nil {
-		first = make(chan struct{})
-	}
-	go func() {
-		c.reloadLocked(home)
-		c.mu.Unlock()
-		<-codexTitleWarmSlots
-		if first != nil {
-			close(first)
-		}
-	}()
-	return first
 }
 
 // codexHomeReadable reports whether home completed bounded indexing and exists on disk.
@@ -219,7 +188,7 @@ func (n *Node) codexListHomeStatus(home string, deadline time.Time, pass *codexL
 		failure.holder, failure.held = c.lockHolder()
 		return false, absent, failure
 	}
-	snapshot, titles := c.completed, c.titles.published.Load()
+	snapshot, titles := c.completed, c.titles.Published()
 	c.unlock()
 	if snapshot == nil || !n.codices.index.canUseRolloutSnapshotForScan(home, failure.scan) {
 		return false, absent, failure
@@ -268,6 +237,10 @@ func (i *codexHomeIndex) refreshGraceLocked() time.Duration {
 
 func (i *codexHomeIndex) rolloutSnapshotFailure(home string, refresh *rolloutRefresh) codexHomeFailure {
 	failure := codexHomeFailure{refresh: refresh}
+	if refresh.previous == nil {
+		failure.reason = codexhome.EvaluateRefreshSnapshot(false, codexhome.SnapshotFacts{})
+		return failure
+	}
 	if i == nil {
 		failure.reason = codexHomeNoIndexSnapshot
 		return failure
@@ -293,7 +266,7 @@ func (i *codexHomeIndex) rolloutSnapshotFailure(home string, refresh *rolloutRef
 		s != nil, s != nil && s.ok, s != nil && s.absent, freshUntil,
 		failure.probe != nil, hasRun, runStart, hasRun && s.run == refresh.indexRun)
 	i.mu.Unlock()
-	failure.reason = codexhome.ClassifySnapshotFailure(facts)
+	failure.reason = codexhome.EvaluateRefreshSnapshot(true, facts)
 	return failure
 }
 
@@ -302,16 +275,11 @@ func (i *codexHomeIndex) logUnavailable(home string, failure codexHomeFailure) {
 		return
 	}
 	c := rolloutCacheFor(home)
-	c.unavailableLog.Lock()
 	now := time.Now()
-	if now.Sub(c.unavailableLog.last) < time.Minute {
-		c.unavailableLog.suppressed++
-		c.unavailableLog.Unlock()
+	allowed, suppressed := c.unavailableLog.Allow(now, time.Minute)
+	if !allowed {
 		return
 	}
-	suppressed := c.unavailableLog.suppressed
-	c.unavailableLog.last, c.unavailableLog.suppressed = now, 0
-	c.unavailableLog.Unlock()
 
 	i.mu.Lock()
 	if s := i.homes[home]; failure.scan == nil && s != nil {
@@ -329,9 +297,9 @@ func (i *codexHomeIndex) logUnavailable(home string, failure codexHomeFailure) {
 	if failure.refresh == nil {
 		failure.refresh = c.refresh.Load()
 	}
-	var refreshMS int64
+	var refreshStarted time.Time
 	if refresh := failure.refresh; refresh != nil {
-		refreshMS = max(0, now.Sub(refresh.started).Milliseconds())
+		refreshStarted = refresh.started
 		if failure.scan == nil {
 			failure.scan = refresh.indexRun
 		}
@@ -340,15 +308,17 @@ func (i *codexHomeIndex) logUnavailable(home string, failure codexHomeFailure) {
 			rows = len(refresh.previous.rollouts)
 		}
 	}
-	var scanMS, probeMS int64
+	var scanStarted, probeStarted time.Time
 	if failure.scan != nil {
-		scanMS = max(0, now.Sub(failure.scan.started).Milliseconds())
+		scanStarted = failure.scan.started
 	}
 	if failure.probe != nil {
-		probeMS = max(0, now.Sub(failure.probe.started).Milliseconds())
+		probeStarted = failure.probe.started
 	}
-	i.logf("codex home unavailable home=%q reason=%s snapshot_rows=%d scan_ms=%d probe_ms=%d refresh_ms=%d suppressed=%d holder=%s held_ms=%d",
-		home, failure.reason, rows, scanMS, probeMS, refreshMS, suppressed, firstNonEmpty(failure.holder, "-"), failure.held.Milliseconds())
+	i.logf("%s", codexhome.UnavailableLogLine(codexhome.NewUnavailableLogInfo(
+		home, failure.reason, failure.holder, failure.held, rows, suppressed, now,
+		scanStarted, probeStarted, refreshStarted,
+	)))
 }
 
 // codexHomeStalled reports whether home already has a scan or probe that overran its wait

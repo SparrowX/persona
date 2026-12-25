@@ -26,7 +26,7 @@
     <string name="assistant_proactive_default_model">タスクの既定モデル</string>
     <string name="assistant_proactive_task_model">タスクのモデル</string>
     <string name="assistant_proactive_permission_mode">権限モード</string>
-    <string name="assistant_proactive_mode_default">デフォルト権限</string>
+    <string name="assistant_proactive_mode_default">リクエストごとに確認</string>
     <string name="assistant_proactive_mode_unset">既定</string>
     <string name="assistant_proactive_mode_default_detail">いつも通り：ファイルの編集やコマンドの実行前に確認します</string>
     <string name="assistant_proactive_mode_accept_edits">編集を自動承認</string>

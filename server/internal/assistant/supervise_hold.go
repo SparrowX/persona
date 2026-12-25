@@ -442,7 +442,6 @@ func (s *Service) holdPushesForLease(ctx context.Context, id string, hold superv
 		b.mu.Unlock()
 		return supervisionHoldLease{}, err
 	}
-	delete(b.sideLinks, id)
 	if byRelay := b.pendingHolds[id]; len(byRelay) > 0 && hold.RelayID != "" {
 		delete(byRelay, hold.RelayID)
 		if len(byRelay) == 0 {
@@ -552,7 +551,6 @@ func (s *Service) releasePushes(ctx context.Context, id string) error {
 			delete(b.pendingHolds, key)
 		}
 	}
-	delete(b.sideLinks, key)
 	err := s.saveSupervisionHoldsLocked(ctx)
 	b.mu.Unlock()
 	if changed {
@@ -616,7 +614,6 @@ func (s *Service) clearSupervisionHold(ctx context.Context, id string, endedAt t
 	}
 	changed := false
 	if endedAt.IsZero() {
-		delete(b.sideLinks, id)
 		delete(b.activeHolds, id)
 		if held {
 			delete(b.holds, id)

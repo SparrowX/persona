@@ -170,6 +170,79 @@ func TestPrepareGroupSettingAcceptsSyncedCatalogModel(t *testing.T) {
 	}
 }
 
+// TestModelGroupSettingPassthroughCatalogStaysRecommendationOnly covers a managed gateway whose durable model
+// selection is empty. Empty selection means passthrough: the ready synced catalog is visible as recommendations in
+// the GET candidates, but strict settings validation must not turn it into a hard allow-list, so a custom model the
+// gateway serves yet /v1/models omits can still be saved.
+func TestModelGroupSettingPassthroughCatalogStaysRecommendationOnly(t *testing.T) {
+	passthrough := StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
+		Name:    "passthrough-gw",
+		Kind:    "api",
+		API:     "messages",
+		BaseURL: "https://passthrough.example.com",
+		Model:   "gateway-default",
+		// Models intentionally empty: no durable checked selection, so the gateway passes any id through.
+	}, GatewayCatalog: &gatewayModelCatalog{SyncedAt: time.Now().UTC(), Models: []proto.ProviderModel{
+		{ID: "synced-recommended"},
+		{ID: "vendor/listed-model"},
+	}}}
+	s := groupCatalogService(t, passthrough)
+	ctx := context.Background()
+
+	raw, err := s.ModelGroupSetting(ctx, "kb")
+	if err != nil {
+		t.Fatalf("ModelGroupSetting(kb): %v", err)
+	}
+	ids := groupProviderModelIDs(t, raw, "launcher.passthrough-gw")
+	if !containsID(ids, "synced-recommended") || !containsID(ids, "vendor/listed-model") {
+		t.Fatalf("passthrough GET candidates must still show synced recommendations, got %v", ids)
+	}
+
+	// A custom id absent from the synced catalog must be accepted by strict validation (passthrough).
+	prep, unchanged, err := s.PrepareGroupSetting(ctx, "kb",
+		json.RawMessage(`{"provider":"launcher.passthrough-gw","model":"custom-model-not-discovered"}`))
+	if err != nil {
+		t.Fatalf("passthrough custom model must not be blocked by the recommendation catalog: %v", err)
+	}
+	if unchanged != "" {
+		t.Fatalf("custom passthrough edit reported unchanged: %q", unchanged)
+	}
+	if got := prep.Binding(); got.Provider != "launcher.passthrough-gw" || got.Model != "custom-model-not-discovered" {
+		t.Fatalf("prepared binding = %+v", got)
+	}
+
+	// A catalog-recommended id is accepted as well.
+	if _, _, err := s.PrepareGroupSetting(ctx, "kb",
+		json.RawMessage(`{"provider":"launcher.passthrough-gw","model":"synced-recommended"}`)); err != nil {
+		t.Fatalf("synced recommendation model rejected for passthrough gateway: %v", err)
+	}
+}
+
+// TestModelGroupSettingNonEmptySelectionStillEnforcesUnionAllowList verifies that a gateway with a durable checked
+// selection keeps strict validation over the checked set plus the ready synced catalog; an unknown id is refused.
+func TestModelGroupSettingNonEmptySelectionStillEnforcesUnionAllowList(t *testing.T) {
+	selected := StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
+		Name:    "selected-gw",
+		Kind:    "api",
+		API:     "messages",
+		BaseURL: "https://selected.example.com",
+		Model:   "checked-default",
+		Models:  []proto.ProviderModel{{ID: "checked-model"}},
+	}, GatewayCatalog: &gatewayModelCatalog{SyncedAt: time.Now().UTC(), Models: []proto.ProviderModel{
+		{ID: "synced-model"},
+	}}}
+	s := groupCatalogService(t, selected)
+
+	if _, _, err := s.PrepareGroupSetting(context.Background(), "kb",
+		json.RawMessage(`{"provider":"launcher.selected-gw","model":"synced-model"}`)); err != nil {
+		t.Fatalf("catalog model should be admitted for a non-empty selection: %v", err)
+	}
+	if _, _, err := s.PrepareGroupSetting(context.Background(), "kb",
+		json.RawMessage(`{"provider":"launcher.selected-gw","model":"custom-undiscovered"}`)); err == nil {
+		t.Fatal("non-empty selection must keep rejecting an id outside checked and synced rows")
+	}
+}
+
 // TestMergeProviderModelUniverseDeduplicates covers the pure union order and identity collapse.
 func TestMergeProviderModelUniverseDeduplicates(t *testing.T) {
 	selected := []proto.ProviderModel{{ID: "a"}, {ID: "b"}}

@@ -92,6 +92,7 @@ dependencies {
     implementation(libs.androidx.core)
     implementation(libs.androidx.annotation)
     implementation(libs.androidx.appcompat)
+    implementation(libs.androidx.webkit)
     implementation(libs.androidx.lifecycle.spatial)
     implementation(libs.coroutines.android)
     implementation(libs.serialization.json)

@@ -155,10 +155,7 @@ func (a *runtimeApp) c5dMeetingLines(ctx context.Context, id string, args json.R
 		return c5dRoomFailure("this meeting's lines are not available")
 	}
 	start := a.c5dStartedAt(ctx, id)
-	zone := a.zone
-	if zone == nil {
-		zone = time.UTC
-	}
+	zone := a.zoneOr()
 	text := livealgo.MeetingLinesText(c5dLiveSegments(live), in.From, in.To, func(sec float64) string {
 		return start.Add(time.Duration(sec * float64(time.Second))).In(zone).Format("15:04")
 	})

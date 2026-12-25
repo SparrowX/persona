@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { HubExtension } from "../../lib/extensions";
-import type { SpeechSetupOffer } from "../../lib/speech-setup";
 import type { Session } from "../../lib/types";
 import { browserVoice, entryMode, evaluate, httpsAddress, pickVoice, readInfo, type VoiceInfoState } from "./availability";
 import { unavailableNote, endNote } from "./notes";
@@ -43,6 +42,24 @@ describe("whether a conversation offers voice", () => {
     for (const k of ["noConversation", "readOnly", "noExtension", "limitedDevice", "unknown"] as const) expect(entryMode({ kind: k } as never)).toBeNull();
   });
 
+  it("hides the voice entry completely when no voice extension is running or needs setup (#41174)", () => {
+    for (const extensions of [
+      [],
+      [ext("voice", "disabled")],
+      [ext("voice", "stopped")],
+      [ext("voice", "error")],
+      [ext("other", "running", { kind: "channel" })],
+    ]) {
+      const a = evaluate({ session: session(), extensions, info: undefined, browser: ok });
+      expect(a).toEqual({ kind: "noExtension" });
+      expect(entryMode(a)).toBeNull();
+    }
+    // An installed, running volc speech extension is an ordinary voice extension now (the hub no longer recommends it).
+    const volc = evaluate({ session: session(), extensions: [ext("volc", "running")], info: info(2), browser: ok });
+    expect(volc).toEqual({ kind: "available", extensionID: "volc" });
+    expect(entryMode(volc)).toBe("start");
+  });
+
   it("offers nothing in a meeting's room, whatever the hub and the browser can do (#3862)", () => {
     const room = session({ origin: "meeting", origin_ref: "8a1d2c3e-0000-4000-8000-000000000001" });
     for (const browser of [ok, { secure: false, audio: false }]) {
@@ -59,13 +76,6 @@ describe("whether a conversation offers voice", () => {
   it("explains a hub that needs setting up or is too old", () => {
     expect(evaluate({ session: session(), extensions: [ext("voice", "needs_setup", { needs_setup: ["No key"] })], info: undefined, browser: ok })).toEqual({ kind: "needsSetup", extensionID: "voice", reasons: ["No key"] });
     expect(evaluate({ session: session(), extensions: [ext("voice", "running")], info: info(2, ["No address"]), browser: ok })).toEqual({ kind: "needsSetup", extensionID: "voice", reasons: ["No address"] });
-    // The hub's offer of a speech service for calls (#23457) rides along, and makes the entry explain even with the
-    // voice extension switched off.
-    const offer = { extension: "volc", name: "Volcengine Speech", title: "Call Persona with Volcengine", summary: "One key.", steps: [], action: "Add API Key", asks_key: true } as unknown as SpeechSetupOffer;
-    expect(evaluate({ session: session(), extensions: [ext("voice", "disabled")], info: undefined, browser: ok, offer })).toEqual({ kind: "needsSetup", extensionID: "volc", reasons: [], offer });
-    expect(evaluate({ session: session(), extensions: [ext("voice", "running")], info: info(2, ["No address"]), browser: ok, offer })).toEqual({ kind: "needsSetup", extensionID: "voice", reasons: ["No address"], offer });
-    expect(entryMode(evaluate({ session: session(), extensions: [], info: undefined, browser: ok, offer }))).toBe("explain");
-    expect(evaluate({ session: session(), extensions: [ext("voice", "running")], info: info(2, []), browser: ok, offer }).kind).toBe("available");
     expect(evaluate({ session: session(), extensions: [ext("voice", "running")], info: { kind: "missing" }, browser: ok })).toEqual({ kind: "outdated", extensionID: "voice" });
     expect(evaluate({ session: session(), extensions: [ext("voice", "running")], info: info(1), browser: ok })).toEqual({ kind: "outdated", extensionID: "voice" });
     expect(entryMode({ kind: "outdated", extensionID: "voice" })).toBe("explain");

@@ -4,6 +4,7 @@ package nodekit_test
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -867,6 +868,7 @@ func TestBuiltinCodexPathWrapperConflictAndRemoteGuards(t *testing.T) {
 		name           string
 		wrapperBody    string
 		wantReadonlyNo bool
+		reason         string // "" for wrapper_permissions
 	}{
 		{
 			name:           "yolo flag",
@@ -912,21 +914,25 @@ func TestBuiltinCodexPathWrapperConflictAndRemoteGuards(t *testing.T) {
 			name:           "remote flag",
 			wrapperBody:    "#!/bin/sh\nexec \"$REAL_CODEX\" --remote ws://example.invalid \"$@\"\n",
 			wantReadonlyNo: true,
+			reason:         "wrapper_remote",
 		},
 		{
 			name:           "remote auth token env flag",
 			wrapperBody:    "#!/bin/sh\nexec \"$REAL_CODEX\" --remote-auth-token-env MY_TOK \"$@\"\n",
 			wantReadonlyNo: true,
+			reason:         "wrapper_remote",
 		},
 		{
 			name:           "variable indirect remote call",
 			wrapperBody:    "#!/bin/sh\nC=\"$REAL_CODEX\"\n\"$C\" --remote ws://example.invalid \"$@\"\n",
 			wantReadonlyNo: true,
+			reason:         "wrapper_remote",
 		},
 		{
 			name:           "unverified dynamic call",
 			wrapperBody:    "#!/bin/sh\nexec \"$UNKNOWN_CODEX\" \"$@\"\n",
 			wantReadonlyNo: true,
+			reason:         "wrapper_lookup",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -958,10 +964,7 @@ func TestBuiltinCodexPathWrapperConflictAndRemoteGuards(t *testing.T) {
 				"permission_mode": "plan",
 				"prompt":          "inspect project",
 			}, &startRes)
-			var rpcErr *rpc.Error
-			if err == nil || !asRPCError(err, &rpcErr) || rpcErr.Code != "readonly_unsupported" {
-				t.Fatalf("session.start(codex, plan) err=%v, want readonly_unsupported", err)
-			}
+			wantWrapperRefusal(t, err, "readonly_unsupported", cmp.Or(tc.reason, "wrapper_permissions"), "~/.local/bin/codex")
 		})
 	}
 }
@@ -972,6 +975,23 @@ func asRPCError(err error, target **rpc.Error) bool {
 		return true
 	}
 	return false
+}
+
+// wantWrapperRefusal checks that a start was refused for the wrapper script (or launcher) named, with that reason.
+func wantWrapperRefusal(t *testing.T, err error, code, reason, script string) {
+	t.Helper()
+	var re *rpc.Error
+	if !asRPCError(err, &re) {
+		t.Fatalf("err = %v, want a %s refusal", err, code)
+	}
+	var data struct {
+		Reason string `json:"reason"`
+		Script string `json:"script"`
+	}
+	_ = json.Unmarshal(re.Data, &data)
+	if re.Code != code || data.Reason != reason || !strings.HasPrefix(data.Script, script) || !strings.Contains(re.Message, data.Script) {
+		t.Fatalf("refusal = %s %s %q, want %s with reason %s naming %s", re.Code, re.Data, re.Message, code, reason, script)
+	}
 }
 
 func keysSorted[V any](m map[string]V) []string {
@@ -1064,7 +1084,7 @@ func startTestFakeHerdr(t *testing.T, cwd, resumeThread string) *testFakeHerdr {
 					f.mu.Lock()
 					s := started
 					f.mu.Unlock()
-					text := ""
+					text := "$ " // a shell at rest, or a start waits for one
 					if s {
 						text = "\u203a Ask Codex to do anything\n\n  example-model high \u00b7 " + cwd + "\n"
 					}
@@ -1105,6 +1125,7 @@ func TestCanonicalCodexRemoteStartRefusedWithAndWithoutHook(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		wrapper string
+		reason  string // "" for wrapper_remote
 	}{
 		{
 			name:    "direct --remote",
@@ -1129,6 +1150,7 @@ func TestCanonicalCodexRemoteStartRefusedWithAndWithoutHook(t *testing.T) {
 		{
 			name:    "unverified dynamic command invocation",
 			wrapper: "#!/bin/sh\nexec \"$UNKNOWN_CODEX\" \"$@\"\n",
+			reason:  "wrapper_lookup",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1169,9 +1191,7 @@ func TestCanonicalCodexRemoteStartRefusedWithAndWithoutHook(t *testing.T) {
 				"launcher": "codex",
 				"prompt":   "hello",
 			}, &startRes)
-			if err == nil || !strings.Contains(err.Error(), "--remote") {
-				t.Fatalf("start(no hook) err=%v, want --remote refusal", err)
-			}
+			wantWrapperRefusal(t, err, "codex_launcher", cmp.Or(tc.reason, "wrapper_remote"), "~/.local/bin/codex:")
 			fh.mu.Lock()
 			tabs := fh.tabCreates
 			fh.mu.Unlock()
@@ -1685,6 +1705,7 @@ func TestCodexAliasCanonicalWrapperStartResumeAndArchive(t *testing.T) {
 		name      string
 		wrapper   string
 		checkHook bool
+		ordinary  bool // an ordinary start goes through
 	}{
 		{
 			name:      "canonical remote wrapper blocks alias start",
@@ -1697,9 +1718,10 @@ func TestCodexAliasCanonicalWrapperStartResumeAndArchive(t *testing.T) {
 			checkHook: true,
 		},
 		{
-			name:      "canonical unaudited wrapper blocks alias start",
+			name:      "canonical unaudited wrapper blocks alias readonly and hooked start",
 			wrapper:   "#!/bin/sh\n. /dev/null\nexec \"$REAL_CODEX\" \"$@\"\n",
 			checkHook: true,
+			ordinary:  true,
 		},
 		{
 			name:      "canonical yolo wrapper blocks alias readonly start",
@@ -1755,13 +1777,13 @@ func TestCodexAliasCanonicalWrapperStartResumeAndArchive(t *testing.T) {
 				}
 
 				t.Setenv("PERSONA_LAUNCH_EXEC_HOOK", "")
-				err = peer.Call(ctx, "session.start", map[string]any{
-					"cwd":      proj,
-					"launcher": "cx",
-					"prompt":   "hello",
-				}, &startRes)
-				if err == nil || !strings.Contains(err.Error(), "--remote") {
-					t.Fatalf("session.start(cx, no hook) err=%v, want --remote refusal", err)
+				if !tc.ordinary {
+					err = peer.Call(ctx, "session.start", map[string]any{
+						"cwd":      proj,
+						"launcher": "cx",
+						"prompt":   "hello",
+					}, &startRes)
+					wantWrapperRefusal(t, err, "codex_launcher", "wrapper_remote", "~/.local/bin/codex:2")
 				}
 			}
 			fh.mu.Lock()
@@ -1769,6 +1791,11 @@ func TestCodexAliasCanonicalWrapperStartResumeAndArchive(t *testing.T) {
 			fh.mu.Unlock()
 			if tabs != 0 {
 				t.Fatalf("refused alias start opened %d tab(s)", tabs)
+			}
+			if tc.ordinary {
+				if err := peer.Call(ctx, "session.start", map[string]any{"cwd": proj, "launcher": "cx"}, &startRes); err != nil {
+					t.Fatalf("session.start(cx, ordinary): %v", err)
+				}
 			}
 		})
 	}
@@ -2124,9 +2151,7 @@ func TestCodexWrapperRelativeTargetAndPathOverrideEndToEnd(t *testing.T) {
 			"launcher": badAlias,
 			"prompt":   "hello",
 		}, &startRes)
-		if err == nil || !strings.Contains(err.Error(), "--remote") {
-			t.Fatalf("session.start(%s) err=%v, want fail-closed refusal", badAlias, err)
-		}
+		wantWrapperRefusal(t, err, "codex_launcher", "wrapper_lookup", badAlias)
 	}
 
 	var managedOut map[string]any
@@ -2172,9 +2197,7 @@ func TestCodexWrapperRelativeTargetAndPathOverrideEndToEnd(t *testing.T) {
 					"launcher": launcher,
 					"prompt":   "hello",
 				}, &startRes)
-				if err == nil || !strings.Contains(err.Error(), "--remote") {
-					t.Fatalf("session.start(%s) under %s err=%v, want fail-closed refusal", launcher, tc.name, err)
-				}
+				wantWrapperRefusal(t, err, "codex_launcher", "wrapper_lookup", "~/")
 			}
 			for _, launcher := range []string{"codex", "managed-team"} {
 				var runRes proto.ModelRunAnswer

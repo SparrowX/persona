@@ -25,5 +25,10 @@
   "label_now": "いま返信中",
   "label_effect": "どうなるか",
   "dismiss": "閉じる",
-  "plain_refused": "このリクエストは拒否されました"
+  "plain_refused": "このリクエストは拒否されました",
+  "updates_paused": "拒否後に自動更新を一時停止中",
+  "updates_waiting": "{count} 件待機中",
+  "resume_updates": "更新を再開",
+  "updates_resumed": "一時停止中の更新を再開しています",
+  "updates_resume_failed": "更新を再開できませんでした"
 }

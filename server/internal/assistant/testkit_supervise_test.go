@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -26,6 +27,35 @@ import (
 )
 
 // Test helpers of the supervise tests that tests in other files also use. A testkit_*_test.go file holds helpers only (no Test, Benchmark, Fuzz or Example functions) and carries no shard build tag, so every shard build of this package compiles it.
+
+// updatedCards keeps the cards the bot redraws.
+func updatedCards(f *fakeHub) func() []string {
+	var mu sync.Mutex
+	var cards []string
+	f.answerApp(AppFeishu, FeishuUpdateCard, func(p json.RawMessage) (any, error) {
+		var m struct {
+			Card string `json:"card"`
+		}
+		_ = json.Unmarshal(p, &m)
+		mu.Lock()
+		cards = append(cards, m.Card)
+		mu.Unlock()
+		return map[string]any{}, nil
+	})
+	return func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), cards...) }
+}
+
+type conclusionFailStore struct {
+	Store
+	unavailable atomic.Bool
+}
+
+func (s *conclusionFailStore) PutSetting(ctx context.Context, key string, value any) error {
+	if key == acceptanceKey && s.unavailable.Load() {
+		return errors.New("synthetic acceptance store unavailable")
+	}
+	return s.Store.PutSetting(ctx, key, value)
+}
 
 // closeAndReopen is a to-do the hub's judge closed and the owner (or a change asked for) reopened.
 func closeAndReopen(t *testing.T, s *Service, id string) {
@@ -147,8 +177,7 @@ func conclusionServiceOn(t *testing.T, st Store, onlyConclusions bool) (s *Servi
 	return conclusionServiceWithHub(t, st, onlyConclusions, nil)
 }
 
-// conclusionServiceWithHub is conclusionServiceOn with wrap installing a Hub wrapper around f before New starts any
-// background work.
+// conclusionServiceWithHub is conclusionServiceOn with wrap installing a Hub wrapper around f before New starts any background work.
 func conclusionServiceWithHub(t *testing.T, st Store, onlyConclusions bool, wrap func(*fakeHub) Hub) (s *Service, f *fakeHub, todo Todo, posts, notes func() []string) {
 	t.Helper()
 	f = newFakeHub()
@@ -211,8 +240,7 @@ func reviewTask(t *testing.T, s *Service, todo string, args map[string]any) stri
 	return res
 }
 
-// asDecision fills what a needs_user review must carry where another test left it out; supplied values stay.
-// A review without reason or recommend is still refused.
+// asDecision fills what a needs_user review must carry where another test left it out; supplied values stay. A review without reason or recommend is still refused.
 func asDecision(args map[string]any) {
 	if args["verdict"] != "needs_user" {
 		return
@@ -256,8 +284,7 @@ func cardsWith(posts []string, want string) (out []string) {
 	return out
 }
 
-// judgeConcluded closes supervised todo, a big feature (high priority, #3205), as the done judge does (judgeClose) with
-// a cannot conclusion, which still waits for the owner's "OK": a big feature is the owner's to look at (#3356).
+// judgeConcluded closes supervised todo, a big feature (high priority, #3205), as the done judge does (judgeClose) with a cannot conclusion, which still waits for the owner's "OK": a big feature is the owner's to look at (#3356).
 func judgeConcluded(t *testing.T, s *Service, todo string) {
 	t.Helper()
 	ctx := context.Background()
@@ -468,8 +495,7 @@ func waitReportQueue(t *testing.T, s *Service) {
 // testReportDelay is the tests' reportDelay: short, set on each service (never the shared constant).
 const testReportDelay = 50 * time.Millisecond
 
-// reportService is a task service whose Feishu bot is paired, with reports on (or off) and the execution steps on (the
-// card as it was before #3218), recording the posts.
+// reportService is a task service whose Feishu bot is paired, with reports on (or off) and the execution steps on (the card as it was before #3218), recording the posts.
 func reportService(t *testing.T, on bool, stores ...Store) (*Service, *fakeHub, func() []string) {
 	t.Helper()
 	return reportServiceWith(t, FeishuFeatures{Main: true, Cards: true, Reports: on, ReportSteps: true}, stores...)
@@ -509,8 +535,7 @@ func reportServiceWith(t *testing.T, feats FeishuFeatures, stores ...Store) (*Se
 	}
 }
 
-// selfCheckTestStore implements confirmationStore, northStarStore, modelUsageStore, and selfCheckSentAsUserArchiveStore
-// in memory for deterministic self-check unit tests without requiring Postgres.
+// selfCheckTestStore implements confirmationStore, northStarStore, modelUsageStore, and selfCheckSentAsUserArchiveStore in memory for deterministic self-check unit tests without requiring Postgres.
 type selfCheckTestStore struct {
 	*memStore
 	confirmCounts  []db.ConfirmationCount
@@ -648,8 +673,7 @@ func stoppedFixture(now time.Time) (Todo, []proto.Session) {
 	return t, sessions
 }
 
-// reviewNode is the fake node's side of a review: the change git.review reports, the copy worktree.snapshot makes, and
-// what the manager asked of it.
+// reviewNode is the fake node's side of a review: the change git.review reports, the copy worktree.snapshot makes, and what the manager asked of it.
 type reviewNode struct {
 	change     proto.GitReview
 	snapshots  []map[string]any  // worktree.snapshot params
@@ -856,8 +880,7 @@ func newBackgroundServiceOn(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
 	return s, f, todo
 }
 
-// tellLegacyBackground delivers a real pre-#5732 signal to an existing background conversation, granting its closeout
-// permission for that task. Tests of legacy model, decision and review behavior use this rather than bypassing the gate.
+// tellLegacyBackground delivers a real pre-#5732 signal to an existing background conversation, granting its closeout permission for that task. Tests of legacy model, decision and review behavior use this rather than bypassing the gate.
 func tellLegacyBackground(t *testing.T, s *Service, f *fakeHub, todoID, background string) {
 	t.Helper()
 	s.signal(superviseSignal{Todo: todoID, Kind: sigInterrupted, Key: "legacy-notice", To: background, At: time.Now()})
@@ -896,8 +919,7 @@ func runCardlessManager(t *testing.T, s *Service) {
 	})
 }
 
-// A restart ends the old manager before the failed store recovers. Its retry timer must not race the new manager
-// and turn this process-crash fixture into two writers sharing one outbox.
+// A restart ends the old manager before the failed store recovers. Its retry timer must not race the new manager and turn this process-crash fixture into two writers sharing one outbox.
 func stopCardlessManager(s *Service) {
 	if stop, ok := cardlessRuns.LoadAndDelete(s); ok {
 		stop.(context.CancelFunc)() // what a timer that already fired read
@@ -905,16 +927,12 @@ func stopCardlessManager(s *Service) {
 	stopSupervisionTimers(s)
 }
 
-// pendingCardlessSignal returns the queued card-less signal for id, failing the test if it is not there.
-// quietDigest keeps the supervision digest from running in a test that reads what is pending and needs no message to
-// go out. The card-less claim is immediate, so holdDigest does not keep it in, and a digest takes what it delivers out
-// of the pending signals (#13877).
+// pendingCardlessSignal returns the queued card-less signal for id, failing the test if it is not there. quietDigest keeps the supervision digest from running in a test that reads what is pending and needs no message to go out. The card-less claim is immediate, so holdDigest does not keep it in, and a digest takes what it delivers out of the pending signals (#13877).
 func quietDigest(s *Service) {
 	setSuperviseTimings(s, superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour})
 }
 
-// setSuperviseTimings changes s's supervision timings under the locks every reader of them holds, digestMu then b.mu
-// in sendDigest's order, so a digest or timer reading them meanwhile does not race the write.
+// setSuperviseTimings changes s's supervision timings under the locks every reader of them holds, digestMu then b.mu in sendDigest's order, so a digest or timer reading them meanwhile does not race the write.
 func setSuperviseTimings(s *Service, p superviseTimings) {
 	b := &s.supervise
 	b.digestMu.Lock()
@@ -924,9 +942,7 @@ func setSuperviseTimings(s *Service, p superviseTimings) {
 	s.superviseTimes = p
 }
 
-// logicalHistoryMemStore combines in-memory durable conversation history with an
-// in-memory logical conversation store so tests can exercise switched logical
-// conversations (e.g., Claude Code -> Antigravity) without Postgres.
+// logicalHistoryMemStore combines in-memory durable conversation history with an in-memory logical conversation store so tests can exercise switched logical conversations (e.g., Claude Code -> Antigravity) without Postgres.
 type logicalHistoryMemStore struct {
 	*memHistoryStore
 	lmu        sync.Mutex
@@ -1106,8 +1122,7 @@ func (s *relayWriteWatch) PutSetting(ctx context.Context, key string, v any) err
 	return s.Store.PutSetting(ctx, key, v)
 }
 
-// setSuperviseTimingsForTest waits out an in-flight digest and stops its timer before changing timings. Every
-// production read is under at least one of these locks; the tests must not write the configuration concurrently.
+// setSuperviseTimingsForTest waits out an in-flight digest and stops its timer before changing timings. Every production read is under at least one of these locks; the tests must not write the configuration concurrently.
 func setSuperviseTimingsForTest(s *Service, timings superviseTimings) {
 	b := &s.supervise
 	b.dedupMu.Lock()
@@ -1132,8 +1147,7 @@ func endNotices(f *fakeHub, id string) []string {
 	return out
 }
 
-// settledDigests waits until nothing waits in s's gather and no digest is running, and checks that no digest left a
-// key marked taken behind it.
+// settledDigests waits until nothing waits in s's gather and no digest is running, and checks that no digest left a key marked taken behind it.
 func settledDigests(t *testing.T, s *Service) {
 	t.Helper()
 	b := &s.supervise
@@ -1205,8 +1219,7 @@ func failedStartReviewService(t *testing.T, withStore bool) (*Service, *fakeHub,
 	return s, f, st
 }
 
-// Mutex waits are not durably blocking in testing/synctest. Observe the exact mutex in the goroutine stack instead of
-// guessing when it has joined the queue; the address distinguishes restore's relay-lock wait from its later book wait.
+// Mutex waits are not durably blocking in testing/synctest. Observe the exact mutex in the goroutine stack instead of guessing when it has joined the queue; the address distinguishes restore's relay-lock wait from its later book wait.
 func waitForSuperviseMutex(t *testing.T, method string, mu *sync.Mutex) {
 	t.Helper()
 	lock := fmt.Sprintf("lockSlow(%p)", mu)
@@ -1252,8 +1265,7 @@ func continuesTask(s *Service, next, prev string) {
 	b.links[next] = taskBriefLink{Brief: "brief_x", Continues: prev, At: time.Now()}
 }
 
-// continuesService is a quiet service whose inbox saves to st, with the inbox signals on and the supervisor's message
-// held back, so what waits can be read.
+// continuesService is a quiet service whose inbox saves to st, with the inbox signals on and the supervisor's message held back, so what waits can be read.
 func continuesService(t *testing.T) (*Service, *inboxMemStore) {
 	t.Helper()
 	st := newInboxMemStore()
@@ -1299,8 +1311,7 @@ func supervisedTodo(t *testing.T, s *Service, title string) Todo {
 	return todoNow(s, todo.ID)
 }
 
-// linkedItem is an Inbox item the judge linked to task todo, its newest batch of count messages just received (Last
-// last) and taken by the twin's pass.
+// linkedItem is an Inbox item the judge linked to task todo, its newest batch of count messages just received (Last last) and taken by the twin's pass.
 func linkedItem(s *Service, id, todo, last, preview string, count int) *InboxItem {
 	b := &s.inbox
 	b.mu.Lock()
@@ -1311,8 +1322,7 @@ func linkedItem(s *Service, id, todo, last, preview string, count int) *InboxIte
 	return it
 }
 
-// receive puts a new batch of count messages into it, as a source's round does (noteReceived), and the twin's pass
-// takes it (escalate: Of). Under b.mu.
+// receive puts a new batch of count messages into it, as a source's round does (noteReceived), and the twin's pass takes it (escalate: Of). Under b.mu.
 func receive(b *inboxBook, it *InboxItem, last, preview string, count int) {
 	prev := seenOf(it)
 	it.Last, it.Preview, it.Count, it.TriagedAt = last, preview, it.Count+count, last
@@ -1360,8 +1370,7 @@ func newLeaderServiceOn(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
 	return newLeaderServiceFromAgentNumberOn(t, st, 0)
 }
 
-// Public agent tools require at least eight characters of the session id. A seeded fake counter lets those tests
-// exercise the real tool without relaxing its lookup contract; older fixtures keep their usual s1, s2 ids.
+// Public agent tools require at least eight characters of the session id. A seeded fake counter lets those tests exercise the real tool without relaxing its lookup contract; older fixtures keep their usual s1, s2 ids.
 func newLeaderServiceFromAgentNumberOn(t *testing.T, st Store, agentNumber int) (*Service, *fakeHub, Todo) {
 	t.Helper()
 	return newConversationPlanServiceOn(t, st, "lead1", agentNumber)
@@ -1446,9 +1455,7 @@ func newOwnerDeliveryDevs() *fleetDevs {
 	return devs
 }
 
-// archivedOwnerDeliveryTask leaves a judged read-only result turn on disk while
-// removing its worker from the machine's current live inventory. The original
-// conversation has an open cardless supervision round carrying no result-turn id.
+// archivedOwnerDeliveryTask leaves a judged read-only result turn on disk while removing its worker from the machine's current live inventory. The original conversation has an open cardless supervision round carrying no result-turn id.
 func archivedOwnerDeliveryTask(t *testing.T, online bool) (*Service, *fakeHub, *fleetDevs, Todo, time.Time) {
 	t.Helper()
 	devs := newOwnerDeliveryDevs()
@@ -1647,8 +1654,7 @@ func storedSupervisePending(t *testing.T, s *Service) map[string]superviseSignal
 	return state.Pending
 }
 
-// simulateSupervisionRestart clears memory only after digest and restoration can no longer use the old state.
-// Replacing the whole book would replace its mutexes while timers still reference them.
+// simulateSupervisionRestart clears memory only after digest and restoration can no longer use the old state. Replacing the whole book would replace its mutexes while timers still reference them.
 func simulateSupervisionRestart(t *testing.T, s *Service) {
 	t.Helper()
 	b := &s.supervise
@@ -1718,8 +1724,7 @@ func drainQueuedDigest(t *testing.T, s *Service, f *fakeHub) {
 	waitFor(t, "drain completed", func() bool { return !drainingNow(s, "conv1") })
 }
 
-// deliveryReviewService is a supervised task with a GitHub PR, the hub running oldHub and the forge as given, with
-// delivery_gate=live (legacy done_needs_delivery=true) unless off (delivery_gate=off).
+// deliveryReviewService is a supervised task with a GitHub PR, the hub running oldHub and the forge as given, with delivery_gate=live (legacy done_needs_delivery=true) unless off (delivery_gate=off).
 func deliveryReviewService(t *testing.T, forge *fakeForge, hub *runningHub, off bool) (*Service, Todo) {
 	t.Helper()
 	return deliveryReviewServiceOn(t, forge, hub, off, nil)
@@ -1778,8 +1783,7 @@ func acceptReview(s *Service, todo string, extra map[string]any) (string, error)
 	return s.runTool(context.Background(), "server", "conv1", "task_review", raw)
 }
 
-// memRepoStore adds in-memory todoRepositoryStore and task_plan/feed support to memStore so repository-linked
-// delivery gate tests run without requiring PostgreSQL.
+// memRepoStore adds in-memory todoRepositoryStore and task_plan/feed support to memStore so repository-linked delivery gate tests run without requiring PostgreSQL.
 type memRepoStore struct {
 	*memStore
 	sets         map[string]repository.TaskSet
@@ -1917,8 +1921,7 @@ func (m *memRepoStore) SetTodoRepositoryLinks(_ context.Context, id, repoID stri
 	return cur, nil
 }
 
-// backgroundSignals are the signals an existing background conversation can receive for explicitly addressed legacy
-// notices. Without that explicit legacy target, all of them stay with main for new assistant-dispatched work (#5732).
+// backgroundSignals are the signals an existing background conversation can receive for explicitly addressed legacy notices. Without that explicit legacy target, all of them stay with main for new assistant-dispatched work (#5732).
 var backgroundSignals = []string{sigReview, sigReviewNudge, sigIdle, sigUnjudged, sigNeedsYou, sigStalled, sigNoProgress, sigTimedOut, sigAllStopped, sigInterrupted,
 	sigPRConflict, sigDraftPR, sigPRMerged, sigReport, sigOrphaned, sigRecovered, sigAsk, sigDecide, sigDecisionReply, sigRecheck, sigUndecidable, sigDeliveryHold, sigCardlessWait,
 	sigOwnerCannot, sigParkedDue, sigParkedSummary, sigParkDecided, sigInbox, sigNeedsUserExternalInfo, sigOwnerPresent, sigOverdue, sigCheck,
@@ -1946,8 +1949,7 @@ func lastSendTo(f *fakeHub, id string) map[string]any {
 	return all[len(all)-1]
 }
 
-// listRound has the assistant's machine list the main conversation idle and the background supervisor id in status
-// (Starting when starting).
+// listRound has the assistant's machine list the main conversation idle and the background supervisor id in status (Starting when starting).
 func listRound(f *fakeHub, id, status string, starting bool) []proto.Session {
 	list := []proto.Session{{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 		{SessionID: id, MachineID: "server", Assistant: true, Status: status, Starting: starting}}
@@ -1993,8 +1995,7 @@ func getAssistantView(t *testing.T, s *Service) map[string]any {
 	return view
 }
 
-// restartedService is a new manager on the database st that keeps the saved settings (a restart does not rewrite them
-// the way the other fixtures do) and finds the main conversation where it was.
+// restartedService is a new manager on the database st that keeps the saved settings (a restart does not rewrite them the way the other fixtures do) and finds the main conversation where it was.
 func restartedService(t *testing.T, st Store) (*Service, *fakeHub) {
 	t.Helper()
 	f := newFakeHub()
@@ -2029,9 +2030,7 @@ func putSupervisionMode(t *testing.T, s *Service, mode string) map[string]any {
 // shortSuperviseTimings are the supervision timings shortSupervise gives a test's Service.
 var shortSuperviseTimings = superviseTimings{gather: 20 * time.Millisecond, every: 150 * time.Millisecond, urgent: 60 * time.Millisecond}
 
-// shortSupervise makes s's supervision messages come at once and often, for a test. The timings are s's own, not the
-// package's: a digest timer still running after the test ends reads only them, never another test's. Pending and
-// in-flight digest timers are stopped and drained when the test ends.
+// shortSupervise makes s's supervision messages come at once and often, for a test. The timings are s's own, not the package's: a digest timer still running after the test ends reads only them, never another test's. Pending and in-flight digest timers are stopped and drained when the test ends.
 func shortSupervise(t testing.TB, s *Service) {
 	t.Helper()
 	superviseTimed(t, s, shortSuperviseTimings)
@@ -2044,17 +2043,14 @@ func heldSuperviseTimings() superviseTimings {
 	return times
 }
 
-// superviseTimed is shortSupervise with times as s's timings. Call it before anything of s can set a digest timer:
-// the timer reads the timings with no lock of their own.
+// superviseTimed is shortSupervise with times as s's timings. Call it before anything of s can set a digest timer: the timer reads the timings with no lock of their own.
 func superviseTimed(t testing.TB, s *Service, times superviseTimings) {
 	t.Helper()
 	s.superviseTimes = times
 	t.Cleanup(s.stopSuperviseTimers)
 }
 
-// stopSupervisionTimers lets a test drive watch and delivery explicitly. Once
-// stopped, neither scheduling path can arm another digest and any in-flight
-// timer callback finishes before this returns.
+// stopSupervisionTimers lets a test drive watch and delivery explicitly. Once stopped, neither scheduling path can arm another digest and any in-flight timer callback finishes before this returns.
 func stopSupervisionTimers(s *Service) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -2062,9 +2058,7 @@ func stopSupervisionTimers(s *Service) {
 	s.stopSuperviseTimers()
 }
 
-// supervisedBubble runs fn in a synctest bubble on newSupervisedService's task: its digests, windows and cleanup pass
-// on the bubble's clock, and a window that is to see nothing ends only once nothing can run before its end. The hub
-// starts no fake model, for tests that ask none: a model server's listener never counts as durably blocked.
+// supervisedBubble runs fn in a synctest bubble on newSupervisedService's task: its digests, windows and cleanup pass on the bubble's clock, and a window that is to see nothing ends only once nothing can run before its end. The hub starts no fake model, for tests that ask none: a model server's listener never counts as durably blocked.
 func supervisedBubble(t *testing.T, fn func(t *testing.T, s *Service, f *fakeHub, todo Todo)) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFakeHub()
@@ -2085,8 +2079,7 @@ func supervisedBubble(t *testing.T, fn func(t *testing.T, s *Service, f *fakeHub
 	})
 }
 
-// newSupervisedService is newQuietService with a task handed out from the main conversation, its agent s1 on box
-// at work, and the criteria given.
+// newSupervisedService is newQuietService with a task handed out from the main conversation, its agent s1 on box at work, and the criteria given.
 func newSupervisedService(t *testing.T) (*Service, *fakeHub, Todo) {
 	t.Helper()
 	return newSupervisedServiceOn(t, nil)
@@ -2098,8 +2091,7 @@ func newSupervisedServiceOn(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
 	return newSupervisedServiceWithOpts(t, st, Options{})
 }
 
-// newSupervisedServiceWithOpts is newSupervisedServiceOn with caller-supplied Options (such as Logf) installed before
-// New starts any background work.
+// newSupervisedServiceWithOpts is newSupervisedServiceOn with caller-supplied Options (such as Logf) installed before New starts any background work.
 func newSupervisedServiceWithOpts(t *testing.T, st Store, opts Options) (*Service, *fakeHub, Todo) {
 	t.Helper()
 	f := newFakeHub()
@@ -2154,8 +2146,7 @@ func sentSources(f *fakeHub) []string {
 	return out
 }
 
-// agentSource is the source block one of Persona's conversations puts on what it sends an Agent itself (#26538), as
-// "kind conversation"; agentWords is the text after it.
+// agentSource is the source block one of Persona's conversations puts on what it sends an Agent itself (#26538), as "kind conversation"; agentWords is the text after it.
 func agentSource(a map[string]any) string {
 	text, _ := a["text"].(string)
 	if src := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: text}); src != nil && src.Title == "" &&
@@ -2265,8 +2256,7 @@ func stopOnOwner(t *testing.T, s *Service, f *fakeHub, todoID string) {
 	waitFor(t, "the owner wait on the ledger", func() bool { return todoNow(s, todoID).Supervision.Waits != nil })
 }
 
-// wakeRound has explicitly addressed legacy signals gs go out now, as the digest's timer would. New task signals still
-// default to main (#5732); these fixtures name the already configured background conversation to exercise old notices.
+// wakeRound has explicitly addressed legacy signals gs go out now, as the digest's timer would. New task signals still default to main (#5732); these fixtures name the already configured background conversation to exercise old notices.
 func wakeRound(s *Service, gs ...superviseSignal) {
 	b := &s.supervise
 	legacy := s.settings(context.Background()).BackgroundSupervisor
@@ -2297,9 +2287,7 @@ func ownerAppHeaders(r *http.Request) {
 	r.Header.Set(assistantwire.PersonHeader, "1")
 }
 
-// pendingSuperviseSignal reads one pending supervision signal by its "todoID|kind" key. Shared with the untagged
-// supervisor_follow_up_test.go and the supervise cluster tests; kept in this untagged testkit so every shard
-// build resolves it (TestAssistantShardRefs).
+// pendingSuperviseSignal reads one pending supervision signal by its "todoID|kind" key. Shared with the untagged supervisor_follow_up_test.go and the supervise cluster tests; kept in this untagged testkit so every shard build resolves it (TestAssistantShardRefs).
 func pendingSuperviseSignal(s *Service, todoID, kind string) (superviseSignal, bool) {
 	s.supervise.mu.Lock()
 	defer s.supervise.mu.Unlock()
@@ -2307,8 +2295,7 @@ func pendingSuperviseSignal(s *Service, todoID, kind string) (superviseSignal, b
 	return g, ok
 }
 
-// A supervised task waiting for review, after its agent stopped with lastText as its last reply. The done judge says
-// it finished, so the ledger is in pending_review.
+// A supervised task waiting for review, after its agent stopped with lastText as its last reply. The done judge says it finished, so the ledger is in pending_review.
 func guardedReviewTask(t *testing.T, lastText string) (*Service, *fakeHub, Todo) {
 	t.Helper()
 	s, f, todo := newSupervisedService(t)
@@ -2339,8 +2326,7 @@ func metChecks() []ReviewCheck {
 	}
 }
 
-// driftPolicyTestStore wraps memStore with optional track registry, info categories, and
-// conversation-space lookup (with error injection) for privacy isolation regression tests.
+// driftPolicyTestStore wraps memStore with optional track registry, info categories, and conversation-space lookup (with error injection) for privacy isolation regression tests.
 type driftPolicyTestStore struct {
 	*infoCategoryMemStore
 	spacesErr error
@@ -2413,8 +2399,7 @@ func (st *driftPolicyTestStore) Feed(context.Context, string, time.Time, int) ([
 	return nil, nil
 }
 
-// Keep the check at the call site so failures name the scenario and the
-// failing observation. Arguments must be safe even on a successful path.
+// Keep the check at the call site so failures name the scenario and the failing observation. Arguments must be safe even on a successful path.
 func failSupervisionIf(t testing.TB, failed bool, format string, args ...any) {
 	t.Helper()
 	if failed {

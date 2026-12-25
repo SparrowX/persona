@@ -12,11 +12,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -48,18 +47,12 @@ func codexDaemonHome(t *testing.T, home string) {
 // the fix, instead of a minute's wait and the tail of the daemon's old log (2026-11-14). A stopped daemon (codex
 // starts a new one), no daemon at all and a managed launcher (its own process) are left alone.
 func TestCodexDaemonSocketGone(t *testing.T) {
+	withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
 	n, home := testNode(t)
 	n.codexDaemonRestart = func(context.Context, string) error { return errors.New("fixture restart unavailable") }
 	codex := filepath.Join(home, ".codex")
-	if err := codexDaemonSocketGone(codex); err != nil {
-		t.Fatalf("no daemon: %v", err)
-	}
 	codexDaemonHome(t, home)
 	writeFile(t, filepath.Join(codex, "app-server-daemon", "daemon.pid"), fmt.Sprintf(`{"pid":%d,"processStartTime":"x"}`, os.Getpid()))
-	err := codexDaemonSocketGone(codex)
-	if err == nil || refusalCode(err) != "codex_daemon_socket_gone" || !strings.Contains(err.Error(), "codex app-server daemon restart") {
-		t.Fatalf("running daemon without its socket: %v", err)
-	}
 	if c := n.launcherCheck(context.Background(), "codex"); c.OK || c.Agent != "codex" || !strings.Contains(c.Error, "codex app-server daemon restart") {
 		t.Fatalf("check %+v", c)
 	}
@@ -72,13 +65,6 @@ func TestCodexDaemonSocketGone(t *testing.T) {
 	n.bin = "/opt/persona/personad"
 	if n.codexOnSharedDaemon([]string{n.bin, "launch", "gw"}) {
 		t.Fatal("a managed launcher runs in its own process")
-	}
-
-	if err := os.WriteFile(filepath.Join(codex, "app-server-daemon", "daemon.pid"), []byte(`{"pid":2147483600}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := codexDaemonSocketGone(codex); err != nil {
-		t.Fatalf("stopped daemon: %v", err)
 	}
 }
 
@@ -261,7 +247,7 @@ func TestCodexDaemonHealingRateLimitAndFailure(t *testing.T) {
 		t.Fatalf("home alias bypassed rate limit: %v calls=%d", err, calls)
 	}
 	n.codices.mu.Lock()
-	n.codices.daemonRestarts[home] = time.Now().Add(-codexDaemonRestartInterval - time.Second)
+	n.codices.daemonRestarts[home] = time.Now().Add(-codexdaemon.RestartInterval - time.Second)
 	n.codices.mu.Unlock()
 	n.discoverCodex()
 	if calls != 2 {
@@ -271,58 +257,5 @@ func TestCodexDaemonHealingRateLimitAndFailure(t *testing.T) {
 	cancel()
 	if err := n.healCodexDaemonSocket(ctx, home); refusalCode(err) != "codex_daemon_socket_gone" || calls != 2 {
 		t.Fatalf("canceled restart: %v calls=%d", err, calls)
-	}
-}
-
-func TestCodexDaemonHealingConcurrentAttempts(t *testing.T) {
-	n, home := danglingCodexNode(t)
-	var calls atomic.Int32
-	n.codexDaemonRestart = func(context.Context, string) error { calls.Add(1); return errors.New("fixture unavailable") }
-	var wg sync.WaitGroup
-	for range 16 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := n.healCodexDaemonSocket(context.Background(), home); refusalCode(err) != "codex_daemon_socket_gone" {
-				t.Errorf("refusal: %v", err)
-			}
-		}()
-	}
-	wg.Wait()
-	if calls.Load() != 1 {
-		t.Fatalf("concurrent restart attempts = %d", calls.Load())
-	}
-	other := t.TempDir()
-	codexDaemonHome(t, other)
-	other = filepath.Join(other, ".codex")
-	writeFile(t, filepath.Join(other, "app-server-daemon", "daemon.pid"), fmt.Sprintf(`{"pid":%d}`, os.Getpid()))
-	if err := n.healCodexDaemonSocket(context.Background(), other); refusalCode(err) != "codex_daemon_socket_gone" || calls.Load() != 2 {
-		t.Fatalf("another home's rate limit: %v attempts=%d", err, calls.Load())
-	}
-}
-
-func TestCodexDaemonSocketGoneStandalone(t *testing.T) {
-	for _, tc := range []struct {
-		name, primary, standalone string
-		wantHint                  bool
-	}{
-		{name: "standalone only", standalone: fmt.Sprintf(`{"pid":%d,"processStartTime":"x"}`, os.Getpid()), wantHint: true},
-		{name: "invalid primary", primary: "{", standalone: fmt.Sprintf(`{"pid":%d}`, os.Getpid()), wantHint: true},
-		{name: "dead standalone", standalone: `{"pid":2147483600}`},
-		{name: "invalid standalone", standalone: `{"pid":4294967296}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			codexDaemonHome(t, home)
-			codex := filepath.Join(home, ".codex")
-			state := filepath.Join(codex, "app-server-daemon")
-			if tc.primary != "" {
-				writeFile(t, filepath.Join(state, "daemon.pid"), tc.primary)
-			}
-			writeFile(t, filepath.Join(state, "app-server.pid"), tc.standalone)
-			if err := codexDaemonSocketGone(codex); (err != nil) != tc.wantHint || (err != nil && refusalCode(err) != "codex_daemon_socket_gone") {
-				t.Fatalf("restart hint = %v, want hint %t", err, tc.wantHint)
-			}
-		})
 	}
 }

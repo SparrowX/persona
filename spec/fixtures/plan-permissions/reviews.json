@@ -50,6 +50,32 @@
       }
     },
     {
+      "name": "row whose launcher nothing proves, which the owner may confirm",
+      "expected": {
+        "review": {
+          "permissions": [
+            {
+              "requested": "bypassPermissions",
+              "effective": "",
+              "source": "launcher",
+              "reason": "unverified",
+              "unverified_cause": "agent_unknown",
+              "owner_confirmable": true,
+              "revision": "rev-unproven-1",
+              "allowed_modes": [],
+              "machine": "m-linux",
+              "workspace": "/code/service",
+              "launcher": "cc-wrap",
+              "host": "herdr",
+              "agent": "claude"
+            }
+          ],
+          "ready_count": 0,
+          "blocked_count": 1
+        }
+      }
+    },
+    {
       "name": "partial resume with empty slot for started task",
       "expected": {
         "review": {

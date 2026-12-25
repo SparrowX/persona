@@ -620,6 +620,17 @@ after `/assistant/directions/tree` replaced the tree entry and intermittently re
 Merge newly announced fallback rows with the held tree rows, and let the tree win per direction. Test the inverted order
 with a gated FakeHub response: a fixed sleep makes this race look random and misses the actual state transition.
 
+## A message's words do not say whether it arrived (2026-12-25, #41383)
+
+The outbox took a line with the same words for a message's own copy. That lost messages: one written offline, one whose
+request failed after an older line had taken its bubble, one sent in the first seconds of an outage. Only the hub's receipt
+says what became of an id, and "no answer" is not "no such id". Retry read a failed check (`try?` gave nil) as "never seen",
+took a new id, and the message arrived twice. Keep the id until the hub has answered.
+
+Three reviews each found another such case. What found the rest was a table: what became of the request, by where the message
+was then or what the person did next, one test case per cell, against a fake hub that counts what it typed
+(`EchoedSendFailureTests.everyEndOfASend`). Write that table before the fix.
+
 ## State keyed by the hub's address must wait for the request's route (#25125)
 
 `HubLinks.api` starts from the paired address (`fallback`) until the socket is up, and sets `requestRoute`, which waits
@@ -1533,6 +1544,9 @@ Use an invalidation revision as the task key and handle the flag after completio
   inside code (fences under list items and in quotes included) or a formula, and a bracket only with its partner: moving the `）` of
   `**方案（推荐）：**` alone bolded half a bracket. Check a parsing claim against cmark-gfm itself (the swift-cmark checkout builds
   `cmark-gfm-bin`), not against the spec from memory.
+- MarkdownUI 2.4.1 with `markdownSoftBreakMode(.lineBreak)` drops the spaces the next *text* starts with after a line break, not those of the next line: a
+  line that starts with bold, code or a link lost the space behind it ("**Check** landscape" read "Checklandscape"). After a hard break it drops none. Parse such a page's Markdown with
+  `MarkdownContent(lines:)`, never `MarkdownContent(_:)`, and never on a page that draws a line break as a space.
 - Link endings have one rule (`Links`): stop at whitespace or any non-ASCII (Chinese / fullwidth punctuation), strip trailing `.,;:!?` and unmatched `)` / `]`.
   MarkdownUI cmark-gfm autolinks stop only at whitespace, swallowing Chinese paragraphs after URLs (2026-10-30). Run all MarkdownUI text through
   `Links.markdown` (bare links become `<url>`): replies, plans, files, Lark messages, knowledge. `FilePaths` also stops at non-ASCII.
@@ -2301,6 +2315,14 @@ Formulas / diagrams (`MarkdownRenderer`, `docs/apple/ios.md` ("Math and diagrams
 - **Offscreen Mac windows have no `requestAnimationFrame`**: waiting two frames before measuring never finishes, leaving spinners. Race frame waits against short `setTimeout`; snapshots use `afterScreenUpdates = false`.
 - Version snapshot cache keys (`MarkdownRenderer.version`): bad images already in simulator caches persist unless key changes.
 - **A picture in a line of `Text` stands on the baseline by its bottom** (2026-12-20, #36057): the descendant-union crop above is the page's line box, so every inline formula rode about half an em high and stretched its line; the export's fixed "0.2 of its height" offset was a guess that still left it high. Measure instead: an empty inline-block's bottom is the baseline, the `.strut` rects are the TeX box. Then the one that cost three rounds: SwiftUI ignores `UIImage.withBaselineOffset(fromBottom:)` and `withAlignmentRectInsets` in `Text(Image)`, and an `Image(size:renderer:)` drawing below its own size is cut off. What works through MarkdownUI's bare `Text(image)` is a `TextRenderer` that draws the formula's run lower (`InlineFormulaBaselines`), found by its size, with `displayPadding` for what lands under the line; only on messages that hold a formula, since any custom `TextRenderer` made a long paragraph about 2.5 times as slow to draw. A pixel test through `ImageRenderer` (an upright `H` in front of the formula against the words' `H`) caught the ignored baseline before any screenshot did.
+
+## A place for a drawn icon inside a line of `Text` (2026-12-24, #40074)
+
+- An icon drawn by a `TextRenderer` needs a place in the words. **EM QUAD (U+2001) lets the line break after it**, so an icon ended a line with its name on the next; FIGURE SPACE (U+2007) does not break on either side, and two are about as wide as the text is high in SF Pro and SF Rounded. New York has neither and falls back to another face, without changing the line's height (measured with CoreText on a Mac). `CTTypesetterSuggestLineBreak` answers this in a second, without a build.
+- **`Text.Layout.CharacterIndex` counts what MarkdownUI drew**, which is neither the block's `renderMarkdown()` nor its `renderPlainText()`: headings lose their `#`s, `  \n` and `<br>` become one line break and eat the space after them, an inline picture is one character only once it is loaded. Counting in the Markdown drew icons in paragraphs and lists and left blanks in headings and table cells; sample every kind of block, not only the paragraph (`iconsAreDrawnInEveryKindOfBlock`).
+- **The offsets start from 0 again after every line break**, though the `Text` is one; an empty line is a layout line without runs, and a line that only wraps goes on counting. An icon after a break was missing, or drawn in another word's place when the numbers happened to meet. A few lines of `swiftc` with a `TextRenderer` that prints each run's offsets, drawn by `ImageRenderer` on the Mac, show it in seconds (`DrawnPlaces`).
+- Text laid out elsewhere to lie over the chat's (Select Text) needs the same places, or its lines drift from the ones on screen.
+- **Characters that only make room leave with the words.** Copy was covered; a selected table (copied from the linked Markdown), the sentence sent with a looked-up word, the system's Share and Translate, a drag, and one `textSelection` were not. When words get a character nobody wrote, list every reader of what is drawn (`textSelection`, `renderPlainText()`, `UITextView.text`, `text(in:)`), not only the app's own Copy. A one-file app in the simulator that calls `_share:`, `_translate:` and `_define:` on a `UITextView` shows in a minute that all three read the selection through `text(in:)`, Look Up the words before and after it as well, and that dragging is on on the iPhone too.
 
 ## Live-view invalid token: `URLComponents.fragment` double-encodes percent (2026-11-04, #1498)
 
@@ -3733,8 +3755,8 @@ if context.date >= expiry { … } }`, and showed right after a reply although th
 comparison was true from the first frame. Comparing the real clock instead (`Date() >= expiry`), or putting
 `Date.distantPast` first in the schedule, drew nothing at first, but in a hosted probe on the iOS 26.0 simulator neither
 was drawn again at the expiry, so the line never came. A `.task(id: expiry)` that sleeps until the expiry and then sets
-state (as the web's timer does) shows it on time, and a later expiry restarts the task; `PersonaTests/PromptCacheNoteTests`
-hosts the note in a window and checks all three. A view that must change at a moment in time: sleep to it in a task
+state (as the web's timer does) shows it on time, and a later expiry restarts the task (verified in a hosted window
+test). A view that must change at a moment in time: sleep to it in a task
 keyed by that moment, and test the hosted view, since a check of the expiry logic alone passed throughout.
 
 ## Room for a bar drawn on the window: the page's own frame, not padding around it (2026-12-07, #24480)

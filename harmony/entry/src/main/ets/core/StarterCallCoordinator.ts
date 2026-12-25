@@ -53,13 +53,11 @@ export interface StarterVoiceAvailabilityInput {
   readonly extensionId: string;
   readonly protocol: number;
   readonly voiceStatus: string;
-  readonly callsOfferPresent: boolean;
 }
 
 export interface StarterVoiceAvailability {
   readonly kind: StarterVoiceAvailabilityKind;
   readonly canStart: boolean;
-  readonly openSpeechSetup: boolean;
   readonly busyLabel: string;
 }
 
@@ -150,7 +148,6 @@ export function evaluateStarterVoiceAvailability(input: StarterVoiceAvailability
     return {
       kind: 'busy_other_call',
       canStart: false,
-      openSpeechSetup: false,
       busyLabel: cleanActiveVoice
     };
   }
@@ -158,7 +155,6 @@ export function evaluateStarterVoiceAvailability(input: StarterVoiceAvailability
     return {
       kind: 'busy_urgent_call',
       canStart: false,
-      openSpeechSetup: false,
       busyLabel: ''
     };
   }
@@ -166,7 +162,6 @@ export function evaluateStarterVoiceAvailability(input: StarterVoiceAvailability
     return {
       kind: 'busy_starting',
       canStart: false,
-      openSpeechSetup: false,
       busyLabel: ''
     };
   }
@@ -174,7 +169,6 @@ export function evaluateStarterVoiceAvailability(input: StarterVoiceAvailability
     return {
       kind: 'setup_gate',
       canStart: false,
-      openSpeechSetup: false,
       busyLabel: ''
     };
   }
@@ -182,7 +176,6 @@ export function evaluateStarterVoiceAvailability(input: StarterVoiceAvailability
     return {
       kind: 'available',
       canStart: true,
-      openSpeechSetup: false,
       busyLabel: ''
     };
   }
@@ -190,15 +183,6 @@ export function evaluateStarterVoiceAvailability(input: StarterVoiceAvailability
     return {
       kind: 'offline',
       canStart: false,
-      openSpeechSetup: false,
-      busyLabel: ''
-    };
-  }
-  if (input.callsOfferPresent && (!input.extensionId.trim() || input.voiceStatus === 'voice_needs_setup')) {
-    return {
-      kind: 'needs_setup',
-      canStart: true,
-      openSpeechSetup: true,
       busyLabel: ''
     };
   }
@@ -206,7 +190,6 @@ export function evaluateStarterVoiceAvailability(input: StarterVoiceAvailability
     return {
       kind: 'unavailable',
       canStart: false,
-      openSpeechSetup: false,
       busyLabel: ''
     };
   }
@@ -214,7 +197,6 @@ export function evaluateStarterVoiceAvailability(input: StarterVoiceAvailability
     return {
       kind: 'needs_setup',
       canStart: false,
-      openSpeechSetup: false,
       busyLabel: ''
     };
   }
@@ -222,7 +204,6 @@ export function evaluateStarterVoiceAvailability(input: StarterVoiceAvailability
     return {
       kind: 'requires_protocol_2',
       canStart: false,
-      openSpeechSetup: false,
       busyLabel: ''
     };
   }
@@ -230,14 +211,12 @@ export function evaluateStarterVoiceAvailability(input: StarterVoiceAvailability
     return {
       kind: 'unavailable',
       canStart: false,
-      openSpeechSetup: false,
       busyLabel: ''
     };
   }
   return {
     kind: 'available',
     canStart: true,
-    openSpeechSetup: false,
     busyLabel: ''
   };
 }

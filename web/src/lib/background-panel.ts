@@ -53,7 +53,7 @@ export function latestWorkflowRun(s: Session | undefined, now = Date.now()): str
 /** What only the chat page can do for its panel: stop the /loop (a message the page sends, in its outbox) and bring a
  *  workflow's launching call into view in the chat. The page provides them while it shows the session (ChatView). */
 export interface BackgroundChat {
-  stopLoop: () => void;
+  stopLoop: (instruction: string) => void;
   jumpToCall?: (call: string) => void;
   /** Whether the parent chat currently holds a launching tool call or placed child card for `call`. */
   hasCall?: (call: string) => boolean;

@@ -105,7 +105,7 @@ func TestReadClaudeDesktopEnvironmentsDistinguishesMissingEmptyAndInvalid(t *tes
 		{name: "null", body: `null`, wantErr: true},
 		{name: "wrong map type", body: `{"byAccount":[]}`, wantErr: true},
 		{name: "renderer version envelope", body: `{"state":{"presets":[]},"version":4}`, wantErr: true},
-		{name: "oversized", body: strings.Repeat(" ", MaxEnvironmentBytes+1), wantErr: true},
+		{name: "oversized", body: strings.Repeat(" ", maxClaudeDesktopEnvironmentBytes+1), wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

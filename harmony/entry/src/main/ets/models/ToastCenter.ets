@@ -78,6 +78,12 @@ export class ToastCenter {
     this.show(message, 'error', actionTitle, onAction);
   }
 
+  // Dismiss only the toast whose action is this exact callback, so an invalidated action never closes a newer toast.
+  dismissAction(onAction: (() => void) | undefined): void {
+    if (!onAction || this.current?.onAction !== onAction) return;
+    this.dismiss();
+  }
+
   dismiss(): void {
     if (this.timer !== -1) {
       clearTimeout(this.timer);

@@ -19,6 +19,19 @@ describe("the effect of a tool approval", () => {
     ["sh -c 'custom-script'", "unknown"], ["tool-from-extension", "unknown"],
     ["ls $(custom-script)", "unknown"], ["ls; 'unfinished", "unknown"],
     ["cat <(custom-script)", "unknown"], ["npm test", "unknown"], ["", "unknown"],
+    ["git add a.go && git commit -m 'msg' && git push origin feat/x", "push"],
+    ["git add a.go && git commit -m 'msg'", "unknown"],
+    ["git push --force origin main", "irreversible"],
+    ["git push -f origin main", "irreversible"],
+    ["git push --force-with-lease origin feat/x", "irreversible"],
+    ["git push --force-if-includes origin feat/x", "irreversible"],
+    ["git push origin +main", "irreversible"],
+    ["git push origin +HEAD:main", "irreversible"],
+    ["git push origin +refs/heads/*:refs/heads/*", "irreversible"],
+    ["git push origin :refs/heads/*", "irreversible"],
+    ["git push origin --delete feat/old", "irreversible"],
+    ["git push --exec=./hook.sh origin feat/x", "unknown"],
+    ["git push --receive-pack=./pack.sh origin feat/x", "unknown"],
   ])("%s", (command, expected) => {
     expect(approvalImpact(card("Bash", { command }))).toBe(expected);
   });

@@ -45,12 +45,12 @@ type pidFile struct {
 	Listen string `json:"listen"`
 }
 
-// ReadPid reads home's paseo.pid (false when Paseo is not running there).
-func ReadPid(home string) (PidFile, bool) {
-	var p PidFile
+// readPid reads home's paseo.pid (false when Paseo is not running there).
+func readPid(home string) (pidFile, bool) {
+	var p pidFile
 	b, err := os.ReadFile(filepath.Join(home, "paseo.pid"))
 	if err != nil || json.Unmarshal(b, &p) != nil {
-		return PidFile{}, false
+		return pidFile{}, false
 	}
 	return p, true
 }
@@ -58,7 +58,7 @@ func ReadPid(home string) (PidFile, bool) {
 // Reachable reports whether the Paseo daemon of home answers at the address its paseo.pid gives (a TCP or unix
 // connection opens). Only there, as Paseo's own CLI: a default port may be another home's daemon.
 func Reachable(ctx context.Context, home string) bool {
-	p, ok := ReadPid(home)
+	p, ok := readPid(home)
 	if !ok || p.Listen == "" {
 		return false
 	}
@@ -224,8 +224,8 @@ func LogLines(r io.Reader, f func(string)) {
 	}
 }
 
-// MinPaseoVersion is the oldest Paseo Persona is tested with.
-var MinPaseoVersion = [3]int{0, 15, 0}
+// minPaseoVersion is the oldest Paseo Persona is tested with.
+var minPaseoVersion = [3]int{0, 15, 0}
 
 // VersionAtLeast reports whether version v ("2.1.318", "2.1.0-beta") is min or later; false when it is not one.
 func VersionAtLeast(v string, min [3]int) bool {
@@ -246,11 +246,11 @@ func VersionAtLeast(v string, min [3]int) bool {
 }
 
 // PaseoVersionNote is node.info's note on a Paseo of version v: one asking to update it when v is older than
-// MinPaseoVersion, "" for a newer one or a version it cannot read.
+// minPaseoVersion, "" for a newer one or a version it cannot read.
 func PaseoVersionNote(v string) string {
-	if !VersionAtLeast(v, [3]int{}) || VersionAtLeast(v, MinPaseoVersion) {
+	if !VersionAtLeast(v, [3]int{}) || VersionAtLeast(v, minPaseoVersion) {
 		return ""
 	}
-	least := fmt.Sprintf("%d.%d.%d", MinPaseoVersion[0], MinPaseoVersion[1], MinPaseoVersion[2])
+	least := fmt.Sprintf("%d.%d.%d", minPaseoVersion[0], minPaseoVersion[1], minPaseoVersion[2])
 	return i18n.T(i18n.Default, "node-engine.paseo_outdated", i18n.Args{"version": v, "minimum": least})
 }

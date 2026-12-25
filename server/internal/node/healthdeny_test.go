@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 )
 
 // The assistant's own conversations are denied the health space's directory and its Claude project directory, for
@@ -109,13 +110,13 @@ func TestHealthReportRules(t *testing.T) {
 	health := filepath.Join(home, ".persona", "health")
 	reports := "/" + filepath.Join(health, "reports") + "/**"
 	// The resolved spelling follows when the directory resolves elsewhere (macOS's /var for a temporary directory).
-	if got := healthReportRules(health); len(got) == 0 || len(got) > 2 || got[0] != "Edit("+reports+")" {
+	if got := nodeassistant.HealthReportRules(health); len(got) == 0 || len(got) > 2 || got[0] != "Edit("+reports+")" {
 		t.Fatalf("rules %q", got)
 	}
-	if got := healthReportRules(filepath.Join(home, ".persona", "assistant")); got != nil {
+	if got := nodeassistant.HealthReportRules(filepath.Join(home, ".persona", "assistant")); got != nil {
 		t.Fatalf("the assistant's own conversations got %q", got)
 	}
-	if got := healthReportRules("/home/a,b/.persona/health"); got != nil {
+	if got := nodeassistant.HealthReportRules("/home/a,b/.persona/health"); got != nil {
 		t.Fatalf("a path with a comma got %q", got)
 	}
 	flags := n.claudeAssistantMCPAndTools("sess-123", health, true)

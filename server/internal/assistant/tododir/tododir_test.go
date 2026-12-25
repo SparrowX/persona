@@ -208,3 +208,122 @@ func TestCompareByDueAndFormatLine(t *testing.T) {
 		}
 	}
 }
+
+func TestClaimPromotedDirectionIDs(t *testing.T) {
+	t0 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	endedAt := t0.Add(30 * time.Minute)
+	promotedAt := t0.Add(time.Hour)
+
+	candidates := []ClaimCandidate{
+		NewClaimCandidate("t_sup", "", "side", "", "", "side", t0, t0),
+		NewClaimCandidate("t_sup_child", "t_sup", "main", "", "", "", t0.Add(time.Minute), t0.Add(time.Minute)),
+		NewClaimCandidate("t_sup_child_other_sup", "t_sup", "side", "", "", "main", t0.Add(time.Minute), t0.Add(time.Minute)),
+		NewClaimCandidate("t_unsup_origin", "", "side", "", "", "", t0.Add(5*time.Minute), t0.Add(5*time.Minute)),
+		NewClaimCandidate("t_unsup_conv", "", "main", "side", "", "", t0.Add(6*time.Minute), t0.Add(6*time.Minute)),
+		NewClaimCandidate("t_unsup_conv_moved", "", "side", "other", "", "", t0.Add(7*time.Minute), t0.Add(7*time.Minute)),
+		NewClaimCandidate("t_handed_back", "", "side", "", "", "main", t0.Add(8*time.Minute), t0.Add(8*time.Minute)),
+		NewClaimCandidate("t_other_dir", "", "side", "", "lead_other", "side", t0.Add(9*time.Minute), t0.Add(9*time.Minute)),
+		NewClaimCandidate("t_after_end", "", "side", "", "", "", endedAt.Add(time.Minute), endedAt.Add(time.Minute)),
+		NewClaimCandidate("t_after_end_child", "t_after_end", "main", "", "", "", endedAt.Add(2*time.Minute), endedAt.Add(2*time.Minute)),
+		NewClaimCandidate("t_cleared_after_promo", "", "side", "", "", "side", t0, promotedAt.Add(time.Minute)),
+		NewClaimCandidate("t_created_after_promo", "", "side", "", "", "side", promotedAt.Add(time.Minute), promotedAt.Add(time.Minute)),
+	}
+
+	// First-time promotion claims all owned unassigned tasks and their unassigned descendants,
+	// while skipping main-supervised tasks, other-direction tasks, and tasks moved to another conversation.
+	gotFirst := ClaimPromotedDirectionIDs("side", candidates, 0, 0)
+	wantFirst := []string{"t_after_end", "t_after_end_child", "t_cleared_after_promo", "t_created_after_promo", "t_sup", "t_sup_child", "t_unsup_conv", "t_unsup_origin"}
+	if !slices.Equal(gotFirst, wantFirst) {
+		t.Fatalf("first promotion = %v, want %v", gotFirst, wantFirst)
+	}
+
+	// Reopening an ended direction skips pre-end unsupervised tasks (and pre-end unsupervised children) whose labels
+	// were cleared on end, claims post-end tasks + their children, and never reclaims tasks handed back to main.
+	gotReopen := ClaimPromotedDirectionIDs("side", candidates, endedAt.UnixNano(), 0)
+	wantReopen := []string{"t_after_end", "t_after_end_child", "t_cleared_after_promo", "t_created_after_promo", "t_sup"}
+	if !slices.Equal(gotReopen, wantReopen) {
+		t.Fatalf("reopen promotion = %v, want %v", gotReopen, wantReopen)
+	}
+
+	// Startup reconciliation for an already-promoted direction only claims tasks created before promotion
+	// and not edited after promotion, preserving explicit post-promotion direction_id clears.
+	gotReconcile := ClaimPromotedDirectionIDs("side", candidates, 0, promotedAt.UnixNano())
+	wantReconcile := []string{"t_after_end", "t_after_end_child", "t_sup", "t_sup_child", "t_unsup_conv", "t_unsup_origin"}
+	if !slices.Equal(gotReconcile, wantReconcile) {
+		t.Fatalf("startup reconcile = %v, want %v", gotReconcile, wantReconcile)
+	}
+
+	// Startup reconciliation on a reopened direction preserves both fences: pre-end cleared unsupervised tasks stay
+	// unassigned even though CreatedAt < promotedAt && UpdatedAt <= promotedAt.
+	gotReopenReconcile := ClaimPromotedDirectionIDs("side", candidates, endedAt.UnixNano(), promotedAt.UnixNano())
+	wantReopenReconcile := []string{"t_after_end", "t_after_end_child", "t_sup"}
+	if !slices.Equal(gotReopenReconcile, wantReopenReconcile) {
+		t.Fatalf("reopen startup reconcile = %v, want %v", gotReopenReconcile, wantReopenReconcile)
+	}
+}
+
+func TestCanClaimPromotedDirectionRevalidatesLiveState(t *testing.T) {
+	t0 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	endedAt := t0.Add(30 * time.Minute)
+	promotedAt := t0.Add(time.Hour)
+
+	base := []ClaimCandidate{
+		NewClaimCandidate("t_sup", "", "side", "", "", "side", t0, t0),
+		NewClaimCandidate("t_child", "t_sup", "main", "", "", "", t0.Add(time.Minute), t0.Add(time.Minute)),
+		NewClaimCandidate("t_unsup_pre", "", "side", "", "", "", t0.Add(5*time.Minute), t0.Add(5*time.Minute)),
+		NewClaimCandidate("t_unsup_post", "", "side", "", "", "", endedAt.Add(time.Minute), endedAt.Add(time.Minute)),
+	}
+
+	if !CanClaimPromotedDirection("side", "t_sup", base, 0, promotedAt.UnixNano()) {
+		t.Fatal("expected eligible supervised task to pass revalidation")
+	}
+	if !CanClaimPromotedDirection("side", "t_child", base, 0, promotedAt.UnixNano()) {
+		t.Fatal("expected eligible child task to pass revalidation")
+	}
+
+	// Parent already claimed earlier in the pass keeps its child eligible, unless child was moved to another supervisor.
+	parentClaimed := []ClaimCandidate{
+		NewClaimCandidate("t_sup", "", "side", "", "side", "side", t0, promotedAt.Add(time.Second)),
+		NewClaimCandidate("t_child", "t_sup", "main", "", "", "", t0.Add(time.Minute), t0.Add(time.Minute)),
+	}
+	if !CanClaimPromotedDirection("side", "t_child", parentClaimed, 0, promotedAt.UnixNano()) {
+		t.Fatal("child of already-claimed parent should stay eligible")
+	}
+
+	// Concurrent transfer to main leaves direction_id empty but changes supervisor: revalidation must reject both task and child.
+	transferredToMain := []ClaimCandidate{
+		NewClaimCandidate("t_sup", "", "side", "", "", "main", t0, t0),
+		NewClaimCandidate("t_child", "t_sup", "main", "", "", "", t0.Add(time.Minute), t0.Add(time.Minute)),
+	}
+	if CanClaimPromotedDirection("side", "t_sup", transferredToMain, 0, 0) {
+		t.Fatal("task concurrently transferred to main must fail revalidation")
+	}
+	if CanClaimPromotedDirection("side", "t_child", transferredToMain, 0, 0) {
+		t.Fatal("child whose parent was transferred to main must fail revalidation")
+	}
+
+	// Child concurrently supervised by main fails even when parent is claimed by side.
+	childMovedToMain := []ClaimCandidate{
+		NewClaimCandidate("t_sup", "", "side", "", "side", "side", t0, t0),
+		NewClaimCandidate("t_child", "t_sup", "main", "", "", "main", t0.Add(time.Minute), t0.Add(time.Minute)),
+	}
+	if CanClaimPromotedDirection("side", "t_child", childMovedToMain, 0, 0) {
+		t.Fatal("child concurrently supervised by main must fail revalidation")
+	}
+
+	// Startup backfill revalidation rejects a task concurrently edited after promotedAt (e.g. manual clear).
+	editedAfterPromo := []ClaimCandidate{
+		NewClaimCandidate("t_sup", "", "side", "", "", "side", t0, promotedAt.Add(time.Second)),
+	}
+	if CanClaimPromotedDirection("side", "t_sup", editedAfterPromo, 0, promotedAt.UnixNano()) {
+		t.Fatal("task updated after promotedAt must fail backfill revalidation")
+	}
+
+	// Reopen fence rejects pre-end unsupervised task while allowing post-end unsupervised task.
+	if CanClaimPromotedDirection("side", "t_unsup_pre", base, endedAt.UnixNano(), promotedAt.UnixNano()) {
+		t.Fatal("pre-end unsupervised task must fail reopen backfill revalidation")
+	}
+	if !CanClaimPromotedDirection("side", "t_unsup_post", base, endedAt.UnixNano(), promotedAt.UnixNano()) {
+		t.Fatal("post-end unsupervised task should pass reopen backfill revalidation")
+	}
+}

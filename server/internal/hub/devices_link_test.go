@@ -482,7 +482,9 @@ func TestDeviceErrorsKeepWhatMayHaveBeenDone(t *testing.T) {
 		{"the manager's time ran out", &rpc.Error{Code: devicewire.CodeDeadline, Message: "deadline"}, sendUnknown, false},
 		{"pre-start deadline none", &rpc.Error{Code: devicewire.CodeDeadline, Message: "prep", Data: json.RawMessage(`{"delivered":"none","retryable":true,"stage":"preparation_timeout"}`)}, "", false},
 		{"the machine offline", &rpc.Error{Code: devicewire.CodeMachineOffline, Message: "offline"}, "", true},
+		{"the machine offline after side effect", &rpc.Error{Code: devicewire.CodeMachineOffline, Message: "offline", Data: json.RawMessage(`{"delivered":"unknown"}`)}, sendUnknown, false},
 		{"the connection reconnecting", &rpc.Error{Code: devicewire.CodeNodeReconnecting, Message: "reconnecting"}, "", true},
+		{"the connection reconnecting after side effect", &rpc.Error{Code: devicewire.CodeNodeReconnecting, Message: "reconnecting", Data: json.RawMessage(`{"delivered":"unknown"}`)}, sendUnknown, false},
 		{"the node's refusal", &rpc.Error{Code: "input_draft", Message: "draft"}, "", false},
 	} {
 		err := deviceError("box", c.err)

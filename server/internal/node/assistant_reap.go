@@ -1,50 +1,35 @@
 package node
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
-	"slices"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compaction"
-	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
-	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
+	"github.com/nwverse/persona/server/internal/node/assistant/tuisubmit"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
+
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 )
 
 // assistantIdleTimeout: how long an idle process is kept, unless the main conversation's release policy says otherwise
-// (assistantRelease).
-const assistantIdleTimeout = 20 * time.Minute
-
-// assistantRelease is when the main conversation's idle process is let go and the context it is compacted at first,
-// from the manager's idle compaction policy (assistant.idle_release_minutes, a saved assistant.idle_auto_compact_tokens,
-// #12008). Zero values keep assistantIdleTimeout and the window's threshold (compactIdleAt).
-type assistantRelease struct {
-	after     time.Duration
-	compactAt int
-}
-
-// releaseOf reads a policy's release fields via the node-free assistant core; one out of range stays zero.
-func releaseOf(c assistantwire.IdleCompaction) assistantRelease {
-	after, compactAt := assistant.ReleaseWindow(c)
-	return assistantRelease{after: after, compactAt: compactAt}
-}
+// (nodeassistant.ReleaseWindow).
+const assistantIdleTimeout = nodeassistant.IdleTimeout
 
 // assistantReleases returns the release policy of each managed conversation (the main conversation
 // and a direction lead attested with is_leader) that has one, from the policy the manager last sent
 // with its messages (kept on its record, so it outlives a node restart). An ordinary side
 // conversation's record never applies one even if a caller supplied a policy. Read without n.mu
 // held: the reaper takes n.mu and each process's lock afterwards.
-func (n *Node) assistantReleases(ids []string) map[string]assistantRelease {
-	out := map[string]assistantRelease{}
+func (n *Node) assistantReleases(ids []string) map[string]nodeassistant.ReleaseWindow {
+	out := map[string]nodeassistant.ReleaseWindow{}
 	for _, id := range ids {
 		st, ok := n.state.get(id)
 		if !ok || (!st.IsMain && !st.IsLeader) || st.IdleCompaction == nil {
 			continue
 		}
-		if r := releaseOf(st.IdleCompaction.Policy); r != (assistantRelease{}) {
+		if r := nodeassistant.ReleaseOf(st.IdleCompaction.Policy); r != (nodeassistant.ReleaseWindow{}) {
 			out[id] = r
 		}
 	}
@@ -53,12 +38,19 @@ func (n *Node) assistantReleases(ids []string) map[string]assistantRelease {
 
 // A process with background tasks or monitors running is kept: they are its children, and their notifications are
 // what wakes the conversation up again. Past this long without a turn it is let go anyway (a forgotten `tail -f`).
-const assistantTaskMaxIdle = 12 * time.Hour
+const assistantTaskMaxIdle = nodeassistant.TaskMaxIdle
 
 // assistantInterrupt stops the current turn. claude -p has no interrupt over stdin, so the process is killed;
 // the next message resumes the conversation from its transcript. Codex has turn/interrupt: the process stays.
 func (n *Node) assistantInterrupt(id string) error {
-	n.state.stopped(id, proto.StopUser)
+	return n.assistantInterruptAt(id, time.Time{})
+}
+
+func (n *Node) assistantInterruptAt(id string, hubAt time.Time) error {
+	at := cmp.Or(n.state.stopped(id, proto.StopUser), time.Now().UnixNano())
+	if err := tuisubmit.StopInputsAtHub(n.tuiInputPath(id), time.Unix(0, at), hubAt); err != nil {
+		return err
+	}
 	// An explicit Stop wins over any queued same-model or fallback continuation: cancelled before the session lock, a
 	// recovery send that has not started gives up at once instead of holding Stop behind it (#3495).
 	n.cancelExternalStartups(id)
@@ -93,7 +85,7 @@ func (c *codexConn) finishInterrupt(err error) {
 	p := c.p
 	c.updateTaskInventory(func(n *Node, current, kept bool) bool {
 		p.taskStopPending.Store(false)
-		if !current && !kept && (n.processes.Session(p.id) != nil || n.recoveryClosed) {
+		if !current && !kept && (n.processes.Session(p.id) != nil || n.assistantState.recoveryClosed) {
 			return false
 		}
 		p.turnInterrupted = true
@@ -315,121 +307,240 @@ func (p *assistantProc) reapable(now time.Time) bool {
 }
 
 func (p *assistantProc) reapableWith(now time.Time, subagentActive bool) bool {
-	if !p.attributable() {
-		return true // exited but still in the table (its exit found another owner): nothing there to keep, busy or not
-	}
-	if p.compacting {
-		return now.Sub(p.lastActive) > 10*time.Minute // a compaction that never reported back
-	}
-	if p.busy || p.manual || len(p.controls) > 0 || slices.ContainsFunc(p.written, func(w assistantInput) bool {
-		return w.queued || p.lifecycle && now.Sub(w.at) <= assistantInputKeep
-	}) {
-		return false
-	}
-	if p.cx != nil {
-		p.cx.mu.Lock()
-		cxBusy := p.cx.turnID != "" || len(p.cx.asks) > 0
-		p.cx.mu.Unlock()
-		if cxBusy {
-			return false
-		}
-	}
-	if len(p.tasks) > 0 || subagentActive {
-		return now.Sub(p.lastActive) > assistantTaskMaxIdle
-	}
-	idle := assistantIdleTimeout
-	if p.release.after > 0 {
-		idle = p.release.after
-	}
-	return now.Sub(p.lastActive) > idle
+	return nodeassistant.ReapableWith(p, now, subagentActive, assistantIdleTimeout, assistantTaskMaxIdle, nodeassistant.InputKeep)
 }
 
 // idleCompactable: about to be let go with a context worth compacting first; p.mu is held. Threshold/role rules live
 // in compactbeforeinput and are unit-tested there; the release token threshold replaces the window default.
 func (p *assistantProc) idleCompactable() bool {
-	threshold := compactbeforeinput.IdleThreshold(p.compactIdleAt, p.release.compactAt, assistantIdleCompact)
-	return compactbeforeinput.IdleCompactEligible(p.agent, p.round, p.compacting, p.compacted, p.context, threshold)
+	return nodeassistant.IdleCompactable(p, assistantIdleCompact)
 }
 
 func (n *Node) idleReleaseCompactionSuppressed(id string) bool {
-	st, ok := n.state.get(id)
-	return ok && compactbeforeinput.ReleaseCompactionSuppressed(
-		n.agyIdleCompactionPolicy().AssistantMainLeadsOnly, st.IsMain, st.IsLeader, st.TaskID != "")
+	return nodeassistant.IdleReleaseCompactionSuppressed(w122Deps{n: n}, id)
 }
 
 // compactIdle sends /compact to an idle process before releasing it and reports it as session maintenance.
 func (n *Node) compactIdle(p *assistantProc) {
-	if n.reload.Preparing() {
-		return
+	nodeassistant.CompactIdle(w122Deps{n: n}, p)
+}
+
+// reapAssistants ends processes idle for a while; their conversations resume on the next message. When ctx ends (the
+// connection did) a resident node hands its conversations over; any other node stops them and returns once they have
+// exited (stopAtConnectionEnd).
+func (n *Node) reapAssistants(ctx context.Context) {
+	nodeassistant.ReapAssistants(w122Deps{n: n}, ctx)
+}
+
+// sweepAssistants is one look of reapAssistants: it compacts the idle processes worth compacting before they go
+// (idleCompactable) and lets the other idle ones go (reapable).
+func (n *Node) sweepAssistants() {
+	nodeassistant.SweepAssistants(w122Deps{n: n})
+}
+
+// reapIdleProcess releases one reapable process if no operation holds assistantLife, p is still registered for id,
+// and p has not become active again since sweepAssistants inspected it.
+func (n *Node) reapIdleProcess(id string, p *assistantProc) {
+	nodeassistant.ReapIdleProcess(w122Deps{n: n}, id, p)
+}
+
+func (n *Node) reapIdleHeld(id string, p *assistantProc, skipped bool) {
+	nodeassistant.ReapIdleHeld(w122Deps{n: n}, id, p, skipped)
+}
+
+// ---- W12-2 adapters merged from assistant_w12_2_reap_forward.go ----
+
+// Wave 12-2 root adapters for the idle-reap cluster. The accessors below are
+// the narrow surface internal/node/assistant uses over assistantProc; they only
+// read or write fields the moved decisions already touched, under the same
+// locks the original methods held.
+
+// ---- assistantProc port ----
+
+func (p *assistantProc) W122ID() string                  { return p.id }
+func (p *assistantProc) W122Agent() string               { return p.agent }
+func (p *assistantProc) W122Alive() bool                 { return p.alive() }
+func (p *assistantProc) W122Lock()                       { p.mu.Lock() }
+func (p *assistantProc) W122Unlock()                     { p.mu.Unlock() }
+func (p *assistantProc) W122WorkingLocked() bool         { return p.workingLocked() }
+func (p *assistantProc) W122Busy() bool                  { return p.busy }
+func (p *assistantProc) W122TurnError() string           { return p.turnError }
+func (p *assistantProc) W122TurnErrorKind() string       { return p.turnErrorKind }
+func (p *assistantProc) W122LastActive() time.Time       { return p.lastActive }
+func (p *assistantProc) W122Compacting() bool            { return p.compacting }
+func (p *assistantProc) W122Manual() bool                { return p.manual }
+func (p *assistantProc) W122ControlsLen() int            { return len(p.controls) }
+func (p *assistantProc) W122Lifecycle() bool             { return p.lifecycle }
+func (p *assistantProc) W122TasksLen() int               { return len(p.tasks) }
+func (p *assistantProc) W122ReleaseAfter() time.Duration { return p.release.After() }
+func (p *assistantProc) W122CompactIdleAt() int          { return p.compactIdleAt }
+func (p *assistantProc) W122ReleaseCompactAt() int       { return p.release.CompactAt() }
+func (p *assistantProc) W122Round() bool                 { return p.round }
+func (p *assistantProc) W122Compacted() bool             { return p.compacted }
+func (p *assistantProc) W122ContextTokens() int          { return p.context }
+func (p *assistantProc) W122HasCodex() bool              { return p.cx != nil }
+func (p *assistantProc) W122Attributable() bool          { return p.attributable() }
+func (p *assistantProc) W122CacheWarmTripped() bool      { return p.cacheWarmTripped() }
+
+func (p *assistantProc) W122Written() []nodeassistant.WrittenInput {
+	out := make([]nodeassistant.WrittenInput, 0, len(p.written))
+	for _, w := range p.written {
+		out = append(out, nodeassistant.NewWrittenInput(w.at, w.queued))
 	}
-	// Not while a send, a restore or the user's compaction has this conversation (assistantLife), and only on the same
-	// process, still idle: the next sweep tries again.
-	unlock, ok := n.assistantExec().Life().TryTake(p.id)
-	if !ok {
-		return
-	}
-	defer unlock()
-	subagentActive := p.agent == "claude" && n.hasRunningSubagent(p.id)
-	n.mu.Lock()
-	same := n.processes.Session(p.id) == p && n.recoveryReg().Lookup(p.id) == nil && !n.hookFlights.active(p.id)
-	n.mu.Unlock()
-	p.mu.Lock()
-	idle := !p.workingLocked() && !subagentActive && len(p.controls) == 0
-	p.mu.Unlock()
-	state, _ := n.state.get(p.id)
-	if !same || !idle || state.SegmentRetired {
-		return
-	}
-	if p.cacheWarmTripped() {
-		n.recycleTrippedCacheWarm(p)
-		return
-	}
-	// The life lock is already held. Recheck activity before releasing without a compact.
-	if !state.CompactProfile.Known() && !state.IsMain && !state.IsLeader && state.TaskID == "" {
-		n.reapIdleHeld(p.id, p, true)
-		return
-	}
-	command := n.assistantCompactCommand(p.id)
-	fresh, _ := n.state.get(p.id)
-	if fresh.CompactProfile == compaction.Discussion() {
-		if fresh.CompactInstructions == "" || !n.captureCompactEvidence(context.Background(), p.id, fresh) {
-			n.reapIdleHeld(p.id, p, true)
-			return
-		}
-	} else if !fresh.CompactProfile.Known() && !fresh.IsMain && !fresh.IsLeader && fresh.TaskID == "" {
-		n.reapIdleHeld(p.id, p, true)
-		return
-	}
-	n.forgetCacheWarm(p.id)
-	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": command}})
-	if n.reload.Preparing() {
-		return
-	}
-	n.mu.Lock()
-	if n.processes.Session(p.id) != p || n.recoveryReg().Lookup(p.id) != nil || n.hookFlights.active(p.id) {
-		n.mu.Unlock()
-		return
-	}
-	p.mu.Lock()
-	if !p.alive() || p.workingLocked() || len(p.controls) > 0 {
-		p.mu.Unlock()
-		n.mu.Unlock()
-		return
-	}
-	tokens := p.context
-	startedAt := time.Now().UTC()
+	return out
+}
+
+func (p *assistantProc) W122CXBusy() bool {
+	p.cx.mu.Lock()
+	defer p.cx.mu.Unlock()
+	return p.cx.turnID != "" || len(p.cx.asks) > 0
+}
+
+func (p *assistantProc) W122SetRelease(r nodeassistant.ReleaseWindow) {
+	p.release = r
+}
+
+func (p *assistantProc) W122MarkManualTimeout() {
+	p.manual, p.compacting = false, false
+}
+
+func (p *assistantProc) W122ReleaseCompaction() bool { return p.releaseCompaction }
+
+func (p *assistantProc) W122SetReleaseCompaction(v bool) { p.releaseCompaction = v }
+
+func (p *assistantProc) W122MarkCompacted() { p.compacted = true }
+
+func (p *assistantProc) W122BeginCompaction(startedAt time.Time) {
 	p.compacting, p.compacted = true, true
 	p.releaseCompaction = true
 	p.compactionStartedAt = startedAt
 	p.compactLang, p.compactCanceled = "", false
 	p.lastActive = startedAt
-	p.mu.Unlock()
-	n.mu.Unlock()
-	managed := state.IsMain || state.IsLeader
-	if managed {
-		n.beginAutomaticCompact(p.id)
+}
+
+func (p *assistantProc) W122InvalidateUpdateTasks() { p.invalidateUpdateTasks() }
+
+func (p *assistantProc) W122Write(line []byte) error { return p.write(line) }
+
+func (p *assistantProc) W122Stop() { p.stop() }
+
+// ---- Node reap port ----
+
+func (d w122Deps) ActiveIDs() []string {
+	ids := make([]string, 0, d.n.processes.Count())
+	for id := range d.n.processes.Active() {
+		ids = append(ids, id)
 	}
-	n.state.update(p.id, func(st *sessionState) bool {
+	return ids
+}
+
+func (d w122Deps) ActiveProcesses() map[string]nodeassistant.Proc {
+	out := make(map[string]nodeassistant.Proc, d.n.processes.Count())
+	for id, p := range d.n.processes.Active() {
+		out[id] = p
+	}
+	return out
+}
+
+func (d w122Deps) ProcessCount() int { return d.n.processes.Count() }
+
+func (d w122Deps) TakeSpareLocked() nodeassistant.Proc {
+	spare := d.n.spare
+	d.n.spare = nil
+	if spare == nil {
+		return nil
+	}
+	return spare
+}
+
+func (d w122Deps) TakeStaleSpare(now time.Time) nodeassistant.Proc {
+	if d.n.spare != nil && time.Since(d.n.spare.born) > assistantSpareMaxAge {
+		stale := d.n.spare
+		d.n.spare = nil
+		return stale
+	}
+	return nil
+}
+
+func (d w122Deps) KeeperPresent() bool { return d.n.keeper() != nil }
+
+func (d w122Deps) HandOverAssistants() { d.n.handOverAssistants() }
+
+func (d w122Deps) CloseCacheWarmPool() { d.n.cacheWarmPool().close() }
+
+func (d w122Deps) StopAtConnectionEnd(ids []string, spare nodeassistant.Proc) {
+	var sp *assistantProc
+	if spare != nil {
+		sp = spare.(*assistantProc)
+	}
+	d.n.stopAtConnectionEnd(ids, sp)
+	d.n.execution().Held().Wait()
+}
+
+func (d w122Deps) Dir() string { return d.n.dir }
+
+func (d w122Deps) SweepCompactions() { d.n.sweepCompactions() }
+
+func (d w122Deps) SweepAgyIdleCompactions(ctx context.Context, now time.Time) {
+	d.n.sweepAgyIdleCompactions(ctx, now)
+}
+
+func (d w122Deps) AgyNow() time.Time { return d.n.agyNow() }
+
+func (d w122Deps) Releases(ids []string) map[string]nodeassistant.ReleaseWindow {
+	return d.n.assistantReleases(ids)
+}
+
+func (d w122Deps) RunningSubagentSet(ids []string) map[string]bool {
+	return d.n.runningSubagentSet(ids)
+}
+
+func (d w122Deps) ReloadPreparing() bool { return d.n.reload.Preparing() }
+
+func (d w122Deps) RecoveryLookup(id string) bool {
+	return d.n.recoveryReg().Lookup(id) != nil
+}
+
+func (d w122Deps) HookFlightActive(id string) bool { return d.n.hookFlights.active(id) }
+
+func (d w122Deps) CompactTimeout() time.Duration { return nodeassistant.CompactTimeout }
+
+func (d w122Deps) LifeTryTake(id string) (func(), bool) {
+	return d.n.assistantExec().Life().TryTake(id)
+}
+
+func (d w122Deps) StateGet(id string) nodeassistant.SessionState {
+	st, ok := d.n.state.get(id)
+	if !ok {
+		return nodeassistant.NewSessionState(false, false, false, false, "", false, false, "", nil)
+	}
+	return nodeassistant.NewSessionState(
+		true,
+		st.SegmentRetired,
+		st.IsMain,
+		st.IsLeader,
+		st.TaskID,
+		st.CompactProfile.Known(),
+		st.CompactProfile == compaction.Discussion(),
+		st.CompactInstructions,
+		st,
+	)
+}
+
+func (d w122Deps) AgyMainLeadsOnly() bool {
+	return d.n.agyIdleCompactionPolicy().AssistantMainLeadsOnly
+}
+
+func (d w122Deps) CaptureCompactEvidence(ctx context.Context, id string, st nodeassistant.SessionState) bool {
+	raw := st.Raw()
+	if raw == nil {
+		return false
+	}
+	return d.n.captureCompactEvidence(ctx, id, raw.(sessionState))
+}
+
+func (d w122Deps) MarkCompactionStarted(id string, startedAt time.Time) {
+	d.n.state.update(id, func(st *sessionState) bool {
 		st.Compaction = &proto.Compaction{State: proto.CompactionRunning, StartedAt: startedAt}
 		if (st.IsMain || st.IsLeader) && st.IdleCompaction != nil && !st.IdleCompaction.Attempted {
 			a := *st.IdleCompaction
@@ -438,163 +549,45 @@ func (n *Node) compactIdle(p *assistantProc) {
 		}
 		return true
 	})
-	n.notifySessions()
-	if err := p.write(line); err != nil {
-		n.logger.Printf("assistant %s: compact: %v", p.id[:8], err)
-		n.compactionEnded(p.id, "没能开始压缩："+err.Error())
-		n.stopAssistant(p.id)
-		return
-	}
-	n.logger.Printf("assistant %s: idle with %d tokens in context, compacting before letting it go", p.id[:8], tokens)
 }
 
-// reapAssistants ends processes idle for a while; their conversations resume on the next message. When ctx ends (the
-// connection did) a resident node hands its conversations over; any other node stops them and returns once they have
-// exited (stopAtConnectionEnd).
-func (n *Node) reapAssistants(ctx context.Context) {
-	prune := time.NewTicker(time.Hour)
-	defer prune.Stop()
-	t := time.NewTicker(time.Minute)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			n.mu.Lock()
-			ids := make([]string, 0, n.processes.Count())
-			for id := range n.processes.Active() {
-				ids = append(ids, id)
-			}
-			spare := n.spare
-			n.spare = nil
-			n.mu.Unlock()
-			if n.keeper() != nil { // a resident node: the next connection takes them over (assistant_keep.go)
-				if spare != nil {
-					spare.stop()
-				}
-				n.handOverAssistants()
-				return
-			}
-			n.cacheWarmPool().close()
-			n.stopAtConnectionEnd(ids, spare)
-			return
-		case now := <-prune.C:
-			compaction.Prune(ctx, n.dir, now)
-			continue
-		case <-t.C:
-		}
-		n.sweepAssistants()
-		n.sweepAgyIdleCompactions(ctx, n.agyNow())
-		n.sweepCacheWarm(ctx, time.Now())
-	}
+func (d w122Deps) AssistantCompactCommand(id string) string {
+	return d.n.assistantCompactCommand(id)
 }
 
-// sweepAssistants is one look of reapAssistants: it compacts the idle processes worth compacting before they go
-// (idleCompactable) and lets the other idle ones go (reapable).
-func (n *Node) sweepAssistants() {
-	n.mu.Lock()
-	ids := make([]string, 0, n.processes.Count())
-	for id := range n.processes.Active() {
-		ids = append(ids, id)
-	}
-	n.mu.Unlock()
-	release := n.assistantReleases(ids)
-	subagentBusy := n.runningSubagentSet(ids)
-	reloading := n.reload.Preparing()
-	n.mu.Lock()
-	var stale *assistantProc
-	if n.spare != nil && time.Since(n.spare.born) > assistantSpareMaxAge {
-		stale, n.spare = n.spare, nil
-	}
-	now := time.Now()
-	type idleCandidate struct {
-		id string
-		p  *assistantProc
-	}
-	var idle []idleCandidate
-	var compact []*assistantProc
-	var timedOut []string
-	for id, p := range n.processes.Active() {
-		hookActive := n.hookFlights.active(id)
-		recovering := n.recoveryReg().Lookup(id) != nil
-		p.mu.Lock()
-		p.release = release[id]
-		if p.manual && now.Sub(p.lastActive) > assistantCompactTimeout {
-			p.manual, p.compacting = false, false
-			timedOut = append(timedOut, id)
-		}
-		attributable := p.attributable()
-		subActive := p.agent == "claude" && subagentBusy[id]
-		if p.reapableWith(now, subActive) && (!attributable || (!recovering && !hookActive)) {
-			if p.releaseCompaction {
-				p.releaseCompaction = false
-				timedOut = append(timedOut, id)
-			}
-			if !reloading && attributable && len(p.tasks) == 0 && !subActive && p.idleCompactable() &&
-				!n.idleReleaseCompactionSuppressed(id) {
-				compact = append(compact, p)
-			} else {
-				idle = append(idle, idleCandidate{id: id, p: p})
-			}
-		}
-		p.mu.Unlock()
-	}
-	n.mu.Unlock()
-	for _, id := range timedOut {
-		n.compactionEnded(id, "压缩超过 10 分钟没有结果")
-	}
-	n.sweepCompactions()
-	for _, p := range compact {
-		n.compactIdle(p)
-	}
-	for _, item := range idle {
-		n.reapIdleProcess(item.id, item.p)
-	}
-	if stale != nil {
-		stale.stop()
-	}
+func (d w122Deps) BeginAutomaticCompact(id string) { d.n.beginAutomaticCompact(id) }
+func (d w122Deps) NotifySessions()                 { d.n.notifySessions() }
+func (d w122Deps) CompactionEnded(id, failure string) {
+	d.n.compactionEnded(id, failure)
+}
+func (d w122Deps) StopAssistant(id string) { d.n.stopAssistant(id) }
+
+func (d w122Deps) CancelAssistantRecovery(id string) { d.n.cancelAssistantRecovery(id) }
+func (d w122Deps) RememberTasks(id string, tasks []string) {
+	d.n.rememberTasks(id, tasks)
 }
 
-// reapIdleProcess releases one reapable process if no operation holds assistantLife, p is still registered for id,
-// and p has not become active again since sweepAssistants inspected it.
-func (n *Node) reapIdleProcess(id string, p *assistantProc) {
-	unlock, ok := n.assistantExec().Life().TryTake(id)
-	if !ok {
-		return
+func (d w122Deps) TakeAssistantLocked(id string) nodeassistant.Proc {
+	p := d.n.takeAssistantLocked(id)
+	if p == nil {
+		return nil
 	}
-	defer unlock()
-	n.reapIdleHeld(id, p, false)
+	return p
 }
 
-func (n *Node) reapIdleHeld(id string, p *assistantProc, skipped bool) {
-	now := time.Now()
-	subActive := p.agent == "claude" && n.hasRunningSubagent(id)
-	n.mu.Lock()
-	if n.processes.Session(id) != p {
-		n.mu.Unlock()
-		return
+func (d w122Deps) RetireAuthority(ok bool, p nodeassistant.Proc, keepRecovery bool) {
+	var rp *assistantProc
+	if p != nil {
+		rp = p.(*assistantProc)
 	}
-	hookActive := n.hookFlights.active(id)
-	recovering := n.recoveryReg().Lookup(id) != nil
-	p.mu.Lock()
-	attributable := p.attributable()
-	reap := p.reapableWith(now, subActive) && (!attributable || (!recovering && !hookActive))
-	if reap && skipped {
-		p.compacted = true
-	}
-	p.mu.Unlock()
-	if !reap {
-		n.mu.Unlock()
-		return
-	}
-	n.takeAssistantLocked(id)
-	n.retireAuthority(true, p, false)
-	if p.cx != nil {
-		p.invalidateUpdateTasks()
-	}
-	n.mu.Unlock()
-	if !attributable {
-		n.cancelAssistantRecovery(id)
-	}
-	p.stop()                 // idle release preserves the independent cache snapshot
-	n.rememberTasks(id, nil) // let go on purpose: nothing to tell it after a restart
+	d.n.retireAuthority(ok, rp, keepRecovery)
 }
+
+func (d w122Deps) LoggerPrintf(format string, args ...any) {
+	d.n.logger.Printf(format, args...)
+}
+
+func (d w122Deps) IdleCompactDefault() int    { return assistantIdleCompact }
+func (d w122Deps) InputKeep() time.Duration   { return nodeassistant.InputKeep }
+func (d w122Deps) IdleTimeout() time.Duration { return assistantIdleTimeout }
+func (d w122Deps) TaskMaxIdle() time.Duration { return assistantTaskMaxIdle }

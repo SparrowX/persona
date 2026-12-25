@@ -89,15 +89,7 @@ func (u *updater) developmentBackupConfigLocked() update.DevelopmentBackupConfig
 	if u.h.cfg != nil && u.h.cfg.Update.Development != nil {
 		c = u.h.cfg.Update.Development.Backup
 	}
-	var directory *string
-	if u.settings.DevelopmentBackupDirectory != nil {
-		directory = u.settings.DevelopmentBackupDirectory
-	}
-	dir := ""
-	if u.h.cfg != nil {
-		dir = u.h.cfg.dir
-	}
-	return updateprogram.ResolveDevelopmentBackupConfig(c, dir, u.h.cfg != nil, directory, u.settings.DevelopmentBackupRetain)
+	return updateprogram.ResolveDevelopmentBackupConfig(c, configDir(u.h.cfg), u.h.cfg != nil, u.settings.DevelopmentBackupDirectory, u.settings.DevelopmentBackupRetain)
 }
 
 // developmentRequestConfig is what one helper phase receives, with the snapshot
@@ -172,16 +164,7 @@ func (u *updater) runDevelopment(ctx context.Context, operation string, input ma
 			step = p.Step
 		}
 		u.mu.Unlock()
-		if reason, code := update.DevelopmentBackupReason(err); reason != "" && step != "" {
-			key := "hub-selfupdate.backup_reason_" + reason
-			if i18n.Has(key) {
-				return i18n.Err("hub-selfupdate.err_development_detail", i18n.Args{
-					"step": i18n.Err("hub-selfupdate.development_step_" + step), "phase": operation,
-					"reason": i18n.Err(key, i18n.Args{"code": code}),
-				})
-			}
-		}
-		return updateprogram.DevelopmentPhaseError(operation, step)
+		return updateprogram.DevelopmentRunError(operation, step, err)
 	}
 	return nil
 }
@@ -281,22 +264,7 @@ func (u *updater) resolveDevelopment(ctx context.Context) (*update.Published, er
 	m := update.DevelopmentManifest(&candidate, number, u.h.build.Edition.Marker())
 	r := &update.Published{Manifest: m, Development: &candidate}
 	u.mu.Lock()
-	// A repeated check of the same object retains the attempt identity (including
-	// its bad-build marker), rather than creating a new build to bypass rollback.
-	if u.release != nil && u.release.Development != nil && u.release.Development.BackupID == "" && u.release.Development.Commit == candidate.Commit {
-		copy := *u.release
-		manifest := *copy.Manifest
-		manifest.Edition = m.Edition
-		copy.Manifest = &manifest
-		copy.Development = &candidate
-		r = update.RefreshDevelopmentResolveFloors(&copy, r)
-	}
-	for _, record := range u.settings.History {
-		if record.Source == "web-dev" && record.Commit == candidate.Commit && record.Result == "rolled_back" {
-			r.Manifest.Build = record.ToBuild
-			r.Manifest.Version = record.ToVersion
-		}
-	}
+	r = updateprogram.RetainDevelopmentAttempt(r, u.release, u.settings.History)
 	u.mu.Unlock()
 	return r, nil
 }
@@ -351,9 +319,10 @@ func (u *updater) buildDevelopment(ctx context.Context, r *update.Published) err
 	}
 	u.startDevelopmentPhase(update.DevelopmentStep(operation, firstStep), "web/hub/node")
 	var built struct {
-		Artifacts string          `json:"artifacts"`
-		Ancestors []string        `json:"ancestors"`
-		Preflight json.RawMessage `json:"hub_preflight"`
+		Artifacts           string          `json:"artifacts"`
+		Ancestors           []string        `json:"ancestors"`
+		Preflight           json.RawMessage `json:"hub_preflight"`
+		BackupPolicyVersion int             `json:"backup_policy_version"`
 	}
 	source := u.h.updateSource()
 	releaseURL := source.URL
@@ -387,6 +356,11 @@ func (u *updater) buildDevelopment(ctx context.Context, r *update.Published) err
 	err := u.runDevelopment(ctx, operation, input, &built, nil)
 	if err != nil {
 		return err
+	}
+	if operation == "prepare_backup" {
+		dev := *r.Development
+		dev.BackupPolicyVersion = built.BackupPolicyVersion
+		r.Development = &dev
 	}
 	r.Source = (&url.URL{Scheme: "file", Path: built.Artifacts}).String()
 	if err := ctx.Err(); err != nil {
@@ -457,6 +431,7 @@ func (u *updater) backupDevelopment(ctx context.Context, r *update.Published, ta
 		return nil, updateprogram.DevelopmentPhaseError("backup", "quiesce")
 	}
 	defer resume()
+	updateprogram.PrepareRuntimeReusedToolsForBackup(configDir(u.h.cfg), cfg.Builtin)
 	input := map[string]any{
 		"runtime": u.h.cfg.dir, "candidate": r.Development, "hub_database": u.h.cfg.DatabaseURL,
 		"from_version": u.h.version, "from_commit": u.h.build.Commit, "from_build": u.h.build.Number,
@@ -465,7 +440,7 @@ func (u *updater) backupDevelopment(ctx context.Context, r *update.Published, ta
 	if len(policy) != 0 {
 		input["from_hub_preflight"] = policy
 	}
-	err = u.runDevelopment(ctx, "backup", input, &saved, resume)
+	err = u.runDevelopment(updateprogram.BackupContext(ctx, configDir(u.h.cfg), cfg.Builtin), "backup", input, &saved, resume)
 	if err != nil {
 		return nil, err
 	}

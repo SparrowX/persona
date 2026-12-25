@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 )
 
@@ -148,6 +149,12 @@ func applySettingsDeltasRollback(currentJSON []byte, deltas []settingsFieldDelta
 		if d.Key == "orchestration_policy" && d.HadBefore {
 			var prevTier string
 			if json.Unmarshal(d.Before, &prevTier) == nil && settings.IsAutonomousOrchestration(prevTier) {
+				return nil, ErrRollbackEscalationForbidden
+			}
+		}
+		if (d.Key == "permission_tier" || d.Key == "default_permission_mode") && d.HadBefore {
+			var prevTier string
+			if json.Unmarshal(d.Before, &prevTier) == nil && dispatchcap.RequiresOwnerConfirmation(dispatchcap.NormalizePermissionTier(prevTier)) {
 				return nil, ErrRollbackEscalationForbidden
 			}
 		}

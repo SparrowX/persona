@@ -44,7 +44,6 @@ func TestStandbyHoldDoesNotRenewOnFlaps(t *testing.T) {
 // A notification the manager could not take stays (with what follows), and is dropped after hooks.SpoolTriesMost tries.
 func TestReplayKeepsWhatCouldNotBeHandedOver(t *testing.T) {
 	n, _ := testNode(t)
-	n.logger = log.New(io.Discard, "", 0)
 	n.panes = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -125,7 +124,6 @@ func TestReplayKeepsWhatCouldNotBeHandedOver(t *testing.T) {
 // Replay waits for the session state (takesReport needs it), and only a resident node's connection replays at all.
 func TestReplayWaitsForTheSessionState(t *testing.T) {
 	n, _ := testNode(t)
-	n.logger = log.New(io.Discard, "", 0)
 	rec := newReplayHub(t, n)
 	sp := hooks.OpenSpool(filepath.Join(t.TempDir(), hooks.SpoolFile))
 	_, _ = sp.Add(hooks.NewEntry("h1", time.Now(), "hook", hookReq("Stop", "", func(r *sockRequest) { r.ReportOnly = true })))
@@ -158,7 +156,6 @@ func TestReplayWaitsForTheSessionState(t *testing.T) {
 // new hook meanwhile, and binds no pane a new hook bound back to an older session.
 func TestReplayHoldsUntilTheStateComes(t *testing.T) {
 	n, _ := testNode(t)
-	n.logger = log.New(io.Discard, "", 0)
 	n.panes = map[string]string{}
 	rec := newReplayHub(t, n)
 	sp := hooks.OpenSpool(filepath.Join(t.TempDir(), hooks.SpoolFile))
@@ -380,7 +377,6 @@ func TestReplayRetriesNotificationsOnTheSameConnection(t *testing.T) {
 	defer func(d []time.Duration) { hooks.ReplayRetryAfter = d }(hooks.ReplayRetryAfter)
 	hooks.ReplayRetryAfter = []time.Duration{20 * time.Millisecond, 40 * time.Millisecond}
 	n, _ := testNode(t)
-	n.logger = log.New(io.Discard, "", 0)
 	n.panes = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -471,7 +467,6 @@ func TestReplayTimeoutAtTheDropCountsNoTry(t *testing.T) {
 	defer func(d, g time.Duration) { hooks.ReplayNotifyTimeout, hooks.ReplayGoneGrace = d, g }(hooks.ReplayNotifyTimeout, hooks.ReplayGoneGrace)
 	hooks.ReplayNotifyTimeout, hooks.ReplayGoneGrace = 20*time.Millisecond, 3*time.Second // the drop comes well inside the grace
 	n, _ := testNode(t)
-	n.logger = log.New(io.Discard, "", 0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n2hR, n2hW := io.Pipe()
@@ -500,7 +495,6 @@ func TestReplayTimeoutAtTheDropCountsNoTry(t *testing.T) {
 // it: the others are not asked (they would get the same), and no try is counted for any.
 func TestHubAwayWaitsForTheNextRound(t *testing.T) {
 	n, _ := testNode(t)
-	n.logger = log.New(io.Discard, "", 0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n2hR, n2hW := io.Pipe()
@@ -558,7 +552,6 @@ func TestReplayTimeoutsAndDrops(t *testing.T) {
 	defer func(d time.Duration) { hooks.ReplayNotifyTimeout = d }(hooks.ReplayNotifyTimeout)
 	hooks.ReplayNotifyTimeout = 50 * time.Millisecond
 	n, _ := testNode(t)
-	n.logger = log.New(io.Discard, "", 0)
 	n.panes = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -612,7 +605,6 @@ func TestReplayTimeoutsAndDrops(t *testing.T) {
 func TestRetryNotificationsEndsWithTheConnection(t *testing.T) {
 	defer func(d []time.Duration, to time.Duration) { hooks.ReplayRetryAfter, hooks.ReplayNotifyTimeout = d, to }(hooks.ReplayRetryAfter, hooks.ReplayNotifyTimeout)
 	n, _ := testNode(t)
-	n.logger = log.New(io.Discard, "", 0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n2hR, n2hW := io.Pipe()
@@ -667,7 +659,6 @@ func TestRetryRoundTimeoutAndAge(t *testing.T) {
 	defer func(d time.Duration) { hooks.ReplayNotifyTimeout = d }(hooks.ReplayNotifyTimeout)
 	hooks.ReplayNotifyTimeout = 50 * time.Millisecond
 	n, _ := testNode(t)
-	n.logger = log.New(io.Discard, "", 0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n2hR, n2hW := io.Pipe()

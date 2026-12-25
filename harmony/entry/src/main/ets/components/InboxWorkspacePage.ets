@@ -113,6 +113,7 @@ import {
 import { PersonaEmptyState } from './PersonaEmptyState';
 import { PersonaSkeleton } from './PersonaSkeleton';
 import { PersonaSheetHeader } from '../design/NormalizedPrimitives';
+import { plainPreview } from '../core/AgentRowPreview';
 import type { ExternalEntityDisplayInfo, InboxFallbackBanner, InboxSuggestionOutcome } from '../core/InboxSuggestionErrors';
 
 const MAX_IMAGE_PIXELS: number = 40000000;
@@ -374,6 +375,12 @@ export struct InboxWorkspacePage {
   @Local itemRowBindings: BoundRow<ResourceRow>[] = [];
   @Local sections: BoundInboxSection[] = [];
   @Local choices: InboxQuickFilter[] = [];
+  @Local cachedVisibleInboxRows: ResourceRow[] = [];
+  @Local cachedChannelOptions: string[] = [];
+  @Local cachedLabelFilterOptions: string[] = [];
+  @Local cachedSourceAccounts: string[] = [];
+  @Local cachedFolderTreeNodes: InboxFolderTreeNode[] = [];
+  @Local cachedUnfiledOpen: number = 0;
   @Local expandedTiers: string[] = [];
   @Local collapsedSources:string[] = [];
   private foldRevision:number=0;
@@ -414,23 +421,52 @@ export struct InboxWorkspacePage {
   private active: boolean = false;
   private pendingHandoff: boolean = false;
   private handoffLoaded: boolean = false;
+  private initialOpenDone: boolean = false;
+  private pendingBgRefresh: boolean = false;
+  private lastHandledRefreshRev: number = 0;
+  private bgRefreshTimer: number = -1;
   private stopEvents: (() => void) | undefined;
+
+  private scheduleBackgroundRefresh(): void {
+    if (!this.active || !this.visible || !this.list) return;
+    if (!this.initialOpenDone) {
+      this.pendingBgRefresh = true;
+      return;
+    }
+    if (this.bgRefreshTimer !== -1) clearTimeout(this.bgRefreshTimer);
+    this.bgRefreshTimer = setTimeout(() => {
+      this.bgRefreshTimer = -1;
+      if (this.active && this.visible && this.list) this.workspace.refresh(false).catch(() => undefined);
+    }, 300);
+  }
+
+  private finishWorkspaceOpen(): void {
+    this.initialOpenDone = true;
+    if (this.pendingBgRefresh && this.active && this.visible && this.list) {
+      this.pendingBgRefresh = false;
+      this.scheduleBackgroundRefresh();
+    } else {
+      this.pendingBgRefresh = false;
+    }
+  }
 
   aboutToAppear(): void {
     if (this.list) this.grouping.load(this.uiContext());
     this.activeTab = this.tabRequestSeq > 0 ? this.requestedTab : defaultInboxTab();
     this.onTabChanged(this.activeTab);
     this.active = true; this.pendingHandoff = this.handoffRequested; this.handoffLoaded = false;
+    this.initialOpenDone = false; this.pendingBgRefresh = false;
+    this.lastHandledRefreshRev = this.refreshRevision;
     this.stopEvents = this.model.observeEvents((payload: string): void => {
       if (!this.active || !this.visible || !this.list) return;
-      try { if (Wire.text(Wire.parse(payload), 'type') === 'inbox') this.workspace.refresh().catch(() => undefined); } catch (_) {}
+      try { if (Wire.text(Wire.parse(payload), 'type') === 'inbox') this.scheduleBackgroundRefresh(); } catch (_) {}
     });
     this.detailOpen = !this.list && !!this.row;
     this.syncItemRows();
     this.workspace.open(this.model, this.row).then(() => {
       if (this.active && this.row && this.list === false) this.detailOpen = true;
       this.syncItemRows(); this.handoffLoaded = true; this.consumeHandoff();
-    });
+    }).finally(() => { this.finishWorkspaceOpen(); });
   }
 
   private setInboxSearchFocused(focused: boolean): void {
@@ -451,6 +487,7 @@ export struct InboxWorkspacePage {
     this.setInboxSearchFocused(false);
     this.setSuggestionInputFocused(false);
     this.shiftHeld = false;
+    if (this.bgRefreshTimer !== -1) { clearTimeout(this.bgRefreshTimer); this.bgRefreshTimer = -1; }
     this.active = false; this.connectorThreadOpen = false; this.stopEvents?.(); this.stopEvents = undefined; this.workspace.close();
   }
 
@@ -463,9 +500,14 @@ export struct InboxWorkspacePage {
   @Monitor('model.profile') profileChanged(): void {
     if (!this.active) return;
     this.connectorThreadOpen = false;
+    this.initialOpenDone = false;
+    this.pendingBgRefresh = false;
+    if (this.bgRefreshTimer !== -1) { clearTimeout(this.bgRefreshTimer); this.bgRefreshTimer = -1; }
     this.syncItemRows();
     this.workspace.close().then(() => {
-      if (this.active) this.workspace.open(this.model, this.row).then(() => this.syncItemRows());
+      if (this.active) {
+        this.workspace.open(this.model, this.row).then(() => this.syncItemRows()).finally(() => { this.finishWorkspaceOpen(); });
+      }
     });
   }
 
@@ -475,7 +517,14 @@ export struct InboxWorkspacePage {
   @Monitor('handoffRequested') handoffRequestedChanged(): void { this.pendingHandoff = this.handoffRequested; if (this.pendingHandoff) this.consumeHandoff(); }
   @Monitor('model.inbox', 'refreshRevision', 'visible') listRefreshRequested(): void {
     this.consumeHandoff();
-    if (this.active && this.visible && this.list) this.workspace.refresh().catch(() => undefined);
+    if (!this.active || !this.visible || !this.list) return;
+    if (this.refreshRevision !== this.lastHandledRefreshRev) {
+      this.lastHandledRefreshRev = this.refreshRevision;
+      if (this.bgRefreshTimer !== -1) { clearTimeout(this.bgRefreshTimer); this.bgRefreshTimer = -1; }
+      this.workspace.refresh(true).catch(() => undefined);
+      return;
+    }
+    this.scheduleBackgroundRefresh();
   }
   @Monitor('composeRevision') composeRequested():void {
     if (this.active && this.visible && this.list && shouldShowInboxSearchAndActions(this.activeTab) && !this.sheetOpen && this.model.mailModuleAllowed() && this.workspace.canComposeMail()) this.openMailCompose();
@@ -531,7 +580,7 @@ export struct InboxWorkspacePage {
     return ids;
   }
   private rowForward(row: ResourceRow): InboxTodoForwardPresentation | null {
-    return resolveTodoForwardPresentation(row.data()['todo_forward']);
+    return resolveTodoForwardPresentation(row.readData()['todo_forward']);
   }
   private detailForward(): InboxTodoForwardPresentation | null {
     return resolveTodoForwardPresentation(this.workspace.detail['todo_forward']);
@@ -680,7 +729,7 @@ export struct InboxWorkspacePage {
   }
   private acknowledged(changed: boolean): void { if (changed && this.active && this.visible) this.onChanged(); }
 
-  @Monitor('grouping.byTime', 'workspace.items', 'workspace.search', 'workspace.sourceFilter', 'workspace.accountFilter', 'workspace.kindFilter','workspace.folderFilter','workspace.folders','workspace.statusFilter','workspace.doneItems','workspace.haveDoneDays','workspace.waitingAgents') itemRowsChanged(): void {
+  @Monitor('grouping.byTime', 'workspace.items', 'workspace.search', 'workspace.sourceFilter', 'workspace.sourceLabelOptions', 'workspace.accountFilter', 'workspace.kindFilter','workspace.folderFilter','workspace.folders','workspace.statusFilter','workspace.doneItems','workspace.haveDoneDays','workspace.waitingAgents') itemRowsChanged(): void {
     this.syncItemRows();
   }
 
@@ -692,8 +741,9 @@ export struct InboxWorkspacePage {
     if (!same) this.restoreFolds();
     this.choices=view.choices;
     const rows=view.sections.flatMap((section:InboxListSection) => section.rows);
-    this.itemRowBindings = reconcileBoundRows(this.itemRowBindings, rows, (row: ResourceRow) => inboxLineKey(row),
+    const nextBindings = reconcileBoundRows(this.itemRowBindings, rows, (row: ResourceRow) => inboxLineKey(row),
       this.rowBindingOwner, this.model, this.rowBindingScope, scope);
+    if (nextBindings !== this.itemRowBindings) this.itemRowBindings = nextBindings;
     const bindings=new Map<string,BoundRow<ResourceRow>>();
     this.itemRowBindings.forEach((b:BoundRow<ResourceRow>) => bindings.set(inboxLineKey(b.value),b));
     const next:BoundInboxSection[]=[];
@@ -708,6 +758,12 @@ export struct InboxWorkspacePage {
       }
     }
     this.sections=next;
+    this.cachedVisibleInboxRows = rows.filter((r: ResourceRow) => r.kind === 'inbox' && !!r.id);
+    this.cachedChannelOptions = this.workspace.channelOptions;
+    this.cachedLabelFilterOptions = this.workspace.labelFilterOptions;
+    this.cachedSourceAccounts = this.workspace.sourceAccounts;
+    this.cachedFolderTreeNodes = this.workspace.folderTreeNodes();
+    this.cachedUnfiledOpen = this.workspace.unfiledCounts().open;
     this.rowBindingOwner = this.model; this.rowBindingScope = scope;
   }
 
@@ -729,7 +785,7 @@ export struct InboxWorkspacePage {
   }
   private doneLabel(row: ResourceRow): string { return this.workspace.isHandled(row) ? tr('done') : tr('inbox_open'); }
   private rowSource(row: ResourceRow): string {
-    const data = row.data();
+    const data = row.readData();
     const customLabel = inboxDisplaySourceLabel(data);
     if (customLabel) return customLabel;
     return inboxRowSourceLabel(data, this.sourceLabel(Wire.text(data, 'source')));
@@ -754,7 +810,7 @@ export struct InboxWorkspacePage {
   }
   private rowNeedsPulse(row: ResourceRow): boolean {
     if (row.kind === 'session') return true;
-    const data = row.data();
+    const data = row.readData();
     return !this.workspace.isHandled(row) && (Wire.bool(data, 'urgent') || inboxTier(data) === 'action');
   }
   private async refreshList(): Promise<void> { await this.workspace.refresh(); }
@@ -1096,17 +1152,16 @@ export struct InboxWorkspacePage {
   }
 
   private visibleInboxRows(): ResourceRow[] {
-    return this.workspace.filteredItems.filter((r: ResourceRow) => r.kind === 'inbox' && !!r.id);
+    return this.cachedVisibleInboxRows;
   }
 
   private visibleInboxIds(): string[] {
-    return this.visibleInboxRows().map((r: ResourceRow) => r.id);
+    return this.cachedVisibleInboxRows.map((r: ResourceRow) => r.id);
   }
 
   private focusedInboxId(): string {
-    const rows = this.visibleInboxRows();
-    if (this.focusedRowIndex < 0 || this.focusedRowIndex >= rows.length) return '';
-    return rows[this.focusedRowIndex].id;
+    if (this.focusedRowIndex < 0 || this.focusedRowIndex >= this.cachedVisibleInboxRows.length) return '';
+    return this.cachedVisibleInboxRows[this.focusedRowIndex].id;
   }
 
   private shiftFromClick(event?: ClickEvent): boolean {
@@ -1655,13 +1710,13 @@ export struct InboxWorkspacePage {
   @Builder sourceBar() {
     EdgeFadeScroller({ fadeColor: this.listFill, identity: 'inbox.sources' }) {
       Row({space:6}) {
-        ForEach(this.workspace.channelOptions,(value:string) => {
+        ForEach(this.cachedChannelOptions,(value:string) => {
           this.sourceChip(value,false)
         },(value:string) => value)
-        ForEach(this.workspace.labelFilterOptions, (value: string) => {
+        ForEach(this.cachedLabelFilterOptions, (value: string) => {
           this.sourceChip(value, false)
         }, (value: string) => value)
-        ForEach(this.workspace.sourceAccounts,(value:string) => {
+        ForEach(this.cachedSourceAccounts,(value:string) => {
           this.sourceChip(value,true)
         },(value:string) => value)
         Divider().vertical(true).height(19).color(Colors.divider)
@@ -1683,7 +1738,7 @@ export struct InboxWorkspacePage {
   }
 
   private rowTime(row: ResourceRow): string {
-    const d = row.data();
+    const d = row.readData();
     const raw = row.kind === 'session'
       ? Wire.text(d, 'inbox_asked_at')
       : Wire.text(d, 'at') || Wire.text(d, 'updated_at') || Wire.text(d, 'created_at');
@@ -1698,12 +1753,12 @@ export struct InboxWorkspacePage {
     return isMeaningfulTime(ms) ? formatClockTimeIfMeaningful(ms) : '';
   }
   private rowPreview(row:ResourceRow):string {
-    const data=row.data();
-    if (row.kind==='session') return row.detail;
-    return row.detail || Wire.text(data,'last_text') || Wire.text(data,'preview') || Wire.text(data,'where');
+    const data=row.readData();
+    if (row.kind==='session') return plainPreview(row.detail);
+    return plainPreview(row.detail || Wire.text(data,'last_text') || Wire.text(data,'preview') || Wire.text(data,'where'));
   }
   private requestLabel(row:ResourceRow):string {
-    const d=row.data(), kind=Wire.text(d,'inbox_request_kind');
+    const d=row.readData(), kind=Wire.text(d,'inbox_request_kind');
     if (kind==='plan') return tr('phone_agent_plan_approval');
     if (kind==='permission') return tr('phone_agent_needs_approval');
     if (kind==='question') {
@@ -1718,7 +1773,7 @@ export struct InboxWorkspacePage {
   @Builder requestAvatar(row:ResourceRow, identity:string) {
     Stack({ alignContent: Alignment.TopEnd }) {
       Stack() {
-        if (this.phoneList && row.kind==='session' && Wire.text(row.data(),'inbox_request_kind')==='question') {
+        if (this.phoneList && row.kind==='session' && Wire.text(row.readData(),'inbox_request_kind')==='question') {
           SymbolGlyph($r('sys.symbol.message_fill')).fontSize('19vp').fontColor([Colors.needsMark])
           Text('?').fontSize('11vp').fontWeight(FontWeight.Bold).fontColor($r('app.color.phone_inbox_request_well'))
             .offset({y:-1}).accessibilityLevel('no')
@@ -1736,7 +1791,7 @@ export struct InboxWorkspacePage {
       .id('inbox.row.icon.'+identity)
   }
   private rowSymbol(row:ResourceRow):Resource {
-    const data=row.data();
+    const data=row.readData();
     if (row.kind==='session') {
       const kind=Wire.text(data,'inbox_request_kind');
       if (kind==='plan') return this.phoneList ? $r('sys.symbol.text_clipboard_fill') : Symbols.document;
@@ -1952,7 +2007,7 @@ export struct InboxWorkspacePage {
                   .lineHeight(Tokens.typeLineHeightVp('secondary', this.environment.fontScale, this.listCompact()))
                   .fontColor(binding.value.kind==='session' ? Colors.ink : Colors.secondary).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
                 Flex({wrap:FlexWrap.Wrap,space:{main:LengthMetrics.vp(5),cross:LengthMetrics.vp(2)},alignItems:ItemAlign.Center,alignContent:FlexAlign.Center}) {
-                  Text(binding.value.kind === 'session' ? this.requestLabel(binding.value) : tr(inboxTierLabel(inboxTier(binding.value.data()))))
+                  Text(binding.value.kind === 'session' ? this.requestLabel(binding.value) : tr(inboxTierLabel(inboxTier(binding.value.readData()))))
                     .fontSize(Tokens.typeSize('label', this.listCompact())).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
                     .fontWeight(FontWeight.Medium).fontColor(Colors.link)
                   Text(binding.value.kind === 'session' ? '· '+(this.model.machineName(binding.value.machine) || tr('agent')) : (this.rowSource(binding.value) ? '· ' + this.rowSource(binding.value) : ''))
@@ -3171,7 +3226,7 @@ export struct InboxWorkspacePage {
           .onClick(() => { Haptics.selection(); this.workspace.setFolderFilter(''); })
           .id('inbox.folder.filter.all')
 
-        Button(tr('inbox_folder_unfiled') + ' (' + String(this.workspace.unfiledCounts().open) + ')', { type: ButtonType.Capsule })
+        Button(tr('inbox_folder_unfiled') + ' (' + String(this.cachedUnfiledOpen) + ')', { type: ButtonType.Capsule })
           .constraintSize({ minHeight: Tokens.controlBar })
           .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
           .backgroundColor(this.workspace.folderFilter === INBOX_FOLDER_UNFILED ? Colors.action : Colors.control)
@@ -3182,7 +3237,7 @@ export struct InboxWorkspacePage {
           .onClick(() => { Haptics.selection(); this.workspace.setFolderFilter(INBOX_FOLDER_UNFILED); })
           .id('inbox.folder.filter.unfiled')
 
-        ForEach(this.workspace.folderTreeNodes(), (node: InboxFolderTreeNode) => {
+        ForEach(this.cachedFolderTreeNodes, (node: InboxFolderTreeNode) => {
           Button(
             (node.depth > 0 ? '  '.repeat(node.depth) + '↳ ' : '') + node.name +
             (node.totalOpen > 0 ? ' (' + String(node.totalOpen) + ')' : ''),

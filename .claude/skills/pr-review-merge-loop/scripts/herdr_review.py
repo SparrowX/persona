@@ -10,6 +10,7 @@ its own tab and scope. It does not start, stop or supervise Herdr itself.
 import atexit
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -33,6 +34,24 @@ class MalformedTranscriptResult(RuntimeError):
     """A final transcript result that cannot become valid by appending records."""
 
 
+def reject_json_constant(value):
+    """Reject non-finite JSON number words such as NaN and Infinity."""
+    raise ValueError("JSON non-finite number is not allowed: " + value)
+
+
+def strict_json_loads(value, **kwargs):
+    """Parse JSON while rejecting NaN, Infinity and -Infinity literals."""
+    kwargs["parse_constant"] = reject_json_constant
+    return json.loads(value, **kwargs)
+
+
+def finite_schema_number(value):
+    """True for JSON schema numeric constraint values that are finite numbers."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return not isinstance(value, float) or math.isfinite(value)
+
+
 def socket_request(request, timeout=90, socket_factory=socket.socket):
     """Keep long prompts in Herdr's JSON body, not an operating-system argv."""
     payload = json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode("utf-8") + b"\n"
@@ -51,7 +70,10 @@ def socket_request(request, timeout=90, socket_factory=socket.socket):
             response.extend(chunk)
             if len(response) > 4_000_000:
                 raise RuntimeError("Herdr response exceeds its 4 MB transport bound")
-        value = json.loads(response)
+        try:
+            value = strict_json_loads(response)
+        except ValueError as error:
+            raise RuntimeError("Herdr returned an unexpected response") from error
     finally:
         connection.close()
     if not isinstance(value, dict):
@@ -205,10 +227,13 @@ def validate_schema_node(value, path="$"):
             number = value[key]
             if isinstance(number, bool) or not isinstance(number, (int, float)):
                 raise RuntimeError("reviewer JSON schema is invalid: %s.%s must be a number" % (path, key))
+            if not finite_schema_number(number):
+                raise RuntimeError("reviewer JSON schema is invalid: %s.%s must be a finite number" % (path, key))
     if "multipleOf" in value:
         multiple = value["multipleOf"]
-        if isinstance(multiple, bool) or not isinstance(multiple, (int, float)) or multiple <= 0:
-            raise RuntimeError("reviewer JSON schema is invalid: %s.multipleOf must be a positive number" % path)
+        if (isinstance(multiple, bool) or not isinstance(multiple, (int, float))
+                or not finite_schema_number(multiple) or multiple <= 0):
+            raise RuntimeError("reviewer JSON schema is invalid: %s.multipleOf must be a positive finite number" % path)
     for key in SCHEMA_STRING_ANNOTATIONS:
         if key in value and not isinstance(value[key], str):
             raise RuntimeError("reviewer JSON schema is invalid: %s.%s must be a string" % (path, key))
@@ -324,8 +349,8 @@ def check_schema_with_jsonschema(value):
 
 def validate_schema(schema):
     try:
-        value = json.loads(schema)
-    except (TypeError, json.JSONDecodeError) as error:
+        value = strict_json_loads(schema)
+    except (TypeError, ValueError) as error:
         raise RuntimeError("reviewer JSON schema is invalid") from error
     findings = (value.get("properties", {}).get("findings")
                 if isinstance(value, dict) and isinstance(value.get("properties"), dict) else None)
@@ -552,8 +577,8 @@ def transcript_result(path, marker, schema):
     marked = []
     for line in lines:
         try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
+            record = strict_json_loads(line)
+        except (json.JSONDecodeError, ValueError):
             continue
         if record.get("type") != "assistant" or record.get("sessionId") != path.stem:
             continue
@@ -584,12 +609,12 @@ def transcript_result(path, marker, schema):
     if not body or text[:matches[0].start()].strip() or text[matches[1].end():].strip():
         raise MalformedTranscriptResult("interactive reviewer result must contain only its marked JSON")
     try:
-        value = json.loads(body)
-    except json.JSONDecodeError as error:
+        value = strict_json_loads(body)
+    except (json.JSONDecodeError, ValueError) as error:
         raise MalformedTranscriptResult("interactive reviewer returned invalid marked JSON") from error
     try:
         import jsonschema
-        jsonschema.validate(value, json.loads(schema))
+        jsonschema.validate(value, strict_json_loads(schema))
     except ImportError as error:
         raise RuntimeError("interactive reviewer requires the jsonschema validator") from error
     except (ValueError, jsonschema.ValidationError) as error:
@@ -665,12 +690,12 @@ def terminal_result(screen, marker, schema):
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     text = "\n".join(lines)
     try:
-        value = json.loads(text)
-    except json.JSONDecodeError as error:
+        value = strict_json_loads(text)
+    except (json.JSONDecodeError, ValueError) as error:
         raise RuntimeError("interactive reviewer returned invalid marked JSON") from error
     try:
         import jsonschema
-        jsonschema.validate(value, json.loads(schema))
+        jsonschema.validate(value, strict_json_loads(schema))
     except ImportError as error:
         raise RuntimeError("interactive reviewer requires the jsonschema validator") from error
     except (ValueError, jsonschema.ValidationError) as error:
@@ -730,7 +755,7 @@ def run(slot, flags):
     lease_path = root / ("slot-%02d.json" % slot)
     if lease_path.exists():
         try:
-            old = json.loads(lease_path.read_text(encoding="utf-8"))
+            old = strict_json_loads(lease_path.read_text(encoding="utf-8"))
             pid = old.get("pid")
             if isinstance(pid, int) and pid > 0:
                 try:
@@ -853,7 +878,7 @@ def main():
     atexit.register(cleanup_tab)
     if len(sys.argv) < 4 or sys.argv[2] != "--":
         raise SystemExit("usage: herdr_review.py CONFIG -- [CLI_ARG ...]")
-    _config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    _config = strict_json_loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     for key in ("herdr_command", "session", "runtime_directory", "reviewer_launcher"):
         if not isinstance(_config.get(key), str) or not _config[key]:
             raise RuntimeError("missing reviewer configuration: " + key)

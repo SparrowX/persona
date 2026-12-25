@@ -121,7 +121,7 @@ describe("agent settings", () => {
     expect(optionText("model_reasoning_effort", "ultra")).toBe("Ultra");
     expect(optionText("autoUpdatesChannel", "latest")).toBe("最新版");
     expect(optionText("permissions.defaultMode", "auto")).toBe("自动审批");
-    expect(optionText("permissions.defaultMode", "default")).toBe("默认权限");
+    expect(optionText("permissions.defaultMode", "default")).toBe("逐项确认");
     // An option or key the web does not know stays as the node wrote it.
     expect(optionText("effortLevel", "future")).toBe("future");
     expect(optionText("approval_policy", "later")).toBe("later");

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/feishu-bots/internal/feishu"
+	"github.com/nwverse/persona-extensions/extensions/feishu-bots/internal/proactive"
 	"github.com/nwverse/persona-extensions/extensions/feishu-bots/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -26,6 +27,8 @@ func (s *Service) handleMCPTools(ctx context.Context, method string, raw json.Ra
 			return s.toolList(json.RawMessage(req.Args))
 		case "feishubots_register_status":
 			return s.toolRegisterStatus(ctx, json.RawMessage(req.Args))
+		case "feishubots_meeting_transcript":
+			return s.toolMeetingTranscript(json.RawMessage(req.Args))
 		case "feishubots_upsert_bot", "feishubots_delete_bot", "feishubots_set_rule", "feishubots_join_meeting", "feishubots_register_start":
 			return nil, &ext.Error{Code: wire.ErrorCodeUnsupported, Message: req.Contribution.String() + " is a write tool; use mcp_tools.describe + mcp_tools.do"}
 		default:
@@ -147,6 +150,9 @@ func (s *Service) describeWriteTool(name string, args json.RawMessage) (wire.MCP
 			Summary: fmt.Sprintf("Start one-click Feishu (%s) device-code app registration for bot %q (%s) and launch background polling.", region, label, in.BotID),
 		}, nil
 
+	case "feishubots_list", "feishubots_register_status", "feishubots_meeting_transcript":
+		return wire.MCPToolDescribeResult{}, &ext.Error{Code: wire.ErrorCodeUnsupported, Message: name + " is a read-only tool; use mcp_tools.call"}
+
 	default:
 		return wire.MCPToolDescribeResult{}, ext.NoContribution(name)
 	}
@@ -198,6 +204,8 @@ func (s *Service) doWriteTool(ctx context.Context, name string, args json.RawMes
 		res, err = s.toolJoinMeeting(ctx, args)
 	case "feishubots_register_start":
 		res, err = s.toolRegisterStart(ctx, args)
+	case "feishubots_list", "feishubots_register_status", "feishubots_meeting_transcript":
+		return wire.MCPToolCallResult{}, &ext.Error{Code: wire.ErrorCodeUnsupported, Message: name + " is a read-only tool; use mcp_tools.call"}
 	default:
 		return wire.MCPToolCallResult{}, ext.NoContribution(name)
 	}
@@ -334,11 +342,24 @@ func (s *Service) toolList(args json.RawMessage) (wire.MCPToolCallResult, error)
 		}
 		rows = append(rows, row)
 	}
+	rawMeetings := s.store.ListMeetings(in.BotID)
+	meetings := make([]store.MeetingRecord, 0, len(rawMeetings))
+	for _, m := range rawMeetings {
+		meetings = append(meetings, publicMeetingRecord(m))
+	}
 	return mcpJSON(map[string]any{
 		"settings": s.store.GetSettings(),
 		"bots":     rows,
-		"meetings": s.store.ListMeetings(in.BotID),
+		"meetings": meetings,
 	})
+}
+
+func publicMeetingRecord(m store.MeetingRecord) store.MeetingRecord {
+	pub := m.Public()
+	if pub.Error != "" {
+		pub.Error = proactive.SanitizeOutbound(pub.Error)
+	}
+	return pub
 }
 
 func (s *Service) toolUpsertBot(args json.RawMessage) (wire.MCPToolCallResult, error) {
@@ -551,7 +572,12 @@ func (s *Service) toolJoinMeeting(ctx context.Context, args json.RawMessage) (wi
 		return mcpJSON(map[string]any{"ok": true, "left": in.LeaveMeetingID})
 	}
 	if strings.TrimSpace(in.MeetingNo) == "" {
-		return mcpJSON(map[string]any{"meetings": s.store.ListMeetings(cfg.ID)})
+		rawMeetings := s.store.ListMeetings(cfg.ID)
+		meetings := make([]store.MeetingRecord, 0, len(rawMeetings))
+		for _, m := range rawMeetings {
+			meetings = append(meetings, publicMeetingRecord(m))
+		}
+		return mcpJSON(map[string]any{"meetings": meetings})
 	}
 	client := s.clientFor(cfg)
 	if client == nil {
@@ -561,7 +587,7 @@ func (s *Service) toolJoinMeeting(ctx context.Context, args json.RawMessage) (wi
 	if err != nil {
 		return wire.MCPToolCallResult{}, err
 	}
-	return mcpJSON(map[string]any{"ok": true, "meeting": rec})
+	return mcpJSON(map[string]any{"ok": true, "meeting": publicMeetingRecord(rec)})
 }
 
 func (s *Service) toolRegisterStart(ctx context.Context, args json.RawMessage) (wire.MCPToolCallResult, error) {
@@ -739,6 +765,118 @@ func (s *Service) toolRegisterStatus(ctx context.Context, args json.RawMessage) 
 	}
 	if !red.ExpiresAt.IsZero() {
 		out["expires_at"] = red.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	return mcpJSON(out)
+}
+
+func (s *Service) toolMeetingTranscript(args json.RawMessage) (wire.MCPToolCallResult, error) {
+	var in struct {
+		MeetingID string `json:"meeting_id"`
+		BotID     string `json:"bot_id"`
+		Limit     *int   `json:"limit"`
+		Offset    *int   `json:"offset"`
+		Tail      *bool  `json:"tail"`
+	}
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &in); err != nil {
+			return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: err.Error()}
+		}
+	}
+
+	limit := 200
+	if in.Limit != nil {
+		if *in.Limit < 1 || *in.Limit > 1000 {
+			return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: "limit must be between 1 and 1000"}
+		}
+		limit = *in.Limit
+	}
+	offset := 0
+	if in.Offset != nil {
+		if *in.Offset < 0 {
+			return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: "offset must be >= 0"}
+		}
+		offset = *in.Offset
+	}
+	tail := true
+	if in.Tail != nil {
+		tail = *in.Tail
+	} else if in.Offset != nil && *in.Offset > 0 {
+		tail = false
+	}
+
+	botID := strings.TrimSpace(in.BotID)
+	query := strings.TrimSpace(in.MeetingID)
+
+	rec, ok := s.store.FindMeeting(botID, query)
+	if !ok {
+		if query != "" {
+			return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: fmt.Sprintf("meeting %q not found", query)}
+		}
+		if botID != "" {
+			return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: fmt.Sprintf("no meetings found for bot %q", botID)}
+		}
+		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: "no meeting records found"}
+	}
+
+	page, err := s.store.ReadMeetingTranscript(rec.ID, store.TranscriptQuery{
+		Limit:  limit,
+		Offset: offset,
+		Tail:   tail,
+	})
+	if err != nil {
+		return wire.MCPToolCallResult{}, err
+	}
+
+	type transcriptRow struct {
+		Speaker string `json:"speaker,omitempty"`
+		Text    string `json:"text"`
+		IsChat  bool   `json:"is_chat"`
+		At      string `json:"at"`
+	}
+	entries := make([]transcriptRow, 0, len(page.Entries))
+	for _, e := range page.Entries {
+		at := ""
+		if !e.At.IsZero() {
+			at = e.At.UTC().Format("2006-01-02T15:04:05Z")
+		}
+		entries = append(entries, transcriptRow{
+			Speaker: e.Speaker,
+			Text:    e.Text,
+			IsChat:  e.IsChat,
+			At:      at,
+		})
+	}
+
+	linesCount := rec.LinesCount
+	if page.Total > linesCount {
+		linesCount = page.Total
+	}
+
+	pub := publicMeetingRecord(rec)
+	out := map[string]any{
+		"id":             pub.ID,
+		"bot_id":         pub.BotID,
+		"meeting_id":     pub.MeetingID,
+		"meeting_no":     pub.MeetingNo,
+		"topic":          pub.Topic,
+		"status":         pub.Status,
+		"lines_count":    linesCount,
+		"summary":        pub.Summary,
+		"error":          pub.Error,
+		"total_lines":    page.Total,
+		"returned_lines": len(entries),
+		"truncated":      page.Truncated,
+		"entries":        entries,
+	}
+	if !rec.JoinedAt.IsZero() {
+		out["joined_at"] = rec.JoinedAt.UTC().Format("2006-01-02T15:04:05Z")
+	} else {
+		out["joined_at"] = ""
+	}
+	if !rec.EndedAt.IsZero() {
+		out["ended_at"] = rec.EndedAt.UTC().Format("2006-01-02T15:04:05Z")
+	} else {
+		out["ended_at"] = ""
 	}
 	return mcpJSON(out)
 }

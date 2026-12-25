@@ -104,6 +104,7 @@ fn event_cursor() {
             ("resumed_stream_and_replay", 11),
             ("new_stream_full_and_unnumbered", 10),
             ("config_and_credential", 11),
+            ("empty_stream_hello_never_resumes", 4),
         ],
     );
 }
@@ -157,6 +158,22 @@ fn replay_detects_changed_state_action_order_and_missing_steps() {
     let mut wakes = fixture("lifecycle").cases.remove(0);
     wakes.expected[5]["state"]["timers"].as_array_mut().unwrap().remove(0);
     assert!(replay(&wakes).is_err());
+
+    let mut empty_stream = fixture("event_cursor")
+        .cases
+        .into_iter()
+        .find(|case| case.name == "empty_stream_hello_never_resumes")
+        .expect("empty stream hello case present");
+    replay(&empty_stream).unwrap();
+    empty_stream.expected[1]["state"]["resumed"] = json!(true);
+    assert!(replay(&empty_stream).is_err());
+    let mut cursor_kept = fixture("event_cursor")
+        .cases
+        .into_iter()
+        .find(|case| case.name == "empty_stream_hello_never_resumes")
+        .expect("empty stream hello case present");
+    cursor_kept.expected[1]["state"]["cursor"] = json!({"stream": "a", "seq": 0});
+    assert!(replay(&cursor_kept).is_err());
 }
 
 #[test]

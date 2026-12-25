@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -79,46 +80,22 @@ func (s *Service) quietNotify(ctx context.Context, t Todo, machine, state, ask, 
 	}
 	n.todo, n.machine, n.state, n.ask, n.text, n.files, n.card = t, machine, state, ask, text, files, ""
 	if !waiting {
-		if b.timers == nil {
-			b.timers = map[string]*time.Timer{}
-		}
 		id := t.ID
-		if prev := b.timers[id]; prev != nil {
-			delete(b.timers, id)
-			if prev.Stop() {
-				b.wg.Done()
-			}
-		}
-		b.wg.Add(1)
-		b.timers[id] = time.AfterFunc(quietNoticeDelay, func() {
-			defer b.wg.Done()
-			s.runQuietNoticeTimer(id)
-		})
+		taskapp.ReplaceTimer(&b.timers, id, quietNoticeDelay, func() { b.wg.Add(1) }, b.wg.Done, func() { s.runQuietNoticeTimer(id) })
 	}
 	b.mu.Unlock()
 }
 
-func appendOnce(list []string, s string) []string {
-	if s == "" {
-		return list
-	}
-	for _, x := range list {
-		if x == s {
-			return list
-		}
-	}
-	return append(list, s)
-}
+func appendOnce(list []string, s string) []string { return taskapp.AppendUniqueString(list, s) }
 
 func (s *Service) runQuietNoticeTimer(id string) {
 	b := &s.quiet
 	b.mu.Lock()
 	stopped := b.stopped
 	b.mu.Unlock()
-	if stopped {
-		return
+	if !stopped {
+		s.sendQuietNotice(id)
 	}
-	s.sendQuietNotice(id)
 }
 
 // stopQuietTimers stops new quiet-notice timers from arming, disarms pending timers, and drains in-flight callbacks.
@@ -134,6 +111,39 @@ func (s *Service) stopQuietTimers() {
 	}
 	b.mu.Unlock()
 	b.wg.Wait()
+}
+
+// flushQuietNotices persists any pending in-memory quiet notices into the durable relay queue before shutdown.
+func (s *Service) flushQuietNotices(ctx context.Context) {
+	b := &s.quiet
+	b.mu.Lock()
+	pending := taskapp.DrainPendingMap(&b.pending, b.timers, b.wg.Done)
+	b.mu.Unlock()
+	for id, n := range pending {
+		if n != nil {
+			if _, to, msg, ok := s.buildQuietNoticeMessage(ctx, id, n); ok && !s.replaceQueuedNotice(to, msg) {
+				_ = s.queueRelay(to, msg)
+			}
+		}
+	}
+}
+
+func (s *Service) buildQuietNoticeMessage(ctx context.Context, id string, n *quietNotice) (string, string, relayMsg, bool) {
+	rm, isRep := s.reporterOf(ctx, n.todo.Origin)
+	here := s.settings(ctx)
+	machine, to, reporting, ok := taskapp.QuietNoticeTarget(n.todo.Origin, rm, isRep, isRep && s.reporterStopped(ctx, n.todo.Origin), here.MachineID, here.Main)
+	if !ok {
+		return "", "", relayMsg{}, false
+	}
+	retryWith := ""
+	if n.state == "failed" {
+		if _, p, i, err := s.remedyOf(ctx, id); err == nil && len(p.Tasks[i].RetryWith) > 0 {
+			retryWith = p.Tasks[i].RetryWith[0]
+		}
+	}
+	msg := relayMsg{From: id, FromTitle: i18n.T(s.lang(ctx), "assistant-conversations.task_notice_source", i18n.Args{"title": n.todo.Title}),
+		Tool: noticeTool, Text: renderNotice(n, reporting, retryWith), At: time.Now().UTC(), State: n.state, Card: n.card}
+	return machine, to, msg, true
 }
 
 // sendQuietNotice puts task id's notice into the main conversation: now, or queued behind its turn.
@@ -161,27 +171,10 @@ func (s *Service) sendQuietNotice(id string) {
 	}
 	// A reporting conversation's task is told there (reporters.go); the main conversation's in the main conversation
 	// of now.
-	machine, to, reporting := "", "", false
-	if m, ok := s.reporterOf(ctx, n.todo.Origin); ok {
-		if s.reporterStopped(ctx, n.todo.Origin) { // the user stopped it and what it handed out (#3308)
-			s.logf("task %s: quiet notice dropped: %s was stopped", id, short(n.todo.Origin))
-			return
-		}
-		machine, to, reporting = m, n.todo.Origin, true
-	} else if here := s.settings(ctx); here.Main != "" && here.MachineID != "" {
-		machine, to = here.MachineID, here.Main
-	} else {
-		s.logf("task %s: quiet notice: no main conversation", id)
+	machine, to, msg, ok := s.buildQuietNoticeMessage(ctx, id, n)
+	if !ok {
 		return
 	}
-	retryWith := ""
-	if n.state == "failed" { // the launcher its card offers instead, when its own could not start there (#10365)
-		if _, p, i, err := s.remedyOf(ctx, id); err == nil && len(p.Tasks[i].RetryWith) > 0 {
-			retryWith = p.Tasks[i].RetryWith[0]
-		}
-	}
-	msg := relayMsg{From: id, FromTitle: i18n.T(s.lang(ctx), "assistant-conversations.task_notice_source", i18n.Args{"title": n.todo.Title}),
-		Tool: noticeTool, Text: renderNotice(n, reporting, retryWith), At: time.Now().UTC(), State: n.state, Card: n.card}
 	if s.replaceQueuedNotice(to, msg) {
 		s.publish(ctx)
 		return
@@ -247,21 +240,8 @@ func (s *Service) queueNotice(id string, n *quietNotice, to string, msg relayMsg
 		return false
 	}
 	b.pending[id] = n
-	if b.timers == nil {
-		b.timers = map[string]*time.Timer{}
-	}
-	if prev := b.timers[id]; prev != nil {
-		delete(b.timers, id)
-		if prev.Stop() {
-			b.wg.Done()
-		}
-	}
 	delay := quietNoticeDelay
-	b.wg.Add(1)
-	b.timers[id] = time.AfterFunc(delay, func() {
-		defer b.wg.Done()
-		s.runQuietNoticeTimer(id)
-	})
+	taskapp.ReplaceTimer(&b.timers, id, delay, func() { b.wg.Add(1) }, b.wg.Done, func() { s.runQuietNoticeTimer(id) })
 	b.mu.Unlock()
 	s.logf("task %s: quiet notice: the relay queue can't be read; trying again in %s", id, delay)
 	return false
@@ -315,25 +295,9 @@ func (s *Service) dropQueuedNeeds(todoID string) bool {
 	if !s.relayLocked(context.Background()) {
 		return removed
 	}
-	changed := false
-	for to, q := range r.st.Queue {
-		kept := make([]relayMsg, 0, len(q))
-		for i, m := range q {
-			if m.Tool == noticeTool && m.State == "needs" && m.From == todoID && !(i == 0 && r.draining[to]) {
-				continue
-			}
-			kept = append(kept, m)
-		}
-		if len(kept) == len(q) {
-			continue
-		}
-		changed = true
-		if len(kept) == 0 {
-			delete(r.st.Queue, to)
-		} else {
-			r.st.Queue[to] = kept
-		}
-	}
+	changed := taskapp.DropQueuedMatching(r.st.Queue, r.draining, func(m relayMsg) bool {
+		return m.Tool == noticeTool && m.State == "needs" && m.From == todoID
+	})
 	if changed {
 		s.saveRelayBestEffortLocked()
 	}

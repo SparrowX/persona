@@ -2,6 +2,8 @@ package db
 
 import (
 	"crypto/sha256"
+	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 )
@@ -51,6 +53,63 @@ func TestTurnResumeClaimOnceAndStop(t *testing.T) {
 	again, err := d.ClaimTurnResume(ctx, fence, "token-2", time.Minute)
 	if err != nil || again == nil || again.Reason != TurnClaimBudget {
 		t.Fatalf("second claim: %+v %v", again, err)
+	}
+	if ok, err := d.TurnResumeDispatchCurrent(ctx, fence, "token-1"); err != nil || !ok {
+		t.Fatalf("a duplicate claim revoked the winning sender: %v %v", ok, err)
+	}
+}
+
+func TestFinishTurnWithNoticeRollsBackAndPersistsOnce(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	turn, _ := turnResumeTestRow(t, d, "owner-1")
+	notice := FeedRow{ID: "retry-owner-1", Conversation: turn.Session, At: time.Now().UTC(), Kind: "notice", Body: json.RawMessage(`{`)}
+	if settled, inserted, err := d.FinishTurnWithNotice(ctx, turn, "interrupted", notice); settled || inserted || err == nil {
+		t.Fatalf("invalid notice committed: settled=%t inserted=%t err=%v", settled, inserted, err)
+	}
+	rows, err := d.RecoverableTurns(ctx, turn.Machine, turn.Session, 10)
+	if err != nil || len(rows) != 1 || rows[0].State != TurnRecoverable {
+		t.Fatalf("failed notice left no recoverable turn: rows=%v err=%v", rows, err)
+	}
+	notice.Body = json.RawMessage(`{"text":"This turn was interrupted by a restart. Try sending your message again."}`)
+	for _, want := range []bool{true, false} {
+		if settled, inserted, err := d.FinishTurnWithNotice(ctx, turn, "interrupted", notice); err != nil || settled != want || inserted != want {
+			t.Fatalf("finish with notice: settled=%t inserted=%t want=%t err=%v", settled, inserted, want, err)
+		}
+	}
+	feed, err := d.Feed(ctx, turn.Session, time.Time{}, 10)
+	if err != nil || len(feed) != 1 || feed[0].ID != notice.ID || feed[0].Kind != notice.Kind {
+		t.Fatalf("feed reload: %v, %v", feed, err)
+	}
+}
+
+func TestFinishTurnWithNoticeRejectsObsoleteTurns(t *testing.T) {
+	for _, mode := range []string{"new input", "stop", "epoch", "deleted"} {
+		t.Run(mode, func(t *testing.T) {
+			d, _ := historyDB(t)
+			ctx := t.Context()
+			turn, _ := turnResumeTestRow(t, d, "owner-1")
+			var err error
+			switch mode {
+			case "new input":
+				err = d.RecordOwnerTurnInput(ctx, turn.Machine, turn.Session, "owner-2", turn.Epoch, nil, nil)
+			case "stop":
+				err = d.RecordTurnStop(ctx, turn.Machine, turn.Session)
+			case "epoch":
+				_, err = d.pool.Exec(ctx, `UPDATE logical_conversations SET epoch=epoch+1 WHERE machine_id=$1 AND session_id=$2`, turn.Machine, turn.Session)
+			case "deleted":
+				_, err = d.pool.Exec(ctx, `UPDATE logical_conversations SET deleted_at=now() WHERE machine_id=$1 AND session_id=$2`, turn.Machine, turn.Session)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if settled, inserted, err := d.FinishTurnWithNotice(ctx, turn, "interrupted", FeedRow{ID: "stale", At: time.Now(), Kind: "notice"}); err != nil || settled || inserted {
+				t.Fatalf("stale notice: settled=%t inserted=%t err=%v", settled, inserted, err)
+			}
+			if feed, err := d.Feed(ctx, turn.Session, time.Time{}, 10); err != nil || len(feed) != 0 {
+				t.Fatalf("stale turn leaked a feed notice: %v %v", feed, err)
+			}
+		})
 	}
 }
 
@@ -187,5 +246,105 @@ func TestTurnResumeSystemTurnDoesNotCancelActiveOwnerTurn(t *testing.T) {
 	}
 	if ok, err := d.TurnExecutionExists(ctx, owner.Machine, owner.Session, "sys-turn:cron-2"); err != nil || !ok {
 		t.Fatalf("system turn after settled owner turn should be recorded: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestHoldTurnKeepsItsFirstTime(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	turn, _ := turnResumeTestRow(t, d, "owner-1")
+	if held, err := d.HoldTurn(ctx, turn, "waiting"); err != nil || !held {
+		t.Fatalf("first hold: %v %v", held, err)
+	}
+	first, err := d.RecoverableTurns(ctx, turn.Machine, turn.Session, 10)
+	if err != nil || len(first) != 1 || first[0].Reason != "waiting" || first[0].State != TurnRecoverable {
+		t.Fatalf("held row = %+v err=%v", first, err)
+	}
+	if held, err := d.HoldTurn(ctx, turn, "waiting"); err != nil || held {
+		t.Fatalf("repeated hold: %v %v", held, err)
+	}
+	again, err := d.RecoverableTurns(ctx, turn.Machine, turn.Session, 10)
+	if err != nil || len(again) != 1 || !again[0].UpdatedAt.Equal(first[0].UpdatedAt) {
+		t.Fatalf("repeated hold moved the wait: %+v err=%v", again, err)
+	}
+	if _, err := d.FinishTurnExecution(ctx, turn.Machine, turn.Session, turn.ClientMsgID, "", TurnDone, ""); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := d.HoldTurn(ctx, turn, "other"); err != nil || held {
+		t.Fatalf("held a settled turn: %v %v", held, err)
+	}
+}
+
+func TestInterruptedTurnsPagesUnfinishedRowsBeforeStart(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	for _, chat := range []string{"chat-a", "chat-b", "chat-c", "chat-done"} {
+		if err := d.AdoptConversation(ctx, "m", chat, "segment-"+chat, "claude", "source-"+chat); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.RecordOwnerTurnInput(ctx, "m", chat, "owner-"+chat, 1, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.FinishTurnExecution(ctx, "m", "chat-done", "owner-chat-done", "", TurnDone, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Equal update times must not make a page boundary skip or repeat a row.
+	if _, err := d.pool.Exec(ctx, `UPDATE conversation_turn_executions SET updated_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now().Add(time.Minute)
+	var got []string
+	var after TurnExecution
+	for range 4 {
+		rows, err := d.InterruptedTurns(ctx, started, after, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			got = append(got, row.Session)
+		}
+		if len(rows) < 2 {
+			break
+		}
+		after = rows[len(rows)-1]
+	}
+	if !slices.Equal(got, []string{"chat-a", "chat-b", "chat-c"}) {
+		t.Fatalf("paged rows = %v", got)
+	}
+	if rows, err := d.InterruptedTurns(ctx, time.Now().Add(-time.Hour), TurnExecution{}, 2); err != nil || len(rows) != 0 {
+		t.Fatalf("rows recorded after the start: %d err=%v", len(rows), err)
+	}
+}
+
+// A refusal before delivery allows one further claim; the count and the reason are the row's,
+// so any later manager reads the same budget.
+func TestReopenRefusedTurnAllowsOneMoreClaim(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	turn, fence := turnResumeTestRow(t, d, "owner-1")
+	for attempt, token := range []string{"token-1", "token-2"} {
+		claim, err := d.ClaimTurnResume(ctx, fence, token, time.Minute)
+		if err != nil || claim == nil || claim.Reason != TurnClaimOK || claim.Turn.AutoResumeCount != 1 || claim.Turn.Attempt != attempt+1 {
+			t.Fatalf("claim %d: %+v %v", attempt+1, claim, err)
+		}
+		stale := turn
+		stale.ClaimToken = "another-token"
+		if ok, err := d.ReopenRefusedTurn(ctx, stale); err != nil || ok {
+			t.Fatalf("a stale claim reopened the turn: %v %v", ok, err)
+		}
+		turn.ClaimToken = token
+		if ok, err := d.ReopenRefusedTurn(ctx, turn); err != nil || ok != (attempt == 0) {
+			t.Fatalf("reopen after attempt %d = %v %v", attempt+1, ok, err)
+		}
+	}
+	if claim, err := d.ClaimTurnResume(ctx, fence, "token-3", time.Minute); err != nil || claim.Reason != TurnClaimBudget {
+		t.Fatalf("third claim: %+v %v", claim, err)
+	}
+	if err := d.RecordTurnStop(ctx, turn.Machine, turn.Session); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.ReopenRefusedTurn(ctx, turn); err != nil || ok {
+		t.Fatalf("a stopped turn was reopened: %v %v", ok, err)
 	}
 }

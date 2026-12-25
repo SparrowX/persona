@@ -205,7 +205,16 @@ func AdmitDirectSwitchAt(ctx context.Context, home, binary string, allowClientIn
 // ClientIncompatibility maps a client build/protocol pair to the HTTP code and localized error.
 func ClientIncompatibility(minAppBuild, minClientProtocol int, client BuildInfo) (string, error) {
 	policy := installupgrade.HubPolicy{}.WithClientFloors(minAppBuild, minClientProtocol)
-	result := policy.CheckClient(proto.Protocol, client.Build, client.ClientProtocol, client.MinHubProtocol, installupgrade.ApplyAppBuildFloor(client.Platform))
+	return ClientIncompatibilityForPolicy(policy, client)
+}
+
+// ClientIncompatibilityForPolicy evaluates one client identity against an
+// explicit policy, including per-(platform,channel) int64 build floors. It is
+// the admission entry shared by HTTP and WebSocket checks.
+func ClientIncompatibilityForPolicy(policy installupgrade.HubPolicy, client BuildInfo) (string, error) {
+	result := policy.CheckClientIdentity(proto.Protocol, installupgrade.NewClientIdentity(
+		client.Platform, client.Channel, client.Build, client.ClientProtocol, client.MinHubProtocol,
+	))
 	var code string
 	switch result {
 	case installupgrade.ClientCompatible():
@@ -222,7 +231,8 @@ func ClientIncompatibility(minAppBuild, minClientProtocol int, client BuildInfo)
 // BuildInfo is the client version vocabulary the incompatibility rule reads.
 type buildInfo struct {
 	Platform       string
-	Build          int
+	Channel        string
+	Build          int64
 	ClientProtocol int
 	MinHubProtocol int
 }

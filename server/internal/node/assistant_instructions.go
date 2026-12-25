@@ -1,52 +1,9 @@
 package node
 
-import (
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
-	"os"
-	"path/filepath"
+import nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 
-	"github.com/nwverse/persona/server/internal/assistantskills"
-)
-
-// instructionsDigest is a digest of the complete instructions the agent reads in dir at start: the bounded
-// CLAUDE.md / AGENTS.md entry, generated native-rule parts and managed settings guide availability.
-func instructionsDigest(dir string) string {
-	if dir == "" {
-		return ""
-	}
-	h := sha256.New()
-	found := false
-	for _, name := range []string{"CLAUDE.md", "AGENTS.md"} {
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err == nil {
-			found = true
-		}
-		fmt.Fprintf(h, "%s\x00%d\x00", name, len(b))
-		h.Write(b)
-	}
-	remainder, err := assistantInstructionRemainder(dir, false)
-	if err != nil {
-		fmt.Fprintf(h, "remainder error\x00%s\x00", err)
-	} else {
-		fmt.Fprintf(h, "remainder\x00%d\x00", len(remainder))
-		h.Write([]byte(remainder))
-	}
-	if !found {
-		return ""
-	}
-	if assistantskills.SettingsSkillReady(dir) {
-		h.Write([]byte("persona-settings\x00"))
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-// instructionsStale: the instructions in its directory changed since it started (the hub wrote a new CLAUDE.md, e.g.
-// after an upgrade with new prompts, #3235), or the no-ask rules it started with did (a granted skill came, changed
-// or went, #16265): it has to resume in a fresh process to read them. Claude only: Codex's
-// app-server is left as it is.
+// instructionsStale is the assistantProc-bound adapter for the moved pure
+// predicate; the process state stays in the node root.
 func (p *assistantProc) instructionsStale() bool {
-	return p.agent == "claude" && p.cwd != "" && (instructionsDigest(p.cwd) != p.instructions ||
-		p.noAskSkills != "" && assistantskills.NoAskKey(p.noAskSkills) != p.noAsk)
+	return nodeassistant.InstructionsStale(p.agent, p.cwd, p.instructions, p.noAskSkills, p.noAsk)
 }

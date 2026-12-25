@@ -4,6 +4,7 @@ import { agentName, sessionAgent } from "./agent-kind";
 import { WORKFLOWS_COMMAND } from "./background-panel";
 import { lookupActiveDescriptor } from "./driver-store";
 import { canSwitchModel, isModelCommand, requestModelPicker } from "./model-switch";
+import { GOAL_COMMAND } from "./goal-command";
 import { hasLoop, LOOP_TEXT } from "./loop-command";
 import { sessionCan, activityOf } from "./format";
 import { parseSessionClearSupport } from "./session-clear-support-wire";
@@ -77,6 +78,28 @@ export function isAgyCompanion(s: Session | undefined): boolean {
   return live ? Boolean(live.dispatch?.companion) : s.agent === "agy";
 }
 
+const GOAL_TERMINAL_AGENTS = new Set(["claude", "codex", "agy"]);
+
+/** Whether `s` accepts `/goal <condition>`: Claude Code assistant conversations, writable terminal Agents on
+ *  Claude Code / Codex / Antigravity, or a writable Antigravity CLI companion. Read-only, archived, and other
+ *  runtime/engine sessions are excluded so the palette never advertises an unsupported `/goal`. */
+export function canUseGoalCommand(s: Session | undefined, assistant?: boolean): boolean {
+  if (!s || s.archived || s.read_only_reason) return false;
+  if (assistant || s.assistant) {
+    if (!sessionCan(s, "send")) return false;
+    return isClaudeDriver(s);
+  }
+  if (isAgyCompanion(s)) return true;
+  if (s.source_kind) return false;
+  if (!sessionCan(s, "send")) return false;
+  const live = lookupActiveDescriptor(s);
+  if (live) {
+    const fam = (live.family ?? "").toLowerCase();
+    return GOAL_TERMINAL_AGENTS.has(fam);
+  }
+  return !s.agent || GOAL_TERMINAL_AGENTS.has(s.agent);
+}
+
 /** An agent's own `/compact`: any terminal agent or writable Antigravity CLI companion, never the assistant or other runtimes. */
 function takesTypedCommands(s: Session | undefined): boolean {
   return !s || (!s.assistant && !s.source_kind) || isAgyCompanion(s);
@@ -85,9 +108,9 @@ function takesTypedCommands(s: Session | undefined): boolean {
 /** The agent commands the "/" list shows for `s`: /model wherever the model can switch (the same rule as the model pill,
  *  any runtime that says so included), /compact and /context only where something reads them as commands, /permissions
  *  where the permission picker is (lib/permissions-command.ts), /clear for eligible idle terminal Agents when the hub
- *  and target computer support structured clear (or legacy pane Claude while idle), /loop and /workflows (its Background tasks panel,
- *  #5421) for Claude Code Agents. The agent's own slash commands (`agent`) are labelled with its name, the source the
- *  palette shows on their row. */
+ *  and target computer support structured clear (or legacy pane Claude while idle), /goal for sessions that accept it,
+ *  /loop and /workflows (its Background tasks panel, #5421) for Claude Code Agents. The agent's own slash commands
+ *  (`agent`) are labelled with its name, the source the palette shows on their row. */
 export function agentCommands<C extends { text: string; agent?: boolean; source?: string }>(
   all: C[],
   s: Session | undefined,
@@ -109,6 +132,7 @@ export function agentCommands<C extends { text: string; agent?: boolean; source?
         if (hasSessionClear) return canClearTerminalSession(s, features, target);
         return paneClaude(s) && st !== "working" && st !== "needs_you" && st !== "offline";
       }
+      if (word === GOAL_COMMAND) return canUseGoalCommand(s);
       if (c.text === LOOP_TEXT) return hasLoop(s);
       if (word === WORKFLOWS_COMMAND) return hasLoop(s) && !s?.assistant;
       return true;

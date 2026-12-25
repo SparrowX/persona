@@ -52,7 +52,9 @@
     <string name="settings_knowledge_selection_rule_viewed_about">你打开过的文档</string>
     <string name="settings_knowledge_selection_on">开</string>
     <string name="settings_knowledge_selection_off">关</string>
-    <string name="settings_knowledge_selection_days_value">%1$d 天</string>
+    <plurals name="settings_knowledge_selection_days_value">
+        <item quantity="other">%1$d 天</item>
+    </plurals>
     <string name="settings_knowledge_selection_store_matching">保存匹配的内容</string>
     <string name="settings_knowledge_selection_days_text">文本保留天数</string>
     <string name="settings_knowledge_selection_days_attachments">附件保留天数</string>
@@ -89,7 +91,9 @@
     <string name="settings_knowledge_selection_no_documents">知识库保存过文档后，就能在这里给它单独设置。</string>
     <string name="settings_knowledge_selection_no_picker">此来源不提供聊天选择器。</string>
     <string name="settings_knowledge_selection_cached">导入运行或停止期间显示历史导入计划中的聊天。</string>
-    <string name="settings_knowledge_selection_estimate">预计 %1$d 条消息</string>
+    <plurals name="settings_knowledge_selection_estimate">
+        <item quantity="other">预计 %1$d 条消息</item>
+    </plurals>
     <string name="settings_knowledge_selection_read_whole">整个聊天</string>
     <string name="settings_knowledge_selection_read_personal">提及和我发的</string>
     <string name="settings_knowledge_selection_read_none">不读取</string>

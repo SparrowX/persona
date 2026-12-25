@@ -10,17 +10,19 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
 	// NativeService is the ConnectRPC service prefix served by agy's local language server.
 	NativeService = "/exa.language_server_pb.LanguageServerService/"
-	// ServerTokenEnv is the environment variable agy's language server reads its CSRF token from.
-	ServerTokenEnv = "ANTIGRAVITY_SERVER_CSRF_TOKEN"
+	// StatusTimeout bounds a single local GetUserStatus HTTP probe.
+	StatusTimeout = 1500 * time.Millisecond
+	// serverTokenEnv is the environment variable agy's language server reads its CSRF token from.
+	serverTokenEnv = "ANTIGRAVITY_SERVER_CSRF_TOKEN"
 )
 
 // NewCSRFToken returns a fresh 256-bit hex token for a private `agy acp` child's local language server.
@@ -37,32 +39,37 @@ func NewCSRFToken() (string, error) {
 func WithServerTokenEnv(env []string, token string) []string {
 	out := make([]string, 0, len(env)+1)
 	for _, kv := range env {
-		if k, _, ok := strings.Cut(kv, "="); ok && (k == ServerTokenEnv || (runtime.GOOS == "windows" && strings.EqualFold(k, ServerTokenEnv))) {
+		if k, _, ok := strings.Cut(kv, "="); ok && (k == serverTokenEnv || (runtime.GOOS == "windows" && strings.EqualFold(k, serverTokenEnv))) {
 			continue
 		}
 		out = append(out, kv)
 	}
-	return append(out, ServerTokenEnv+"="+token)
+	return append(out, serverTokenEnv+"="+token)
 }
 
-// LaunchDirChildPID reads the childPid recorded in dir/.persona-owner, or 0 when absent or invalid.
-func LaunchDirChildPID(dir string) int {
-	path := filepath.Join(dir, ".persona-owner")
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 1024 {
-		return 0
+// WaitHTTPPort polls path for up to one second until agy's native log reports its local HTTP port.
+func WaitHTTPPort(ctx context.Context, path string) int {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		if f, err := os.Open(path); err == nil {
+			raw, err := io.ReadAll(io.LimitReader(f, 1<<20))
+			_ = f.Close()
+			if err == nil {
+				if port := httpPort(raw); port != 0 {
+					return port
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-tick.C:
+		}
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return 0
-	}
-	var owner struct {
-		ChildPID int `json:"childPid"`
-	}
-	if json.Unmarshal(raw, &owner) != nil || owner.ChildPID <= 0 {
-		return 0
-	}
-	return owner.ChildPID
+	return 0
 }
 
 type acpParams struct {
@@ -152,4 +159,15 @@ func ReadNativeJSON(ctx context.Context, client *http.Client, port int, csrfToke
 		return nil, errors.New("Antigravity native response exceeds size limit")
 	}
 	return payload, nil
+}
+
+// QueryUserStatusPort calls GetUserStatus on the local language server and parses its identity facts.
+func QueryUserStatusPort(ctx context.Context, client *http.Client, port int, csrfToken string) (userStatus, bool) {
+	ctx, cancel := context.WithTimeout(ctx, StatusTimeout)
+	defer cancel()
+	payload, err := ReadNativeJSON(ctx, client, port, csrfToken, "GetUserStatus", `{"metadata":{}}`, 64<<10)
+	if err != nil {
+		return userStatus{}, false
+	}
+	return ParseUserStatusJSON(payload)
 }

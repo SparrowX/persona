@@ -303,6 +303,9 @@ func checkProjection(t *testing.T, st *db.DB, d a.Directory, edit db.Track) {
 	}
 	terms, _, err := d.Directions(ctx, nil)
 	check(err)
+	if terms["lead-dir-1"].SeatID == "" {
+		t.Fatal("direction lost the active seat identity")
+	}
 	if terms["lead-dir-1"].Binding == nil || terms["lead-dir-1"].Binding.SessionID != "session-a" {
 		t.Fatal("missing current binding")
 	}

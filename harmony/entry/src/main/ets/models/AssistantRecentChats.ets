@@ -331,13 +331,13 @@ export function assistantChatSourceKey(source: string, spoken: boolean = false):
 }
 
 export function assistantChatState(row: ResourceRow): string {
-  const state = Wire.text(row.data(), 'state');
+  const state = Wire.text(row.readData(), 'state');
   return state || (row.state === 'blocked' ? 'needs_you' : row.state === 'done' ? 'unread' : row.state);
 }
 
 function chatActivity(row: ResourceRow, locale: string, now: number, translate: (key: string) => string): string {
   const key = Wire.text(stateKeys, assistantChatState(row));
-  return key ? translate(key) : phoneWhenText(Wire.text(row.data(), 'updated_at'), now, locale);
+  return key ? translate(key) : phoneWhenText(Wire.text(row.readData(), 'updated_at'), now, locale);
 }
 
 export function allChatDetail(row: ResourceRow, source: string, filter: string, locale: string, now: number,
@@ -395,7 +395,7 @@ export function orderedOpenConversationRows(conversations: ResourceRow[], main: 
 export function allAssistantChatGroups(conversations: ResourceRow[], main: string, mainMachine: string, group: string,
   manager: string, supportsOrigin: boolean, history: ScheduledChatOrigins, order: readonly string[] = []): AllChatGroup[] {
   const all = orderedOpenConversationRows(conversations, main, mainMachine, group, manager, order);
-  const supported = supportsOrigin || all.some((row: ResourceRow) => typeof row.data()['origin'] === 'string');
+  const supported = supportsOrigin || all.some((row: ResourceRow) => typeof row.readData()['origin'] === 'string');
   const mine: ResourceRow[] = [], bySource = new Map<string,ResourceRow[]>();
   for (const row of all) {
     const source = assistantChatSource(row, history);
@@ -418,7 +418,7 @@ export function allAssistantChatGroups(conversations: ResourceRow[], main: strin
 
 export function sidebarConversationLabel(row: ResourceRow, history: ScheduledChatOrigins, locale: string, now: number,
   translate: (key:string) => string): string {
-  const data = row.data(), words = [sidebarConversationTitle(row,translate)];
+  const data = row.readData(), words = [sidebarConversationTitle(row,translate)];
   const origin = sidebarOrigin(row,data,history);
   if (origin) words.push(translate(Wire.text(sourceKeys,origin,'phone_sidebar_source_other')));
   const activity = chatActivity(row, locale, now, translate);
@@ -443,7 +443,7 @@ export function assistantSidebarChats(conversations: ResourceRow[], main: string
     const id = row.session || row.id;
     if (!id || row.group && row.group !== group || row.manager && row.manager !== manager ||
         id === main && (!mainMachine || row.machine === mainMachine)) continue;
-    const data = row.data();
+    const data = row.readData();
     if (Wire.bool(data, 'archived') || isAsideOrigin(data)) continue;
     if (leaders.includes(id) && id !== main) {
       if (!leadRows.has(id)) leadRows.set(id,row);

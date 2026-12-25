@@ -520,52 +520,26 @@ func trustActor(p principal) string {
 // mayTrust: a signed-in full device (not a pairing code's stand-in) or hub.json's token.
 func mayTrust(p principal) bool { return p.Role == roleFull && p.PairHash == "" }
 
+// machineTrustRoutes is the white-box registration seam tests call directly; the HTTP mechanics
+// live in hub/httpauth behind machineTrustDeps.
 func (h *Hub) machineTrustRoutes(api *http.ServeMux) {
-	api.HandleFunc("POST /api/v1/machines/{id}/confirm", func(w http.ResponseWriter, r *http.Request) {
-		p := principalOf(r.Context())
-		if !mayTrust(p) {
-			writeErrCode(w, http.StatusForbidden, "forbidden", i18n.Err("hub-machine_trust.confirm_forbidden"))
-			return
-		}
-		id := r.PathValue("id")
-		if h.isMachineRevoked(wireids.MachineID(id), "") {
-			writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
-			return
-		}
-		ok, err := h.confirmMachine(r.Context(), id, trustActor(p))
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		if !ok && h.localMachine(id) == nil && h.knownEntry(id) == nil {
-			writeErrCode(w, http.StatusNotFound, "not_found", i18n.Err("hub-machine_trust.no_machine"))
-			return
-		}
-		writeJSON(w, map[string]any{"ok": true}) // a confirmed one again is fine
-	})
-	api.HandleFunc("POST /api/v1/machines/{id}/reject", func(w http.ResponseWriter, r *http.Request) {
-		p := principalOf(r.Context())
-		if !mayTrust(p) {
-			writeErrCode(w, http.StatusForbidden, "forbidden", i18n.Err("hub-machine_trust.reject_forbidden"))
-			return
-		}
-		id := r.PathValue("id")
-		err := h.rejectMachine(r.Context(), id, trustActor(p), "reject")
-		switch {
-		case errors.Is(err, errNotPending):
-			if h.localMachine(id) == nil && h.knownEntry(id) == nil {
-				writeErrCode(w, http.StatusNotFound, "not_found", i18n.Err("hub-machine_trust.no_machine"))
-				return
-			}
-			writeErrCode(w, http.StatusConflict, "not_pending", err)
-		case errors.Is(err, errKeeperAway): // the manager that keeps it is away (machines_kept.go)
-			writeErrCode(w, http.StatusServiceUnavailable, "assistant_offline", err)
-		case err != nil:
-			writeErr(w, http.StatusInternalServerError, err)
-		default:
-			writeJSON(w, map[string]any{"ok": true})
-		}
-	})
+	httpauth.RegisterMachineTrustRoutes(api, h.machineTrustDeps())
+}
+
+func (h *Hub) machineTrustDeps() httpauth.MachineTrustDeps {
+	return httpauth.MachineTrustDeps{
+		Caller: func(r *http.Request) httpauth.MachineTrustCaller {
+			p := principalOf(r.Context())
+			return httpauth.MachineTrustCaller{Actor: trustActor(p), Allowed: mayTrust(p)}
+		},
+		IsRevoked:     h.isRevokedID,
+		Confirm:       h.confirmMachine,
+		Reject:        h.rejectMachine,
+		LocalMachine:  func(id string) bool { return h.localMachine(id) != nil },
+		KnownEntry:    func(id string) bool { return h.knownEntry(id) != nil },
+		ErrNotPending: errNotPending,
+		ErrKeeperAway: errKeeperAway,
+	}
 }
 
 // ---- what the apps see of a machine ----

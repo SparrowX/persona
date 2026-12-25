@@ -1,14 +1,16 @@
 // Lazy-loaded controller for in-place bubble editing and read-only history branches (#18238).
 // Stays completely off the first screen until the user starts an edit / branch switch or a chat carries branch metadata.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { t } from "../../i18n";
 import { useStore } from "../../lib/store";
 import { errorText } from "../../lib/api";
 import { normalizeBranchFeed, projectBranchView, selectBranchVersion, slicePrefix, type BranchSelection } from "../../lib/branch-view";
 import { COMPOSER_INPUT, focusComposerInput } from "../../lib/dock-focus";
+import { sendDraft } from "../../lib/drafts";
 import { EDIT_SEND_SETTLE_MS } from "../../lib/edit-last-key";
 import type { FeedItem } from "../../lib/feed";
 import { uuid } from "../../lib/format";
+import { lazyPage } from "../../lib/lazy-page";
 import type { RewindRestore } from "../../lib/rewind";
 import { clearCheckpointSession, loadCheckpoints, registerCheckpointSession, setCheckpointItems, watchCheckpointSession } from "../../lib/rewind-checkpoints";
 import {
@@ -24,18 +26,24 @@ import {
   type EditableMessageTarget,
 } from "../../lib/rewind-edit";
 import { getSession } from "../../lib/store";
+import type { RewindRequest } from "../../pages/rewind/RewindPicker";
 import { isUserInput, type UserMessage } from "../../lib/turns";
 import type { BranchPayload, BranchRef, BranchSummary, Item, Session } from "../../lib/types";
+import { toast } from "../../ui/atoms";
 import { scrollBehavior } from "../../ui/stream/motion";
 import { BranchSwitcherPill, HistoryBranchBanner, HistoryReadOnlyComposer, RewoundTailRow } from "./BranchHistoryViewer";
 import { InPlaceEditBubble } from "./InPlaceEditBubble";
 import type { ChatActions, LiveValue } from "./chat-actions";
 import type { Outgoing } from "../shell/chat/Composer";
 
+const RewindPicker = lazyPage(() => import("../../pages/rewind/RewindPicker").then((m) => m.default));
+
 export type RewindEditIntent =
   | { kind: "edit"; msg: UserMessage; editText?: string }
   | { kind: "edit_last" }
   | { kind: "open_branch"; ref: BranchRef; resolve?: (ok: boolean) => void }
+  /** The confirmation of a point, or without one the list of turns (pages/rewind). */
+  | { kind: "pick_rewind"; itemId?: string }
   | { kind: "rewind_to"; messageId: string; text: string; restore: RewindRestore; resolve: () => void; reject: (err: unknown) => void };
 
 export type DeliverWithMeta = (
@@ -109,6 +117,7 @@ export default function RewindEditController({
   deliver,
   scroller,
   composerBox,
+  chat,
 }: {
   mid: string;
   sid: string;
@@ -130,6 +139,8 @@ export default function RewindEditController({
   deliver: DeliverWithMeta;
   scroller: RefObject<HTMLDivElement | null>;
   composerBox: RefObject<HTMLDivElement | null>;
+  /** For the rewind's confirmation and list: Persona's name in this chat, and branching a new chat off a reply. */
+  chat: Pick<ChatActions, "speaker" | "fork">;
 }) {
   const draftKey = `${mid}/${sid}`;
   // The workspace_checkpoint_rewind Labs switch; read here, so ChatView only decides whether to mount this chunk.
@@ -144,6 +155,7 @@ export default function RewindEditController({
   activeEditRef.current = activeEdit;
   const editSubmitBusy = useRef(false);
   const [optimisticCut, setOptimisticCut] = useState<OptimisticCut | null>(null);
+  const [picker, setPicker] = useState<{ itemId?: string } | null>(null);
   const [pendingSync, setPendingSync] = useState<PendingBranchSync | null>(null);
 
   const [selectedBranch, setSelectedBranch] = useState<BranchSelection | null>(null);
@@ -181,6 +193,7 @@ export default function RewindEditController({
     setBranchError("");
     setActiveEditState(null);
     setOptimisticCut(null);
+    setPicker(null);
     setPendingSync(null);
     editSubmitBusy.current = false;
   }, [draftKey]);
@@ -445,6 +458,40 @@ export default function RewindEditController({
     })();
   }, [mid, sid, draftKey, rewindLive, session, assistant]);
 
+  const rewindTo = useCallback(async (messageId: string, text: string, restore: RewindRestore, items: readonly Item[], history: string) => {
+    const res = await runRewindTo({
+      mid,
+      sid,
+      draftKey,
+      items,
+      messageId,
+      text,
+      restore,
+      declared: rewindDeclared,
+      assistant,
+      allowImageOnly: editInPlaceCap,
+      expectedHistory: history || undefined,
+    });
+    if (chatKeyRef.current === draftKey && res.branch_id) setPendingSync({ key: draftKey, kind: "tail", branchId: res.branch_id });
+  }, [mid, sid, draftKey, rewindDeclared, assistant, editInPlaceCap]);
+
+  /** What the confirmation asked for. */
+  const rewindPicked = useCallback(async (r: RewindRequest) => {
+    if (r.kind === "own_message") return rewindTo(r.itemId, r.text, "conversation", r.items, r.history);
+    const { rewindToPoint } = await import("../../lib/rewind-points");
+    const res = await rewindToPoint(mid, sid, r.itemId, { stop: r.stop, history: r.history || undefined, boundary: r.boundary });
+    if (chatKeyRef.current === draftKey) {
+      // what went leaves the screen now, not when the rewritten transcript arrives
+      const cut = itemsRef.current.find((it) => it.id === r.itemId);
+      if (cut) setOptimisticCut({ key: draftKey, fromSeq: cut.seq, targetEntry: cut.id.split("#")[0], hideTarget: true, history: historyRef.current, replaceEpoch: replaceEpochRef.current });
+      if (res.branch_id) setPendingSync({ key: draftKey, kind: "tail", branchId: res.branch_id });
+      else liveRefreshRef.current?.();
+    }
+    toast(t("chat-rewind-list.done"), "ok");
+    // `prompt` is there only when the message was the owner's own
+    if (res.prompt && r.text.trim()) sendDraft(draftKey, { type: "replace", text: r.text });
+  }, [mid, sid, draftKey, rewindTo]);
+
   // Consume intents dispatched from ChatView before or after controller mount.
   const lastIntent = useRef<RewindEditIntent | null>(null);
   useEffect(() => {
@@ -461,28 +508,20 @@ export default function RewindEditController({
       case "open_branch":
         void openBranch({ group_id: intent.ref.group_id, branch_id: intent.ref.branch_id }).then((ok) => intent.resolve?.(ok));
         break;
+      case "pick_rewind":
+        setPicker({ itemId: intent.itemId });
+        break;
       case "rewind_to":
-        void runRewindTo({
-          mid,
-          sid,
-          draftKey,
-          items: itemsRef.current,
-          messageId: intent.messageId,
-          text: intent.text,
-          restore: intent.restore,
-          declared: rewindDeclared,
-          assistant,
-          allowImageOnly: editInPlaceCap,
-          expectedHistory: historyRef.current || undefined,
-        }).then((res) => {
-          if (chatKeyRef.current === draftKey && res.branch_id) {
-            setPendingSync({ key: draftKey, kind: "tail", branchId: res.branch_id });
-          }
+        // where any point can be chosen, the confirmation does the rewind
+        if (assistant && session?.capabilities?.rewind_any_point) {
+          setPicker({ itemId: intent.messageId });
           intent.resolve();
-        }, intent.reject);
+          break;
+        }
+        void rewindTo(intent.messageId, intent.text, intent.restore, itemsRef.current, historyRef.current).then(intent.resolve, intent.reject);
         break;
     }
-  }, [intent, onIntentConsumed, startInPlaceEdit, startEditLast, openBranch, mid, sid, draftKey, rewindDeclared, assistant, editInPlaceCap]);
+  }, [intent, onIntentConsumed, startInPlaceEdit, startEditLast, openBranch, rewindTo, assistant, session?.capabilities?.rewind_any_point]);
 
   const projection = useMemo(
     () => projectBranchView({
@@ -610,5 +649,21 @@ export default function RewindEditController({
     onState(snapshot);
   }, [onState, snapshot]);
 
-  return null;
+  return picker && session && canRewind && !selectedBranch ? (
+    <Suspense fallback={null}>
+      <RewindPicker
+        key={picker.itemId ?? "list"}
+        mid={mid}
+        sid={sid}
+        session={session}
+        speaker={chat.speaker}
+        start={picker.itemId}
+        liveItems={liveItems}
+        history={liveHistory}
+        onRewind={rewindPicked}
+        onFork={chat.fork}
+        onClose={() => setPicker(null)}
+      />
+    </Suspense>
+  ) : null;
 }

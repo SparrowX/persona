@@ -16,15 +16,14 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexrewrite"
 )
 
-// RolloutIDPatternSource is the filename identity pattern for a rollout: a
+// rolloutIDPatternSource is the filename identity pattern for a rollout: a
 // canonical UUID, optional continuation UUID segments, and the .jsonl[.zst]
-// suffix. The node root and this package share the source so the two identity
-// answers cannot drift.
-const RolloutIDPatternSource = `([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})*\.jsonl(?:\.zst)?$`
+// suffix.
+const rolloutIDPatternSource = `([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})*\.jsonl(?:\.zst)?$`
 
 // RolloutIDPattern matches a complete rollout filename. It uses lazyre like
 // the node root's identity regex so package init does not compile the pattern.
-var RolloutIDPattern = lazyre.New(RolloutIDPatternSource)
+var RolloutIDPattern = lazyre.New(rolloutIDPatternSource)
 
 // Meta is what a rollout's first line (session_meta) says about its thread.
 // Every field is unexported and the values leave through predicates, so the
@@ -244,7 +243,7 @@ func ReadSessionMeta(path string, open RolloutOpener) (Meta, bool) {
 	}
 	defer closeReader()
 	r := metaLineReaders.Get().(*bufio.Reader)
-	r.Reset(io.LimitReader(reader, HeaderLineMax))
+	r.Reset(io.LimitReader(reader, headerLineMax))
 	line, err := r.ReadBytes('\n')
 	r.Reset(nil)
 	metaLineReaders.Put(r)

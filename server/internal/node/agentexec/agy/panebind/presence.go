@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,6 +58,78 @@ func PresenceFile(path string) (os.FileInfo, LockState) {
 		return nil, LockUnknown
 	}
 	return info, LockUnprobed
+}
+
+// brainTTL is how long a read of the agy processes' open files is reused.
+const brainTTL = 3 * time.Second
+
+// brainCache caches the last open-brain-directory scan for brainTTL. The zero value is ready to use.
+type brainCache struct {
+	mu   sync.Mutex
+	at   time.Time
+	open map[string][]int
+	ok   bool
+}
+
+// get returns the cached open-brain map or refreshes it through probe once brainTTL expires.
+func (c *brainCache) get(probe func(context.Context) (map[string][]int, bool)) (map[string][]int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if now := time.Now(); c.at.IsZero() || now.Sub(c.at) > brainTTL {
+		ctx, cancel := context.WithTimeout(context.Background(), ProbeTimeout)
+		c.open, c.ok = probe(ctx)
+		cancel()
+		c.at = now
+	}
+	return c.open, c.ok
+}
+
+// invalidate makes the next get read the processes again.
+func (c *brainCache) invalidate() {
+	c.mu.Lock()
+	c.at = time.Time{}
+	c.mu.Unlock()
+}
+
+var defaultBrainCache brainCache
+
+// CachedBrainOpen returns the cached open-brain-directory map via the process-wide cache, refreshing through probe once
+// brainTTL expires.
+func CachedBrainOpen(probe func(context.Context) (map[string][]int, bool)) (map[string][]int, bool) {
+	return defaultBrainCache.get(probe)
+}
+
+// InvalidateBrainCache forces the next CachedBrainOpen call to probe agy processes afresh.
+func InvalidateBrainCache() {
+	defaultBrainCache.invalidate()
+}
+
+// ResolveLockState inspects path's lock state without flock, falling back to open brain directories when not held.
+func ResolveLockState(path string, lockState func(string) LockState, brain func() (map[string][]int, bool)) LockState {
+	state := lockState(path)
+	if state == LockHeld {
+		return state
+	}
+	open, ok := brain()
+	return BrainState(state, path, open, ok)
+}
+
+// ResolveLockStates inspects many presence lock paths at once, querying brain directories at most once when any path is not held.
+func ResolveLockStates(paths []string, lockStates func([]string) []LockState, brain func() (map[string][]int, bool)) []LockState {
+	states := lockStates(paths)
+	var open map[string][]int
+	ok, read := false, false
+	for i, state := range states {
+		if state == LockHeld {
+			continue
+		}
+		if !read {
+			open, ok = brain()
+			read = true
+		}
+		states[i] = BrainState(state, paths[i], open, ok)
+	}
+	return states
 }
 
 // BrainState is the lock state once open brain directories are known: held
@@ -264,9 +337,9 @@ func LockedFile(raw []byte) (LockFile, bool) {
 	return LockFile{Major: uint32(maj), Minor: uint32(min), Ino: inode}, true
 }
 
-// TranscriptWrittenAt returns the latest mtime across a conversation's exported
+// transcriptWrittenAt returns the latest mtime across a conversation's exported
 // transcripts, or zero when neither exists.
-func TranscriptWrittenAt(dir, conversation, compact, full string) time.Time {
+func transcriptWrittenAt(dir, conversation, compact, full string) time.Time {
 	var latest time.Time
 	for _, rel := range []string{full, compact} {
 		info, err := os.Stat(filepath.Join(dir, "brain", conversation, rel))
@@ -295,7 +368,7 @@ func HeldWith(dir, conversation, compact, full string, now time.Time,
 	case LockHeld:
 		return true
 	case LockUnknown, LockUnprobed:
-		writtenAt := TranscriptWrittenAt(dir, conversation, compact, full)
+		writtenAt := transcriptWrittenAt(dir, conversation, compact, full)
 		if writtenAt.IsZero() {
 			return false
 		}
@@ -373,4 +446,64 @@ func ProbeBrainHolders(ctx context.Context, terminals []int, files func(context.
 		}
 	}
 	return open, ctx.Err() == nil
+}
+
+// PresenceScanSupported reports whether this platform (Linux or macOS) supports inspecting foreground
+// process file descriptors for agy presence locks.
+func PresenceScanSupported() bool {
+	return runtime.GOOS == "linux" || runtime.GOOS == "darwin"
+}
+
+// PresenceForPane inspects the foreground processes returned by paneProcesses for an open
+// presence/<uuid>.lock within a shared ProbeTimeout deadline (#13603). Returns "" when zero or
+// multiple distinct conversations are found or the context expires.
+func PresenceForPane(ctx context.Context, paneProcesses func(context.Context) ([]int, error), presenceOf func(context.Context, int) string) string {
+	if paneProcesses == nil || presenceOf == nil {
+		return ""
+	}
+	pctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
+	defer cancel()
+	pids, err := paneProcesses(pctx)
+	if err != nil || len(pids) == 0 {
+		return ""
+	}
+	found := ""
+	for _, pid := range pids {
+		if pctx.Err() != nil {
+			return ""
+		}
+		if pid <= 0 {
+			continue
+		}
+		id := presenceOf(pctx, pid)
+		if id == "" || !presenceUUIDRe.MatchString(id) {
+			continue
+		}
+		if found != "" && found != id {
+			return ""
+		}
+		found = id
+	}
+	if found == "" || pctx.Err() != nil {
+		return ""
+	}
+	return found
+}
+
+// archiveMethod reports whether method is a native archive or unarchive RPC call.
+func archiveMethod(method string) bool {
+	return method == "session.archive" || method == "session.archive_guarded" || method == "session.unarchive"
+}
+
+// OpenCallNeedsPresence reports whether method targeting an agy conversation drives agy
+// and must check terminal presence before forwarding. Reads, unwatch, seen, echo_status,
+// and archive/unarchive calls whose owning runtime does not advertise caps.archive never drive agy.
+func OpenCallNeedsPresence(method string, awayRead bool, runtimeArchives func() bool) bool {
+	if awayRead || method == "session.unwatch" || method == "session.seen" || method == "session.echo_status" {
+		return false
+	}
+	if archiveMethod(method) {
+		return runtimeArchives != nil && runtimeArchives()
+	}
+	return true
 }

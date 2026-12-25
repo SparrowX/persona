@@ -30,6 +30,8 @@ const port = resolvePort();
 const baseURL = `http://127.0.0.1:${port}`;
 
 function resolveBrowserUse(): PlaywrightTestConfig["use"] {
+  // Safari's engine, for a run on a computer that has it (npx playwright install webkit); nothing sets this in CI.
+  if (process.env.PERSONA_UI_E2E_BROWSER === "webkit") return { browserName: "webkit" };
   const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
   if (executablePath) {
     return { launchOptions: { executablePath, args: ["--no-sandbox"] } };

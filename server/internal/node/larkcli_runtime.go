@@ -143,6 +143,11 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 		reply.Reason = i18n.T(i18n.From(r.Context()), "node-larkgate.runtime_denied")
 		return
 	}
+	// Pre-exec shim boundary: checks inherited X-Persona-Outbound-Action-ID for wrapper-spawned lark-cli doc writes.
+	if reason, deny := n.docWriteRedirect(r.Context(), key.session, in.Cwd, command, larkgateport.NormalizeOutboundActionID(r.Header.Get("X-Persona-Outbound-Action-ID"))); deny {
+		reply.Reason = reason
+		return
+	}
 	confirmWrites := key.space || key.remote || n.isRemoteRuntimeSession(key.session) || identity.InSpace(in.Cwd)
 	mode, _ := n.modesOf(key.session)
 	guest, _, _, _, _ := n.guestSessionInfo(key.session, in.Cwd)

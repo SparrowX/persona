@@ -84,8 +84,9 @@ func (c *Component) prepareModelGroupPatchLocked(ctx context.Context, id string,
 		return out, err
 	}
 	// The group edit validates named models against the same merged candidate universe the persona_settings get
-	// exposes (checked selection plus the ready synced gateway catalog).
-	providers := c.modelGroupProviders(ctx)
+	// exposes (checked selection plus the ready synced gateway catalog), except passthrough gateways with an empty
+	// durable selection keep an empty list so the catalog stays a recommendation rather than a hard allow-list.
+	providers := c.modelGroupEditProviders(ctx)
 	p = c.describeModelPurpose(ctx, p, providers, stored, result)
 	providerID := p.Override.Provider
 	if in.Provider != nil && string(in.Provider) != "null" {

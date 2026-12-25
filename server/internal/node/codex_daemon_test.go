@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -282,7 +283,7 @@ func TestCodexSocketPathAlias(t *testing.T) {
 	if err := os.Symlink(want, alias); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := codexSocketPath(alias); !errors.Is(err, os.ErrNotExist) {
+	if _, err := codexdaemon.SocketPath(alias); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("dangling alias: %v", err)
 	}
 	if err := os.Mkdir(filepath.Dir(want), 0o700); err == nil {
@@ -294,18 +295,18 @@ func TestCodexSocketPathAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(want) })
-	if got, err := codexSocketPath(alias); err != nil || got != want {
+	if got, err := codexdaemon.SocketPath(alias); err != nil || got != want {
 		t.Errorf("alias: %q %v, want %q", got, err, want)
 	}
 	other := filepath.Join(dir, "other.sock")
 	if err := os.Symlink(filepath.Join(tmp, "somewhere-else"), other); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := codexSocketPath(other); err == nil {
+	if _, err := codexdaemon.SocketPath(other); err == nil {
 		t.Error("a symlink to anywhere else was followed")
 	}
 	plain := filepath.Join(dir, "plain.sock")
-	if got, err := codexSocketPath(plain); err != nil || got != plain {
+	if got, err := codexdaemon.SocketPath(plain); err != nil || got != plain {
 		t.Errorf("plain: %q %v", got, err)
 	}
 }

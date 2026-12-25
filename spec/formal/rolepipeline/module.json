@@ -1,0 +1,257 @@
+{
+  "name": "RolePipeline",
+  "spec": "RolePipeline.tla",
+  "configs": {
+    "normal": "cfg/normal.cfg",
+    "reset": "cfg/reset.cfg",
+    "fault": "cfg/reset.cfg",
+    "deadlock": "cfg/deadlock.cfg",
+    "graph": "cfg/graph.cfg"
+  },
+  "invariants": [
+    "I1_StageBound",
+    "I2_ReworkCap",
+    "I3_ReworkTarget",
+    "I4_ParallelQuorum",
+    "I5_LockedHeadFence",
+    "I6_DeliveryFence",
+    "I7_ObservesLiveFence",
+    "I8_TerminalTruth"
+  ],
+  "required_actions": [
+    "Claim",
+    "ClaimRefused",
+    "FinishDeliveryDone",
+    "FinishDeliveryRefusal",
+    "FinishDeliverySettled",
+    "ReconcileWait",
+    "Observe",
+    "ObserveIgnored",
+    "ImplementPass",
+    "BlockedStage0",
+    "SeatStart",
+    "SeatPass",
+    "SeatChanges",
+    "SeatFail",
+    "SeatBlocked",
+    "Settle",
+    "Expire",
+    "ResumeRework",
+    "ResumePlain",
+    "ResumeRefused",
+    "Complete",
+    "CloseTask",
+    "TaskRework",
+    "TaskReworkRefused",
+    "DecideRefused",
+    "Quiesce"
+  ],
+  "probes": [
+    {
+      "name": "Claimed",
+      "cfg": "cfg/probe_Claimed.cfg",
+      "invariant": "ProbeClaimed",
+      "target": {
+        "state": "running",
+        "cur": 0,
+        "delivery": "running",
+        "claim_open": 1
+      }
+    },
+    {
+      "name": "ReconcileWaiting",
+      "cfg": "cfg/probe_ReconcileWaiting.cfg",
+      "invariant": "ProbeReconcileWaiting",
+      "target": {
+        "state": "needs_user",
+        "delivery": "running",
+        "claim_open": 1
+      }
+    },
+    {
+      "name": "StageOneLocked",
+      "cfg": "cfg/probe_StageOneLocked.cfg",
+      "invariant": "ProbeStageOneLocked",
+      "target": {
+        "state": "running",
+        "cur": 1,
+        "produced": "a",
+        "locked": "a",
+        "seat_r": "pending"
+      }
+    },
+    {
+      "name": "SeatRunning",
+      "cfg": "cfg/probe_SeatRunning.cfg",
+      "invariant": "ProbeSeatRunning",
+      "target": {
+        "cur": 1,
+        "seat_r": "running",
+        "seat_q": "pending"
+      }
+    },
+    {
+      "name": "PendingReview",
+      "cfg": "cfg/probe_PendingReview.cfg",
+      "invariant": "ProbePendingReview",
+      "target": {
+        "state": "pending_review",
+        "cur": 1,
+        "seat_r": "passed",
+        "seat_q": "passed",
+        "locked": "a",
+        "produced": "a"
+      }
+    },
+    {
+      "name": "Completed",
+      "cfg": "cfg/probe_Completed.cfg",
+      "invariant": "ProbeCompleted",
+      "target": {
+        "state": "completed",
+        "sealed": true,
+        "closed_reason": "none"
+      }
+    },
+    {
+      "name": "ReworkRound",
+      "cfg": "cfg/probe_ReworkRound.cfg",
+      "invariant": "ProbeReworkRound",
+      "target": {
+        "state": "rework",
+        "cur": 0,
+        "rounds": 1,
+        "max_rounds": 1,
+        "seat_r": "changes",
+        "seat_q": "changes"
+      }
+    },
+    {
+      "name": "BudgetExhausted",
+      "cfg": "cfg/probe_BudgetExhausted.cfg",
+      "invariant": "ProbeBudgetExhausted",
+      "target": {
+        "state": "needs_user",
+        "cur": 1,
+        "rounds": 1,
+        "max_rounds": 1
+      }
+    },
+    {
+      "name": "ResumedRework",
+      "cfg": "cfg/probe_ResumedRework.cfg",
+      "invariant": "ProbeResumedRework",
+      "target": {
+        "state": "rework",
+        "cur": 0,
+        "rounds": 2,
+        "max_rounds": 2
+      }
+    },
+    {
+      "name": "BlockedNeedsUser",
+      "cfg": "cfg/probe_BlockedNeedsUser.cfg",
+      "invariant": "ProbeBlockedNeedsUser",
+      "target": {
+        "state": "needs_user",
+        "cur": 0,
+        "rounds": 0,
+        "delivery": "none"
+      }
+    },
+    {
+      "name": "CancelledClosed",
+      "cfg": "cfg/probe_CancelledClosed.cfg",
+      "invariant": "ProbeCancelledClosed",
+      "target": {
+        "state": "cancelled",
+        "closed_reason": "set",
+        "sealed": true
+      }
+    },
+    {
+      "name": "TaskReworked",
+      "cfg": "cfg/probe_TaskReworked.cfg",
+      "invariant": "ProbeTaskReworked",
+      "target": {
+        "state": "rework",
+        "cur": 0,
+        "rounds": 1,
+        "seat_r": "pending",
+        "seat_q": "pending",
+        "locked": "none"
+      }
+    },
+    {
+      "name": "ExpiredSeat",
+      "cfg": "cfg/probe_ExpiredSeat.cfg",
+      "invariant": "ProbeExpiredSeat",
+      "target": {
+        "cur": 1,
+        "seat_r": "failed",
+        "seat_q": "running"
+      }
+    }
+  ],
+  "ablation": {
+    "cfg": "cfg/ablate.cfg",
+    "expect_invariant": "AllSafe"
+  },
+  "invariant_cfg": "CONSTANTS StrictSeats = TRUE\nINIT Init\nNEXT Next\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n",
+  "mutants": [
+    {
+      "id": "M1_cur_past_bound",
+      "old": "  /\\ cur' = 1",
+      "new": "  /\\ cur' = 2",
+      "target": "I1_StageBound"
+    },
+    {
+      "id": "M2_rework_past_cap",
+      "old": "      can_rework == rounds < max_rounds",
+      "new": "      can_rework == rounds <= max_rounds",
+      "target": "I2_ReworkCap"
+    },
+    {
+      "id": "M3_rework_wrong_target",
+      "old": "        ELSE IF resolved_changes /\\ can_rework THEN 0",
+      "new": "        ELSE IF resolved_changes /\\ can_rework THEN 1",
+      "target": "I3_ReworkTarget"
+    },
+    {
+      "id": "M4_quorum_single_seat",
+      "old": "  THEN (nr = \"passed\" /\\ nq = \"passed\")",
+      "new": "  THEN (nr = \"passed\")",
+      "target": "I4_ParallelQuorum"
+    },
+    {
+      "id": "M5_locked_head_wrong",
+      "old": "  /\\ locked' = h",
+      "new": "  /\\ locked' = \"stale\"",
+      "target": "I5_LockedHeadFence"
+    },
+    {
+      "id": "M6_claim_not_counted",
+      "old": "  /\\ claim_open' = claim_open + 1",
+      "new": "  /\\ claim_open' = claim_open",
+      "target": "I6_DeliveryFence"
+    },
+    {
+      "id": "M7_observes_live_ignores_claim",
+      "old": "ObservesLive == delivery = \"none\" /\\ Active",
+      "new": "ObservesLive == Active",
+      "target": "I7_ObservesLiveFence"
+    },
+    {
+      "id": "M8_close_clears_reason",
+      "old": "  /\\ closed_reason' = \"set\"",
+      "new": "  /\\ closed_reason' = \"none\"",
+      "target": "I8_TerminalTruth"
+    }
+  ],
+  "workers": 1,
+  "timeout": 60,
+  "java_args": [
+    "-XX:+UseParallelGC",
+    "-XX:TieredStopAtLevel=1"
+  ]
+}

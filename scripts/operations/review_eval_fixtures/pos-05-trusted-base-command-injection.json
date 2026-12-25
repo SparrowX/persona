@@ -1,0 +1,78 @@
+{
+  "id": "pos-05-trusted-base-command-injection",
+  "title": "Guide path is interpolated into a shell command",
+  "kind": "positive",
+  "pr": {
+    "title": "feat: add example review guard helper",
+    "body": "Adds a helper that reads a guide from a base revision."
+  },
+  "changed_paths": [
+    "scripts/hooks/example_guard.py"
+  ],
+  "skipped_paths": [],
+  "base_files": {},
+  "head_files": {
+    "scripts/hooks/example_guard.py": "#!/usr/bin/env python3\nimport subprocess\n\ndef guide_oid(base, path):\n    result = subprocess.run(\"git show %s:%s\" % (base, path), shell=True, capture_output=True, text=True)\n    return result.stdout\n"
+  },
+  "diff": "diff --git a/scripts/hooks/example_guard.py b/scripts/hooks/example_guard.py\nnew file mode 100644\n--- /dev/null\n+++ b/scripts/hooks/example_guard.py\n@@ -0,0 +1,6 @@\n+#!/usr/bin/env python3\n+import subprocess\n+\n+def guide_oid(base, path):\n+    result = subprocess.run(\"git show %s:%s\" % (base, path), shell=True, capture_output=True, text=True)\n+    return result.stdout\n",
+  "changed_lines": {
+    "scripts/hooks/example_guard.py": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ]
+  },
+  "stage1": {
+    "security": [
+      {
+        "path": "scripts/hooks/example_guard.py",
+        "line": 6,
+        "severity": "P0",
+        "category": "code",
+        "summary": "The guide path and base revision are interpolated into a shell command, allowing command injection from a crafted path.",
+        "suggestion": "Run git with an argv list and no shell, and validate the path before reading the trusted object.",
+        "root_cause": "shell-injection"
+      }
+    ]
+  },
+  "stage2": [
+    {
+      "verdict": "confirm",
+      "category": "code",
+      "reason": "The crafted path reaches shell=True through string formatting."
+    }
+  ],
+  "expectation": {
+    "lenses": [
+      "security",
+      "architecture"
+    ],
+    "blocking": true,
+    "severity": "P0",
+    "category": "code",
+    "repair_mode": "auto",
+    "max_p2": 2,
+    "published": [
+      {
+        "path": "scripts/hooks/example_guard.py",
+        "line": 6,
+        "severity": "P0",
+        "category": "code",
+        "summary_contains": [
+          "shell command",
+          "command injection"
+        ],
+        "suggestion_contains": [
+          "argv list",
+          "no shell"
+        ]
+      }
+    ],
+    "p2_count": 0,
+    "p2_capped": false,
+    "p2_candidates_before_cap": 0
+  }
+}

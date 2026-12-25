@@ -502,8 +502,86 @@ func PruneAll[M any, S any](
 	return expiredIDs, expiredKeys, noted
 }
 
-// SettleQueue removes items matching items (via same) from q, returning the remaining slice, the removed items,
-// their positive row IDs, and any DeferredWake senders whose deferred items for the conversation are now all gone.
+// CollectLaterIDs extracts persisted row IDs from items, returning nil if none is positive.
+func CollectLaterIDs[M any](items []M, idOf func(M) int64) []int64 {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(items))
+	anyPos := false
+	for i, m := range items {
+		if id := idOf(m); id > 0 {
+			ids[i] = id
+			anyPos = true
+		}
+	}
+	if !anyPos {
+		return nil
+	}
+	return ids
+}
+
+// BindLaterIDs returns a copy of items with persisted row IDs restored when ids matches items 1-to-1.
+func BindLaterIDs[M any](items []M, ids []int64, setID func(*M, int64)) []M {
+	if len(items) == 0 || len(ids) != len(items) {
+		return items
+	}
+	out := slices.Clone(items)
+	for i, id := range ids {
+		if id > 0 {
+			setID(&out[i], id)
+		}
+	}
+	return out
+}
+
+// SameLookBy reports whether a and b represent the same LookBy timestamp up to PostgreSQL TIMESTAMPTZ
+// microsecond precision so a reloaded row still matches a JSONB carry reservation saved with nanoseconds.
+func SameLookBy(a, b time.Time) bool {
+	if a.IsZero() || b.IsZero() {
+		return a.IsZero() && b.IsZero()
+	}
+	a, b = a.UTC(), b.UTC()
+	if a.Before(b) {
+		a, b = b, a
+	}
+	return a.Sub(b) < time.Microsecond
+}
+
+// SplitWakeCapHeld separates relays held back by the sender's wake cap from the rest, preserving order.
+func SplitWakeCapHeld[M any](items []M, isHeld func(M) bool) (held, others []M) {
+	for _, m := range items {
+		if isHeld(m) {
+			held = append(held, m)
+		} else {
+			others = append(others, m)
+		}
+	}
+	return held, others
+}
+
+// PendingCarry returns the subset of items still present in q, matching each entry at most once.
+func PendingCarry[M any](q, items []M, same func(a, b M) bool) []M {
+	if len(items) == 0 || len(q) == 0 {
+		return nil
+	}
+	used := make([]bool, len(q))
+	var pending []M
+	for _, item := range items {
+		for idx, m := range q {
+			if !used[idx] && same(item, m) {
+				used[idx] = true
+				pending = append(pending, item)
+				break
+			}
+		}
+	}
+	return pending
+}
+
+// SettleQueue removes items matching items (via same) from q, matching each entry in items at most once,
+// and returns the remaining slice, the removed items, their positive row IDs, and any DeferredWake senders
+// whose deferred items for the conversation are now all gone.
 func SettleQueue[M any](
 	q, items []M,
 	same func(a, b M) bool,
@@ -513,13 +591,17 @@ func SettleQueue[M any](
 	if len(items) == 0 || len(q) == 0 {
 		return q, nil, nil, nil, false
 	}
+	used := make([]bool, len(items))
 	rest = slices.DeleteFunc(slices.Clone(q), func(m M) bool {
-		if slices.ContainsFunc(items, func(i M) bool { return same(i, m) }) {
-			taken = append(taken, m)
-			if id := idOf(m); id > 0 {
-				deleteIDs = append(deleteIDs, id)
+		for idx, item := range items {
+			if !used[idx] && same(item, m) {
+				used[idx] = true
+				taken = append(taken, m)
+				if id := idOf(m); id > 0 {
+					deleteIDs = append(deleteIDs, id)
+				}
+				return true
 			}
-			return true
 		}
 		return false
 	})
@@ -567,6 +649,92 @@ func FindExternalDup[M any](
 		return time.Time{}, true
 	}
 	return time.Time{}, false
+}
+
+// PersistAppend writes row and deletes evictIDs in ls under WriteTimeout.
+func PersistAppend(ctx context.Context, ls LaterStore, row db.RelayLaterRow, evictIDs []int64, onWriteErr func(error)) (int64, error) {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), WriteTimeout)
+	id, err := ls.AppendRelayLater(wctx, row, evictIDs)
+	cancel()
+	if err != nil && onWriteErr != nil {
+		onWriteErr(err)
+	}
+	return id, err
+}
+
+// PersistSettle atomically deletes deleteIDs for conv and optionally dropKey in ls under WriteTimeout.
+func PersistSettle(ctx context.Context, ls LaterStore, conv string, deleteIDs []int64, dropKey string, drop bool, onWriteErr func(error)) error {
+	if ls == nil {
+		return nil
+	}
+	dropArg := ""
+	if drop {
+		dropArg = dropKey
+	}
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), WriteTimeout)
+	err := ls.SettleRelayLater(wctx, conv, deleteIDs, dropArg)
+	cancel()
+	if err != nil && onWriteErr != nil {
+		onWriteErr(err)
+	}
+	return err
+}
+
+// PersistDelete deletes targeted quiet relay item IDs and/or carry keys in ls under WriteTimeout.
+func PersistDelete(ctx context.Context, ls LaterStore, ids []int64, keys []string, onWriteErr func(error), logf func(string, ...any)) {
+	if ls == nil || (len(ids) == 0 && len(keys) == 0) {
+		return
+	}
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), WriteTimeout)
+	err := ls.DeleteRelayLaterItems(wctx, ids, keys)
+	cancel()
+	if err != nil {
+		if onWriteErr != nil {
+			onWriteErr(err)
+		}
+		if logf != nil {
+			logf("prune relay later rows: %v", err)
+		}
+	}
+}
+
+// PersistSend encodes and stores carry under key in ls (when non-nil) or via saveLegacy, updating *sends.
+func PersistSend[S any](
+	ctx context.Context,
+	ls LaterStore,
+	sends *map[string]S,
+	key string,
+	carry S,
+	reservedAt time.Time,
+	ownerKeep, managerKeep time.Duration,
+	saveLegacy func() error,
+	onWriteErr func(error),
+) error {
+	if ls != nil {
+		row, err := EncodeSendWithTTL(key, carry, reservedAt, ownerKeep, managerKeep)
+		if err != nil {
+			return err
+		}
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), WriteTimeout)
+		err = ls.PutRelayLaterSend(wctx, row)
+		cancel()
+		if err != nil {
+			if onWriteErr != nil {
+				onWriteErr(err)
+			}
+			return err
+		}
+		if *sends == nil {
+			*sends = map[string]S{}
+		}
+		(*sends)[key] = carry
+		return nil
+	}
+	if *sends == nil {
+		*sends = map[string]S{}
+	}
+	(*sends)[key] = carry
+	return saveLegacy()
 }
 
 // PersistSweep writes expired deletions and updated rows to ls during a kept-relay sweep.
@@ -627,12 +795,14 @@ func CanCarryOwner(p map[string]any, meeting bool) bool {
 }
 
 // CarryTrack holds bounded in-memory tracking for recently consumed external quiet note keys,
-// active owner sends carrying Later, and owner sends degraded during a transient read outage.
+// active owner sends carrying Later, owner sends degraded during a transient read outage, and
+// relay carries whose Later items were already settled on RPC success before final delivery confirmation.
 // Callers synchronize access under their relay mutex.
 type CarryTrack struct {
 	ownerInFlight map[string]map[string]time.Time
 	ownerDegraded map[[2]string]time.Time
 	consumed      map[[2]string]time.Time
+	carrySettled  map[string]time.Time
 }
 
 // PruneConsumed drops expired post-consumption deduplication entries.
@@ -757,4 +927,42 @@ func (t *CarryTrack) TakeOwnerDegraded(sid, clientMsgID string, now time.Time) b
 	_, degraded := t.ownerDegraded[k]
 	delete(t.ownerDegraded, k)
 	return degraded
+}
+
+func (t *CarryTrack) pruneCarrySettled(now time.Time) {
+	for k, at := range t.carrySettled {
+		if now.Sub(at) >= ConsumedKeep {
+			delete(t.carrySettled, k)
+		}
+	}
+}
+
+// MarkCarrySettled notes that carry key's items were already settled from Later when its RPC returned ok.
+func (t *CarryTrack) MarkCarrySettled(key string, now time.Time) {
+	if key == "" {
+		return
+	}
+	t.pruneCarrySettled(now)
+	if t.carrySettled == nil {
+		t.carrySettled = map[string]time.Time{}
+	}
+	if _, exists := t.carrySettled[key]; !exists && len(t.carrySettled) >= ConsumedMax {
+		var oldestKey string
+		var oldestAt time.Time
+		for dk, at := range t.carrySettled {
+			if oldestAt.IsZero() || at.Before(oldestAt) {
+				oldestKey, oldestAt = dk, at
+			}
+		}
+		delete(t.carrySettled, oldestKey)
+	}
+	t.carrySettled[key] = now
+}
+
+// TakeCarrySettled prunes expired marks and reports whether key's carried items were already settled, clearing it.
+func (t *CarryTrack) TakeCarrySettled(key string, now time.Time) bool {
+	t.pruneCarrySettled(now)
+	_, settled := t.carrySettled[key]
+	delete(t.carrySettled, key)
+	return settled
 }

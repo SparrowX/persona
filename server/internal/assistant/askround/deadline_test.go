@@ -49,6 +49,19 @@ func TestReadDeadlineArguments(t *testing.T) {
 	}
 }
 
+// A card whose recommended option grants execution is never answered by default, as an earlier server saved it too.
+func TestDeadlineOfAGrantOnlyReminds(t *testing.T) {
+	card := func(recommend string) proto.Interaction {
+		return proto.Interaction{ToolName: "ask_user", ToolInput: json.RawMessage(`{"deadline":"2026-11-10T09:30:00Z","reversible":true,` +
+			`"questions":[{"question":"Q","recommend":"` + recommend + `","options":[{"label":"Let it run","grants_execute":true},{"label":"Keep reading"}]}]}`)}
+	}
+	for recommend, reversible := range map[string]bool{"Let it run": false, "Keep reading": true} {
+		if d, ok := askround.DeadlineOf(card(recommend)); !ok || d.At.IsZero() || d.Reversible != reversible {
+			t.Errorf("recommend %q: deadline %+v %v, want reversible %v", recommend, d, ok, reversible)
+		}
+	}
+}
+
 func TestMarkRecommended(t *testing.T) {
 	qs := []proto.Question{{Question: "Q", Options: []proto.QuestionOption{{Label: "A"}, {Label: "B", Description: "slower"}}}}
 	at := time.Date(2026, 11, 10, 9, 30, 0, 0, time.UTC)
@@ -107,5 +120,30 @@ func TestExpiredQuestionDeadline(t *testing.T) {
 				t.Fatalf("got %s/%q, want %s/%q", gotAt, gotDefault, d, tc.wantDefault)
 			}
 		})
+	}
+}
+
+func TestDecisionDeadline(t *testing.T) {
+	at := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	before, after := at.Add(-time.Hour), at.Add(time.Hour)
+	for _, tc := range []struct {
+		name                      string
+		deadline, due             time.Time
+		takes, ownerOnly, blocked bool
+		want                      time.Time
+		wantDefault               string
+	}{
+		{name: "none"},
+		{name: "none, owner only", ownerOnly: true, wantDefault: askround.DefaultNever},
+		{name: "taken at the deadline", deadline: at, takes: true, ownerOnly: true, want: at, wantDefault: askround.DefaultTaken},
+		{name: "cannot be taken", deadline: at, want: at, wantDefault: askround.DefaultNever},
+		{name: "default failed at the deadline", deadline: at, due: at, takes: true, want: at, wantDefault: askround.DefaultNever},
+		{name: "reminded after it", deadline: at, due: after, want: at, wantDefault: askround.DefaultNever},
+		{name: "handled before it", deadline: at, due: before, takes: true, wantDefault: askround.DefaultNever},
+		{name: "answer blocked", deadline: at, takes: true, blocked: true, wantDefault: askround.DefaultNever},
+	} {
+		if got, def := askround.DecisionDeadline(tc.deadline, tc.due, tc.takes, tc.ownerOnly, tc.blocked); !got.Equal(tc.want) || def != tc.wantDefault {
+			t.Errorf("%s: %v %q, want %v %q", tc.name, got, def, tc.want, tc.wantDefault)
+		}
 	}
 }

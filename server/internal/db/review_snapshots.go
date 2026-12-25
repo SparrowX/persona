@@ -13,6 +13,8 @@ var (
 	ErrReviewNotFound        = errors.New("review snapshot not found")
 	ErrReviewCommentNotFound = errors.New("review comment not found")
 	ErrReviewCommentParent   = errors.New("review comment parent not found")
+	// ErrReviewCommentExists comes with the stored comment: one with this ID was saved before.
+	ErrReviewCommentExists = errors.New("review comment already exists")
 )
 
 type ReviewSnapshot struct {
@@ -611,6 +613,8 @@ func (d *DB) reviewComments(ctx context.Context, snapshotID, viewerReviewerID st
 	return out, rows.Err()
 }
 
+// CreateReviewComment saves a comment once: when its ID is already stored in the snapshot for the same reviewer, nothing
+// is written and the stored comment comes back with ErrReviewCommentExists.
 func (d *DB) CreateReviewComment(ctx context.Context, c ReviewComment) (ReviewComment, error) {
 	authorRole := c.AuthorRole
 	if authorRole == "" {
@@ -652,6 +656,7 @@ func (d *DB) CreateReviewComment(ctx context.Context, c ReviewComment) (ReviewCo
 				body, ip_hash, digested_at
 			)
 			VALUES ($1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,NULLIF($21,''),$22,$23,$24)
+			ON CONFLICT (id) DO NOTHING
 			RETURNING `+reviewCommentColumns,
 			c.ID, c.SnapshotID, c.ReviewerID, c.ParentID, c.SectionKey, c.SectionLabel,
 			c.AuthorName, authorRole, visibility,
@@ -659,6 +664,18 @@ func (d *DB) CreateReviewComment(ctx context.Context, c ReviewComment) (ReviewCo
 			resStatus, c.ResolutionNote, c.ResolvedBy, c.ResolvedAt, c.ResolvedInSnapshotID,
 			c.Body, c.IPHash, digestedAt,
 		).Scan(scanReviewCommentFields(&created)...)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if err := tx.QueryRow(ctx, `
+				SELECT `+reviewCommentColumns+`
+				FROM review_comments
+				WHERE id = $1 AND snapshot_id = $2 AND reviewer_id IS NOT DISTINCT FROM NULLIF($3,'')`,
+				c.ID, c.SnapshotID, c.ReviewerID,
+			).Scan(scanReviewCommentFields(&created)...); err != nil {
+				return err
+			}
+			created.IsMine = c.ReviewerID != ""
+			return ErrReviewCommentExists
+		}
 		if err != nil {
 			return err
 		}

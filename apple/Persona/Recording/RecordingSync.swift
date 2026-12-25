@@ -260,6 +260,9 @@ final class RecordingSync {
     /// Whether the hub's recording module is on (`RecordingModule.allowance`, #15214). Off, nothing is uploaded or
     /// reconciled (those routes are gone with the module); deletes still go, through the knowledge base's own route.
     @ObservationIgnored private let recording: () -> RecordingAllowance
+    /// Whether an explicit background catch-up pass may refresh hub settings (`GET /api/v1/recordings`) before a live
+    /// `hello` arrives (`RecordingModule.backlog.offersCatchUp`). Never permits meeting uploads or setting changes.
+    @ObservationIgnored private let catchUpReconcile: () -> Bool
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let now: () -> Date
     /// All-day recordings go their own way (`RecordingDaySync`): this hands them over.
@@ -279,6 +282,9 @@ final class RecordingSync {
     /// Set when a forced reconcile is requested (e.g. remote settings change or background catch-up), ensuring even a
     /// request arriving mid-reconcile triggers a fresh `GET /api/v1/recordings` pass.
     @ObservationIgnored private var reconcileRequested = false
+    /// Set when `reconcileNow(allowRemembered: true)` is called from background catch-up so `pass()` may refresh
+    /// `GET /api/v1/recordings` settings under a remembered grant while still withholding meeting uploads.
+    @ObservationIgnored private var catchUpReconcileRequested = false
     @ObservationIgnored private var started = false
 
     init(library: RecordingLibrary = .shared, api: @escaping () -> APIClient? = { AppModel.shared.api },
@@ -286,9 +292,11 @@ final class RecordingSync {
          audioDaysChanged: @escaping (Int) -> Void = { RecordingDayPhoneCapabilities.shared.audioDaysChanged($0) },
          dayAudioStagingChanged: @escaping (Bool, Bool?) -> Void = { RecordingDayAudioSync.shared.stagingChanged(enabled: $0, remoteUploadEnabled: $1) },
          hubFeatures: @escaping () -> Set<String> = { AppModel.shared.hubFeatures },
-         recording: @escaping () -> RecordingAllowance = { RecordingModule.allowance }) {
+         recording: @escaping () -> RecordingAllowance = { RecordingModule.allowance },
+         catchUpReconcile: @escaping () -> Bool = { RecordingModule.backlog.offersCatchUp }) {
         self.library = library; self.api = api; self.now = now; self.daySync = daySync; self.hubFeatures = hubFeatures
         self.recording = recording
+        self.catchUpReconcile = catchUpReconcile
         self.audioDaysChanged = audioDaysChanged
         self.dayAudioStagingChanged = dayAudioStagingChanged
         file = library.root.appendingPathComponent("sync.json")
@@ -454,8 +462,10 @@ final class RecordingSync {
 
     /// Forces a fresh `GET /api/v1/recordings` reconcile pass serialized through `worker` (used by `RecordingDayCatchUp`
     /// to pick up remote hub staging/upload toggle changes while charging in the background without overlapping an
-    /// active foreground pass).
-    func reconcileNow() async {
+    /// active foreground pass). When `allowRemembered` is true, a cold background launch with a remembered grant
+    /// (`RecordingModule.backlog.offersCatchUp`) refreshes settings without enabling meeting uploads.
+    func reconcileNow(allowRemembered: Bool = false) async {
+        if allowRemembered { catchUpReconcileRequested = true }
         kick(reconcile: true, now: true, forceReconcile: true)
         await worker?.value
     }
@@ -494,13 +504,24 @@ final class RecordingSync {
         }
         // The hub's recording module is off (#15214): its routes (the list, uploads) answer 404, so nothing is asked of
         // them and no "sync isn't supported" problem is shown. What the user deletes still leaves the knowledge base.
+        // Exception: explicit background catch-up (`reconcileNow(allowRemembered: true)`) under a remembered grant may
+        // refresh `GET /api/v1/recordings` settings before a live `hello`, still without uploading meetings.
         guard recording().offersWrites else {
+            if catchUpReconcileRequested {
+                catchUpReconcileRequested = false
+                reconcileRequested = false
+                if catchUpReconcile() {
+                    guard await reconcile(api) else { return }
+                    if !reconcileRequested { lastReconcile = now() }
+                }
+            }
             for id in store.deletes.sorted(by: { $0.uuidString < $1.uuidString }) {
                 guard await sendDelete(id, api) else { return }
             }
             lastProblem = nil
             return
         }
+        catchUpReconcileRequested = false
         if lastReconcile == nil || reconcileRequested {
             reconcileRequested = false
             guard await reconcile(api) else { return }

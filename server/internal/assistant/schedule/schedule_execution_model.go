@@ -30,8 +30,10 @@ func (c *Component) TaskModelOn(ctx context.Context, machine string, b assistant
 		return b, nil
 	}
 	name := strings.TrimPrefix(b.Provider, "launcher.")
-	if managed, ok := c.host.Models().ManagedNamed(ctx, name); ok && c.host.Models().UsableOn(ctx, managed, machine) {
-		return b, nil // a managed provider retains its identity across computers in its scope
+	if managed, ok := c.host.Models().ManagedOn(ctx, machine, name); ok && (managed.Local || c.host.Models().UsableOn(ctx, managed, machine)) {
+		// A managed provider retains its identity across computers in its scope. A local launcher registered there does
+		// even when the computer's Persona is too old: the start says to update it, and no other launcher runs.
+		return b, nil
 	}
 	local := assistantwire.ModelBinding{Provider: b.Provider}
 	r := c.host.Models().MainChatFitState(ctx, machine, name, false)

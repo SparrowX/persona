@@ -12,65 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestQuietHoursWindow(t *testing.T) {
-	tokyo, err := time.LoadLocation("Asia/Tokyo")
-	if err != nil {
-		t.Skip("no tzdata:", err)
-	}
-	at := func(hh, mm int) time.Time { return time.Date(2026, 11, 6, hh, mm, 0, 0, time.UTC) }
-	for _, tc := range []struct {
-		name string
-		q    QuietHours
-		t    time.Time
-		loc  *time.Location
-		want bool
-	}{
-		{"off", QuietHours{Start: "00:00", End: "23:59"}, at(12, 0), time.UTC, false},
-		{"same day inside", QuietHours{Enabled: true, Start: "13:00", End: "15:00"}, at(14, 0), time.UTC, true},
-		{"same day end is outside", QuietHours{Enabled: true, Start: "13:00", End: "15:00"}, at(15, 0), time.UTC, false},
-		{"start is inside", QuietHours{Enabled: true, Start: "13:00", End: "15:00"}, at(13, 0), time.UTC, true},
-		{"across midnight, late", QuietHours{Enabled: true, Start: "23:00", End: "07:00"}, at(23, 30), time.UTC, true},
-		{"across midnight, early", QuietHours{Enabled: true, Start: "23:00", End: "07:00"}, at(6, 59), time.UTC, true},
-		{"across midnight, day", QuietHours{Enabled: true, Start: "23:00", End: "07:00"}, at(12, 0), time.UTC, false},
-		{"start equals end is no window", QuietHours{Enabled: true, Start: "07:00", End: "07:00"}, at(7, 0), time.UTC, false},
-		// 15:00 UTC is 00:00 in Tokyo.
-		{"the fallback zone", QuietHours{Enabled: true, Start: "23:00", End: "07:00"}, at(15, 0), tokyo, true},
-		{"its own zone over the fallback", QuietHours{Enabled: true, Start: "23:00", End: "07:00", TZ: "UTC"}, at(15, 0), tokyo, false},
-		// No zone at all reads UTC, whatever the machine's zone is (#5878).
-		{"no zone at all, inside in UTC", QuietHours{Enabled: true, Start: "13:00", End: "15:00"}, at(14, 0), nil, true},
-		{"no zone at all, outside in UTC", QuietHours{Enabled: true, Start: "13:00", End: "15:00"}, at(16, 0), nil, false},
-		{"bad times", QuietHours{Enabled: true, Start: "25:00", End: "07:00"}, at(1, 0), time.UTC, false},
-	} {
-		if got := tc.q.activeAt(tc.t, tc.loc); got != tc.want {
-			t.Errorf("%s: activeAt = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
-func TestQuietHoursValidate(t *testing.T) {
-	for _, q := range []QuietHours{
-		{},
-		{Start: "23:00", End: "07:00"},
-		{Enabled: true, Start: "00:00", End: "23:59", TZ: "UTC"},
-	} {
-		if err := q.validate(); err != nil {
-			t.Errorf("%+v: %v", q, err)
-		}
-	}
-	for _, q := range []QuietHours{
-		{Start: "", End: "07:00"},
-		{Enabled: true},
-		{Start: "7:00", End: "08:00"},
-		{Start: "24:00", End: "08:00"},
-		{Start: "23:60", End: "08:00"},
-		{Start: "23:00", End: "08:00", TZ: "Not/AZone"},
-	} {
-		if q.validate() == nil {
-			t.Errorf("%+v passed", q)
-		}
-	}
-}
-
 // The prefs API carries quiet hours: off before any are set, a bad window refused, a good one stored.
 func TestQuietHoursPrefsAPI(t *testing.T) {
 	h := newTestHub(t)
@@ -97,9 +38,9 @@ func TestQuietHoursPrefsAPI(t *testing.T) {
 // A window stored before it was checked comes back off.
 func TestQuietHoursStoredBadWindowIsOff(t *testing.T) {
 	p := devicePrefs(json.RawMessage(`{"quiet":{"enabled":true,"start":"late","end":"07:00"}}`))
-	if p.Quiet != (QuietHours{}) {
-		t.Fatalf("quiet = %+v", p.Quiet)
-	}
+	requireThat(t, p.Quiet == (QuietHours{}), "quiet = %+v", p.Quiet)
+	off := QuietHours{Start: "00:00", End: "23:59"}
+	requireThat(t, !off.activeAt(time.Now(), time.UTC) && off.validate() == nil && (QuietHours{}).validate() == nil && (QuietHours{Enabled: true}).validate() != nil, "a window that is off, unset or without times")
 }
 
 // Inside the phone's window: no "Agent finished", "Needs you" without sound, an assistant's reminder as usual.

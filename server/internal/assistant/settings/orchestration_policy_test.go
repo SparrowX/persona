@@ -167,7 +167,7 @@ func TestValidateOrchestrationPolicyHTTP(t *testing.T) {
 	}
 }
 
-func TestValidateOrchestrationPolicyToolWriteBlocksAutonomous(t *testing.T) {
+func TestValidateOrchestrationPolicyToolWrite(t *testing.T) {
 	for _, policy := range []string{OrchestrationGuided, "model_led", "MODEL_LED", " model_led "} {
 		got, err := ValidateOrchestrationPolicyToolWrite(json.RawMessage(`"` + policy + `"`))
 		if err != nil || got != OrchestrationGuided {
@@ -175,17 +175,18 @@ func TestValidateOrchestrationPolicyToolWriteBlocksAutonomous(t *testing.T) {
 		}
 	}
 
-	if got, err := ValidateOrchestrationPolicyToolWrite(json.RawMessage(`"autonomous"`)); err == nil || got != "" {
-		t.Fatalf("tool write autonomous must be refused: got=%q err=%v", got, err)
-	} else {
-		for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-			if msg := i18n.Localize(err, lang); strings.TrimSpace(msg) == "" {
-				t.Fatalf("empty localized autonomous_owner_settings_only for lang=%s", lang)
-			}
+	if got, err := ValidateOrchestrationPolicyToolWrite(json.RawMessage(`"autonomous"`)); err != nil || got != OrchestrationAutonomous {
+		t.Fatalf("tool write autonomous must be accepted for owner confirmation card: got=%q err=%v", got, err)
+	}
+
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		card := OrchestrationPolicyCardText(lang, OrchestrationGuided, OrchestrationAutonomous)
+		if !strings.Contains(card, OrchestrationGuided+" -> "+OrchestrationAutonomous) {
+			t.Fatalf("card text missing transition for lang=%s: %q", lang, card)
 		}
 	}
 
-	for _, bad := range []string{`""`, `null`, `true`, `123`, `"invalid"`} {
+	for _, bad := range []string{`""`, `null`, `true`, `123`, `"invalid"`, `"AUTONOMOUS"`, `" autonomous"`} {
 		if got, err := ValidateOrchestrationPolicyToolWrite(json.RawMessage(bad)); err == nil || got != "" {
 			t.Fatalf("tool write invalid %s: got=%q err=%v", bad, got, err)
 		}

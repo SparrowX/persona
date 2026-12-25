@@ -430,5 +430,5 @@ function Grid({ sheet }: { sheet: Sheet }) {
 }
 
 function fmt(n: number) {
-  return Math.abs(n) >= 1e15 || (Math.abs(n) < 1e-4 && n !== 0) ? n.toExponential(4) : n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+  return Math.abs(n) >= 1e15 || (Math.abs(n) < 1e-4 && n !== 0) ? n.toExponential(4) : formatNumber(n, { maximumFractionDigits: 4 });
 }

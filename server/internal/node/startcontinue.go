@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -60,7 +61,7 @@ func (n *Node) startContinue(ctx context.Context, id, choice string) (*proto.Ses
 		return nil, err
 	}
 	if typed {
-		n.logf("start %s: answered its tab's question %q with %s", id, line, c.Label)
+		n.logf("start %s: answered its tab's question %q with %s", id, line, c.Label())
 	} else {
 		n.logf("start %s: its tab's question %q is gone; starting again there without typing", id, line)
 	}
@@ -102,7 +103,7 @@ func (n *Node) startAnswer(ctx context.Context, pane, line, choice string) (type
 		return false, nil
 	}
 	n.markKeptTyped(pane)
-	n.logf("kept tab %s: answered its question %q with %s", pane, line, c.Label)
+	n.logf("kept tab %s: answered its question %q with %s", pane, line, c.Label())
 	return true, nil
 }
 
@@ -133,13 +134,12 @@ func withoutAnswers(err error) error {
 	return &rpc.Error{Code: re.Code, Message: re.Message, Data: b}
 }
 
-// offeredAnswer is the answer choice names among those line, a startup question, is offered (questionChoices), and
-// the question's ask: errChoiceNotOffered for any other, and for anything but Ctrl-C to a password prompt.
-func offeredAnswer(line, choice string) (shellAsk, shellChoice, error) {
-	ask := questionChoices(line)
-	c, ok := ask.choice(choice)
-	if !ok || ask.Secret && c.ID != choiceCancel.ID { // a password prompt never gets anything typed from the app
-		return ask, shellChoice{}, errChoiceNotOffered
+// offeredAnswer is the answer choice names among those line, a startup question, is offered (termhost.QuestionChoices),
+// and the question's ask: errChoiceNotOffered for any other, and for anything but Ctrl-C to a password prompt.
+func offeredAnswer(line, choice string) (termhost.ShellAsk, termhost.ShellChoice, error) {
+	ask, c, ok := termhost.OfferedAnswer(line, choice)
+	if !ok {
+		return ask, termhost.ShellChoice{}, errChoiceNotOffered
 	}
 	return ask, c, nil
 }
@@ -148,7 +148,7 @@ func offeredAnswer(line, choice string) (shellAsk, shellChoice, error) {
 // still a failed start's kept tab (errStartTabGone). One whose last line is not line any more (answered at the
 // computer, gone by itself, or another question since) gets nothing (false): an answer now could run as a command at
 // the prompt, or answer another question. The caller holds the pane's typing lock.
-func (n *Node) typeAnswer(ctx context.Context, pane, line string, ask shellAsk, c shellChoice) (bool, error) {
+func (n *Node) typeAnswer(ctx context.Context, pane, line string, ask termhost.ShellAsk, c termhost.ShellChoice) (bool, error) {
 	if pane == "" {
 		return false, errStartTabGone
 	}
@@ -159,29 +159,30 @@ func (n *Node) typeAnswer(ctx context.Context, pane, line string, ask shellAsk, 
 	if err != nil {
 		return false, err
 	}
-	if shellQuestion(shown) != line {
+	if termhost.ShellQuestion(shown) != line {
 		return false, nil
 	}
 	ctx = withStartTyping(ctx, pane) // the shell, not an agent, is what reads the answer (Orca: typeGate)
-	if err := n.sendKeys(ctx, pane, c.Keys...); err != nil {
+	if err := n.sendKeys(ctx, pane, c.Keys()...); err != nil {
 		return false, err
 	}
-	if !ask.SingleKey {
-		n.enterAfterEcho(ctx, pane, line, c, ask.LineMode)
+	if !ask.SingleKey() {
+		n.enterAfterEcho(ctx, pane, line, c, ask.LineMode())
 	}
 	return true, nil
 }
 
 // enterAfterEcho presses Enter after c, a one-key answer, when the question reads a whole line: its line then shows
-// the key after the question and waits. A question known to read one key (shellAsk.SingleKey: compinit's read -q,
-// which echoes it) is not asked here: it has moved on, and an Enter would go to whatever reads next. One that read the
-// key alone without echoing it has moved on too (oh-my-zsh's read -k), and gets nothing more. A line-reading question
-// (lineMode) whose screen did not change within echoWait gets Enter too.
-func (n *Node) enterAfterEcho(ctx context.Context, pane, line string, c shellChoice, lineMode bool) {
-	if len(c.Keys) != 1 || len([]rune(c.Keys[0])) != 1 {
+// the key after the question and waits. A question known to read one key (termhost.ShellAsk.SingleKey: compinit's
+// read -q, which echoes it) is not asked here: it has moved on, and an Enter would go to whatever reads next. One that
+// read the key alone without echoing it has moved on too (oh-my-zsh's read -k), and gets nothing more. A line-reading
+// question (lineMode) whose screen did not change within echoWait gets Enter too.
+func (n *Node) enterAfterEcho(ctx context.Context, pane, line string, c termhost.ShellChoice, lineMode bool) {
+	keys := c.Keys()
+	if len(keys) != 1 || len([]rune(keys[0])) != 1 {
 		return // a named key, or an answer that ends with its own Enter
 	}
-	key := c.Keys[0]
+	key := keys[0]
 	deadline := time.Now().Add(echoWait)
 	for {
 		shown, err := n.readPane(ctx, pane, "visible", 60)

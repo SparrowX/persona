@@ -48,19 +48,22 @@ const agyConversationEnv = "ANTIGRAVITY_CONVERSATION_ID"
 var personaSessionEnvNames = claude.PersonaSessionEnvNames()
 
 // runtimeEnvSessionID prefers the canonical PERSONA_SESSION_ID over its compatibility alias.
-var runtimeEnvSessionID = func(env map[string]string) string { return claude.RuntimeEnvSessionID(env, personaSessionEnvNames) }
+func runtimeEnvSessionID(env map[string]string) string {
+	return claude.RuntimeEnvSessionID(env, personaSessionEnvNames)
+}
 
 // observedClaudeEnvKeys is the allowed-key set the pane scan extracts; the table is built in the sink.
 var observedClaudeEnvKeys = claude.ObservedClaudeEnvKeys(paneEnvKeys, personaSessionEnvNames)
 
-// agentEnvMarkers is the ordered marker table the introduction detector walks; the comparison core is in the sink.
-var agentEnvMarkers = claude.DefaultAgentEnvMarkers
-
-var agentIntroducedByEnv = func(env map[string]string, agent, ownID string) bool {
-	return claude.AgentIntroducedByEnv(env, agent, ownID, agentEnvMarkers)
+func agentIntroducedByEnv(env map[string]string, agent, ownID string) bool {
+	return claude.AgentIntroducedByEnv(env, agent, ownID, claude.DefaultAgentEnvMarkers)
 }
 
 // pickedEnv scans NUL- or whitespace-separated NAME=VALUE listings in one zero-regex pass.
-var pickedEnv = func(listing string) map[string]string { return claude.PickedEnv(listing, observedClaudeEnvKeys) }
+func pickedEnv(listing string) map[string]string {
+	return claude.PickedEnv(listing, observedClaudeEnvKeys)
+}
 
-var attachImages = claude.AttachImages
+func attachImages(text string, paths []string) string {
+	return claude.AttachImages(text, paths)
+}

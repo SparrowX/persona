@@ -99,6 +99,9 @@ func Parse(args json.RawMessage, now time.Time) (Call, DeadlineArgs, Deadline, *
 		(a.OwnerAction != "" || a.WhyOwner == ownerwait.WhyIrreversible) {
 		r.AddText("personal actions, spending and irreversible decisions cannot take a default")
 	}
+	if !deadline.At.IsZero() && deadline.Reversible && askround.RecommendsGrant(da) {
+		r.AddText("a recommended option with grants_execute is never taken by default: reversible must be false (the owner is only reminded at the deadline)")
+	}
 
 	// Answers come back keyed by question text: two questions with the same text would lose one answer.
 	asked := make([]proto.Question, len(a.Questions))

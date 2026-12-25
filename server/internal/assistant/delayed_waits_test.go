@@ -771,10 +771,8 @@ func TestReceiptRecheckRetriesReleaseFailure(t *testing.T) {
 		}
 		return nil
 	}
-	attempts, backoff, maximum := agentReachAttempts, agentReachBackoff, agentReachMax
-	agentReachAttempts, agentReachBackoff, agentReachMax = 1, time.Millisecond, 50*time.Millisecond
-	t.Cleanup(func() { agentReachAttempts, agentReachBackoff, agentReachMax = attempts, backoff, maximum })
 	second := newServiceOn(t, f, gate)
+	second.tasks.reachAttempts, second.tasks.reachBackoff, second.tasks.reachMax = 1, time.Millisecond, 50*time.Millisecond
 	second.schedule().SchedState().RecoveryWait = 10 * time.Millisecond // the failed release's retry: 1 s (pinned in the component) shortened
 	copyReceiptFixtureTasks(first, second)
 	f.mu.Lock()
@@ -962,13 +960,11 @@ func TestRestoredReceiptRecheckKeepsDeadline(t *testing.T) {
 
 func TestReceiptRecheckRetainsUnreachableAgent(t *testing.T) {
 	first, f, st, w := newReceiptWaitFixture(t, time.Now().Add(-time.Second))
-	attempts, backoff, maximum := agentReachAttempts, agentReachBackoff, agentReachMax
-	agentReachAttempts, agentReachBackoff, agentReachMax = 1, time.Millisecond, 50*time.Millisecond
-	t.Cleanup(func() { agentReachAttempts, agentReachBackoff, agentReachMax = attempts, backoff, maximum })
 	second := newServiceOn(t, f, st)
+	second.tasks.reachAttempts, second.tasks.reachBackoff, second.tasks.reachMax = 1, time.Millisecond, 50*time.Millisecond
 	copyReceiptFixtureTasks(first, second)
 	f.mu.Lock()
-	f.sessionsFail["box"] = agentReachAttempts
+	f.sessionsFail["box"] = second.tasks.reachAttempts
 	f.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

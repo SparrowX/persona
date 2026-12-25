@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -86,11 +87,11 @@ func TestPlanThenOfAndFlags(t *testing.T) {
 		}
 	}
 	// What the start adds is what puts bypass in the running session's cycle.
-	args := strings.Fields("claude --session-id x" + modeFlags("plan", "") + planThenFlags("plan", proto.ModeBypass))
-	if !argsCanBypass(args) {
+	args := strings.Fields("claude --session-id x" + modelpool.ModeFlags("plan", "") + planThenFlags("plan", proto.ModeBypass))
+	if !modelpool.ArgsCanBypass(args) {
 		t.Fatalf("a plan start that goes on in bypass cannot reach it: %v", args)
 	}
-	if argsCanBypass(strings.Fields("claude --session-id x" + modeFlags("plan", "") + planThenFlags("plan", "auto"))) {
+	if modelpool.ArgsCanBypass(strings.Fields("claude --session-id x" + modelpool.ModeFlags("plan", "") + planThenFlags("plan", "auto"))) {
 		t.Fatal("a plan start that goes on in auto was given bypass")
 	}
 }

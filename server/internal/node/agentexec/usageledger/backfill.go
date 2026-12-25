@@ -15,12 +15,12 @@ import (
 // Backfill timing and sizing constants.
 const (
 	BackfillRate  = 4 << 20
-	BackfillRead  = 256 << 10
-	BackfillChunk = 2000
+	backfillRead  = 256 << 10
+	backfillChunk = 2000
 	BackfillCall  = 30 * time.Second
 	BackfillSlice = 7 * 24 * time.Hour
-	BackfillPast  = 50
-	BackfillSmall = 256 << 10
+	backfillPast  = 50
+	backfillSmall = 256 << 10
 	BackfillHead  = 64 << 10
 )
 
@@ -97,11 +97,11 @@ type requestType struct {
 
 // Requests builds the week's chunked requests.
 func Requests(buckets []proto.UsageBucket, end time.Time, done bool) []Request {
-	return RequestsSized(buckets, end, done, BackfillChunk)
+	return requestsSized(buckets, end, done, backfillChunk)
 }
 
-// RequestsSized builds requests with an explicit chunk size.
-func RequestsSized(buckets []proto.UsageBucket, end time.Time, done bool, size int) []Request {
+// requestsSized builds requests with an explicit chunk size.
+func requestsSized(buckets []proto.UsageBucket, end time.Time, done bool, size int) []Request {
 	chunks := Chunks(buckets, size)
 	out := make([]Request, len(chunks))
 	for i, chunk := range chunks {
@@ -145,8 +145,8 @@ func Start(files []BackfillFile, firsts []time.Time, since time.Time) time.Time 
 	return first.Truncate(time.Hour)
 }
 
-// Overlaps reports whether the file can hold lines from [start,end).
-func (f BackfillFile) Overlaps(start, end time.Time) bool {
+// overlaps reports whether the file can hold lines from [start,end).
+func (f BackfillFile) overlaps(start, end time.Time) bool {
 	return f.Stat.ModTime().After(start) && (f.First.IsZero() || f.First.Before(end))
 }
 
@@ -199,8 +199,8 @@ type limitedReader struct {
 
 // Read implements io.Reader.
 func (r *LimitedReader) Read(p []byte) (int, error) {
-	if len(p) > BackfillRead {
-		p = p[:BackfillRead]
+	if len(p) > backfillRead {
+		p = p[:backfillRead]
 	}
 	if err := r.Ctx.Err(); err != nil {
 		return 0, err
@@ -214,30 +214,30 @@ func (r *LimitedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// ScanSlice reads one plaintext file's slice and counts it.
-func (m *Meter) ScanSlice(ctx context.Context, f Path, start, end time.Time, lim *Limiter) (read int64, err error) {
+// scanSlice reads one plaintext file's slice and counts it.
+func (m *Meter) scanSlice(ctx context.Context, f Path, start, end time.Time, lim *Limiter) (read int64, err error) {
 	if Host.Zst.IsZst(f.Path) {
-		return m.ScanZstSlice(ctx, &BackfillFile{Path: f}, start, end, end, lim)
+		return m.scanZstSlice(ctx, &BackfillFile{Path: f}, start, end, end, lim)
 	}
 	fh, err := openFile(f.Path)
 	if err != nil {
 		return 0, ctx.Err()
 	}
 	defer fh.Close()
-	off, probed := StartOffsetFrom(f.Path, f.Stat.Size(), start, BackfillSmall)
+	off, probed := startOffsetFrom(f.Path, f.Stat.Size(), start, backfillSmall)
 	if lim != nil {
 		if err := lim.Wait(ctx, int(probed)); err != nil {
 			return 0, err
 		}
 	}
-	uf := m.NewAttributedFile(f, off)
+	uf := m.newAttributedFile(f, off)
 	r := &LimitedReader{Ctx: ctx, R: io.NewSectionReader(fh, off, f.Stat.Size()-off), Lim: lim}
 	past := 0
-	read = off + EachLineAt(r, func(line []byte, _, _ int64) bool {
-		if ts := FirstTime(line); !ts.IsZero() {
+	read = off + eachLineAt(r, func(line []byte, _, _ int64) bool {
+		if ts := firstTime(line); !ts.IsZero() {
 			if ts.Before(end) {
 				past = 0
-			} else if past++; past >= BackfillPast {
+			} else if past++; past >= backfillPast {
 				return false
 			}
 		}
@@ -250,7 +250,7 @@ func (m *Meter) ScanSlice(ctx context.Context, f Path, start, end time.Time, lim
 }
 
 func (m *Meter) newBackfillZstFile(bf *BackfillFile) *File {
-	uf := m.NewFile(bf.Path, 0)
+	uf := m.newFile(bf.Path, 0)
 	if m.LegacyCodex != "" && bf.Source.Agent() == tokenuse.Codex && Host.CodexSource != nil {
 		uf.Session = Host.CodexSource(bf.Path.Path, m.LegacyCodex)
 	}
@@ -273,19 +273,8 @@ func (m *Meter) newBackfillZstFile(bf *BackfillFile) *File {
 	return uf
 }
 
-// recordDirForCwd is bound by the scan orchestrator via Meter.RecordCwdDir.
-func (m *Meter) recordDirForCwd(bf *BackfillFile) string {
-	if m.CwdDir != nil {
-		return m.CwdDir(bf)
-	}
-	return ""
-}
-
-// CwdDir resolves a compressed backfill file's recorded cwd to a bucket dir.
-type CwdDirFunc func(*BackfillFile) string
-
-// ScanZstSlice streams one compressed file's slice.
-func (m *Meter) ScanZstSlice(ctx context.Context, bf *BackfillFile, start, end, horizon time.Time, lim *Limiter) (int64, error) {
+// scanZstSlice streams one compressed file's slice.
+func (m *Meter) scanZstSlice(ctx context.Context, bf *BackfillFile, start, end, horizon time.Time, lim *Limiter) (int64, error) {
 	var uf *File
 	ensure := func() *File {
 		if uf == nil {
@@ -297,16 +286,16 @@ func (m *Meter) ScanZstSlice(ctx context.Context, bf *BackfillFile, start, end, 
 		ctx, bf.Path.Path, bf.Stat.Size(), m.opener(),
 		func(r io.Reader) io.Reader { return &LimitedReader{Ctx: ctx, R: r, Lim: lim} },
 		func(r io.Reader, fn func([]byte) bool) int64 {
-			return EachLineAt(r, func(line []byte, _, _ int64) bool { return fn(line) })
+			return eachLineAt(r, func(line []byte, _, _ int64) bool { return fn(line) })
 		},
 		func(line []byte) (tokenuse.Record, bool) { return ensure().Parser.Line(line) },
 		func(rec tokenuse.Record) { m.Add(ensure(), rec, start) },
-		start, end, horizon, BackfillPast,
+		start, end, horizon, backfillPast,
 	)
 }
 
-// SortBuckets orders buckets by minute/model/launcher.
-func SortBuckets(out []proto.UsageBucket) {
+// sortBuckets orders buckets by minute/model/launcher.
+func sortBuckets(out []proto.UsageBucket) {
 	slices.SortFunc(out, func(a, b proto.UsageBucket) int {
 		return cmp.Or(cmp.Compare(a.Minute, b.Minute), cmp.Compare(a.Model, b.Model), cmp.Compare(a.Launcher, b.Launcher))
 	})
@@ -323,7 +312,7 @@ func BackfillDirs(ctx context.Context, home string, buckets []proto.UsageBucket,
 		seen[b.Dir] = true
 		r, ok := resolved[b.Dir]
 		if !ok {
-			if got, found := ResolveDir(ctx, home, b.Dir); found {
+			if got, found := resolveDir(ctx, home, b.Dir); found {
 				r = &got
 			}
 			resolved[b.Dir] = r

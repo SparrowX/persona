@@ -104,6 +104,7 @@ class RecoveryValidation(unittest.TestCase):
         work = self.root / "prepare-legacy"
         work.mkdir()
         staged = webdev.prepare_backup(dict(self.request, backup_id=self.path.name, work=str(work), candidate=None))
+        self.assertEqual(staged["backup_policy_version"], 0)
         artifacts = Path(staged["artifacts"])
         self.assertEqual(sorted(p.name for p in artifacts.iterdir()), ["personad-linux-amd64.gz", "personad-linux-arm64.gz"])
         self.assertEqual(gzip.decompress((artifacts / "personad-linux-amd64.gz").read_bytes()), b"fixture installed program")

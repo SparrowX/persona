@@ -67,11 +67,11 @@ func runFakeCursorACPServer() {
 
 	if scenario == "unknown_subcommand" {
 		_, _ = fmt.Fprintln(os.Stderr, "error: unknown command 'acp'")
-		os.Exit(2)
+		exitNodeTest(2)
 	}
 	if scenario == "handshake_crash" {
 		_, _ = fmt.Fprintln(os.Stderr, "fatal: handshake crash")
-		os.Exit(1)
+		exitNodeTest(1)
 	}
 
 	// Capture startup argv/env/cwd into trace file.
@@ -786,14 +786,6 @@ func useFakeCursorACP(t *testing.T, cursorHome, scenario, uuid, traceFile string
 
 func setCursorHookBuildForTest(fn func(context.Context, string) (string, error)) func() {
 	return cursor.SetHookBuildForTest(fn)
-}
-
-func setCursorApprovalWaitForTest(d time.Duration) func() {
-	return cursor.SetApprovalWaitForTest(d)
-}
-
-func setCursorWatchEveryForTest(d time.Duration) func() {
-	return cursor.SetWatchEveryForTest(d)
 }
 
 type fakeACPState struct {

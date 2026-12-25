@@ -15,7 +15,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -189,7 +188,7 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	pacer := newHostPacer(ph)
 	a.vec.setPacer(pacer)
 	if hub != nil {
-		a.fleet = newFleet(rpcNodes{hub: hub}, &hubClient{base: a.hubURL, token: a.token, client: &http.Client{Timeout: 10 * time.Second}}, db.dir, cfg.Machines)
+		a.fleet = newFleet(rpcNodes{hub: hub}, &hubClient{base: a.hubURL, token: a.token, client: ext.NewSafeHTTPClient(10 * time.Second)}, db.dir, cfg.Machines)
 		a.fleet.pacer = pacer
 	}
 	a.stop = make(chan struct{})

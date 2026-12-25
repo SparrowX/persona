@@ -11,28 +11,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestAgyTerminalReadLabelsRequireNativeEvidence(t *testing.T) {
+func TestUnverifiedAgyTurnIsOutsideTheSnapshotsGroups(t *testing.T) {
 	for _, state := range []string{proto.StateWorking, proto.StateUnread} {
-		row := proto.Session{Agent: "agy", PaneID: "w1:p1", State: state}
-		if agentsListState(row) != proto.StateUnknown || agentsListLabel(row) != stateNames[proto.StateUnknown] {
-			t.Fatalf("unverified engine state %s leaked into Agent tools", state)
-		}
-		if snapshotAgentGroup(row, time.Now()) != snapshotAgentOutside {
+		if snapshotAgentGroup(proto.Session{Agent: "agy", PaneID: "w1:p1", State: state}, time.Now()) != snapshotAgentOutside {
 			t.Fatalf("unverified engine state %s leaked into the Assistant snapshot", state)
-		}
-		row.NativeTurnVerified = true
-		if agentsListState(row) != state || agentsListLabel(row) != stateNames[state] {
-			t.Fatalf("verified %s was lost", state)
-		}
-		row.NativeTurnVerified, row.PaneID = false, ""
-		if agentsListState(row) != state || agentsListLabel(row) != stateNames[state] {
-			t.Fatalf("headless AGY state %s was changed", state)
-		}
-	}
-	for _, agent := range []string{"claude", "codex"} {
-		row := proto.Session{Agent: agent, PaneID: "w1:p1", State: proto.StateWorking}
-		if agentsListState(row) != proto.StateWorking {
-			t.Fatalf("%s engine state was changed", agent)
 		}
 	}
 }

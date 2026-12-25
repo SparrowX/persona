@@ -49,6 +49,7 @@ private val WorkspaceTabOrder = listOf(
 fun TaskWorkspaceScreen(
     api: TaskWorkspaceApi,
     active: Boolean,
+    accountScope: String = "",
     manager: String? = null,
     initialDirectionId: String? = null,
     onBack: () -> Unit,
@@ -57,9 +58,10 @@ fun TaskWorkspaceScreen(
 ) {
     val context = LocalContext.current
     val initialGrouping = remember(context) { readGroupingPref(context) }
-    val model = remember(api, manager, initialDirectionId, context) {
+    val model = remember(api, accountScope, manager, initialDirectionId, context) {
         TaskWorkspaceModel(
             api = api,
+            accountScope = accountScope,
             manager = manager,
             initialDirectionId = initialDirectionId,
             initialGrouping = initialGrouping,
@@ -130,6 +132,11 @@ fun TaskWorkspaceScreen(
             scope.launch { model.submitSingleDecisionOption(item, option) }
         },
         onDismissDecisionReceipt = model::dismissDecisionReceipt,
+        onRefreshOkr = { scope.launch { model.refreshDirectionOkr() } },
+        onSelectOkrMetric = model::selectOkrMetric,
+        onToggleOkrPresentation = { scope.launch { model.toggleOkrPresentationExpanded() } },
+        onGoToOkrPresentationPage = { page -> scope.launch { model.goToOkrPresentationPage(page) } },
+        onReloadLatestOkrPresentation = { scope.launch { model.reloadLatestOkrPresentation() } },
         modifier = modifier,
     )
 }
@@ -165,13 +172,18 @@ internal fun TaskWorkspaceContent(
     onQuickDecisionOption: (WorkspacePendingDecision, String) -> Unit,
     onDismissDecisionReceipt: () -> Unit,
     modifier: Modifier = Modifier,
+    onRefreshOkr: () -> Unit = {},
+    onSelectOkrMetric: (String) -> Unit = {},
+    onToggleOkrPresentation: () -> Unit = {},
+    onGoToOkrPresentationPage: (Int) -> Unit = {},
+    onReloadLatestOkrPresentation: () -> Unit = {},
     initialFilterSheetOpen: Boolean = false,
     initialOrganizingTask: WorkspaceTaskCard? = null,
     initialOrganizeTool: OrganizeTool = OrganizeTool.Direction,
 ) {
-    var filterSheetOpen by remember(initialFilterSheetOpen) { mutableStateOf(initialFilterSheetOpen) }
-    var organizingTask by remember(initialOrganizingTask) { mutableStateOf(initialOrganizingTask) }
-    var collapsedSections by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var filterSheetOpen by remember(state.scopeKey, initialFilterSheetOpen) { mutableStateOf(initialFilterSheetOpen) }
+    var organizingTask by remember(state.scopeKey, initialOrganizingTask) { mutableStateOf(initialOrganizingTask) }
+    var collapsedSections by remember(state.scopeKey) { mutableStateOf<Set<String>>(emptySet()) }
 
     val openCardsById = remember(state.effectiveBoard, state.taskSummaries, state.directions) {
         state.effectiveBoard?.let { board ->
@@ -352,6 +364,11 @@ internal fun TaskWorkspaceContent(
                         onLoadMoreHistory = onLoadMoreHistory,
                         onRetryHistory = onRetryHistory,
                         onRetryBoard = onRefresh,
+                        onRefreshOkr = onRefreshOkr,
+                        onSelectOkrMetric = onSelectOkrMetric,
+                        onToggleOkrPresentation = onToggleOkrPresentation,
+                        onGoToOkrPresentationPage = onGoToOkrPresentationPage,
+                        onReloadLatestOkrPresentation = onReloadLatestOkrPresentation,
                     )
                 }
             }

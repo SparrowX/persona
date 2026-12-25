@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/bgjob"
 	"github.com/nwverse/persona/server/internal/assistant/directionwake/daemonalert"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -230,7 +232,7 @@ func (s *Service) deliverObservedEvent(ctx context.Context, machine, to string, 
 			s.logf("%s: event %q: %v; dropped", opts.logFrom, msg.Key, err)
 			return "", &rpc.Error{Code: cmp.Or(opts.goneCode, assistantwire.CodeConversationNotFound), Message: opts.method + ": " + err.Error()}
 		}
-		directFailed, directErr = true, err
+		directFailed, directErr = !errors.Is(err, safetyrefusal.ErrWaits), err // waiting is no failure
 		s.logf("%s: event %q: %v; queued", opts.logFrom, msg.Key, err)
 	}
 	bg := backgroundRunning(c)

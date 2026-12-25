@@ -2,6 +2,7 @@ package healthhost
 
 import (
 	"context"
+	"errors"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -26,10 +27,11 @@ var providerRequiredContributions = []string{
 	"shortcuts/reminder_drink", "shortcuts/reminder_log", "shortcuts/reminder_snooze",
 }
 
-// OwnershipStore reads the durable Health authority row. *db.DB implements it; a nil store preserves the legacy
-// behavior of older embedded managers and unit-test doubles.
+// OwnershipStore reads and refreshes the durable Health authority row. *db.DB implements it; a nil store preserves
+// the legacy behavior of older embedded managers and unit-test doubles.
 type OwnershipStore interface {
 	HealthAuthoritySnapshot(context.Context) (db.HealthAuthority, error)
+	RefreshHealthAuthorityPackageEvidence(context.Context, int64, db.HealthAuthorityTarget, string, string, string) error
 }
 
 type claimedModule struct {
@@ -74,4 +76,19 @@ func (m claimedModule) ModuleOwnershipSnapshot(ctx context.Context) (modapi.Modu
 			PackageDigest:  authority.Evidence.PackageDigest,
 		},
 	}, nil
+}
+
+// RefreshClaimEvidence forwards the manager-verified package pin to the authority store. The store re-checks the
+// CLAIMED state, epoch and immutable target in the same transaction and preserves the original claim subject fields.
+func (m claimedModule) RefreshClaimEvidence(ctx context.Context, ownership modapi.ModuleOwnership,
+	evidence modapi.PackageEvidence, actor string) error {
+	if m.store == nil {
+		return errors.New("health authority store is unavailable")
+	}
+	return m.store.RefreshHealthAuthorityPackageEvidence(ctx, ownership.Epoch, db.HealthAuthorityTarget{
+		Extension:              string(ownership.Target.Extension),
+		StorageKey:             ownership.Target.StorageKey,
+		SpaceID:                string(ownership.Target.SpaceID),
+		InstallationGeneration: ownership.Target.InstallationGeneration,
+	}, evidence.PackageVersion, evidence.PackageDigest, actor)
 }

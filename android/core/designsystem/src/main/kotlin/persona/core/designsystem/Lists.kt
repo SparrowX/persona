@@ -791,7 +791,7 @@ fun JAvatar(
         ) {
             if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else if (icon != null) JIcon(icon, null, size = size * 0.5f, tint = palette.ink2)
-            else Text(text.trim().take(1), style = PersonaTheme.type.label.copy(fontSize = androidx.compose.ui.unit.TextUnit(size.value * 0.4f, androidx.compose.ui.unit.TextUnitType.Sp)), color = palette.ink2)
+            else Text(firstCharacter(text), style = PersonaTheme.type.label.copy(fontSize = androidx.compose.ui.unit.TextUnit(size.value * 0.4f, androidx.compose.ui.unit.TextUnitType.Sp)), color = palette.ink2)
         }
         badge?.let {
             val color = badgeColor ?: if (style == AppStyle.Brief) palette.ink else palette.accent

@@ -645,6 +645,14 @@ struct TaskWorkspaceBoardView: View {
                         .accessibilityIdentifier("tasksKernel.workspace.board.refreshing")
                     }
 
+                    if let selectedDirection, !selectedDirection.rawValue.isEmpty {
+                        DirectionOKRWorkspaceCard(
+                            directionID: selectedDirection,
+                            manager: store.manager,
+                            session: session
+                        )
+                    }
+
                     if columns.isEmpty {
                         emptyBoardView
                     } else if horizontalSizeClass == .compact {

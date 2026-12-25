@@ -108,6 +108,7 @@ func NewWithProxy(session, upstream string, proxy func(*http.Request) (*url.URL,
 			http.NotFound(w, r)
 			return
 		}
+		_ = http.NewResponseController(w).EnableFullDuplex()
 		rp.ServeHTTP(w, r)
 	})}
 	go func() { _ = p.server.Serve(ln) }()

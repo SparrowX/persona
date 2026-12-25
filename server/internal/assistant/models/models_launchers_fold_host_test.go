@@ -258,3 +258,29 @@ func TestTierAliasRowsNameTheirModel(t *testing.T) {
 		t.Fatalf("codex: %v", got)
 	}
 }
+
+// A discovered shell launcher whose configured tiers all resolve to one custom model (after the node filtered out
+// unconfigured built-in tier fallbacks) folds cleanly into one row beside Default, with no stale Fable row left behind.
+func TestDiscoveredSingleModelGatewayFoldsWithoutUnconfiguredTier(t *testing.T) {
+	ctx := context.Background()
+	s, f, _ := modelService(t)
+	f.agentModels = map[string][]proto.AgentModel{
+		"custom-gw": {
+			{ID: "default", Name: "Default (recommended)", Resolved: "example-pro", Default: true},
+			{ID: "opus", Name: "example-pro", Description: "Custom Opus model", Resolved: "example-pro"},
+			{ID: "sonnet", Name: "example-pro", Description: "Custom Sonnet model", Resolved: "example-pro"},
+			{ID: "haiku", Name: "example-pro", Description: "Custom Haiku model", Resolved: "example-pro"},
+		},
+	}
+	res, err := s.AskLauncherModels(i18n.With(ctx, i18n.En), "server", "custom-gw", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"default Default (recommended) → example-pro",
+		"opus example-pro → example-pro [sonnet haiku]",
+	}
+	if got := rowsText(res.Models); !slices.Equal(got, want) {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

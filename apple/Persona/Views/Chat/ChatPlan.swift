@@ -1,10 +1,8 @@
 import SwiftUI
 import PersonaWire
 
-/// The agent's plan as the chat shows it (#5602, the web's `PlanCard` / `PlanPanel` / `PlanPill`, after
-/// Claude Desktop): its line in the work says which step of how many it is on and that step, over a thin bar of how far
-/// along it is; it opens the whole list in a sheet that follows the chat's newest plan, and while that plan's line is
-/// out of view a small pill above the composer says the same.
+/// A plan update in the work timeline opens the whole list. A pill above the composer
+/// follows the newest plan while its row is out of view (#5602).
 nonisolated struct ChatPlan: Equatable, Sendable {
     struct Todo: Equatable, Sendable {
         var content: String
@@ -215,22 +213,20 @@ extension EnvironmentValues {
     @Entry var openPlan: ((ChatPlan) -> Void)? = nil
 }
 
-/// How far along a plan is, as a thin bar under its line.
-struct PlanBar: View {
-    var done: Int
-    var total: Int
+private extension ChatPlan {
+    // Keep ticks distinct on long plans. A partial snapshot may omit completed steps.
+    var segmentCount: Int { min(total, 10) }
 
-    var body: some View {
-        GeometryReader { g in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Theme.Fill.well)
-                Capsule().fill(Theme.positive)
-                    .frame(width: total > 0 ? g.size.width * CGFloat(done) / CGFloat(total) : 0)
+    func segmentColor(at index: Int) -> Color {
+        if total == segmentCount, todos.count == total {
+            switch todos[index].status {
+            case "completed": return Theme.positive
+            case "in_progress": return Theme.busy
+            default: return Theme.Fill.well
             }
         }
-        .frame(height: Theme.Size.rule)
-        .animation(Theme.Motion.state, value: done)
-        .accessibilityHidden(true)
+        let fraction = Double(done) / Double(total)
+        return Double(index + 1) / Double(segmentCount) <= fraction ? Theme.positive : Theme.Fill.well
     }
 }
 
@@ -244,8 +240,19 @@ struct PlanSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Space.m) {
                     if let plan {
-                        Text(PlanProgress.summary(plan)).font(Theme.Font.secondary).foregroundStyle(.secondary)
-                        PlanBar(done: plan.done, total: plan.total)
+                        HStack(spacing: Theme.Space.m) {
+                            Text("\(plan.done) of \(plan.total) steps done")
+                                .font(Theme.Font.secondary.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: Theme.Space.flush)
+                            HStack(spacing: Theme.Space.xxs) {
+                                ForEach(0..<plan.segmentCount, id: \.self) { index in
+                                    Capsule().fill(plan.segmentColor(at: index))
+                                }
+                            }
+                            .frame(width: Theme.Size.box80, height: Theme.Size.bar)
+                            .accessibilityHidden(true)
+                        }
                         TodoList(todos: plan.todos.map { t in
                             .object(["content": .string(t.content), "status": .string(t.status),
                                      "activeForm": t.activeForm.map(JSONValue.string) ?? .null])

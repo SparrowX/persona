@@ -15,7 +15,8 @@ const (
 
 	// OrchestrationGuided is the default tier preserving step-by-step workflow guidance.
 	OrchestrationGuided = "guided"
-	// OrchestrationAutonomous is the opt-in full-autonomy tier requiring explicit owner confirmation via Settings REST.
+	// OrchestrationAutonomous is the opt-in full-autonomy tier requiring explicit owner confirmation via Settings REST
+	// or a persona_settings owner confirmation card.
 	OrchestrationAutonomous = "autonomous"
 	// LegacyOrchestrationModelLed is the retired balanced tier. Its behaviour is part of autonomous now; a stored or
 	// written model_led (in any case or spacing) reads as guided, is accepted on write as guided, and is rewritten to
@@ -104,22 +105,20 @@ func ValidateOrchestrationPolicyHTTP(raw json.RawMessage, confirmAutonomous *boo
 }
 
 // ValidateOrchestrationPolicyToolWrite parses orchestration_policy writes coming from AI/MCP tools
-// (persona_settings single set and batch). It unconditionally blocks escalating to autonomous so
-// no AI or MCP tool — including an assistant already in autonomous mode — can self-escalate. The retired model_led
-// is accepted as guided (ModelLedRetiredToolNote says so to the caller).
+// (persona_settings single set and batch). It accepts guided, autonomous, and the retired model_led
+// (normalized to guided; ModelLedRetiredToolNote says so to the caller). Escalating to autonomous always
+// requires an explicit owner confirmation card: SettingRiskTier keeps OrchestrationPolicyKey at Tier3HardRedLine
+// and autonomy/gate.go blocks cardless auto-approval for any write targeting autonomous.
 func ValidateOrchestrationPolicyToolWrite(raw json.RawMessage) (string, error) {
 	var policy string
 	if err := json.Unmarshal(raw, &policy); err != nil || !ValidOrchestrationPolicy(policy) {
 		return "", i18n.Err("assistant-profile.bad_orchestration_policy")
 	}
-	if policy == OrchestrationAutonomous {
-		return "", i18n.Err("assistant-profile.autonomous_owner_settings_only")
-	}
 	return NormalizeOrchestrationPolicy(policy), nil
 }
 
 // ModelLedRetiredToolNote is what persona_settings adds to a model_led write's card and result.
-const ModelLedRetiredToolNote = " (model_led was retired and is treated as guided; its behaviour is part of autonomous, which only the owner can turn on in App or Web Settings)"
+const ModelLedRetiredToolNote = " (model_led was retired and is treated as guided; its behaviour is part of autonomous, which the owner can enable via a settings confirmation card or in App/Web Settings, never cardlessly)"
 
 // OrchestrationPolicyCardText formats the owner confirmation card text for a persona_settings tier switch.
 func OrchestrationPolicyCardText(l i18n.Lang, before, after string) string {

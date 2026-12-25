@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/agentjson"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"io"
 
 	"os"
@@ -2769,7 +2770,7 @@ func classifyCursorACPTurnError(err error) (text, kind, code string, cause proto
 	if assistantwire.UsageLimitText(text) ||
 		strings.Contains(lower, "usage limit") || strings.Contains(lower, "usage_limit") ||
 		strings.Contains(lower, "rate limit") || strings.Contains(lower, "rate_limit") ||
-		strings.Contains(lower, "too many requests") || strings.Contains(lower, "429") ||
+		strings.Contains(lower, "too many requests") || httpstatus.Has(lower, "429") ||
 		strings.Contains(lower, "quota_exhausted") || strings.Contains(lower, "insufficient_quota") {
 		return text, proto.TurnErrorUsageLimit, proto.TurnErrorRateLimited, proto.StopUsageLimit
 	}

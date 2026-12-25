@@ -58,6 +58,70 @@ func workspaceDeliveryProofs(ctx context.Context, tx pgx.Tx, r *taskworkspace.Re
 	return proofs, nil
 }
 
+func deliveryWorkspaces(ctx context.Context, tx pgx.Tx, manager, todo string) ([]taskworkspace.Record, error) {
+	rows, err := tx.Query(ctx, `SELECT revision, record FROM task_workspace_operations WHERE todo_id=$1
+			AND record->'plan'->'source'->>'manager'=$2 AND record->>'state'<>'removed'`, todo, manager)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskworkspace.Record, error) {
+		var r taskworkspace.Record
+		var raw []byte
+		var revision int64
+		if err := row.Scan(&revision, &raw); err != nil {
+			return r, err
+		}
+		err := json.Unmarshal(raw, &r)
+		r.Revision = revision
+		return r, err
+	})
+}
+
+// ConfirmedWorkspaceDeliveryMerge is a fresh read after observation. A changed
+// write can also mean conflicting samples were saved. Reject any disagreement
+// across the current delivery operations and never consult historical stage URLs.
+func (d *Store) ConfirmedWorkspaceDeliveryMerge(ctx context.Context, manager, todo string, proof taskworkspace.MergeProof) (bool, error) {
+	if manager == "" || todo == "" || !proof.CanonicalDelivery() {
+		return false, nil
+	}
+	confirmed := false
+	err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		confirmed = false
+		set, err := ReadTodoRepositoriesTx(ctx, tx, todo, nil)
+		if err != nil || deliveryRepositories(set)[proof.PRURL] != proof.Repository {
+			return err
+		}
+		rows, err := deliveryWorkspaces(ctx, tx, manager, todo)
+		if err != nil {
+			return err
+		}
+		found := false
+		for i := range rows {
+			r := &rows[i]
+			if !workspaceUsesRepository(r, proof.Repository) {
+				continue
+			}
+			matches := 0
+			for _, p := range r.DeliveryMerges {
+				if p.PRURL != proof.PRURL {
+					continue
+				}
+				if p.Repository != proof.Repository || p.HeadOID != proof.HeadOID || p.ResultOID != proof.ResultOID || !p.MergedAt.Equal(proof.MergedAt) {
+					return nil
+				}
+				matches++
+			}
+			if matches != 1 {
+				return nil
+			}
+			found = true
+		}
+		confirmed = found
+		return nil
+	})
+	return confirmed && err == nil, err
+}
+
 // SaveWorkspaceDeliveryMerge records a trusted terminal observation on each
 // applicable operation. A conflicting terminal sample disables that PR's
 // evidence. Both observations remain immutable for diagnosis.
@@ -71,22 +135,7 @@ func (d *Store) SaveWorkspaceDeliveryMerge(ctx context.Context, manager, todo st
 		if err != nil || deliveryRepositories(set)[proof.PRURL] != proof.Repository {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT revision, record FROM task_workspace_operations WHERE todo_id=$1
-			AND record->'plan'->'source'->>'manager'=$2 AND record->>'state'<>'removed'`, todo, manager)
-		if err != nil {
-			return err
-		}
-		workspaces, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskworkspace.Record, error) {
-			var r taskworkspace.Record
-			var raw []byte
-			var revision int64
-			if err := row.Scan(&revision, &raw); err != nil {
-				return r, err
-			}
-			err := json.Unmarshal(raw, &r)
-			r.Revision = revision
-			return r, err
-		})
+		workspaces, err := deliveryWorkspaces(ctx, tx, manager, todo)
 		if err != nil {
 			return err
 		}

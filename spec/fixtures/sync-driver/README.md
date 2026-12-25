@@ -6,7 +6,7 @@ the Swift source and tests named in each case. The pure Rust driver replays thre
 | Topic | Cases | Source and behavior |
 | --- | ---: | --- |
 | [Reconnect backoff](reconnect_backoff.json) | 4 | `LinkDrop.retryDelay`, `LiveConnection.dropped` and `scheduleReconnect`: initial failures, ordinary and announced drops, the restart fast window, extending a drop, and the 401 retry floor. |
-| [Event cursor](event_cursor.json) | 3 | `EventCursor` and `LiveConnection.note`: full and resumed hellos, replay interrupted by another open, changed and absent streams, private extension frames, config changes and credential renewal. |
+| [Event cursor](event_cursor.json) | 4 | `EventCursor` and `LiveConnection.note`: full and resumed hellos, replay interrupted by another open, changed, absent and empty streams, private extension frames, config changes and credential renewal. |
 | [Lifecycle](lifecycle.json) | 3 | `HubLinks`, `ConnectionStatus.pathChanged` and the remote-notification callback in `PersonaApp`: foreground, deliberate suspension, individual push deadlines, returning paths and stalled sockets. |
 
 ## Running and reading a case

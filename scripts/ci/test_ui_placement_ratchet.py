@@ -112,6 +112,36 @@ class GuardTests(unittest.TestCase):
         self.write(new, source)
         self.assertEqual(self.run_guard("--base", base)[0], 0)
 
+    def retire_a_host(self):
+        """A registered host whose slot is dropped with a retirement record, its file still there; the base commit."""
+        path = "apple/PersonaWatch/OldPanel.swift"
+        self.write(path, "struct OldPanel {}")
+        data = json.loads((self.root / slots.PATH).read_bytes())
+        row = dict(client="watchos", surface="tools", adapter="swiftui", binding={path: {"containers": ["OldPanel"]}})
+        data["slots"].append(row)
+        self.write(slots.PATH, json.dumps(data))
+        self.git("init", "-qb", "main")
+        base = self.commit("Register the watch host")
+        self.git("switch", "-qc", "change")
+        data["slots"].remove(row)
+        data.setdefault("retirements", []).append(dict(
+            path=path, issue="#1", reason="The old panel was removed with its page.",
+            slots=[dict(client="watchos", surface="tools", adapter="swiftui", role="containers", symbol="OldPanel")]))
+        self.write(slots.PATH, json.dumps(data))
+        return path, base
+
+    def test_a_retirement_passes_once_its_file_is_gone_from_the_merge_base(self):
+        path, base = self.retire_a_host()
+        (self.root / path).unlink()
+        self.assertEqual(self.run_guard("--base", base)[0], 0, self.run_guard("--base", base)[1])
+
+    def test_a_retirement_is_refused_while_its_file_is_there(self):
+        _, base = self.retire_a_host()
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1)
+        self.assertIn("source still exists in the merge", output)
+        self.assertIn("removed managed slot watchos / tools", output)
+
     def test_page_controls_are_incremental_only(self):
         self.write("web/package-lock.json", (ROOT / "web/package-lock.json").read_text(encoding="utf-8"))
         self.git("init", "-qb", "main")

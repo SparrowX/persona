@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"slices"
 	"sync"
 	"testing"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // assistantNode is the assistant's machine as runTask sees it: assistant.send with no session starts one (s1, s2…),
@@ -44,13 +42,8 @@ type assistantNode struct {
 
 func newAssistantNode(t *testing.T, h *Hub) *assistantNode {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	h2nR, h2nW := io.Pipe()
-	n2hR, n2hW := io.Pipe()
-	hubSide := rpc.New("h", h2nW)
-	nodeSide := rpc.New("n", n2hW)
 	n := &assistantNode{known: map[string]bool{}}
-	nodeSide.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+	hubSide := pipedNodePeer(t, func(_ context.Context, method string, params json.RawMessage) (any, error) {
 		var p map[string]any
 		_ = json.Unmarshal(params, &p)
 		n.mu.Lock()
@@ -150,10 +143,7 @@ func newAssistantNode(t *testing.T, h *Hub) *assistantNode {
 			return map[string]any{"session_id": id}, nil
 		}
 		return nil, fmt.Errorf("unexpected %s", method)
-	}
-	go func() { _ = hubSide.Serve(ctx, n2hR) }()
-	go func() { _ = nodeSide.Serve(ctx, h2nR) }()
-	t.Cleanup(func() { cancel(); _ = h2nW.Close(); _ = n2hW.Close() })
+	})
 	n.m = newMachine(h, MachineConfig{ID: "server", Name: "server", Kind: "local"})
 	n.m.peer = hubSide
 	h.fleet.mu.Lock()

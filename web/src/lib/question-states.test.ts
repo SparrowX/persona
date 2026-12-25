@@ -43,6 +43,21 @@ describe("questionMarks: states", () => {
     for (const s of list.slice(3)) expect(s).toBe("pending");
   });
 
+  it("a message taken in while the assistant worked is answered like any other once its answer is there", () => {
+    const steered = { queued: true } as Partial<Item>;
+    const absorbed = [...items, u(6, "Only say B", 21, steered), a(7, "B", 22)];
+    const lines = chatLines(absorbed), asked = segments(lines).at(-1)!;
+    expect(asked.seg.user?.queued).toBe(true);
+    expect(states(lines).at(-1)).toBe("unread");
+    expect(states(lines, undefined, { ids: new Set(["u6"]), since: 0 }).at(-1)).toBe("read");
+    // The next question at work does not turn the answered one back into a waiting one.
+    const later = chatLines([...absorbed, u(8, "Now say C", 30)]);
+    expect(states(later, segments(later).at(-1)!.id).slice(-2)).toEqual(["unread", "running"]);
+    // Two taken in together, the first still without an answer: neither counts as read or unread yet.
+    const two = chatLines([...items, u(6, "Only say B", 21, steered), u(7, "Only say C", 22, steered)]);
+    expect(states(two, segments(two).at(-1)!.id).slice(3).every((s) => s === "pending")).toBe(true);
+  });
+
   it("answers that ended before marks began are read", () => {
     const lines = chatLines(items);
     expect(states(lines, undefined, { ids: new Set(), since: Date.parse(at(12)) })).toEqual(["read", "unread", "unread"]);

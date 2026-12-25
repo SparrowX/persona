@@ -4,6 +4,7 @@ package assistant
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -190,5 +191,40 @@ func assertContinuationDecisionPrompt(t *testing.T, s *Service, prompt string) {
 		if strings.Contains(prompt, unwanted) {
 			t.Errorf("prompt contains %q:\n%s", unwanted, prompt)
 		}
+	}
+}
+
+func TestRenderTodoDecisionsContextBounded(t *testing.T) {
+	ctx := context.Background()
+	database := todoTestDB(t)
+	e := newTodoEnv(t, database)
+	tid := e.create("海量决策限额").ID
+	base := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	rationale := strings.Repeat("只读检索放行记录-", 40)
+	for i := range 220 {
+		if inserted, err := database.InsertTodoDecision(ctx, db.TodoDecisionRow{
+			ID:        fmt.Sprintf("dec_%03d", i),
+			TodoID:    tid,
+			Question:  fmt.Sprintf("决策步骤 %03d", i),
+			Choice:    "已允许",
+			Reason:    rationale,
+			Source:    db.DecisionAgent,
+			CreatedAt: base.Add(time.Duration(i) * time.Minute),
+		}); err != nil || !inserted {
+			t.Fatalf("insert dec_%03d: inserted=%v err=%v", i, inserted, err)
+		}
+	}
+	got := e.s.todoDecisionsContext(ctx, tid)
+	if got == "" {
+		t.Fatal("todoDecisionsContext returned empty")
+	}
+	if len(got) > 40*1024 {
+		t.Fatalf("todoDecisionsContext exceeded byte cap: len=%d", len(got))
+	}
+	if strings.Contains(got, "决策步骤 000") {
+		t.Fatalf("expected oldest decisions beyond window to be trimmed:\n%s", got[:300])
+	}
+	if !strings.Contains(got, "决策步骤 219") {
+		t.Fatalf("expected newest decision to be retained")
 	}
 }

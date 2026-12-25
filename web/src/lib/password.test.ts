@@ -121,4 +121,119 @@ describe("password protocol transport", () => {
     expect(JSON.parse(fetch.mock.calls[0][1].body)).not.toHaveProperty("replaces");
     expect(store.has(UNREVOKED_KEY)).toBe(false);
   });
+
+  it.each([
+    { label: "410 gone", status: 410, body: { code: "expired", error: "expired" } },
+    { label: "404 missing flow", status: 404, body: { error: "not found" } },
+    { label: "401 post-PAKE lost flow", status: 401, body: { code: "bad_password", error: "invalid proof" } },
+  ])("auto-rebuilds password login once on $label at /finish across a rolling switchover", async ({ status, body }) => {
+    vi.stubGlobal("isSecureContext", true);
+    const workers: PakeWorker[] = [];
+    class TrackingWorker extends PakeWorker {
+      constructor() { super(); workers.push(this); }
+    }
+    vi.stubGlobal("Worker", TrackingWorker);
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ session: "s-old", message: "ke2-old", identity: "hub", suite: passwordSuite })))
+      .mockResolvedValueOnce(new Response(JSON.stringify(body), { status }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ session: "s-new", message: "ke2-new", identity: "hub", suite: passwordSuite })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ token: "jd_recovered", id: "dev_recovered", hub_id: "hub" })));
+    vi.stubGlobal("fetch", fetch);
+
+    expect(await loginWithPassword("valid-pass", null)).toMatchObject({ token: "jd_recovered", id: "dev_recovered" });
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(workers).toHaveLength(2);
+    expect(workers.every((w) => w.terminated)).toBe(true);
+    expect(JSON.parse(fetch.mock.calls[3][1].body).session).toBe("s-new");
+  });
+
+  it("caps password login auto-rebuilds at one and never retries wrong password or network/rate-limit failures", async () => {
+    vi.stubGlobal("isSecureContext", true);
+    vi.stubGlobal("Worker", PakeWorker);
+
+    // Persistent 410 on /finish stops after exactly 1 auto-rebuild (2 start + 2 finish = 4 calls).
+    const persistent = vi.fn((url: string) => {
+      if (url.endsWith("/start")) {
+        return Promise.resolve(new Response(JSON.stringify({ session: "s", message: "ke2", identity: "hub", suite: passwordSuite })));
+      }
+      return Promise.resolve(new Response(JSON.stringify({ code: "expired", error: "flow expired" }), { status: 410 }));
+    });
+    vi.stubGlobal("fetch", persistent);
+    await expect(loginWithPassword("valid-pass", null)).rejects.toThrow("flow expired");
+    expect(persistent).toHaveBeenCalledTimes(4);
+
+    // Network failure or 429 on /finish is never auto-rebuilt.
+    const rateLimited = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ session: "s", message: "ke2", identity: "hub", suite: passwordSuite })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: "rate_limited", error: "too many requests" }), { status: 429 }));
+    vi.stubGlobal("fetch", rateLimited);
+    await expect(loginWithPassword("valid-pass", null)).rejects.toThrow("too many requests");
+    expect(rateLimited).toHaveBeenCalledTimes(2);
+
+    const networkErr = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ session: "s", message: "ke2", identity: "hub", suite: passwordSuite })))
+      .mockRejectedValueOnce(new TypeError("network down"));
+    vi.stubGlobal("fetch", networkErr);
+    await expect(loginWithPassword("valid-pass", null)).rejects.toThrow("network down");
+    expect(networkErr).toHaveBeenCalledTimes(2);
+
+    // Wrong password fails locally inside OPAQUE login-finish without ever calling /finish or retrying.
+    class WrongPasswordWorker extends PakeWorker {
+      override postMessage({ id, input }: { id: number; input: { op: string } }) {
+        queueMicrotask(() => {
+          if (input.op === "login-finish") this.onmessage?.({ data: { id, error: "wrong password" } });
+          else this.onmessage?.({ data: { id, message: `blinded-${input.op}` } });
+        });
+      }
+    }
+    vi.stubGlobal("Worker", WrongPasswordWorker);
+    const wrongFetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ session: "s", message: "ke2", identity: "hub", suite: passwordSuite })));
+    vi.stubGlobal("fetch", wrongFetch);
+    await expect(loginWithPassword("bad-pass", null)).rejects.toThrow("wrong password");
+    expect(wrongFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-rebuilds password registration at most once on invalid_registration and never retries stale_settings", async () => {
+    vi.stubGlobal("isSecureContext", true);
+    vi.stubGlobal("Worker", PakeWorker);
+
+    let finishCalls = 0;
+    let startCalls = 0;
+    await registerPassword("valid-registration-pass", "rev-1", false, async <T>(path: string) => {
+      if (path.endsWith("/start")) {
+        startCalls += 1;
+        return { session: `reg-${startCalls}`, message: "srv-reg", identity: "hub", suite: passwordSuite } as T;
+      }
+      finishCalls += 1;
+      if (finishCalls === 1) {
+        throw Object.assign(new Error("registration expired"), { status: 400, code: "invalid_registration" });
+      }
+      return {} as T;
+    });
+    expect(startCalls).toBe(2);
+    expect(finishCalls).toBe(2);
+
+    // Persistent 400 invalid_registration stops after 1 auto-rebuild (2 total attempts).
+    let persistentStarts = 0;
+    await expect(registerPassword("valid-registration-pass", "rev-1", false, async <T>(path: string) => {
+      if (path.endsWith("/start")) {
+        persistentStarts += 1;
+        return { session: `reg-${persistentStarts}`, message: "srv-reg", identity: "hub", suite: passwordSuite } as T;
+      }
+      throw Object.assign(new Error("registration expired"), { status: 400, code: "invalid_registration" });
+    })).rejects.toThrow("registration expired");
+    expect(persistentStarts).toBe(2);
+
+    // 409 stale_settings must never be retried automatically.
+    let staleStarts = 0;
+    await expect(registerPassword("valid-registration-pass", "rev-1", false, async <T>(path: string) => {
+      if (path.endsWith("/start")) {
+        staleStarts += 1;
+        return { session: "reg-stale", message: "srv-reg", identity: "hub", suite: passwordSuite } as T;
+      }
+      throw Object.assign(new Error("stale settings"), { status: 409, code: "stale_settings" });
+    })).rejects.toThrow("stale settings");
+    expect(staleStarts).toBe(1);
+  });
 });

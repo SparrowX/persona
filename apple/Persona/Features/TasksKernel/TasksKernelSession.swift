@@ -265,6 +265,18 @@ final class TasksKernelSession {
         return discovery.core(for: .manager(manager)).canWrite
     }
 
+    /// Stable account/Hub fingerprint for strict scope fencing of direction-level read-only panels.
+    var accountScopeFingerprint: String? {
+        guard let key = currentScopeKey else { return nil }
+        return "\(key.group)|\(key.hubURL)|\(key.tokenFingerprint)"
+    }
+
+    /// Creates a read-only `TaskWorkspaceClient` bound to the active session transport and `manager`.
+    func makeTaskWorkspaceClient(for manager: TaskManagerID) -> TaskWorkspaceClient? {
+        guard let transport, workspaceAccess == .available else { return nil }
+        return TaskWorkspaceClient(transport: transport, manager: manager)
+    }
+
     /// Hydrates open Core `TaskSummary` rows for tasks referenced by the Task Workspace board when the active
     /// `CoreTasksStore` window does not already include them (for example when the list is filtered to Closed).
     func hydrateWorkspaceTasksIfNeeded(for board: TodoBoardProjection, manager: TaskManagerID) async {

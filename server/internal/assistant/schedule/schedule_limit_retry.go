@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/limitwait"
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -133,6 +134,9 @@ func (s *Component) scheduledLimitRetryDue(ctx context.Context, w DelayedWait) (
 		return Task{}, false, err
 	}
 	if w.Kind == DelayedOneOffRetry {
+		if s.refusalStops(ctx, cur) {
+			return Task{}, false, safetyrefusal.ErrWaits
+		}
 		return cur, true, nil
 	}
 	var res struct {
@@ -206,6 +210,10 @@ func (s *Component) DispatchScheduledLimitRetry(ctx context.Context, cur Task, w
 		s.host.Logf("task %s retry: %v", failed.RefID, err)
 	}
 	if s.retainBlockedWait(ctx, w, tracker.blocked) {
+		return
+	}
+	if tracker.busyDeferred && w.Claim != "" { // another message took the owner's Resume updates: the retry waits for its turn
+		s.rearmScheduledWait(ctx, w, true, tracker.busyErr)
 		return
 	}
 	// A delivered retry owns this wait until watchScheduledRun settles it. Only a run that returned without a watcher

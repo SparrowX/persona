@@ -332,7 +332,7 @@ struct FileThumbnailIcon: View {
             } else {
                 ThemedIcon(symbol)
                     .font(Theme.Font.body)
-                    .foregroundStyle(Color.secondary)
+                    .foregroundStyle(FileGlyph(ref.path).tint ?? Color.secondary)
                     .scaledFrame(width: width)
             }
         }

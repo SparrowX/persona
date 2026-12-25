@@ -1245,8 +1245,8 @@ func (n *Node) skillSelection(cwd string) assistantskills.Selection {
 
 // syncRuntimeSkillDir refreshes one runtime's native skills when an Assistant starts.
 func (n *Node) syncRuntimeSkillDir(cwd, dir string) {
-	n.assistantSkillsMu.Lock()
-	defer n.assistantSkillsMu.Unlock()
+	n.assistantState.assistantSkillsMu.Lock()
+	defer n.assistantState.assistantSkillsMu.Unlock()
 	if err := assistantskills.Sync(dir, assistantskills.UserDir(), n.skillSelection(cwd), n.logger.Printf); err != nil {
 		n.logger.Printf("assistant: skills: %v", err)
 	}

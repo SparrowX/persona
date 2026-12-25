@@ -415,3 +415,99 @@ func TestAutomaticCloseoutRefusesOriginConversationEvidence(t *testing.T) {
 		t.Fatal("automatic closeout parked on the task's origin conversation")
 	}
 }
+
+// TestParkEvidenceContractHint pins the per-kind field contract appended to validation errors (#40662): the original
+// missing-field messages stay, and every kind names its waiting_on, required/forbidden fields and a minimal shape.
+func TestParkEvidenceContractHint(t *testing.T) {
+	now := time.Now().UTC()
+	waitingOn := map[string]string{
+		"person_reply":   parkSomeoneElse,
+		"merge_review":   parkSomeoneElse,
+		"external_event": parkExternalEvent,
+		"watch":          parkExternalEvent,
+		"date":           parkDate,
+	}
+	for kind, wantWaitingOn := range waitingOn {
+		t.Run(kind, func(t *testing.T) {
+			_, missing := readParkEvidence(&ParkEvidence{Kind: kind}, "", "", now, parkDeploymentAdmission{})
+			joined := strings.Join(missing, "; ")
+			for _, want := range []string{
+				`contract for kind "` + kind + `"`,
+				`waiting_on="` + wantWaitingOn + `"`,
+				"minimal evidence",
+			} {
+				if !strings.Contains(joined, want) {
+					t.Fatalf("missing contract hint %q in:\n%s", want, joined)
+				}
+			}
+		})
+	}
+
+	t.Run("watch exclusivity", func(t *testing.T) {
+		_, missing := readParkEvidence(&ParkEvidence{
+			Kind: "watch", NextActor: nextActorExternal, Target: "host", Wake: "exit",
+			URL: "https://example.org/object",
+		}, parkExternalEvent, "", now, parkDeploymentAdmission{})
+		joined := strings.Join(missing, "; ")
+		for _, want := range []string{
+			"watch must be the sole external binding",
+			`forbidden: url, pr_event, deploy_contains, wake_on, reply, contact, ready, interaction_id`,
+			`"watch":{"machine":"...","command":"...","trigger":"exit_code"}`,
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("watch contract missing %q in:\n%s", want, joined)
+			}
+		}
+	})
+
+	t.Run("unknown kind lists valid kinds", func(t *testing.T) {
+		_, missing := readParkEvidence(&ParkEvidence{Kind: "bogus"}, "", "", now, parkDeploymentAdmission{})
+		joined := strings.Join(missing, "; ")
+		for _, kind := range []string{"person_reply", "merge_review", "external_event", "watch", "date"} {
+			if !strings.Contains(joined, kind) {
+				t.Fatalf("unknown-kind fallback omits %s:\n%s", kind, joined)
+			}
+		}
+		if !strings.Contains(joined, "evidence.kind") {
+			t.Fatalf("the original kind error must stay:\n%s", joined)
+		}
+	})
+
+	t.Run("nil evidence lists valid kinds", func(t *testing.T) {
+		_, missing := readParkEvidence(nil, parkExternalEvent, "", now, parkDeploymentAdmission{})
+		joined := strings.Join(missing, "; ")
+		for _, kind := range []string{"person_reply", "merge_review", "external_event", "watch", "date"} {
+			if !strings.Contains(joined, kind) {
+				t.Fatalf("nil-evidence fallback omits %s:\n%s", kind, joined)
+			}
+		}
+	})
+
+	t.Run("valid evidence needs no contract", func(t *testing.T) {
+		e := &ParkEvidence{
+			Kind: "person_reply", NextActor: nextActorExternal, Target: "reviewer-a", Wake: "The reply arrives",
+			Contact: &ParkContact{
+				Channel: "project discussion", URL: "https://example.org/messages/request-1", Sender: "requester-a",
+				Request: "Please review", Status: "sent", SentAt: now.Add(-time.Hour),
+			},
+		}
+		_, missing := readParkEvidence(e, parkSomeoneElse, "", now, parkDeploymentAdmission{})
+		if len(missing) != 0 {
+			t.Fatalf("valid evidence reported missing fields: %v", missing)
+		}
+	})
+
+	t.Run("parked error keeps prefix and appends contract", func(t *testing.T) {
+		_, err := readParkInput("the task waits for a reply", "3d", parkSomeoneElse, nil, now, false, parkDeploymentAdmission{})
+		if err == nil {
+			t.Fatal("nil evidence was accepted")
+		}
+		msg := err.Error()
+		if !strings.HasPrefix(msg, "parked is refused: it does not say what the task waits for. Missing:") {
+			t.Fatalf("original error prefix changed: %v", err)
+		}
+		if !strings.Contains(msg, `evidence.kind must be one of: person_reply`) {
+			t.Fatalf("contract hint missing from formatted error: %v", err)
+		}
+	})
+}

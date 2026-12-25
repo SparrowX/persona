@@ -172,9 +172,9 @@ struct UploadArtifactSheet: View {
     @ViewBuilder private var fileRow: some View {
         if let file = model.file {
             HStack(spacing: Theme.Space.m) {
-                ThemedIcon(Theme.Icon.document)
+                ThemedIcon(FileViewer.symbol(for: file.name))
                     .font(Theme.Font.heading)
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(FileGlyph(file.name).tint ?? Theme.accent)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                     Text(file.name)

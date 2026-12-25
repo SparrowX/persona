@@ -1337,7 +1337,16 @@ private fun AssistantSidebarPane(ctx: AssistantPageContext) {
         onCopy = { ctx.copyId(it.key) },
         onArchive = if (pageManagement != null && !inputs.demo) ({ ctx.requestArchive(it) }) else null,
         onDelete = if (deleteSupported) ({ history.requestDelete(it) }) else null,
-        canDelete = { session -> conversationDeleteAllowed(session, deleteSupported, snapshot.mainSession, snapshot.backgroundSupervisor) },
+        canDelete = { session ->
+            conversationDeleteAllowed(
+                session = session,
+                supported = deleteSupported,
+                main = snapshot.mainSession,
+                builtIn = snapshot.backgroundSupervisor,
+                pinned = isConversationPinnedForDelete(session, snapshot),
+                leader = isConversationLeaderForDelete(session, snapshot),
+            )
+        },
         onPin = if (pageManagement != null && !inputs.demo && snapshot.conversationPinsSupported) ({ ctx.togglePin(it) }) else null,
         onLeader = if (pageManagement != null && !inputs.demo) ({ session ->
             if (snapshot.conversationPinsOrthogonal) {
@@ -1394,6 +1403,8 @@ private fun AssistantSidebarPane(ctx: AssistantPageContext) {
         customizedTagFilters = snapshot.conversationTagFilters.customized,
         mainSession = snapshot.mainSession,
         builtInSupervisor = snapshot.backgroundSupervisor,
+        pinnedIds = prep.groups.pinnedIds,
+        leaderIds = prep.groups.leaderIds,
         deleteSupported = deleteSupported,
         onDeleted = { key -> if (ctx.active == key) ctx.openMain() },
         showDeleteDialog = false,
@@ -1940,7 +1951,12 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
     if (flags.menu.value) {
         val shown = ctx.active?.let { key -> ctx.snapshot.conversations.firstOrNull { it.key == key } }
         val canDeleteActive = shown != null && conversationDeleteAllowed(
-            shown, deleteSupported, ctx.snapshot.mainSession, ctx.snapshot.backgroundSupervisor,
+            session = shown,
+            supported = deleteSupported,
+            main = ctx.snapshot.mainSession,
+            builtIn = ctx.snapshot.backgroundSupervisor,
+            pinned = isConversationPinnedForDelete(shown, ctx.snapshot),
+            leader = isConversationLeaderForDelete(shown, ctx.snapshot),
         )
         val projectSupported = pageManagement != null && !inputs.demo
         val canProjectActive = conversationProjectAllowed(
@@ -2049,6 +2065,8 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
                     flags.projectSession.value = null
                     ctx.say(notice)
                 },
+                onNotesSaved = { notice -> ctx.say(notice) },
+                onProjectNotice = { notice -> ctx.say(notice) },
             )
         }
     }
@@ -2181,6 +2199,8 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
         deleteSupported = deleteSupported,
         onDeleted = { key -> if (ctx.active == key) ctx.openMain() },
         notice = { message -> assistantHistoryNotice(message, ctx.feedback, ctx.toast) },
+        pinnedIds = ctx.conversationPreparation.groups.pinnedIds,
+        leaderIds = ctx.conversationPreparation.groups.leaderIds,
     )
 }
 
@@ -2790,7 +2810,7 @@ internal fun AssistantDrawer(
                     pinned = isPinned,
                     onPin = onPin?.takeIf { !builtIn && external == null && groups.conversationPinsSupported && (!isLeader || orthogonalPins) }?.let { action -> { action(session) } },
                     leader = isLeader,
-                    onLeader = onLeader?.takeIf { !builtIn && external == null }?.let { action -> { action(session) } },
+                    onLeader = onLeader?.takeIf { !builtIn && external == null && (!orthogonalPins || isLeader || groups.leaderIds.isNotEmpty()) }?.let { action -> { action(session) } },
                     onEndDirectionAndPin = onEndDirectionAndPin?.takeIf { isLeader && !orthogonalPins && external == null && groups.conversationPinsSupported }?.let { action -> { action(session) } },
                     onArrange = onArrange?.takeIf { !isLeader && external == null },
                     onNewGroup = if (canEditGroups && !builtIn && !isLeader && external == null && !session.archived) ({ groupEditor = ConversationGroupEditorTarget.New(session) }) else null,
@@ -3031,7 +3051,7 @@ internal fun AssistantDrawer(
                         onPin = onPin?.takeIf { !row.session.archived && (orthogonalPins || !isLeader) && !isBuiltIn && external == null && groups.conversationPinsSupported }
                             ?.let { action -> { action(row.session) } },
                         leader = isLeader,
-                        onLeader = onLeader?.takeIf { !row.session.archived && !isBuiltIn && external == null }
+                        onLeader = onLeader?.takeIf { !row.session.archived && !isBuiltIn && external == null && (!orthogonalPins || isLeader || groups.leaderIds.isNotEmpty()) }
                             ?.let { action -> { action(row.session) } },
                         onEndDirectionAndPin = onEndDirectionAndPin?.takeIf { isLeader && !orthogonalPins && external == null && groups.conversationPinsSupported }
                             ?.let { action -> { action(row.session) } },
@@ -3512,7 +3532,7 @@ internal fun ConversationRow(
     /** Uses consolidated Pin/Unpin + Direction… menu semantics when orthogonal pins are supported (#32533). */
     orthogonalPins: Boolean = false,
 ) {
-    var menu by remember { mutableStateOf(false) }
+    var menu by remember(session.unlisted) { mutableStateOf(false) }
     // What opened an automatic chat takes precedence; a user's own chat keeps its latest message's channel mark (#5196).
     val source = automaticConversationOrigin(origin)
     // The extension that opened it, whose own icon its mark draws once it is there (#10358).
@@ -3546,11 +3566,11 @@ internal fun ConversationRow(
     // A hub title's day and kind ("1101 | Fix | ") in the quiet ink across every style, so the topic is what the eye finds.
     val dated = ConversationTitle.parse(title)
     val resources = androidx.compose.ui.platform.LocalResources.current
-    val swipe = onArchive?.takeIf { menuEnabled && !leader }?.let {
+    val swipe = onArchive?.takeIf { !session.unlisted && menuEnabled && !leader }?.let {
         SwipeAction(stringResource(R.string.assistant_archive), PersonaIcons.archive, Status.Working, it)
     }
     val deliveryHint = if (said == null) assistantDeliveryHint(session) else null
-    val openMenu: (() -> Unit)? = if (menuEnabled) ({ menu = true }) else null
+    val openMenu: (() -> Unit)? = if (!session.unlisted && menuEnabled) ({ menu = true }) else null
     if (compact) {
         val dotStatus = compactConversationDotStatus(ownStatus, working, showState)
         val emphasized = selected || (showState && (ownStatus == Status.Unread || ownStatus == Status.NeedsYou))

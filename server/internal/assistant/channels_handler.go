@@ -127,7 +127,13 @@ func (s *Service) toolChannelReply(ctx context.Context, machine, session string,
 			anchor, ok := s.chans.st.ChannelAnchor.Resolve(machine, session, id)
 			return s.chans.stLoaded && ok && anchor == original
 		}
-		return s.channelSendFrom(ctx, original.Contribution, reply, "", proto.ToneCardRef{}, current)
+		if err := s.channelSendFrom(ctx, original.Contribution, reply, "", proto.ToneCardRef{}, current); err != nil {
+			return err
+		}
+		s.chans.mu.Lock()
+		s.chans.mem.NoteReplied(original.Contribution, original.ReplyTo, s.chans.clock())
+		s.chans.mu.Unlock()
+		return nil
 	})
 }
 func (s *Service) InteractionAnnounced(_ context.Context, p InteractionAnnounced) {

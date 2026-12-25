@@ -9,11 +9,9 @@ import (
 	"testing"
 	"time"
 
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// Deliberately contains JSON escapes, whitespace, spaces and non-ASCII path components.
-const windowsMCPJSON = "{\n" + `  "mcpServers": {"persona": {"command": "C:\\Program Files\\café\\personad.exe", "args": ["mcp"], "env": {"PERSONA_HOME": "C:\\Users\\café user\\.persona", "EXAMPLE_SECRET": "test-only-credential", "PATTERN": "\\w+\\d"}}}` + "\n}"
 
 // HOME must already be isolated (cliTest does this for launch tests).
 func assistantMCPTestCache(t *testing.T) string {
@@ -30,10 +28,10 @@ func assistantMCPTestCache(t *testing.T) string {
 
 func windowsAssistantMCPTest(t *testing.T) {
 	t.Helper()
-	original := assistantCLIMCPFlags
-	t.Cleanup(func() { assistantCLIMCPFlags = original })
-	assistantCLIMCPFlags = func(flags []string) ([]string, func(), error) {
-		return assistantCLIMCPFlagsForOS("windows", flags)
+	original := nodeassistant.CLIMCPFlags
+	t.Cleanup(func() { nodeassistant.CLIMCPFlags = original })
+	nodeassistant.CLIMCPFlags = func(flags []string) ([]string, func(), error) {
+		return nodeassistant.CLIMCPFlagsForOS("windows", flags)
 	}
 }
 
@@ -43,8 +41,8 @@ func TestAssistantMCPFileStartFailure(t *testing.T) {
 	windowsAssistantMCPTest(t)
 	cwd := t.TempDir()
 	var path string
-	assistantCLIMCPFlags = func(flags []string) ([]string, func(), error) {
-		args, cleanup, err := assistantCLIMCPFlagsForOS("windows", flags)
+	nodeassistant.CLIMCPFlags = func(flags []string) ([]string, func(), error) {
+		args, cleanup, err := nodeassistant.CLIMCPFlagsForOS("windows", flags)
 		if err == nil {
 			path = mcpFlag(t, args, "--mcp-config")
 			// The file exists, but cmd.Start must fail: its cwd vanished after preparation.

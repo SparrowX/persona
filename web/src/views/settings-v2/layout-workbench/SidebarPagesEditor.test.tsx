@@ -239,7 +239,7 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     const fetchSpy = vi.fn(() => Promise.resolve(Response.json({})));
     vi.stubGlobal("fetch", fetchSpy);
 
-    setNavPageHidden("review-center", true);
+    setNavPageHidden("routines", true);
     setNavPageHidden("kb", true);
     setSidebarRowDisplayOption("originMark", false);
     setSidebarRowDisplayOption("timestamp", false);
@@ -253,22 +253,22 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     const localCard = host.querySelector('[data-testid="uil-local-masks-section"]');
     expect(localCard).not.toBeNull();
     expect(localCard!.textContent).toContain("This browser only");
-    expect(host.querySelector('[data-local-hidden-page="review-center"]')).not.toBeNull();
+    expect(host.querySelector('[data-local-hidden-page="routines"]')).not.toBeNull();
     expect(host.querySelector('[data-local-hidden-page="kb"]')).not.toBeNull();
     expect(host.querySelector('[data-local-hidden-row="originMark"]')).not.toBeNull();
     expect(host.querySelector('[data-local-hidden-row="timestamp"]')).not.toBeNull();
     // Hidden pages are excluded from visible Top/Groups/More until recovered.
-    expect(host.querySelector('[data-nav-page-key="review-center"]')).toBeNull();
+    expect(host.querySelector('[data-nav-page-key="routines"]')).toBeNull();
 
     // Recover one page locally -> returns to visible sidebar groups with zero network uploads.
     await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-restore-local-nav="review-center"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-restore-local-nav="routines"]')!.click();
     });
     await flush();
-    expect(getHiddenNavPages().has("review-center")).toBe(false);
+    expect(getHiddenNavPages().has("routines")).toBe(false);
     expect(getHiddenNavPages().has("kb")).toBe(true);
-    expect(host.querySelector('[data-local-hidden-page="review-center"]')).toBeNull();
-    expect(host.querySelector('[data-nav-page-key="review-center"]')).not.toBeNull();
+    expect(host.querySelector('[data-local-hidden-page="routines"]')).toBeNull();
+    expect(host.querySelector('[data-nav-page-key="routines"]')).not.toBeNull();
 
     // Recover one row metadata option locally.
     await act(async () => {

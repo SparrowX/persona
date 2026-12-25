@@ -78,7 +78,7 @@ func envOn(v string) bool { return modelswitch.GatewayEnvOn(v) }
 // gatewayModels is what l's gateway lists for Claude Code's /model menu, nil when its discovery is off, it has no
 // gateway or credential, or the gateway does not answer with a list (the CLI's own answer then stands alone).
 func (n *Node) gatewayModels(ctx context.Context, l proto.ManagedLauncher) []proto.AgentModel {
-	if l.AgentType() != "claude" || !l.MessagesBase() {
+	if l.Local || l.AgentType() != "claude" || !l.MessagesBase() {
 		return nil
 	}
 	base := modelswitch.GatewayModelsBaseURL(managedBaseURL(l))

@@ -77,9 +77,48 @@ func Withdraw(peer *rpc.Peer, ix proto.Interaction) {
 	_ = peer.Notify("interaction.cancel", occurrence{ix.ID, ix.CreatedAt})
 }
 
+// waiting is a card whose ask can go on under the next hub connection or the next node (resident.CardTimes). up is
+// called before the hub hears of it, over once Authorize finishes (err is ErrDisconnected when the ask was cut off).
+type waiting struct {
+	up   func()
+	over func(answered bool, err error)
+}
+
+type waitingKey struct{}
+
+// WithWaiting gives the ask under ctx callbacks for when the card goes up and when Authorize finishes.
+func WithWaiting(ctx context.Context, up func(), over func(answered bool, err error)) context.Context {
+	return context.WithValue(ctx, waitingKey{}, waiting{up: up, over: over})
+}
+
+type nodeLifeKey struct{}
+
+// WithNodeLife says that life, over ctx, ends when this node stops or its hub connection does. An ask under ctx that
+// ends then was not given up by whoever asked: its card stays up, and the next node is asked with the same id.
+func WithNodeLife(ctx, life context.Context) context.Context {
+	return context.WithValue(ctx, nodeLifeKey{}, life)
+}
+
+func nodeLifeOver(ctx context.Context) bool {
+	life, _ := ctx.Value(nodeLifeKey{}).(context.Context)
+	return life != nil && life.Err() != nil
+}
+
 // Authorize waits only on a live peer. A retry preserves the interaction occurrence.
 // A local decision withdraws it even if the RPC has already started.
 func (a *Authorizer) Authorize(ctx context.Context, peer *rpc.Peer, ix proto.Interaction, origin string) (proto.Resolution, bool, error) {
+	card, waits := ctx.Value(waitingKey{}).(waiting)
+	if waits && peer != nil && card.up != nil {
+		card.up()
+	}
+	res, answered, err := a.authorize(ctx, peer, ix, origin)
+	if waits && card.over != nil {
+		card.over(answered, err)
+	}
+	return res, answered, err
+}
+
+func (a *Authorizer) authorize(ctx context.Context, peer *rpc.Peer, ix proto.Interaction, origin string) (proto.Resolution, bool, error) {
 	if peer == nil { // no hub: nobody to ask
 		if d, _ := ctx.Value(TerminalKey{}).(*TerminalDecision); d != nil && d.Load() {
 			return proto.Resolution{}, false, nil // answered in the terminal while the hub was away
@@ -113,7 +152,7 @@ func (a *Authorizer) Authorize(ctx context.Context, peer *rpc.Peer, ix proto.Int
 			_ = peer.Notify("interaction.dismiss", occurrence{ix.ID, ix.CreatedAt}) // answered in the terminal (planthen.go)
 			return res, false, nil
 		}
-		if ix.Resumable && ctx.Err() == nil && Unavailable(err) {
+		if ix.Resumable && (ctx.Err() == nil && Unavailable(err) || nodeLifeOver(ctx)) {
 			return res, false, ErrDisconnected // keep the card and ask again with the same id
 		}
 		_ = peer.Notify("interaction.cancel", occurrence{ix.ID, ix.CreatedAt})

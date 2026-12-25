@@ -141,6 +141,9 @@ type TodoLink struct {
 	// eligible for opt-in quiet-unread digestion, with LinkedAt recording when it was bound to that task.
 	Supervised bool      `json:"supervised,omitempty"`
 	LinkedAt   time.Time `json:"linked_at,omitempty"`
+	// Dispatched: the session was launched by an assistant conversation or task workflow (not a standalone
+	// manually opened Agent merely linked to a todo later), so hide_dispatched_agents may hide it from the Agents list.
+	Dispatched bool `json:"dispatched,omitempty"`
 }
 
 // TodoHandoff is assistant.todo_handoff's params: an agent is handed work for a todo (POST /api/v1/sessions or
@@ -191,8 +194,8 @@ type TodoLinkResult struct {
 	Title string `json:"title,omitempty"`
 }
 
-// TodoSpaceRenamed is todos.space_renamed's params: the hub renamed a workspace (PATCH …/spaces/{wid}); a todo linked
-// to it by its name follows.
+// TodoSpaceRenamed is todos.space_renamed's params: a workspace has another name, given in Persona (POST
+// …/spaces/{wid}/rename) or at its computer, as the hub saw in its list; a todo linked to it by its name follows.
 type TodoSpaceRenamed struct {
 	MachineID string `json:"machine_id"`
 	Old       string `json:"old"`

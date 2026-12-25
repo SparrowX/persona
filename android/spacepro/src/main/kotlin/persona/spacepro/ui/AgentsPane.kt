@@ -177,7 +177,7 @@ fun AgentsPane(
                 }
             }
             Spacer(modifier = Modifier.weight(1f))
-            if (live?.connectionState == ConnectionState.Online && target?.online == true) {
+            if (live?.connectionState == ConnectionState.Online && target?.online == true && !target.pending) {
                 Button(
                     onClick = { choosingLauncher = !choosingLauncher },
                     enabled = !state.startingQuickAgent,
@@ -193,7 +193,7 @@ fun AgentsPane(
             }
         }
 
-        if (choosingLauncher && target != null) {
+        if (choosingLauncher && target != null && !target.pending) {
             LauncherPicker(target.id, target.displayName, loadLaunchers) { launcher ->
                 choosingLauncher = false
                 onStartQuickAgent(target.id, launcher)
@@ -347,7 +347,7 @@ fun AgentsPane(
                                     isMuted = state.isSessionMuted(session),
                                     onOpen = { onInspectSession(session.key) },
                                     onPopOut = { onPopOutSession(session.key) },
-                                    onOpenRemoteScreen = machine?.takeIf { it.online && AgentToolbar.Row.remoteScreen }?.let { m -> { onOpenRemoteScreen(m) } },
+                                    onOpenRemoteScreen = machine?.takeIf { !it.pending && it.online && AgentToolbar.Row.remoteScreen }?.let { m -> { onOpenRemoteScreen(m) } },
                                 )
                             }
                         }
@@ -372,7 +372,7 @@ fun AgentsPane(
                             isMuted = state.isSessionMuted(session),
                             onOpen = { onInspectSession(session.key) },
                             onPopOut = { onPopOutSession(session.key) },
-                            onOpenRemoteScreen = machine?.takeIf { it.online && AgentToolbar.Row.remoteScreen }?.let { m -> { onOpenRemoteScreen(m) } },
+                            onOpenRemoteScreen = machine?.takeIf { !it.pending && it.online && AgentToolbar.Row.remoteScreen }?.let { m -> { onOpenRemoteScreen(m) } },
                         )
                     }
                 }

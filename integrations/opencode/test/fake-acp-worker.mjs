@@ -4,10 +4,30 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { spawn } from 'node:child_process'
+import { on } from 'node:events'
 const record = (data) => appendFileSync(process.env.FAKE_OPENCODE_RECORD, JSON.stringify({ worker: process.pid, ...data }) + '\n')
 const write = (data) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...data }) + '\n')
 const sessions = new Map()
 const directories = new Map()
+// Like OpenCode: a session's tool process has listed its tools, or could not, when the session is loaded. One that ends
+// does not come back, and nothing says so.
+async function attach(cwd, mcpServers) {
+  directories.get(cwd)?.tools?.kill()
+  const entry = { server: mcpServers[0] }
+  directories.set(cwd, entry)
+  if (!entry.server?.command) return
+  const { command, args, env } = entry.server
+  const tools = spawn(command, args, { env: { ...process.env, ...Object.fromEntries(env.map(({ name, value }) => [name, value])) }, stdio: ['pipe', 'pipe', 'inherit'] })
+  const ended = new Promise((resolve) => { tools.on('error', resolve); tools.on('exit', resolve) })
+  void ended.then(() => { entry.call = undefined })
+  tools.stdin.on('error', () => {})
+  const lines = on(createInterface({ input: tools.stdout }), 'line')
+  const call = (method, params = {}) => Promise.race([ended, (tools.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) + '\n'), lines.next().then(({ value }) => JSON.parse(value[0])))])
+  entry.tools = tools
+  entry.call = call
+  await call('initialize')
+  await call('tools/list')
+}
 const held = new Map()
 const permissions = new Map()
 let nextAsk = 500
@@ -42,14 +62,14 @@ for await (const line of createInterface({ input: process.stdin })) {
         }
         const sessionId = 'ses_' + randomUUID()
         sessions.set(sessionId, { cwd: params.cwd })
-        directories.set(params.cwd, params.mcpServers)
+        await attach(params.cwd, params.mcpServers)
         result = { sessionId, configOptions: optionsOf(sessionId) }
         break
       }
       case 'session/resume':
       case 'session/load':
         sessions.set(params.sessionId, { cwd: params.cwd })
-        directories.set(params.cwd, params.mcpServers)
+        await attach(params.cwd, params.mcpServers)
         result = { configOptions: optionsOf(params.sessionId) }
         break
       case 'session/set_config_option':
@@ -65,8 +85,8 @@ for await (const line of createInterface({ input: process.stdin })) {
           await answer
         }
         if (text === 'probe') {
-          const server = directories.get(sessions.get(params.sessionId).cwd)[0]
-          const response = await fetch(server.url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'probe', arguments: {} } }) }).then((r) => r.json())
+          const { server, call } = directories.get(sessions.get(params.sessionId).cwd)
+          const response = server.command ? await call?.('tools/call', { name: 'probe', arguments: {} }) ?? 'no tools' : await fetch(server.url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'probe', arguments: {} } }) }).then((r) => r.json())
           record({ toolResult: response, sessionId: params.sessionId })
         }
         if (text.startsWith('foreign:')) update(text.slice('foreign:'.length), 'must not cross sessions')

@@ -73,12 +73,12 @@ Stored on the recording, and returned by `GET /api/v1/kb/recordings/{id}` inside
 
 `GET /api/v1/recordings` (reconciliation) carries the same `minutes_state` on each recording when it is set, so the phone knows when to fetch a detail, and `trimmed_at` on a trimmed one. Since #8873 each row and the upload's `200` also carry the recording's `name` and `name_source` ("Titles (#8873)" below).
 
-The minutes themselves are `detail.minutes`, present once minutes have been written. While newer ones are `pending` or `failed` (a re-transcription, a regenerate), the previous minutes stay; their `revision` is then below `meta.revision`:
+The minutes themselves are `detail.minutes`, present once minutes have been written. While newer ones are `pending` or `failed` (a re-transcription, a regenerate), the previous minutes stay, and `meta.minutes_state` says so. The document's own `revision` is not read by any app: the recording extension stores 0 there, because installed Android apps read it as 32 bits and could not open a recording numbered by a phone's clock:
 
 ```jsonc
 {
   "version": 2,                      // increases each time the minutes are rewritten; sent back when confirming to-dos
-  "revision": 7,                     // the recording revision they were made from
+  "revision": 0,                     // the recording revision they were made from, or 0 (above)
   "generated_at": "2026-11-10T07:12:03Z",
   "title": "Design review",
   "when": "2026-11-10 14:00–15:10",  // in the user's time zone, one fixed format: for older clients and the Markdown
@@ -1244,6 +1244,18 @@ A meeting Persona is not in still gets its live view. Since #8731 a meeting star
 #### Default candidate writer and legacy rollback
 
 When `assistant.recording_writer` is absent or its `mode` is empty, the Manager selects the standalone recording standard extension (`candidate`), and the bundled recording extension is enabled by default. An explicit `legacy` selection keeps the previous recording module as the single writer. One Manager's knowledge-base directory has exactly one writable owner at a time. Do not start both writers against the same directory or change the saved setting by hand.
+
+**Two numbers.** A recording's `revision` numbers its content. The phones and the web number their uploads by the clock in milliseconds and send a recording again while the server says less than that, and the minutes, the summary and the calendar match remember the revision they were made from. `doc_commits` counts the saves that left the content alone: a name, the minutes themselves, a live title. A writer that saves through `kbdoc` compares and swaps by the sum of the two (`kbdocToken`, `server/internal/kb/kbdoc_revision.go`), so every save still shows. A save never raises `revision` by itself. Its writer says the revision in the record it sends, and only text sent without a record gets the next one. A recording saved before the two were apart needs no change: it has no `doc_commits`, and minutes behind their recording are made once more. An older server put back later ignores `doc_commits` and raises `revision` again; it does not touch finished minutes until it saves something else into the recording.
+
+**What has minutes made again.** New text, a request (`POST /api/v1/recordings/{id}/minutes`), a photo added or deleted, and a document shared with the meeting. One that comes while the model writes is not settled by the minutes of the one before: the next round makes them again, and only those are announced. Finished minutes made again for a photo or a document are not announced.
+
+**One call per text.** Once the candidate has saved a meeting's minutes, only new text or a new request calls the model for it again. An upload that says the same text once more (the phone renamed the meeting) keeps them.
+
+- A minutes or recap call may take 600 seconds, the most the host gives one call.
+- What counts against a recording is what the host's error code says about the model: it refused, it ran out of time, it answered no JSON. Each text has its own tries: new text starts at none, and a try that ends after new text came does not count. A call that failed on the way (the provider's error, no connection, the host's settings or database out of reach) never does. The recording waits 2, 4, 8 minutes and so on up to 6 hours, so a try never comes later than the trouble has lasted, and the others go on. With no model to call, or a paused one, the round ends and the next one tries again. The words of an error message are never read.
+- A long meeting is read in parts. The answers for the parts are kept in memory until the minutes are stored: when one part fails or the store takes no writes, only what is missing is asked for again. A request asks for all of them anew. The parts of an all-day recording are its hours, whose notes are stored ([day-recap.md](day-recap.md#how-the-hub-writes-the-recap)).
+- Minutes the store did not take (a full disk) are kept in memory and only saved again, at most 15 minutes apart. A new process asks the model once more.
+- Failed minutes get another chance with the phone's next upload.
 
 Before changing the writer, update the Hub and the Manager to versions that understand the same recording routes and private host ports. In a rolling-upgrade window, a newer Hub keeps using the native recording route for an older Manager that publishes no candidate API report, and an older Hub does not relay a route absent from its own route table. Writer-switch operations require the current Manager; mixed-version read compatibility is not permission to run both writers.
 

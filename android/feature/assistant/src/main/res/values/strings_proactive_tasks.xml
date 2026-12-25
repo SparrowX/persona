@@ -30,7 +30,7 @@
     <string name="assistant_proactive_default_model">Default task model</string>
     <string name="assistant_proactive_task_model">Task model</string>
     <string name="assistant_proactive_permission_mode">Permission mode</string>
-    <string name="assistant_proactive_mode_default">Default permissions</string>
+    <string name="assistant_proactive_mode_default">Ask per request</string>
     <string name="assistant_proactive_mode_unset">Default</string>
     <string name="assistant_proactive_mode_default_detail">As usual: asks before editing files or running commands</string>
     <string name="assistant_proactive_mode_accept_edits">Auto accept edits</string>

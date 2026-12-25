@@ -879,13 +879,17 @@ type TurnPermit struct {
 
 // RunResolution: structured synthesis of a run preserving minority objections and decision authority boundaries.
 type RunResolution struct {
-	Kind               ResolutionKind   `json:"kind"`
-	Summary            string           `json:"summary"`
-	ChairID            ParticipantID    `json:"chair_id,omitempty"`
-	MinorityObjections []string         `json:"minority_objections,omitempty"`
-	LinkedTodoIds      []wireids.TodoID `json:"linked_todo_ids,omitempty"`
-	DecisionCardRef    string           `json:"decision_card_ref,omitempty"`
-	CreatedAt          time.Time        `json:"created_at"`
+	Kind               ResolutionKind        `json:"kind"`
+	Summary            string                `json:"summary"`
+	ChairID            ParticipantID         `json:"chair_id,omitempty"`
+	MinorityObjections []string              `json:"minority_objections,omitempty"`
+	LinkedTodoIds      []wireids.TodoID      `json:"linked_todo_ids,omitempty"`
+	DecisionCardRef    wireids.InteractionID `json:"decision_card_ref,omitempty"`
+	// Todos the chair suggests linking. A suggestion only: the owner confirms it into linked_todo_ids.
+	ProposedTodoIds []wireids.TodoID `json:"proposed_todo_ids,omitempty"`
+	// Decision card the chair suggests linking. A suggestion only: the owner confirms it into decision_card_ref.
+	ProposedCardRef wireids.InteractionID `json:"proposed_card_ref,omitempty"`
+	CreatedAt       time.Time             `json:"created_at"`
 }
 
 // GroupRun: bounded collaboration execution state machine inside a Group.

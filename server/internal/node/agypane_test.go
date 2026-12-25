@@ -21,6 +21,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	agytranscript "github.com/nwverse/persona/server/internal/node/agentexec/agy/transcript"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -113,7 +114,7 @@ func TestAgyPaneSessionImage(t *testing.T) {
 	}
 	uri := (&url.URL{Scheme: "file", Path: uriPath}).String()
 	oversize := filepath.Join(brain, "large.png")
-	agyTestWrite(t, oversize, string(data)+strings.Repeat("0", agyMaxImageBytes))
+	agyTestWrite(t, oversize, string(data)+strings.Repeat("0", agytranscript.MaxImageBytes))
 	unknown := filepath.Join(brain, "unknown.png")
 	agyTestWrite(t, unknown, "\x00\x01\x02\x03")
 	svg := filepath.Join(brain, "markup.png")
@@ -141,7 +142,7 @@ func TestAgyPaneSessionImage(t *testing.T) {
 		{name: "inline", media: *newAgyMedia().SetMime("image/png").SetData(png), valid: true},
 		{name: "missing", media: *newAgyMedia().SetMime("image/png").SetURI("missing.png")},
 		{name: "over size", media: *newAgyMedia().SetMime("image/png").SetURI(oversize)},
-		{name: "over size inline", media: *newAgyMedia().SetMime("image/png").SetData(strings.Repeat("A", base64.StdEncoding.EncodedLen(agyMaxImageBytes)+4))},
+		{name: "over size inline", media: *newAgyMedia().SetMime("image/png").SetData(strings.Repeat("A", base64.StdEncoding.EncodedLen(agytranscript.MaxImageBytes)+4))},
 		{name: "invalid inline", media: *newAgyMedia().SetMime("image/png").SetData("!invalid")},
 		{name: "bad WebP signature", media: *newAgyMedia().SetMime("image/webp").SetData(base64.StdEncoding.EncodeToString([]byte("RIFF\x00\x00\x00\x00WEBPVP")))},
 		{name: "unsupported network URI", media: *newAgyMedia().SetMime("image/png").SetURI("https://example.com/screenshot.png")},
@@ -1713,7 +1714,7 @@ func TestAgyPerfOptimizationsPreserveSemantics(t *testing.T) {
 	}, "\n") + "\n")
 	fullSteps, _ := parseAgySteps(raw, conv)
 	uFull, uMeta := extractAgyUsage(fullSteps), extractAgyUsage(parseAgyStepsMeta(raw, conv))
-	if len(fullSteps) != len(parseAgyStepsMeta(raw, conv)) || uFull.Model() != uMeta.Model() || uFull.ContextTokens() != uMeta.ContextTokens() || uFull.OutputTokens() != uMeta.OutputTokens() || uFull.Turns() != uMeta.Turns() || uFull.Compactions() != uMeta.Compactions() || uFull.LastInput() != uMeta.LastInput() || len(uFull.Checkpoints()) != len(uMeta.Checkpoints()) || summarizeAgyTurn(fullSteps) != summarizeAgyTurn(parseAgyStepsMeta(raw, conv)) {
+	if len(fullSteps) != len(parseAgyStepsMeta(raw, conv)) || uFull.Model() != uMeta.Model() || uFull.ContextTokens() != uMeta.ContextTokens() || uFull.OutputTokens() != uMeta.OutputTokens() || uFull.Turns() != uMeta.Turns() || uFull.Compactions() != uMeta.Compactions() || uFull.LastInput() != uMeta.LastInput() || len(uFull.Checkpoints()) != len(uMeta.Checkpoints()) || agytranscript.SummarizeTurn(fullSteps) != agytranscript.SummarizeTurn(parseAgyStepsMeta(raw, conv)) {
 		t.Fatalf("meta/full mismatch: usage=%+v/%+v", uMeta, uFull)
 	}
 	dir := t.TempDir()

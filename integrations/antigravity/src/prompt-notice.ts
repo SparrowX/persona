@@ -17,7 +17,7 @@ import { join } from "node:path";
 // a bounded, atomic, user-private receipt file the companion reloads after a restart.
 export const PROMPT_NOTICES = ".persona-prompt-notices";
 export const MAX_PROMPT_NOTICES = 64;
-export const MAX_PROMPT_NOTICE_BYTES = 64 * 1024;
+const MAX_PROMPT_NOTICE_BYTES = 64 * 1024;
 const MAX_NOTICE_TEXT = 16 * 1024;
 const MAX_ERROR_FIELD = 8 * 1024;
 const MAX_ERROR_KEYS = 24;
@@ -46,7 +46,7 @@ export type PromptNoticeReceipts = Map<number, PromptNoticeReceipt>;
 // Automatic retry markers are persisted beside the prompt notices so the node's direct reader can apply the same
 // withoutRetriedInputs projection as the companion, while deliberate user resends (no marker) are never hidden.
 export const PROMPT_RETRIES = ".persona-prompt-retries";
-export const MAX_PROMPT_RETRIES = 64;
+const MAX_PROMPT_RETRIES = 64;
 
 export interface PromptRetryMarker {
   base: number;

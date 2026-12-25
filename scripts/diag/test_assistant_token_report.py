@@ -179,6 +179,31 @@ class ReportTests(unittest.TestCase):
                     manual = SUPERVISION.partition("\n\n")[2]
                     self.assertEqual(events["manual_bytes"], len(manual.encode()) + 6)
 
+    def test_distinguishes_known_sources_without_printing_unknown_metadata(self):
+        notice = rendered("assistant/testdata/prompts/push_delivery_failed.en.golden")
+        lines = [user(notice), reply("notice", output=1)]
+        kinds = ("extension", "scheduled_task", "side_conversation", "weekly_review", "owner_words_progress")
+        for i, kind in enumerate(kinds, 2):
+            lines.extend([user(source(kind) + "private content"), reply(kind, output=i)])
+        lines.extend([user(source("private-source") + "private content"), reply("unknown", output=7)])
+        summary = self.run_lines(lines)
+        for output, kind in enumerate(("notice", *kinds, "other"), 1):
+            with self.subTest(kind=kind):
+                row = summary["by_kind"][kind]
+                self.assertEqual((row["rounds"], row["model_calls"], row["output_tokens"]), (1, 1, output))
+        self.assertEqual(summary["total"]["output_tokens"], 28)
+        self.assertNotIn("private", json.dumps(summary))
+
+    def test_codex_scheduled_task_is_separate_from_continuations(self):
+        lines = [{"type": "session_meta", "payload": {"id": "test", "cwd": "/test"}}]
+        for i, kind in enumerate(("scheduled_task", "auto-continue"), 1):
+            lines.append({"type": "event_msg", "payload": {"type": "user_message", "message": source(kind)}})
+            lines.append({"type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"total_tokens": i * 10},
+                "last_token_usage": {"input_tokens": 10 - i, "cached_input_tokens": 0, "output_tokens": i}}}})
+        rows = self.run_lines(lines)["by_kind"]
+        self.assertEqual({k: v["output_tokens"] for k, v in rows.items()}, {"scheduled_task": 1, "followup": 2})
+
     def test_usage_per_round_kind_counted_once_per_response(self):
         s = self.run_lines([
             user(SNAPSHOT + "hello"),
@@ -197,6 +222,26 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(s["sidechain"]["cache_creation_input_tokens"], 50)
         self.assertEqual(s["total"]["model_calls"], 3)
 
+    def test_streamed_usage_stays_with_the_round_that_started_the_call(self):
+        notice = user(rendered("assistant/testdata/prompts/push_delivery_failed.en.golden"))
+        start = reply("m1", cache_read=40, output=5)
+        final = reply("m1", cache_read=100, output=20)
+        lines = [user("hello"), start, notice, final, final]
+        s = self.run_lines(lines)
+        self.assertEqual(s, self.run_lines([user("hello"), final, notice]))
+        self.assertEqual(s["by_kind"]["owner"]["output_tokens_share"], 1)
+        self.assertEqual(s["by_kind"]["notice"]["cache_read_input_tokens"], 0)
+
+        rows = self.run_lines(lines + [reply("m2", output=7)])["by_kind"]
+        self.assertEqual((rows["notice"]["model_calls"], rows["notice"]["output_tokens"]), (1, 7))
+
+    def test_streamed_sidechain_growth_stays_out_of_main_totals(self):
+        s = self.run_lines([user("hello"), reply("s1", output=3, isSidechain=True),
+                            user(source("followup") + "continue"), reply("s1", output=12)])
+        self.assertEqual((s["sidechain"]["model_calls"], s["sidechain"]["output_tokens"]), (1, 12))
+        self.assertEqual((s["total"]["model_calls"], s["total"]["output_tokens"]), (0, 0))
+        self.assertEqual(s["conversations"], 0)
+
     def test_since_keeps_the_round_and_responses_that_span_it(self):
         def at(entry, ts):
             return {**entry, "timestamp": ts}
@@ -211,6 +256,25 @@ class ReportTests(unittest.TestCase):
         self.assertEqual((sup["rounds"], sup["model_calls"]), (0, 1))
         self.assertEqual((sup["cache_creation_input_tokens"], sup["cache_read_input_tokens"], sup["output_tokens"]), (0, 800, 6))
         self.assertEqual(s["supervision_events"]["count"], 0)
+
+    def test_claude_error_replies_and_empty_usage_do_not_count_as_calls(self):
+        synthetic = reply("synthetic", output=9)
+        synthetic["message"]["model"] = "<synthetic>"
+        empty = reply("empty")
+        empty["message"]["usage"]["input_tokens"] = 0
+        valid = [user("hello"), reply("m1", output=5), reply("m1", output=9)]
+        ignored = [synthetic, empty, reply("failed", output=9, isApiErrorMessage=True),
+                   reply("failed-side", cache_write=10, isApiErrorMessage=True, isSidechain=True)]
+        self.assertEqual(self.run_lines(valid + ignored), self.run_lines(valid))
+
+    def test_claude_placeholder_before_cutoff_does_not_hide_cache_only_usage(self):
+        placeholder = reply("m1", timestamp="2026-11-12T23:59:00Z")
+        placeholder["message"]["usage"]["input_tokens"] = 0
+        cached = reply("m1", cache_read=80, isApiErrorMessage=False)
+        cached["message"]["usage"]["input_tokens"] = 0
+        s = self.run_lines([placeholder, user("hello"), cached], since="2026-11-13")
+        owner = s["by_kind"]["owner"]
+        self.assertEqual((owner["model_calls"], owner["cache_read_input_tokens"]), (1, 80))
 
     def test_responses_without_a_message_id_are_each_counted(self):
         def no_id(uuid, output):

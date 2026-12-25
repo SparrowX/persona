@@ -49,7 +49,11 @@ func TestResidentNodeKeepsConversations(t *testing.T) {
 	cx := keptProc(t, a, codexID, "codex")
 	cx.cx = &codexConn{n: a, p: cx, key: "codex-key"}
 	a.processes.Register("", "codex-key", cx)
+	time.AfterFunc(50*time.Millisecond, a.execution().Held().Take(id)) // a message held for a rewind is on its way
 	a.handOverAssistants()
+	if _, sent := a.execution().Held().TryTake(id); !sent {
+		t.Fatal("handed over while a held message was being sent: the next connection would send it again")
+	}
 	if a.processes.Count() != 0 {
 		t.Fatal("the ended connection's Node still has conversations")
 	}

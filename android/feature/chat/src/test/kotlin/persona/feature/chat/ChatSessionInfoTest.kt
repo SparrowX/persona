@@ -217,7 +217,7 @@ class ChatSessionInfoTest {
         // Counts it has are shown as before, zeros too; a session without the list keeps Claude Code's words.
         val counted = rows(grok, info.copy(usageUnknown = false, turns = 0)).getValue("Usage")
         assertTrue("Chat" in counted && "Context" in counted)
-        assertEquals("Default permissions", rows(grok.copy(capabilities = grok.capabilities?.copy(permissionModes = null), permissionMode = "default"), info)
+        assertEquals("Ask per request", rows(grok.copy(capabilities = grok.capabilities?.copy(permissionModes = null), permissionMode = "default"), info)
             .getValue("Run")["Permissions"])
     }
 }

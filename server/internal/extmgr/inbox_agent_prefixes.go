@@ -13,10 +13,11 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 )
 
-// inboxAgentPrefixes returns the active trigger prefixes configured on enabled Lark extensions
-// (agent_prefix, agent_prefix_aliases and agent_prefix_routes when Agent prefix triggering is enabled).
+// inboxAgentPrefixes returns the active trigger prefixes configured on enabled connector extensions
+// that declare /agent trigger configuration (agent_prefix, agent_prefix_aliases, agent_prefix_routes,
+// and agent_model_aliases when Agent prefix triggering is enabled).
 //
-// When no Lark extension is installed/enabled or its Agent trigger is off, it returns (nil, false),
+// When no matching extension is installed/enabled or its Agent trigger is off, it returns (nil, false),
 // preserving default "/agent" blocking. When extension state cannot be loaded or parsed, it returns
 // (nil, true) so callers fail closed.
 func (h *Manager) inboxAgentPrefixes() (prefixes []string, unreadable bool) {
@@ -35,7 +36,7 @@ func (h *Manager) inboxAgentPrefixes() (prefixes []string, unreadable bool) {
 	var out []string
 	seen := map[string]bool{}
 	for _, p := range h.extensions.reg.Snapshots() {
-		if !p.Record.Enabled || p.Problem != "" || !isLarkAgentExtension(p) {
+		if !p.Record.Enabled || p.Problem != "" || !isAgentPrefixExtension(p) {
 			continue
 		}
 		var saved, effective json.RawMessage
@@ -82,8 +83,10 @@ func (h *Manager) inboxAgentPrefixes() (prefixes []string, unreadable bool) {
 	return out, false
 }
 
-// isLarkAgentExtension reports whether p contributes the Lark connector, API prefix or messaging source.
-func isLarkAgentExtension(p *extension.Extension) bool {
+// isAgentPrefixExtension reports whether p participates in /agent trigger prefix protection:
+// either any connector extension declaring the standard agent (boolean) + agent_prefix (string)
+// configuration schema, or a legacy Lark connector/API/messaging extension.
+func isAgentPrefixExtension(p *extension.Extension) bool {
 	if p == nil {
 		return false
 	}
@@ -93,6 +96,9 @@ func isLarkAgentExtension(p *extension.Extension) bool {
 	}
 	if m == nil {
 		return false
+	}
+	if len(m.Items("connectors")) > 0 && declaresAgentPrefixSchema(p.Schema, m.Configuration) {
+		return true
 	}
 	if slices.Contains(m.Items("connectors"), connector.Lark) {
 		return true
@@ -108,4 +114,29 @@ func isLarkAgentExtension(p *extension.Extension) bool {
 		}
 	}
 	return false
+}
+
+func declaresAgentPrefixSchema(schema *extension.Schema, rawConfig json.RawMessage) bool {
+	if schema == nil && len(rawConfig) > 0 {
+		if parsed, err := extension.ParseSchema(rawConfig); err == nil {
+			schema = parsed
+		}
+	}
+	if schema == nil {
+		return false
+	}
+	var hasAgent, hasPrefix bool
+	for _, f := range schema.Fields {
+		switch f.Name {
+		case "agent":
+			if f.Type == "boolean" {
+				hasAgent = true
+			}
+		case "agent_prefix":
+			if f.Type == "string" {
+				hasPrefix = true
+			}
+		}
+	}
+	return hasAgent && hasPrefix
 }

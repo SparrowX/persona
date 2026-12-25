@@ -12,7 +12,10 @@
 //   - day of month and day of week are Vixie cron's: when both are restricted (neither starts with *), a day matching
 //     either one runs, otherwise both have to match. robfig takes "*/2" for restricted; Vixie does not;
 //   - 7 is Sunday as well as 0;
-//   - two runs are at least minGap minutes apart, as an interval task's;
+//   - two runs are at least minGap minutes apart, as an interval task's. Around a spring-forward transition,
+//     candidates of a sub-daily rule (Gap() < 24 hours) are considered in actual order and one within the gap of the
+//     previous kept run is skipped, so shifted skipped wall times and the shorter civil day cannot compress the
+//     spacing. A daily rule (Gap() == 24 hours) still runs once per matched civil day;
 //   - @every, a seconds field and a TZ= / CRON_TZ= prefix are refused: an interval is `every`, the time zone the user's.
 //
 // The error keys stay in the assistant-schedule namespace (assistant-schedule.cron_*) because the assistant's task
@@ -22,6 +25,7 @@
 package cronrule
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,6 +66,7 @@ type Rule struct {
 	expr   string             // as stored: trimmed, single spaces, an alias as written
 	fields [5]string          // the five fields it stands for, aliases spelled out and 7 read as Sunday
 	spec   *cron.SpecSchedule // matched on the wall clock, written in UTC
+	gap    int                // fewest minutes between two runs, computed when parsed
 }
 
 // Expr returns the stored expression as parsed: trimmed, single spaces, an alias as written.
@@ -114,7 +119,8 @@ func Parse(expr string, minGap int) (Rule, error) {
 		spec.Dow |= cronStar
 	}
 	r.spec = spec
-	if g := r.Gap(); g < minGap {
+	r.gap = r.computeGap()
+	if g := r.gap; g < minGap {
 		return Rule{}, i18n.ErrEnglish("assistant-schedule.cron_often", i18n.Args{"cron": q, "gap": g, "min": minGap})
 	}
 	if spec.Next(time.Now().UTC()).IsZero() {
@@ -151,47 +157,115 @@ func sundaySeven(f string) string {
 	return strings.Join(items, ",")
 }
 
-// Gap is the fewest minutes between two runs: within an hour, and from the last minute of one hour to the first of the
-// next when two hours in a row run (23 and 0 count as in a row).
+// Gap is the fewest minutes between two runs across one 24-hour cycle: within an hour, and from the last minute of
+// one enabled hour to the first minute of the next enabled hour (non-adjacent hours and the wrap from the last hour
+// of the day to the first count too; a single enabled time is 24 hours).
 func (c Rule) Gap() int {
 	if c.spec == nil {
 		return 0
 	}
-	var mins []int
-	for m := range 60 {
-		if c.spec.Minute&(1<<m) != 0 {
-			mins = append(mins, m)
-		}
+	if c.gap > 0 {
+		return c.gap
 	}
+	return c.computeGap()
+}
+
+// computeGap is the exact minimum spacing over every enabled (hour, minute) pair in a 24-hour cycle.
+func (c Rule) computeGap() int {
 	g := 24 * 60
-	for i := 1; i < len(mins); i++ {
-		g = min(g, mins[i]-mins[i-1])
+	firstMin, lastMin, prevMin := -1, -1, -1
+	for m := range 60 {
+		if c.spec.Minute&(1<<m) == 0 {
+			continue
+		}
+		if firstMin < 0 {
+			firstMin = m
+		}
+		if prevMin >= 0 {
+			g = min(g, m-prevMin)
+		}
+		prevMin, lastMin = m, m
 	}
-	hours := c.spec.Hour &^ cronStar
-	if hours&(hours>>1) != 0 || hours&(1<<23) != 0 && hours&1 != 0 {
-		g = min(g, 60-mins[len(mins)-1]+mins[0])
+	if firstMin < 0 {
+		return 0
 	}
-	return g
+	span := lastMin - firstMin
+	firstHour, lastHour, prevHour := -1, -1, -1
+	hourDelta := 24
+	for h := range 24 {
+		if c.spec.Hour&(1<<h) == 0 {
+			continue
+		}
+		if firstHour < 0 {
+			firstHour = h
+		}
+		if prevHour >= 0 {
+			hourDelta = min(hourDelta, h-prevHour)
+		}
+		prevHour, lastHour = h, h
+	}
+	if firstHour < 0 {
+		return 0
+	}
+	hourDelta = min(hourDelta, 24-lastHour+firstHour)
+	return min(g, hourDelta*60-span)
 }
 
 // Next is the first run strictly after `after` in loc; zero when there is none in the next five years.
+//
+// It depends only on the rule, `after` and loc. Around a spring-forward transition a sub-daily rule (Gap() < 24h)
+// keeps the first candidate in actual order and skips any candidate less than Gap() minutes after the previous kept
+// one, so shifted skipped wall times and the shorter civil day never compress consecutive runs below the gap. A daily
+// rule (Gap() == 24h) still runs once per matched civil day even when that day is shorter than 24 hours.
 func (c Rule) Next(after time.Time, loc *time.Location) time.Time {
 	if c.spec == nil {
 		return time.Time{}
+	}
+	gap := c.Gap()
+	enforceGap := gap > 0 && gap < 24*60
+	var gapDur time.Duration
+	if enforceGap {
+		gapDur = time.Duration(gap) * time.Minute
 	}
 	w := WallClock(after, loc)
 	// When loc sprang forward within the last gap, skipped wall-clock times before w can shift past `after`.
 	_, afterOff := after.In(loc).Zone()
 	if _, prevOff := after.Add(-12 * time.Hour).In(loc).Zone(); afterOff > prevOff {
-		gap := time.Duration(afterOff-prevOff) * time.Second
-		if _, beforeGap := after.Add(-gap).In(loc).Zone(); beforeGap < afterOff {
-			w = w.Add(-gap)
+		jump := time.Duration(afterOff-prevOff) * time.Second
+		if _, beforeGap := after.Add(-jump).In(loc).Zone(); beforeGap < afterOff {
+			w = w.Add(-jump)
 		}
+	}
+	var (
+		best, stop time.Time
+		selTrans   time.Time
+		selRuns    []time.Time
+		haveSel    bool
+	)
+	// Drops a match that the spacing rule around its spring-forward transition leaves out of the selected run set.
+	keep := func(at time.Time) bool {
+		if !enforceGap {
+			return true
+		}
+		trans, jump, ok := springForwardAround(at, loc, gapDur)
+		if !ok {
+			return true
+		}
+		if !haveSel || !trans.Equal(selTrans) {
+			selRuns = c.selectedAcrossTransition(trans, jump, loc, gapDur)
+			selTrans = trans
+			haveSel = true
+		}
+		for _, r := range selRuns {
+			if r.Equal(at) {
+				return true
+			}
+		}
+		return false
 	}
 	// A match can come out at or before `after` (fall-back second pass or spring-forward lookback), and a skipped
 	// wall time can shift later than a subsequent real wall time (e.g. 30m or 2h DST). Once a match is found, keep
 	// scanning until wall time reaches WallClock(best, loc) so the earliest actual instant wins.
-	var best, stop time.Time
 	for range 1000 {
 		if w = c.spec.Next(w); w.IsZero() {
 			break
@@ -199,7 +273,7 @@ func (c Rule) Next(after time.Time, loc *time.Location) time.Time {
 		if !best.IsZero() && !w.Before(stop) {
 			break
 		}
-		if at := WallInstant(w, loc); at.After(after) && (best.IsZero() || at.Before(best)) {
+		if at := WallInstant(w, loc); at.After(after) && (best.IsZero() || at.Before(best)) && keep(at) {
 			best = at
 			stop = WallClock(best, loc)
 			if !w.Before(stop) {
@@ -208,6 +282,54 @@ func (c Rule) Next(after time.Time, loc *time.Location) time.Time {
 		}
 	}
 	return best
+}
+
+// springForwardAround reports the spring-forward transition whose spacing window contains at: its instant and the
+// offset jump. Only candidates in (trans-gap, trans+jump+gap) can be closer than gap to a match on the other side of
+// the transition; any other match is outside every compressed pair.
+func springForwardAround(at time.Time, loc *time.Location, gap time.Duration) (time.Time, time.Duration, bool) {
+	start, end := at.ZoneBounds()
+	_, cur := at.In(loc).Zone()
+	if !start.IsZero() {
+		_, prev := start.Add(-time.Second).In(loc).Zone()
+		if jump := time.Duration(cur-prev) * time.Second; jump > 0 &&
+			at.After(start.Add(-gap)) && at.Before(start.Add(jump).Add(gap)) {
+			return start, jump, true
+		}
+	}
+	if !end.IsZero() {
+		_, next := end.In(loc).Zone()
+		if jump := time.Duration(next-cur) * time.Second; jump > 0 &&
+			at.After(end.Add(-gap)) && at.Before(end.Add(jump).Add(gap)) {
+			return end, jump, true
+		}
+	}
+	return time.Time{}, 0, false
+}
+
+// selectedAcrossTransition returns the run set a sub-daily rule keeps around a spring-forward transition: every wall
+// match whose actual instant falls in the transition's spacing window, ordered by actual instant and reduced greedily
+// so consecutive kept runs are at least gap apart. It is a pure function of the rule, transition, loc and gap, so
+// Next stays stateless and independent of where polling starts.
+func (c Rule) selectedAcrossTransition(trans time.Time, jump time.Duration, loc *time.Location, gap time.Duration) []time.Time {
+	postWall := WallClock(trans, loc) // the first wall time after the jump
+	windowStart := postWall.Add(-jump).Add(-gap)
+	windowEnd := postWall.Add(jump).Add(gap)
+	var runs []time.Time
+	for w := c.spec.Next(windowStart); !w.IsZero() && w.Before(windowEnd); w = c.spec.Next(w) {
+		at := WallInstant(w, loc)
+		if at.After(trans.Add(-gap)) && at.Before(trans.Add(jump).Add(gap)) {
+			runs = append(runs, at)
+		}
+	}
+	slices.SortFunc(runs, func(a, b time.Time) int { return a.Compare(b) })
+	var kept []time.Time
+	for _, at := range runs {
+		if len(kept) == 0 || at.Sub(kept[len(kept)-1]) >= gap {
+			kept = append(kept, at)
+		}
+	}
+	return kept
 }
 
 // NextRuns are the n runs after `after`.

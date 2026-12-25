@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
@@ -336,11 +337,13 @@ func RunStartFile(f StartFile, codex bool, p RunnerPorts) error {
 			explicit = append(explicit, entry)
 		}
 	}
-	if nodeDir := p.NodeDataDir(); p.OpGuardActive(nodeDir) {
-		env = p.OpGuardEnv(env, nodeDir)
-		explicit = append(explicit, p.OpGuardList(nodeDir)...)
-		carrier := p.OpGuardCarrier()
-		explicit = append(explicit, carrier+"="+p.OpGuardBinDir(nodeDir))
+	if p.NodeDataDir != nil && p.OpGuardActive != nil {
+		if nodeDir := p.NodeDataDir(); p.OpGuardActive(nodeDir) {
+			env = p.OpGuardEnv(env, nodeDir)
+			explicit = append(explicit, p.OpGuardList(nodeDir)...)
+			carrier := p.OpGuardCarrier()
+			explicit = append(explicit, carrier+"="+p.OpGuardBinDir(nodeDir))
+		}
 	}
 	path, err := exec.LookPath(words[0])
 	native := os.Getenv("PERSONA_HERDR_NATIVE") == "1"
@@ -348,7 +351,7 @@ func RunStartFile(f StartFile, codex bool, p RunnerPorts) error {
 		path = p.HerdrNativeExecutable(words[0])
 		err = nil
 	}
-	if err != nil && words[0] == "codex" && runtime.GOOS != "windows" {
+	if err != nil && words[0] == "codex" && runtime.GOOS != "windows" && p.ShellProgram != nil {
 		if _, shellErr := exec.LookPath(p.ShellProgram()); shellErr == nil {
 			path, err = words[0], nil
 		}
@@ -356,7 +359,11 @@ func RunStartFile(f StartFile, codex bool, p RunnerPorts) error {
 	if err != nil {
 		return fmt.Errorf("%s %s not found in PATH", StartErrorPrefix, words[0])
 	}
-	path, env, err = p.StartProgram(path, f.Prompt != "", env)
+	startProgram := p.StartProgram
+	if startProgram == nil {
+		startProgram = StartProgram
+	}
+	path, env, err = startProgram(path, f.Prompt != "", env)
 	if err != nil {
 		return fmt.Errorf("%s %v", StartErrorPrefix, err)
 	}
@@ -381,7 +388,7 @@ func RunStartFile(f StartFile, codex bool, p RunnerPorts) error {
 	if codex {
 		argv = terminalArgs(argv)
 	}
-	readonlyWindows := runtime.GOOS == "windows" && p.HasReadOnlyNetworkArgs(argv)
+	readonlyWindows := runtime.GOOS == "windows" && p.HasReadOnlyNetworkArgs != nil && p.HasReadOnlyNetworkArgs(argv)
 	if (f.IsolateHooks && OwnProcess(argv) == "" || readonlyWindows) && !OnRemote(argv) && !slices.Contains(argv, "--no-daemon") {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		probe := exec.CommandContext(ctx, path, "--help")
@@ -394,7 +401,7 @@ func RunStartFile(f StartFile, codex bool, p RunnerPorts) error {
 			argv = append([]string{argv[0], "--no-daemon"}, argv[1:]...)
 		}
 	}
-	if filepath.Base(words[0]) == "codex" && (filepath.IsAbs(words[0]) || runtime.GOOS == "windows") {
+	if filepath.Base(words[0]) == "codex" && (filepath.IsAbs(words[0]) || runtime.GOOS == "windows") && p.CodexModelSource != nil {
 		home, _ := os.UserHomeDir()
 		cwd, _ := os.Getwd()
 		argv, env = p.CodexModelSource(argv, env, cwd, home)
@@ -402,7 +409,7 @@ func RunStartFile(f StartFile, codex bool, p RunnerPorts) error {
 	if f.Prompt != "" {
 		argv = append(argv, "--", f.Prompt)
 	}
-	if filepath.Base(argv[0]) == "codex" {
+	if filepath.Base(argv[0]) == "codex" && p.GuardSymlinks != nil {
 		home, _ := os.UserHomeDir()
 		cwd, _ := os.Getwd()
 		if err := p.GuardSymlinks(context.Background(), argv, env, cwd, home); err != nil {
@@ -413,7 +420,11 @@ func RunStartFile(f StartFile, codex bool, p RunnerPorts) error {
 	if err != nil {
 		return fmt.Errorf("%s %w", StartErrorPrefix, err)
 	}
-	if err := p.CommandLineCheck(argv); err != nil {
+	cmdLineCheck := p.CommandLineCheck
+	if cmdLineCheck == nil {
+		cmdLineCheck = CheckCommandLine
+	}
+	if err := cmdLineCheck(argv); err != nil {
 		return fmt.Errorf("%s %w", StartErrorPrefix, err)
 	}
 	if native {
@@ -423,7 +434,11 @@ func RunStartFile(f StartFile, codex bool, p RunnerPorts) error {
 		}
 		path = argv[0]
 	}
-	return p.Exec(path, argv, env)
+	execFn := p.Exec
+	if execFn == nil {
+		execFn = osproc.Exec
+	}
+	return execFn(path, argv, env)
 }
 
 // ProbeNoDaemon runs `exe --help` and reports whether it advertises

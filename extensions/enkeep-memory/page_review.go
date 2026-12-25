@@ -639,8 +639,7 @@ func (a *app) reviewFeedbackSection(t tr, fbID string) wire.Section {
 // batch confirmation step. version decides whether the group switch is a
 // segmented control (UI v2+) or plain rows (UI v1, whose host drops segmented).
 func (a *app) reviewPage(t tr, s *page, version int) *wire.View {
-	st, done := a.readWithLedgers(store.LedgerDomainProposals, store.LedgerDomainApplied)
-	g := reviewGroupsClassify(st)
+	st, done, _ := a.readWithLedgersChecked(store.LedgerDomainProposals, store.LedgerDomainApplied)
 	v := &wire.View{Title: t.s("待确认", "Review")}
 	if head := a.reviewStatusHead(t, st); len(head.Items) > 0 {
 		v.Sections = append(v.Sections, head)
@@ -648,6 +647,11 @@ func (a *app) reviewPage(t tr, s *page, version int) *wire.View {
 	if sec := a.reviewFeedbackSection(t, s.FB); len(sec.Items) > 0 {
 		v.Sections = append(v.Sections, sec)
 	}
+	if st == nil || st.ProposalsSlimmed() {
+		done()
+		return v
+	}
+	g := reviewGroupsClassify(st)
 
 	// Build sections while the read snapshot is held, release it, and only then
 	// mark shown: TryMarkShown takes the store lock, so calling it while the read
@@ -959,6 +963,9 @@ func batchPagerSection(t tr, w pagerWindow) wire.Section {
 // marked and excluded. The confirmation list pages in place; only the displayed
 // page is marked shown.
 func (a *app) batchConfirmSections(t tr, st *store.State, s page) ([]wire.Section, []string) {
+	if st == nil || st.ProposalsSlimmed() {
+		return nil, nil
+	}
 	action := s.BatchAct
 	if action != reviewBatchReject {
 		action = reviewBatchAccept

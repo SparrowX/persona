@@ -1213,6 +1213,9 @@ nonisolated enum Theme {
         static let purple = Palette.purple
         /// System indigo.
         static let indigo = Color(light: 0x5856D6, dark: 0x5E5CE6)
+        /// A document's icon (`FileGlyph`): indigo a step brighter in dark, where the system's is under 3:1 on a sheet and
+        /// on its own tint.
+        static let document = Color(light: 0x5856D6, dark: 0x7674F4)
         /// Health's heart (the health space, docs/assistant/health.md).
         static let pink = Color(light: 0xD62E5C, dark: 0xFF6B8B)
         /// A quiet mark: a list row's tile that is information, not a place to go.

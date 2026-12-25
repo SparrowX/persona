@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testhome"
 )
 
 func TestHerdrWaitsForPaneHomeForDuplicateThreadOrTitle(t *testing.T) {
@@ -180,21 +181,7 @@ func TestVerifiedHerdrPaneDoesNotNeedAHistoryScanSlot(t *testing.T) {
 	n.codices.byPane = map[string]string{a.PaneID: home}
 	// The catalog's filesystem slots can all be waiting on unrelated homes. Live
 	// pane lookup has its own small bound and just verified the active rollout.
-	count := 0
-	defer func() {
-		for range count {
-			<-codexHomeScanSlots
-		}
-	}()
-fill:
-	for {
-		select {
-		case codexHomeScanSlots <- struct{}{}:
-			count++
-		default:
-			break fill
-		}
-	}
+	defer testhome.FillSlots(codexHomeScanSlots)()
 	n.setAgentsAt([]host.Agent{a}, 0, nil)
 	id := codexSourceID(home, remoteRaw, n.codexInventory().LegacyHome)
 	for _, row := range n.sessionList(context.Background(), false) {

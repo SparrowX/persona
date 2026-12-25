@@ -257,12 +257,12 @@ func TestRecordingC5cProcessKBBridge(t *testing.T) {
 	if err := json.Unmarshal(body, &renamed); err != nil {
 		t.Fatalf("decode title response %q: %v", body, err)
 	}
-	if renamed.Revision != 3 {
-		t.Fatalf("rename revision = %d, want 3; rejected requests must not write", renamed.Revision)
+	if renamed.Revision != 2 {
+		t.Fatalf("rename revision = %d, want 2: a name leaves the content's revision as it is", renamed.Revision)
 	}
 	part, err := client.ReadPart(ctx, id, kbdoc.DocMeta)
-	if err != nil {
-		t.Fatalf("read renamed meta: %v", err)
+	if err != nil || part.Revision != 3 {
+		t.Fatalf("read renamed meta: %v, saves at %d, want 3; rejected requests must not write", err, part.Revision)
 	}
 	var persisted struct {
 		Renamed string `json:"renamed"`

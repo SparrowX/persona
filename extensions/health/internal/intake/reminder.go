@@ -20,6 +20,9 @@ var ErrReminderConflict = errors.New("health intake: reminder state changed conc
 const (
 	snoozeDuration     = 30 * time.Minute
 	deliveryRetryDelay = 5 * time.Minute
+	// gatePollInterval bounds how long the reminder loop waits while the host
+	// gate says sends are suppressed. The host state client caches for 10s.
+	gatePollInterval = 10 * time.Second
 )
 
 // Plan is the next water-reminder wakeup and, when no normal occurrence is due,
@@ -509,6 +512,34 @@ func (in *Intake) RunUntil(ctx context.Context, stop <-chan struct{}) {
 		return
 	}
 	for ctx.Err() == nil && !stopRequested(stop) {
+		if in.sendAllowed != nil && !in.sendAllowed(ctx) {
+			// Host disabled reminders, standby is active or quiet push is on.
+			// Do not claim or expire the occurrence; poll so re-enablement
+			// resumes persisted pending work without a restart.
+			wait := in.gatePoll
+			if wait <= 0 {
+				wait = gatePollInterval
+			}
+			gateTimer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				gateTimer.Stop()
+				return
+			case <-stop:
+				gateTimer.Stop()
+				return
+			case <-in.wake:
+				if !gateTimer.Stop() {
+					select {
+					case <-gateTimer.C:
+					default:
+					}
+				}
+				continue
+			case <-gateTimer.C:
+			}
+			continue
+		}
 		now := in.clock.Now()
 		next, err := in.NextDue(ctx, now)
 		if err != nil {
@@ -556,6 +587,9 @@ func (in *Intake) RunUntil(ctx context.Context, stop <-chan struct{}) {
 		case <-timer.C:
 			if stopRequested(stop) || ctx.Err() != nil {
 				return
+			}
+			if in.sendAllowed != nil && !in.sendAllowed(ctx) {
+				continue
 			}
 			_ = in.Due(ctx, in.clock.Now())
 		}

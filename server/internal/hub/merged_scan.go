@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/hub/jsoncut"
 	"github.com/nwverse/persona/server/internal/hub/todoids"
 )
 
@@ -56,19 +57,19 @@ func scanAnswer(body []byte, key string) (answerScan, scanUse) {
 	if !json.Valid(body) {
 		return s, scanSkip
 	}
-	i := jsonWS(body, 0)
+	i := jsoncut.WS(body, 0)
 	if body[i] != '{' {
 		return s, scanSkip
 	}
-	members, _, plain := jsonMembers(body, i, make([]jsonMember, 0, 8))
+	members, plain := scanTop(body, i, key, &s.items)
 	if !plain {
-		return s, scanDecode
+		return answerScan{}, scanDecode
 	}
 	slices.SortFunc(members, func(x, y jsonMember) int { return bytes.Compare(x.key, y.key) })
 	var list []byte
 	for j, m := range members {
 		if j > 0 && bytes.Equal(m.key, members[j-1].key) {
-			return s, scanDecode
+			return answerScan{}, scanDecode
 		}
 		if string(m.key) == key {
 			list = m.val
@@ -76,33 +77,71 @@ func scanAnswer(body []byte, key string) (answerScan, scanUse) {
 	}
 	if list != nil {
 		members = slices.DeleteFunc(members, func(m jsonMember) bool { return string(m.key) == key })
-		switch {
-		case list[0] == '[':
-			s.items = scanItems(list, nil, key == "todos")
-		case string(list) != "null":
-			return s, scanDecode
+		if list[0] != '[' && string(list) != "null" {
+			return answerScan{}, scanDecode
 		}
 	}
 	s.members = members
 	return s, scanMerge
 }
 
-// scanItems appends the array's items. For todos it also reads ids while walking the same members, avoiding a second
-// full scan of large notes and review values in noteTodoOwners.
-func scanItems(list []byte, out []scannedItem, todoIDs bool) []scannedItem {
-	i := jsonWS(list, 1)
-	for list[i] != ']' {
-		end, shape, id := scanItem(list, i, todoIDs)
-		if len(out) == 0 { // room for as many items like the first as the list holds, within reason
-			out = slices.Grow(out, min(len(list)/max(end-i, 64), 4096))
+// scanTop is jsonMembers for an answer's top level, with the list under key cut into its items as it is passed:
+// jsonMembers walks a value to find its end, and the list is nearly all of an answer, so cutting it afterwards read
+// the answer twice. The list's member keeps its bytes; its asIs is not read (scanAnswer takes it out).
+func scanTop(b []byte, i int, key string, items *[]scannedItem) (members []jsonMember, plain bool) {
+	members = make([]jsonMember, 0, 8)
+	plain = true
+	i = jsoncut.WS(b, i+1)
+	if b[i] == '}' {
+		return members, plain
+	}
+	for {
+		ke, escaped, encodes := jsoncut.String(b, i)
+		k := b[i+1 : ke-1]
+		if escaped || encodes {
+			plain = false
 		}
-		out = append(out, scannedItem{raw: list[i:end], shape: shape, id: id})
-		i = jsonWS(list, end)
-		if list[i] == ',' {
-			i = jsonWS(list, i+1)
+		for _, c := range k {
+			if c < 0x20 || c > 0x7e {
+				plain = false
+			}
+		}
+		if !plain {
+			return nil, false // the answer is decoded: nothing more of it is cut
+		}
+		v := jsoncut.WS(b, jsoncut.WS(b, ke)+1) // after ':'
+		var ve int
+		var asIs bool
+		if b[v] == '[' && string(k) == key {
+			*items, ve = scanItems(b, v, (*items)[:0], key == "todos") // given twice: the answer is decoded, these unused
+		} else {
+			ve, asIs = jsoncut.Value(b, v)
+		}
+		members = append(members, jsonMember{key: k, val: b[v:ve], asIs: asIs})
+		i = jsoncut.WS(b, ve)
+		if b[i] == '}' {
+			return members, plain
+		}
+		i = jsoncut.WS(b, i+1) // after ','
+	}
+}
+
+// scanItems appends the items of the array at b[at] ('[') and returns where it ends. For todos it also reads ids
+// while walking the same members, avoiding a second full scan of large notes and review values in noteTodoOwners.
+func scanItems(b []byte, at int, out []scannedItem, todoIDs bool) ([]scannedItem, int) {
+	i := jsoncut.WS(b, at+1)
+	for b[i] != ']' {
+		end, shape, id := scanItem(b, i, todoIDs)
+		if len(out) == 0 { // room for items like the first; what follows the list is unknown here, so a modest bound
+			out = slices.Grow(out, min((len(b)-at)/max(end-i, 64), 512))
+		}
+		out = append(out, scannedItem{raw: b[i:end], shape: shape, id: id})
+		i = jsoncut.WS(b, end)
+		if b[i] == ',' {
+			i = jsoncut.WS(b, i+1)
 		}
 	}
-	return out
+	return out, i + 1
 }
 
 // scanItem is the end of the item at b[i] and its shape: an object is stamped unless a key is escaped (it may read
@@ -110,7 +149,7 @@ func scanItems(list []byte, out []scannedItem, todoIDs bool) []scannedItem {
 func scanItem(b []byte, i int, todoIDs bool) (int, itemShape, []byte) {
 	var id []byte
 	if b[i] != '{' {
-		end, asIs := jsonValue(b, i)
+		end, asIs := jsoncut.Value(b, i)
 		if todoIDs {
 			id = todoids.NonObject(b[i])
 		}
@@ -121,7 +160,7 @@ func scanItem(b []byte, i int, todoIDs bool) (int, itemShape, []byte) {
 	}
 	shape := itemStamp
 	seenID := false
-	j := jsonWS(b, i+1)
+	j := jsoncut.WS(b, i+1)
 	if j != i+1 {
 		shape = itemSlow
 	}
@@ -129,7 +168,7 @@ func scanItem(b []byte, i int, todoIDs bool) (int, itemShape, []byte) {
 		return j + 1, shape, id
 	}
 	for {
-		ke, escaped, encodes := jsonString(b, j)
+		ke, escaped, encodes := jsoncut.String(b, j)
 		key := b[j+1 : ke-1]
 		if escaped || encodes || string(key) == ManagerQuery {
 			shape = itemSlow
@@ -137,25 +176,25 @@ func scanItem(b []byte, i int, todoIDs bool) (int, itemShape, []byte) {
 		if b[ke] != ':' {
 			shape = itemSlow
 		}
-		v := jsonWS(b, jsonWS(b, ke)+1)
+		v := jsoncut.WS(b, jsoncut.WS(b, ke)+1)
 		if v != ke+1 {
 			shape = itemSlow
 		}
-		ve, asIs := jsonValue(b, v)
+		ve, asIs := jsoncut.Value(b, v)
 		if !asIs {
 			shape = itemSlow
 		}
 		if todoIDs {
 			id = todoids.Observe(key, b[v:ve], escaped || encodes, &seenID, id)
 		}
-		j = jsonWS(b, ve)
+		j = jsoncut.WS(b, ve)
 		if j != ve {
 			shape = itemSlow
 		}
 		if b[j] == '}' {
 			return j + 1, shape, id
 		}
-		next := jsonWS(b, j+1) // after ','
+		next := jsoncut.WS(b, j+1) // after ','
 		if next != j+1 {
 			shape = itemSlow
 		}
@@ -202,12 +241,12 @@ func scannedTodoIDs(s answerScan, use scanUse) ([][]byte, bool) {
 // key is escaped, has a byte outside printable ASCII, or a '<', '>' or '&'.
 func jsonMembers(b []byte, i int, out []jsonMember) (members []jsonMember, end int, plain bool) {
 	plain = true
-	i = jsonWS(b, i+1)
+	i = jsoncut.WS(b, i+1)
 	if b[i] == '}' {
 		return out, i + 1, plain
 	}
 	for {
-		ke, escaped, encodes := jsonString(b, i)
+		ke, escaped, encodes := jsoncut.String(b, i)
 		key := b[i+1 : ke-1]
 		if escaped || encodes {
 			plain = false
@@ -217,84 +256,13 @@ func jsonMembers(b []byte, i int, out []jsonMember) (members []jsonMember, end i
 				plain = false
 			}
 		}
-		v := jsonWS(b, jsonWS(b, ke)+1) // after ':'
-		ve, asIs := jsonValue(b, v)
+		v := jsoncut.WS(b, jsoncut.WS(b, ke)+1) // after ':'
+		ve, asIs := jsoncut.Value(b, v)
 		out = append(out, jsonMember{key: key, val: b[v:ve], asIs: asIs})
-		i = jsonWS(b, ve)
+		i = jsoncut.WS(b, ve)
 		if b[i] == '}' {
 			return out, i + 1, plain
 		}
-		i = jsonWS(b, i+1) // after ','
+		i = jsoncut.WS(b, i+1) // after ','
 	}
-}
-
-// jsonValue is the end of the value at b[i] and whether encoding/json writes it as it is: compact, and no string in it
-// with something it escapes.
-func jsonValue(b []byte, i int) (int, bool) {
-	switch b[i] {
-	case '"':
-		end, _, encodes := jsonString(b, i)
-		return end, !encodes
-	case '{', '[':
-		asIs := true
-		depth := 0
-		for i < len(b) {
-			switch b[i] {
-			case '"':
-				end, _, encodes := jsonString(b, i)
-				if encodes {
-					asIs = false
-				}
-				i = end
-				continue
-			case '{', '[':
-				depth++
-			case '}', ']':
-				if depth--; depth == 0 {
-					return i + 1, asIs
-				}
-			case ' ', '\t', '\n', '\r':
-				asIs = false
-			}
-			i++
-		}
-		return i, asIs
-	default: // a number, true, false or null
-		for i < len(b) {
-			switch b[i] {
-			case ',', '}', ']', ' ', '\t', '\n', '\r':
-				return i, true
-			}
-			i++
-		}
-		return i, true
-	}
-}
-
-// jsonString: b[i] is '"'. It returns the index after the closing quote, whether the string has an escape, and whether
-// encoding/json would change it: '<', '>', '&' (escaped for HTML), U+2028 or U+2029 (escaped always).
-func jsonString(b []byte, i int) (end int, escaped, encodes bool) {
-	for i++; i < len(b); i++ {
-		switch b[i] {
-		case '\\':
-			escaped = true
-			i++
-		case '"':
-			return i + 1, escaped, encodes
-		case '<', '>', '&':
-			encodes = true
-		case 0xe2: // U+2028 and U+2029 are E2 80 A8 and E2 80 A9
-			if i+2 < len(b) && b[i+1] == 0x80 && b[i+2]&^1 == 0xa8 {
-				encodes = true
-			}
-		}
-	}
-	return i, escaped, encodes
-}
-
-func jsonWS(b []byte, i int) int {
-	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
-		i++
-	}
-	return i
 }

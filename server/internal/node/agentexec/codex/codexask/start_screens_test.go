@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
@@ -79,5 +80,26 @@ func TestCodexWaitIDs(t *testing.T) {
 	const startThread = "01a19a00-0000-7000-8000-00000000c0de"
 	if !codexask.IsWaitID(id) || !nodeclient.ValidSessionID(id) || codexask.IsWaitID(startThread) || codexask.IsWaitID(randomUUID()) {
 		t.Fatalf("%q", id)
+	}
+}
+
+const cxUpdate0169 = "  Update available · 0.169.0 → 0.170.0\n\n› 1. Update now\n  2. Skip\n  3. Skip until next version\n\n  enter continue · esc skip\n"
+
+// Migrated from node/codex_start_input_test.go (Refs #41307, W13-5F).
+func TestCodexUpdateOfferUsesEscapeOnly(t *testing.T) {
+	for _, offer := range []string{cxUpdateOffer, cxUpdate0169, strings.Replace(cxUpdate0169, "› 1.", "  1.", 1)} {
+		if keys := codexask.SkipUpdateKeys(offer); !slices.Equal(keys, []string{"escape"}) {
+			t.Fatalf("update offer keys %v", keys)
+		}
+	}
+	for _, other := range []string{
+		cxTrust0153, cxReady,
+		strings.Replace(cxUpdate0169, "3. Skip until next version", "3. Delete history", 1),
+		strings.Replace(cxUpdate0169, "Update available", "Other setup", 1),
+		cxUpdate0169 + "\n› Ask Codex to do anything\n",
+	} {
+		if keys := codexask.SkipUpdateKeys(other); keys != nil {
+			t.Fatalf("keys %v for a different dialog or quoted offer", keys)
+		}
 	}
 }

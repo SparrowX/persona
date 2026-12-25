@@ -124,14 +124,13 @@ func BackgroundStopped(status string) bool {
 	return status == proto.StatusOffline || status == proto.StatusInterrupted
 }
 
-// RecentEnded keeps ended tasks inside the recent window the node projects.
-// The node root passes its own keep window via RecentEndedWithin.
-func RecentEnded(tasks []proto.BackgroundTask) []proto.BackgroundTask {
-	return RecentEndedWithin(tasks, 24*time.Hour)
+// recentEnded keeps ended tasks inside the recent window the node projects.
+func recentEnded(tasks []proto.BackgroundTask) []proto.BackgroundTask {
+	return recentEndedWithin(tasks, 24*time.Hour)
 }
 
-// RecentEndedWithin keeps ended tasks whose EndedAt is within keep.
-func RecentEndedWithin(tasks []proto.BackgroundTask, keep time.Duration) []proto.BackgroundTask {
+// recentEndedWithin keeps ended tasks whose EndedAt is within keep.
+func recentEndedWithin(tasks []proto.BackgroundTask, keep time.Duration) []proto.BackgroundTask {
 	var out []proto.BackgroundTask
 	for _, t := range tasks {
 		if t.EndedAt != nil && time.Since(*t.EndedAt) < keep {

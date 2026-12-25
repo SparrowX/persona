@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 )
 
 const (
@@ -128,15 +130,15 @@ func TestAssistantPrepareRealInstructionGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	split := strings.Repeat(string(raw), 2)
-	if len(split) <= assistantInstructionChunkBytes {
-		t.Fatalf("two copies of the real instruction fixture are only %d bytes (chunk limit %d); they no longer exercise splitting", len(split), assistantInstructionChunkBytes)
+	if len(split) <= nodeassistant.AssistantInstructionChunkBytes {
+		t.Fatalf("two copies of the real instruction fixture are only %d bytes (chunk limit %d); they no longer exercise splitting", len(split), nodeassistant.AssistantInstructionChunkBytes)
 	}
 	for _, tc := range []struct {
 		name      string
 		text      string
 		wantParts bool
 	}{
-		{"as rendered", string(raw), len(raw) > assistantInstructionChunkBytes},
+		{"as rendered", string(raw), len(raw) > nodeassistant.AssistantInstructionChunkBytes},
 		{"split", split, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -211,7 +213,7 @@ func TestCodexStartAndResumeReceiveSplitInstructions(t *testing.T) {
 				t.Fatal(err)
 			}
 			for part, text := range map[int]string{2: second, 3: third} {
-				if err := os.WriteFile(filepath.Join(rules, testInstructionRuleName(part)), []byte(antigravityInstructionHeader+testInstructionRuleMarker+text), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(rules, testInstructionRuleName(part)), []byte(nodeassistant.AntigravityInstructionHeader+testInstructionRuleMarker+text), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -251,7 +253,7 @@ func TestInstructionDigestIncludesNativeRuleParts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	before := instructionsDigest(cwd)
+	before := nodeassistant.InstructionsDigest(cwd)
 	rules := filepath.Join(cwd, ".claude", "rules")
 	if err := os.MkdirAll(rules, 0o700); err != nil {
 		t.Fatal(err)
@@ -259,7 +261,7 @@ func TestInstructionDigestIncludesNativeRuleParts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rules, testInstructionRuleName(2)), []byte(testInstructionRuleMarker+"a changed later section\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if after := instructionsDigest(cwd); after == before {
+	if after := nodeassistant.InstructionsDigest(cwd); after == before {
 		t.Error("instruction digest did not change when a native rule part changed")
 	}
 }
@@ -274,7 +276,7 @@ func TestInstructionRemainderRejectsDamagedGeneratedPart(t *testing.T) {
 	if err := os.WriteFile(generated, []byte("damaged generated content\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := assistantInstructionRemainder(cwd, false); err == nil {
+	if _, err := nodeassistant.AssistantInstructionRemainder(cwd, false); err == nil {
 		t.Error("a damaged contiguous generated part was silently ignored")
 	}
 	if err := os.WriteFile(generated, []byte(testInstructionRuleMarker+"complete remainder\n"), 0o600); err != nil {
@@ -283,7 +285,7 @@ func TestInstructionRemainderRejectsDamagedGeneratedPart(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rules, testInstructionRuleName(999999)), []byte("user-owned rule\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := assistantInstructionRemainder(cwd, false)
+	got, err := nodeassistant.AssistantInstructionRemainder(cwd, false)
 	if err != nil || got != "complete remainder\n" {
 		t.Errorf("remainder = %q, %v; a user-owned non-generated file must be ignored", got, err)
 	}

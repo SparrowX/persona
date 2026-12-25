@@ -137,7 +137,7 @@ func (n *Node) startWhenConfigured(ctx context.Context) {
 	go n.herdrAtStart(ctx)
 	go n.pollAgents(ctx)
 	go n.watchCodexCards(ctx)
-	go n.sweepFits(ctx) // a terminal an earlier run left at a phone's size gets its size back (terminal_fit.go)
+	go n.termManager().SweepFits(ctx) // a terminal an earlier run left at a phone's size gets its size back (termhost/fitmgr.go)
 	n.watchEngine(ctx)
 }
 

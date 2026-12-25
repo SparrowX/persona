@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sqlitecli"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -227,9 +229,9 @@ func TestCodexAppHistoryRebuildsLegacyMarks(t *testing.T) {
 	if err := os.WriteFile(p, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mark, size := readCodexHistoryMark(p)
+	mark, size := codexhistory.ReadMark(p)
 	mark.Version, mark.Size = 0, size
-	if err := writeCodexHistoryMark(p, mark); err != nil {
+	if err := codexhistory.WriteMark(p, mark); err != nil {
 		t.Fatal(err)
 	}
 	if err := n.refreshCodexAppHistory(id); err != nil {
@@ -239,7 +241,7 @@ func TestCodexAppHistoryRebuildsLegacyMarks(t *testing.T) {
 	if err != nil || !strings.Contains(string(rebuilt), withImage) {
 		t.Fatalf("a legacy mark kept the image-less history: %v; %s", err, rebuilt)
 	}
-	if got, _ := readCodexHistoryMark(p); got.Version != codexAppHistoryVersion {
+	if got, _ := codexhistory.ReadMark(p); got.Version != codexhistory.Version {
 		t.Fatalf("the rebuilt history did not advance its mark: %+v", got)
 	}
 }
@@ -279,7 +281,7 @@ func TestCodexAppHistoryPath(t *testing.T) {
 				}
 			}
 			if tc.lineage != "" {
-				if err := writeCodexHistoryMark(history, codexHistoryMark{Lineage: tc.lineage}); err != nil {
+				if err := codexhistory.WriteMark(history, codexhistory.Mark{Lineage: tc.lineage}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -654,7 +656,7 @@ func closeLikeTheApp(t *testing.T, db string) {
 	sqliteWrite(t, db, "PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);")
 	os.Remove(db + "-wal")
 	os.Remove(db + "-shm")
-	if codexDBTarget(db) == db {
+	if sqlitecli.Target(db) == db {
 		t.Fatalf("%s is not left as the App leaves it", db)
 	}
 }

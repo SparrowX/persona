@@ -33,18 +33,13 @@ func SummaryOf(p *assistantwire.RolePipeline) *assistantwire.RolePipelineSummary
 	if p == nil {
 		return nil
 	}
-	// A sent-back stage and its finding are an active rework signal, not history: once the rework passes and the
-	// pipeline waits in pending review, the compact rail must show every stage done and no failing review.
+	// Stage markers reflect active rework only. Free-form findings belong in technical detail.
 	reworkActive := p.State == assistantwire.RolePipelineStateRework || p.State == assistantwire.RolePipelineStateNeedsUser
 	sentBack := map[int]bool{}
-	var reworkFinding string
 	if reworkActive {
 		if n := len(p.Reworks); n > 0 {
 			last := p.Reworks[n-1]
 			sentBack[last.FromStage] = true
-			if len(last.Findings) > 0 {
-				reworkFinding = last.Findings[0]
-			}
 		}
 	}
 	live := p.State == assistantwire.RolePipelineRunning || p.State == assistantwire.RolePipelineStateRework || p.State == assistantwire.RolePipelineReady
@@ -95,12 +90,6 @@ func SummaryOf(p *assistantwire.RolePipeline) *assistantwire.RolePipelineSummary
 			lastArtifact = a.ArtifactRef
 		}
 	}
-	lastFinding := reworkFinding
-	if n := len(p.Attempts); n > 0 && p.State == assistantwire.RolePipelineNeedsUser {
-		if last := p.Attempts[n-1]; last.Kind == assistantwire.RoleReceiptBlocked && last.StageIndex == p.Current && last.Summary != "" {
-			lastFinding = textfmt.ClipRunes(textfmt.OneLine(last.Summary), 200)
-		}
-	}
 	var lastSwap *assistantwire.RolePipelineSummarySwap
 	if len(p.HotSwaps) > 0 {
 		h := p.HotSwaps[len(p.HotSwaps)-1]
@@ -108,8 +97,9 @@ func SummaryOf(p *assistantwire.RolePipeline) *assistantwire.RolePipelineSummary
 	}
 	sum := &assistantwire.RolePipelineSummary{State: p.State, EffectiveState: BaseEffectiveState(p), Revision: int(p.Revision), Current: p.Current, Total: len(p.Stages),
 		ReworkRounds: p.ReworkRounds, MaxReworkRounds: p.MaxReworkRounds, Stages: stages,
-		LastHead: lastHead, LastArtifact: lastArtifact, LastFinding: lastFinding, LastSwap: lastSwap,
+		LastHead: lastHead, LastArtifact: lastArtifact, LastSwap: lastSwap,
 		UpdatedAt: p.UpdatedAt}
+	applyAttention(sum, p, TaskFacts{})
 	NormalizeSummarySeats(sum)
 	return sum
 }
@@ -358,7 +348,7 @@ func BlocksReview(p *assistantwire.RolePipeline) (bool, string) {
 	if p.Current >= 0 && p.Current < len(p.Stages) {
 		stage = fmt.Sprintf("stage %d (%s)", p.Current+1, p.Stages[p.Current].Role)
 	}
-	return true, "Collaboration pipeline: " + stage + " has not passed its contract yet; it is not ready for task_review."
+	return true, "Collaboration pipeline: " + stage + " still needs to report its result before the work is ready for review."
 }
 
 // BindStageSession records the Agent a stage was started on. A second bind for the same stage/session is a no-op.
@@ -372,6 +362,9 @@ func BindStageSession(p *assistantwire.RolePipeline, session assistantwire.RoleP
 	}
 	session.Model, session.At = cmpOr(session.Model, p.Stages[session.StageIndex].Model), now
 	p.StageSessions = append(p.StageSessions, session)
+	if session.StageIndex == p.Current {
+		p.ReceiptNudge = nil
+	}
 	return true
 }
 
@@ -402,7 +395,7 @@ func SyncTaskReviewWithChecks(p *assistantwire.RolePipeline, verdict, note strin
 // SyncTaskReviewWithRequest is SyncTaskReviewWithChecks with an idempotency key for the caller's operation. When the
 // latest recorded rework already carries the same key, the request is treated as applied without adding a round.
 func SyncTaskReviewWithRequest(p *assistantwire.RolePipeline, verdict, note string, checks []assistantwire.ReviewCheck, requestKey string, now time.Time) TaskReviewSync {
-	if p == nil || p.State == assistantwire.RolePipelineCancelled {
+	if p == nil || !p.ArchivedAt.IsZero() || (p.State == assistantwire.RolePipelineCancelled && verdict != TaskReviewReopened) {
 		return TaskReviewSync{}
 	}
 	if verdict == "rework" && requestKey != "" {
@@ -414,6 +407,8 @@ func SyncTaskReviewWithRequest(p *assistantwire.RolePipeline, verdict, note stri
 	}
 	switch verdict {
 	case "accepted":
+		p.HandedOffToSupervisor, p.HandoffPriorState, p.HandoffNote, p.Supervisor, p.HandoffNotifiedAt = false, "", "", "", time.Time{}
+		p.ReceiptNudge = nil
 		if p.State == assistantwire.RolePipelinePendingReview && FinalPassed(p) {
 			p.PersonalTurn = nil
 			p.State = assistantwire.RolePipelineCompleted
@@ -430,11 +425,52 @@ func SyncTaskReviewWithRequest(p *assistantwire.RolePipeline, verdict, note stri
 		}
 		return TaskReviewSync{}
 	case "cancelled":
-		p.PersonalTurn = nil
-		p.State = assistantwire.RolePipelineCancelled
-		p.ClosedReason, p.ClosedAt = assistantwire.RolePipelineClosedTaskCancelled, now
+		if CloseForTask(p, assistantwire.RolePipelineClosedTaskCancelled, now) {
+			return TaskReviewSync{Changed: true}
+		}
+		return TaskReviewSync{}
+	case TaskReviewStartFailed:
+		if p.State == assistantwire.RolePipelineCompleted || p.State == assistantwire.RolePipelineCancelled {
+			return TaskReviewSync{}
+		}
+		changed := p.Delivery != nil || p.PersonalTurn != nil || p.ReceiptNudge != nil || p.HandedOffToSupervisor || !p.HandoffNotifiedAt.IsZero()
+		p.Delivery, p.PersonalTurn, p.ReceiptNudge = nil, nil, nil
+		p.HandedOffToSupervisor, p.HandoffPriorState, p.HandoffNote, p.Supervisor, p.HandoffNotifiedAt = false, "", "", "", time.Time{}
+		if p.State == assistantwire.RolePipelineNeedsUser || p.State == assistantwire.RolePipelineReady {
+			p.State = stageActiveState(p)
+			changed = true
+		}
+		if changed {
+			p.UpdatedAt = now
+		}
+		return TaskReviewSync{Changed: changed}
+	case TaskReviewReopened:
+		if p.Delivery != nil || !p.ArchivedAt.IsZero() {
+			return TaskReviewSync{}
+		}
+		p.ReceiptNudge = nil
+		p.HandedOffToSupervisor, p.HandoffPriorState, p.HandoffNote, p.Supervisor, p.HandoffNotifiedAt = false, "", "", "", time.Time{}
+		if p.CancelKey != "" {
+			if p.CancelReceipts == nil {
+				p.CancelReceipts = make(map[string]bool)
+			}
+			p.CancelReceipts[p.CancelKey] = true
+		}
+		p.ClosedReason, p.ClosedAt, p.CancelKey = "", time.Time{}, ""
+		p.State = stageActiveState(p)
+		reopenParallel(p, now)
 		p.UpdatedAt = now
-		return TaskReviewSync{Changed: true}
+		return TaskReviewSync{Changed: true, Dispatch: true}
+	case TaskReviewCompleted:
+		if CloseForTask(p, assistantwire.RolePipelineClosedTaskCompleted, now) {
+			return TaskReviewSync{Changed: true}
+		}
+		return TaskReviewSync{}
+	case TaskReviewSuperseded:
+		if CloseForTask(p, assistantwire.RolePipelineClosedTaskSuperseded, now) {
+			return TaskReviewSync{Changed: true}
+		}
+		return TaskReviewSync{}
 	case TaskReviewParked:
 		// Parking is a temporary task-side external wait; preserve the pipeline document, stages and receipts.
 		return TaskReviewSync{}
@@ -523,14 +559,52 @@ func StageMessage(p *assistantwire.RolePipeline, stageIndex int, locale, title, 
 		}
 	}
 	rendered := prompts.RenderRoleStage(prompt)
-	if n := len(p.HotSwaps); n > 0 {
-		swap := p.HotSwaps[n-1]
-		if !swap.HandoffSent && swap.StageIndex == stageIndex && swap.ToRole == stage.Role {
-			summary, findings := HandoffEvidence(p, stageIndex)
-			return prompts.RenderRoleHotSwap(prompts.RoleHotSwapPrompt{Language: language, Index: stageIndex + 1, Total: len(p.Stages), FromRole: string(swap.FromRole), ToRole: string(swap.ToRole), Summary: summary, Findings: strings.Join(findings, "; "), Reason: swap.Reason, Prompt: rendered})
-		}
+	if swap := pendingHotSwap(p, stageIndex); swap != nil && (p.Delivery == nil || ownsHotSwapDelivery(p.Delivery, *swap)) {
+		summary, findings := HandoffEvidence(p, stageIndex)
+		return prompts.RenderRoleHotSwap(prompts.RoleHotSwapPrompt{Language: language, Index: stageIndex + 1, Total: len(p.Stages), FromRole: string(swap.FromRole), ToRole: string(swap.ToRole), Summary: summary, Findings: strings.Join(findings, "; "), Reason: swap.Reason, Prompt: rendered})
 	}
 	return rendered
+}
+
+// pendingHotSwap finds the latest switch for this stage. Switches recorded for
+// later stages cannot hide a current switch whose delivery has yet to finish.
+func pendingHotSwap(p *assistantwire.RolePipeline, stageIndex int) *assistantwire.RolePipelineHotSwap {
+	if stageIndex < 0 || stageIndex >= len(p.Stages) {
+		return nil
+	}
+	for i := len(p.HotSwaps) - 1; i >= 0; i-- {
+		swap := &p.HotSwaps[i]
+		if swap.StageIndex == stageIndex {
+			if !swap.HandoffSent && swap.ToRole == p.Stages[stageIndex].Role {
+				return swap
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+func hotSwapKey(swap assistantwire.RolePipelineHotSwap) string {
+	return fmt.Sprintf("%d:%s:%s", swap.StageIndex, swap.At.UTC().Format(time.RFC3339Nano), swap.RequestKey)
+}
+
+func pendingHotSwapKey(p *assistantwire.RolePipeline, stageIndex int) string {
+	if swap := pendingHotSwap(p, stageIndex); swap != nil {
+		return hotSwapKey(*swap)
+	}
+	return ""
+}
+
+func ownsHotSwapDelivery(d *assistantwire.RoleStageDelivery, swap assistantwire.RolePipelineHotSwap) bool {
+	if d == nil || d.Target.StageIndex != swap.StageIndex {
+		return false
+	}
+	if d.HotSwapKey != "" {
+		return d.HotSwapKey == hotSwapKey(swap)
+	}
+	// An old manager omitted the switch identity. A same-stage switch that
+	// predates the persisted claim is the only switch that claim could carry.
+	return !d.Target.At.Before(swap.At)
 }
 
 const (

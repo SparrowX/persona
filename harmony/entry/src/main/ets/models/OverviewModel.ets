@@ -79,6 +79,11 @@ function overviewPersonalTodosEnabled(client: ClientModel): boolean {
   return isDefault && (client.features || []).includes('module.personal-todos');
 }
 
+interface SystemMeetingsReadResult {
+  meetings: OverviewRawMeeting[];
+  ok: boolean;
+}
+
 @ObservedV2
 export class OverviewModel {
   readonly quotaExpiry: QuotaTileExpiry = new QuotaTileExpiry();
@@ -155,16 +160,18 @@ export class OverviewModel {
     return out;
   }
 
-  private async readSystemMeetings(hostContext: common.Context | undefined): Promise<OverviewRawMeeting[]> {
-    if (!hostContext || !NativeCalendarEvents.hasReadPermission()) return [];
+  private async readSystemMeetings(
+    hostContext: common.Context | undefined
+  ): Promise<SystemMeetingsReadResult> {
+    if (!hostContext) return { meetings: [], ok: true };
     try {
       const start = new Date();
       start.setHours(0, 0, 0, 0);
       const end = new Date(start.getTime());
       end.setHours(23, 59, 59, 999);
-      const events = await NativeCalendarEvents.readEvents(hostContext, start.getTime(), end.getTime());
+      const result = await NativeCalendarEvents.readEventsChecked(hostContext, start.getTime(), end.getTime());
       const out: OverviewRawMeeting[] = [];
-      for (const ev of events) {
+      for (const ev of result.events) {
         if (!ev.title) continue;
         out.push({
           id: ev.id,
@@ -175,9 +182,9 @@ export class OverviewModel {
           allDay: ev.allDay
         });
       }
-      return out;
+      return { meetings: out, ok: result.ok };
     } catch (_) {
-      return [];
+      return { meetings: [], ok: false };
     }
   }
 
@@ -487,8 +494,9 @@ export class OverviewModel {
     })();
 
     const calendarAndRecordingsTask = (async (): Promise<void> => {
-      const meetings: OverviewRawMeeting[] = await this.readSystemMeetings(hostContext);
-      let loaded = true;
+      const calendarRead = await this.readSystemMeetings(hostContext);
+      const meetings: OverviewRawMeeting[] = calendarRead.meetings;
+      let loaded = calendarRead.ok;
       try {
         const rawRec = await client.repo().call('/api/v1/recordings?now=1', 'GET');
         if (stillCurrent()) {
@@ -503,9 +511,15 @@ export class OverviewModel {
               allDay: false
             });
           }
+          loaded = calendarRead.ok;
         }
-      } catch (_) {
-        if (meetings.length === 0) loaded = false;
+      } catch (err) {
+        const unsupported = isOverviewEndpointUnsupportedStatus(this.extractHttpStatus(err as Object));
+        if (unsupported) {
+          loaded = calendarRead.ok;
+        } else if (meetings.length === 0) {
+          loaded = false;
+        }
       }
       if (stillCurrent()) {
         liveMeetings = meetings;

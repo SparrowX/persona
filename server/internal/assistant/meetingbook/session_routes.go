@@ -275,7 +275,7 @@ const recordingAuxMost = 16 << 20
 
 func recordingAuxFile(raw string) (recordingwire.File, bool) {
 	switch recordingwire.File(raw) {
-	case recordingwire.FileLive, recordingwire.FileHubSegments, recordingwire.FileSpeakerTurns:
+	case recordingwire.FileLive, recordingwire.FileHubSegments, recordingwire.FileSpeakerTurns, recordingwire.FileRecapNotes:
 		return recordingwire.File(raw), true
 	default:
 		return "", false
@@ -313,7 +313,7 @@ func recordingAuxIDAndFile(rawID, rawFile string) (recordingwire.ID, recordingwi
 	}
 	file, ok := recordingAuxFile(rawFile)
 	if !ok {
-		return "", "", &kbdoc.Error{Code: kbdoc.CodeInvalidParams, Field: "file", Message: "must be live.json, hub_segments.json or speaker_turns.json"}
+		return "", "", &kbdoc.Error{Code: kbdoc.CodeInvalidParams, Field: "file", Message: "must be live.json, hub_segments.json, speaker_turns.json or recap_notes.json"}
 	}
 	return id, file, nil
 }
@@ -513,8 +513,12 @@ func (b *sessionRouteHost) handleRecordingAuxWrite(w http.ResponseWriter, r *htt
 		parts = []recordingwire.MeetingPart{recordingwire.MeetingPartTranscription}
 	case recordingwire.FileSpeakerTurns:
 		parts = []recordingwire.MeetingPart{recordingwire.MeetingPartSpeakers}
+	case recordingwire.FileRecapNotes:
+		parts = nil // the writer's own: no client shows them
 	}
-	core.MeetingChanged(id, parts)
+	if parts != nil {
+		core.MeetingChanged(id, parts)
+	}
 	writeSessionResult(w, http.StatusOK, recordingAuxWriteResponse{SHA256: recordingFileSHA(req.Data), Bytes: len(req.Data)})
 }
 

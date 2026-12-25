@@ -298,23 +298,23 @@ func decodeRecapAnswer(raw []byte) (recapalgo.Answer, error) {
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return recapalgo.Answer{}, err
 	}
-	out := recapalgo.Answer{Summary: a.Summary}
-	entries := a.Timeline
-	if len(entries) == 0 {
-		entries = a.Entries
-	}
-	for _, e := range entries {
-		en := recapalgo.AnswerEntry{
-			FromLine: modelNumber(e.FromLine, "[]#Ll "), ToLine: modelNumber(e.ToLine, "[]#Ll "),
-			Kind: recapalgo.EntryKind(e.Kind), Title: e.Title, Meeting: modelNumber(e.Meeting, "[]#Ll "),
+	entries := func(in []recapAnswerEntry) (out []recapalgo.AnswerEntry) {
+		for _, e := range in {
+			en := recapalgo.AnswerEntry{
+				FromLine: modelNumber(e.FromLine, "[]#Ll "), ToLine: modelNumber(e.ToLine, "[]#Ll "),
+				Kind: recapalgo.EntryKind(e.Kind), Title: e.Title, Meeting: modelNumber(e.Meeting, "[]#Ll "),
+			}
+			for _, p := range e.Points {
+				en.Points = append(en.Points, recapalgo.AnswerPoint{
+					Text: p.Text, Line: modelNumber(p.Line, "[]#Ll "), Who: p.Who,
+				})
+			}
+			out = append(out, en)
 		}
-		for _, p := range e.Points {
-			en.Points = append(en.Points, recapalgo.AnswerPoint{
-				Text: p.Text, Line: modelNumber(p.Line, "[]#Ll "), Who: p.Who,
-			})
-		}
-		out.Timeline = append(out.Timeline, en)
+		return out
 	}
+	// An hour's notes come as entries, the whole day as a timeline.
+	out := recapalgo.Answer{Summary: a.Summary, Entries: entries(a.Entries), Timeline: entries(a.Timeline)}
 	for _, ac := range a.Actions {
 		out.Actions = append(out.Actions, recapalgo.AnswerAction{
 			Who: ac.Who, What: ac.What, By: ac.By, DueDate: ac.DueDate,

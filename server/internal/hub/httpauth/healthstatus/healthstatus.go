@@ -25,13 +25,14 @@ type Metadata struct {
 	fp              string
 	fpNext          string
 	version         string
-	features        []string
+	features        func(context.Context) []string
 	build           update.Build
 	updateConfirmed bool
 }
 
-// NewMetadata constructs Hub liveness metadata.
-func NewMetadata(hubID, hubName, centerID string, tlsPort int, fp, fpNext, version string, features []string, build update.Build, updateConfirmed bool) Metadata {
+// NewMetadata constructs Hub liveness metadata. features is asked only for an answer that carries them, and nil from it
+// says that they are not known.
+func NewMetadata(hubID, hubName, centerID string, tlsPort int, fp, fpNext, version string, features func(context.Context) []string, build update.Build, updateConfirmed bool) Metadata {
 	return Metadata{hubID: hubID, hubName: hubName, centerID: centerID, tlsPort: tlsPort, fp: fp, fpNext: fpNext,
 		version: version, features: features, build: build, updateConfirmed: updateConfirmed}
 }
@@ -60,7 +61,12 @@ type center struct {
 
 // Write answers liveness for everyone. Only a valid credential can add github_auth_status, and that response is never
 // cacheable. Older or unavailable managers simply leave the optional field absent without changing the liveness result.
+//
+// It answers within answerWithin whatever the database does: what cannot be told by then is left out.
 func Write(w http.ResponseWriter, r *http.Request, public bool, meta Metadata, authorize AuthorizeFunc, proof ProofFunc, caller buswire.Caller) {
+	ctx, cancel := context.WithTimeout(r.Context(), answerWithin)
+	defer cancel()
+	r = r.WithContext(ctx)
 	response := map[string]any{"ok": true, "hub_id": meta.hubID, "hub_name": meta.hubName, "tls_port": meta.tlsPort, "fp": meta.fp}
 	if meta.fpNext != "" {
 		response["fp_next"] = meta.fpNext
@@ -69,7 +75,12 @@ func Write(w http.ResponseWriter, r *http.Request, public bool, meta Metadata, a
 		response["center"] = center{HubID: meta.centerID}
 	}
 	if !public {
-		response["version"], response["features"] = meta.version, meta.features
+		response["version"] = meta.version
+		if meta.features != nil {
+			if list := meta.features(ctx); list != nil { // a client reads a missing flag as off, a missing list as not known
+				response["features"] = list
+			}
+		}
 		response["channel"], response["build"] = meta.build.Channel, meta.build.Number
 		// The commit it was built from ("-dirty" after it with changes not committed; "" when the build did not say):
 		// a task is deployed only once this contains its PR's merge commit (assistant deploy_check.go, #3205).
@@ -85,13 +96,16 @@ func Write(w http.ResponseWriter, r *http.Request, public bool, meta Metadata, a
 	apierr.WriteJSON(w, response)
 }
 
+// answerWithin keeps a liveness answer under a second: the updater, managers, computers and apps ask it with limits of a
+// few seconds and take a Hub that does not answer for gone.
+const answerWithin = 850 * time.Millisecond
+
 func read(r *http.Request, public bool, authorize AuthorizeFunc, proof ProofFunc, caller buswire.Caller) (assistantwire.GitHubAuthStatus, bool) {
 	tok, signed, cleaned := httpauth.Credential(r)
 	if tok == "" || signed || authorize == nil || caller == nil {
 		return assistantwire.GitHubAuthStatus{}, false
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
-	defer cancel()
+	ctx := r.Context()
 	p, ok := authorize(ctx, tok)
 	if !ok {
 		return assistantwire.GitHubAuthStatus{}, false

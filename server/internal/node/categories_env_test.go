@@ -762,14 +762,14 @@ func TestCategoriesStricterMatrix(t *testing.T) {
 // lifecycle_locked): whether the categories are only not known yet or grew, and what keeps the process working.
 func TestCategoriesRefusalWords(t *testing.T) {
 	n := &Node{}
-	p := &assistantProc{id: "qa-conv", cwd: "/qa/assistant"}
+	p := &assistantProc{id: "qa-conv", cwd: "/qa/assistant", categories: sessionCategoriesState{value: "health", known: true}}
 	n.setSessionCategories("qa-conv", nil, true)
-	if got := n.categoriesChangeWord(p, ""); got != "are not known yet" {
+	if got := n.categoriesChangeWord(p, ""); !strings.HasPrefix(got, "are not known yet ") || !strings.Contains(got, "kind=unknown") {
 		t.Errorf("unknown categories: %q", got)
 	}
 	grown := []string{"emotion"}
 	n.setSessionCategories("qa-conv", &grown, false)
-	if got := n.categoriesChangeWord(p, ""); got != "grew" {
+	if got := n.categoriesChangeWord(p, ""); !strings.HasPrefix(got, "grew ") || !strings.Contains(got, "added=[emotion]") {
 		t.Errorf("grown categories: %q", got)
 	}
 	if got := p.workWord(); got != "nothing now" {

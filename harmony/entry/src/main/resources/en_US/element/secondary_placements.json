@@ -17,6 +17,9 @@
     {"name": "conversation_layout_preview_port", "value": "Local preview"},
     {"name": "conversation_layout_file_browser", "value": "File browser"},
     {"name": "conversation_layout_shown", "value": "Shown"},
-    {"name": "conversation_layout_restore_group", "value": "Restore group defaults"}
+    {"name": "conversation_layout_restore_group", "value": "Restore group defaults"},
+    {"name": "conversation_layout_sidebar_mode", "value": "Sidebar layout"},
+    {"name": "conversation_layout_sidebar_mode_default", "value": "Single column"},
+    {"name": "conversation_layout_sidebar_mode_three_column", "value": "Three-tab"}
   ]
 }

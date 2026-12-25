@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -70,6 +71,12 @@ def manifest_bytes(obj):
 class Missing(Exception):
     """Only a registry HTTP 404; auth, server and transport failures never mean absent."""
 
+    def __init__(self, message="OCI resource not found"):
+        super().__init__(message)
+
+
+POST_PUT_READBACK_DELAYS = (1, 2, 4, 8, 8)
+
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -105,10 +112,11 @@ def header(headers, key):
 
 
 class Registry:
-    def __init__(self, path, credential=None, username=None, transport=fetch):
+    def __init__(self, path, credential=None, username=None, transport=fetch, sleeper=time.sleep):
         if not path.startswith(PREFIX) or repository(path[len(PREFIX):]) != path:
             raise ValueError("registry path is outside official namespace")
         self.path, self.credential, self.username, self.transport = path, credential, username, transport
+        self.sleeper = sleeper
         self.token = None
         if credential and not username:
             raise ValueError("registry username is required")
@@ -214,6 +222,15 @@ class Registry:
         self.read_blob(layer["digest"], layer["size"])
         return actual
 
+    def _read_published_manifest(self, tag, delays=POST_PUT_READBACK_DELAYS):
+        for attempt in range(len(delays) + 1):
+            try:
+                return self.read_manifest(tag)
+            except Missing:
+                if attempt == len(delays):
+                    raise ValueError("published manifest not readable after upload") from None
+                self.sleeper(delays[attempt])
+
     def push_once(self, extension_id, version, archive, platform="any"):
         if not self.credential:
             raise ValueError("refusing OCI push without credentials")
@@ -232,7 +249,8 @@ class Registry:
             return prior
         data = manifest_bytes(obj)
         self.request("PUT", "manifests/" + tag, data, MANIFEST_TYPE, limit=1024 * 1024)
-        actual, body = self.read_manifest(tag)
+        # GHCR tag reads can transiently return HTTP 404 right after PUT due to eventual consistency.
+        actual, body = self._read_published_manifest(tag)
         if digest(data) != actual or body != data:
             raise ValueError("published manifest changed during upload")
         return actual

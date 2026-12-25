@@ -2,6 +2,7 @@ package extension
 
 import (
 	"context"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -429,4 +430,93 @@ func TestMCPToolsAgentEligibility(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The host-managed tool owner may carry the reserved name in its manifest for
+// older managers; every other package, and a non-owned sibling, stays refused.
+func TestMCPToolsHostManagedOwnerMayDeclareReservedName(t *testing.T) {
+	ctx := context.Background()
+	previewPackage := func(t *testing.T, r *Registry, extID, toolID string) error {
+		t.Helper()
+		dir := t.TempDir()
+		writePackage(t, dir, func(m map[string]any) {
+			m["id"] = extID
+			m["contributes"] = map[string]any{"mcp_tools": []any{
+				mcpTool(func(it map[string]any) { it["id"] = toolID }),
+			}}
+		})
+		_, err := r.Preview(ctx, "dir:"+dir, "")
+		return err
+	}
+
+	newRegistry := func(t *testing.T, owner func(string, string) bool) *Registry {
+		t.Helper()
+		r, _, _ := newTestRegistry(t)
+		r.Reserve("mcp_tools", "health_devices_query", "health_intake")
+		r.HostManagedTool = owner
+		return r
+	}
+
+	t.Run("owner declaration accepted", func(t *testing.T) {
+		r := newRegistry(t, func(extensionID, toolID string) bool {
+			return extensionID == "health" && toolID == "health_devices_query"
+		})
+		if err := previewPackage(t, r, "health", "health_devices_query"); err != nil {
+			t.Fatalf("the host-managed owner's legacy manifest declaration must preview: %v", err)
+		}
+	})
+
+	t.Run("same extension without ownership of the name refused", func(t *testing.T) {
+		r := newRegistry(t, func(extensionID, toolID string) bool {
+			return extensionID == "health" && toolID == "health_tell_list"
+		})
+		err := previewPackage(t, r, "health", "health_devices_query")
+		if err == nil || !strings.Contains(err.Error(), `"health_devices_query"`) {
+			t.Fatalf("a name the host seam does not own must stay refused, got: %v", err)
+		}
+	})
+
+	t.Run("owner non-owned sibling refused", func(t *testing.T) {
+		r := newRegistry(t, func(extensionID, toolID string) bool {
+			return extensionID == "health" && toolID == "health_devices_query"
+		})
+		err := previewPackage(t, r, "health", "health_evil")
+		if err == nil || !strings.Contains(err.Error(), `starts like the hub's own tools`) {
+			t.Fatalf("owner must not claim a different family member, got: %v", err)
+		}
+	})
+
+	t.Run("no host callback stays strict", func(t *testing.T) {
+		r := newRegistry(t, nil)
+		err := previewPackage(t, r, "health", "health_devices_query")
+		if err == nil {
+			t.Fatal("without a host owner callback the reserved declaration must be refused")
+		}
+	})
+}
+
+// TestPublishedHealthManifestPassesOnHubsWithoutOwnerSeam pins the P0 compatibility contract: the shipped Health
+// manifest leaves the five host-managed device names out of mcp_tools, so a hub that predates the generic
+// HostManagedTool exemption (including the f26b5b74 build) still previews and installs it. The engines floor is
+// what keeps hubs without HostTools from taking this release.
+func TestPublishedHealthManifestPassesOnHubsWithoutOwnerSeam(t *testing.T) {
+	raw, err := os.ReadFile("../../../extensions/health/persona-extension.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names := m.Items("mcp_tools"); len(names) != 0 {
+		t.Fatalf("health manifest mcp_tools = %v, want no host-managed declarations", names)
+	}
+	r, _, _ := newTestRegistry(t)
+	// The assistant reserves the device family before installation discovery.
+	r.Reserve("mcp_tools", "health_devices_query", "health_tell_list", "health_tell_receive",
+		"health_workout_receipt", "health_workout_report", "health_intake")
+	r.HostManagedTool = nil // an older hub has no owner exemption callback
+	if err := r.conflictsCandidates(m, nil); err != nil {
+		t.Fatalf("the host-managed Health release must pass conflict checks on a pre-exemption hub: %v", err)
+	}
 }

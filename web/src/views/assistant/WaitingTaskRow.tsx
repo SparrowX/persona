@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
+import { closeGuardMessageKey, closeGuardOf } from "../../lib/close-guard";
 import { field, useFeed } from "../../lib/feed";
 import { safeWebURL } from "../../lib/format";
 import { openTask } from "../../lib/handoff";
@@ -39,6 +40,7 @@ export default function WaitingTaskRow({ rowKey, todo, status, countsOpenAttr, h
   const canContinue = cutOff && (cut ? cut.canContinue : true);
   const hold = heldDelivery(todo);
   const approval = !cutOff && hold?.unblock === "user";
+  const guard = approval ? closeGuardOf(todo) : undefined;
   const projectedReason = projectedWaitingReason(todo);
   const conclusion = latestTaskConclusion(todo);
   const review = latestReview(todo.supervision);
@@ -107,6 +109,12 @@ export default function WaitingTaskRow({ rowKey, todo, status, countsOpenAttr, h
           {sourceConversation && <TaskSourceLabel todo={todo} conversation="" className="inline-flex" />}
         </div>
       )}
+      {guard && (
+        <p data-close-guard-code={guard.code} className={cx("flex items-start gap-1.5 text-xs text-ink-2", hideTitle ? "" : "pl-6")}>
+          <Icon name="triangle-alert" size={13} stroke={2} className="mt-0.5 shrink-0 text-orange" />
+          <span>{t(closeGuardMessageKey(guard.code))}</span>
+        </p>
+      )}
       {approval && (
         <div data-card-keys className={cx(ROW_ACTIONS, "flex-wrap", hideTitle && "pl-0")}>
           <button type="button" data-open-task={todo.id} onClick={() => openTask(todo.id)} className="touch-hit inline-flex items-center gap-1 whitespace-nowrap font-semibold text-ink hover:underline">
@@ -117,7 +125,7 @@ export default function WaitingTaskRow({ rowKey, todo, status, countsOpenAttr, h
               {t("assistant-tasks.progress_pr", { number: prNumber })}
             </a>
           )}
-          <button
+          {!guard && <button
             type="button"
             data-close-task={todo.id}
             data-close-armed={closing === "armed" ? "" : undefined}
@@ -134,7 +142,7 @@ export default function WaitingTaskRow({ rowKey, todo, status, countsOpenAttr, h
             {closing === "armed" ? (hold?.state === "pr" ? t("assistant-tasks.close_confirm_pr") : t("assistant-tasks.close_confirm"))
               : closing === "busy" ? t("assistant-tasks.closing")
                 : <><Icon name="check" size={12} />{t("assistant-tasks.close_task")}</>}
-          </button>
+          </button>}
         </div>
       )}
       {/* opened from its folded row (#24596): what it waits for in full, since the folded line says only the kind */}

@@ -108,6 +108,9 @@ class PersonaApp : Application() {
         super.onCreate()
         developingPersona.start()
         persona.platform.phonetools.control.PrivacySafePauseStore.initialize(this)
+        // Shared accessibility recovery: one notification for the capsule and remote control, and a watcher that
+        // distinguishes the person switching a service off from an update/restart reset.
+        persona.android.accessibility.AccessibilityRecovery.install(this)
         backgroundScope.launch { persona.platform.shortcuts.SafePauseWidget.refreshData(this@PersonaApp) }
         // The core modules' words (errors, the data repositories' state) in the shown language (docs/protocol/i18n.md).
         persona.core.contracts.CoreText.words = { it.resolve(this) }

@@ -25,19 +25,25 @@ func (h *larkModelTestHub) DeviceCall(ctx context.Context, call assistant.Device
 		return json.RawMessage(`{"launchers":[]}`), nil
 	case assistantwire.DeviceLaunchersModelCheck:
 		return json.RawMessage(`{"agent":"claude"}`), nil
+	case assistantwire.DeviceLaunchersCheck:
+		return json.RawMessage(`{"ok":true,"agent":"claude","answer":"ok"}`), nil
 	}
 	return h.batchTestHub.DeviceCall(ctx, call)
 }
 
+func TestPersonaSettingsInboxAgentModelAndEffort(t *testing.T) {
+	testLarkModelSetting(t, models.PurposeAgent, "agent.new", "inbox")
+}
+
 func TestPersonaSettingsLarkAgentModelAndEffort(t *testing.T) {
-	testLarkModelSetting(t, models.PurposeLarkAgent, "assistant")
+	testLarkModelSetting(t, models.PurposeLarkAgent, "assistant", "lark")
 }
 
 func TestPersonaSettingsVisitorAgentModelAndEffort(t *testing.T) {
-	testLarkModelSetting(t, models.PurposeLarkxGuestAgent, "agent.new")
+	testLarkModelSetting(t, models.PurposeLarkxGuestAgent, "agent.new", "lark")
 }
 
-func testLarkModelSetting(t *testing.T, id, parent string) {
+func testLarkModelSetting(t *testing.T, id, parent, query string) {
 	t.Helper()
 	ctx := t.Context()
 	hub := &larkModelTestHub{batchTestHub: newBatchTestHub("en", false, assistant.Device{ID: "server", Name: "server", Online: true, Reachable: true, ClaudeVersion: "2.1.300"})}
@@ -72,7 +78,7 @@ func testLarkModelSetting(t *testing.T, id, parent string) {
 		return r
 	}
 
-	listed := callSettingsTool(ctx, s, "", map[string]any{"action": "list", "category": "model_config", "query": "lark"})
+	listed := callSettingsTool(ctx, s, "", map[string]any{"action": "list", "category": "model_config", "query": query})
 	if listed.IsError || !strings.Contains(toolResultText(listed), key) {
 		t.Fatalf("list does not expose %s: %s", key, toolResultText(listed))
 	}
@@ -150,5 +156,76 @@ func testLarkModelSetting(t *testing.T, id, parent string) {
 	reset := readRecord()
 	if reset.Revision != 3 || reset.Binding != (assistantwire.ModelBinding{}) {
 		t.Fatalf("reset binding: %+v", reset)
+	}
+}
+
+func TestPersonaSettingsInboxAgentGuardrailsAndTestAction(t *testing.T) {
+	ctx := t.Context()
+	hub := &larkModelTestHub{batchTestHub: newBatchTestHub("en", false, assistant.Device{ID: "server", Name: "server", Online: true, Reachable: true, ClaudeVersion: "2.1.300"})}
+	store := newDurableBatchMemStore()
+	if err := store.PutSetting(ctx, "assistant", map[string]any{"main": "main-1", "machine_id": "server"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutSetting(ctx, models.LaunchersManagedKey, []models.StoredLauncher{
+		{ManagedLauncher: proto.ManagedLauncher{Name: "twin-fast", Agent: "claude", Model: "twin-default"}},
+		{ManagedLauncher: proto.ManagedLauncher{Name: "omp-bad", Agent: "omp", Model: "omp-default"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutSetting(ctx, models.ModelRecordKey("agent.new"), models.ModelRecord{
+		Revision: 1,
+		Binding:  assistantwire.ModelBinding{Provider: "launcher.claude", Model: "agents-default", Effort: "high"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dormant := models.ModelRecord{Revision: 42, Binding: assistantwire.ModelBinding{Provider: "launcher.retired", Model: "retired"}}
+	if err := store.PutSetting(ctx, models.ModelKey(models.PurposeAgent), dormant); err != nil {
+		t.Fatal(err)
+	}
+	s := assistant.New(assistant.Options{
+		Hub:     hub,
+		Store:   func() assistant.Store { return store },
+		Modules: []modapi.Module{},
+		Logf:    safeBatchLogf(t),
+	})
+	key := models.ModelKey(models.PurposeAgent)
+
+	// Invalid provider and disallowed permission_mode must fail before any approval card is created.
+	for _, value := range []any{
+		map[string]any{"provider": "launcher.omp-bad"},
+		map[string]any{"permission_mode": "bypassPermissions"},
+	} {
+		res := callSettingsTool(ctx, s, "main-1", map[string]any{"action": "set", "key": key, "value": value})
+		if !res.IsError {
+			t.Fatalf("set %#v succeeded: %s", value, toolResultText(res))
+		}
+		select {
+		case card := <-hub.cards:
+			t.Fatalf("invalid set %#v created an approval card: %+v", value, card)
+		default:
+		}
+	}
+
+	// Read-only test rejects incompatible providers and runs bounded checks for compatible ones without saving.
+	if res := callSettingsTool(ctx, s, "main-1", map[string]any{"action": "test", "key": key, "value": "launcher.omp-bad"}); !res.IsError {
+		t.Fatalf("test incompatible provider succeeded: %s", toolResultText(res))
+	}
+	tested := callSettingsTool(ctx, s, "main-1", map[string]any{"action": "test", "key": key, "value": "launcher.claude"})
+	if tested.IsError || !strings.Contains(toolResultText(tested), `"ok":true`) {
+		t.Fatalf("test compatible provider failed: %s", toolResultText(tested))
+	}
+	select {
+	case card := <-hub.cards:
+		t.Fatalf("read-only test created an approval card: %+v", card)
+	default:
+	}
+
+	var stored models.ModelRecord
+	if _, err := store.Setting(ctx, models.ModelRecordKey(models.PurposeAgent), &stored); err != nil || stored.Revision != 0 || stored.Binding != (assistantwire.ModelBinding{}) {
+		t.Fatalf("guardrail/test calls mutated override record: %+v %v", stored, err)
+	}
+	var untouched models.ModelRecord
+	if _, err := store.Setting(ctx, models.ModelKey(models.PurposeAgent), &untouched); err != nil || untouched.Revision != dormant.Revision || untouched.Binding != dormant.Binding {
+		t.Fatalf("dormant record changed: %+v %v", untouched, err)
 	}
 }

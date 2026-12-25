@@ -441,7 +441,7 @@
   "cap_inspect_skill_source_extension": "扩展",
   "cap_inspect_skill_source_user": "用户",
   "cap_inspect_skill_source_cli": "本地 CLI",
-  "cap_inspect_files_total": "{count} 个文件 · {size}",
+  "cap_inspect_files_total_other": "{count} 个文件 · {size}",
   "cap_inspect_files_label": "技能文件列表",
   "cap_inspect_view_mode_label": "内容视图模式",
   "cap_inspect_view_rendered": "渲染视图",
@@ -453,5 +453,13 @@
   "cap_inspect_status_not_found": "未找到",
   "cap_inspect_skill_status_offline": "托管该技能的电脑当前离线，暂无法读取内容。",
   "cap_inspect_skill_status_unavailable": "当前无法读取该技能的文件内容。",
-  "cap_inspect_skill_status_not_found": "未找到该技能或对应的文件。"
+  "cap_inspect_skill_status_not_found": "未找到该技能或对应的文件。",
+  "usage_shared": "统计公共控件使用次数",
+  "usage_private": "统计当前助手的已保存提示词使用次数",
+  "usage_hint": "每日次数在主机上保留 90 天。你主动要求时，助手才能查看。关闭后停止统计，保留已有记录。",
+  "usage_clear": "清空次数",
+  "usage_confirm": "确认清空",
+  "usage_cleared": "已清空",
+  "usage_failed": "无法更新，请重新查看当前设置。",
+  "usage_retry": "重试"
 }

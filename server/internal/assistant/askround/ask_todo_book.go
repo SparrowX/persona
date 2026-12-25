@@ -100,6 +100,9 @@ func LoadAskTodos(ctx context.Context, h Host, b *AskTodoBook) bool {
 			return false
 		}
 	}
+	for i := range list {
+		list[i] = withoutGrantDefault(list[i])
+	}
 	b.list, b.loaded = list, true
 	return true
 }

@@ -275,7 +275,7 @@ func TestTaskDecidedTakesTheOwnersOwnWords(t *testing.T) {
 				t.Fatalf("decisions %+v, %v", list, err)
 			}
 			s.supervise.mu.Lock()
-			g := s.supervise.pending[todo.ID+"|"+sigIdle]
+			g := s.supervise.pending[decisionHandbackSlot(todo.ID, "undelivered|"+asked.UTC().Format(time.RFC3339Nano))]
 			s.supervise.mu.Unlock()
 			got := sentToAgent(f)[sent:]
 			if a := askOf(s, todo.ID); a.AcceptedAt.IsZero() || listedAsk(t, s, todo.ID) != nil || via != "agent" && len(got) != 0 ||
@@ -284,5 +284,61 @@ func TestTaskDecidedTakesTheOwnersOwnWords(t *testing.T) {
 				t.Fatalf("ask %+v, to the agent %q, to the supervisor %+v", a, got, g)
 			}
 		})
+	}
+}
+
+func TestTaskDecidedPreservesExecutionCard(t *testing.T) {
+	for _, told := range []bool{false, true} {
+		s, f, todo := newSupervisedService(t)
+		waitsForReview(t, s, f, todo.ID, "Choose the next step.")
+		review := rolloutDecision()
+		review["reason"], review["recommend"] = "Apply the fix?", "Keep read-only"
+		review["options"] = []map[string]any{
+			{"label": "Keep read-only", "leads_to": "Inspect only"},
+			{"label": "Execute fix", "leads_to": "Apply the fix", "grants_execute": true},
+		}
+		reviewTask(t, s, todo.ID, review)
+		sent := len(sentToAgent(f))
+		msg := ownerItem("m-execute", "Execute fix")
+		msg.TS = time.Now().UTC()
+		f.setItems(msg)
+		for _, label := range []string{"Execute fix", ""} {
+			args := map[string]any{"todo_id": todo.ID, "option": label, "said": "Execute fix", "told_agent": told}
+			if label == "" {
+				args["quote"] = msg.ID
+			}
+			if got, failed := tool(t, s, "task_decided", args); !failed || !strings.Contains(got, "owner") || !strings.Contains(got, "Start") {
+				t.Fatalf("told=%v label=%q: %s", told, label, got)
+			}
+			if taken, err := s.decisionTold(t.Context(), todo.ID, label, "server", "conv1", "Execute fix"); taken || err == nil || !strings.Contains(err.Error(), "Start") {
+				t.Fatalf("decisionTold(%q): taken=%v err=%v", label, taken, err)
+			}
+		}
+		if listedAsk(t, s, todo.ID) == nil || todoNow(s, todo.ID).Supervision.State != reviewNeedsUser || len(sentToAgent(f)) != sent {
+			t.Fatal("refused answer changed the card or reached the agent")
+		}
+		if got, failed := tool(t, s, "task_decided", map[string]any{"todo_id": todo.ID, "option": "Keep read-only", "said": "Inspect only", "told_agent": told}); failed || listedAsk(t, s, todo.ID) != nil {
+			t.Fatalf("decline told=%v: %s", told, got)
+		}
+	}
+}
+func TestTaskDecidedOldRoundDoesNotWriteReplacementAsk(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	waitsForReview(t, s, f, todo.ID, "两种走法")
+	reviewTask(t, s, todo.ID, rolloutDecision())
+	old := askOf(s, todo.ID)
+	_, err := reviewErr(s, todo.ID, map[string]any{"verdict": "rework", "note": "Revise."})
+	mustDo(t, err)
+	waitsForReview(t, s, f, todo.ID, "重新考虑")
+	reviewTask(t, s, todo.ID, rolloutDecision())
+	round, sent := old.AskedAt.Format(timeKeyLayout), len(sentToAgent(f))
+	if res, err := s.chooseOption(context.Background(), todo.ID, round, "直接全量"); err != nil || res.taken {
+		t.Fatalf("stale option: %+v %v", res, err)
+	}
+	if _, res, err := s.answerDecisionTextLocked(context.Background(), &compositeDecisionStore{}, todoNow(s, todo.ID), round, "旧答案", true); err != nil || res.taken {
+		t.Fatalf("stale words: %+v %v", res, err)
+	}
+	if a := askOf(s, todo.ID); a == nil || a.AskedAt.Equal(old.AskedAt) || !a.AcceptedAt.IsZero() || len(sentToAgent(f)) != sent {
+		t.Fatalf("stale call wrote replacement: %+v", a)
 	}
 }

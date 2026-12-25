@@ -158,22 +158,6 @@ func (n *Node) abandonedPaneGoneLeaf(ctx context.Context, start codexstart.Aband
 	})
 }
 
-// closeCodexStart stops one abandoned start independently of other starts in the same directory. It is the
-// package-level shell retained for the terminal-guard naming table; the live failure path uses
-// (*Node).closeFailedCodexStart with the full Node ports.
-func closeCodexStart(ctx context.Context, start codexAbandonedStart) error {
-	return codexstart.CloseStart(ctx, start.leaf(), abandonedCodexPaneGoneLeafFn, cleanupFailedMessage)
-}
-
-func abandonedCodexPaneGoneLeafFn(ctx context.Context, start codexstart.AbandonedStart) bool {
-	return abandonedCodexPaneGone(ctx, codexAbandonedStart{
-		launch:    start.Launch,
-		created:   start.Created,
-		workspace: start.Workspace,
-		session:   start.Session,
-	})
-}
-
 func abandonedCodexPaneGone(ctx context.Context, start codexAbandonedStart) bool {
 	h, ok := start.launch.(*herdrHost)
 	if !ok {

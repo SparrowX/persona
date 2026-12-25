@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,15 +59,14 @@ const (
 	driftCheckNonCodeLongDuration = 30 * time.Minute
 	driftCheckStalledMinMinutes   = 30
 
-	driftCheckCooldown         = 30 * time.Minute
-	driftCheckMaxPerTodo       = 6
-	driftCheckMaxEntries       = 256
-	driftCheckMaxPerDigest     = 3
-	driftCheckTimeout          = 15 * time.Second
-	driftCheckDigestBudget     = 25 * time.Second
-	driftCheckMinRemaining     = 3 * time.Second
-	driftCheckMaxTokens        = 512
-	driftCheckMaxResponseBytes = 16 * 1024
+	driftCheckCooldown     = 30 * time.Minute
+	driftCheckMaxPerTodo   = 6
+	driftCheckMaxEntries   = 256
+	driftCheckMaxPerDigest = 3
+	driftCheckTimeout      = 15 * time.Second
+	driftCheckDigestBudget = 25 * time.Second
+	driftCheckMinRemaining = 3 * time.Second
+	driftCheckMaxTokens    = 512
 
 	driftCheckTitleMaxRunes    = 160
 	driftCheckAskMaxRunes      = 400
@@ -82,9 +80,6 @@ const (
 	driftCheckSignalMaxRunes   = 240
 	driftCheckReplyMaxRunes    = 360
 	driftCheckCloseoutMaxRunes = 180
-
-	driftOutputNoteMaxRunes     = 160
-	driftOutputGuidanceMaxRunes = 200
 )
 
 var driftCheckFailBackoffs = [...]time.Duration{
@@ -109,27 +104,6 @@ Rules:
 - Use "escalate" only when blocked by a genuine owner decision, missing external authority, or an unresolvable repeated loop that the supervisor should raise via task_review(needs_user).
 - Output ONLY valid JSON matching:
 {"goal_drift":"aligned|minor_drift|off_track","goal_note":"...","failure_loop":false,"loop_note":"","action":"continue|pivot|converge|escalate","guidance":"..."}`
-
-const (
-	driftGoalAligned    = "aligned"
-	driftGoalMinorDrift = "minor_drift"
-	driftGoalOffTrack   = "off_track"
-)
-
-func validDriftGoal(g string) bool {
-	return g == driftGoalAligned || g == driftGoalMinorDrift || g == driftGoalOffTrack
-}
-
-const (
-	driftActionContinue = "continue"
-	driftActionPivot    = "pivot"
-	driftActionConverge = "converge"
-	driftActionEscalate = "escalate"
-)
-
-func validDriftAction(a string) bool {
-	return a == driftActionContinue || a == driftActionPivot || a == driftActionConverge || a == driftActionEscalate
-}
 
 // driftChatModel is the minimal single-shot completion contract used by stage drift checks.
 // *ai.Client satisfies it directly.
@@ -1000,43 +974,6 @@ func runDriftCheckModel(ctx context.Context, m driftChatModel, payload []byte) (
 	return parseDriftCheckVerdict(reply.Text)
 }
 
-// formatDriftAdvisory renders a compact, injection-hardened read-only advisory for the supervisor's
-// prompt context. All model-generated strings are sanitized and quoted to prevent tag/delimiter
-// collisions. Returns "" when action=="continue" (completely silent pass-through).
-func formatDriftAdvisory(v driftCheckVerdict) string {
-	if !validDriftAction(v.Action()) || !validDriftGoal(v.GoalDrift()) || v.Action() == driftActionContinue {
-		return ""
-	}
-	goalNote := outboundtext.SanitizeAdvisory(v.GoalNote(), driftOutputNoteMaxRunes)
-	loopNote := outboundtext.SanitizeAdvisory(v.LoopNote(), driftOutputNoteMaxRunes)
-	guidance := outboundtext.SanitizeAdvisory(v.Guidance(), driftOutputGuidanceMaxRunes)
-	if guidance == "" {
-		return ""
-	}
-	var parts []string
-	parts = append(parts, "action="+v.Action())
-	if goalNote != "" {
-		parts = append(parts, fmt.Sprintf("goal_drift=%s note=%s", v.GoalDrift(), strconv.Quote(goalNote)))
-	} else {
-		parts = append(parts, "goal_drift="+v.GoalDrift())
-	}
-	if v.FailureLoop() {
-		if loopNote != "" {
-			parts = append(parts, fmt.Sprintf("failure_loop=true note=%s", strconv.Quote(loopNote)))
-		} else {
-			parts = append(parts, "failure_loop=true")
-		}
-	} else {
-		parts = append(parts, "failure_loop=false")
-	}
-	parts = append(parts, "guidance="+strconv.Quote(guidance))
-	line := "[Drift Check] (read-only advisory) " + strings.Join(parts, " | ")
-	if v.Action() == driftActionEscalate {
-		line += " (if owner input is genuinely required, use task_review needs_user)"
-	}
-	return line
-}
-
 // resolveDriftCheckModel atomically resolves a strictly direct-API client backed by M4b's
 // purpose circuit breaker, or (nil, false) when unconfigured or bound to a CLI launcher.
 func (s *Service) resolveDriftCheckModel(ctx context.Context) (driftChatModel, bool) {
@@ -1142,7 +1079,7 @@ func (s *Service) evaluateTaskDriftCheck(ctx context.Context, budget *driftDiges
 	if !s.driftChecks.finishSlotSuccess(t.ID, token, fp, now, verdict.Action()) {
 		return "", 0, time.Time{}, true
 	}
-	return formatDriftAdvisory(verdict), startRound, startReopened, true
+	return supervisepure.DriftAdvisory(verdict, outboundtext.SanitizeAdvisory), startRound, startReopened, true
 }
 
 // attachDriftChecks quietly attaches read-only [Drift Check] advisories to eligible

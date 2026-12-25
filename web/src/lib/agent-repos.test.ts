@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildRepoMachineTree, gitPlaceOf, repoOf, sessionWorkspace, showsWorktreeLevel, type RepoTree } from "./agent-repos";
 import type { AgentState, Machine, Session } from "./types";
+import type { HostWorkspace } from "./workspace-catalog";
 
 const machines: Machine[] = [
   { id: "machine-b", name: "电脑 B", online: true },
@@ -196,6 +197,36 @@ describe("按仓库分组的树", () => {
 
   it("助手会话不进树", () => {
     expect(buildRepoMachineTree([session("assistant", "/code/app", { assistant: true })], machines)).toEqual([]);
+  });
+
+  it("移到 Agents 的助手对话在它那台电脑的「其他」里，不按助手自己的目录命名，也不进同目录的仓库或工作区", () => {
+    const moved = (id: string, over: Partial<Session> = {}) => session(id, "/code/app", { assistant: true, listed_in_agents: true, origin: "lark_agent", ...over });
+    const all = [session("agent", "/code/app"), moved("waits", { state: "needs_you", status: "needs_you" }), moved("read"), session("plain", "/code/app", { assistant: true }), moved("elsewhere", { machine_id: "machine-b" })];
+    const inventory: HostWorkspace[] = [{ id: "w", machine_id: "machine-a", source: "directory", source_id: "w", cwd: "/code/app", title: "app", online: true, available: true }];
+    for (const options of [undefined, { workspaces: inventory, owner: "o", manager: "m" }, { workspaces: [], owner: "o", manager: "m", navigationSessions: all }]) {
+      const built = buildRepoMachineTree(all, machines, options);
+      expect(built.map((m) => [m.machine.id, m.repos.map((r) => [r.name, r.count, ids(r.worktrees.flatMap((w) => w.tree))])])).toEqual([
+        ["machine-b", [["", 1, ["elsewhere"]]]],
+        ["machine-a", [["app", 1, ["agent"]], ["", 2, ["waits", "read"]]]],
+      ]);
+      expect(built[1]!.needs).toBe(1);
+      expect(built[1]!.repos.every((r) => !showsWorktreeLevel(r))).toBe(true);
+    }
+  });
+
+  it("置顶了的移来对话和没有目录的 Agent 不留下空的「其他」；仓库的标题照旧留着", () => {
+    const pinned = [session("moved", "/code/app", { assistant: true, listed_in_agents: true }), session("nowhere", ""), session("agent", "/code/app")];
+    const names = (all: Session[]) => buildRepoMachineTree(all, machines, { workspaces: [], owner: "o", manager: "m", navigationSessions: [...pinned, ...all] }).map((m) => m.repos.map((r) => [r.name, r.count]));
+    expect(names([])).toEqual([[["app", 0]]]);
+    expect(names([session("later", "")])).toEqual([[["app", 0], ["", 1]]]);
+    expect(buildRepoMachineTree([], machines, { workspaces: [], owner: "o", manager: "m", navigationSessions: pinned.slice(0, 2) })).toEqual([]);
+  });
+
+  it("没有目录的 Agent 不起名字，按名字排时在有名字的仓库后面（侧栏写成「其他」）", () => {
+    const all = [session("nowhere", ""), session("z", "/code/zeta"), session("a", "/code/app")];
+    for (const options of [undefined, { workspaces: [], owner: "o", manager: "m", navigationSessions: all }]) {
+      expect(buildRepoMachineTree(all, machines, options)[0]!.repos.map((r) => [r.name, ids(r.worktrees[0]!.sessions)])).toEqual([["app", ["a"]], ["zeta", ["z"]], ["", ["nowhere"]]]);
+    }
   });
 });
 

@@ -741,7 +741,7 @@ struct ModelPurposeEditorView: View {
 
     private var advancedExplanation: String {
         page.isMainChatOverride
-            ? String(localized: "Only applies to the background supervisor, the conversation that follows up tasks for the main chat. Empty fields follow Main Chat. Changing the provider clears the previous model and thinking effort. Choose Follow Main Chat and save to clear the independent settings.")
+            ? String(localized: "Only applies to the standalone background supervisor. Main chat, direction leads and other conversations keep their own model settings when they handle supervision tasks. Empty fields follow Main Chat. Changing the provider clears the previous model and thinking effort. Choose Follow Main Chat and save to clear the independent settings.")
             : page.isLarkAgent && page.isAgentsOverride // a hub from before #25947: Lark /agent still follows Agents
             ? String(localized: "Only applies to Lark /agent, not other Agents. Empty fields follow Agents. Changing the provider clears the previous model and thinking effort. Choose Follow Agents and save to clear the independent settings.")
             : page.isLarkAgent

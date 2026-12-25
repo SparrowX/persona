@@ -478,7 +478,7 @@ func keepClearMetadata(ctx context.Context, st *sessionState) {
 	if p := clearingSession(ctx); p != nil {
 		old := p.previous
 		st.InheritedTitle = p.title
-		st.PersonaTab, st.DispatchReadonly = old.PersonaTab, st.DispatchReadonly || old.DispatchReadonly
+		st.PersonaTab, st.DispatchReadonly, st.BoundaryConstraints = old.PersonaTab, st.DispatchReadonly || old.DispatchReadonly, proto.MergeBoundaryConstraints(st.BoundaryConstraints, old.BoundaryConstraints)
 		st.TaskID, st.WorkspaceID, st.WorkspaceHost, st.WorkspaceLabel = old.TaskID, old.WorkspaceID, old.WorkspaceHost, old.WorkspaceLabel
 		st.SideOf, st.IsSubagent = old.SideOf, old.IsSubagent
 		st.ParentSessionID, st.ParentMachineID, st.SubagentOrigin = old.ParentSessionID, old.ParentMachineID, old.SubagentOrigin

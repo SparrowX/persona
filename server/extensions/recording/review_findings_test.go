@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
 	"github.com/nwverse/persona/server/extensions/recording/meetingroom"
 	"github.com/nwverse/persona/server/extensions/recording/sessionport"
+	"github.com/nwverse/persona/server/extensions/recording/summarywriter"
 )
 
 type reviewSessionServer struct {
@@ -168,7 +169,7 @@ func TestRoomAskFailsClosedWithoutResultPortAndUsesResultWhenPresent(t *testing.
 	room := &docwriter.RoomInfo{State: "ready", MachineID: "m1", SessionID: "s-room"}
 	docs := reviewRoomState(&docwriter.TranscriptionInfo{Mode: "hub", State: "live"}, true, room)
 	app := &runtimeApp{
-		docs: docs, sessions: client, zone: time.UTC, ownerName: "Alex",
+		docs: docs, sessions: client, zone: time.UTC, owner: ownerSettings{last: summarywriter.Owner{Name: "Alex"}},
 		askHold: 30 * time.Millisecond, askTimeout: 2 * time.Second,
 		askLiveWait: 50 * time.Millisecond, askLivePoll: 5 * time.Millisecond,
 	}
@@ -404,7 +405,7 @@ func TestAskMaterialIncludesPhotos(t *testing.T) {
 	docs.meta.Complete = false
 	docs.photos = []materialalgo.Photo{{N: 1, At: 3, Caption: "whiteboard caption", Text: "OCR words", Note: "room note"}}
 	app := &runtimeApp{
-		docs: docs, sessions: client, zone: time.UTC, ownerName: "Alex",
+		docs: docs, sessions: client, zone: time.UTC, owner: ownerSettings{last: summarywriter.Owner{Name: "Alex"}},
 		askHold: 500 * time.Millisecond, askTimeout: 2 * time.Second,
 		askLiveWait: 50 * time.Millisecond, askLivePoll: 5 * time.Millisecond,
 	}

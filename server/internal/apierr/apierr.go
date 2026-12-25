@@ -237,6 +237,8 @@ func Body(status int, code string, err error) map[string]any {
 		body["retryable"], body["delivered"] = false, "none"
 	case proto.CodeAgyNotLoggedIn: // Antigravity refused start or session/resume before execution because sign-in is required (#33481)
 		body["retryable"], body["delivered"] = false, "none"
+	case proto.CodeAgyChannelRequired, proto.CodeAgyChannelMismatch: // Antigravity refused resume before execution because the conversation's channel or sign-in changed (#36259)
+		body["retryable"], body["delivered"] = false, "none"
 	case proto.CodeModelNotOffered: // refused before starting because the fixed channel does not offer the requested model
 		body["retryable"], body["delivered"] = false, "none"
 	}
@@ -689,6 +691,7 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 	}
 	var key string
 	var args i18n.Args
+	changed := false
 	if m["partial"] == true {
 		switch code {
 		case "not_delivered":
@@ -721,6 +724,15 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 			if p, ok := machineProblemOf(m); ok {
 				key, args = machineProblemWords(p)
 			}
+		case proto.CodeAgyChannelRequired:
+			if translated := Sentence(l, proto.CodeAgyChannelRequired, m); translated != "" {
+				if cur, _ := m["error"].(string); cur != translated {
+					m["error"] = translated
+					changed = true
+				}
+			}
+		case proto.CodeAgyChannelMismatch:
+			key = "rpc-errors.agy_channel_mismatch"
 		case "node_reconnecting":
 			key = "rpc-errors.reconnecting"
 		case proto.CodeNodeUpdating:
@@ -737,7 +749,6 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 			}
 		}
 	}
-	changed := false
 	if key != "" {
 		translated := i18n.T(l, key, args)
 		if cur, _ := m["error"].(string); cur != translated {
@@ -824,9 +835,11 @@ var rpcFailureKeys = map[string]string{
 	proto.CodeAgyUpgrading:        "rpc-errors.agy_upgrading",
 	proto.CodeAgyColdStartTimeout: "rpc-errors.agy_cold_start_timeout",
 	// Post-dispatch registration timeout (#24107); the _reason template appends the bridge's deterministic last_error.
-	proto.CodeAgyStartTimeout:   "rpc-errors.agy_start_timeout",
-	proto.CodeAgyIncompatible:   "rpc-errors.agy_incompatible",
-	proto.CodeAgyMCPUnavailable: "rpc-errors.agy_mcp_unavailable",
+	proto.CodeAgyStartTimeout:    "rpc-errors.agy_start_timeout",
+	proto.CodeAgyIncompatible:    "rpc-errors.agy_incompatible",
+	proto.CodeAgyMCPUnavailable:  "rpc-errors.agy_mcp_unavailable",
+	proto.CodeAgyChannelRequired: "rpc-errors.agy_channel_required",
+	proto.CodeAgyChannelMismatch: "rpc-errors.agy_channel_mismatch",
 	// Per-session Antigravity role overrides are checked before the prompt.
 	proto.CodeOrchestratorOverrideUnsupported: "rpc-errors.orchestrator_override_unsupported",
 	// Exclusive task workspace concurrency refusals (#21106)
@@ -923,6 +936,8 @@ var rpcFailureKeys = map[string]string{
 	"omp_options":        "rpc-errors.omp_options",
 	// a call that would drive an agy conversation an agy in a terminal has open (node/agypresence.go, #13603)
 	"agy_in_terminal": "rpc-errors.agy_in_terminal",
+	// session.modes for an Antigravity conversation in a wrapped external-terminal agy (node/agyoutside.go)
+	proto.CodeAgyModelInTerminal: "rpc-errors.agy_model_in_terminal",
 	// a message to an omp session the node cannot resume: no usable session file (node/ompresume.go)
 	"omp_resume_unknown": "rpc-errors.omp_resume_unknown",
 	// a resume Orca does not carry out from the phone: an omp session's (node/ompresume.go), and an older node's refusal of
@@ -1001,6 +1016,10 @@ var reasonKeys = map[string]map[string]string{
 		"shell":      "rpc-errors.codex_launch_preferences_shell",
 		"quoting":    "rpc-errors.codex_launch_preferences_quoting",
 	},
+	// a start refused for what the wrapper script behind codex does (node/codex_start.go codexWrapperRefusal, #40293)
+	"codex_launcher":       codexWrapperKeys,
+	"codex_resume":         {"wrapper_resume": "node-codex-start.wrapper_resume"},
+	"readonly_unsupported": codexWrapperKeys,
 	"not_running": {
 		"directory_gone": "rpc-errors.not_running_directory_gone",
 		"resume_timeout": "rpc-errors.not_running_resume_timeout",
@@ -1015,6 +1034,17 @@ var reasonKeys = map[string]map[string]string{
 		"inbox_launcher_unsupported":              "rpc-errors.inbox_launcher_unsupported",
 		"runtime_launcher_switch_unsupported":     "rpc-errors.runtime_launcher_switch_unsupported",
 	},
+}
+
+// codexWrapperKeys word why Codex is not started through a wrapper script, naming it (data script, "~/bin/codex:3").
+var codexWrapperKeys = map[string]string{
+	"wrapper_remote":      "node-codex-start.wrapper_remote",
+	"wrapper_arguments":   "node-codex-start.wrapper_arguments",
+	"wrapper_lookup":      "node-codex-start.wrapper_lookup",
+	"wrapper_unreadable":  "node-codex-start.wrapper_unreadable",
+	"wrapper_permissions": "node-codex-start.wrapper_permissions",
+	"wrapper_unverified":  "node-codex-start.wrapper_unverified",
+	"wrapper_hook":        "node-codex-start.wrapper_hook",
 }
 
 // reasonKey is the key reasonKeys words a refusal by, its code and data reason; "" for any other. A stopped Agent's
@@ -1036,10 +1066,10 @@ func reasonKey(code string, data map[string]any) string {
 }
 
 // reasonArgs are the arguments a refusal's data gives its words: detail (the engine's or Orca's own words), engine (its
-// name), seconds, program, max, and what a stopped Agent's terminal holds now: its title and folder.
+// name), seconds, program, max, what a stopped Agent's terminal holds now (its title and folder), and a wrapper script.
 func reasonArgs(data map[string]any) i18n.Args {
 	args := i18n.Args{}
-	for _, k := range []string{"detail", "program", "title", "folder"} {
+	for _, k := range []string{"detail", "program", "title", "folder", "script"} {
 		if s, _ := data[k].(string); s != "" {
 			args[k] = s
 		}
@@ -1066,16 +1096,20 @@ var notFoundKeys = map[string]string{
 
 // bridgeReasonKeys word the refusals of the node's Orca chat bridge by their reason (node/orcabridge.go): Orca is not
 // running, turned the request down, may or may not have done it, or no longer has the chat; a chat it closed takes no
-// mode change; a permission mode the chat's provider does not take; an Orca that cannot rename chats; a chat Orca can't
-// open for that provider on the computer, its chat runtime not installed there or for a reason in Orca's words, naming
-// the provider (data program, node/orcabridge_start.go orcaStartErr, #17684).
+// mode change; a permission mode the chat's provider does not take, or that this Orca changes only in its own apps; an
+// Orca that cannot rename chats; a chat Orca can't open for that provider on the computer, its chat runtime not
+// installed there or for a reason in Orca's words, naming the provider (data program, node/orcabridge_start.go
+// orcaStartErr, #17684); a waiting message that cannot be changed any more, the queue being another than the app showed
+// or the message with the agent already (#41192).
 var bridgeReasonKeys = map[string]string{
 	"orca_away":                 "rpc-errors.orca_away",
+	"orca_away_page":            "rpc-errors.orca_away_page", // an inline visual asked for meanwhile (#41194)
 	"orca_refused":              "rpc-errors.orca_refused",
 	"orca_unknown":              "rpc-errors.orca_unknown",
 	"orca_session_gone":         "rpc-errors.orca_session_gone",
 	"orca_closed":               "rpc-errors.orca_closed",
 	"orca_mode_unsupported":     "rpc-errors.orca_mode_unsupported",
+	"orca_mode_in_orca":         "rpc-errors.orca_mode_in_orca",
 	"orca_rename_unsupported":   "rpc-errors.orca_rename_unsupported",
 	"orca_start_unsupported":    "rpc-errors.orca_start_unsupported",
 	"orca_start_folder":         "rpc-errors.orca_start_folder",
@@ -1083,6 +1117,14 @@ var bridgeReasonKeys = map[string]string{
 	"orca_chat_runtime_missing": "rpc-errors.orca_chat_runtime_missing",
 	"orca_chat_unavailable":     "rpc-errors.orca_chat_unavailable",
 	"orca_unsupported":          "rpc-errors.orca_unsupported", // a call the bridge does not take (#17057)
+	"orca_queue_changed":        "rpc-errors.orca_queue_changed",
+	"orca_queue_taken":          "rpc-errors.orca_queue_taken",
+	// a rewind with the files (#41193): refused with nothing changed, or done without them
+	"orca_rewind_no_checkpoint": "rpc-errors.orca_rewind_no_checkpoint",
+	"orca_rewind_not_git":       "rpc-errors.orca_rewind_not_git",
+	"orca_rewind_folder_busy":   "rpc-errors.orca_rewind_folder_busy",
+	"orca_rewind_files_failed":  "rpc-errors.orca_rewind_files_failed",
+	"orca_rewind_files_partly":  "rpc-errors.orca_rewind_files_partly",
 }
 
 // openElsewhereKeys word the node's open_elsewhere refusal by where the session is open (node/openelsewhere.go
@@ -1380,6 +1422,7 @@ var wordedWithoutAction = map[string]bool{
 	proto.CodeCodexInvalidConfigModel: true,
 	proto.CodeClaudeNotLoggedIn:       true,
 	proto.CodeAgyNotLoggedIn:          true,
+	proto.CodeAgyChannelRequired:      true,
 	// Resolve the role mismatch in the chat or in Antigravity settings.
 	proto.CodeOrchestratorOverrideUnsupported: true,
 	// Post-dispatch agy registration timeout (#24107): the hub words the accurate sentence (with last_error when the
@@ -1447,12 +1490,45 @@ func explain(body map[string]any, code, message string, l i18n.Lang) {
 // launcher picker), for a launcher the new terminal tab could not run (#10365).
 const ActionSwitchLauncher = "switch_launcher"
 
+// ActionSwitchSignIn: explicitly confirm migrating a native Antigravity conversation to the computer's current
+// sign-in mode (OAuth <-> Gemini API key) via migrate_auth_mode (#36259).
+const ActionSwitchSignIn = "switch_sign_in"
+
+func isAgyNativeAuthMode(mode string) bool {
+	return mode == proto.AgyAuthModeOAuth || mode == proto.AgyAuthModeGeminiAPIKey
+}
+
+func agySignInMigratable(data map[string]any) bool {
+	if data == nil {
+		return false
+	}
+	reason, _ := data["reason"].(string)
+	saved, _ := data["saved_auth_mode"].(string)
+	current, _ := data["current_auth_mode"].(string)
+	migratable, _ := data["migratable"].(bool)
+	return reason == "sign_in_changed" && migratable && isAgyNativeAuthMode(saved) && isAgyNativeAuthMode(current) && saved != current
+}
+
+func agySignInLabel(l i18n.Lang, mode string) string {
+	switch mode {
+	case proto.AgyAuthModeOAuth:
+		return i18n.T(l, "apierr-apierr.agy_auth_mode_oauth")
+	case proto.AgyAuthModeGeminiAPIKey:
+		return i18n.T(l, "apierr-apierr.agy_auth_mode_gemini_api_key")
+	default:
+		return i18n.T(l, "apierr-apierr.agy_auth_mode_other")
+	}
+}
+
 // Action is what a client offers to fix code's refusal (codeActions), by its data: a launcher the new terminal tab
 // could not run (launcher_missing, where "terminal") is the terminal's, not a model to connect: the way out is another
 // launcher of that computer (switch_launcher), as Persona-managed launchers are already connected providers (#10365).
 func Action(code string, data map[string]any) string {
 	if where, _ := data["where"].(string); code == proto.CodeLauncherMissing && where == "terminal" {
 		return ActionSwitchLauncher
+	}
+	if code == proto.CodeAgyChannelRequired && agySignInMigratable(data) {
+		return ActionSwitchSignIn
 	}
 	return codeActions[code]
 }
@@ -1479,6 +1555,11 @@ func Summary(l i18n.Lang, code string, data map[string]any) string {
 // "terminal", node/shellmiss.go) what it could not run (missing, kind), that shell (pane_shell) and the shell and rc
 // file the launchers are listed in (launcher_shell, rc_file). What a 409 says, and a session's start_error.
 func Sentence(l i18n.Lang, code string, data map[string]any) string {
+	if code == "codex_launcher" || code == "codex_resume" || code == "readonly_unsupported" {
+		if k := reasonKey(code, data); k != "" {
+			return i18n.T(l, k, reasonArgs(data))
+		}
+	}
 	switch code {
 	case "readonly_unsupported", proto.CodeDirectoryUntypable, proto.CodeDirectoryMissing, proto.CodeDirectoryUnavailable, "omp_options", proto.CodeAgyCompanionOffline,
 		proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout, proto.CodeAgyIncompatible,
@@ -1497,6 +1578,28 @@ func Sentence(l i18n.Lang, code string, data map[string]any) string {
 			return i18n.T(l, key+"_reason", i18n.Args{"last_error": reason})
 		}
 		return i18n.T(l, key)
+	}
+	if code == proto.CodeAgyChannelRequired {
+		machine, _ := data["machine_name"].(string)
+		reason, _ := data["reason"].(string)
+		if reason == "sign_in_changed" {
+			saved, _ := data["saved_auth_mode"].(string)
+			current, _ := data["current_auth_mode"].(string)
+			key := "apierr-apierr.agy_sign_in_changed"
+			if machine == "" {
+				key += "_here"
+			}
+			return i18n.T(l, key, i18n.Args{
+				"machine":         machine,
+				"saved_sign_in":   agySignInLabel(l, saved),
+				"current_sign_in": agySignInLabel(l, current),
+			})
+		}
+		key := "apierr-apierr.agy_channel_required"
+		if machine == "" {
+			key += "_here"
+		}
+		return i18n.T(l, key, i18n.Args{"machine": machine})
 	}
 	if code == proto.CodeAgyMCPUnavailable {
 		if k := reasonKey(code, data); k != "" {
@@ -1568,6 +1671,9 @@ func Sentence(l i18n.Lang, code string, data map[string]any) string {
 			key = v
 		}
 	}
+	if arg("program") != "" && i18n.Has(key+"_program") {
+		key += "_program" // a local launcher whose program is not there or cannot be run
+	}
 	if arg("machine_name") == "" && i18n.Has(key+"_here") {
 		key += "_here" // "this computer"
 	}
@@ -1576,7 +1682,7 @@ func Sentence(l i18n.Lang, code string, data map[string]any) string {
 		pane = i18n.T(l, "apierr-apierr.terminal_default_shell")
 	}
 	return i18n.T(l, key, i18n.Args{"machine": arg("machine_name"), "launcher": arg("launcher"), "missing": arg("missing"),
-		"pane_shell": pane, "launcher_shell": arg("launcher_shell"), "rc_file": arg("rc_file")})
+		"pane_shell": pane, "launcher_shell": arg("launcher_shell"), "rc_file": arg("rc_file"), "program": arg("program")})
 }
 
 // Reason is the failure in an error body read back from another hub or service: the original text when the summary

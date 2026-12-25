@@ -21,6 +21,7 @@
 // plain. Each write is sent once until it is answered (meeting-join.ts): a second press meanwhile sends nothing.
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { formatDate, t } from "../../../i18n";
+import { useComposition } from "../../../lib/ime";
 import type { MeetingBooking, MeetingBookingRepeat, MeetingBookingSource, MeetingOccurrence, MeetingProviderStatus } from "../../../lib/meetings-wire";
 import { navigate } from "../../../lib/router";
 import { integrationHref } from "../../../lib/settings-href";
@@ -616,6 +617,7 @@ function skippedToast(done: boolean | null) {
  *  for then. */
 function PasteMeeting({ s, field }: { s: MeetingsState; field: React.RefObject<HTMLInputElement | null> }) {
   const placed = useOnlineMeetingsPlaced();
+  const ime = useComposition();
   const [input, setInput] = useState("");
   const [when, setWhen] = useState("");
   const [passcode, setPasscode] = useState("");
@@ -666,7 +668,9 @@ function PasteMeeting({ s, field }: { s: MeetingsState; field: React.RefObject<H
           setInput(ev.target.value);
           setWrong(false);
         }}
-        onKeyDown={(ev) => ev.key === "Enter" && placed.shown && ready && !busy && void go()}
+        {...ime.handlers}
+        onBlur={ime.onBlur}
+        onKeyDown={(ev) => ev.key === "Enter" && !ime.busy(ev.nativeEvent) && placed.shown && ready && !busy && void go()}
         placeholder={t("recording.meetings_paste_placeholder")}
         autoComplete="off"
         spellCheck={false}

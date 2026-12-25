@@ -126,6 +126,116 @@ type RatioScope struct {
 	PopulationID  PopulationID  `json:"population_id,omitempty"`
 }
 
+// FactColumnID is the stable identifier of one fact-table column.
+type FactColumnID string
+
+// FactColumnType is the closed scalar type of a fact column.
+type FactColumnType string
+
+const (
+	FactColumnBool   FactColumnType = "bool"
+	FactColumnNumber FactColumnType = "number"
+	FactColumnEnum   FactColumnType = "enum"
+	FactColumnTypeID FactColumnType = "id"
+)
+
+// FactColumn describes one column of a FactSpec table. Enum lists the allowed tokens for an enum column and must be
+// empty for every other type. Required columns must carry a non-missing value in every row. Unit is short metadata
+// for numeric readings; it never holds free text.
+type FactColumn struct {
+	ID       FactColumnID   `json:"id"`
+	Type     FactColumnType `json:"type"`
+	Unit     string         `json:"unit,omitempty"`
+	Enum     []string       `json:"enum,omitempty"`
+	Required bool           `json:"required,omitempty"`
+}
+
+// MetricReductionOp is the closed set of deterministic aggregation operations supported on fact tables.
+type MetricReductionOp string
+
+const (
+	// MetricReductionCount counts every row in the population.
+	MetricReductionCount MetricReductionOp = "count"
+	// MetricReductionCountMatch counts rows whose Match column equals Match.Value. Missing cells never match.
+	MetricReductionCountMatch MetricReductionOp = "count_match"
+	// MetricReductionRatioMatch divides the match count by the number of rows with a present value in the Match
+	// column. Missing cells are excluded from both numerator and denominator; the raw parts and identities are
+	// preserved in RatioSnapshot.
+	MetricReductionRatioMatch MetricReductionOp = "ratio_match"
+	// MetricReductionSum sums the present finite values of a number column. Missing cells contribute nothing and
+	// an all-missing column yields no value instead of zero.
+	MetricReductionSum MetricReductionOp = "sum"
+)
+
+// FactMatch selects rows whose column value equals the given scalar. Value must be compatible with the column type
+// and cannot be Missing.
+type FactMatch struct {
+	Column FactColumnID `json:"column"`
+	Value  FactValue    `json:"value"`
+}
+
+// MetricReduction is one versioned deterministic metric rule. The ID is the metric it derives; Column is used by sum,
+// while Match is used by count_match and ratio_match. DenominatorID names the ratio denominator definition and is
+// required for ratio_match.
+type MetricReduction struct {
+	ID            MetricID          `json:"id"`
+	Op            MetricReductionOp `json:"op"`
+	Column        FactColumnID      `json:"column,omitempty"`
+	Match         *FactMatch        `json:"match,omitempty"`
+	DenominatorID DenominatorID     `json:"denominator_id,omitempty"`
+}
+
+// FactSpec is the versioned measurement contract for one flat two-dimensional fact table. Version must match
+// StructuredReport.SchemaVersion. RowKey names the id column that identifies rows; PopulationID names the population
+// every reduction counts. The canonical contract fingerprint covers columns, reductions, population, scope and
+// comparable environment.
+type FactSpec struct {
+	Version      string            `json:"version"`
+	RowKey       FactColumnID      `json:"row_key"`
+	Columns      []FactColumn      `json:"columns"`
+	PopulationID PopulationID      `json:"population_id"`
+	Reductions   []MetricReduction `json:"reductions,omitempty"`
+}
+
+// FactReduction is the deterministic result of one MetricReduction. A nil Value means the reduction had no usable
+// value (for example every cell was missing); it must never be read as zero. Ratio is set only for ratio_match with a
+// positive denominator and preserves the raw numerator, denominator and their definition identities.
+type FactReduction struct {
+	ID            MetricID           `json:"id"`
+	Op            MetricReductionOp  `json:"op"`
+	Column        FactColumnID       `json:"column,omitempty"`
+	Value         *float64           `json:"value,omitempty"`
+	Ratio         *RatioSnapshot     `json:"ratio,omitempty"`
+	PopulationID  PopulationID       `json:"population_id"`
+	DenominatorID DenominatorID      `json:"denominator_id,omitempty"`
+	PresentRows   int                `json:"present_rows"`
+	MissingRows   int                `json:"missing_rows"`
+	Quality       ObservationQuality `json:"quality"`
+}
+
+// StructuredFactSet is the validated, normalized result of one structured report: its order-independent fact digest,
+// the contract fingerprint it was reduced under, provenance quality and every reduction in stable ID order.
+type StructuredFactSet struct {
+	SchemaVersion       string             `json:"schema_version"`
+	Digest              string             `json:"digest"`
+	ContractFingerprint string             `json:"contract_fingerprint"`
+	Provenance          FactProvenance     `json:"provenance"`
+	Quality             ObservationQuality `json:"quality"`
+	RowCount            int                `json:"row_count"`
+	Reductions          []FactReduction    `json:"reductions"`
+}
+
+// FactDefinitionIdentity names every definition dimension that makes two fact measurements comparable. A changed
+// fingerprint, population, denominator, scope or environment is a definition migration, not business progress.
+type FactDefinitionIdentity struct {
+	Version             string        `json:"version"`
+	PopulationID        PopulationID  `json:"population_id"`
+	DenominatorID       DenominatorID `json:"denominator_id,omitempty"`
+	MeasurementScope    string        `json:"measurement_scope,omitempty"`
+	EnvFingerprint      string        `json:"env_fingerprint,omitempty"`
+	ContractFingerprint string        `json:"contract_fingerprint"`
+}
+
 // MetricSpec is one versioned key result definition. Baseline, Target and BudgetLimit are pointers so that zero is a
 // valid value while an absent value remains distinct.
 type MetricSpec struct {
@@ -301,6 +411,11 @@ type Observation struct {
 	// MeasurementScope is the file, package or population definition used by a deterministic artifact. It is
 	// compared across observations so a scope migration cannot silently become a performance or LOC improvement.
 	MeasurementScope string `json:"measurement_scope,omitempty"`
+	// FactContractFingerprint is the canonical versioned FactSpec identity a structured_report reduction was
+	// produced under. It is compared across consecutive structured observations so a changed population, source
+	// column or reduction rule is a definition migration even when DefinitionVersion and scope stay identical.
+	// Empty for observations not produced by a structured report.
+	FactContractFingerprint string `json:"fact_contract_fingerprint,omitempty"`
 }
 
 // Validate checks one reported observation at the ingestion boundary.
@@ -523,6 +638,10 @@ type DefinitionMigration struct {
 	ToDenominatorID       DenominatorID `json:"to_denominator_id,omitempty"`
 	FromPopulationID      PopulationID  `json:"from_population_id,omitempty"`
 	ToPopulationID        PopulationID  `json:"to_population_id,omitempty"`
+	// FromContractFingerprint/ToContractFingerprint record a structured FactSpec identity change between
+	// consecutive observations when definition version and scope were unchanged.
+	FromContractFingerprint string `json:"from_contract_fingerprint,omitempty"`
+	ToContractFingerprint   string `json:"to_contract_fingerprint,omitempty"`
 }
 
 // NoiseReport exposes the consecutive-window evidence behind ChangeSignificance.

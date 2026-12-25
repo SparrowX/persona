@@ -140,6 +140,7 @@ enum class SecondaryAction(
     ExportImage(SecondaryPlacementRegion.MessageFooter, "export-image", Hidden),
     TaskWorkspace(SecondaryPlacementRegion.TasksBoard, "open-workspace", Hidden),
     DirectoryIncludeHidden(SecondaryPlacementRegion.AgentsDirectory, "directory-include-hidden", Hidden),
+    DirectoryBots(SecondaryPlacementRegion.AgentsDirectory, "directory-bots", Hidden),
     CalendarDeviceEvents(SecondaryPlacementRegion.TodoCalendar, "device-events", Hidden),
     PageData(SecondaryPlacementRegion.PublishedCard, "manage-data", Hidden),
     PageDelete(SecondaryPlacementRegion.PublishedCard, "permanent-delete", Hidden),

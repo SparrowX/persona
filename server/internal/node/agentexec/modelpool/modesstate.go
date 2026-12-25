@@ -14,11 +14,11 @@ import (
 // Claude settings patch/diff, the runtime session.modes reply reconciliation, and the transcript/app/memory mode
 // merge. The node keeps all locks, persistence, pane/process effects, i18n and coded-error projection.
 
-// ApplyPartialMode marks a partial modes failure's data with delivered="unknown", partial=true and retryable=false,
+// applyPartialMode marks a partial modes failure's data with delivered="unknown", partial=true and retryable=false,
 // fills the detail when absent, and returns the i18n key for the summary plus whether the original message must be
 // appended (a non-RPC error with a message). The node owns the rpc.Error extraction, i18n lookup and JSON encoding;
 // the delivery sentinel and the "not_delivered" code are passed in from the node so the constants stay single-sourced.
-func ApplyPartialMode(data map[string]json.RawMessage, code, origMsg, deliveredUnknown, notDelivered string) (key string, appendOriginal bool) {
+func applyPartialMode(data map[string]json.RawMessage, code, origMsg, deliveredUnknown, notDelivered string) (key string, appendOriginal bool) {
 	data["delivered"] = rawJSON(deliveredUnknown)
 	data["partial"] = rawJSON(true)
 	data["retryable"] = rawJSON(false)
@@ -43,45 +43,42 @@ func ApplyPartialMode(data map[string]json.RawMessage, code, origMsg, deliveredU
 	return key, code == "" && origMsg != ""
 }
 
-// TuiModeCycle is the order shift+tab walks through (Claude Code 2.1.x); bypassPermissions is only in the cycle of
+// tuiModeCycle is the order shift+tab walks through (Claude Code 2.1.x); bypassPermissions is only in the cycle of
 // sessions started with it.
-var TuiModeCycle = []string{"default", "acceptEdits", "plan", "auto", "bypassPermissions"}
-
-// TuiModeAttempts is the number of shift+tab reads the mode loop makes: one full cycle plus the starting read.
-func TuiModeAttempts() int { return len(TuiModeCycle) + 1 }
+var tuiModeCycle = []string{"default", "acceptEdits", "plan", "auto", "bypassPermissions"}
 
 // TUI mode-step decisions. The node maps each to its effect (a key press or a coded refusal) and owns the Chinese
 // refusal copy and the rpc error.
 const (
-	TuiModeStepDone       = "done"        // footer already shows the target mode
-	TuiModeStepPress      = "press"       // a recognized different mode: press shift+tab
-	TuiModeStepDialog     = "dialog"      // no composer and a dialog is on screen
-	TuiModeStepNoComposer = "no_composer" // no composer and no dialog
+	tuiModeStepDone       = "done"        // footer already shows the target mode
+	tuiModeStepPress      = "press"       // a recognized different mode: press shift+tab
+	tuiModeStepDialog     = "dialog"      // no composer and a dialog is on screen
+	tuiModeStepNoComposer = "no_composer" // no composer and no dialog
 )
 
-// DecideTuiModeStep classifies one read of the TUI during tuiSetMode. dialogHead carries the dialog title for the
-// refusal's data when the step is TuiModeStepDialog.
-func DecideTuiModeStep(screenText, target string) (step string, dialogHead string) {
+// decideTuiModeStep classifies one read of the TUI during tuiSetMode. dialogHead carries the dialog title for the
+// refusal's data when the step is tuiModeStepDialog.
+func decideTuiModeStep(screenText, target string) (step string, dialogHead string) {
 	if screen.Choosing(screenText) || screen.ParseDialog(screenText) != nil {
-		return TuiModeStepDialog, screen.DialogHead(screenText)
+		return tuiModeStepDialog, screen.DialogHead(screenText)
 	}
 	cur := TuiMode(screenText)
 	if cur == target {
-		return TuiModeStepDone, ""
+		return tuiModeStepDone, ""
 	}
 	if cur == "" {
-		return TuiModeStepNoComposer, ""
+		return tuiModeStepNoComposer, ""
 	}
-	return TuiModeStepPress, ""
+	return tuiModeStepPress, ""
 }
 
-// EffortConfirmKey decides the /effort picker's confirmation key after the level keys are sent. When the 2.1.330
+// effortConfirmKey decides the /effort picker's confirmation key after the level keys are sent. When the 2.1.330
 // binding is refreshed (refresh=true) the node has just re-read the screen in refreshedScreen; an empty key means the
 // picker is no longer open and the caller returns the not-open sentinel. Otherwise a 2.1.2xx slider confirms with
 // Enter and every other picker (the list and the session-slider) with "s".
-func EffortConfirmKey(picker string, refresh bool, refreshedScreen string) (key string, notOpen bool) {
+func effortConfirmKey(picker string, refresh bool, refreshedScreen string) (key string, notOpen bool) {
 	if refresh {
-		if k := EffortSliderConfirmKey(refreshedScreen); k != "" {
+		if k := effortSliderConfirmKey(refreshedScreen); k != "" {
 			return k, false
 		}
 		return "", true
@@ -106,9 +103,9 @@ type StoppedSettingsPatch struct {
 	changedAny bool
 }
 
-// NewStoppedSettingsPatch builds the patch from the requested mode/effort/model, the resolved storedModel, the clock
+// newStoppedSettingsPatch builds the patch from the requested mode/effort/model, the resolved storedModel, the clock
 // stamp and the previous mode/effort/model the session had.
-func NewStoppedSettingsPatch(mode, effort, requestedModel, storedModel string, nowNano int64, prevMode, prevEffort, prevModel string) StoppedSettingsPatch {
+func newStoppedSettingsPatch(mode, effort, requestedModel, storedModel string, nowNano int64, prevMode, prevEffort, prevModel string) StoppedSettingsPatch {
 	p := StoppedSettingsPatch{
 		mode:      mode,
 		prevMode:  prevMode,
@@ -152,17 +149,17 @@ func (p StoppedSettingsPatch) Model() string { return p.model }
 // ChangedAny reports whether any requested value differs from the previous one.
 func (p StoppedSettingsPatch) ChangedAny() bool { return p.changedAny }
 
-// GuestModeEscalation reports whether a guest runtime reply named a permission mode beyond default, which the node
+// guestModeEscalation reports whether a guest runtime reply named a permission mode beyond default, which the node
 // treats as an escalation and revokes the guest.
-func GuestModeEscalation(replyMode string) bool {
+func guestModeEscalation(replyMode string) bool {
 	return replyMode != "" && replyMode != proto.ModeDefault
 }
 
-// ReconcileRuntimeMode applies the two post-call rules to a runtime session.modes reply: an inbox reply may not land
+// reconcileRuntimeMode applies the two post-call rules to a runtime session.modes reply: an inbox reply may not land
 // on auto/plan/bypass (the sanitized reply is ignored), and an auto request that comes back bypass on a normal
 // (non-inbox, non-guest) runtime is recorded as a degradation. It returns the effective mode to record (the current
 // mode when the reply is absent, equal, unknown or sanitized away) and whether the auto->bypass degradation happened.
-func ReconcileRuntimeMode(reply, requested, current string, isInbox, isGuest bool) (effective string, autoDegraded bool) {
+func reconcileRuntimeMode(reply, requested, current string, isInbox, isGuest bool) (effective string, autoDegraded bool) {
 	if reply == "" || reply == current || !slices.Contains(proto.PermissionModes, reply) {
 		return current, false
 	}
@@ -304,6 +301,12 @@ func (p ModesWritePatch) ModelEffort() string { return p.modelEffort }
 
 // Changed reports whether any field differs.
 func (p ModesWritePatch) Changed() bool { return p.changed }
+
+// IsClaudeResumeRecord reports whether a session's persisted AppMode is an explicit terminal or external Claude
+// resume record (so an older AppMode must not override a newer transcript unless AppModeAt is newer).
+func IsClaudeResumeRecord(appModeExplicit bool, pane, launcher, agentType string, externalResume bool) bool {
+	return appModeExplicit && ((pane != "" && launcher != "" && agentType == "claude") || (externalResume && launcher == ""))
+}
 
 // MergeModes resolves the authoritative mode and effort from transcript, persisted app state, the in-memory ledger and
 // a confirmed terminal observation, in the same precedence order as the node's currentModesWithEffort.

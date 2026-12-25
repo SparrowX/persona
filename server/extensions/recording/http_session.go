@@ -727,7 +727,7 @@ func (a *recordingAPI) answerAskFromMaterial(ctx context.Context, id string, ask
 		}
 	}
 	system := meetingprompts.RenderSystem(meetingprompts.SystemData{
-		Owner: cmp.Or(a.app.ownerName, "Owner"), Assistant: "Persona",
+		Owner: cmp.Or(a.app.owner.get().Name, "Owner"), Assistant: "Persona",
 		Today:    time.Now().In(a.app.zoneOr()).Format("2006-01-02 (Monday)"),
 		Language: ask.Lang, EarlierAvailable: false, Captions: ask.Captions,
 	})
@@ -743,15 +743,7 @@ func (a *recordingAPI) answerAskFromMaterial(ctx context.Context, id string, ask
 		MaxTokens: 1024,
 	})
 	if err != nil {
-		msg := strings.ToLower(err.Error())
-		switch {
-		case errors.Is(tctx.Err(), context.DeadlineExceeded):
-			return failed(meetingroom.AskErrorModelTimeout)
-		case strings.Contains(msg, "unavailable"), strings.Contains(msg, "paused"), strings.Contains(msg, "503"):
-			return failed(meetingroom.AskErrorModelUnavailable)
-		default:
-			return failed(meetingroom.AskErrorModelError)
-		}
+		return failed(askErrorOf(tctx, err))
 	}
 	raw := res.JSON
 	if len(raw) == 0 {
@@ -802,10 +794,10 @@ func cutRunesText(s string, n int) string {
 }
 
 func (a *runtimeApp) zoneOr() *time.Location {
-	if a != nil && a.zone != nil {
-		return a.zone
+	if a == nil {
+		return time.UTC
 	}
-	return time.UTC
+	return cmp.Or(a.zone, a.owner.get().Zone, time.UTC)
 }
 
 // ---- Just me / follow-up / handoff ----

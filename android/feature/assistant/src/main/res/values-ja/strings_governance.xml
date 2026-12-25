@@ -69,11 +69,11 @@
     <string name="assistant_governance_task_trust_revoke_body">今後「%1$s」に一致するタスクは再度確認を求めます。</string>
     <string name="assistant_governance_task_trust_revoked">承認を取り消しました</string>
 
-    <string name="assistant_governance_direction_notes_title">方向のメモ</string>
-    <string name="assistant_governance_direction_notes_subtitle">各リーダーとその Agent に共有される常設メモ</string>
-    <string name="assistant_governance_direction_notes_empty_title">アクティブな方向はありません</string>
-    <string name="assistant_governance_direction_notes_empty_body">会話をリーダー方向にすると、ここで常設の目標や基準を管理できます。</string>
-    <string name="assistant_governance_direction_notes_field">方向のメモ</string>
+    <string name="assistant_governance_direction_notes_title">チャットと方向のメモ</string>
+    <string name="assistant_governance_direction_notes_subtitle">ピン留めチャット・方向とその Agent に共有される常設メモ</string>
+    <string name="assistant_governance_direction_notes_empty_title">ピン留めチャットや方向はありません</string>
+    <string name="assistant_governance_direction_notes_empty_body">チャットをピン留めするとここでメモを管理できます。各チャットの「プロジェクトとメモ…」からも編集できます。</string>
+    <string name="assistant_governance_direction_notes_field">専用メモ</string>
     <string name="assistant_governance_direction_notes_placeholder">目標、境界、レビュー基準など…</string>
     <string name="assistant_governance_direction_notes_count">%1$d / %2$d 文字</string>
     <string name="assistant_governance_direction_notes_too_long">メモは %1$d 文字以内で入力してください。</string>

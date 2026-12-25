@@ -1,7 +1,7 @@
 // Package safetyrefusal recognizes provider safety refusals so blind background auto-retries (such as WaitTransient
 // "Continue" or scheduled provider recovery) never replay a refused turn. Explicit switch, mode-change, continuation,
 // predecessor-release, and to-do recovery paths are not blocked by provider safety refusals, while refusal notices and
-// Session.ModelFallback stay visible.
+// Session.ModelFallback stay visible. Its Gate (gate.go) keeps automatic messages out of a refused conversation.
 //
 //persona:layer library
 package safetyrefusal

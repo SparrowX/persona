@@ -14,36 +14,36 @@ import (
 // PluginProtocol is the plugin protocol this node speaks (claude-plugin.status).
 const PluginProtocol = 1
 
-// PluginPrefix leads the plugin's endpoints.
-const PluginPrefix = "/claude-plugin/v1/"
+// pluginPrefix leads the plugin's endpoints.
+const pluginPrefix = "/claude-plugin/v1/"
 
 const (
-	// PluginPollMost bounds how long a poll is held: under the 30 s after which
+	// pluginPollMost bounds how long a poll is held: under the 30 s after which
 	// Claude Code's fetch gives up.
-	PluginPollMost = 25 * time.Second
+	pluginPollMost = 25 * time.Second
 	// PluginOtherRetry is how long a claude whose session the node does not
 	// deliver to this way waits before it asks again.
 	PluginOtherRetry = 5 * time.Minute
 	// PluginStrangerRetry is how long a caller the node does not take for the
 	// session it names waits.
 	PluginStrangerRetry = 15 * time.Second
-	// PluginBodyMost bounds a request's body and PluginRequestMost the whole
+	// pluginBodyMost bounds a request's body and pluginRequestMost the whole
 	// request with its headers.
-	PluginBodyMost    = 64 << 10
-	PluginRequestMost = 256 << 10
+	pluginBodyMost    = 64 << 10
+	pluginRequestMost = 256 << 10
+	// pluginPermBodyMost allows large ExitPlanMode plans or Write/Edit
+	// tool_input payloads on /permission and /elicitation.
+	pluginPermBodyMost    = 4 << 20
+	pluginPermRequestMost = pluginPermBodyMost + (64 << 10)
 	// PluginStale is how long after its last poll a plugin still counts.
 	PluginStale = 90 * time.Second
-	// PluginQueuedTTL bounds how long pre-queued session settings wait for a
+	// pluginQueuedTTL bounds how long pre-queued session settings wait for a
 	// newly opened desktop session to poll.
-	PluginQueuedTTL = 2 * time.Minute
-)
-
-// PluginPickupWait is how long a message waits for the session's plugin to take
-// it: an idle plugin's next poll comes within moments of the last one ending.
-// It is a variable so tests can shorten it.
-var PluginPickupWait = 3 * time.Second
-
-const (
+	pluginQueuedTTL = 2 * time.Minute
+	// PluginPickupWait is how long a message waits for the session's plugin to
+	// take it: an idle plugin's next poll comes within moments of the last one
+	// ending.
+	PluginPickupWait = 3 * time.Second
 	// PluginRejoinWindow and PluginRejoinWait: for this long after the node
 	// started, a session whose claude can have the plugin but has not polled yet
 	// gets up to PluginRejoinWait for its first poll.
@@ -62,9 +62,9 @@ const (
 	// refreshed.
 	PluginCompactionEveryS = 3
 
-	// PluginPersonaHookTTL bounds how long a remembered persona-hooks process
+	// pluginPersonaHookTTL bounds how long a remembered persona-hooks process
 	// stays in memory.
-	PluginPersonaHookTTL = 24 * time.Hour
+	pluginPersonaHookTTL = 24 * time.Hour
 )
 
 // Delivery outcome tokens for the owner-message relay decision.
@@ -200,9 +200,6 @@ type pluginPersonaHook struct {
 	At  time.Time
 }
 
-// PluginPersonaHook is the cross-package alias.
-type PluginPersonaHook = pluginPersonaHook
-
 // PluginStatus is one session in claude-plugin.status.
 type pluginStatus struct {
 	SessionID     string    `json:"session_id"`
@@ -226,8 +223,8 @@ type pluginRegistry struct {
 	Mu           sync.Mutex
 	Sessions     map[string]*PluginSession
 	Queued       map[string]pluginQueuedSettings
-	Compactions  map[string]PluginCompaction
-	PersonaHooks map[string]PluginPersonaHook
+	compactions  map[string]PluginCompaction
+	personaHooks map[string]pluginPersonaHook
 }
 
 // PluginRegistry is the cross-package alias.

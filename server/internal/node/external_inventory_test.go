@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -312,7 +313,7 @@ func TestExternalInventorySwitchKeepsCompactionAndAcceptedQueue(t *testing.T) {
 					cliWait(t, "the native accepted queue", func() bool {
 						p.mu.Lock()
 						defer p.mu.Unlock()
-						return !p.busy && slices.Contains(queuedTexts(p.queuedLocked()), "accepted queued input")
+						return !p.busy && slices.Contains(nodeassistant.W122QueueTexts(p.queuedLocked()), "accepted queued input")
 					})
 				}
 				p.mu.Lock()

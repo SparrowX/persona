@@ -68,7 +68,7 @@ func (s *Service) escalateStaleSupervisorRelays(ctx context.Context, now time.Ti
 	})
 	changed := false
 	for _, candidate := range stale {
-		if !missing[candidate.to] {
+		if !missing[candidate.to] && !s.refusalCloses(ctx, s.conversationMachine(ctx, candidate.to, ""), candidate.to) {
 			continue
 		}
 		to := candidate.to

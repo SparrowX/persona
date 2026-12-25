@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/localport"
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/node/machineops/local/portscan"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -538,7 +539,7 @@ func (n *Node) portDial(ctx context.Context, params json.RawMessage) (any, error
 	if err := json.Unmarshal(params, &p); err != nil || p.ID == "" || p.Port <= 0 || p.Port > 65535 {
 		return nil, errors.New("port.dial: need id and port")
 	}
-	link := p.Link && p.Port == screenPort && p.Pair != "" && n.screenLinks() != nil
+	link := p.Link && p.Port == termhost.ScreenSharingPort && p.Pair != "" && n.screenLinks() != nil
 	if link && p.Attach {
 		return n.reattachScreen(p.ID, p.Pair, false)
 	}
@@ -560,7 +561,7 @@ func (n *Node) portDial(ctx context.Context, params json.RawMessage) (any, error
 	if p.KeepAwake {
 		c = &watchedConn{Conn: c, done: awake.watch()}
 	}
-	if p.Port == screenPort && p.Pair != "" {
+	if p.Port == termhost.ScreenSharingPort && p.Pair != "" {
 		if media := n.screenMedia(); media != nil {
 			c = media.Observe(p.Pair, c)     // follow Screen Sharing's login so screen.dial can bind to it (#3954)
 			media.AskPermission(p.Pair, nil) // once it signs in: macOS asks for the helper's grant, once per version

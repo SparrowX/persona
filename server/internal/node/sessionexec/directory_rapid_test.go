@@ -255,3 +255,20 @@ func TestRapidBeginFailureReleasesAllPlaceholders(t *testing.T) {
 		}
 	})
 }
+
+// Wait lets go once what was queued when it was asked is done, whatever its key; an empty queue is done.
+func TestQueueWaitsForWhatIsQueued(t *testing.T) {
+	var q Queue
+	q.Wait()
+	one, two := q.Take("one"), q.Take("two")
+	done := make(chan struct{})
+	go func() { q.Wait(); close(done) }()
+	one()
+	select {
+	case <-done:
+		t.Fatal("it did not wait for two")
+	case <-time.After(20 * time.Millisecond):
+	}
+	two()
+	<-done
+}

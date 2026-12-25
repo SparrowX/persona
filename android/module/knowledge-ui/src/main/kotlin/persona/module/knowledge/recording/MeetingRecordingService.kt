@@ -200,12 +200,13 @@ class MeetingRecordingService : Service() {
                 maxOf(state.finalizedSegmentCount, 1),
             )
             RecordingSyncStatus.Synced -> if (state.uploadedSegmentCount > 0) {
-                context.getString(R.string.knowledge_ui_record_sync_uploaded, state.uploadedSegmentCount)
+                context.resources.getQuantityString(R.plurals.knowledge_ui_record_sync_uploaded, state.uploadedSegmentCount, state.uploadedSegmentCount)
             } else {
                 context.getString(R.string.knowledge_ui_record_live_status)
             }
-            RecordingSyncStatus.WaitingRetry -> context.getString(
-                R.string.knowledge_ui_record_sync_waiting,
+            RecordingSyncStatus.WaitingRetry -> context.resources.getQuantityString(
+                R.plurals.knowledge_ui_record_sync_waiting,
+                state.finalizedSegmentCount,
                 state.finalizedSegmentCount,
             )
             RecordingSyncStatus.Paused -> when (state.pauseReason) {

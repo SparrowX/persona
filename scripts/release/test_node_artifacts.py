@@ -224,6 +224,36 @@ class NodeArtifactTests(unittest.TestCase):
         self.assertFalse((self.root / 'releases/nodes' / self.manifest['version']).exists())
         self.assertFalse(list((self.root / 'releases/nodes').glob('.stage-*')))
 
+    def test_sandbox_init_uses_the_verified_linux_package(self):
+        old = self.old_publication()
+        manifest = release(self.staged, nodes=True)
+        name = 'persona-sandbox-init-linux-amd64.gz'
+        binary = go_binary('linux-amd64', program='persona-sandbox-init')
+        archive = gzip.compress(binary, mtime=0)
+        (self.staged / name).write_bytes(archive)
+        manifest['helpers'] = {'persona-sandbox-init': {'linux-amd64': {
+            'name': name, 'size': len(archive), 'sha256': hashlib.sha256(archive).hexdigest(),
+            'binary_sha256': hashlib.sha256(binary).hexdigest()}}}
+
+        def check(args, **kwargs):
+            program = Path(args[0]).name.removesuffix('-linux-amd64')
+            if program == 'persona-sandbox-init':
+                self.assertEqual(args[1], 'version')
+                return f"{program} {manifest['version']}\n".encode()
+            return native_result(manifest, program)
+
+        with patch.object(artifacts.subprocess, 'check_output', side_effect=check):
+            artifacts.publish_nodes(self.root, self.staged, manifest, health(manifest))
+        self.assertEqual((self.root / 'bin/persona-sandbox-init').read_bytes(), binary)
+        self.assertTrue(artifacts.managed_nodes(self.root))
+        previous = json.loads((old / 'manifest.json').read_text())
+        artifacts.activate_nodes(self.root, old, previous, health(previous))
+        self.assertFalse((self.root / 'bin/persona-sandbox-init').exists())
+        self.assertTrue(artifacts.managed_nodes(self.root))
+        manifest['helpers']['persona-sandbox-init']['darwin-arm64'] = {}
+        with self.assertRaises(ValueError):
+            artifacts.validate_node_manifest(manifest)
+
     def test_split_release_replaces_legacy_pointer_and_checks_dedicated_files(self):
         old = self.old_publication()
         manifest = release(self.staged, nodes=True)

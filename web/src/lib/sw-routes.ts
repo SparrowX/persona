@@ -42,3 +42,9 @@ export function assetsIn(html: string): string[] {
   for (const m of head.matchAll(/["'](?:\.?\/)?(assets\/[^"'?#\s]+\.(?:js|css))["']/g)) out.add(`/${m[1]}`);
   return [...out];
 }
+
+/** The files of a shell its page asks for only after the first screen: the whole stylesheet that takes the place of the
+ *  first screen's part (lib/rest-styles.ts). */
+export function laterIn(html: string): string[] {
+  return [...html.matchAll(/data-whole-href="(?:\.)?(\/assets\/[^"?#]+)"/g)].map((m) => m[1]);
+}

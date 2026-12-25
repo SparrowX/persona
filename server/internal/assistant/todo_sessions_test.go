@@ -148,8 +148,7 @@ func TestTodoSpawnDerivation(t *testing.T) {
 	}
 }
 
-// A workspace the hub renamed (todos.space_renamed): the link and its agents' via follow; when the new name is
-// another todo's, the old link is void.
+// A workspace with another name (todos.space_renamed): its link and the agents' via follow, once; when the new name is another todo's, the link is void.
 func TestTodoSpaceRename(t *testing.T) {
 	database := todoTestDB(t)
 	seedTodos(t, database, db.TodoRow{ID: "td_ren", Title: "Rename Test"}, db.TodoRow{ID: "t2", Title: "Todo 2"})
@@ -157,22 +156,23 @@ func TestTodoSpaceRename(t *testing.T) {
 	e.f.setSessions("macbook", proto.Session{SessionID: "s1", SpaceID: "w_old", SpaceName: "old_name", Status: proto.StatusWorking})
 	e.must("PUT", "/api/v1/todos/td_ren/spaces/macbook/old_name", "")
 	e.must("PUT", "/api/v1/todos/t2/spaces/macbook/beta", "")
-	e.s.TodoSpaceRenamed(context.Background(), TodoSpaceRenamed{MachineID: "macbook", Old: "old_name", New: "new_name"})
-	td := e.get("td_ren")
-	if len(td.Spaces) != 1 || td.Spaces[0].Space != "new_name" || len(td.Agents) != 1 || td.Agents[0].Via != "macbook/new_name" {
-		t.Fatalf("td_ren = %+v", td)
+	changes := func(from, to string) bool {
+		gen := e.s.todos.gen.Load()
+		e.s.TodoSpaceRenamed(context.Background(), TodoSpaceRenamed{MachineID: "macbook", Old: from, New: to})
+		return e.s.todos.gen.Load() != gen
 	}
-	reloadTodos(t, e.s)
-	if td := e.get("td_ren"); len(td.Spaces) != 1 || td.Spaces[0].Space != "new_name" {
-		t.Fatalf("not stored: %+v", td)
+	if first, again, other := changes("old_name", "new_name"), changes("old_name", "new_name"), changes("no_link", "beta"); !first || again || other {
+		t.Fatalf("changed something: the rename %v, told again %v, one of a workspace without a link %v", first, again, other)
 	}
-
-	e.s.TodoSpaceRenamed(context.Background(), TodoSpaceRenamed{MachineID: "macbook", Old: "new_name", New: "beta"})
-	if td := e.get("td_ren"); len(td.Spaces) != 0 || len(td.Agents) != 0 || e.todoOf("macbook", "s1") != "" {
-		t.Fatalf("td_ren after a rename onto t2's = %+v", td)
+	for range 2 { // in memory, and read from the store
+		if td := e.get("td_ren"); len(td.Spaces) != 1 || td.Spaces[0].Space != "new_name" || len(td.Agents) != 1 || td.Agents[0].Via != "macbook/new_name" {
+			t.Fatalf("td_ren = %+v", td)
+		}
+		reloadTodos(t, e.s)
 	}
-	if t2 := e.get("t2"); len(t2.Spaces) != 1 || t2.Spaces[0].Space != "beta" {
-		t.Fatalf("t2 = %+v", t2)
+	changes("new_name", "beta")
+	if td, t2 := e.get("td_ren"), e.get("t2"); len(td.Spaces)+len(td.Agents) != 0 || e.todoOf("macbook", "s1") != "" || len(t2.Spaces) != 1 || t2.Spaces[0].Space != "beta" {
+		t.Fatalf("after a rename onto t2's: td_ren = %+v, t2 = %+v", td, t2)
 	}
 }
 

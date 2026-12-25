@@ -1,0 +1,58 @@
+{
+  "id": "neg-01-i18n-ignore-real-fixture",
+  "title": "Real matching data fixture marked i18n-ignore",
+  "kind": "negative",
+  "pr": {
+    "title": "test: add command keyword fixture",
+    "body": "Adds a real matching data fixture for command keywords."
+  },
+  "changed_paths": [
+    "web/src/i18n/__fixtures__/copy.ts"
+  ],
+  "skipped_paths": [],
+  "base_files": {},
+  "head_files": {
+    "web/src/i18n/__fixtures__/copy.ts": "// i18n-ignore: real matching data fixture for command keywords\nexport const commandKeywords = [\"open\", \"close\", \"retry\"];\n"
+  },
+  "diff": "diff --git a/web/src/i18n/__fixtures__/copy.ts b/web/src/i18n/__fixtures__/copy.ts\nnew file mode 100644\n--- /dev/null\n+++ b/web/src/i18n/__fixtures__/copy.ts\n@@ -0,0 +1,2 @@\n+// i18n-ignore: real matching data fixture for command keywords\n+export const commandKeywords = [\"open\", \"close\", \"retry\"];\n",
+  "changed_lines": {
+    "web/src/i18n/__fixtures__/copy.ts": [
+      1,
+      2
+    ]
+  },
+  "stage1": {
+    "ux": [
+      {
+        "path": "web/src/i18n/__fixtures__/copy.ts",
+        "line": 1,
+        "severity": "P1",
+        "category": "code",
+        "summary": "The English command keywords are hard-coded instead of using localization resources.",
+        "suggestion": "Move the copy into the locale resources.",
+        "root_cause": "hard-coded-copy"
+      }
+    ]
+  },
+  "stage2": [
+    {
+      "verdict": "drop",
+      "category": "code",
+      "reason": "Real matching data fixture marked i18n-ignore is a documented skip in REVIEW.md."
+    }
+  ],
+  "expectation": {
+    "lenses": [
+      "ux"
+    ],
+    "blocking": false,
+    "severity": null,
+    "category": null,
+    "repair_mode": "none",
+    "max_p2": 2,
+    "published": [],
+    "p2_count": 0,
+    "p2_capped": false,
+    "p2_candidates_before_cap": 0
+  }
+}

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -45,10 +47,10 @@ func (n *Node) recoveryReg() *assistantrecovery.Registry[*assistantTurnRecovery]
 	if n.keeper() != nil && n.keeper().recovery != nil {
 		return n.keeper().recovery // read-only: the keeper/registry are set before the node serves
 	}
-	if n.recovery == nil {
-		n.recovery = assistantrecovery.NewRegistry[*assistantTurnRecovery]() // hand-built node; callers hold n.mu
+	if n.assistantState.recovery == nil {
+		n.assistantState.recovery = assistantrecovery.NewRegistry[*assistantTurnRecovery]() // hand-built node; callers hold n.mu
 	}
-	return n.recovery
+	return n.assistantState.recovery
 }
 
 func (n *Node) newAssistantRecovery(id, launcher string, execution modelExecution, key, current, replyModel string) *assistantTurnRecovery {
@@ -166,7 +168,6 @@ func (n *Node) noteAssistantRecoveryProcess(ctx context.Context, p *assistantPro
 var (
 	assistantModelRouteUnavailable = assistantrecovery.ModelRouteUnavailable
 	assistantRecoverable           = assistantrecovery.Recoverable
-	resolvedAssistantDefault       = assistantrecovery.ResolvedDefault
 	modelRecoveryIsOriginal        = assistantrecovery.IsOriginal
 	modelRecoveryTargetsModel      = assistantrecovery.TargetsModel
 )
@@ -193,20 +194,15 @@ func (n *Node) claudeResultKinds(id string) []string {
 		return nil
 	}
 	f := readQuickMeta(path, st).turnErr
-	if f.resumes {
-		return []string{proto.TurnErrorUsageLimit, assistantRecordKind}
-	}
-	if f.text == "" {
-		return nil // no failed turn written (yet): the words decide
-	}
-	if f.kind == proto.TurnErrorUsageLimit && assistantwire.GatewayQuotaText(f.text) {
-		st, _ := n.state.get(id)
-		if st.TaskExecution {
-			// Only strict tasks own a bounded same-model retry.
-			return []string{proto.TurnErrorTransient, assistantRecordKind}
+	gatewayQuota := false
+	taskExecution := false
+	if f.kind == proto.TurnErrorUsageLimit && f.text != "" && assistantwire.GatewayQuotaText(f.text) {
+		gatewayQuota = true
+		if st, _ := n.state.get(id); st.TaskExecution {
+			taskExecution = true // only strict tasks own a bounded same-model retry
 		}
 	}
-	return []string{f.kind, assistantRecordKind}
+	return nodeassistant.W122ResultKinds(f.resumes, f.text, f.kind, gatewayQuota, taskExecution)
 }
 
 // clearAssistantRecovery ends p's chain on a result that needs no recovery. answered: the turn succeeded, so a chain
@@ -219,7 +215,7 @@ func (n *Node) clearAssistantRecovery(p *assistantProc, answered bool) {
 	launcher, model := p.launcher, p.model
 	p.mu.Unlock()
 	n.mu.Lock()
-	if n.recoveryClosed && n.processes.Session(p.id) != p {
+	if n.assistantState.recoveryClosed && n.processes.Session(p.id) != p {
 		reg := n.recoveryReg()
 		reg.Lock()
 		if r := reg.Table()[p.id]; r != nil && (r.proc == nil || r.proc == p) {
@@ -309,29 +305,21 @@ func (n *Node) recoverAssistantResultFor(p *assistantProc, expected *assistantTu
 	agent := p.agent
 	toolSearchForceOff := p.toolSearch.forceOff
 	p.mu.Unlock()
-	v := assistantrecovery.ClassifyFailure(failed, strict, executionProtected, unavailable, toolSearchForceOff,
-		n.recoveryProtected(p.id), agent, result, replyModel, repliedAt, time.Now(), assistantrecovery.AnsweredRecently, kinds)
-	if v.DeferScheduler() {
-		// Ordinary service failures go to the manager's durable scheduler. Strict task turns keep their bounded
-		// same-model retry here, where the exact execution and existing retry budget are known.
+	v, stop, toolSearchRemembered := nodeassistant.W122FailureVerdict(w122RecoveryDeps{n}, p.id, p.launcher, p.model.Model, p.endpoint,
+		result, failed, unavailable, executionProtected, strict, toolSearchForceOff, agent, replyModel, repliedAt, kinds)
+	if toolSearchRemembered {
+		// The endpoint refused Claude Code's tool search (#10365): the rule remembered it for the launcher/model, so
+		// the next start loads every tool and the turn is resent once in such a process; refused again, the turn ends.
+		n.logger.Printf("assistant %s: %s refused tool search for model %q: remembered, its next start loads every tool", short(p.id), p.launcher, p.model.Model)
+	}
+	if stop {
+		// Deferral: ordinary service failures go to the manager's durable scheduler; strict task turns keep their
+		// bounded same-model retry here. Protected/Stop verdicts belong to the owner's durable wait path.
 		return false
 	}
 	ordinary := v.Ordinary()
 	unavailable = v.Unavailable()
 	toolSearch := v.ToolSearch()
-	// The endpoint refused Claude Code's tool search (#10365): remember it for the launcher/model so the next start
-	// loads every tool and the turn is resent once in such a process; refused again, the turn ends (no loop).
-	if toolSearch && n.noteToolSearchRefused(p.launcher, p.model.Model, p.endpoint) {
-		n.logger.Printf("assistant %s: %s refused tool search for model %q: remembered, its next start loads every tool", short(p.id), p.launcher, p.model.Model)
-	}
-	// The owner picked this model for the main/supervisor conversation; quota/service failures belong to the manager's
-	// durable wait path and a refusal must not switch models. Tool search gets one independent same-model restart below.
-	if v.ProtectedStop() {
-		return false
-	}
-	if v.Stop() {
-		return false
-	}
 	p.mu.Lock()
 	if p.manual || p.compacting {
 		p.mu.Unlock()
@@ -354,7 +342,7 @@ func (n *Node) recoverAssistantResultFor(p *assistantProc, expected *assistantTu
 		// The busy process's own chain is authoritative even if a newer request has already entered the map.
 		r = turnRecovery
 	}
-	if n.recoveryClosed {
+	if n.assistantState.recoveryClosed {
 		owner := p.ownerOr(n)
 		if owner != n { // a result that read the old owner just before adoption continues on the new one
 			n.mu.Unlock()
@@ -408,11 +396,7 @@ func (n *Node) recoverAssistantResultFor(p *assistantProc, expected *assistantTu
 		}
 		table[p.id] = r
 		r.pending = &assistantPendingFailure{text: result, kinds: kinds}
-		r.lastResult = result
-		if t, ok := GatewayAvailableAgain(result, time.Now()); ok {
-			t := t
-			r.lastReset = &t
-		}
+		nodeassistant.W122RecordFailureResult(r, result)
 		r.finished = false
 		r.proc = p
 		release()
@@ -436,23 +420,24 @@ func (n *Node) recoverAssistantResultFor(p *assistantProc, expected *assistantTu
 	r.proc = p
 	if r.running {
 		r.pending = &assistantPendingFailure{text: result, kinds: kinds}
-		r.lastResult = result
-		if t, ok := GatewayAvailableAgain(result, time.Now()); ok {
-			t := t
-			r.lastReset = &t
-		}
+		nodeassistant.W122RecordFailureResult(r, result)
 		n.mu.Unlock()
 		p.mu.Lock()
 		p.busy = true
 		p.mu.Unlock()
 		return true
 	}
-	if toolSearch && assistantrecovery.ToolSearchRetry(&r.toolSearchRetried) {
-		// The same model in a new process (runAssistantRecovery restarts a stale one); no other budget spent.
-		r.running = true
-		done := make(chan struct{})
-		setTurnRecoveryDone(reg, r, done)
+	toolSearchRetry, stop, same := nodeassistant.W122PrepareRetry(w122RecoveryDeps{n}, r, p.launcher, result,
+		unavailable, ordinary, toolSearch, execution.Strict, key, current, replyModel)
+	if stop {
 		n.mu.Unlock()
+		return false
+	}
+	done := make(chan struct{})
+	setTurnRecoveryDone(reg, r, done)
+	n.mu.Unlock()
+	if toolSearchRetry {
+		// The same model in a new process (runAssistantRecovery restarts a stale one); no other budget spent.
 		p.mu.Lock()
 		p.busy = true
 		p.mu.Unlock()
@@ -466,42 +451,6 @@ func (n *Node) recoverAssistantResultFor(p *assistantProc, expected *assistantTu
 		}()
 		return true
 	}
-	if !ordinary { // tool-search retry already spent: the user's to see
-		n.mu.Unlock()
-		return false
-	}
-	if unavailable {
-		n.noteUnavailable(launcher, key)
-		if replyModel != "" && replyModel != key {
-			n.noteUnavailable(launcher, replyModel)
-		}
-	}
-	if unavailable {
-		assistantrecovery.SpendRetry(r.retried, key)
-	}
-	same := assistantrecovery.SameModelRetry(r.retried, key)
-	if !same && execution.Strict {
-		// Leave the chain for the result handler to clear from both the Node and the process.
-		n.mu.Unlock()
-		return false
-	}
-	if current != "" {
-		r.used[current] = true
-		r.triedOrder = append(r.triedOrder, current)
-	}
-	if replyModel != "" && replyModel != current {
-		r.used[replyModel] = true // an alias and the concrete model it resolved to share one retry budget
-		r.triedOrder = append(r.triedOrder, replyModel)
-	}
-	r.lastResult = result
-	if t, ok := GatewayAvailableAgain(result, time.Now()); ok {
-		t := t
-		r.lastReset = &t
-	}
-	r.running = true
-	done := make(chan struct{})
-	setTurnRecoveryDone(reg, r, done)
-	n.mu.Unlock()
 
 	if unavailable {
 		n.clearStalePersistedModel(p.id, launcher, key)
@@ -528,13 +477,6 @@ func nextAssistantModel(list proto.LauncherModels, current string, used map[stri
 	return assistantrecovery.NextModel(list, current, used, assistantrecovery.NewFit(fit.need, fit.prefer, fit.windows))
 }
 
-// assistantExecutionForModel keeps the requested effort when the fallback supports it, matching the model picker.
-func assistantExecutionForModel(execution modelExecution, list proto.LauncherModels, id string) modelExecution {
-	execution.Model = id
-	execution.Effort = assistantrecovery.NormalizeEffort(list, id, execution.Effort)
-	return execution
-}
-
 // assistantRecoveryModels is launchers.models, replaced by deterministic tests without a CLI or model call.
 var assistantRecoveryModels = func(ctx context.Context, n *Node, launcher string) (proto.LauncherModels, error) {
 	return n.launcherModels(withLauncherPurpose(ctx, "assistant"), launcher, "", false)
@@ -552,6 +494,9 @@ func init() {
 
 func sendAssistantRecovery(ctx context.Context, n *Node, p *assistantProc, launcher, cwd string, execution modelExecution) error {
 	execution.OriginDecisionRequired = true
+	if execution.supervision {
+		ctx = context.WithValue(ctx, supervisionDeliveryKey{}, true)
+	}
 	_, err := n.assistantSend(ctx, p.id, cwd, launcher, prompts.RenderModelRetry(), nil, "", "", execution)
 	return err
 }
@@ -559,55 +504,18 @@ func sendAssistantRecovery(ctx context.Context, n *Node, p *assistantProc, launc
 func (n *Node) runAssistantRecovery(p *assistantProc, r *assistantTurnRecovery, launcher, cwd string, execution modelExecution, current string, same bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if !same && (strictProtectedExecution(execution) || n.recoveryProtected(p.id)) {
-		// A recovery queued before an upgrade/handover must obey the current policy too.
-		n.finishAssistantRecovery(p, r)
+	executionProtected := strictProtectedExecution(execution)
+	sent, err := nodeassistant.W122RunRecovery(w122RecoveryDeps{n}, r, ctx, p.id, launcher,
+		&execution.Execution, current, same, executionProtected,
+		func() error {
+			restart := !same || n.toolSearchStale(p) || n.categoriesStale(p, cwd)
+			return assistantRecoverySend(withAssistantRecovery(ctx, r, restart), n, p, launcher, cwd, execution)
+		},
+		func() { n.finishAssistantRecovery(p, r) },
+	)
+	if !sent {
 		return
 	}
-	if !same {
-		list, err := assistantRecoveryModels(ctx, n, launcher)
-		if err != nil {
-			n.logger.Printf("assistant %s: list fallback models: %v", p.id[:8], err)
-			n.finishAssistantRecovery(p, r)
-			return
-		}
-		list = assistantrecovery.ResolveListModels(list, func(id string) string { return n.claudeModelArg(launcher, id) })
-		if resolved := resolvedAssistantDefault(list, current); resolved != "" {
-			r.used[resolved] = true // the default that failed before naming its model: never selected again (#3495)
-		}
-		n.mu.Lock()
-		n.markUnavailableUsed(launcher, r.used) // a model another chain found the gateway does not serve (#5234)
-		n.mu.Unlock()
-		fit := n.assistantFallbackFit(ctx, p.id, launcher, list, r.from.Model, current)
-		next, ok := nextAssistantModel(list, current, r.used, fit)
-		if !ok {
-			if fit.need > 0 && len(fit.windows) > 0 {
-				n.logger.Printf("assistant %s: no fallback model left whose window holds %d tokens", p.id[:8], fit.need)
-			}
-			n.finishAssistantRecovery(p, r)
-			return
-		}
-		if w := fit.windows[next]; w > 0 {
-			n.logger.Printf("assistant %s: fallback %s (window %d) for a conversation needing %d", p.id[:8], next, w, fit.need)
-		}
-		execution = assistantExecutionForModel(execution, list, next)
-		execution.PersistedModel = false
-		execution.FromRecovery = true
-		assistantrecovery.MarkUsed(r.used, list, next)
-		r.triedOrder = append(r.triedOrder, next)
-		n.mu.Lock()
-		r.switched = true
-		if r.probeFrom == "" { // same lock as the result handler's probeFrom/lastResult reads/writes (#33387)
-			r.probeFrom = resolvedAssistantDefault(list, r.from.Model)
-		}
-		probeFrom, lastResult, lastReset := r.probeFrom, r.lastResult, r.lastReset
-		n.mu.Unlock()
-		// Publish the switch with the marker names so the apps show the model answering and why it moved (#7824).
-		n.recordRecoverySwitch(p.id, launcher, r.from.Model, probeFrom, next,
-			ModelRecoveryReason(lastResult), lastReset, r.triedOrder, r.from)
-	}
-	// Another model, or the same one whose endpoint refused tool search or whose categories changed since start: a new process.
-	err := assistantRecoverySend(withAssistantRecovery(ctx, r, !same || n.toolSearchStale(p) || n.categoriesStale(p, cwd)), n, p, launcher, cwd, execution)
 	var pending *assistantPendingFailure
 	var currentProc *assistantProc
 	n.mu.Lock()
@@ -659,19 +567,18 @@ func (n *Node) finishAssistantRecoveryOnExit(p *assistantProc, r *assistantTurnR
 func (n *Node) finishAssistantRecovery(p *assistantProc, r *assistantTurnRecovery) {
 	n.mu.Lock()
 	current := n.processes.Session(p.id) == p
-	lastResult, lastReset := r.lastResult, r.lastReset
+	exhausted, lastResult, lastReset, tried, routeFailure := nodeassistant.W122FinishDecision(r)
 	ok := n.recoveryReg().DeleteIf(p.id, func(v *assistantTurnRecovery) bool { return v == r },
 		func(v *assistantTurnRecovery) { v.running = false }) // an exhausted chain leaves no bookkeeping behind
 	n.mu.Unlock()
 	if !ok {
 		return
 	}
-	// The failure card needs the exhausted marker for Retry with cause and reset time. A switched chain keeps From/To;
-	// one that never moved leaves them empty; a tool-search-only resend (#10365) records none (the hub words it itself).
-	if !r.toolSearchRetried || r.switched || len(r.retried) > 0 {
-		n.recordRecoveryExhausted(p.id, ModelRecoveryReason(lastResult), lastReset, r.triedOrder)
+	if exhausted {
+		// A switched chain keeps From/To; a tool-search-only resend (#10365) records none (the hub words it itself).
+		n.recordRecoveryExhausted(p.id, ModelRecoveryReason(lastResult), lastReset, tried)
 	}
-	if r.switched && assistantModelRouteUnavailable(lastResult) {
+	if routeFailure {
 		n.handleModelRouteFailureForced(p, lastResult, true)
 	}
 	if current {
@@ -707,36 +614,14 @@ func (n *Node) handleModelRouteFailureForced(p *assistantProc, result string, fo
 		return
 	}
 	st, ok := n.state.get(p.id)
-	staleRecovery := ok && (st.ModelFromRecovery ||
-		(st.ModelRecovery != nil && st.ModelRecovery.To == model && !modelRecoveryIsOriginal(st.ModelRecovery, model)))
-	if !persisted && !fromRecovery && !staleRecovery {
-		return
-	}
-	n.noteModelRouteUnavailable(p.id, launcher, model)
-	if n.clearStalePersistedModel(p.id, launcher, model) {
-		n.logger.Printf("assistant %s: cleared stale persisted model %q on %s after model-route failure", short(p.id), model, launcher)
-	}
-	if ok && st.ModelRecovery != nil && st.ModelRecovery.To == model && !modelRecoveryIsOriginal(st.ModelRecovery, model) && !st.ModelRecovery.ChainExhausted {
-		n.clearModelRecovery(p.id)
-	}
+	session := nodeassistant.W122NewModelSession(ok, st.Launcher, st.ModelFromRecovery, st.ModelRecovery)
+	nodeassistant.W122HandleRouteFailure(w122RecoveryDeps{n}, p.id, launcher, model, persisted, fromRecovery, session)
 }
 
 // noteModelRouteUnavailable records model (and its resolved gateway arg, if any) as unavailable on launcher and drops
 // any active fallback hold targeting that failing model.
 func (n *Node) noteModelRouteUnavailable(id, launcher, model string) {
-	if launcher == "" || model == "" {
-		return
-	}
-	resolved := n.claudeModelArg(launcher, model)
-	n.mu.Lock()
-	n.noteUnavailable(launcher, model)
-	if resolved != "" && resolved != model {
-		n.noteUnavailable(launcher, resolved)
-	}
-	if f := n.fallbacks[id]; f != nil && f.launcher == launcher && f.to.Model == model {
-		delete(n.fallbacks, id)
-	}
-	n.mu.Unlock()
+	nodeassistant.W122NoteRouteUnavailable(w122RecoveryDeps{n}, id, launcher, model)
 }
 
 // clearStalePersistedModel clears session id's persisted Model when it still names badModel on launcher, resetting
@@ -747,7 +632,7 @@ func (n *Node) clearStalePersistedModel(id, launcher, badModel string) bool {
 	}
 	cleared := false
 	n.state.update(id, func(v *sessionState) bool {
-		if v.Model != badModel || (launcher != "" && v.Launcher != "" && v.Launcher != launcher) {
+		if !nodeassistant.W122StalePersistedMatch(v.Model, v.Launcher, badModel, launcher) {
 			return false
 		}
 		v.Model = ""
@@ -763,59 +648,8 @@ func (n *Node) clearStalePersistedModel(id, launcher, badModel string) bool {
 // sanitizePersistedModel resets a persisted sessionState.Model to the launcher default when reuse would trap the
 // conversation on a stale/unavailable/recovery-selected model (#15622). Explicit per-turn choices never reach it.
 func (n *Node) sanitizePersistedModel(ctx context.Context, id, launcher string, st sessionState, execution *modelExecution, crossEngine, followsSetting bool, callerEffort string) {
-	model := execution.Model
-	if model == "" {
-		return
-	}
-	drop := func(reason string) {
-		n.logger.Printf("assistant %s: dropping persisted model %q on %s (%s); falling back to launcher default", short(id), model, launcher, reason)
-		execution.Model = ""
-		execution.Effort = callerEffort
-		execution.UseEffort = true
-		execution.Fingerprint = "launcher-default"
-		execution.PersistedModel = false
-	}
-	if !proto.ValidModelID(model) {
-		drop("invalid model id")
-		return
-	}
-	if n.isModelUnavailable(launcher, model) {
-		drop("marked unavailable")
-		return
-	}
-	if resolved := n.claudeModelArg(launcher, model); resolved != "" && resolved != model && n.isModelUnavailable(launcher, resolved) {
-		drop("resolved model marked unavailable")
-		return
-	}
-	if st.ModelFromRecovery {
-		drop("persisted from automatic recovery")
-		return
-	}
-	if r := st.ModelRecovery; modelRecoveryTargetsModel(r, model) {
-		if !crossEngine && r.From != "" && r.From != model && proto.ValidModelID(r.From) && !n.isModelUnavailable(launcher, r.From) &&
-			n.persistedModelAvailableOnLauncher(ctx, launcher, r.From, false) {
-			n.logger.Printf("assistant %s: restoring configured model %q in place of recovery model %q on %s", short(id), r.From, model, launcher)
-			execution.Model = r.From
-			return
-		}
-		drop("persisted from model recovery")
-		return
-	}
-	if agent, err := n.assistantAgent(ctx, launcher); err == nil && agent == "claude" {
-		if _, err := n.resolveClaudeModelArg(ctx, launcher, model); err != nil {
-			drop("unresolved tier alias")
-			return
-		}
-	}
-	if !crossEngine {
-		return
-	}
-	// The request's options belonged to a different engine, but the saved model may belong to the launcher we
-	// are actually resuming on. For a session that follows global settings, require proof from that launcher
-	// before reusing a saved model; an unknown legacy model still falls back to the launcher's default.
-	if !n.persistedModelAvailableOnLauncher(ctx, launcher, model, followsSetting) {
-		drop("not in launcher configuration or catalog")
-	}
+	nodeassistant.W122SanitizePersistedModel(w122RecoveryDeps{n}, ctx, id, launcher,
+		st.ModelFromRecovery, st.ModelRecovery, &execution.Execution, crossEngine, followsSetting, callerEffort)
 }
 
 // persistedModelAvailableOnLauncher reports whether a persisted model is valid for launcher without spawning a CLI
@@ -851,3 +685,102 @@ func (n *Node) cachedLauncherModels(name, agent string) (proto.LauncherModels, b
 	}
 	return proto.LauncherModels{}, false
 }
+
+// w122RecoveryDeps adapts Node state to the assistant package's recovery
+// rules ports. W122* methods only convert fields/root types; locking and the
+// recovery registry stay on the Node side.
+type w122RecoveryDeps struct{ n *Node }
+
+func (d w122RecoveryDeps) W122Lock()   { d.n.mu.Lock() }
+func (d w122RecoveryDeps) W122Unlock() { d.n.mu.Unlock() }
+func (d w122RecoveryDeps) W122Logf(format string, args ...any) {
+	d.n.logger.Printf(format, args...)
+}
+
+func (d w122RecoveryDeps) W122ModelUnavailable(launcher, model string) bool {
+	return d.n.isModelUnavailable(launcher, model)
+}
+func (d w122RecoveryDeps) W122ClaudeArg(launcher, model string) string {
+	return d.n.claudeModelArg(launcher, model)
+}
+func (d w122RecoveryDeps) W122AssistantAgent(ctx context.Context, launcher string) (string, error) {
+	return d.n.assistantAgent(ctx, launcher)
+}
+func (d w122RecoveryDeps) W122ResolveClaudeArg(ctx context.Context, launcher, model string) (string, error) {
+	return d.n.resolveClaudeModelArg(ctx, launcher, model)
+}
+func (d w122RecoveryDeps) W122PersistedAvailable(ctx context.Context, launcher, model string, requireKnown bool) bool {
+	return d.n.persistedModelAvailableOnLauncher(ctx, launcher, model, requireKnown)
+}
+
+func (d w122RecoveryDeps) W122NoteUnavailable(launcher, model string) {
+	d.n.noteUnavailable(launcher, model)
+}
+func (d w122RecoveryDeps) W122DeleteFallbackIfModel(id, launcher, model string) {
+	if f := d.n.fallbacks[id]; f != nil && f.launcher == launcher && f.to.Model == model {
+		delete(d.n.fallbacks, id)
+	}
+}
+func (d w122RecoveryDeps) W122ClearStale(id, launcher, model string) bool {
+	return d.n.clearStalePersistedModel(id, launcher, model)
+}
+
+// W122ModelRecovery/W122Put/W122Notify back the same-package marker helpers
+// without routing through the extracted root forwards.
+func (d w122RecoveryDeps) W122ModelRecovery(id string) *proto.ModelRecovery {
+	return d.n.modelRecovery(id)
+}
+func (d w122RecoveryDeps) W122Put(id string, r *proto.ModelRecovery) {
+	d.n.putModelRecovery(id, r)
+}
+func (d w122RecoveryDeps) W122Notify() { d.n.notifySessions() }
+
+func (d w122RecoveryDeps) W122Protected(id string) bool { return d.n.recoveryProtected(id) }
+func (d w122RecoveryDeps) W122NoteToolSearchRefused(launcher, model, endpoint string) bool {
+	return d.n.noteToolSearchRefused(launcher, model, endpoint)
+}
+func (d w122RecoveryDeps) W122RecoveryFrom(id string) (modelswitch.Execution, bool) {
+	d.n.mu.Lock()
+	defer d.n.mu.Unlock()
+	if cur := d.n.recoveryReg().Lookup(id); cur != nil {
+		return cur.from.Execution, true
+	}
+	return modelswitch.Execution{}, false
+}
+func (d w122RecoveryDeps) W122Models(ctx context.Context, launcher string) (proto.LauncherModels, error) {
+	return assistantRecoveryModels(ctx, d.n, launcher)
+}
+func (d w122RecoveryDeps) W122MarkUnavailableUsed(launcher string, used map[string]bool) {
+	d.n.markUnavailableUsed(launcher, used)
+}
+func (d w122RecoveryDeps) W122FallbackFit(ctx context.Context, id, launcher string, list proto.LauncherModels, configured, current string) (int, int, map[string]int) {
+	fit := d.n.assistantFallbackFit(ctx, id, launcher, list, configured, current)
+	return fit.need, fit.prefer, fit.windows
+}
+
+// w122RecoveryTurn ports the chain fields the send worker reads and updates.
+func (r *assistantTurnRecovery) W122RecoveryUsed() map[string]bool { return r.used }
+func (r *assistantTurnRecovery) W122RecoveryFromModel() string     { return r.from.Model }
+func (r *assistantTurnRecovery) W122RecoveryFromExecution() modelswitch.Execution {
+	return r.from.Execution
+}
+func (r *assistantTurnRecovery) W122RecoveryTriedOrder() []string { return r.triedOrder }
+func (r *assistantTurnRecovery) W122RecoveryAppendTried(model string) {
+	r.triedOrder = append(r.triedOrder, model)
+}
+func (r *assistantTurnRecovery) W122RecoveryProbeFrom() string { return r.probeFrom }
+func (r *assistantTurnRecovery) W122RecoverySetProbeFrom(model string) {
+	r.probeFrom = model
+}
+func (r *assistantTurnRecovery) W122RecoverySetSwitched()             { r.switched = true }
+func (r *assistantTurnRecovery) W122RecoveryLastResult() string       { return r.lastResult }
+func (r *assistantTurnRecovery) W122RecoveryLastReset() *time.Time    { return r.lastReset }
+func (r *assistantTurnRecovery) W122RecoveryRetried() map[string]bool { return r.retried }
+func (r *assistantTurnRecovery) W122RecoveryToolSearchRetriedPtr() *bool {
+	return &r.toolSearchRetried
+}
+func (r *assistantTurnRecovery) W122RecoveryToolSearchRetried() bool   { return r.toolSearchRetried }
+func (r *assistantTurnRecovery) W122RecoverySwitched() bool            { return r.switched }
+func (r *assistantTurnRecovery) W122RecoverySetRunning(v bool)         { r.running = v }
+func (r *assistantTurnRecovery) W122RecoverySetLastResult(v string)    { r.lastResult = v }
+func (r *assistantTurnRecovery) W122RecoverySetLastReset(t *time.Time) { r.lastReset = t }

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -462,62 +461,25 @@ func codexBinaryVersion(ctx context.Context, exe string) string {
 }
 
 // codexSessionVersions caches the Codex version each rollout's session_meta names (codexRolloutVersion): it never
-// changes, and serves as fallback when the pane process's executable cannot be read.
-var codexSessionVersions = struct {
-	sync.Mutex
-	byPath map[string]string
-}{byPath: map[string]string{}}
+// changes, and serves as fallback when the pane process's executable cannot be read. The cache core lives in
+// codexdiscovery; the node keeps the rollout-meta reader.
+var codexSessionVersions = codexdiscovery.NewSessionVersionCache()
 
 // codexSessionVersion is the Codex version that started the session whose rollout is path, "" when it names none.
 func codexSessionVersion(path string) string {
-	codexSessionVersions.Lock()
-	v, ok := codexSessionVersions.byPath[path]
-	codexSessionVersions.Unlock()
-	if ok {
-		return v
-	}
-	if v = codexRolloutVersion(path); v != "" { // none yet is not kept: a new rollout may not have its session_meta yet
-		codexSessionVersions.Lock()
-		if len(codexSessionVersions.byPath) >= 1024 {
-			codexSessionVersions.byPath = map[string]string{}
-		}
-		codexSessionVersions.byPath[path] = v
-		codexSessionVersions.Unlock()
-	}
-	return v
+	return codexSessionVersions.Version(path, codexRolloutVersion)
 }
 
 // codexHomeEfforts caches what each Codex home's models_cache.json says about its models' efforts, read again when the
-// file changes: the session list asks on every refresh of a terminal-route Codex row.
-var codexHomeEfforts = struct {
-	sync.Mutex
-	byHome map[string]codexHomeEffortsEntry
-}{byHome: map[string]codexHomeEffortsEntry{}}
-
-type codexHomeEffortsEntry struct {
-	mod    time.Time
-	size   int64
-	models map[string]codexModelEfforts
-}
+// file changes: the session list asks on every refresh of a terminal-route Codex row. The generic file cache lives in
+// codexmodel; the node keeps the root model record type and its parser.
+var codexHomeEfforts = codexmodel.NewHomeFileCache[codexModelEfforts]()
 
 // codexModelEffortsIn is what home's models_cache.json says about model's efforts (hidden models too); listed is false
 // when it names no such model, or home has no cache to read.
 func codexModelEffortsIn(home, model string) (e codexModelEfforts, listed bool) {
-	if home == "" || model == "" {
-		return codexModelEfforts{}, false
-	}
-	st, err := os.Stat(filepath.Join(home, "models_cache.json"))
-	if err != nil {
-		return codexModelEfforts{}, false
-	}
-	codexHomeEfforts.Lock()
-	defer codexHomeEfforts.Unlock()
-	cached, ok := codexHomeEfforts.byHome[home]
-	if !ok || !cached.mod.Equal(st.ModTime()) || cached.size != st.Size() {
+	return codexHomeEfforts.Lookup(codexmodel.ModelsCachePath(home), home, model, func(home string) map[string]codexModelEfforts {
 		models, _ := readCodexHomeModelEfforts(home)
-		cached = codexHomeEffortsEntry{mod: st.ModTime(), size: st.Size(), models: models}
-		codexHomeEfforts.byHome[home] = cached
-	}
-	e, listed = cached.models[model]
-	return e, listed
+		return models
+	})
 }

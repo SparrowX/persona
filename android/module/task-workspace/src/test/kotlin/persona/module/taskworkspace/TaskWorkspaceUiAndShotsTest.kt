@@ -4,17 +4,26 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
@@ -24,8 +33,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -59,7 +70,9 @@ import persona.core.designsystem.AppStyle
 import persona.core.designsystem.InWindowLayerHost
 import persona.core.designsystem.InWindowLayers
 import persona.core.designsystem.LocalInWindowLayers
+import persona.core.designsystem.LocalViewBlocks
 import persona.core.designsystem.PersonaTheme
+import persona.core.designsystem.ViewBlocks
 import java.io.File
 
 /**
@@ -575,5 +588,544 @@ class TaskWorkspaceUiAndShotsTest {
                 .asAndroidBitmap()
                 .compress(Bitmap.CompressFormat.PNG, 100, stream)
         }
+    }
+
+    private fun sampleOkrBoard(
+        directionId: String = "dir_mobile",
+        presentation: OkrPresentationViewWire? = null,
+    ): OkrBoardWire = OkrBoardWire(
+        directionId = directionId,
+        tenureId = "ten_1",
+        controls = OkrControlsWire(uiVisible = true, targetAccepted = true, collectionAuthorized = true),
+        controlsRevision = 2L,
+        cycle = OkrCycleSnapshotWire(
+            cycle = OkrCycleWire(
+                id = "cyc_q4",
+                directionId = directionId,
+                tenureId = "ten_1",
+                title = "Q4 Mobile Latency",
+                rawPhase = "tracking",
+                periodStart = "2026-10-01T00:00:00Z",
+                periodEnd = "2026-12-31T00:00:00Z",
+                rawStatus = "active",
+            ),
+            revision = 1L,
+        ),
+        metrics = listOf(
+            OkrMetricBoardWire(
+                metric = OkrMetricSpecWire(
+                    id = "m_p95",
+                    directionId = directionId,
+                    title = "Cold start P95",
+                    unit = "ms",
+                    rawDirection = "lower_is_better",
+                    baseline = 640.0,
+                    target = 400.0,
+                    budgetLimit = 500.0,
+                    definitionVersion = "v1",
+                ),
+                primarySeriesId = "s_prod",
+                series = listOf(
+                    OkrSeriesStateWire(
+                        series = OkrMetricSeriesWire(id = "s_prod", metricId = "m_p95", rawRole = "primary"),
+                        baseline = 640.0,
+                        current = 448.0,
+                        netChange = -192.0,
+                        progressRatio = 0.8,
+                        rawMeasurementTrust = "trusted",
+                        rawTargetStatus = "not_achieved",
+                        rawBudgetStatus = "within",
+                        lastMeasuredAt = "2026-12-25T10:30:00Z",
+                        rawFreshnessState = "fresh",
+                        rawCollectionState = "active",
+                    ),
+                ),
+            ),
+        ),
+        presentation = presentation,
+    )
+
+    private fun sampleTablePresentation(
+        page: Int = 1,
+        unsupported: Boolean = false,
+    ): OkrPresentationViewWire {
+        val rawView = TaskWorkspaceJson.parseToJsonElement(
+            if (unsupported) {
+                """
+                {
+                  "title": "Latency breakdown",
+                  "fallback": "Cold start breakdown: Home 410ms · Feed 448ms (rows 1-16 of 144)",
+                  "sections": [
+                    {"items": [{"type": "future_unsupported_widget", "text": "N/A"}]}
+                  ]
+                }
+                """.trimIndent()
+            } else {
+                """
+                {
+                  "title": "Latency breakdown",
+                  "fallback": "Cold start breakdown: Home 410ms · Feed 448ms (rows 1-16 of 144)",
+                  "sections": [
+                    {
+                      "key": "facts",
+                      "title": "Latency breakdown",
+                      "items": [
+                        {
+                          "type": "table",
+                          "columns": [{"title": "Screen"}, {"title": "P95 (ms)"}],
+                          "rows": [["Home", "410"], ["Feed", "448"]]
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """.trimIndent()
+            },
+        ) as JsonObject
+        return OkrPresentationViewWire(
+            status = OkrPresentationStatus.Active,
+            layoutRevision = 3L,
+            schemaVersion = "v1",
+            contractFingerprint = "fp_1",
+            observationId = "obs_42",
+            factDigest = "dig_42",
+            measuredAt = "2026-12-25T10:30:00Z",
+            freshnessState = OkrFreshnessState.Fresh,
+            kind = OkrPresentationKind.Table,
+            page = page,
+            pageSize = 16,
+            totalRows = 144,
+            hasMore = page < 9,
+            view = rawView,
+        )
+    }
+
+    private fun testViewBlocks(): ViewBlocks = ViewBlocks(
+        parse = { _, _ -> null },
+        draw = {},
+        contextView = { view, _, _ ->
+            Column(Modifier.testTag("stub-context-view-rendered")) {
+                Text(view.title ?: "OKR View")
+                Text("Sections: ${view.sections.size}")
+            }
+        },
+    )
+
+    @Config(sdk = [35], qualifiers = "en-w360dp-h780dp-xhdpi")
+    @Test
+    fun okrBoardDegradationRecompositionAccessibilityAndScopeSwitching() {
+        val board = sampleOkrBoard()
+        val pv = sampleTablePresentation(page = 1)
+        var provideBlocks by mutableStateOf(true)
+        var recomposeTick by mutableIntStateOf(0)
+        var expandedCalls = 0
+        var pagedTargets = mutableListOf<Int>()
+        var reloadedLatest = 0
+        var uiState by mutableStateOf(
+            sampleState().copy(
+                scopeKey = "acct_a\u0000mgr_1",
+                selectedDirectionId = "dir_mobile",
+                okr = DirectionOkrUiState(
+                    directionId = "dir_mobile",
+                    boardOutcome = TaskWorkspaceOutcome.Loaded(board),
+                    lastBoard = board,
+                    selectedMetricId = "m_p95",
+                ),
+            ),
+        )
+
+        rule.setContent {
+            val tick = recomposeTick
+            val blocks = if (provideBlocks) remember { testViewBlocks() } else null
+            PersonaTheme(darkTheme = false, reduceMotion = true) {
+                CompositionLocalProvider(LocalViewBlocks provides blocks) {
+                    Box(
+                        Modifier
+                            .width(360.dp)
+                            .height(780.dp)
+                            .background(PersonaTheme.palette.background)
+                            .testTag("okr-host-tick-$tick"),
+                    ) {
+                        TaskWorkspaceContent(
+                            state = uiState,
+                            active = true,
+                            onBack = {},
+                            onRefresh = {},
+                            onSelectTab = {},
+                            onSelectGrouping = {},
+                            onUpdateSearch = {},
+                            onSelectDirection = {},
+                            onToggleRepository = {},
+                            onSetStaleOnly = {},
+                            onClearFilters = {},
+                            onToggleHistory = {},
+                            onSelectHistoryStatus = {},
+                            onLoadMoreHistory = {},
+                            onRetryHistory = {},
+                            onOpenTask = {},
+                            onLoadHierarchy = {},
+                            onReorganizeTask = { _, _, _, _ -> },
+                            onSetParent = { _, _, _ -> },
+                            onDetachParent = { _, _ -> },
+                            onSplitTask = { _, _, _ -> },
+                            onMergeTask = { _, _, _ -> },
+                            onDismissMutationFeedback = {},
+                            onToggleDecisionItem = {},
+                            onToggleDecisionGroup = {},
+                            onSubmitDecisionBatch = { _, _ -> },
+                            onQuickDecisionOption = { _, _ -> },
+                            onDismissDecisionReceipt = {},
+                            onToggleOkrPresentation = {
+                                expandedCalls += 1
+                                uiState = uiState.copy(
+                                    okr = uiState.okr.copy(
+                                        presentationExpanded = !uiState.okr.presentationExpanded,
+                                        presentationLoaded = true,
+                                        presentation = pv,
+                                    ),
+                                )
+                            },
+                            onGoToOkrPresentationPage = { target ->
+                                pagedTargets += target
+                                uiState = uiState.copy(
+                                    okr = uiState.okr.copy(
+                                        presentation = sampleTablePresentation(page = target),
+                                    ),
+                                )
+                            },
+                            onReloadLatestOkrPresentation = {
+                                reloadedLatest += 1
+                                uiState = uiState.copy(
+                                    okr = uiState.okr.copy(
+                                        presentationDrift = null,
+                                        presentation = pv,
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Default collapsed: scalar header visible, custom presentation panel hidden.
+        rule.onNodeWithTag("task-workspace-okr-panel").assertIsDisplayed()
+        rule.onNodeWithTag("task-workspace-okr-scalar-header").assertIsDisplayed()
+        rule.onNodeWithTag("task-workspace-okr-presentation-toggle")
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed"))
+        rule.onNodeWithTag("task-workspace-okr-presentation-panel").assertDoesNotExist()
+
+        // Explicit expand renders LocalViewBlocks read-only view and accessible pagination.
+        rule.onNodeWithTag("task-workspace-okr-presentation-toggle").performClick()
+        rule.onNodeWithTag("task-workspace-okr-presentation-toggle")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
+        rule.onNodeWithTag("task-workspace-okr-presentation-view").assertIsDisplayed()
+        rule.onNodeWithTag("stub-context-view-rendered").assertIsDisplayed()
+        rule.onNodeWithTag("task-workspace-okr-presentation-page-info")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        assertEquals(1, expandedCalls)
+
+        // Unrelated recomposition stays stable without resetting view or re-triggering expand.
+        recomposeTick += 1
+        rule.waitForIdle()
+        rule.onNodeWithTag("stub-context-view-rendered").assertIsDisplayed()
+        assertEquals(1, expandedCalls)
+
+        // Paging button requests next page.
+        rule.onNodeWithTag("task-workspace-okr-presentation-next").performClick()
+        assertEquals(listOf(2), pagedTargets)
+
+        // Drift banner renders with one-click reload latest.
+        uiState = uiState.copy(okr = uiState.okr.copy(presentationDrift = OkrPresentationDriftKind.SnapshotChanged))
+        rule.waitForIdle()
+        rule.onNodeWithTag("task-workspace-okr-presentation-drift").assertIsDisplayed()
+        rule.onNodeWithText("Load latest").performClick()
+        assertEquals(1, reloadedLatest)
+
+        // Missing LocalViewBlocks degrades atomically to fallback plain-text summary.
+        provideBlocks = false
+        rule.waitForIdle()
+        rule.onNodeWithTag("task-workspace-okr-presentation-view").assertDoesNotExist()
+        rule.onNodeWithTag("task-workspace-okr-presentation-degraded").assertIsDisplayed()
+        rule.onNodeWithTag("task-workspace-okr-presentation-fallback").assertIsDisplayed()
+
+        // Unsupported component degrades atomically even when LocalViewBlocks is provided.
+        provideBlocks = true
+        uiState = uiState.copy(okr = uiState.okr.copy(presentation = sampleTablePresentation(unsupported = true)))
+        rule.waitForIdle()
+        rule.onNodeWithTag("task-workspace-okr-presentation-view").assertDoesNotExist()
+        rule.onNodeWithTag("task-workspace-okr-presentation-degraded").assertIsDisplayed()
+        rule.onNodeWithTag("task-workspace-okr-presentation-fallback").assertIsDisplayed()
+
+        // Switching account/direction clears stale OKR view so old direction never bleeds.
+        uiState = uiState.copy(
+            scopeKey = "acct_b\u0000mgr_2",
+            selectedDirectionId = "dir_server",
+            okr = DirectionOkrUiState(directionId = "dir_server"),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("task-workspace-okr-presentation-panel").assertDoesNotExist()
+        rule.onNodeWithTag("task-workspace-okr-scalar-header").assertDoesNotExist()
+    }
+
+    @Config(sdk = [35], qualifiers = "en-w360dp-h780dp-xhdpi")
+    @Test
+    fun captureOkrBoardLightDarkDegradedAndLargeFontShots() {
+        var dark by mutableStateOf(false)
+        var fontScale by mutableStateOf(1.0f)
+        var provideBlocks by mutableStateOf(true)
+        var expanded by mutableStateOf(false)
+        var drift by mutableStateOf<OkrPresentationDriftKind?>(null)
+
+        val board = sampleOkrBoard()
+        val pv = sampleTablePresentation(page = 1)
+
+        rule.setContent {
+            val baseDensity = LocalDensity.current
+            val blocks = if (provideBlocks) remember { testViewBlocks() } else null
+            PersonaTheme(style = AppStyle.Glass, darkTheme = dark, reduceMotion = true) {
+                CompositionLocalProvider(
+                    LocalDensity provides Density(baseDensity.density, fontScale),
+                    LocalViewBlocks provides blocks,
+                ) {
+                    Box(
+                        Modifier
+                            .testTag("shot")
+                            .width(360.dp)
+                            .height(780.dp)
+                            .background(PersonaTheme.palette.background),
+                    ) {
+                        val uiState = sampleState().copy(
+                            selectedDirectionId = "dir_mobile",
+                            okr = DirectionOkrUiState(
+                                directionId = "dir_mobile",
+                                boardOutcome = TaskWorkspaceOutcome.Loaded(board),
+                                lastBoard = board,
+                                selectedMetricId = "m_p95",
+                                presentationExpanded = expanded,
+                                presentationLoaded = expanded,
+                                presentation = if (expanded) pv else null,
+                                presentationDrift = drift,
+                            ),
+                        )
+                        TaskWorkspaceContent(
+                            state = uiState,
+                            active = true,
+                            onBack = {},
+                            onRefresh = {},
+                            onSelectTab = {},
+                            onSelectGrouping = {},
+                            onUpdateSearch = {},
+                            onSelectDirection = {},
+                            onToggleRepository = {},
+                            onSetStaleOnly = {},
+                            onClearFilters = {},
+                            onToggleHistory = {},
+                            onSelectHistoryStatus = {},
+                            onLoadMoreHistory = {},
+                            onRetryHistory = {},
+                            onOpenTask = {},
+                            onLoadHierarchy = {},
+                            onReorganizeTask = { _, _, _, _ -> },
+                            onSetParent = { _, _, _ -> },
+                            onDetachParent = { _, _ -> },
+                            onSplitTask = { _, _, _ -> },
+                            onMergeTask = { _, _, _ -> },
+                            onDismissMutationFeedback = {},
+                            onToggleDecisionItem = {},
+                            onToggleDecisionGroup = {},
+                            onSubmitDecisionBatch = { _, _ -> },
+                            onQuickDecisionOption = { _, _ -> },
+                            onDismissDecisionReceipt = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        // 1. Default collapsed OKR board in Light & Dark
+        expanded = false
+        dark = false
+        saveShot("okr-en-collapsed-light.png")
+        dark = true
+        saveShot("okr-en-collapsed-dark.png")
+
+        // 2. Expanded OKR presentation with LocalViewBlocks + drift banner in Light & Dark
+        expanded = true
+        provideBlocks = true
+        drift = OkrPresentationDriftKind.SnapshotChanged
+        dark = false
+        saveShot("okr-en-expanded-drift-light.png")
+        dark = true
+        saveShot("okr-en-expanded-drift-dark.png")
+
+        // 3. Degraded fallback (LocalViewBlocks missing)
+        drift = null
+        provideBlocks = false
+        dark = false
+        saveShot("okr-en-degraded-light.png")
+
+        // 4. Large font accessibility (1.6x) on 360dp narrow screen
+        provideBlocks = true
+        fontScale = 1.6f
+        dark = false
+        saveShot("okr-en-largefont-light.png")
+    }
+
+    @Config(sdk = [35], qualifiers = "en-w360dp-h780dp-xhdpi")
+    @Test
+    fun okrScreenClearsStateOnAccountSwitchAndSupportsParseDrawFallback() {
+        val boardA = sampleOkrBoard(directionId = "dir_mobile")
+        val boardB = sampleOkrBoard(directionId = "dir_mobile").copy(
+            cycle = OkrCycleSnapshotWire(
+                cycle = OkrCycleWire(
+                    id = "cyc_b",
+                    directionId = "dir_mobile",
+                    tenureId = "ten_b",
+                    title = "Account B Q1",
+                    rawPhase = "review",
+                    periodStart = "2027-01-01T00:00:00Z",
+                    periodEnd = "2027-03-31T00:00:00Z",
+                    rawStatus = "active",
+                ),
+            ),
+        )
+        val pvA = sampleTablePresentation(page = 1)
+        var currentAccount by mutableStateOf("acct_a")
+        var parseReturnsBlock by mutableStateOf(true)
+        val fakeApi = FakeTaskWorkspaceApi(board = sampleState().effectiveBoard!!).apply {
+            okrHandler = { _, query, _ ->
+                val base = if (currentAccount == "acct_a") boardA else boardB
+                if (query.presentation) base.copy(presentation = pvA) else base
+            }
+        }
+
+        rule.setContent {
+            val allowParse = parseReturnsBlock
+            val blocks = remember(allowParse) {
+                ViewBlocks(
+                    parse = { lang, code -> if (allowParse && lang == "persona-view" && code.isNotBlank()) code else null },
+                    draw = {
+                        Text("Parsed fallback renderer", modifier = Modifier.testTag("stub-parse-draw-rendered"))
+                    },
+                    contextView = null,
+                )
+            }
+            PersonaTheme(darkTheme = false, reduceMotion = true) {
+                CompositionLocalProvider(LocalViewBlocks provides blocks) {
+                    Box(Modifier.width(360.dp).height(780.dp).background(PersonaTheme.palette.background)) {
+                        TaskWorkspaceScreen(
+                            api = fakeApi,
+                            active = true,
+                            accountScope = currentAccount,
+                            manager = "work",
+                            initialDirectionId = "dir_mobile",
+                            onBack = {},
+                            onOpenTask = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        rule.waitForIdle()
+        rule.onNodeWithTag("task-workspace-okr-panel").assertIsDisplayed()
+        rule.onNodeWithText("Q4 Mobile Latency · 2026-10-01 – 2026-12-31").assertIsDisplayed()
+
+        // Expand custom details: uses ViewBlocks.parse("persona-view", ...) + draw when contextView == null.
+        rule.onNodeWithTag("task-workspace-okr-presentation-toggle").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("stub-parse-draw-rendered").assertIsDisplayed()
+
+        // When parse returns null, atomically degrades to fallback plain text.
+        parseReturnsBlock = false
+        rule.waitForIdle()
+        rule.onNodeWithTag("stub-parse-draw-rendered").assertDoesNotExist()
+        rule.onNodeWithTag("task-workspace-okr-presentation-fallback").assertIsDisplayed()
+
+        // Switching accountScope clears expanded custom view and loads Account B cleanly.
+        currentAccount = "acct_b"
+        rule.waitForIdle()
+        rule.onNodeWithTag("task-workspace-okr-presentation-panel").assertDoesNotExist()
+        rule.onNodeWithText("Account B Q1 · 2027-01-01 – 2027-03-31").assertIsDisplayed()
+    }
+
+    @Config(sdk = [35], qualifiers = "en-w360dp-h780dp-xhdpi")
+    @Test
+    fun okrScalarHeaderHidesFallbackCurrentWhenMeasurementIsMissing() {
+        val missingBoard = OkrBoardWire(
+            directionId = "dir_mobile",
+            tenureId = "ten_1",
+            controls = OkrControlsWire(uiVisible = true, targetAccepted = true, collectionAuthorized = true),
+            cycle = OkrCycleSnapshotWire(
+                cycle = OkrCycleWire(
+                    id = "cyc_q4",
+                    directionId = "dir_mobile",
+                    tenureId = "ten_1",
+                    title = "Q4 Mobile Latency",
+                    rawPhase = "tracking",
+                    periodStart = "2026-10-01T00:00:00Z",
+                    periodEnd = "2026-12-31T00:00:00Z",
+                    rawStatus = "active",
+                ),
+            ),
+            metrics = listOf(
+                OkrMetricBoardWire(
+                    metric = OkrMetricSpecWire(
+                        id = "m_p95",
+                        directionId = "dir_mobile",
+                        title = "Cold start P95",
+                        unit = "ms",
+                        rawDirection = "lower_is_better",
+                        baseline = 640.0,
+                        target = 400.0,
+                    ),
+                    primarySeriesId = "s_prod",
+                    series = listOf(
+                        OkrSeriesStateWire(
+                            series = OkrMetricSeriesWire(id = "s_prod", metricId = "m_p95", rawRole = "primary"),
+                            baseline = 640.0,
+                            current = 640.0,
+                            netChange = 0.0,
+                            rawMeasurementTrust = "missing",
+                            rawTargetStatus = "no_measurement",
+                            rawFreshnessState = "missing",
+                            rawCollectionState = "unconfigured",
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true) {
+                Box(Modifier.width(360.dp).height(780.dp).background(PersonaTheme.palette.background)) {
+                    DirectionOkrBoardCard(
+                        okr = DirectionOkrUiState(
+                            directionId = "dir_mobile",
+                            boardOutcome = TaskWorkspaceOutcome.Loaded(missingBoard),
+                            lastBoard = missingBoard,
+                            selectedMetricId = "m_p95",
+                        ),
+                        onRefresh = {},
+                        onSelectMetric = {},
+                        onTogglePresentation = {},
+                        onGoToPage = {},
+                        onReloadLatestPresentation = {},
+                    )
+                }
+            }
+        }
+
+        rule.onNodeWithTag("task-workspace-okr-current-value", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextEquals("—")
+        rule.onNodeWithTag("task-workspace-okr-baseline-value", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextEquals("640 ms")
+        rule.onNodeWithTag("task-workspace-okr-delta-value", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextEquals("—")
     }
 }

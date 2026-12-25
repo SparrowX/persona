@@ -117,7 +117,7 @@
     <string name="chat_answered_labeled">%1$s: %2$s</string>
     <string name="chat_answered_mode_accept_edits">Auto accept edits</string>
     <string name="chat_answered_mode_bypass">Full access</string>
-    <string name="chat_answered_mode_default">Default permissions</string>
+    <string name="chat_answered_mode_default">Ask per request</string>
     <string name="chat_context_ai_edit">AI edit</string>
     <string name="chat_context_linked">Context</string>
     <string name="chat_context_web_selection">Web selection</string>
@@ -295,7 +295,7 @@
     <string name="chat_tasks_permission_plan">Plan mode</string>
     <string name="chat_tasks_permission_auto">Auto-review</string>
     <string name="chat_tasks_permission_bypass">Full access</string>
-    <string name="chat_tasks_permission_default">Default permissions</string>
+    <string name="chat_tasks_permission_default">Ask per request</string>
     <plurals name="chat_tasks_plan_started">
         <item quantity="one">✓ Started %1$d task</item>
         <item quantity="other">✓ Started %1$d tasks</item>
@@ -354,7 +354,10 @@
     <string name="chat_pipeline_dock_round">Round %1$d/%2$d</string>
     <string name="chat_pipeline_dock_handoff">%1$s → %2$s</string>
     <string name="chat_pipeline_receipt">%1$s %2$d/%3$d · %4$s</string>
-    <string name="chat_pipeline_pulse">%1$d pipelines</string>
+    <plurals name="chat_pipeline_pulse">
+        <item quantity="one">%1$d pipeline</item>
+        <item quantity="other">%1$d pipelines</item>
+    </plurals>
     <string name="chat_tasks_plan_remember">Start directly here and in subfolders</string>
     <plurals name="chat_tasks_plan_start_count">
         <item quantity="one">Start %1$d task</item>
@@ -402,8 +405,14 @@
     <string name="chat_tasks_interrupt_cause_model_route">Unknown model</string>
     <string name="chat_tasks_interrupt_cause_no_output">Turns with no output</string>
     <string name="chat_tasks_interrupt_cause_stopped">Stopped with their conversation</string>
-    <string name="chat_tasks_interrupt_batch">%1$s: %2$d tasks interrupted</string>
-    <string name="chat_tasks_interrupt_batch_on">%1$s on %2$s: %3$d tasks interrupted</string>
+    <plurals name="chat_tasks_interrupt_batch">
+        <item quantity="one">%1$s: %2$d task interrupted</item>
+        <item quantity="other">%1$s: %2$d tasks interrupted</item>
+    </plurals>
+    <plurals name="chat_tasks_interrupt_batch_on">
+        <item quantity="one">%1$s on %2$s: %3$d task interrupted</item>
+        <item quantity="other">%1$s on %2$s: %3$d tasks interrupted</item>
+    </plurals>
     <string name="chat_tasks_interrupt_counts">→ %1$d handled / %2$d pending</string>
     <string name="chat_tasks_interrupt_all_handled">→ all handled</string>
     <string name="chat_tasks_quick_reminder">Reminder added</string>

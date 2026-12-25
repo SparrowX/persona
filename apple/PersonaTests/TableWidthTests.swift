@@ -140,4 +140,154 @@ struct TableWidthTests {
         let strongCode = UIFont.monospacedSystemFont(ofSize: codeSize, weight: .semibold)
         #expect(header.natural[0] >= ceil((word as NSString).size(withAttributes: [.font: strongCode]).width))
     }
+
+    /// Regression coverage for tables rendered inside the assistant's vertically flipped ScrollView + LazyVStack +
+    /// ChatBoxed container (including standard, wide scrolling, inline code, pipe-less GFM, and heading-adjacent tables).
+    @Test func tablesInFlippedAssistantBoxStayVisibleAndBounded() async throws {
+        let previous = FittedTable.recentWidth
+        defer { FittedTable.recentWidth = previous }
+
+        let cases: [(name: String, markdown: String)] = [
+            ("standard", """
+            Summary:
+
+            | Batch | Workers | Generated | Remaining |
+            | --- | ---: | ---: | --- |
+            | Part A-101 | 64 | 6,120 / 14,800 | ~0.8 h |
+            | Part B-202 | 128 | 3,410 / 14,800 | ~1.2 h |
+            """),
+            ("wide", """
+            Full table:
+
+            | Batch | Workers | Done | Total | ETA | Review | Review ETA | Retries | Notes |
+            | --- | ---: | ---: | --- | --- | --- | --- | ---: | --- |
+            | A-101 | 128 | 6,120 | 14,800 | ~0.8 h | Pending | ~2.0 h | 3 | First partition |
+            | B-202 | 128 | 3,410 | 14,800 | ~1.2 h | Pending | ~2.0 h | 0 | Second partition |
+            """),
+            ("inlineCode", TableWidthTests.rows),
+            ("pipeLessGFM", """
+            Pipe-less GFM:
+
+            Component | Owner | Status | Latency
+            --- | :-: | :-: | ---:
+            Parser | Core | Ready | 1.4 ms
+            Planner | Layout | Active | 2.1 ms
+            """),
+            ("underHeading", """
+            ### Execution Summary
+            | Stage | Duration | Outcome |
+            | --- | ---: | --- |
+            | Build | 2m 10s | Passed |
+            | Tests | 0m 42s | Passed |
+            """),
+        ]
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let hostWidth: CGFloat = 393
+        let maxContentWidth = hostWidth - 32 - 2 * Theme.Space.l // 16pt scroll margins + 16pt ChatBoxed insets
+
+        for (name, markdown) in cases {
+            FittedTable.recentWidth = nil
+            let drawn = Drawn()
+            let row = Markdown(MarkdownMemo.content(markdown))
+                .markdownTheme(.persona)
+                .markdownSoftBreakMode(.lineBreak)
+                .environment(\.liftCopy, true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .chatBoxed(Theme.ChatBox.persona, on: true)
+                .backgroundPreferenceValue(LiftTables.self) { anchors in
+                    GeometryReader { proxy in
+                        let rects = anchors.map { proxy[$0] }
+                        Color.clear.onChange(of: rects, initial: true) { _, now in drawn.tables = now }
+                    }
+                }
+            let view = ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    row.flippedBack()
+                }
+            }
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .flippedBack()
+            .environment(\.dynamicTypeSize, .large)
+            .frame(width: hostWidth, height: 852)
+
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
+            window.frame = CGRect(x: 0, y: 0, width: hostWidth, height: 852)
+            window.windowLevel = .alert + 1
+            window.rootViewController = UIHostingController(rootView: view)
+            window.makeKeyAndVisible()
+
+            var last: [CGRect] = [], steady = 0
+            for _ in 0..<40 where steady < 4 {
+                try await Task.sleep(for: .milliseconds(50))
+                window.layoutIfNeeded()
+                steady = drawn.tables == last && !drawn.tables.isEmpty ? steady + 1 : 0
+                last = drawn.tables
+            }
+
+            let table = try #require(drawn.tables.first, "no table laid out for \(name)")
+            #expect(table.width > 100, "\(name) collapsed to width \(table.width)")
+            #expect(table.height > 40, "\(name) collapsed to height \(table.height)")
+
+            var allScrolls: [UIScrollView] = []
+            func visit(_ v: UIView) {
+                if let s = v as? UIScrollView { allScrolls.append(s) }
+                v.subviews.forEach(visit)
+            }
+            visit(window)
+            // Exclude the outer vertical chat ScrollView (full hostWidth) to inspect only horizontal table scrollers.
+            let innerScrolls = allScrolls.filter { $0.bounds.width < hostWidth - 1 }
+
+            if let scroll = innerScrolls.first {
+                #expect(scroll.bounds.width <= maxContentWidth + 1, "\(name) scroll viewport wider than box: \(scroll.bounds.width)")
+                #expect(scroll.bounds.width > 100, "\(name) scroll viewport collapsed: \(scroll.bounds.width)")
+                #expect(scroll.contentSize.width > scroll.bounds.width + 1, "\(name) scrolling table has no overflow content")
+                #expect(abs(scroll.contentSize.height - scroll.bounds.height) <= 1, "\(name) scrolling table height clipped")
+            } else {
+                #expect(table.width <= maxContentWidth + 1, "\(name) fitting table exceeded box width \(maxContentWidth): \(table.width)")
+            }
+            window.isHidden = true
+        }
+    }
+
+    /// Even when a table plan has zero columns, `FittedTableWidth` uses the offered width instead of collapsing to 1 pt.
+    @Test func emptyColumnPlanPreservesOfferedWidth() throws {
+        let empty = TablePlan(minimum: [], maximum: [], scrolls: false)
+        let target = FittedTable.fittedWidth(for: empty, chrome: TablePlan.chrome(columns: 0))
+        #expect(target == nil)
+
+        var measuredBox: CGRect = .zero
+        let pipeLess = "Component | Owner\n--- | ---\nParser | Core"
+        let view = FittedTable.framed(
+            FittedTableWidth(targetWidth: target) {
+                Markdown(MarkdownContent(pipeLess))
+                    .markdownTheme(.persona)
+                    .environment(\.tableColumns, nil)
+            }
+        )
+        .background(GeometryReader { proxy in
+            Color.clear.onAppear { measuredBox = proxy.frame(in: .local) }
+        })
+        .frame(width: 320, alignment: .leading)
+
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        let image = try #require(renderer.cgImage)
+        #expect(CGFloat(image.width) / 2 >= 319, "framed fallback width collapsed to \(CGFloat(image.width) / 2) pt")
+        #expect(CGFloat(image.height) / 2 > 40, "framed fallback height collapsed to \(CGFloat(image.height) / 2) pt")
+        _ = measuredBox
+    }
+
+    /// Lifted selection (`ReplyTable.picture`) measures and renders pipe-less GFM tables with full column plans.
+    @Test func replyTablePictureRendersPipeLessGFM() throws {
+        let pipeLess = "Component | Owner | Status\n--- | :-: | ---:\nParser | Core | Ready\nPlanner | Layout | Active"
+        let traits = UITraitCollection(traitsFrom: [
+            UITraitCollection(displayScale: 2),
+            UITraitCollection(userInterfaceStyle: .light),
+        ])
+        let image = try #require(ReplyTable.picture(pipeLess, width: 320, traits: traits))
+        #expect(image.size.width > 120)
+        #expect(image.size.width <= 321)
+        #expect(image.size.height > 40)
+    }
 }

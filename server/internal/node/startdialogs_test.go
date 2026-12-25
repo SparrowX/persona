@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -82,7 +83,7 @@ func TestAutoModeDefaultLeavesOtherScreens(t *testing.T) {
 // Permissions confirmation only for a start that asked for bypass.
 func TestClaudeStartDialogsKeepTheirAnswers(t *testing.T) {
 	trust := screenFixture(t, "claude-2.1.312-trust-162.txt")
-	if d, keys := matchStartDialog(claudeStartDialogs, trust, startDialogPolicy{}); d == nil || !d.Started || !slices.Equal(keys, trustKeys(trust)) {
+	if d, keys := matchStartDialog(claudeStartDialogs, trust, startDialogPolicy{}); d == nil || !d.Started || !slices.Equal(keys, claude.TrustKeys(trust)) {
 		t.Errorf("trust: %s %v", dialogName(d), keys)
 	}
 	notes := "Security notes:\n 1. Claude can make mistakes\n\nPress Enter to continue…"

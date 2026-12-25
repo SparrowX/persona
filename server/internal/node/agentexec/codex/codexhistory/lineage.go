@@ -17,8 +17,8 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
-// HeaderLineMax bounds the first rollout line read to find the session_meta.
-const HeaderLineMax = 8 << 20
+// headerLineMax bounds the first rollout line read to find the session_meta.
+const headerLineMax = 8 << 20
 
 // RolloutOpener opens a (possibly zstd-compressed) rollout file for reading and
 // returns a close function. The node binds its usagezst opener; the leaf cannot
@@ -101,7 +101,7 @@ func Segments(home string, t Thread, open RolloutOpener) ([]Segment, error) {
 			f.Close()
 			return nil, rerr
 		}
-		line, err := bufio.NewReader(io.LimitReader(reader, HeaderLineMax)).ReadBytes('\n')
+		line, err := bufio.NewReader(io.LimitReader(reader, headerLineMax)).ReadBytes('\n')
 		closeReader()
 		f.Close()
 		if err != nil && len(line) == 0 {

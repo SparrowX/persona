@@ -111,9 +111,13 @@
     <string name="app_capsule_keeper_description">ロックやバックグラウンドの整理の後もフローティングカプセルを表示し続けます。Persona は画面の内容や入力した文字を読み取りません。</string>
     <string name="app_capsule_turned_off">カプセルを閉じました。「設定 › フローティングカプセル」で再びオンにできます。</string>
     <string name="app_capsule_lark_group">Feishu メッセージ</string>
-    <string name="app_capsule_keeper_channel">フローティングカプセル</string>
     <string name="app_capsule_keeper_off_title">カプセルの常時表示がオフになりました</string>
     <string name="app_capsule_keeper_off_text">更新後にシステムが「Persona フローティングカプセル」をオフにしました。タップして「ユーザー補助」で再びオンにすると、ロック後もカプセルが表示されます。</string>
+    <string name="app_accessibility_recovery_channel">ユーザー補助</string>
+    <string name="app_accessibility_off_title">Persona のユーザー補助サービスがオフになりました</string>
+    <string name="app_accessibility_off_text">更新または再起動後にシステムが Persona のユーザー補助サービスをオフにしました。タップして「ユーザー補助」で再びオンにすると、フローティングカプセルとリモート画面操作が引き続き使えます。</string>
+    <string name="app_accessibility_remote_off_title">リモート画面操作がオフになりました</string>
+    <string name="app_accessibility_remote_off_text">更新または再起動後にシステムが Persona のリモート画面操作のユーザー補助サービスをオフにしました。タップして「ユーザー補助」で再びオンにしてください。</string>
     <string name="app_assist_context_title">現在の画面</string>
     <string name="app_assist_open_in_persona">Persona で開く</string>
     <string name="app_assist_close">閉じる</string>

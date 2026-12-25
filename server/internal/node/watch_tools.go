@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -18,7 +19,7 @@ type toolWatch struct {
 	reader  codexLiveToolReader
 	dbKey   string
 	dbState storedToolState
-	retry   codexRetryReader
+	retry   codexdaemon.RetryReader
 	last    proto.LiveToolState
 	sent    bool
 }
@@ -36,7 +37,7 @@ func (n *Node) pumpTools(w *watch) {
 		defer w.tools.reading.Store(false)
 		var state proto.LiveToolState
 		var err error
-		var position toolActivityPosition
+		var position codexdaemon.ActivityPosition
 		var home string
 		if !rollout && n.sessionScope == nil {
 			// History may come from the database while the active segment is still
@@ -51,7 +52,7 @@ func (n *Node) pumpTools(w *watch) {
 			if n.sessionScope == nil {
 				if src, ok := n.codexSource(w.id); ok {
 					home = src.home
-					position = toolActivityPosition{src.thread, w.tools.reader.Turn(), w.tools.reader.LastModelActivity()}
+					position = codexdaemon.ActivityPosition{Thread: src.thread, Turn: w.tools.reader.Turn(), After: w.tools.reader.LastModelActivity()}
 				}
 			}
 		} else if n.sessionScope == nil {
@@ -74,7 +75,12 @@ func (n *Node) pumpTools(w *watch) {
 		if err != nil || w.ctx.Err() != nil {
 			return
 		}
-		w.tools.retry.apply(w.ctx, home, position, time.Now(), &state)
+		w.tools.retry.Apply(w.ctx, codexdaemon.RetryPorts{
+			NumberedDB: codexNumberedDB,
+			FileStamp:  fileStamp,
+			Query:      querySQLite,
+			ValidID:    validID,
+		}, home, position, time.Now(), &state)
 		// An old read must not clear a replacement watch's snapshot.
 		mu := n.pushLock(w.id)
 		mu.Lock()
@@ -107,7 +113,7 @@ func (n *Node) pumpTools(w *watch) {
 // Earlier abandoned turns can remain marked inProgress after the App restarts.
 type storedToolState struct {
 	proto.LiveToolState
-	position toolActivityPosition
+	position codexdaemon.ActivityPosition
 }
 
 func storedLiveTools(ctx context.Context, db string, thread codexAppThread) (storedToolState, error) {
@@ -143,7 +149,7 @@ func storedLiveTools(ctx context.Context, db string, thread codexAppThread) (sto
 	state.Active = len(rows) > 0
 	if state.Active {
 		row := rows[0]
-		state.position = toolActivityPosition{row.Thread, row.Turn, time.UnixMilli(row.ActivityMS)}
+		state.position = codexdaemon.ActivityPosition{Thread: row.Thread, Turn: row.Turn, After: time.UnixMilli(row.ActivityMS)}
 	}
 	for _, r := range rows {
 		if r.Kind == "contextCompaction" {

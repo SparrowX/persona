@@ -1570,30 +1570,11 @@ After a turn, Claude Code may draw a dim (SGR 2) next-message suggestion in an e
 - Node (`node/suggestion.go`): on Claude working / blocked → idle / done, read visible screen at 0 / 2 / 5 / 10 seconds (2.1.312 suggestions usually appear within seconds). Stop once found, store `proto.Session.Suggestion`; stop if draft exists. Clear on working again or Persona send / key input. No extra high-frequency screen reads.
 - Short replies such as “ok” may lack suggestions; replies outlining next steps usually have one (tested “add all three to the README”).
 
-## Expired prompt cache (#18249)
+## Expired prompt cache (#18249, UI removed in #41029)
 
-Claude Code's prompt cache lasts five minutes or an hour after the request that last read or wrote it. An Agent idle
-longer than that writes its whole context to the cache again with the next message: at the built-in catalog's prices
-a cache write is 1.25 times (five minutes) or twice (an hour) the input price, a cache hit a twentieth to a tenth of
-it, so a one-line follow-up into a large idle session costs many times a normal turn.
+The client composer notice originally introduced in #18249 has been removed from all clients (Web, Apple iOS/macOS, and HarmonyOS; Android never shipped it) in #41029.
 
-- Node (`transcript.Meta.ContextAt` / `CacheTTL`, `node/contextwindow.go`): the latest main-thread reply's time and the
-  lifetime the latest reply that wrote to the cache reports in `message.usage.cache_creation` (any
-  `ephemeral_1h_input_tokens`: an hour; a split with none: five minutes; no split, as through some gateways:
-  `unreported`, taken as an hour). With a context of at least 100,000 tokens the session carries `prompt_cache`
-  (`docs/protocol/protocol.md`, `schema/wire/prompt-cache.schema.json`). Claude Code writes the hour only for
-  subscribers or with `ENABLE_PROMPT_CACHING_1H` (#13879); an API key or a gateway gets five minutes.
-- Clients (`web/src/views/chat/PromptCacheNotice.tsx`, `apple/Persona/Views/Chat/PromptCacheNote.swift`): in an Agent's
-  chat, never the assistant's conversations (their cache keepalive refreshes the main and lead conversations, #12786),
-  once `expires_at` has passed and the Agent is not working: one line over the composer that says how long it idled,
-  about how many tokens the next message rewrites and, when the catalog prices the model, about how much more it costs
-  (the rewrite at the lifetime's write price minus the same tokens read; an unreported lifetime at the cheaper
-  five-minute price). Nothing blocks sending. Continue in a new chat (`POST …/continue-in-new-chat`, no model call) is
-  the cheapest way on; Compact first sends `/compact`, which reads the whole context once too and pays off over a long
-  continuation; × hides the line on that device until a later reply's cache expires. `spec/fixtures/prompt-cache` pins
-  the expiry and the estimate for both clients. It replaces the context restart notice while it shows.
-- Later runtimes: a node that reads another agent's cache lifetime (Codex's `cached_input_tokens` and its own expiry)
-  fills the same `prompt_cache`; the clients need no change.
+- Node (`transcript.Meta.ContextAt` / `CacheTTL`, `node/contextwindow.go`) and Hub (`Session.prompt_cache`, `schema/wire/prompt-cache.schema.json`) retain `prompt_cache` emission and pass-through solely as a deprecated rolling-upgrade compatibility field for older supported clients until those clients are retired (`docs/protocol/protocol.md`).
 
 ## Refusal fallback notices and unavailable models (#2203)
 

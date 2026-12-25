@@ -62,6 +62,20 @@ describe("toasts", () => {
     expect(rows().map((r) => r.textContent)).toEqual(["一", "三"]);
   });
 
+  it("keeps a sticky recovery toast when ordinary errors overflow the stack and reports its close once", () => {
+    const onClose = vi.fn();
+    show("Synthetic recovery", "info", { label: "Sign in", run: () => {}, sticky: true, onClose });
+    show("Synthetic error one", "error");
+    show("Synthetic error two", "error");
+    show("Synthetic error three", "error");
+    expect(rows().some((row) => row.textContent?.includes("Synthetic recovery"))).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+
+    const recovery = rows().find((row) => row.textContent?.includes("Synthetic recovery"))!;
+    act(() => recovery.querySelector<HTMLButtonElement>("button[aria-label='关闭']")!.click());
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("a toast with an action keeps its button beside the close button; the action drops it", () => {
     const run = vi.fn();
     show("已删除", "info", { label: "撤销", run });

@@ -13,8 +13,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// ClaudePlanMaxBytes caps a normalized plan text.
-const ClaudePlanMaxBytes = 64
+// claudePlanMaxBytes caps a normalized plan text.
+const claudePlanMaxBytes = 64
 
 // localPlan is the non-secret subscription tier and hashed account key read from .claude.json.
 type localPlan struct {
@@ -51,10 +51,10 @@ func ParseClaudeLocalPlan(data []byte) localPlan {
 		return localPlan{}
 	}
 	a := cfg.OAuthAccount
-	accountKey := ClaudeLocalAccountKey(a.AccountUUID, a.OrganizationUUID)
+	accountKey := claudeLocalAccountKey(a.AccountUUID, a.OrganizationUUID)
 	inferred := ""
 	for _, raw := range []string{a.UserRateLimitTier, a.OrganizationRateLimitTier, a.OrganizationType, a.SeatTier} {
-		if p := NormalizeClaudeTier(raw); p != "" {
+		if p := normalizeClaudeTier(raw); p != "" {
 			inferred = p
 			break
 		}
@@ -71,8 +71,8 @@ func ParseClaudeLocalPlan(data []byte) localPlan {
 	return localPlan{AccountKey: accountKey}
 }
 
-// SanitizeClaudeAccountUUID trims and bounds an account uuid, rejecting control characters.
-func SanitizeClaudeAccountUUID(raw string) string {
+// sanitizeClaudeAccountUUID trims and bounds an account uuid, rejecting control characters.
+func sanitizeClaudeAccountUUID(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || len(s) > 128 {
 		return ""
@@ -85,14 +85,14 @@ func SanitizeClaudeAccountUUID(raw string) string {
 	return s
 }
 
-// ClaudeLocalAccountKey hashes the claude:<uuid>[\x00<org>] identity.
-func ClaudeLocalAccountKey(accountUUID, orgUUID string) string {
-	acct := SanitizeClaudeAccountUUID(accountUUID)
+// claudeLocalAccountKey hashes the claude:<uuid>[\x00<org>] identity.
+func claudeLocalAccountKey(accountUUID, orgUUID string) string {
+	acct := sanitizeClaudeAccountUUID(accountUUID)
 	if acct == "" {
 		return ""
 	}
 	raw := "claude:" + strings.ToLower(acct)
-	if org := SanitizeClaudeAccountUUID(orgUUID); org != "" {
+	if org := sanitizeClaudeAccountUUID(orgUUID); org != "" {
 		raw += "\x00" + strings.ToLower(org)
 	}
 	return HashKey(raw)
@@ -112,10 +112,10 @@ func ApplyClaudeLocalPlan(acct *proto.UsageAccount, plan string, fromDisplayName
 	}
 }
 
-// SanitizeClaudePlanText normalizes whitespace/case and rejects control characters.
-func SanitizeClaudePlanText(raw string) string {
+// sanitizeClaudePlanText normalizes whitespace/case and rejects control characters.
+func sanitizeClaudePlanText(raw string) string {
 	s := strings.TrimSpace(raw)
-	if s == "" || len(s) > ClaudePlanMaxBytes {
+	if s == "" || len(s) > claudePlanMaxBytes {
 		return ""
 	}
 	for i := 0; i < len(s); i++ {
@@ -129,7 +129,7 @@ func SanitizeClaudePlanText(raw string) string {
 
 // NormalizeClaudePlan canonicalizes a plan display name, dropping generic placeholders.
 func NormalizeClaudePlan(raw string) string {
-	s := SanitizeClaudePlanText(raw)
+	s := sanitizeClaudePlanText(raw)
 	s = strings.TrimPrefix(s, "claude ")
 	s = strings.TrimSpace(s)
 	switch s {
@@ -140,9 +140,9 @@ func NormalizeClaudePlan(raw string) string {
 	}
 }
 
-// NormalizeClaudeTier strips tier prefixes and generic placeholder words.
-func NormalizeClaudeTier(raw string) string {
-	s := SanitizeClaudePlanText(raw)
+// normalizeClaudeTier strips tier prefixes and generic placeholder words.
+func normalizeClaudeTier(raw string) string {
+	s := sanitizeClaudePlanText(raw)
 	for {
 		trimmed := s
 		for _, prefix := range []string{"default ", "rate limit tier ", "seat tier ", "tier ", "anthropic ", "claude "} {
@@ -162,8 +162,8 @@ func NormalizeClaudeTier(raw string) string {
 	}
 }
 
-// IsClaudeMultiplierWord reports whether w is a numeric multiplier suffix such as "20x".
-func IsClaudeMultiplierWord(w string) bool {
+// isClaudeMultiplierWord reports whether w is a numeric multiplier suffix such as "20x".
+func isClaudeMultiplierWord(w string) bool {
 	if len(w) < 2 || w[len(w)-1] != 'x' {
 		return false
 	}
@@ -182,7 +182,7 @@ func ClaudeAccountName(plan string) string {
 	}
 	words := strings.Fields(plan)
 	for i, w := range words {
-		if IsClaudeMultiplierWord(w) {
+		if isClaudeMultiplierWord(w) {
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(w)

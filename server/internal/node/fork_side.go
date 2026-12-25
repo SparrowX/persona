@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -143,12 +144,12 @@ func (n *Node) markSide(id, parent string) {
 	if _, ok := n.state.get(id); !ok {
 		cwd = n.sessionCwd(id)
 	}
-	ro := n.isDispatchReadonly(parent)
-	n.state.updateOrCreate(id, sessionState{Cwd: cwd, DispatchReadonly: ro, StartedAt: time.Now().UTC()}, func(st *sessionState) bool {
-		if st.SideOf == parent && (!ro || st.DispatchReadonly) {
+	ro, bc := n.isDispatchReadonly(parent), n.sessionBoundaryConstraints(parent)
+	n.state.updateOrCreate(id, sessionState{Cwd: cwd, DispatchReadonly: ro, BoundaryConstraints: bc, StartedAt: time.Now().UTC()}, func(st *sessionState) bool {
+		if st.SideOf == parent && (!ro || st.DispatchReadonly) && (!bc.Active() || st.BoundaryConstraints.Equal(proto.MergeBoundaryConstraints(st.BoundaryConstraints, bc))) {
 			return false
 		}
-		st.SideOf, st.DispatchReadonly = parent, st.DispatchReadonly || ro
+		st.SideOf, st.DispatchReadonly, st.BoundaryConstraints = parent, st.DispatchReadonly || ro, proto.MergeBoundaryConstraints(st.BoundaryConstraints, bc)
 		return true
 	})
 	n.notifySessions()
@@ -342,7 +343,7 @@ func linkPersonaSides(list []proto.Session, links map[string]string) {
 	}
 	for i := range list {
 		s := &list[i]
-		if p := parents[s.SessionID]; p != "" && s.ParentAgentID() == "" && !loopsBack(s.SessionID, parents) {
+		if p := parents[s.SessionID]; p != "" && s.ParentAgentID() == "" && !desktop.LoopsBack(s.SessionID, parents) {
 			s.SetParentAgentID(p)
 		}
 	}

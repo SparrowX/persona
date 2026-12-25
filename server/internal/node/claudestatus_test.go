@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -349,8 +350,8 @@ func TestWatchLiveClearsRetry(t *testing.T) {
 // Retry support keeps the existing watched-session read: one-second cadence, a three-second read timeout, and 60
 // visible lines. It needs no other screen-reading loop.
 func TestWatchLiveRetryKeepsReadBounds(t *testing.T) {
-	if liveEvery() != time.Second || liveReadTimeout != 3*time.Second || liveLines != 60 {
-		t.Fatalf("live bounds: every %v, timeout %v, lines %d", liveEvery(), liveReadTimeout, liveLines)
+	if liveEvery() != time.Second || claude.LiveReadTimeout != 3*time.Second || claude.LiveLines != 60 {
+		t.Fatalf("live bounds: every %v, timeout %v, lines %d", liveEvery(), claude.LiveReadTimeout, claude.LiveLines)
 	}
 	n, f, pushes := liveNode(t, workingClaude(), boxed("✻ API Error · retrying in 1s · attempt 1/10"))
 	f.reset()

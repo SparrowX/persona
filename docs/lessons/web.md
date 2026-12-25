@@ -11,6 +11,24 @@
   differently, the number and the rows disagree, so add the case to `spec/fixtures/entries/tray/cases.json`, which both
   sides replay.
 
+## Take only what changed when a chat's history gets a new token (#41375)
+
+- The newest page was compared with the loaded rows as a whole, and one differing step in its last turn threw all of them
+  away: someone reading far above was put at the end, with everything they had opened gone. Compare line by line, keep what
+  comes before the first difference, and join only at a message that is the same in id, line number, time and words.
+- Test a join against what the new history says, row by row, over random histories
+  (`transcript-reconcile.tail.test.ts`): a line twice or a line lost hides easily in hand-written cases.
+
+## A chat's rows become a window without moving the reader (#41633)
+
+- React takes old rows out before it puts new ones in, and Safari's engine lays the page out in between: the scroll is
+  cut to 0 and stays there. Read it in a layout effect's cleanup, which runs before the rows go, and write it back in
+  the layout effect of what replaces them (`views/chat/virtual/row-swap.ts`).
+- A scroll written to keep a row in place is not the reader's. Whoever writes it also moves the baseline of the anchors,
+  or the next layout takes it for reading on and gives it back.
+- "Did not have to move" and "could not be placed" are different answers. Only the second may fall back to the
+  difference in height.
+
 ## Saving a chat copies what is new (#39469)
 
 - A chat at work is saved for switching back about once a second. The save sent all of it (up to 2,000 items) through
@@ -107,6 +125,15 @@ assistant's list.
 An expanding sidebar can clip its full-width layer while the list inside already reports valid row geometry.
 Use the shell's transition state to resume row scrolling after the opening commit, including when reduced
 motion skips the transition. A list's own transition events cannot report that its outer column has finished.
+
+## Where a sticky heading is now is not where it will stick (#41518)
+
+`getBoundingClientRect` gives a sticky heading's place at this moment: the list's top while it sticks, further down while
+its group has not come up yet. That answers "is this row covered", not "where can this row go". `revealSidebarRow` took
+the bottom of a heading past the list's lower edge as the start of the free space, found none, and left the first row
+under it at that edge, just out of view, on every later try too. For a place to scroll to, add up the heights of the
+headings that will stick over the row. Test with the row's heading below the view, at its edge and above it, not only
+with one that sticks already.
 
 ## A box that scrolls itself needs every ancestor to stop growing (#27121)
 
@@ -1561,6 +1588,28 @@ Six parallel lanes (chat rendering, message actions, Agents list / Machines, Ter
 
 - Local storage is shared across tabs (#2792). Restoring accepted messages on every conversation visit is safe, but unconfirmed or failed entries need the original once-per-page, per-conversation guard: an entry written after this page opened may still be sending in another tab. Test both the initial restoration and later transcript updates, and reset the guard only when simulating a fresh page.
 
+## A delivered message must not depend on finding its copy
+
+A sent bubble goes once the transcript shows its copy, but the copy can be on a page that is not loaded, or written
+differently (the terminal runner types a picture as `[Image attached: <path>]`). The hub's receipt then turned the bubble
+back into a fresh send at every focus and reconnect, so it stayed under every newer turn, and the running turn above it was
+drawn as finished (`outgoing > 0`).
+
+Delivered is not read. The receipt says the computer took the message, and it can still be lost in the runtime's queue when
+the process ends, so neither the receipt nor a later message lets the bubble go: only its copy, or the hub's word that the
+model read it (`model_input: "read"`, `modelInput` in `web/src/lib/outbox-receipts.ts`; no field means unconfirmed). What keeps it
+from sinking is its place. It stands before the messages sent after it, told by this tab's own times or by the receipts'
+`created_at`, one clock at the hub, and it no longer counts as on its way.
+
+An item marked `queued` is that copy: the owner's message, absorbed by the running turn. What still waits is
+`Session.queued`. Skipping `queued` items left the bubble under its own message for good. And the two ends of a reload:
+
+- A send the reload cut off has no answer, which is no failure. It says "Checking whether it was delivered" until the hub's
+  receipt answers; only "no such operation" or a failed one brings the failure and Retry, under the same id. Until its delivery
+  is known, equal words do not settle it: the copy may be of another message that said the same.
+- When the turn ends, a receipt read while it ran may be out of date. Resend waits for a read that began after the end
+  (`OutboxEntry.asked`), or it shows for a moment next to a message the model already has.
+
 ## Composer cleared only after delivery (#1176)
 
 - Chat first shows a Sending bubble, then waits for `POST …/messages` (hub delivers to the Agent on that computer; cold start takes seconds). Previously the composer cleared only on success, leaving the same text in bubble and composer, looking unsent.
@@ -1672,6 +1721,7 @@ Six parallel lanes (chat rendering, message actions, Agents list / Machines, Ter
 
 - **Mermaid has global state; concurrent diagrams interfere**: `initialize` is global, and `render` inserts temporary body nodes. Queue every render sequentially; reinitialize only when the theme changes.
 - **`parse` before `render`, with `suppressErrorRendering`**: otherwise syntax errors leave a "Syntax error" bomb diagram at the page bottom.
+- **The app's stylesheet must not reach the frame Mermaid measures in**: under Reduce Motion it gives every element a 1 ms transition, so Mermaid reads a size from before its own style change and spreads flowchart nodes about 1,000 px apart. The build's preload list for the lazy Mermaid import once named that stylesheet. `web/e2e/ui/mermaid-layout.spec.ts` checks the built app; the dev server does not show it. When drawn diagrams were wrong, bump `SCHEMA_VERSION` in `lib/mermaid-cache.ts` too, or browsers keep showing the stored ones.
 - **Default pie-chart themes are unusable**: dark sectors are nearly black; default is pastel, and `pieOpacity` 0.7 washes out on white. Set `pie1…pie8` in `themeVariables`, with `pieOpacity: "1"`.
 - **`ui/Markdown.tsx` must not import `views/` components**: `views/chat/Steps.tsx` imports Markdown, so a cycle returns undefined during initialization. Mermaid has its own zoom overlay.
 
@@ -1777,6 +1827,7 @@ Writes without items (titles, modes) also advance `updated_at`, returning empty 
 - **React listens for `animationiteration` and other animation events at the root**, so every `infinite` CSS animation emits an event each cycle, triggering whole-page style recalculation (and layout for SVG), even offscreen or unwatched. Measured in production Chrome over 30 idle seconds: 6 spinning Working markers on `/` used 0.64 s TaskDuration and 668 recalculations; five avatars in `/settings` used 1.68 s, 646 recalculations and layouts each.
 - **Spinners**: `spin-long` turns 100 rotations per cycle, duration ×100 (`SPIN_TURNS` / `spinStyle(ms)` in `lib/busy-motion.ts`; state markers do the same in `styles.css`). Same visual speed, 100× fewer events. Reduced motion uses `--busy-cycles` (noninherited `@property`) to scale 2.4 seconds back up, keeping 2.4 seconds per rotation. Do not add `spin 700ms linear infinite`; `busy-motion.test.ts` rejects it.
 - **Nonlinear loops** (avatar blinks, sways, pulses) cannot be stretched this way. Use Web Animations (`el.animate(…, { iterations: Infinity })`, `views/assistant/face-motion.ts`), which emits no CSS animation events, dropping style / layout counts to 0. Put easing on each keyframe (CSS timing applies segment by segment; WAAPI overall `easing` does not). Start in `useLayoutEffect` for the same initial frame.
+- **A loop the compositor cannot run costs a main-thread frame 60 times a second, and each frame restyles every other running animation too**, the spinners the compositor turns included. The `chat-shimmer` label animated `background-position`: with 60 working Agents in the sidebar an idle chat page used about 260 ms of main thread a second, 11 ms with the label paused. `steps()` does not help, the frames still run. Animate `transform` or `opacity`: the light is now a masked band with a brighter copy of the words, and the copy slides back as far as the band moves (`ShimmerBand`, `ui/atoms.tsx`). To find such a loop, let one of `document.getAnimations()` run at a time and read `RecalcStyleCount`.
 - Verify unchanged appearance by pausing both versions' `document.getAnimations()` at the same `currentTime`, taking screenshots, and comparing byte-for-byte. Measure cost through CDP `Performance.getMetrics` differences in TaskDuration / RecalcStyleCount / LayoutCount.
 
 ## Wrap horizontal rows when they do not fit; do not rely on horizontal scrolling (#3594)
@@ -2545,3 +2596,16 @@ worker protocol plain structured-clone data (a compact HAST render IR, token IR,
 as page override rehype plugins stay on the main thread and run on the returned tree. Tests without `Worker` take the
 synchronous same-pipeline fallback; test the worker protocol with a fake `Worker` and the service directly
 (`createMarkdownWorkerService`), never by moving Mermaid into the worker — it needs layout in its isolated iframe.
+
+## A saved chat page must accept items it does not know
+
+The browser's copies of a chat (IndexedDB, and `localStorage` for the main chat) were checked item by item against a closed
+list of kinds, and one unknown item refused the whole page without a word. `turn_duration`, which ends every finished turn,
+was not on the list, so the copy stayed at the moment before a turn ended, and each reload opened on it. Check the types of
+the fields the chat reads, and leave kinds and optional fields open: the live chat already draws such items. A page the
+conversation has long moved past (`feedCacheOutdated`) also waits for the newest one, up to 5 seconds, instead of being
+painted first. Whenever it is shown, offline too, it says when it is from, until the newest page is read or a catch-up's last
+frame (no `more_after`, no `batch_more`, no hole) has joined on. An update of the last item is a frame too and says nothing
+about what follows it, so the time also stays while missing items are owed or a read is on its way. Clear the time when the
+newest page comes in instead of hiding it: a later rewrite would show it again. A page held back still gets the older
+history from IndexedDB, or a reader without the hub has nothing to scroll through.

@@ -115,6 +115,38 @@ type SessionEchoStatus struct {
 	State SessionEchoState `json:"state"`
 }
 
+// SessionDeliveryState is the durable state of one input to a bound session.
+// Submitted is written before the RPC. Queued remains owned by the receiver.
+type SessionDeliveryState string
+
+const (
+	SessionDeliveryPrepared  SessionDeliveryState = "prepared"
+	SessionDeliverySubmitted SessionDeliveryState = "submitted"
+	SessionDeliveryQueued    SessionDeliveryState = "queued"
+	SessionDeliveryDelivered SessionDeliveryState = "delivered"
+	SessionDeliveryNotSent   SessionDeliveryState = "explicitly_not_sent"
+	SessionDeliveryRejected  SessionDeliveryState = "explicitly_rejected"
+	SessionDeliveryUnknown   SessionDeliveryState = "unknown"
+)
+
+// AwaitingReceipt reports whether another ordinary send may duplicate the input.
+func (s SessionDeliveryState) AwaitingReceipt() bool {
+	return s == SessionDeliverySubmitted || s == SessionDeliveryQueued || s == SessionDeliveryUnknown
+}
+
+// SessionSendReceipt is the node's immediate response. Deferred acceptance
+// requires separate confirmation of the exact session and message key.
+type SessionSendReceipt struct {
+	OK        bool   `json:"ok"`
+	Queued    bool   `json:"queued"`
+	Held      bool   `json:"held"`
+	Waits     bool   `json:"waits_on_computer"`
+	Compact   bool   `json:"compact_after_turn"`
+	Compacted bool   `json:"compacted"`
+	Duplicate bool   `json:"duplicate"`
+	Delivered string `json:"delivered"`
+}
+
 // SendTraceID is a bounded diagnostic correlation, never the original message ID.
 // Empty IDs carry no cross-process correlation; timings remain useful locally.
 func SendTraceID(id string) string {

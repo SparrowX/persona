@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -23,6 +24,8 @@ type devicesWarm struct {
 	// EngineHosts are their sets of hosts (#2576), as the managers reported them.
 	EngineHosts map[string]proto.EngineChoice `json:"engine_hosts,omitempty"`
 	SavedAt     time.Time                     `json:"saved_at"`
+	// Spaces: what every computer's workspaces are called, those that are away too; used however old it is.
+	Spaces *sessioncache.SpaceBook `json:"spaces,omitempty"`
 }
 
 type devicesWarmMachine struct {
@@ -44,7 +47,7 @@ func (h *Hub) saveDevicesWarm(ctx context.Context) {
 		return
 	}
 	saved := devicesWarm{Machines: map[string]devicesWarmMachine{}, Engines: map[string]string{},
-		EngineHosts: map[string]proto.EngineChoice{}, SavedAt: time.Now()}
+		EngineHosts: map[string]proto.EngineChoice{}, SavedAt: time.Now(), Spaces: &h.reported.places}
 	for _, m := range h.machinesNow() {
 		if h.knownEntry(m.cfg.ID) == nil {
 			continue

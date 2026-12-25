@@ -16,6 +16,7 @@
   "close_agent_title": "Close this agent?",
   "close_agent": "Close agent",
   "close_agent_detail": "This quits Claude in “{where}” on {machine} and closes the tab. Its conversation stays here, and you can resume it later from its terminal page.",
+  "close_external_claude_detail": "This stops the Claude process for “{title}” in its external terminal on {machine} and leaves the terminal shell open. Its conversation history stays on the computer.",
   "close_runtime_detail": "This ends “{title}” on {machine}. The conversation history stays available.",
   "archive_close_detail": "Persona archives “{title}” and closes its tab and process on {machine}. Its conversation stays. Restore it from Archived sessions, then resume it from its terminal page.",
   "archive_close_agy_detail": "Persona closes “{title}” on {machine} and moves the conversation to Archived sessions. Send it a message to bring it back.",

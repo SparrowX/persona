@@ -51,6 +51,7 @@ export const sidebarConversationMenuPlacementBinding = {
 export interface ResolvedSidebarConversationMenuPlacements {
   /** True when `core/navigation.sidebar-conversation-menu` has live adopted Web placements; false preserves legacy defaults 1:1. */
   live: boolean;
+  formFactor: UIPlacementFormFactor;
   showNewSegment: boolean;
   showProject: boolean;
   /** True when all 10 entries match the shipped default visibility (`more`) and canonical order. */
@@ -63,15 +64,20 @@ export interface ResolvedSidebarConversationMenuPlacements {
 
 const KNOWN_IDS = new Set<string>(SIDEBAR_CONVERSATION_MENU_ENTRY_IDS);
 
-const BUNDLED_FALLBACK: ResolvedSidebarConversationMenuPlacements = {
+const BUNDLED_FALLBACK_BASE = {
   live: false,
   showNewSegment: true,
   showProject: true,
   isDefault: true,
   visibility: SIDEBAR_CONVERSATION_MENU_DEFAULTS,
   order: SIDEBAR_CONVERSATION_MENU_ENTRY_IDS,
-  pinned: [],
+  pinned: [] as readonly SidebarConversationMenuEntryID[],
   more: SIDEBAR_CONVERSATION_MENU_ENTRY_IDS,
+};
+
+const BUNDLED_FALLBACK_BY_FORM: Record<UIPlacementFormFactor, ResolvedSidebarConversationMenuPlacements> = {
+  compact: { ...BUNDLED_FALLBACK_BASE, formFactor: "compact" },
+  regular: { ...BUNDLED_FALLBACK_BASE, formFactor: "regular" },
 };
 
 /** Resolve `core/navigation.sidebar-conversation-menu` for the active Web form factor (`web:regular` / `web:compact`). */
@@ -79,7 +85,8 @@ export function resolveSidebarConversationMenuPlacements(
   placements: PublicPlacements | undefined,
   formFactor: UIPlacementFormFactor,
 ): ResolvedSidebarConversationMenuPlacements {
-  if (!placements) return BUNDLED_FALLBACK;
+  const fallback = BUNDLED_FALLBACK_BY_FORM[formFactor];
+  if (!placements) return fallback;
   const sheet = effectiveUIPlacements(placements, webUIPlacementScope(formFactor));
   // Mirror these two header commands only when the user's header layout allows them.
   const header = projectHeaderBucket(sheet.find((item) => item.region_id === CONVERSATION_HEADER_REGION));
@@ -88,7 +95,7 @@ export function resolveSidebarConversationMenuPlacements(
     showProject: fixedChatKeys(sheet, headerOverflowPlacementBinding).has("conversation-project"),
   };
   const bucket = sheet.find((item) => item.region_id === SIDEBAR_CONVERSATION_MENU_REGION);
-  if (!bucket?.entries?.length) return { ...BUNDLED_FALLBACK, ...shared };
+  if (!bucket?.entries?.length) return { ...fallback, ...shared };
 
   const liveById = new Map<SidebarConversationMenuEntryID, UIPlacementVisibility>();
   for (const entry of bucket.entries) {
@@ -97,7 +104,7 @@ export function resolveSidebarConversationMenuPlacements(
     const id = entry.id as SidebarConversationMenuEntryID;
     liveById.set(id, entry.visibility);
   }
-  if (!liveById.size) return { ...BUNDLED_FALLBACK, ...shared };
+  if (!liveById.size) return { ...fallback, ...shared };
 
   const order = orderPlacementGroup(SIDEBAR_CONVERSATION_MENU_ENTRY_IDS, liveById);
   const visibility = { ...SIDEBAR_CONVERSATION_MENU_DEFAULTS };
@@ -131,6 +138,7 @@ export function resolveSidebarConversationMenuPlacements(
   return {
     ...shared,
     live: true,
+    formFactor,
     isDefault,
     visibility,
     order,

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 )
 
 // The push for a finished main-chat turn carries the conversation row's LastText (assistant.fleet_push.go doneAlert).
@@ -41,19 +43,9 @@ func TestAssistantRowSaysTheTurnsAnswerFromItsFirstWords(t *testing.T) {
 	if m.lastText != "已经发给它了。" {
 		t.Fatalf("lastText %q", m.lastText)
 	}
-	row := snippet(assistantAnswer(m)) // what assistantSessions puts in LastText
+	row := snippet(nodeassistant.AnswerText(m.answer, m.lastText)) // what assistantSessions puts in LastText
 	if !strings.HasPrefix(row, "今天的进展：第一项已经合并，") || !strings.HasSuffix(row, "…") {
 		t.Fatalf("row %q: want the report's first words, cut", row)
-	}
-	// A short answer is whole: the report and the closing line.
-	m.answer = "第一项已经合并。\n\n已经发给它了。"
-	if row := snippet(assistantAnswer(m)); row != "第一项已经合并。 已经发给它了。" {
-		t.Fatalf("short row %q", row)
-	}
-	// An error notice the turn ended on stays the row (the push marks it ⚠️ by its start).
-	m.lastText = "API Error: overloaded"
-	if row := snippet(assistantAnswer(m)); row != "API Error: overloaded" {
-		t.Fatalf("error row %q", row)
 	}
 }
 
@@ -80,7 +72,8 @@ func TestAssistantRowOmitsProgressBeforeCompleteReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := snippet(assistantAnswer(n.meta(p, st))); got != final {
+	m := n.meta(p, st)
+	if got := snippet(nodeassistant.AnswerText(m.answer, m.lastText)); got != final {
 		t.Fatalf("push row = %q, want %q", got, final)
 	}
 }

@@ -28,7 +28,7 @@ const IMPORTED = { name: "relay", source: "persona", base_url: "https://relay.ex
 const LIST = vi.hoisted(() => ({ launchers: [] as unknown[], fail: "" }));
 vi.mock("../lib/api", async (original) => ({
   ...(await original<typeof import("../lib/api")>()),
-  api: (path: string) => (path === "/launchers" && LIST.fail ? Promise.reject(new Error(LIST.fail)) : Promise.resolve(path === "/launchers" ? { launchers: LIST.launchers } : {})),
+  api: (path: string) => (path.split("?")[0] === "/launchers" && LIST.fail ? Promise.reject(new Error(LIST.fail)) : Promise.resolve(path.split("?")[0] === "/launchers" ? { launchers: LIST.launchers } : {})),
 }));
 const toasts = vi.hoisted(() => [] as string[]);
 vi.mock("../ui/atoms", async (original) => ({ ...(await original<typeof import("../ui/atoms")>()), toast: (text: string) => void toasts.push(text) }));

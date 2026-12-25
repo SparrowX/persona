@@ -282,7 +282,6 @@ it("refreshes the assistant and invalidates the list when settings change in ano
   await refreshAssistant();
   await refreshTodos();
   connect();
-  Socket.latest.push({ type: "hello", resumed: true });
   const changed = vi.fn();
   const unsubscribe = onHubEvent("assistant_settings", (event) => {
     if (event.manager === "assistant") changed();

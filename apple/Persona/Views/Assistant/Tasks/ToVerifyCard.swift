@@ -211,9 +211,9 @@ struct ToVerifyCardView: View {
                             openedDetails = .file(file.ref)
                         } label: {
                             HStack(spacing: Theme.Space.xs) {
-                                ThemedIcon(Theme.Icon.file)
+                                ThemedIcon(FileViewer.symbol(for: file.ref.path))
                                     .font(Theme.Font.labelStrong)
-                                    .foregroundStyle(Theme.accent)
+                                    .foregroundStyle(FileGlyph(file.ref.path).tint ?? Theme.accent)
                                 Text(file.label)
                                     .font(Theme.Font.captionMedium)
                                     .foregroundStyle(.primary)

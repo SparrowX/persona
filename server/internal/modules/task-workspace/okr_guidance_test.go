@@ -538,7 +538,7 @@ func runOKRTool(t *testing.T, h *customHost, name string, args any) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := tool.Run(t.Context(), modapi.ToolCall{Args: modapi.ToolArgs(raw)})
+	result, err := tool.Run(t.Context(), okrLeadToolCall(raw))
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}

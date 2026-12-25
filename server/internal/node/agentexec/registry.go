@@ -143,6 +143,20 @@ func (t *Table[T]) Unregister(handle Handle) bool {
 	return true
 }
 
+// LookupDynamic returns only a currently registered external/remote slot. A
+// built-in entry is a miss even when a dynamic registration once tried to
+// replace it. The value is copied at this boundary exactly as Lookup does.
+func (t *Table[T]) LookupDynamic(key AdapterKey) (T, bool) {
+	t.mu.RLock()
+	entry, ok := t.entries[key]
+	t.mu.RUnlock()
+	var zero T
+	if !ok || entry.builtin {
+		return zero, false
+	}
+	return copyOnBoundary(entry.value), true
+}
+
 func (t *Table[T]) Lookup(key AdapterKey) (T, bool) {
 	t.mu.RLock()
 	entry, ok := t.entries[key]

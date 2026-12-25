@@ -66,6 +66,32 @@ func TestMCPCallRelayPreservesDiscoveryAttribution(t *testing.T) {
 	}
 }
 
+func TestMCPReadScopeSessionComesFromTheWorkerProcess(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("no peer process lookup")
+	}
+	original := paneEnvOfPID
+	t.Cleanup(func() { paneEnvOfPID = original })
+	paneEnvOfPID = func(int) map[string]string { return nil }
+	n, hub := runtimeNode(t)
+	ask := mcpRelay(t, n, hub)
+	const worker = "11111111-1111-4111-8111-111111111111"
+	call := mcpCall(false, "")
+	call["name"], call["via"] = "extx_find", assistantwire.MCPCallViaFold
+	call["read_scope_session_id"] = worker
+	if got := ask(call); got["read_scope_session_id"] != nil {
+		t.Fatalf("unverified caller supplied a read scope session: %v", got)
+	}
+
+	writeFile(t, n.claudeSessionFile(os.Getpid()), `{"sessionId":"`+worker+`"}`)
+	if got := ask(mcpTools(false, "")); got["session_id"] != worker {
+		t.Fatalf("worker not identified in discovery: %v", got)
+	}
+	if got := ask(call); got["read_scope_session_id"] != worker || got["session_id"] != "" || got["assistant"] != false {
+		t.Fatalf("folded call did not attest the same worker without changing its role: %v", got)
+	}
+}
+
 // Use the real socket bridge: input, arguments and top-level fields must never
 // supply caller evidence, even when a request names a known conversation.
 func TestMCPCallerCwdRelayIgnoresRequestClaims(t *testing.T) {

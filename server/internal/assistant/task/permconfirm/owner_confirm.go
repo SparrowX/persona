@@ -16,32 +16,30 @@ import (
 // Nothing else starts such a row: an automatic start and a start without the confirmation still defer it.
 const OwnerConfirmedSource = "owner_confirmed"
 
-// The causes of an unverified row (unverified_cause), so the plan card can say what to do about it.
-const (
-	CauseAgentUnknown     = "agent_unknown"     // the target resolved; nothing proves which agent its launcher runs
-	CauseComputerOffline  = "computer_offline"  // its computer is not connected
-	CauseTargetUnresolved = "target_unresolved" // its computer, folder, launcher or role steps could not be settled
-)
-
 // Unverified is p blocked as unverified for cause.
-func Unverified(p assistantwire.TaskPermissionPreview, cause string) assistantwire.TaskPermissionPreview {
+func Unverified(p assistantwire.TaskPermissionPreview, cause assistantwire.PlanUnverifiedCause) assistantwire.TaskPermissionPreview {
 	p.Reason, p.UnverifiedCause = "unverified", cause
 	return p
 }
 
 // unverifiedCause is the cause p's card shows: none unless p is unverified, target_unresolved where the review that
 // blocked it named none.
-func unverifiedCause(p assistantwire.TaskPermissionPreview) string {
+func unverifiedCause(p assistantwire.TaskPermissionPreview) assistantwire.PlanUnverifiedCause {
 	if p.Reason != "unverified" {
 		return ""
 	}
-	return cmp.Or(p.UnverifiedCause, CauseTargetUnresolved)
+	return cmp.Or(p.UnverifiedCause, assistantwire.PlanUnverifiedCauseTargetUnresolved)
+}
+
+// offerCause is a plan row's cause as a decision card's offer says it: every cause of a row is one of an offer too.
+func offerCause(c assistantwire.PlanUnverifiedCause) assistantwire.OfferUnverifiedCause {
+	return assistantwire.OfferUnverifiedCause(c)
 }
 
 // OwnerConfirmable says the owner may confirm p, a fresh preview, at its requested mode: its permission is unverified
 // only because the launcher's agent is unproven, while the target itself resolved.
 func OwnerConfirmable(p assistantwire.TaskPermissionPreview) bool {
-	return p.Reason == "unverified" && p.UnverifiedCause == CauseAgentUnknown && p.Requested != "" && p.Requested != proto.ModePlan &&
+	return p.Reason == "unverified" && p.UnverifiedCause == assistantwire.PlanUnverifiedCauseAgentUnknown && p.Requested != "" && p.Requested != proto.ModePlan &&
 		p.Machine != "" && p.Launcher != "" && p.Agent != "" && p.Host != "" && proto.NodeAbs(p.Workspace)
 }
 

@@ -33,6 +33,9 @@ export class ActiveRecordingsStore {
   private pendingReload: boolean = false;
   private pollTimer: number = -1;
   private recheckTimer: number = -1;
+  private recordingsUnsupported: boolean = false;
+  private recoveryEpoch: number = 0;
+  private lastLiveProbeById: Map<string, number> = new Map<string, number>();
   private stopObservingEvents: (() => void) | undefined = undefined;
 
   configure(model: ClientModel): void {
@@ -68,6 +71,9 @@ export class ActiveRecordingsStore {
       this.inFlight = false;
       this.inFlightTask = undefined;
       this.pendingReload = false;
+      this.recordingsUnsupported = false;
+      this.recoveryEpoch = 0;
+      this.lastLiveProbeById.clear();
       this.recordings = [];
       this.stoppingIds = [];
       this.lastError = '';
@@ -86,6 +92,8 @@ export class ActiveRecordingsStore {
     if (connected !== this.boundConnected) {
       this.boundConnected = connected;
       if (connected || demo) {
+        this.recordingsUnsupported = false;
+        this.recoveryEpoch++;
         void this.refresh(model);
       }
       this.syncPollTimer();
@@ -131,6 +139,9 @@ export class ActiveRecordingsStore {
       }
       return;
     }
+    if (this.recordingsUnsupported) {
+      return;
+    }
     if (this.inFlightTask) {
       this.pendingReload = true;
       await this.inFlightTask;
@@ -145,6 +156,7 @@ export class ActiveRecordingsStore {
         while (epoch === this.scopeEpoch && model.owns(generation, scope)) {
           this.pendingReload = false;
           const seq = ++this.readSeq;
+          const attemptRecoveryEpoch = this.recoveryEpoch;
           try {
             const res = await model.repo().call(
               '/api/v1/recordings?now=1',
@@ -157,10 +169,32 @@ export class ActiveRecordingsStore {
               const next = parseActiveRecordingsNow(res);
               this.recordings = next;
               const activeSet = new Set<string>(next.map((item: ActiveHubRecording) => item.id));
+              for (const id of activeSet) {
+                this.lastLiveProbeById.delete(id);
+              }
+              this.lastLiveProbeById.delete('__live__');
               this.stoppingIds = this.stoppingIds.filter((id: string) => activeSet.has(id));
             }
-          } catch (_) {
-            // Older hubs without ?now=1 return 404/405 or omit `now`; keep current list empty without failing UI.
+          } catch (err) {
+            // Hubs with the recording module disabled or older hubs without /api/v1/recordings return 404/405;
+            // stop the 30s background polling storm on this connection unless a newer recovery event arrived while
+            // this GET was in flight.
+            if (
+              epoch === this.scopeEpoch &&
+              model.owns(generation, scope) &&
+              attemptRecoveryEpoch === this.recoveryEpoch &&
+              err instanceof HttpFailure &&
+              (err.status === 404 || err.status === 405)
+            ) {
+              this.recordingsUnsupported = true;
+              this.recordings = [];
+              this.stoppingIds = [];
+              if (this.pollTimer !== -1) {
+                clearInterval(this.pollTimer);
+                this.pollTimer = -1;
+              }
+              break;
+            }
           }
           if (!this.pendingReload || epoch !== this.scopeEpoch) break;
         }
@@ -243,24 +277,73 @@ export class ActiveRecordingsStore {
     }
   }
 
+  private resumeRecordingsSupport(model: ClientModel, clearThrottle: boolean = true): void {
+    this.recordingsUnsupported = false;
+    this.recoveryEpoch++;
+    if (clearThrottle) {
+      this.lastLiveProbeById.clear();
+    }
+    this.syncPollTimer();
+    void this.refresh(model);
+  }
+
+  private allowLiveProbe(key: string): boolean {
+    const now = Date.now();
+    const prev = this.lastLiveProbeById.get(key);
+    if (prev !== undefined && now - prev < ACTIVE_RECORDINGS_POLL_MS) {
+      return false;
+    }
+    if (this.lastLiveProbeById.size >= 64) {
+      this.lastLiveProbeById.clear();
+    }
+    this.lastLiveProbeById.set(key, now);
+    return true;
+  }
+
   private handleEvent(model: ClientModel, payload: string, type: string): void {
     if (model !== this.boundModel) return;
     if (type === 'hello') {
       Promise.resolve().then(() => {
         if (model === this.boundModel && (model.connected || model.demo)) {
-          void this.refresh(model);
+          this.resumeRecordingsSupport(model);
         }
       });
       return;
     }
-    if (['recording', 'recordings', 'recording_stopped', 'meeting_stop', 'kb'].includes(type)) {
-      void this.refresh(model);
+    if (['recording', 'recordings', 'recording_stopped', 'meeting_stop'].includes(type)) {
+      this.resumeRecordingsSupport(model);
+      return;
+    }
+    if (type === 'meeting_live') {
+      const data = Wire.parse(payload);
+      const recId = Wire.text(data, 'recording_id').trim().toLowerCase();
+      if (this.recordingsUnsupported) {
+        if (this.allowLiveProbe(recId || '__live__')) {
+          this.resumeRecordingsSupport(model, false);
+        }
+        return;
+      }
+      if (recId && !this.recordings.some((item: ActiveHubRecording) => item.id === recId)) {
+        if (this.allowLiveProbe(recId)) {
+          this.recoveryEpoch++;
+          void this.refresh(model);
+        }
+      }
+      return;
+    }
+    if (type === 'kb') {
+      if (!this.recordingsUnsupported) {
+        void this.refresh(model);
+      }
       return;
     }
     if (type === 'notify' || type === 'assistant_notifications') {
       const data = Wire.parse(payload);
-      const relatedKey = Wire.text(data, 'related_key');
-      if (extractRecordingIdFromRelatedKey(relatedKey) || type === 'assistant_notifications') {
+      const recordingId = Wire.text(data, 'recording_id').trim().toLowerCase() ||
+        extractRecordingIdFromRelatedKey(Wire.text(data, 'related_key'));
+      if (recordingId) {
+        this.resumeRecordingsSupport(model);
+      } else if (type === 'assistant_notifications' && !this.recordingsUnsupported) {
         void this.refresh(model);
       }
     }
@@ -283,7 +366,7 @@ export class ActiveRecordingsStore {
       this.pollTimer = -1;
     }
     const model = this.boundModel;
-    if (!model || !model.profile.id || (!model.connected && !model.demo)) return;
+    if (!model || !model.profile.id || (!model.connected && !model.demo) || this.recordingsUnsupported) return;
     const epoch = this.scopeEpoch;
     this.pollTimer = setInterval(() => {
       if (epoch === this.scopeEpoch && this.boundModel && (this.boundModel.connected || this.boundModel.demo)) {
@@ -324,6 +407,9 @@ export class ActiveRecordingsStore {
     this.inFlight = false;
     this.inFlightTask = undefined;
     this.pendingReload = false;
+    this.recordingsUnsupported = false;
+    this.recoveryEpoch = 0;
+    this.lastLiveProbeById.clear();
     this.recordings = [];
     this.stoppingIds = [];
     this.lastError = '';

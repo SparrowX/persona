@@ -60,12 +60,15 @@ func TestWriteMinutesReturnsZeroOnScanLoadMetaError(t *testing.T) {
 	}
 }
 
-func TestAskMinutesReportsCommittedRevisionAfterConcurrentMetaBump(t *testing.T) {
+// An upload that comes while the model writes is not in these minutes: they say the revision they were made from, and
+// the next round makes them again from the new text.
+func TestMinutesOfAnUploadMeanwhileAreMadeAgain(t *testing.T) {
 	ctx := context.Background()
 	st := newFakeStore()
 	const id = "00000000-0000-4000-8000-000000000043"
 	seedMeeting(t, st, id, nil)
 
+	calls := 0
 	model := minutesHookModel{fn: func(ctx context.Context, purpose, system, user string, maxTokens int) ([]byte, error) {
 		did := kbdoc.DomainID(id)
 		snap, err := st.ReadSnapshot(ctx, did)
@@ -78,12 +81,16 @@ func TestAskMinutesReportsCommittedRevisionAfterConcurrentMetaBump(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
+		calls++
+		if calls > 1 {
+			return []byte(validMinutesAnswer), nil
+		}
 		if _, err := st.Commit(ctx, kbdoc.Commit{
 			DomainID:     did,
 			BaseRevision: snap.Revision,
 			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: append(raw, '\n')}},
 		}); err != nil {
-			t.Fatalf("bump business revision: %v", err)
+			t.Fatalf("the upload: %v", err)
 		}
 		return []byte(validMinutesAnswer), nil
 	}}
@@ -98,13 +105,18 @@ func TestAskMinutesReportsCommittedRevisionAfterConcurrentMetaBump(t *testing.T)
 	if err != nil {
 		t.Fatalf("AskMinutes: %v", err)
 	}
-	if res.Revision != 5 {
-		t.Fatalf("MinutesResult.Revision = %d, want committed revision 5", res.Revision)
+	if res.Revision != 1 || len(note.minutesWritten) != 0 {
+		t.Fatalf("revision %d, events %+v: want the 1 they were made from, not told yet", res.Revision, note.minutesWritten)
 	}
-	if len(note.minutesWritten) != 1 {
-		t.Fatalf("OnMinutesWritten calls = %d, want 1", len(note.minutesWritten))
+	if state := st.meta(kbdoc.DomainID(id))["minutes_state"]; state != "pending" {
+		t.Fatalf("minutes_state = %v, want pending", state)
 	}
-	if note.minutesWritten[0].Revision != 5 {
-		t.Fatalf("MinutesWrittenEvent.Revision = %d, want committed revision 5", note.minutesWritten[0].Revision)
+	for range 2 {
+		if _, err := svc.WriteMinutes(ctx, 5); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if meta := st.meta(kbdoc.DomainID(id)); calls != 2 || len(note.minutesWritten) != 1 || meta["minutes_rev"] != float64(5) || meta["minutes_state"] != "ready" {
+		t.Fatalf("%d calls, minutes of %v, %v: want one more call, of 5", calls, meta["minutes_rev"], meta["minutes_state"])
 	}
 }

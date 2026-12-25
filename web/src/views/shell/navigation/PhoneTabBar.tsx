@@ -5,6 +5,7 @@
 // the switch does. Hidden while the phone's keyboard is up (styles.css, `data-kb`), so the composer keeps its room.
 import { useMemo, type MouseEvent } from "react";
 import { t } from "../../../i18n";
+import { countUse } from "../../../lib/ui-placement-activation";
 import { externalOrigin } from "../../../lib/conversation-origins";
 import { useScopedCounts } from "../../../lib/current-assistant";
 import { useMessagesHome } from "../../../lib/messages-home";
@@ -139,7 +140,15 @@ export function PhoneTabBarView({ tab, waiting, showMessages = false, showExtern
           <a
             key={x.tab}
             href={href(x.to)}
-            onClick={(e) => (on ? e.preventDefault() : onNavigate ? onNavigate(e, x.to) : onLinkClick(e, x.to))}
+            onClick={(e) => {
+              if (on) {
+                e.preventDefault();
+                return;
+              }
+              if (!x.hostProtected) countUse(x.placementId);
+              if (onNavigate) onNavigate(e, x.to);
+              else onLinkClick(e, x.to);
+            }}
             aria-current={on ? "page" : undefined}
             aria-label={badge ? t("shellswitch.waiting_label", { label, count: badge }) : label}
             className={cx(

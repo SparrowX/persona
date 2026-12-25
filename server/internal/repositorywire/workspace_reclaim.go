@@ -31,6 +31,24 @@ func (p WorkspaceMergeProof) Valid() bool {
 		FullOID(string(p.HeadOID)) && FullOID(string(p.ResultOID)) && len(p.HeadOID) == len(p.ResultOID) && !p.MergedAt.IsZero()
 }
 
+// CanonicalDelivery restricts a terminal observation to an exact change link.
+// Valid also accepts repository subpaths used by older reclaim records.
+func (p WorkspaceMergeProof) CanonicalDelivery() bool {
+	if !p.Valid() {
+		return false
+	}
+	if IsCustomProvider(p.Repository.Provider) {
+		// Node and extension providers own their URL layout; the hub cannot
+		// infer the change number from the path (docs/extensions/repository-providers.md).
+		// Valid already enforced strict repository containment and URL
+		// structure. The exact stored link and number are matched against the
+		// delivery repository set in ConfirmedWorkspaceDeliveryMerge.
+		return true
+	}
+	link, err := NormalizeLink(p.Repository, LinkInput{URL: p.PRURL})
+	return err == nil && link.Kind == "pull_request" && link.CanonicalURL == p.PRURL && LinkNumber(link.Number)
+}
+
 // WorkspaceReclaimPriorState is the state a claimed workspace was in, and returns to when its Node does not finish
 // the attempt: one of the states a reclaim may claim from.
 type WorkspaceReclaimPriorState string

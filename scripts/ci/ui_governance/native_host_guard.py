@@ -676,10 +676,57 @@ def message_filter(source, start):
         index += 1
 
 
+def _find_brace_span(source, start):
+    """Return (open_brace, close_brace) for the first block opened after start, or None."""
+    w = source.words
+    for j in range(start, len(w)):
+        if w[j] == '{' and j in source.ends:
+            return (j, source.ends[j])
+        if w[j] in (';', '}'):
+            return None
+    return None
+
+
+def _retired_prompt_cache_chrome_span(path, source):
+    """Token ranges belonging to the retired ConversationChromePlacement prompt-cache notice (#41029)."""
+    w = source.words
+    spans = []
+    if path == 'apple/Packages/PersonaModuleAPI/Sources/PersonaModuleAPI/ConversationActionPlacements.swift':
+        for i, word in enumerate(w[:-2]):
+            if word == 'enum' and w[i + 1] == 'ConversationChromePlacement':
+                span = _find_brace_span(source, i + 2)
+                if span:
+                    spans.append(span)
+    elif path == 'apple/Packages/PersonaModuleAPI/Sources/PersonaModuleAPI/ShellHosts.swift':
+        for i, word in enumerate(w[:-2]):
+            if word == 'var' and w[i + 1] == 'showsPromptCacheNotice':
+                span = _find_brace_span(source, i + 2)
+                if span:
+                    spans.append(span)
+    elif path == 'apple/Mac/Sources/PersonaMac/AppController.swift':
+        for i, word in enumerate(w[:-4]):
+            if w[i:i + 4] == ['if', 'key', '==', 'ConversationChromePlacement']:
+                span = _find_brace_span(source, i + 4)
+                if span:
+                    spans.append(span)
+            elif w[i:i + 5] == ['ConversationChromePlacement', '.', 'allCases', '.', 'map']:
+                span = _find_brace_span(source, i + 5)
+                if span:
+                    spans.append(span)
+    return spans
+
+
+def _in_spans(index, spans):
+    return any(start <= index <= end for start, end in spans)
+
+
 def projections(path, source, *, row_host=False):
     """Keep the provenance of a display filter even when its action count stays constant."""
     w = source.words
+    retired = _retired_prompt_cache_chrome_span(path, source)
     for i, word in enumerate(w[:-1]):
+        if retired and _in_spans(i, retired):
+            continue
         if path in (CONVERSATION, COMPOSER) and word == 'ForEach' and w[i + 1] == '(':
             first, end = next(source.arguments(i + 1))
             for feed in ('messageMenuIds', 'visibleTools'):

@@ -1,0 +1,15 @@
+You chair the roundtable in the Persona collaboration group "Feishu · Release cadence" (topic: Release cadence).
+You are Host. Run run_000003, turn summary_run_000003_2. The owner asked whether another round is worth it.
+Agenda:
+- Pick a cadence
+
+The roundtable so far, oldest first (only this group's own log; nothing from anyone's private chats):
+[msg_000004@1 run_000003] Claude: Ship every two weeks.
+[msg_000005@1 run_000003] Codex: Monthly, the QA pass takes a week.
+  ↳ objection (Owner, ann_000006): QA can be parallel.
+
+Give your suggestion once, in plain text, in a few sentences: it is posted to the group under your name.
+Say whether to go another round or to close with a summary, and why. For another round, name the open point it should settle and who should speak first.
+Cite the message refs above. The owner decides; do not present your suggestion as decided, and do not write the summary now.
+Do not @ anyone, do not send anything outside this group, and do not change files or systems.
+Write the suggestion in English.

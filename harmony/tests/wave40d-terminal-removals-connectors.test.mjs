@@ -221,6 +221,17 @@ test('RemovalRules enforces hub protection, link switch guard, conversation guar
     conversationId: 'c3', kind: 'conversation', isDirectionLead: true
   }), false);
   assert.equal(removalRules.canDeleteAssistantConversation(['assistant_conversation_delete'], {
+    conversationId: 'c3-pin', kind: 'conversation', machineId: 'mac-1', isPinned: true, state: 'idle'
+  }), false);
+  assert.equal(removalRules.canDeleteAssistantConversation(['assistant_conversation_delete'], {
+    conversationId: 'c3-pin', kind: 'conversation', machineId: 'mac-1', isPinned: false, state: 'idle'
+  }), true);
+  assert.deepEqual(removalRules.mapRemovalError({ status: 400, code: 'conversation_protected' }, 'conversation'), {
+    code: 'conversation_protected',
+    messageKey: 'conversation_delete_protected',
+    isIdempotentSuccess: false
+  });
+  assert.equal(removalRules.canDeleteAssistantConversation(['assistant_conversation_delete'], {
     conversationId: 'c4', kind: 'conversation', working: true
   }), false);
   assert.equal(removalRules.canDeleteAssistantConversation(['assistant_conversation_delete'], {
@@ -595,10 +606,15 @@ test('Wave 40D UI integration guards, Index.ets < 7450 line budget, zero hex/JSO
   assert.match(readEts('models/ShellRoutes.ets'), /isPhoneConnectorSettingsLink\(address\)/);
   assert.match(indexSrc + '\n' + indexHelpers, /effect\.kind === 'phone_settings'/);
 
-  // Speech Setup on Call without voice service (#24461)
+  // Core-driven speech setup offer removed (#41174, Part of #38391): the composer and device
+  // page rely solely on the installed/enabled voice extension; no vendor offer sheet remains.
+  assert.equal(existsSync(new URL('components/SpeechSetupSheet.ets', etsRoot)), false);
+  assert.equal(existsSync(new URL('core/SpeechSetup.ts', etsRoot)), false);
   const deviceSrc = readEts('components/DevicePage.ets');
-  assert.match(deviceSrc, /SpeechSetupSheet/);
-  assert.match(deviceSrc, /voiceCallsOffer/);
+  assert.doesNotMatch(deviceSrc, /SpeechSetupSheet/);
+  assert.doesNotMatch(deviceSrc, /voiceCallsOffer/);
+  assert.doesNotMatch(deviceSrc, /speech_setup_button/);
+  assert.doesNotMatch(indexSrc + '\n' + indexHelpers, /openSpeechSetup|voiceCallsOffer/);
 
   // Zero hex literals and zero JSON.stringify inside ForEach keys in all Wave 40D new/modified UI files
   const guardedFiles = [

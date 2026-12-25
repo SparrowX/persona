@@ -8,6 +8,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == VisitorRunCommand { // the tests run this binary as personad
+		os.Exit(RunVisitor(os.Args[2:], os.Stderr))
+	}
 	var home string
 	if os.Getenv("PERSONA_NODE_TEST_ENV_CLEAN") == "" {
 		_, legacyHome := compat.EnvNames("PERSONA_HOME")

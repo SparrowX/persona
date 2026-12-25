@@ -12,7 +12,9 @@
     <string name="weekly_review_pages_label">ページ</string>
     <string name="weekly_review_rhythm_label">曜日と時間帯ごとの Persona へのメッセージ</string>
     <string name="weekly_review_rhythm_day_empty">%1$s：メッセージなし</string>
-    <string name="weekly_review_rhythm_day_busy">%1$s：メッセージ %2$d 件（最多 %3$s）</string>
+    <plurals name="weekly_review_rhythm_day_busy">
+        <item quantity="other">%1$s：メッセージ %2$d 件（最多 %3$s）</item>
+    </plurals>
     <string name="weekly_review_load_failed">読み込めませんでした：%1$s</string>
     <string name="weekly_review_save_failed">保存できませんでした：%1$s</string>
     <string name="weekly_review_start_failed">レビューを開始できませんでした：%1$s</string>

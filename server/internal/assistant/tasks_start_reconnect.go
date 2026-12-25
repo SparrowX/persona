@@ -52,6 +52,9 @@ func (s *Service) supportsStartIdempotency(m Device) bool {
 func (s *Service) supportsTodoCreationID(m Device) bool {
 	return s.nodeCapability(m, nodeproto.TodoCreationID, m.TodoCreationID)
 }
+func (s *Service) supportsBoundaryConstraints(m Device) bool {
+	return s.nodeCapability(m, nodeproto.BoundaryConstraints, m.BoundaryConstraints)
+}
 
 func (t PlanTask) canWaitForReconnect() bool {
 	return t.planID != "" && t.TodoID != "" && t.Machine != "" &&
@@ -140,7 +143,7 @@ func (s *Service) parkReconnectStart(ctx context.Context, t PlanTask, retry bool
 }
 
 func todoWaitsForStart(todo Todo, since time.Time) bool {
-	return startfailure.TodoWaitsForStart(todo.Origin, todo.StartError, todo.DoneAt != nil, todo.Cancelled(), todoHasActiveAgent(todo), todo.ReopenedAt, since)
+	return startfailure.TodoWaitsForStart(todo.Origin, todo.StartError, todo.DoneAt != nil, todo.Cancelled(), db.TodoPutOff(todo.SomedayUntil), todoHasActiveAgent(todo), todo.ReopenedAt, since)
 }
 
 func (s *Service) checkReconnectTodo(ctx context.Context, t PlanTask) error {

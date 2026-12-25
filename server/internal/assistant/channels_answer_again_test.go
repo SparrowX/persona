@@ -100,14 +100,14 @@ func TestSettleWaitStartsAgainAfterWorking(t *testing.T) {
 	}
 }
 
-// A message another sender put in mid-turn (it carries its own client_msg_id) and a context compaction after it do not end
+// A digest Persona put in mid-turn (it carries its own client_msg_id) and a context compaction after it do not end
 // the run's turn: the answer is the words after them, not the passing line before, sent in its place before (#31323).
 func TestChannelRunAnswersAfterAnAbsorbedMessageAndCompaction(t *testing.T) {
 	s, h, sent, r, _ := endedRunHub(t)
 	h.items = append(h.items[:1],
 		proto.Item{ID: "a2", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Checking each machine now."},
 		proto.Item{ID: "t3", Seq: 3, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "tu1", ToolName: "Bash"}, proto.Item{ID: "r4", Seq: 4, Role: "user", Kind: proto.KindToolResult, ToolUseID: "tu1"},
-		proto.Item{ID: "q5", Seq: 5, Role: "user", Kind: proto.KindText, Text: "from the app, mid-turn", ClientMsgID: "app-7", Queued: true},
+		proto.Item{ID: "q5", Seq: 5, Role: "user", Kind: proto.KindText, Text: "a digest, mid-turn", ClientMsgID: "supervise-7", Queued: true, Source: &proto.MessageSource{Kind: proto.SourceSupervision}},
 		proto.Item{ID: "n6", Seq: 6, Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice, Compact: &proto.Compact{Trigger: "auto"}}, proto.Item{ID: "n7", Seq: 7, Role: "system", Kind: proto.KindNotice, Text: transcript.CompactSummaryNotice},
 		proto.Item{ID: "a8", Seq: 8, Role: "assistant", Kind: proto.KindText, Text: "All three machines are healthy."})
 	s.checkChannelRun(r.ID)
@@ -131,5 +131,16 @@ func TestSettleWaitStartsAgainAfterAnInFlightWait(t *testing.T) {
 	s.checkChannelRun(r.ID)
 	if len(*sent) != 0 || r.Asked() {
 		t.Fatalf("the settle wait from before the hold counted: sent %v, asked %v", *sent, r.Asked())
+	}
+}
+
+// What a turn writes after taking in another destination's message is not streamed to this run's progress (#41287).
+func TestProgressStopsAtAnotherDestinationsMessage(t *testing.T) {
+	s, h, _, r, _ := endedRunHub(t)
+	h.items = append(h.items, proto.Item{Seq: 4, Role: "user", Kind: proto.KindText, Text: "x", ClientMsgID: "app-7", Queued: true}, proto.Item{Seq: 5, Role: "assistant", Kind: proto.KindText, Text: "for the app"})
+	s.SessionItems(t.Context(), SessionItems{MachineID: "server", SessionID: "s1", Items: h.items})
+	s.SessionDelta(t.Context(), SessionDelta{MachineID: "server", SessionID: "s1", Text: "for the app"})
+	if p := s.chans.live[r.ID]; p.live != "" || len(p.items) != 2 || p.upTo != 5 {
+		t.Fatalf("shown: %q, %d items, up to %d", p.live, len(p.items), p.upTo)
 	}
 }

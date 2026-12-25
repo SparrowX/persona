@@ -232,11 +232,10 @@ func (s *Service) numberedPRPreferred(ctx context.Context, t Todo, machine, sess
 // that is not this task's prompt. An exchange with no user ask stays attributable
 // (the supervised agent's own final report). clipped reports a paged preview whose
 // full item must be re-fetched with taskAnswer; attribution still holds for it,
-// unlike a pre-link reply. Callers that cannot re-fetch stay conservative on clipped.
-func (s *Service) attributedTaskTurn(ctx context.Context, t Todo, a TodoAgent) (items []proto.Item, replyAt time.Time, clipped bool, ok bool, readFailed bool) {
-	items, readOK := s.lastTurnItems(ctx, a.MachineID, a.SessionID)
-	if !readOK {
-		return nil, time.Time{}, false, false, true
+// unlike a pre-link reply. Callers that cannot re-fetch stay conservative on clipped. readErr: the transcript read failed.
+func (s *Service) attributedTaskTurn(ctx context.Context, t Todo, a TodoAgent) (items []proto.Item, replyAt time.Time, clipped bool, ok bool, readErr error) {
+	if _, items, readErr = fetchLastTurns(ctx, s, a.MachineID, a.SessionID, 1); readErr != nil {
+		return nil, time.Time{}, false, false, readErr
 	}
 	_, items = splitLastTurn(items)
 	for j := len(items) - 1; j >= 0; j-- {
@@ -244,7 +243,7 @@ func (s *Service) attributedTaskTurn(ctx context.Context, t Todo, a TodoAgent) (
 			replyAt = it.TS
 			clipped = it.FullSize > 0
 			if !it.TS.IsZero() && it.TS.Before(a.LinkedAt) {
-				return items, replyAt, clipped, false, false
+				return items, replyAt, clipped, false, nil
 			}
 			break
 		}
@@ -252,9 +251,9 @@ func (s *Service) attributedTaskTurn(ctx context.Context, t Todo, a TodoAgent) (
 	from, source := taskTurnSource(t, items)
 	ask, _ := turnread.Exchange(items)
 	if source != "" || from == "" && ask != "" && !taskapp.SameTaskRequest(ask, t.Notes) {
-		return items, replyAt, clipped, false, false
+		return items, replyAt, clipped, false, nil
 	}
-	return items, replyAt, clipped, true, false
+	return items, replyAt, clipped, true, nil
 }
 
 // reportedTaskPR reads explicit delivery artifacts hidden by clipped session previews. noPR is true only when

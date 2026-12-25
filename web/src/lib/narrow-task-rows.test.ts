@@ -94,6 +94,26 @@ const CASES: Case[] = [
     sessions: [session("s_ask", "t_ask", { state: "needs_you", status: "blocked" })],
   },
   {
+    name: "settled supervised finish, unseen (judge unable to assess)",
+    full: wide("t_fin", {
+      agents: [agent("s_fin")],
+      supervision: { supervisor: DIR, state: "" },
+      check: { verdict: "waiting", reason: "the judge model is not configured", at: at(30) },
+      view: { phase: "ready", section: "just_finished", reason: "finished_unseen", rank: 0, since: at(30) },
+    }),
+    summary: narrow("t_fin", { phase: "idle", idle: { reason: "finished", since: at(30) } }),
+    sessions: [session("s_fin", "t_fin", { state: "unread" })],
+  },
+  {
+    name: "first message not sent waits on the owner",
+    full: wide("t_first", {
+      agents: [agent("s_first")],
+      view: { phase: "needs_you", section: "needs_you", reason: "agent_asks", rank: 0 },
+    }),
+    summary: narrow("t_first", { phase: "needs_you", needs: { kind: "question", since: at(2) } }),
+    sessions: [session("s_first", "t_first", { state: "idle", status: "idle", awaiting_first_message: true })],
+  },
+  {
     name: "the owner's check, no detail read",
     full: wide("t_check", { agents: [agent("s_check")], supervision: { supervisor: DIR, state: "user_check" },
       view: { phase: "ready", section: "just_finished", reason: "verify", rank: 0 } }),
@@ -174,7 +194,7 @@ function trays(rows: Todo[], conversation: string, feed: FeedItem[] = []) {
 }
 
 describe("a narrow row whose Agents are not at hand reads as its To-dos row", () => {
-  const same = CASES.filter((c) => c.name !== "done, handed out by the main conversation");
+  const same = CASES.filter((c) => c.name !== "done, handed out by the main conversation" && c.name !== "settled supervised finish, unseen (judge unable to assess)");
   it.each(same.map((c) => [c.name, c] as const))("%s", (_name, c) => {
     expect(reading(thin(c.full.id))).toEqual(reading(c.full));
   });
@@ -186,6 +206,18 @@ describe("a narrow row whose Agents are not at hand reads as its To-dos row", ()
     expect(todoStatus(thin("t_bg"), lookup)).toBe("waiting");
     expect(todoStatus(thin("t_idle"), lookup)).toBe("follow_up");
     expect(todoStatus(thin("t_new"), lookup)).toBe("not_started");
+  });
+
+  it("does not read a settled Core finish as Not started or Starting; a linked session carries the unread mark", () => {
+    // An absent seen_at is also an older manager that cannot say whether the row was seen, so the narrow status stays
+    // conservative; the linked session list supplies the unread state and the tray still excludes Not started.
+    expect(todoStatus(thin("t_fin"), lookup)).toBe("follow_up");
+    expect(beingStarted(thin("t_fin"), {})).toBe(false);
+    const linkedFinish = withLinkedAgents([thin("t_fin")], sessions)[0];
+    expect(todoStatus(linkedFinish, lookup)).toBe("unread");
+    expect(todoStatus(thin("t_first"), lookup)).toBe("needs_you");
+    expect(beingStarted(thin("t_first"), {})).toBe(false);
+    expect(todoStatus(full("t_first"), lookup)).toBe("needs_you");
   });
 
   it("files each row in the same tray of the main and the direction conversation", () => {

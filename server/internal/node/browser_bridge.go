@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/node/computerport"
 	"github.com/nwverse/persona/server/internal/node/machineops/displays"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -19,7 +20,7 @@ var errBrowserUnavailable = errors.New("ego browser is unavailable on this node:
 // enrichBrowserStatus adds macOS peripheral fields and stamps Checked when browser status is active.
 func enrichBrowserStatus(ctx context.Context, b proto.Browser) proto.Browser {
 	if runtime.GOOS == "darwin" {
-		b.ScreenSharing = screenSharing(ctx)
+		b.ScreenSharing = termhost.ScreenSharing(ctx)
 		b.Displays = displays.ScreenDisplays(ctx, b.ScreenSharing)
 		b.ScreenVideo = screenVideoStatus(ctx)
 		b.ScreenInput = screenInputStatus(ctx)

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { test } from "node:test";
@@ -225,4 +227,25 @@ test("terminal events clear active child before invoking send so restarts and th
   assert.equal(restarted, true);
   assert.equal(children.length, 2);
   controller.cancel();
+});
+
+const hasSwift = process.platform === "darwin" && spawnSync("xcrun", ["--find", "swiftc"], { stdio: "ignore" }).status === 0;
+
+// Neither command needs a microphone or a privacy permission, so this runs on any Mac with Apple's toolchain.
+test("the native helper reports failures and stops from its main queue without crashing", { skip: !hasSwift }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "persona-meeting-helper-"));
+  try {
+    const helper = join(dir, "helper");
+    const build = spawnSync("xcrun", ["swiftc", "-Onone", join(import.meta.dirname, "..", "..", "native", "macos-meeting-transcribe.swift"), "-o", helper], { encoding: "utf8" });
+    assert.equal(build.status, 0, build.stderr);
+    const run = (command: string) => {
+      const result = spawnSync(helper, [], { input: `${command}\n`, encoding: "utf8", timeout: 20_000 });
+      const events = result.stdout.trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as { type: string; code?: string });
+      return { status: result.status, signal: result.signal, events: events.map(({ type, code }) => (code ? { type, code } : { type })) };
+    };
+    assert.deepEqual(run(`file ${join(dir, "missing.wav")}`), { status: 0, signal: null, events: [{ type: "error", code: "unavailable" }] });
+    assert.deepEqual(run("stop"), { status: 0, signal: null, events: [{ type: "ended" }] });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

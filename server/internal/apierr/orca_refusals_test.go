@@ -75,6 +75,13 @@ func TestOrcaPathRefusalsSpeakTheClientsLanguage(t *testing.T) {
 		{code: "unsupported", data: `{"reason":"engine_unsupported","engine":"orca"}`, key: "engine_unsupported", args: i18n.Args{"engine": "Orca"}},
 		{code: "unsupported", data: `{"reason":"engine_unsupported","engine":"botmux"}`, key: "engine_unsupported", args: i18n.Args{"engine": "botmux"}},
 		{code: "unsupported", data: `{"reason":"orca_unsupported"}`, key: "orca_unsupported"},
+		{code: "queue_changed", data: `{"delivered":"none","reason":"orca_queue_changed"}`, key: "orca_queue_changed"},
+		{code: "queue_taken", data: `{"delivered":"none","reason":"orca_queue_taken"}`, key: "orca_queue_taken"},
+		{code: "checkpoint_not_found", data: `{"delivered":"none","reason":"orca_rewind_no_checkpoint"}`, key: "orca_rewind_no_checkpoint"},
+		{code: "rewind_unsupported", data: `{"delivered":"none","reason":"orca_rewind_not_git"}`, key: "orca_rewind_not_git"},
+		{code: "rewind_busy", data: `{"delivered":"none","reason":"orca_rewind_folder_busy"}`, key: "orca_rewind_folder_busy"},
+		{code: "checkpoint_restore_failed", data: `{"reason":"orca_rewind_files_failed"}`, key: "orca_rewind_files_failed"},
+		{code: "rewind_failed", data: `{"reason":"orca_rewind_files_partly"}`, key: "orca_rewind_files_partly"},
 	} {
 		var data json.RawMessage
 		if tc.data != "" {

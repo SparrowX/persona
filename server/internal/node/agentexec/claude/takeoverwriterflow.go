@@ -28,6 +28,10 @@ var ErrTakeoverForkOnly = errors.New("claude takeover writer fork-only")
 // stop, refused with the node's "changed" code.
 var ErrTakeoverChanged = errors.New("claude takeover writer changed")
 
+// ErrOutsideCloseNotInTerminal marks an outside Claude process that cannot be
+// safely signalled (wrong source, missing profile, or unverified identity).
+var ErrOutsideCloseNotInTerminal = errors.New("outside claude not closable")
+
 // TakeoverProcess is the subset of a Claude sessions registry record the
 // writer scan needs. It is a value DTO: all fields are unexported and it is
 // built through NewTakeoverProcess by the node adapter.
@@ -264,4 +268,69 @@ func (w TakeoverWriter) Stop(ctx context.Context, id, profile string, port Takeo
 		}
 	}
 	return nil
+}
+
+// CanStopOutsideProc reports whether an outside interactive Claude CLI process
+// has verifiable process identity and can be terminated safely with SIGTERM
+// without affecting its host terminal shell.
+func CanStopOutsideProc(c BgProc, port TakeoverWriterPort) bool {
+	if !port.StopSupported() || c.pid <= 1 || c.entrypoint != "cli" || c.spare || c.parkedJobID != "" ||
+		(c.kind != "" && c.kind != "interactive") {
+		return false
+	}
+	start := port.StartMark(c.pid)
+	w := NewTakeoverWriter(
+		c.pid,
+		start,
+		c.entrypoint,
+		true,
+		WriterStartMatches(start, port.FileStart(c.procStart), c.startedAt),
+	)
+	return w.CanStop(port)
+}
+
+// CloseOutsideCLI stops a live outside claude_cli process via SIGTERM only,
+// leaving its host shell running. It returns (false, nil) when id is not an
+// outside Claude session, ErrOutsideCloseNotInTerminal for non-cli outside
+// sources (claude_bg, claude_desktop) or unverified processes, and ErrTakeover*
+// when writer verification or stop fails.
+func CloseOutsideCLI(
+	ctx context.Context,
+	id string,
+	flow *BgFlow,
+	grace, forget time.Duration,
+	port TakeoverWriterPort,
+	exitWait time.Duration,
+	agentLive func(string) bool,
+) (bool, error) {
+	c, ok := flow.OutsideClaude(id, grace, forget)
+	if !ok {
+		return false, nil
+	}
+	if flow.OutsideSource(c, grace, forget) != "claude_cli" {
+		return true, ErrOutsideCloseNotInTerminal
+	}
+	profile := filepath.Dir(c.dir)
+	if profile == "" || profile == "." {
+		return true, ErrOutsideCloseNotInTerminal
+	}
+	writer, err := ScanTakeoverWriters(id, profile, port)
+	if err != nil {
+		return true, err
+	}
+	if agentLive(id) {
+		return true, ErrTakeoverChanged
+	}
+	for _, other := range flow.h.LiveClaudes() {
+		if other.sessionID == id && other.pid != writer.PID() {
+			return true, ErrTakeoverForkOnly
+		}
+	}
+	if writer.PID() == 0 {
+		return true, nil
+	}
+	if !writer.CanStop(port) {
+		return true, ErrOutsideCloseNotInTerminal
+	}
+	return true, writer.Stop(ctx, id, profile, port, exitWait)
 }

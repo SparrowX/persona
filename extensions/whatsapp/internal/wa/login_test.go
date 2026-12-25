@@ -3,6 +3,7 @@ package wa
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -54,18 +55,34 @@ type fakeBackend struct {
 	startLoginErr error
 	cb            BackendCallbacks
 
-	sentTexts   []fakeSent
-	sentReacts  []fakeReact
-	sentReads   []fakeRead
-	backfillReq []BackfillAnchor
-	onBackfill  func(anchor BackfillAnchor, count int)
-	avatars     map[string]*AvatarData
+	sentTexts      []fakeSent
+	sentEdits      []fakeEdit
+	sentReacts     []fakeReact
+	sentReads      []fakeRead
+	sendSeq        int
+	genSeq         int
+	sendErr        error
+	editErr        error
+	onSendText     func(chatJID, text string, replyTo *Message) (SendReceipt, error)
+	onSendTextWith func(chatJID, messageID, text string, replyTo *Message) (SendReceipt, error)
+	onEditText     func(chatJID, messageID, text string) error
+	backfillReq    []BackfillAnchor
+	onBackfill     func(anchor BackfillAnchor, count int)
+	avatars        map[string]*AvatarData
 }
 
 type fakeSent struct {
-	chat    string
-	text    string
-	replyTo string
+	id                  string
+	chat                string
+	text                string
+	replyTo             string
+	ephemeralExpiration uint32
+}
+
+type fakeEdit struct {
+	chat string
+	id   string
+	text string
 }
 
 type fakeReact struct {
@@ -141,15 +158,101 @@ func (f *fakeBackend) StartLogin(context.Context) (LoginSession, error) {
 	return f.nextLogin, nil
 }
 
-func (f *fakeBackend) SendText(_ context.Context, chatJID, text string, replyTo *Message) (SendReceipt, error) {
+func (f *fakeBackend) GenerateMessageID() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.genSeq++
+	return fmt.Sprintf("3EB0FAKE%010X", f.genSeq)
+}
+
+func (f *fakeBackend) SendText(ctx context.Context, chatJID, text string, replyTo *Message) (SendReceipt, error) {
+	return f.SendTextWithID(ctx, chatJID, "", text, replyTo)
+}
+
+func (f *fakeBackend) SendTextWithID(ctx context.Context, chatJID, messageID, text string, replyTo *Message) (SendReceipt, error) {
+	expected := NormalizeJID(expectedAccountFromContext(ctx))
+	f.mu.Lock()
+	if expected != "" && NormalizeJID(f.jid) != "" && NormalizeJID(f.jid) != expected {
+		f.mu.Unlock()
+		return SendReceipt{}, errRunInvalidated
+	}
+	cbWith := f.onSendTextWith
+	cb := f.onSendText
+	sendErr := f.sendErr
+	if cbWith == nil && cb == nil && sendErr != nil {
+		f.mu.Unlock()
+		return SendReceipt{}, sendErr
+	}
+	f.sendSeq++
+	id := messageID
+	if id == "" {
+		id = fmt.Sprintf("SENT_%d", f.sendSeq)
+	}
 	rid := ""
+	var exp uint32
 	if replyTo != nil {
 		rid = replyTo.ID
+		exp = replyTo.EphemeralExpiration
 	}
-	f.sentTexts = append(f.sentTexts, fakeSent{chat: chatJID, text: text, replyTo: rid})
-	return SendReceipt{ID: "SENT_" + time.Now().Format("150405.000"), At: time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)}, nil
+	if cbWith != nil {
+		f.mu.Unlock()
+		rec, err := cbWith(chatJID, messageID, text, replyTo)
+		if err != nil {
+			return SendReceipt{}, err
+		}
+		if rec.ID == "" {
+			rec.ID = id
+		}
+		f.mu.Lock()
+		f.sentTexts = append(f.sentTexts, fakeSent{id: rec.ID, chat: chatJID, text: text, replyTo: rid, ephemeralExpiration: exp})
+		f.mu.Unlock()
+		return rec, nil
+	}
+	if cb != nil {
+		f.mu.Unlock()
+		rec, err := cb(chatJID, text, replyTo)
+		if err != nil {
+			return SendReceipt{}, err
+		}
+		if rec.ID == "" {
+			rec.ID = id
+		}
+		f.mu.Lock()
+		f.sentTexts = append(f.sentTexts, fakeSent{id: rec.ID, chat: chatJID, text: text, replyTo: rid, ephemeralExpiration: exp})
+		f.mu.Unlock()
+		return rec, nil
+	}
+	f.sentTexts = append(f.sentTexts, fakeSent{id: id, chat: chatJID, text: text, replyTo: rid, ephemeralExpiration: exp})
+	f.mu.Unlock()
+	return SendReceipt{ID: id, At: time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)}, nil
+}
+
+func (f *fakeBackend) EditText(ctx context.Context, chatJID, messageID, text string) error {
+	expected := NormalizeJID(expectedAccountFromContext(ctx))
+	f.mu.Lock()
+	if expected != "" && NormalizeJID(f.jid) != "" && NormalizeJID(f.jid) != expected {
+		f.mu.Unlock()
+		return errRunInvalidated
+	}
+	cb := f.onEditText
+	editErr := f.editErr
+	if cb == nil && editErr != nil {
+		f.mu.Unlock()
+		return editErr
+	}
+	if cb != nil {
+		f.mu.Unlock()
+		if err := cb(chatJID, messageID, text); err != nil {
+			return err
+		}
+		f.mu.Lock()
+		f.sentEdits = append(f.sentEdits, fakeEdit{chat: chatJID, id: messageID, text: text})
+		f.mu.Unlock()
+		return nil
+	}
+	f.sentEdits = append(f.sentEdits, fakeEdit{chat: chatJID, id: messageID, text: text})
+	f.mu.Unlock()
+	return nil
 }
 
 func (f *fakeBackend) SendReaction(_ context.Context, chatJID, messageID, senderJID string, fromMe bool, emoji string) error {

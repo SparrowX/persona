@@ -11,13 +11,13 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/delivered"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/afterwake"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
 // todo_ready tells the owning supervisor when all after prerequisites are satisfied or a settled round needs a decision.
@@ -29,16 +29,13 @@ func (s *Service) observeWorkspaceMerge(ctx context.Context, todo string, status
 	if status.State != "merged" || proof == nil || (status.URL != proof.PRURL && !(ciPRURL.MatchString(status.URL) && normalizePRKey(status.URL) == proof.PRURL)) {
 		return
 	}
-	if st, ok := s.store().(interface {
-		SaveWorkspaceDeliveryMerge(context.Context, string, string, taskworkspace.MergeProof) (bool, error)
-	}); ok {
-		changed, err := st.SaveWorkspaceDeliveryMerge(ctx, s.managerIdentity(), todo, *proof)
-		if err != nil {
-			s.logf("task %s: save workspace merge evidence: %v", todo, err)
-		} else if changed {
-			s.todos.reclaimWake.Notify()
-		}
-	}
+	store, _ := s.store().(schedule.MergeProofStore)
+	schedule.NewMergeManager(s.managerIdentity, store, s.mergeDirection, workspaceConfigPort{s: s}, &s.moduleRuntime, s.runCtx, s.todos.reclaimWake.Notify, s.logf).Observe(ctx, todo, *proof)
+}
+func (s *Service) mergeDirection(ctx context.Context, todoID string) (string, bool) {
+	todo, _ := s.todoNow(todoID)
+	directionID, _, ok := s.directionForTodo(ctx, todo)
+	return directionID, ok && directionID != ""
 }
 
 // todoReadyWakeMarker records that dependent to-do TodoID was already woken for canonical prerequisite set Key.

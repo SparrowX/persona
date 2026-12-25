@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -148,6 +149,13 @@ func (b *visitorStarts) gave(h Host, id string) (bool, error) {
 	return ok && time.Since(at) <= givenFor, err
 }
 
+// startedAs says whether id was kept as root's for a start of root's (keepStart), and not stopped since; the books are read.
+func (b *visitorStarts) startedAs(root, id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.book[id] == root && time.Since(b.Stopped[id]) > givenFor
+}
+
 // ownerStarting notes o, an owner's start sent now, and answers its key.
 func (b *visitorStarts) ownerStarting(h Host, o ownerStart) (key int) {
 	b.owners(h, func(now time.Time) bool {
@@ -223,6 +231,12 @@ func codexStartMethod(method string) bool {
 	return method == assistantwire.DeviceAssistantSend || method == assistantwire.DeviceSessionStart || method == "session.start.work"
 }
 
+// takesGivenID says whether what p asks for (startIDField), where its launcher runs as runtime, runs under the id it is
+// given: an Agent on one of those runtimes, or a conversation on the one of them that has any.
+func takesGivenID(key string, agent bool, runtime string, p map[string]any) bool {
+	return proto.RuntimeTakesSessionID(runtime) && stringField(p, "in_pane") == "" && (agent || key == "new_session_id" && runtime == "kiro")
+}
+
 // startIDField identifies the placeholder and whether the response carries
 // a nested Agent session. Asides use session_id but cannot bind a runtime.
 func startIDField(method string) (key string, agentStart bool) {
@@ -236,7 +250,9 @@ func startIDField(method string) (key string, agentStart bool) {
 // conversation), when root's tree makes it ("" none): it names the id the hub gives the session (session_id,
 // new_session_id), kept as root's before the computer is asked, and answers the root it is kept under ("" none: no
 // visitor's start). Claude Code takes that id. Pi starts empty and takes its first input
-// only after the id it returns is kept too. Built-in Codex on a capable node uses the
+// only after the id it returns is kept too. Hermes and Kiro take the id (visitor_runtime names the one asked, for
+// its node; the same start may be asked again under it), and a session they answer under another id is stopped, and the
+// start refused. Built-in Codex on a capable node uses the
 // assigned id for tools until KeepAnswer can also verify and keep the native thread.
 // The verified Antigravity companion must bind its native ID before loading tools.
 // A resume makes no session, and a guest's start is held by the guest's own record.
@@ -255,6 +271,7 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 	runs func(ctx context.Context, machine, launcher string) (agent, engine string, ownID bool),
 	before func(ctx context.Context, machine string) (func(id string) (bool, error), error)) (string, func(string) (bool, error), error) {
 	delete(p, "visitor_bind")
+	delete(p, "visitor_runtime")
 	key, agentStart := startIDField(method)
 	id, _ := p[key].(string)
 	reserved := id != "" && (root == "" || !piLauncher(p)) && s.starts.give(s.host, id)
@@ -271,8 +288,13 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 	kind, _ := p["agent_type"].(string)
 	agent, engine, ownID := runs(ctx, machine, launcher)
 	host, _ := p["host"].(string)
-	if method != assistantwire.DeviceAssistantSend && proto.RuntimeEngine(cmp.Or(host, engine)) {
+	own := host == "" && !ownID && proto.RuntimeTakesSessionID(agent) // the launcher's own runtime, wherever others start
+	if method != assistantwire.DeviceAssistantSend && proto.RuntimeEngine(cmp.Or(host, engine)) && !own {
 		launcher, ownID = cmp.Or(host, engine), true
+	}
+	given := !ownID && root != Unsure && !strings.HasPrefix(root, startedFrom) && takesGivenID(key, agentStart, agent, p)
+	if given {
+		p["visitor_runtime"] = agent
 	}
 	kind = cmp.Or(kind, agent, launcher, "claude")
 	codex := kind == "codex" && agent == "codex" && launcher == "codex" && !ownID &&
@@ -280,14 +302,16 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 	bind := kind == "agy" && agent == "agy" && !ownID && root != Unsure && !strings.HasPrefix(root, startedFrom) &&
 		(method == assistantwire.DeviceAssistantSend || agentStart && (host == "" || host == proto.HostAgy) && stringField(p, "in_pane") == "")
 	needsBinding := kind != "claude" || ownID || agent == "codex" || launcher == "codex" || agent == "agy"
-	if root != Unsure && (piLauncher(p) || kind == "pi" || agent == "pi") {
+	if !given && root != Unsure && (piLauncher(p) || kind == "pi" || agent == "pi") {
 		if kind != "pi" || agent != "pi" || !ownID || !piStartRoute(method, launcher) {
 			return "", nil, refusedAs(codeVisitorUnsupported, "this Pi route cannot prepare a visitor session safely; nothing was started")
 		}
-	} else if needsBinding && !bind && (!codex || root == Unsure) {
+	} else if !given && needsBinding && !bind && (!codex || root == Unsure) {
 		if root == Unsure {
 			return "", nil, refusedAs(ErrOwnershipUnavailable.Code, "whose conversation this start is for cannot be told yet (what says so cannot be read), and %s "+
 				"picks its own session id, so it could not be kept before it starts; nothing was started, try again shortly", cmp.Or(launcher, kind))
+		} else if host == "" && takesGivenID(key, agentStart, agent, p) { // its runtime would, were its computer able to hold it to the id
+			return "", nil, ErrNodeNeedsVisitorUpdate
 		}
 		return "", nil, refusedAs(codeVisitorUnsupported, "a visitor's conversations and Agents need a launcher that takes the hub's session id or prepares "+
 			"a safely bound session before its first input; %s picks its own, so nothing was started", cmp.Or(launcher, kind))
@@ -300,7 +324,10 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 	if id == "" {
 		id = s.nextSessionID()
 	}
-	if codex {
+	if given && !agentStart && !strings.HasPrefix(id, agent+"-") {
+		id = agent + "-" + id // as that runtime's conversations are named
+	}
+	if codex || given {
 		// A thread allocated later cannot be distinguished from an existing session if even
 		// one of the sources consulted at answer time is unavailable now.
 		if known == nil {
@@ -312,7 +339,10 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 		if missing != nil || unread != nil || owners != nil {
 			return "", nil, ErrOwnershipUnavailable
 		}
-		if reserved || kept != "" && kept != root || seen {
+		// The same start asked again: it was refused before anything ran, or its answer was lost. The id is root's since the
+		// first time, so what is known under it by now is root's too.
+		again := given && s.starts.startedAs(root, id)
+		if !again && (reserved || kept != "" && kept != root || seen) {
 			return "", nil, unconfirmed("the assigned session is already known")
 		}
 	}
@@ -424,11 +454,17 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 	if err != nil {
 		if pi { // no input has been released
 			return nil, piFailure(given == root, err, "Pi could not prepare the visitor session; no input was sent")
+		} else if refusalCode(err) == codeVisitorSystem {
+			err = refusedAs(codeVisitorSystem, "%s", i18n.T(s.host.Lang(ctx), "rpc-errors.visitor_system_unsupported", i18n.Args{"launcher": fmt.Sprint(p["launcher"])}))
 		}
 		return res, err
 	}
 	decodeErr := json.Unmarshal(res, &a)
 	id := cmp.Or(a.Session.ID, a.ID)
+	toGiven := p["visitor_runtime"] != nil
+	if toGiven && (decodeErr != nil || id == "" || a.ID != "" && a.Session.ID != "" && a.ID != a.Session.ID) {
+		return nil, unconfirmed("the runtime did not say which session it started")
+	}
 	if p["launcher"] == "codex" && (decodeErr != nil || a.Existed || strings.TrimSpace(id) == "" || id != strings.TrimSpace(id) ||
 		a.ID != "" && a.Session.ID != "" && a.ID != a.Session.ID) {
 		return nil, unconfirmed("Codex did not answer with a unique fresh thread id")
@@ -445,6 +481,9 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 	if !knew {
 		k, e := known(id)
 		knew, unread = k, errors.Join(unread, e)
+	}
+	if toGiven { // it runs what it is given, so this is not the session asked for
+		unread = errors.Join(unread, errors.New("its runtime takes the id it is given"))
 	}
 	taken, err := s.starts.claim(ctx, s.host, root, machine, id, knew || kept != "", unread)
 	if taken {
@@ -874,6 +913,9 @@ func refused(format string, a ...any) error { return refusedAs("bad_request", fo
 // codeVisitorUnsupported is also the node's: a visitor's session cannot be had that way (startfailure reads it as refused's).
 const codeVisitorUnsupported = "visitor_unsupported"
 
+// codeVisitorSystem is the node's: that launcher cannot run a visitor's session on that computer's system.
+const codeVisitorSystem = "visitor_system_unsupported"
+
 // codeVisitorUnconfirmed is also the node's (nodekit.CheckAttestedGuestStart): a visitor's start that could not be
 // confirmed as made for them alone. A code of its own: bad_request also says a setting is wrong, which is not that.
 const codeVisitorUnconfirmed = "visitor_start_unconfirmed"
@@ -894,6 +936,9 @@ const startedFrom = "from:"
 // or why they cannot be read. A confirmed entry already recorded in the visitor-starts book still holds even when the
 // full-session table cannot be read right now.
 func (s *Service) VisitorKept(ctx context.Context, session string) (string, error) {
+	if s.UnrestrictedSession(ctx, session) {
+		return "", nil
+	}
 	full, fullErr := s.FullSession(ctx, session)
 	if fullErr == nil && full {
 		return session, nil

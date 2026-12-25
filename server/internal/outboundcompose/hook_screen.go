@@ -54,6 +54,7 @@ func ScreenHookCandidate(env visiblewrite.Envelope, pack ContextPack, candidate 
 		prep.NormalizedDraft(), prep.BaselineBody(),
 		nil, effectiveAudienceRegister(env, pack),
 		pack.ColdStart() || GroupReviewRequired(env, pack),
+		false,
 		candidate.text,
 	)
 }
@@ -65,7 +66,7 @@ func screenCandidate(
 	sourceText, lengthAnchor string,
 	extraSnippets []string,
 	register visiblewrite.AudienceRegister,
-	coldStart bool,
+	coldStart, isIMSurface bool,
 	rawCandidate string,
 ) HookScreen {
 	baseline := prep.BaselineBody()
@@ -95,13 +96,15 @@ func screenCandidate(
 	if len(extraSnippets) > 0 {
 		snippets = append(snippets, extraSnippets...)
 	}
-	val := visiblewrite.ValidateComposedOutput(
+	val := visiblewrite.ValidateComposedOutputWithOptions(
 		prep.SlotTable(),
 		sourceText,
 		candidateText,
 		register,
 		snippets,
 		env.Policy().Format(),
+		visiblewrite.WithAllowOmitNonSlotASCII(isIMSurface),
+		visiblewrite.WithAllowCalendarDateLocalization(isIMSurface),
 	)
 	if !val.Valid() {
 		diags := val.Diagnostics()

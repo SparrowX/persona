@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // AuthOrigin is where QR authorization starts; a confirmed authorization names the base URL for everything else.
@@ -73,12 +75,13 @@ func New(o Options) (*Client, error) {
 	}
 	h := o.HTTP
 	if h == nil {
-		h = &http.Client{}
+		// No client timeout: long polls use longPollTimeout through the request context.
+		// The explicit guard makes the outbound policy visible to the static ratchet.
+		h = &http.Client{CheckRedirect: ext.NoRedirectCheck}
 	}
 	// Never follow a redirect: the token must not leave Tencent's origin.
-	hc := *h
-	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Client{base: base, token: strings.TrimSpace(o.Token), agent: sanitizeAgent(o.Agent), http: &hc}, nil
+	// CloneNoRedirectClient copies the caller's client and leaves it untouched.
+	return &Client{base: base, token: strings.TrimSpace(o.Token), agent: sanitizeAgent(o.Agent), http: ext.CloneNoRedirectClient(h)}, nil
 }
 
 const (

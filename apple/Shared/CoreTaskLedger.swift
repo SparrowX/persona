@@ -205,7 +205,7 @@ nonisolated extension CoreTaskWait {
         }
         let blocked = (blockedBy ?? []).map(\.title).filter { !$0.isEmpty }
         return TodoWait(kind: mapped, waitingOn: blocked.first, reason: reason?.rawValue,
-                        wakeAt: wakeAt, until: until)
+                        wakeAt: wakeAt, until: until, since: since)
     }
 }
 

@@ -3,6 +3,7 @@ import { t } from "../i18n";
 import { colorOf, hue } from "./extension-ui-colors";
 import { isHttps } from "./extension-ui-read";
 import { TONES, toneOf } from "./extension-tone";
+import { characters, firstCharacter } from "./first-character";
 import type { UITone } from "./extension-ui-slots";
 import type { ChartPoint, ChartSeries, UIItem } from "./extension-ui";
 
@@ -42,9 +43,8 @@ export const imageURL = (url?: string): string | undefined => (url && isHttps(ur
 /** The one or two letters a picture falls back on: the extension's, else the first letter of the title. */
 export function initials(text?: string, title?: string): string {
   const t = (text ?? "").trim();
-  if (t) return Array.from(t).slice(0, 2).join("");
-  const first = Array.from((title ?? "").trim())[0];
-  return first ? first.toUpperCase() : "";
+  if (t) return characters(t).slice(0, 2).join("");
+  return firstCharacter(title ?? "").toUpperCase();
 }
 
 /** A table's cells, as many as it has columns (missing ones blank, extra ones dropped), at most 100 rows. */

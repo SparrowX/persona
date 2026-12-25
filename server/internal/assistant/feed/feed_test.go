@@ -228,3 +228,36 @@ func TestHiddenFromExtensionFailsClosed(t *testing.T) {
 		t.Fatalf("conversations shown %v, want [plain]", got)
 	}
 }
+
+// A missing-reply exhaustion notice is the conversation's own line whether the owner id is only in Ref (older hubs and
+// old web readers), only in the body, or in both. The filter must not read that Ref as a to-do id and hide the notice
+// when the id is not a known to-do (#34938).
+func TestExtensionFeedKeepsEmptyNudgeExhaustedNoticeWithAnyOwnerIDSource(t *testing.T) {
+	h := memoryHost(t)
+	at := time.Now()
+	markerBody, _ := json.Marshal(assistantwire.FeedNoticeBody{
+		Text:                "The Assistant did not give an answer. Try sending your message again.",
+		EmptyNudgeExhausted: true,
+	})
+	bodyWithOwner, _ := json.Marshal(assistantwire.FeedNoticeBody{
+		Text:                "The Assistant did not give an answer. Try sending your message again.",
+		EmptyNudgeExhausted: true,
+		OwnerItemID:         "u1#0",
+	})
+	items := []assistantwire.FeedItem{
+		{ID: "exhausted-ref-only", Conversation: "conv", At: at, Kind: feedNotice, Ref: "u1#0", Body: markerBody},
+		{ID: "exhausted-body-only", Conversation: "conv", At: at, Kind: feedNotice, Body: bodyWithOwner},
+		{ID: "exhausted-both", Conversation: "conv", At: at, Kind: feedNotice, Ref: "u1#0", Body: bodyWithOwner},
+	}
+	out, _, _ := ExtensionFeed(New(h), context.Background(), items, map[string]*testPlan{}, planTasks, h.said)
+	if want := []string{"exhausted-ref-only", "exhausted-body-only", "exhausted-both"}; !slices.Equal(ids(out), want) {
+		t.Fatalf("items %v, want %v (exhaustion notices are conversation notices, not to-do refs)", ids(out), want)
+	}
+	var hiddenIDs []string
+	for _, call := range h.hiddenCalls {
+		hiddenIDs = append(hiddenIDs, call...)
+	}
+	if slices.Contains(hiddenIDs, "u1#0") {
+		t.Fatalf("TodosHidden received owner item id %q: %v", "u1#0", hiddenIDs)
+	}
+}

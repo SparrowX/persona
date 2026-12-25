@@ -816,3 +816,22 @@ func TestComposerAfterManagerRollback(t *testing.T) {
 		t.Fatalf("could not recover the new leaves: %+v", source)
 	}
 }
+
+func TestComposerModelVariantAcceptedOnWebRejectedOnMobile(t *testing.T) {
+	client := composerFixture(t)
+	state := client.get(t, composerSlotsPath)
+	modelVariant := assistantwire.UIPlacementEntryVariantID("model")
+
+	webTarget := assistantwire.UIPlacementTarget{Scope: "web:regular", RegionID: actionsRegion, ID: modelID}
+	layout := client.patch(t, composerSlotsPath, state.Layout.Revision, http.StatusOK, assistantwire.UIPlacementOp{
+		Op: "set_entry_variant", Target: &webTarget, EntryVariant: &modelVariant,
+	})
+	if got := composerEntry(composerBucket(client.get(t, composerSlotsPath).Effective, "web:regular", actionsRegion), modelID); got.Variant != modelVariant {
+		t.Fatalf("web:regular model variant = %q, want %q", got.Variant, modelVariant)
+	}
+
+	mobileTarget := assistantwire.UIPlacementTarget{Scope: "ios:compact", RegionID: actionsRegion, ID: modelID}
+	client.patch(t, composerSlotsPath, layout.Revision, http.StatusBadRequest, assistantwire.UIPlacementOp{
+		Op: "set_entry_variant", Target: &mobileTarget, EntryVariant: &modelVariant,
+	})
+}

@@ -236,3 +236,122 @@ func TestConfiguredCodexModelDefaultPreservesUncertainCatalog(t *testing.T) {
 		t.Fatalf("unsupported effort or input mutation: %+v (input %+v)", got, catalog)
 	}
 }
+
+func TestParseClaudeDefaultSettingsJSONToleratesNullEnvAndWrongTypedFields(t *testing.T) {
+	t.Run("null env entry does not overwrite inherited env", func(t *testing.T) {
+		parsed, err := modelswitch.ParseClaudeDefaultSettingsJSON([]byte(`{
+			"model": "chosen",
+			"effortLevel": "low",
+			"env": {
+				"CLAUDE_CODE_EFFORT_LEVEL": null,
+				"ANTHROPIC_MODEL": null,
+				"NUM": 42,
+				"BOOL": true,
+				"EMPTY": "",
+				"VALID": "ok"
+			}
+		}`))
+		if err != nil {
+			t.Fatalf("ParseClaudeDefaultSettingsJSON: %v", err)
+		}
+		if _, exists := parsed.Env["CLAUDE_CODE_EFFORT_LEVEL"]; exists {
+			t.Fatalf("null env entry was stored: %#v", parsed.Env)
+		}
+		if _, exists := parsed.Env["ANTHROPIC_MODEL"]; exists {
+			t.Fatalf("null ANTHROPIC_MODEL was stored: %#v", parsed.Env)
+		}
+		if _, exists := parsed.Env["NUM"]; exists {
+			t.Fatalf("numeric env entry was stored: %#v", parsed.Env)
+		}
+		if _, exists := parsed.Env["BOOL"]; exists {
+			t.Fatalf("bool env entry was stored: %#v", parsed.Env)
+		}
+		if v, exists := parsed.Env["EMPTY"]; !exists || v != "" {
+			t.Fatalf("explicit empty string env entry lost: %#v", parsed.Env)
+		}
+		if parsed.Env["VALID"] != "ok" {
+			t.Fatalf("valid string env entry lost: %#v", parsed.Env)
+		}
+		inherited := map[string]string{
+			"CLAUDE_CODE_EFFORT_LEVEL": "high",
+			"ANTHROPIC_MODEL":          "chosen",
+		}
+		catalog := []proto.AgentModel{
+			{ID: "default", Default: true},
+			{ID: "chosen", Efforts: []string{"low", "high"}, DefaultEffort: "low"},
+		}
+		got, selected := modelswitch.ConfiguredClaudeModelDefault(parsed, inherited, nil, catalog)
+		if selected != 1 || !got[1].Default || got[1].DefaultEffort != "high" {
+			t.Fatalf("null env entry erased inherited effort: selected=%d got=%+v", selected, got)
+		}
+	})
+
+	t.Run("wrong-typed sibling fields do not discard valid fields", func(t *testing.T) {
+		catalog := []proto.AgentModel{
+			{ID: "default", Default: true},
+			{ID: "chosen", Efforts: []string{"low", "high"}, DefaultEffort: "low"},
+		}
+		for _, tc := range []struct {
+			name       string
+			raw        string
+			wantModel  string
+			wantEffort string
+		}{
+			{
+				name:       "boolean effortLevel keeps valid model and env",
+				raw:        `{"model":"chosen","effortLevel":false,"env":{"CLAUDE_CODE_EFFORT_LEVEL":"high"}}`,
+				wantModel:  "chosen",
+				wantEffort: "high",
+			},
+			{
+				name:       "non-object env keeps valid model and effortLevel",
+				raw:        `{"model":"chosen","effortLevel":"high","env":["bad"]}`,
+				wantModel:  "chosen",
+				wantEffort: "high",
+			},
+			{
+				name:       "null env keeps valid model and effortLevel",
+				raw:        `{"model":"chosen","effortLevel":"high","env":null}`,
+				wantModel:  "chosen",
+				wantEffort: "high",
+			},
+			{
+				name:       "non-string model falls back to valid env.ANTHROPIC_MODEL and effortLevel",
+				raw:        `{"model":123,"effortLevel":"high","env":{"ANTHROPIC_MODEL":"chosen"}}`,
+				wantModel:  "chosen",
+				wantEffort: "high",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				parsed, err := modelswitch.ParseClaudeDefaultSettingsJSON([]byte(tc.raw))
+				if err != nil {
+					t.Fatalf("ParseClaudeDefaultSettingsJSON(%s): %v", tc.raw, err)
+				}
+				got, selected := modelswitch.ConfiguredClaudeModelDefault(parsed, nil, nil, catalog)
+				if selected != 1 || !got[1].Default || got[1].ID != tc.wantModel || got[1].DefaultEffort != tc.wantEffort {
+					t.Fatalf("selected=%d got=%+v, want model=%s effort=%s", selected, got, tc.wantModel, tc.wantEffort)
+				}
+			})
+		}
+	})
+
+	t.Run("explicit null or non-object modelSettings is marked malformed", func(t *testing.T) {
+		for _, raw := range []string{
+			`{"model":"chosen","effortLevel":"high","modelSettings":null}`,
+			`{"model":"chosen","effortLevel":"high","modelSettings":"bad"}`,
+			`{"model":"chosen","effortLevel":"high","modelSettings":[]}`,
+		} {
+			parsed, err := modelswitch.ParseClaudeDefaultSettingsJSON([]byte(raw))
+			if err != nil {
+				t.Fatalf("ParseClaudeDefaultSettingsJSON(%s): %v", raw, err)
+			}
+			if !parsed.ModelSettingsMalformed {
+				t.Fatalf("raw=%s: expected ModelSettingsMalformed=true, got %+v", raw, parsed)
+			}
+		}
+		absent, err := modelswitch.ParseClaudeDefaultSettingsJSON([]byte(`{"model":"chosen","effortLevel":"high"}`))
+		if err != nil || absent.ModelSettingsMalformed || absent.ModelSettings != nil {
+			t.Fatalf("absent modelSettings: %+v (%v)", absent, err)
+		}
+	})
+}

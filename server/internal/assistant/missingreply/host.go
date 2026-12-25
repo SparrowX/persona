@@ -12,6 +12,7 @@ package missingreply
 
 import (
 	"context"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -55,8 +56,16 @@ type Component struct {
 // New is the recovery on h.
 func New(h Host) *Component { return &Component{host: h} }
 
+// emptyNudgeSettings resolves the effective budget from the persisted assistant profile.
+func (c *Component) emptyNudgeSettings(ctx context.Context) EmptyNudgeSettings {
+	return LoadEmptyNudgeSettings(ctx, c.host.Store())
+}
+
 // edges are the root-only capabilities the recovery needs beyond platform.Base and SessionLookup.
 type edges struct {
+	started        time.Time
+	publishNotice  func(context.Context, string, assistantwire.FeedItem)
+	processLive    func(ctx context.Context, machine, sid string) bool
 	AfterSettle    func(ctx context.Context, settled func(context.Context, string, string), machine, sid string)
 	AppendFeedOnce func(ctx context.Context, id, conversation, kind, ref string, body any) (bool, error)
 	HeldBy         func(ctx context.Context, machine, session string) *proto.Interaction
@@ -68,6 +77,17 @@ type edges struct {
 
 // Option sets one injected root edge.
 type Option func(*edges)
+
+func WithManagerStart(started time.Time) Option { return func(e *edges) { e.started = started } }
+
+// WithProcessLive tells whether the conversation's process is known to be running, at work or not.
+func WithProcessLive(live func(ctx context.Context, machine, sid string) bool) Option {
+	return func(e *edges) { e.processLive = live }
+}
+
+func WithNoticePublisher(publish func(context.Context, string, assistantwire.FeedItem)) Option {
+	return func(e *edges) { e.publishNotice = publish }
+}
 
 func WithAfterSettle(f func(ctx context.Context, settled func(context.Context, string, string), machine, sid string)) Option {
 	return func(e *edges) { e.AfterSettle = f }

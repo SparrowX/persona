@@ -20,12 +20,12 @@ import (
 // IsExternalOutboundAgentTool reports whether an Agent permission card targets an external
 // messaging, email, GitHub, phone, connector write, or protected Persona tool.
 func IsExternalOutboundAgentTool(ix proto.Interaction) bool {
-	if ix.OutwardWrite {
+	if ix.OutwardWrite || strings.EqualFold(ix.ToolName, proto.ScheduledScriptApprovalTool) {
 		return true
 	}
 	if inner, persona := compat.PersonaMCPTool(ix.ToolName); persona {
 		switch inner {
-		case proto.SecretRunTool, proto.SecretHandoffTool, proto.CommandInputTool,
+		case proto.SecretRunTool, proto.SecretHandoffTool, proto.CommandInputTool, proto.ScheduledScriptApprovalTool,
 			"secret_store", "personal_unlock", "auth_relay",
 			"confirm_outbound", "device_control", "ask_user", "urgent_call":
 			return true
@@ -218,7 +218,10 @@ func AuthorizeParkWatchExecution(
 
 // ExecuteRoutineCheck evaluates a schedule_routine run_if command card and records its audit entry when allowed.
 func ExecuteRoutineCheck(ctx context.Context, engine *Engine, st SettingStore, caller TrustDecision, ix proto.Interaction, riskFn func(string) string) (proto.Resolution, bool) {
-	if ix.ToolName != "schedule_routine" {
+	if ix.ToolName != "schedule_routine" || isPhysicalSecretOrForm(ix) {
+		return proto.Resolution{}, false
+	}
+	if hasScript, err := schedulePayloadHasScript(ix.ToolInput); err != nil || hasScript {
 		return proto.Resolution{}, false
 	}
 	var params struct {

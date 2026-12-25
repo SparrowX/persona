@@ -5,6 +5,8 @@
   "claude_missing_here": "このコンピューターにはまだ Claude Code がインストールされていません。",
   "launcher_missing": "{machine} でモデルの入口「{launcher}」が見つかりません。削除された可能性があります。",
   "launcher_missing_here": "このコンピューターでモデルの入口「{launcher}」が見つかりません。削除された可能性があります。",
+  "launcher_missing_program": "{machine} の「{launcher}」が実行するプログラム {program} がないか、実行できません。",
+  "launcher_missing_program_here": "このコンピューターの「{launcher}」が実行するプログラム {program} がないか、実行できません。",
   "model_not_offered": "モデルの入口「{launcher}」はモデル「{model}」を提供していません。",
   "model_not_offered_available": "モデルの入口「{launcher}」はモデル「{model}」を提供していません。利用可能なモデル：{models}。",
   "not_logged_in": "{machine} のこの会話の Claude Code プロファイルにログインしていません。{machine} でそのプロファイルにログインするか、API キーを使ってください。",
@@ -61,5 +63,12 @@
   "modes_process_unknown_machine": "Persona は {machine} でこのセッションの Claude Code プロセスを特定できなかったため、「フルアクセス」で安全に再起動できませんでした。{machine} のターミナルを確認するか、セッションを停止して再開してからもう一度お試しください。",
   "modes_bypass_unavailable_machine": "{machine} で実行中のこの Agent は「完全アクセス」に切り替えられません。現在の権限モードを確認するか、ターミナル画面で停止・再開するか、新しく Agent を起動してください。",
   "modes_no_composer_machine": "{machine} のターミナルに Claude Code の入力欄が見えません（ダイアログが開いているか、Agent が終了している可能性があります）。{machine} のターミナルを確認してからもう一度お試しください。",
-  "modes_tui_failed_machine": "{machine} のターミナルで権限モードを切り替えられませんでした。{machine} で現在のモードを確認してからもう一度お試しください。"
+  "modes_tui_failed_machine": "{machine} のターミナルで権限モードを切り替えられませんでした。{machine} で現在のモードを確認してからもう一度お試しください。",
+  "agy_auth_mode_oauth": "Google アカウントでのサインイン",
+  "agy_auth_mode_gemini_api_key": "Gemini API キー",
+  "agy_auth_mode_other": "別のサインイン方法",
+  "agy_sign_in_changed": "この会話は {machine} の Antigravity が{saved_sign_in}を使っていたときに作成されましたが、現在は{current_sign_in}に切り替わっているため、メッセージは送信されませんでした。この会話を現在のサインイン方法に切り替えるか、新しい会話で続けてください。",
+  "agy_sign_in_changed_here": "この会話はこのコンピューターの Antigravity が{saved_sign_in}を使っていたときに作成されましたが、現在は{current_sign_in}に切り替わっているため、メッセージは送信されませんでした。この会話を現在のサインイン方法に切り替えるか、新しい会話で続けてください。",
+  "agy_channel_required": "{machine} のこの Antigravity 会話を再開するには元のアカウントまたはチャネルが必要なため、メッセージは送信されませんでした。元のアカウントまたはチャネルを選ぶか、新しい会話で続けてください。",
+  "agy_channel_required_here": "この Antigravity 会話を再開するには元のアカウントまたはチャネルが必要なため、メッセージは送信されませんでした。元のアカウントまたはチャネルを選ぶか、新しい会話で続けてください。"
 }

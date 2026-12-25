@@ -21,6 +21,8 @@
   "fallback_badge": "已切回对讲模式",
   "fallback_reply_placeholder": "输入简短回复…",
   "fallback_send": "发送",
+  "fallback_send_failed": "回复未能发送：{error}",
+  "fallback_send_unconfirmed": "无法确认回复是否已送达，请先查看对话再决定是否重发。",
   "fallback_hangup": "挂断",
   "feedback_question": "这通电话值得打吗？",
   "feedback_worth_it": "值了",

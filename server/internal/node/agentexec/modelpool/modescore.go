@@ -8,8 +8,8 @@ import (
 	"github.com/nwverse/persona/server/internal/agentdesc"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/screen"
 )
 
 // This file owns the pure decision / parsing cores extracted from the node's modes.go: argv flag reads, mode and
@@ -24,61 +24,33 @@ const EffortAuto = "auto"
 // ArgsCanBypass reports whether the arguments name a flag that puts bypassPermissions in the shift+tab cycle:
 // --dangerously-skip-permissions, --allow-dangerously-skip-permissions or --permission-mode bypassPermissions,
 // before a "--" (what follows it is the prompt).
-func ArgsCanBypass(args []string) bool {
-	for i, a := range args {
-		switch {
-		case a == "--":
-			return false
-		case a == "--dangerously-skip-permissions", a == "--allow-dangerously-skip-permissions", a == "--permission-mode="+proto.ModeBypass:
-			return true
-		case a == "--permission-mode" && i+1 < len(args) && args[i+1] == proto.ModeBypass:
-			return true
-		}
+func ArgsCanBypass(args []string) bool { return claude.ArgsCanBypass(args) }
+
+// ProcessCanBypass reports whether pid's command line carries a bypass flag.
+func ProcessCanBypass(pid int, argvOf func(int) ([]string, error)) bool {
+	if pid <= 0 || argvOf == nil {
+		return false
 	}
-	return false
+	args, err := argvOf(pid)
+	return err == nil && ArgsCanBypass(args)
 }
 
-// ArgsPermissionMode returns the starting permission mode passed before "--" in a process's arguments, or "".
+// argsPermissionMode returns the starting permission mode passed before "--" in a process's arguments, or "".
 // Explicit --permission-mode takes precedence over --dangerously-skip-permissions; --allow-dangerously-skip-permissions
 // only enables bypass in the shift+tab cycle and does not imply starting in bypassPermissions.
-func ArgsPermissionMode(args []string) string {
-	mode := ""
-	skip := false
-	for i, a := range args {
-		switch {
-		case a == "--":
-			if mode != "" {
-				return mode
-			}
-			if skip {
-				return proto.ModeBypass
-			}
-			return ""
-		case a == "--dangerously-skip-permissions":
-			skip = true
-		case strings.HasPrefix(a, "--permission-mode="):
-			mode = strings.TrimPrefix(a, "--permission-mode=")
-		case a == "--permission-mode" && i+1 < len(args):
-			mode = args[i+1]
-		}
-	}
-	if mode != "" {
-		return mode
-	}
-	if skip {
-		return proto.ModeBypass
-	}
-	return ""
-}
+func argsPermissionMode(args []string) string { return claude.ArgsPermissionMode(args) }
 
-// ValidateModeEffort validates a mode / effort against the closed vocabularies the node passes (the node's
-// permissionModes and effortLevels vars, which include EffortAuto). It returns the same plain errors the node's
-// validModes produced before wrapping them in a coded refusal.
-func ValidateModeEffort(mode, effort string, permissionModes, effortLevels []string) error {
-	if mode != "" && !slices.Contains(permissionModes, mode) {
+// IsClaudeEffort reports whether effort is in the closed Claude effort vocabulary (including EffortAuto).
+func IsClaudeEffort(effort string) bool { return slices.Contains(assistantEffortLevels, effort) }
+
+// ValidateModeEffort validates a mode / effort against the closed Claude permission-mode and effort vocabularies
+// (including EffortAuto). It returns the same plain errors the node's validModes produced before wrapping them in a
+// coded refusal.
+func ValidateModeEffort(mode, effort string) error {
+	if mode != "" && !slices.Contains(proto.PermissionModes, mode) {
 		return fmt.Errorf("unknown permission mode %q", mode)
 	}
-	if effort != "" && !slices.Contains(effortLevels, effort) {
+	if effort != "" && !slices.Contains(assistantEffortLevels, effort) {
 		return fmt.Errorf("unknown effort level %q", effort)
 	}
 	return nil
@@ -144,72 +116,16 @@ func codexPolicyPair(mode string) (approval, sandbox string) {
 	}
 }
 
-// TuiFooterLines returns the lines under a real input box's bottom rule, or nil when no composer is visible. Two
-// rules alone are not enough: question and permission dialogs draw them too, and their hints are not permission modes.
-func TuiFooterLines(text string) []string {
-	if screen.ParseDialog(text) != nil {
-		return nil
-	}
-	lines := strings.Split(text, "\n")
-	var rules []int
-	for i, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "──") {
-			rules = append(rules, i)
-		}
-	}
-	for r := len(rules) - 1; r >= 1; r-- {
-		end := rules[r]
-		start := rules[r-1]
-		if start+1 >= end {
-			continue
-		}
-		prompt := strings.TrimSpace(lines[start+1])
-		if strings.HasPrefix(prompt, "❯") || strings.HasPrefix(prompt, "!") {
-			return lines[end+1:]
-		}
-	}
-	return nil
-}
-
 // TuiComposerVisible reports whether the input box's bottom rule is visible, even when a draft or dialog hides the
 // idle hint that would identify a specific mode.
-func TuiComposerVisible(screenText string) bool {
-	return TuiFooterLines(screenText) != nil
-}
+func TuiComposerVisible(screenText string) bool { return claude.TuiComposerVisible(screenText) }
 
-// TuiPromptingScreen reports a visible composer without a recognized bypass or plan mode. Other screens, including a
+// tuiPromptingScreen reports a visible composer without a recognized bypass or plan mode. Other screens, including a
 // status panel that exposes no current mode, do not override transcript evidence.
-func TuiPromptingScreen(text string) bool {
-	return TuiComposerVisible(text)
-}
+func tuiPromptingScreen(text string) bool { return claude.TuiPromptingScreen(text) }
 
 // TuiMode reads the permission mode off the TUI's footer: the lines under the input box's bottom rule.
-func TuiMode(screenText string) string {
-	footer := TuiFooterLines(screenText)
-	if len(footer) == 0 {
-		return ""
-	}
-	for _, l := range footer {
-		switch {
-		case strings.Contains(l, "accept edits on"):
-			return "acceptEdits"
-		case strings.Contains(l, "plan mode on"):
-			return "plan"
-		case strings.Contains(l, "auto mode on"):
-			return "auto"
-		case strings.Contains(l, "don't ask"):
-			return "dontAsk"
-		case strings.Contains(l, "bypass permissions on"):
-			return "bypassPermissions"
-		}
-	}
-	for _, l := range footer {
-		if strings.Contains(l, "manual mode on") || strings.Contains(l, "? for shortcuts") || strings.Contains(l, "← for agents") {
-			return "default"
-		}
-	}
-	return ""
-}
+func TuiMode(screenText string) string { return claude.TuiMode(screenText) }
 
 // TuiPromptEmpty reports whether nothing is typed in the TUI's input box (the hint text on a fresh session counts as
 // empty), so the /effort command is not appended to someone's draft.
@@ -263,13 +179,13 @@ func InputDraftRefusalKey(what string, plain bool) string {
 	return key
 }
 
-// EffortPickerLevels are the slots of the /effort picker, left to right.
-var EffortPickerLevels = proto.EffortLevels
+// effortPickerLevels are the slots of the /effort picker, left to right.
+var effortPickerLevels = proto.EffortLevels
 
 // EffortPickerKeys moves the /effort picker from wherever it opened to a level: all the way left, then right.
 // From the left end (low) one stop right per level; the slider has stops past max (ultracode), so 6 lefts reach low.
 func EffortPickerKeys(effort string) []string {
-	return pickerKeys(EffortPickerLevels, effort)
+	return pickerKeys(effortPickerLevels, effort)
 }
 
 // The actual slider may skip xhigh or stop at high. A narrow terminal can
@@ -280,14 +196,14 @@ func pickerLevels(text string) []string {
 	}
 	var levels []string
 	for _, word := range strings.Fields(text) {
-		if slices.Contains(EffortPickerLevels, word) && !slices.Contains(levels, word) {
+		if slices.Contains(effortPickerLevels, word) && !slices.Contains(levels, word) {
 			levels = append(levels, word)
 		}
 	}
-	if len(levels) >= 3 && slices.Equal(levels[:3], EffortPickerLevels[:3]) {
+	if len(levels) >= 3 && slices.Equal(levels[:3], effortPickerLevels[:3]) {
 		return levels
 	}
-	return EffortPickerLevels
+	return effortPickerLevels
 }
 
 func pickerKeys(levels []string, effort string) []string {
@@ -306,9 +222,9 @@ var (
 	effortSliderFooterRe = lazyre.New(`(?i)^←/→ (?:to )?adjust · (?:(s) (?:to )?use this session only · enter (?:to )?save|enter (?:to )?use this session only) · esc(?:ape)? (?:to )?cancel$`)
 )
 
-// EffortSliderConfirmKey returns the session-only key from the active slider footer introduced in 2.1.330.
+// effortSliderConfirmKey returns the session-only key from the active slider footer introduced in 2.1.330.
 // It returns an empty string when the heading or footer is missing. Joining fields handles narrow panes.
-func EffortSliderConfirmKey(screenText string) string {
+func effortSliderConfirmKey(screenText string) string {
 	start := strings.LastIndex(screenText, "←/→")
 	if start < 0 || !effortSliderTitleRe.MatchString(screenText[:start]) {
 		return ""
@@ -323,18 +239,40 @@ func EffortSliderConfirmKey(screenText string) string {
 	return "enter"
 }
 
-// EffortPicker says which /effort picker is on screen: "list" and "session-slider" confirm for this session with "s",
+// EffortPickerShown reports whether the bottom of a plain screen is Claude Code's /effort picker: its "Effort" heading
+// above the "←/→ to adjust … Esc to cancel" footer (whatever the confirm keys between, which change with the version
+// and the level), with only blank lines or rules under that footer. A footer in the scrollback with the input box
+// under it does not count, so a picker that already closed is never closed again.
+func EffortPickerShown(s string) bool {
+	i := strings.LastIndex(s, "←/→")
+	if i < 0 || !effortSliderTitleRe.MatchString(s[:i]) {
+		return false
+	}
+	tail := strings.ToLower(s[i:])
+	j := strings.LastIndex(tail, "cancel")
+	if j < 0 || !strings.Contains(tail[:j], "adjust") || !strings.Contains(tail[:j], "esc") {
+		return false
+	}
+	for _, l := range strings.Split(tail[j+len("cancel"):], "\n") {
+		if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "─") {
+			return false
+		}
+	}
+	return true
+}
+
+// effortPicker says which /effort picker is on screen: "list" and "session-slider" confirm for this session with "s",
 // "slider" with Enter; "" is none. Claude Code 2.1.330's slider footer says "s to use this session only" where Enter
 // would save the level as the default, and Enter itself says "use this session only" when that is all it does (no
 // "s" then). A narrow pane wraps the footer, so it is read with the lines joined.
-func EffortPicker(screenText string) string {
+func effortPicker(screenText string) string {
 	// Narrow panes can put the workspace name in a rule under the footer.
 	// Only skip that final rule, never a question or a new input box.
 	screenText = strings.TrimSpace(screenText)
 	if i := strings.LastIndexByte(screenText, '\n'); i >= 0 && strings.HasPrefix(strings.TrimSpace(screenText[i+1:]), "──") {
 		screenText = screenText[:i]
 	}
-	switch EffortSliderConfirmKey(screenText) {
+	switch effortSliderConfirmKey(screenText) {
 	case "s":
 		return "session-slider"
 	case "enter":
@@ -367,7 +305,7 @@ func EffortOutcome(screenText, effort string) error {
 		}
 		v := strings.TrimRight(fields[0], ".,;:")
 		if v != effort && strings.Contains(flat[i:], "overrides") {
-			if !slices.Contains(EffortPickerLevels, v) {
+			if !slices.Contains(effortPickerLevels, v) {
 				return i18n.ErrEnglish("assistant-models.err_effort_unsupported")
 			}
 			return fmt.Errorf("这台电脑设了 CLAUDE_CODE_EFFORT_LEVEL=%s（Claude 的 settings.json 的 env 或启动器里），它优先于会话里改的值，要改得先去掉它", v)

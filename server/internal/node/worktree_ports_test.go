@@ -3,103 +3,33 @@
 package node
 
 import (
-	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
-
 	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
+
+	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 )
 
-// portRepo is a repository with one commit on main, and git configured only for the test.
-func portRepo(t *testing.T) string {
-	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_AUTHOR_NAME", "Sample Dev")
-	t.Setenv("GIT_AUTHOR_EMAIL", "dev@example.com")
-	t.Setenv("GIT_COMMITTER_NAME", "Sample Dev")
-	t.Setenv("GIT_COMMITTER_EMAIL", "dev@example.com")
-	repo := filepath.Join(t.TempDir(), "proj")
-	if err := os.MkdirAll(repo, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	runPullGit(t, repo, "init", "--initial-branch=main")
-	if err := os.WriteFile(filepath.Join(repo, "app.txt"), []byte("one\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runPullGit(t, repo, "add", "app.txt")
-	runPullGit(t, repo, "commit", "-m", "first")
-	return repo
-}
-
-// addPortWorktree adds a worktree of repo on a new branch, in a folder beside the repository.
-func addPortWorktree(t *testing.T, repo, branch string) string {
-	t.Helper()
-	dir := filepath.Join(filepath.Dir(repo), strings.ReplaceAll(branch, "/", "-"))
-	runPullGit(t, repo, "worktree", "add", "-b", branch, "--", dir)
-	return dir
-}
-
-// A key's own block is the same every time, and every block lies in 20000-29999 on a block boundary.
-// Real worktrees: each linked worktree (and any folder inside it) gets its own block and the three variables; the
-// main checkout and a folder outside any repository get none.
-func TestWorktreePortEnvOnRealWorktrees(t *testing.T) {
+// A start tab's environment in a linked worktree carries its port block after the usual start variables, while
+// the main checkout's environment is unchanged and the typed start line keeps all three variables.
+func TestStartShellEnvIncludesWorktreePorts(t *testing.T) {
 	ctx := context.Background()
-	repo := portRepo(t)
-	one := addPortWorktree(t, repo, "task/todo_one")
-	two := addPortWorktree(t, repo, "task/todo_two")
-	if err := os.MkdirAll(filepath.Join(one, "web"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	w := worktreeNode(t)
+	one := filepath.Join(w.home, "task-todo_one")
+	runPullGit(t, w.repo, "worktree", "add", "-b", "task/todo_one", "--", one)
 
-	if env := localws.WorktreePortEnv(ctx, repo); env != nil {
-		t.Errorf("the main checkout: %v", env)
-	}
-	if env := localws.WorktreePortEnv(ctx, t.TempDir()); env != nil {
-		t.Errorf("outside a repository: %v", env)
-	}
-	if env := localws.WorktreePortEnv(ctx, "relative/path"); env != nil {
-		t.Errorf("a relative path: %v", env)
-	}
-	e1, e2 := envMap(localws.WorktreePortEnv(ctx, one)), envMap(localws.WorktreePortEnv(ctx, two))
-	p1, _ := strconv.Atoi(e1["PERSONA_PORT"])
-	p2, _ := strconv.Atoi(e2["PERSONA_PORT"])
-	if p1 < localws.WorktreePortFirst || p1 > localws.WorktreePortLast || p2 < localws.WorktreePortFirst || p2 > localws.WorktreePortLast {
-		t.Fatalf("ports %v %v", e1, e2)
-	}
-	if p1/localws.WorktreePortBlockSize == p2/localws.WorktreePortBlockSize {
-		t.Fatalf("two worktrees share a block: %v %v", e1, e2)
-	}
-	if e1["PORT"] != e1["PERSONA_PORT"] || e1["PERSONA_PORT_RANGE"] != localws.WorktreePortRange(p1) {
-		t.Fatalf("variables %v", e1)
-	}
-	if sub := envMap(localws.WorktreePortEnv(ctx, filepath.Join(one, "web"))); sub["PERSONA_PORT"] != e1["PERSONA_PORT"] {
-		t.Fatalf("a folder inside the worktree: %v, the worktree: %v", sub, e1)
-	}
-	// deterministic: asked again, the same; the expected block from the keys alone
-	if again := envMap(localws.WorktreePortEnv(ctx, one)); again["PERSONA_PORT"] != e1["PERSONA_PORT"] {
-		t.Fatalf("again %v, before %v", again, e1)
-	}
-	slots := localws.AssignWorktreePortSlots([]string{"task/todo_one", "task/todo_two"})
-	if p1 != localws.WorktreePortBase(slots["task/todo_one"]) {
-		t.Fatalf("port %d, want %d", p1, localws.WorktreePortBase(slots["task/todo_one"]))
-	}
-
-	// a start tab's environment there carries them after the usual start variables; the main checkout's is unchanged
 	nodeDir := t.TempDir()
 	start := startShellEnvAt(ctx, nodeDir, one)
 	base := startShellEnvFor(nodeDir)
 	if !slices.Equal(start[:len(base)], base) || !slices.Equal(start[len(base):], localws.WorktreePortEnv(ctx, one)) {
 		t.Fatalf("start env %v", start)
 	}
-	if got := startShellEnvAt(ctx, nodeDir, repo); !slices.Equal(got, base) {
+	if got := startShellEnvAt(ctx, nodeDir, w.repo); !slices.Equal(got, base) {
 		t.Fatalf("main checkout's start env %v", got)
 	}
 	// they reach the Agent: the typed start line unsets neither them nor anything of theirs
@@ -132,39 +62,37 @@ func TestWorktreeStatusReportsPorts(t *testing.T) {
 	}
 }
 
-// A start in a linked worktree opens its tab with the ports in the shell's environment (herdr's workspace.create env).
-// callerGit is the git on PATH when the test binary started, before any fixture narrowed PATH.
-var callerGit, callerGitErr = exec.LookPath("git")
-
-// keepCallerGit puts the caller's git (callerGit) first on PATH, alone in a folder of its own, for a test whose fixture
+// keepCallerGit puts the caller's git first on PATH, alone in a folder of its own, for a test whose fixture
 // narrowed PATH to <fake bin>:/usr/bin:/bin (fakeClaudeHomeFiles): the git there can be older than the caller's, as
 // a system 2.20 beside a newer one in ~/.local/bin. It skips the test when that git is older than major.minor.
-func keepCallerGit(t *testing.T, major, minor int) {
+func keepCallerGit(t *testing.T, gitBin string, gitErr error, major, minor int) {
 	t.Helper()
-	if callerGitErr != nil {
-		t.Skipf("no git on PATH: %v", callerGitErr)
+	if gitErr != nil {
+		t.Skipf("no git on PATH: %v", gitErr)
 	}
-	out, err := exec.Command(callerGit, "--version").Output()
+	out, err := exec.Command(gitBin, "--version").Output()
 	if err != nil {
-		t.Fatalf("%s --version: %v", callerGit, err)
+		t.Fatalf("%s --version: %v", gitBin, err)
 	}
 	var gotMajor, gotMinor int
 	if _, err := fmt.Sscanf(string(out), "git version %d.%d", &gotMajor, &gotMinor); err != nil {
-		t.Fatalf("%s --version said %q: %v", callerGit, out, err)
+		t.Fatalf("%s --version said %q: %v", gitBin, out, err)
 	}
 	if gotMajor < major || gotMajor == major && gotMinor < minor {
-		t.Skipf("%s is git %d.%d; this test needs git %d.%d or newer", callerGit, gotMajor, gotMinor, major, minor)
+		t.Skipf("%s is git %d.%d; this test needs git %d.%d or newer", gitBin, gotMajor, gotMinor, major, minor)
 	}
 	dir := t.TempDir()
-	if err := os.Symlink(callerGit, filepath.Join(dir, filepath.Base(callerGit))); err != nil {
-		t.Skipf("cannot put %s on the test's PATH: %v", callerGit, err)
+	if err := os.Symlink(gitBin, filepath.Join(dir, filepath.Base(gitBin))); err != nil {
+		t.Skipf("cannot put %s on the test's PATH: %v", gitBin, err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+// A start in a linked worktree opens its tab with the ports in the shell's environment (herdr's workspace.create env).
 func TestStartTabInWorktreeCarriesPorts(t *testing.T) {
+	gitBin, gitErr := exec.LookPath("git")
 	useSignedInClaudeProbe(t)
-	keepCallerGit(t, 2, 28) // `git init --initial-branch`
+	keepCallerGit(t, gitBin, gitErr, 2, 28) // `git init --initial-branch`
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, 200*time.Millisecond, 200*time.Millisecond) // the fake shell never runs claude

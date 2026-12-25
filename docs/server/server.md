@@ -258,6 +258,32 @@ Session-start refusals are logged every time.
 
 `journalctl -u jarvisd | grep "rpc call"` lists them; filter on `result=` and `method=`.
 
+## A turn that ended without a reply (#41315)
+
+The page says "No response returned" for a turn that ended with no words after its last tool call. When the turn had done
+work, the node (Claude Code) or the Antigravity companion writes one line about it, with counts and names only:
+
+`turn_end_without_text runtime=claude launcher=… asked_model=… reported_model=… stop=end_turn tools=4 last_step=tool_use runtime_text_chars=0 background=false elapsed_ms=64000`
+
+- `runtime_text_chars`: the length of the reply Claude Code itself reports for the turn. Above 0, Persona lost it. 0, the model
+  wrote none. Always 0 for Antigravity: the page shows Antigravity's own record, so a turn whose reply is in it leaves no line.
+- `asked_model`, `reported_model`: the model the conversation was set to, and the one that answered. `-`: not known.
+- `stop`: the model's stop reason. `none`: the last message was cut off before it gave one; `other`: one Persona does not know.
+- `background=true`: the turn left background work running, which wakes it for another turn (for Antigravity as far as its
+  record tells).
+
+In front of it is the short id of the conversation. `launcher` is the channel the conversation runs on: a managed channel's
+own name, or the launcher's when it runs on its own sign-in. Antigravity's line comes 15 seconds after the turn, once its
+record has had time to come.
+
+There is no line for a turn that was stopped or replaced by a message sent at once, that failed with an error the page shows
+or did nothing, for a compaction, or for a round that has nothing to say by design (a silent finish, a quiet scheduled run).
+Agents in a terminal pane have no such line, nor has Claude Code run interactively (`claude_interactive`). A Claude Code too
+old to give a `terminal_reason` leaves none for a turn that failed without a word: it cannot be told from a stopped one.
+
+The code that writes the line only watches. It must not touch the turn, its receipts or its queue
+(`integrations/antigravity/test/turn-end-readonly.test.js`).
+
 ## Connecting to herdr
 
 - Node directly uses herdr Unix socket (`$HERDR_SOCKET_PATH`, otherwise `$XDG_CONFIG_HOME/herdr/herdr.sock`, default `~/.config/herdr/herdr.sock`). Each call opens a connection, writes one `{"id","method","params"}` line, reads one response; 64 MB line cap, 10-second timeout. Herdr CLI is a thin client for the same API, with an extra ping per call; result shape identical. Socket failure or old herdr unknown method (`invalid_request` + `unknown variant`) falls back to CLI. Method names follow `herdr api schema --json`; pane run = `pane.send_input` + `keys:["Enter"]`; `pane.process_info` requires `pane_id`, since target would return focused pane.
@@ -824,6 +850,7 @@ Pairing: hub `~/.persona/bin/personad hub pair` calls running hub via loopback H
   - Duration = first working to final completion. Per-device `prefs.done` off / long / always; long receives turns at least `long_turn_seconds`; `prefs.input` off suppresses Needs you.
   - Hidden Agents and assistant turns already pushed by `notify_user` are skipped. Hub restart measures ongoing turns from first post-restart observation.
   - A session hosted in a Lark chat bridge that finished normally gets no push and no Lark card: the bridge answered in the topic it was asked in (#8592, `chatBridgeFinish` in `server/internal/assistant/fleet_push.go`). Hosted means origin `feishu` (`server/internal/sessionorigin/origin.go`, the Agents rows' "Lark group"), or a pane of the herdr session the bridge runs its agents in on its herdr backend, which the clients label a terminal (`sessionorigin.ChatBridge`, #8845); on Claude Code, Codex or TRAE CLI. An error, a cut-off, a stuck turn, a usage limit or a stop the host reports is pushed as ever; the Agents list still shows it finished and unread.
+- The server itself (`hub/health_selfheal.go`, `hubhealth/owner_alert.go`): the database does not answer, or a disk is running out, and when that is over. Limits and what it cannot tell: [config.md](../operations/config.md) ("Alerts about the server itself"). The hub sends it as its own P0 without reading the database; for the same reason quiet hours use the user's time zone as last read (`hub/usertz.go`).
 - Extension notifications (`POST /api/v1/notify`, `hub/notify_api.go`): extension picks active / `time-sensitive`, filtered by device input and hidden status. Decision / rate limits belong to extension; `docs/extensions/extensions.md` (“Sending notifications”).
 
 ### Push grading (push urgency filtering, `hub/push_grading.go`)

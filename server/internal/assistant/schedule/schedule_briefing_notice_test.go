@@ -139,8 +139,8 @@ func TestScheduleRoutineNoticeOwnerTurnGrantsWithoutCard(t *testing.T) {
 			c, h := newNoticeTurn(t, tc.words, true, tc.saved...)
 			tc.args["push"], tc.args["user_requested"] = "every", true
 			out, err := scheduleRoutine(t, c, tc.args)
-			if err != nil || !strings.Contains(out, "Saved ") || len(h.notice) != 0 || h.pause.cards != 0 {
-				t.Fatalf("out=%q err=%v, %d notice cards, %d consent cards", out, err, len(h.notice), h.pause.cards)
+			if err != nil || !strings.Contains(out, "Saved ") || len(h.notice) != 0 {
+				t.Fatalf("out=%q err=%v, %d notice cards", out, err, len(h.notice))
 			}
 			tasks, _ := scheduleState(c)
 			if len(tasks) != 1 || tasks[0].Prompt != tc.prompt || !tasks[0].EveryRunNotice ||
@@ -155,7 +155,7 @@ func TestScheduleRoutineNoticeOwnerTurnGrantsWithoutCard(t *testing.T) {
 }
 
 // Without that check (words the hub does not vouch for, or user_requested left out: a model's own idea) the notice
-// card is asked as before; a denial changes nothing, and an approval goes on to the consent card.
+// card is asked as before; a denial changes nothing, and an approval commits the routine directly.
 func TestScheduleRoutineNoticeCardWithoutOwnerTurn(t *testing.T) {
 	for _, tc := range []struct {
 		name                       string
@@ -163,19 +163,18 @@ func TestScheduleRoutineNoticeCardWithoutOwnerTurn(t *testing.T) {
 		userRequested              bool
 		saved                      []Task
 		args                       map[string]any
-		consent                    int
 		want                       string
 	}{
 		{"unvouched create denied", false, false, false, true, nil,
-			map[string]any{"title": "Briefing", "prompt": "Summarize my day", "time": "09:00"}, 0, "did not approve"},
+			map[string]any{"title": "Briefing", "prompt": "Summarize my day", "time": "09:00"}, "did not approve"},
 		{"unvouched edit denied", false, false, false, true, []Task{morningBriefing},
-			map[string]any{"id": morningBriefing.ID, "prompt": "Summarize my day and the weather"}, 0, "did not approve"},
+			map[string]any{"id": morningBriefing.ID, "prompt": "Summarize my day and the weather"}, "did not approve"},
 		{"model's own edit denied", true, false, false, false, []Task{morningBriefing},
-			map[string]any{"id": morningBriefing.ID, "prompt": "Summarize my day and the weather"}, 0, "did not approve"},
+			map[string]any{"id": morningBriefing.ID, "prompt": "Summarize my day and the weather"}, "did not approve"},
 		{"edit in a scheduled round denied", true, false, true, true, []Task{morningBriefing},
-			map[string]any{"id": morningBriefing.ID, "prompt": "Summarize my day and the weather"}, 0, "did not approve"},
+			map[string]any{"id": morningBriefing.ID, "prompt": "Summarize my day and the weather"}, "did not approve"},
 		{"unvouched create approved", false, true, false, true, nil,
-			map[string]any{"title": "Briefing", "prompt": "Summarize my day", "time": "09:00"}, 1, "needs approval"},
+			map[string]any{"title": "Briefing", "prompt": "Summarize my day", "time": "09:00"}, "Saved "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, h := newNoticeTurn(t, "Change the morning briefing: every morning at 9 send it", tc.vouched, tc.saved...)
@@ -185,15 +184,19 @@ func TestScheduleRoutineNoticeCardWithoutOwnerTurn(t *testing.T) {
 			}
 			tc.args["push"], tc.args["user_requested"] = "every", tc.userRequested
 			out, err := scheduleRoutine(t, c, tc.args)
-			if err != nil || !strings.Contains(out, tc.want) || len(h.notice) != 1 || h.pause.cards != tc.consent {
-				t.Fatalf("out=%q err=%v, %d notice cards, %d consent cards", out, err, len(h.notice), h.pause.cards)
+			if err != nil || !strings.Contains(out, tc.want) || len(h.notice) != 1 {
+				t.Fatalf("out=%q err=%v, %d notice cards", out, err, len(h.notice))
 			}
 			if card := h.notice[0]; card.ToolName != "schedule_routine" || card.Kind != proto.IxPermission ||
 				card.Summary != "Allow this routine to send its briefing even in low-distraction mode?" {
 				t.Fatalf("notice card %+v", card)
 			}
-			if tasks, _ := scheduleState(c); len(tasks) != len(tc.saved) || len(tasks) == 1 && !reflect.DeepEqual(tasks[0], tc.saved[0]) {
-				t.Fatalf("changed without the owner's approval: %+v", tasks)
+			if !tc.allow {
+				if tasks, _ := scheduleState(c); len(tasks) != len(tc.saved) || len(tasks) == 1 && !reflect.DeepEqual(tasks[0], tc.saved[0]) {
+					t.Fatalf("changed without the owner's approval: %+v", tasks)
+				}
+			} else if tasks, _ := scheduleState(c); len(tasks) != 1 || !tasks[0].ScheduledBriefingAllowed() {
+				t.Fatalf("approved briefing notice did not persist grant: %+v", tasks)
 			}
 		})
 	}

@@ -95,7 +95,7 @@ func TestCursorHistoryOffListsNothing(t *testing.T) {
 	if rows := n.cursorOfflineRows(map[string]bool{}); len(rows) != 0 {
 		t.Fatalf("off: no rows, got %+v", rows)
 	}
-	if n.cursorStored("session.items", cursor.ECursorIDPrefix+cursorTestCLI) {
+	if n.cursorStored("session.items", cursor.IDPrefix+cursorTestCLI) {
 		t.Fatal("off: the reader answers no call")
 	}
 	q, err := historywire.Parse(time.Now().Add(-90*24*time.Hour).Format(time.RFC3339Nano), "", "", 0, time.Now())
@@ -107,27 +107,17 @@ func TestCursorHistoryOffListsNothing(t *testing.T) {
 	}
 }
 
-// On, the CLI's conversations are listed read-only under the companion's ids: the metadata's title, its working
-// directory, the transcript's time. Editor-only transcripts, chats without a conversation and (in the live list)
-// conversations older than a week are not; history lists the old one too.
+// On, the CLI's conversations are listed through the node's offline rows and history source;
+// runtime-answered ids and owned-only queries are filtered out, and switching it off clears the list.
 func TestCursorHistoryListsCLIConversations(t *testing.T) {
 	n, home := testNode(t)
-	_, cli := cursorFixture(t, home)
+	cursorFixture(t, home)
 	n.setCursorHistory(true)
 
 	rows := rowsByID(n.cursorOfflineRows(map[string]bool{}))
-	id := cursor.ECursorIDPrefix + cursorTestCLI
-	if len(rows) != 1 {
+	id := cursor.IDPrefix + cursorTestCLI
+	if len(rows) != 1 || rows[id].SessionID != id {
 		t.Fatalf("one recent CLI conversation, got %+v", rows)
-	}
-	r, ok := rows[id]
-	if !ok {
-		t.Fatalf("row id is the companion's: %+v", rows)
-	}
-	st, _ := os.Stat(cli)
-	if r.Agent != cursorAgent || r.Title != "Project Review" || r.Cwd != "/src/app" || r.Status != proto.StatusIdle ||
-		!r.UpdatedAt.Equal(st.ModTime()) || r.Capabilities == nil || !r.Capabilities.Read || r.Capabilities.Send {
-		t.Fatalf("row: %+v caps %+v", r, r.Capabilities)
 	}
 	if n.cursorOfflineRows(map[string]bool{id: true}) != nil {
 		t.Fatal("a row the live list has already (a running companion's) is not listed again")
@@ -144,7 +134,7 @@ func TestCursorHistoryListsCLIConversations(t *testing.T) {
 			t.Fatalf("source %q", it.V.Source)
 		}
 	}
-	if strings.Join(ids, ",") != id+","+cursor.ECursorIDPrefix+cursorTestOld {
+	if strings.Join(ids, ",") != id+","+cursor.IDPrefix+cursorTestOld {
 		t.Fatalf("history lists every CLI conversation in the window, newest first: %v", ids)
 	}
 	if got := n.cursorHistory(q, false, map[string]bool{id: true}); len(got) != 1 {
@@ -154,83 +144,9 @@ func TestCursorHistoryListsCLIConversations(t *testing.T) {
 		t.Fatal("Persona started none of them: a node listing only Persona's own lists none")
 	}
 
-	// Without a title in the metadata, the first prompt is the title, without Cursor's envelope.
-	if err := os.WriteFile(filepath.Join(home, ".cursor", "chats", "0123abcd", cursorTestCLI, "meta.json"),
-		[]byte(`{"cwd":"/src/app","hasConversation":true}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	n.cursor.history.ResetScanTime()
-	if r := rowsByID(n.cursorOfflineRows(nil))[id]; r.Title != "CLI prompt" {
-		t.Fatalf("title from the first prompt: %q", r.Title)
-	}
-
 	n.setCursorHistory(false)
 	if rows := n.cursorOfflineRows(nil); len(rows) != 0 {
 		t.Fatal("turned off again: nothing listed")
-	}
-}
-
-// Items are the committed text records: the prompt without its envelope and with the envelope's time, a partial line
-// not shown until its newline, appended records continuing the same history, a rewrite replacing it.
-func TestCursorHistoryItems(t *testing.T) {
-	n, home := testNode(t)
-	_, cli := cursorFixture(t, home)
-	n.setCursorHistory(true)
-	id := cursor.ECursorIDPrefix + cursorTestCLI
-
-	first, err := n.cursorItems(id, json.RawMessage(`{"limit":10}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	items := first["items"].([]proto.Item)
-	if len(items) != 2 || items[0].Text != "CLI prompt" || items[0].Role != "user" || items[1].Text != "first answer" || items[1].Role != "assistant" {
-		t.Fatalf("items: %+v", items)
-	}
-	if want := time.Date(2026, 12, 2, 9, 47, 0, 0, time.UTC); !items[0].TS.Equal(want) {
-		t.Fatalf("the envelope's time: %v, want %v", items[0].TS, want)
-	}
-	if items[1].TS.IsZero() {
-		t.Fatal("a record without a time keeps the file's time")
-	}
-	history := first["history"].(string)
-	if first["to_seq"] != 2 || !strings.HasPrefix(history, "cursor-") {
-		t.Fatalf("page: %+v", first)
-	}
-
-	f, err := os.OpenFile(cli, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = f.WriteString(cursorLine("assistant", "partial"))
-	_ = f.Close()
-	if page, _ := n.cursorItems(id, json.RawMessage(`{"after_seq":2}`)); len(page["items"].([]proto.Item)) != 0 || page["to_seq"] != 2 {
-		t.Fatalf("a record without its newline is not shown: %+v", page)
-	}
-	f, _ = os.OpenFile(cli, os.O_APPEND|os.O_WRONLY, 0)
-	_, _ = f.WriteString("\n" + `{"type":"turn_ended","status":"success"}` + "\n")
-	_ = f.Close()
-	delta, _ := n.cursorItems(id, json.RawMessage(`{"after_seq":2}`))
-	if got := delta["items"].([]proto.Item); len(got) != 1 || got[0].Text != "partial" || got[0].Seq != 3 ||
-		delta["history"] != history || delta["from_seq"] != 2 || delta["to_seq"] != 3 {
-		t.Fatalf("appended: %+v", delta)
-	}
-	if rng, _ := n.cursorItems(id, json.RawMessage(`{"from_seq":2,"through_seq":4}`)); len(rng["items"].([]proto.Item)) != 2 || rng["more"] != false || rng["to_seq"] != 4 {
-		t.Fatalf("a seq range for chat navigation: %+v", rng)
-	}
-
-	if err := os.WriteFile(cli, []byte(cursorLine("user", "replacement")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	replaced, _ := n.cursorItems(id, json.RawMessage(`{}`))
-	if replaced["history"] == history || replaced["to_seq"] != 1 || replaced["items"].([]proto.Item)[0].Text != "replacement" {
-		t.Fatalf("a rewrite is a new history: %+v", replaced)
-	}
-
-	if err := os.Remove(cli); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := n.cursorItems(id, nil); rpcCode(err) != codeNotFound {
-		t.Fatalf("a deleted transcript: %v", err)
 	}
 }
 
@@ -240,7 +156,7 @@ func TestCursorHistoryNodeConfigure(t *testing.T) {
 	n, home := runtimeNode(t)
 	cursorFixture(t, n.home)
 	_ = home
-	id := cursor.ECursorIDPrefix + cursorTestCLI
+	id := cursor.IDPrefix + cursorTestCLI
 	if _, ok := listed(t, n)[id]; ok {
 		t.Fatal("off by default")
 	}
@@ -273,7 +189,7 @@ func TestCursorHistoryCalls(t *testing.T) {
 	n, hub := runtimeNode(t)
 	_, cli := cursorFixture(t, n.home)
 	n.setCursorHistory(true)
-	id := cursor.ECursorIDPrefix + cursorTestCLI
+	id := cursor.IDPrefix + cursorTestCLI
 
 	ans := historyCall(t, n, map[string]any{"since": time.Now().Add(-90 * 24 * time.Hour).UTC().Format(time.RFC3339Nano), "source": "cursor"})
 	if len(ans.Rows) != 2 || ans.Rows[0].Session.SessionID != id || ans.Rows[0].Session.Agent != "cursor" {
@@ -291,7 +207,7 @@ func TestCursorHistoryCalls(t *testing.T) {
 		t.Fatalf("a send is refused: %v", err)
 	}
 
-	t.Cleanup(setCursorWatchEveryForTest(20 * time.Millisecond))
+	t.Cleanup(cursor.SetWatchEveryForTest(20 * time.Millisecond))
 	// Over the hub connection: the watch lasts as long as it does (rpc.ConnContext), not as long as the request.
 	if err := hub.nodePeer.Call(t.Context(), "session.watch", map[string]any{"session_id": id}, nil); err != nil {
 		t.Fatal(err)
@@ -326,7 +242,7 @@ func TestCursorHistoryDefersToTheCompanion(t *testing.T) {
 	n, _ := runtimeNode(t)
 	cursorFixture(t, n.home)
 	n.setCursorHistory(true)
-	id := cursor.ECursorIDPrefix + cursorTestCLI
+	id := cursor.IDPrefix + cursorTestCLI
 	at := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
 	row := map[string]any{"session_id": id, "agent": "cursor", "cwd": "/src/app", "title": "from the companion", "status": "unknown", "updated_at": at}
 	hello := map[string]any{"runtime": "cursor-cli", "name": "Cursor CLI", "agent": "cursor", "version": "test",

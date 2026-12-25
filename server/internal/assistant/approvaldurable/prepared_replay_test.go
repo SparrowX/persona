@@ -20,15 +20,25 @@ type endByIDPort struct {
 	recordEndCalls atomic.Int32
 }
 
-func (p *endByIDPort) FleetLock()   { p.mu.Lock() }
-func (p *endByIDPort) FleetUnlock() { p.mu.Unlock() }
-func (p *endByIDPort) CardByID(id string) ClarifyCard {
-	if p.card == nil || (*p.card.IxPtr()).ID != id {
+type endByIDFleetTx struct {
+	FleetTx
+	card ClarifyCard
+}
+
+func (tx endByIDFleetTx) CardByID(id string) ClarifyCard {
+	if tx.card == nil || (*tx.card.IxPtr()).ID != id {
 		return nil
 	}
-	return p.card
+	return tx.card
 }
-func (p *endByIDPort) CardCurrent(card ClarifyCard) bool { return card == p.card }
+
+func (tx endByIDFleetTx) CardCurrent(card ClarifyCard) bool { return card == tx.card }
+
+func (p *endByIDPort) WithFleet(fn func(FleetTx)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fn(endByIDFleetTx{card: p.card})
+}
 func (p *endByIDPort) RecordEndBy(string, string, string, *proto.Resolution) {
 	p.recordEndCalls.Add(1)
 }

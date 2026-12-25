@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -61,5 +62,21 @@ func TestPreStartContextError(t *testing.T) {
 	}
 	if _, hasStage := data["stage"]; hasStage {
 		t.Fatalf("canceled data unexpectedly carries stage: %v", data)
+	}
+}
+
+// A preparation met before the manager's list arrived reads as its cause, delivered nothing and may go again.
+func TestPreparationFailedNotReadyIsRetryable(t *testing.T) {
+	cause := errors.New("no such launcher")
+	err := PreparationFailed(fmt.Errorf("probe: %w", NotReady(cause)))
+	var refused *rpc.Error
+	if !errors.As(err, &refused) || refused.Code != "" || err.Error() != "probe: no such launcher" || !errors.Is(err, cause) {
+		t.Fatalf("refusal = %#v", err)
+	}
+	if got := string(refused.Data); got != `{"delivered":"none","retryable":true,"stage":"launchers_pending"}` {
+		t.Fatalf("data = %s", got)
+	}
+	if err := PreparationFailed(cause); err != cause {
+		t.Fatalf("a lasting failure changed: %v", err)
 	}
 }

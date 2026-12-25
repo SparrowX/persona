@@ -77,7 +77,7 @@ func oneChangedHop(tb testing.TB, h *Hub) (send func(n int)) {
 	for i := range rows {
 		at := time.Unix(1700000000+int64(i), 0)
 		s := proto.Session{MachineID: "box", SessionID: fmt.Sprintf("s%03d", i), Title: "Run the tests", Cwd: "/Users/me/projects/app",
-			Status: proto.StatusIdle, State: proto.StateIdle, Agent: "claude", Model: "claude-test", SpaceKind: "herdr", SpaceID: "w1",
+			Status: proto.StatusIdle, State: proto.StateIdle, Agent: "claude", Model: "claude-test", SpaceKind: "herdr", SpaceID: "w1", SpaceName: "app",
 			UpdatedAt: at, ActivityAt: &at, StartedByPersona: i%2 == 0}
 		for v := range rows[i] {
 			s.LastText = fmt.Sprintf("%600d", v)

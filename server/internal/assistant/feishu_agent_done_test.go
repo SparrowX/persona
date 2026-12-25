@@ -3,6 +3,9 @@
 package assistant
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -23,9 +26,7 @@ func waitAgentDonePosts(ft *fleetTest, n int) []map[string]any {
 	}
 }
 
-// A background agent's completed, failed and cut-off turn each gets exactly one Feishu card with the same decision as
-// the phone's push: green for done, orange with ⚠️ for a turn error or a model-service cut-off, the result text, the
-// machine in the note, the open button, and a reply routes back to that agent (#4674).
+// A background agent's completed, failed and cut-off turn each gets exactly one Feishu card with the same decision as the phone's push: green for done, orange with ⚠️ for a turn error or a model-service cut-off, the result text, the machine in the note, the open button, and a reply routes back to that agent (#4674).
 func TestFeishuAgentDoneCard(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	for _, tc := range []struct {
@@ -95,8 +96,65 @@ func TestFeishuAgentDoneCard(t *testing.T) {
 	}
 }
 
-// Nothing is posted when the pushes switch is off, the session is muted, or another Feishu path owns the turn (the
-// main conversation, a scheduled task's own conversation, health), or the turn was asked and answered in Feishu.
+// Core attaches the shared story only after the existing AgentDone routing/privacy gates. The blocker remains the Agent's reported body and gains the canonical single-task scene link.
+func TestFeishuAgentDoneBlockedTaskStory(t *testing.T) {
+	needsLarkLayer(t)
+	ft := newFleetTest(t)
+	answerAgentDoneBotFeatures(ft, FeishuFeatures{Main: true, Cards: true, Sync: true, Pushes: true})
+	ctx := context.Background()
+	todo, err := ft.s.createTodo(ctx, "Fix sign-in", "notes", "conv1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ft.s.linkTodoAgent(ctx, todo.ID, "mac", "s1", "Fix sign-in", "/code/app", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	ft.s.todos.mu.Lock()
+	current := ft.s.todos.todos[todo.ID]
+	current.Brief = &TaskBrief{briefRecord: briefRecord{Goal: "Restore owner sign-in", Reason: "The release is waiting"}}
+	current.StateRevision = 12
+	ft.s.todos.mu.Unlock()
+	sess := agentSession()
+	sess.Work = &proto.WorkState{Phase: proto.WorkBlocked, Line: "Need the owner to approve access"}
+	head, text := doneAlertIn(i18n.En, sess, false)
+	notice := pureCoreJSON[struct {
+		Goal           string `json:"goal"`
+		WhyNow         string `json:"why_now"`
+		SourceRevision string `json:"source_revision"`
+	}](t, mustJSON(taskWorkspaceOf(ft.s).TaskStoryNotice(ctx, journeyTodo{t: todoNow(ft.s, todo.ID)})))
+	webResponse := serve(ft.s, http.MethodGet, "/api/v1/todos/"+todo.ID+"/journey", "")
+	if webResponse.Code != http.StatusOK {
+		t.Fatalf("read Web blocker story: %d %s", webResponse.Code, webResponse.Body.String())
+	}
+	var projected assistantwire.TodoJourney
+	if err := json.Unmarshal(webResponse.Body.Bytes(), &projected); err != nil {
+		t.Fatal(err)
+	}
+	if projected.Story == nil || notice.SourceRevision == "" || notice.SourceRevision != projected.Story.SourceRevision ||
+		notice.Goal != projected.Story.Goal.Text || notice.WhyNow != projected.Story.Origin.Reason {
+		t.Fatalf("blocker Web/Feishu story diverged: Web=%+v Feishu=%+v", projected.Story, notice)
+	}
+	ft.s.feishuAgentDone("mac", sess, head, text, "Mac", false)
+	posts := waitAgentDonePosts(ft, 1)
+	if len(posts) != 1 {
+		t.Fatalf("blocked task posted %d cards, want 1", len(posts))
+	}
+	card, _ := posts[0]["card"].(string)
+	for _, want := range []string{"Restore owner sign-in", "The release is waiting", "Need the owner to approve access", `"default_url":"https://hub.example/todos/` + todo.ID + `"`} {
+		if !strings.Contains(card, want) {
+			t.Errorf("blocked production card lacks %q: %s", want, card)
+		}
+	}
+	if strings.Contains(strings.ToLower(card), "verified") {
+		t.Errorf("reported blocker became verified: %s", card)
+	}
+	fallback, _ := posts[0]["fallback"].(string)
+	if !strings.Contains(fallback, "Restore owner sign-in") || !strings.Contains(fallback, "The release is waiting") {
+		t.Errorf("blocked card fallback lost story: %q", fallback)
+	}
+}
+
+// Nothing is posted when the pushes switch is off, the session is muted, or another Feishu path owns the turn (the main conversation, a scheduled task's own conversation, health), or the turn was asked and answered in Feishu.
 func TestFeishuAgentDoneGated(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	for _, tc := range []struct {
@@ -140,8 +198,7 @@ func TestFeishuAgentDoneGated(t *testing.T) {
 	}
 }
 
-// A finished agent's result goes out as one card: a long one shows its beginning with the rest folded and the one
-// button, primary, opening its conversation; one longer than the card's budget is marked as cut short.
+// A finished agent's result goes out as one card: a long one shows its beginning with the rest folded and the one button, primary, opening its conversation; one longer than the card's budget is marked as cut short.
 func TestFeishuAgentDoneLooks(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	for _, tc := range []struct {
@@ -170,8 +227,7 @@ func TestFeishuAgentDoneLooks(t *testing.T) {
 	}
 }
 
-// When the card's JSON size exceeds answerCardMaxBytes and gets halved, the note and fallback
-// must mark it as cut short even if the original text was <= agentDoneClip (#4944).
+// When the card's JSON size exceeds answerCardMaxBytes and gets halved, the note and fallback must mark it as cut short even if the original text was <= agentDoneClip (#4944).
 func TestFeishuAgentDoneHalvedCardMarksClipped(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	ft := newFleetTest(t)
@@ -197,10 +253,7 @@ func TestFeishuAgentDoneHalvedCardMarksClipped(t *testing.T) {
 	}
 }
 
-// With pushes on and agent_done off (the default), ordinary background-agent completions stay off
-// the Feishu bot DM (even if the title starts with an alert emoji), while failures (TurnError,
-// FailureReason, TurnErrorKind-only, cut-off), blocked runs (with or without Line), and needs-reply
-// turns still deliver.
+// With pushes on and agent_done off (the default), ordinary background-agent completions stay off the Feishu bot DM (even if the title starts with an alert emoji), while failures (TurnError, FailureReason, TurnErrorKind-only, cut-off), blocked runs (with or without Line), and needs-reply turns still deliver.
 func TestFeishuAgentDoneLayeringDefaultOff(t *testing.T) {
 	needsLarkLayer(t)
 	runAgentDoneBubble(t, "ordinary completion stays off Feishu DM by default", func(t *testing.T, ft *fleetTest) {

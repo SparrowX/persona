@@ -1027,7 +1027,7 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 	sitePath := strings.TrimPrefix(pOut.Artifact.URL, "https://pages.example.com")
 
 	// Set up a member hub forwarding to center.servePeerHTTP.
-	member := &Hub{
+	member := withLive(&Hub{
 		cfg: &Config{
 			dir:       t.TempDir(),
 			PublicURL: "https://app.example.com",
@@ -1035,7 +1035,7 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 		},
 		logger: log.New(io.Discard, "", 0),
 		store:  newMeshStore(),
-	}
+	})
 	member.public.id = "member-hub"
 	member.mesh.running = true
 	member.mesh.group = meshGroup{Center: "center-hub", Term: 1}

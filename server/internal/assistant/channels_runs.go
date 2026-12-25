@@ -41,6 +41,7 @@ type chanLive struct {
 	from, upTo                                   int // run's own message seq once found (0: not yet); upTo last noted
 	notes                                        turnread.Progress
 	dirty, finished                              bool
+	turnWait, shared                             bool // waits for another run's ask; its turn took in another destination's message
 	notFound, queued, notified, inFlightNoted    bool // located/missing-receipt/contradiction flags
 	updated, checked, failing, unsettled, looked time.Time
 }
@@ -113,6 +114,12 @@ func (c *channelsBook) detachFoldedChannelRuns(folded []*channel.Run) map[string
 		}
 	}
 	return gone
+}
+
+// nextTurn forgets the turn followed so far: the run waits for another one. Under c.mu.
+func (p *chanLive) nextTurn() {
+	p.steps, p.items, p.live, p.notes = nil, nil, "", turnread.Progress{}
+	p.from, p.upTo, p.queued, p.shared, p.dirty = 0, 0, false, false, false
 }
 func (p *chanLive) stop() bool {
 	p.mu.Lock()

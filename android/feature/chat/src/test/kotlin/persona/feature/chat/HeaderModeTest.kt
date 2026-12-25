@@ -301,13 +301,19 @@ class HeaderModeTest {
             assertFalse("expected bypassRestarts=false for $other", SessionModes.bypassRestarts(other))
         }
 
-        // Optimistic reconciliation for applied == "resume" updates permissionMode/model/requestedModel/effort and clears bypassPending.
-        val withPending = stopped.copy(bypassPending = true, model = "claude-sonnet-4-5", effort = "medium")
+        // Optimistic reconciliation for applied == "resume" updates permissionMode/model/requestedModel/effort and clears bypassPending/pendingPermissionMode.
+        val withPending = stopped.copy(
+            bypassPending = true,
+            pendingPermissionMode = "default",
+            model = "claude-sonnet-4-5",
+            effort = "medium",
+        )
         val reconciled = SessionModes.reconcileResume(
             withPending,
             persona.core.contracts.api.ChatAction.Modes(permissionMode = SessionModes.BYPASS, model = "claude-opus-4-6", effort = "high"),
         )
         assertEquals(SessionModes.BYPASS, reconciled.permissionMode)
+        assertNull(reconciled.pendingPermissionMode)
         assertEquals("claude-opus-4-6", reconciled.model)
         assertEquals("claude-opus-4-6", reconciled.requestedModel)
         assertEquals("high", reconciled.effort)
@@ -320,14 +326,17 @@ class HeaderModeTest {
         assertEquals("", defaultModel.requestedModel)
         assertEquals("", defaultModel.model)
 
-        // ReconciledModes merges sequential steps and yields when the authoritative row changes.
+        // Model/effort-only picks preserve pendingPermissionMode, and ReconciledModes yields when pendingPermissionMode changes.
         val step1 = ReconciledModes(withPending.key, withPending, persona.core.contracts.api.ChatAction.Modes(model = "sonnet"))
         val step2 = step1.merge(persona.core.contracts.api.ChatAction.Modes(effort = "low"))
         val overlaid = step2.over(withPending)
         assertEquals("sonnet", overlaid.requestedModel)
         assertEquals("low", overlaid.effort)
+        assertEquals("default", overlaid.pendingPermissionMode)
         assertFalse(overlaid.bypassPending)
         val authoritative = withPending.copy(rev = 99L, permissionMode = "plan", bypassPending = false)
         assertEquals(authoritative, step2.over(authoritative))
+        val pendingChanged = withPending.copy(pendingPermissionMode = "plan")
+        assertEquals(pendingChanged, step2.over(pendingChanged))
     }
 }

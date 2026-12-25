@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -16,23 +17,23 @@ var acceptanceEvidenceHasGap = acceptlanding.EvidenceHasGap
 
 type acceptanceGapDisposition = acceptgap.Disposition
 
-func coveredByGapDisposition(d acceptanceGapDisposition, t Todo) acceptanceGapDisposition {
-	var criteria []string
-	if t.Supervision != nil {
-		criteria = t.Supervision.DoneWhen
+// doneWhenOf is t's acceptance criteria (none without supervision).
+func doneWhenOf(t Todo) []string {
+	if t.Supervision == nil {
+		return nil
 	}
-	return d.WithCoveredBy(t.ID, t.Title, t.Notes, criteria...)
+	return t.Supervision.DoneWhen
+}
+
+func coveredByGapDisposition(d acceptanceGapDisposition, t Todo) acceptanceGapDisposition {
+	return d.WithCoveredBy(t.ID, t.Title, t.Notes, doneWhenOf(t)...)
 }
 
 func (s *Service) acceptanceGapDisposition(doneWhen []string, scope, followUpID string) acceptanceGapDisposition {
 	d := acceptgap.NewDisposition(doneWhen, scope, followUpID)
 	if followUpID != "" {
 		followUp, _ := s.todoNow(followUpID)
-		var criteria []string
-		if followUp.Supervision != nil {
-			criteria = followUp.Supervision.DoneWhen
-		}
-		d = d.WithFollowUp(followUp.Title, followUp.Notes, criteria...)
+		d = d.WithFollowUp(followUp.Title, followUp.Notes, doneWhenOf(followUp)...)
 	}
 	return d
 }
@@ -48,27 +49,31 @@ func (s *Service) acceptedGapError(ctx context.Context, t Todo, checks []assista
 			s.logf("task %s: advisory acceptance evidence wording on met check %d: %s", t.ID, i+1, clip(oneLine(check.Evidence), 120))
 		}
 	}
-	gaps, err := s.acceptanceCloseoutGaps(ctx, t)
+	gaps, unread, err := s.acceptanceCloseoutGaps(ctx, t)
 	if err != nil {
 		return acceptedGapCheck{}, err
 	}
-	return acceptgap.NewAcceptedGapCheck(gaps), acceptgap.AcceptedGapError(checks, gaps, note, reason, disposition, acceptlanding.DeclinesGap)
+	return acceptgap.NewAcceptedGapCheck(gaps, unread...), acceptgap.AcceptedGapError(checks, gaps, note, reason, disposition, acceptlanding.DeclinesGap)
 }
 
-// acceptanceCloseoutGaps reads active worker agents' attributed latest-turn Closeout Missing
-// and Waiting lines. A clipped final report is re-fetched in full; when that read fails the
-// acceptance is refused retryably instead of treating an unread report as gap-free.
-func (s *Service) acceptanceCloseoutGaps(ctx context.Context, t Todo) ([]acceptgap.Gap, error) {
-	var gaps []acceptgap.Gap
+// acceptanceCloseoutGaps reads active worker agents' attributed latest-turn Closeout Missing and Waiting lines. A clipped
+// final report is re-fetched in full; when that fails the acceptance is refused retryably. A worker whose latest turn
+// cannot be read is returned in unread (AcceptedGapCheck.UnreadError refuses for it unless its session is gone or keeps no transcript).
+func (s *Service) acceptanceCloseoutGaps(ctx context.Context, t Todo) ([]acceptgap.Gap, []acceptgap.UnreadReport, error) {
+	gaps, unread := []acceptgap.Gap(nil), []acceptgap.UnreadReport(nil)
 	for _, agent := range t.Agents {
 		if agent.ReleasedAt != nil || agent.DismissedAt != nil || agent.Source == sourceReview || agent.SessionID == "" {
 			continue
 		}
 		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		items, _, clipped, attributed, readFailed := s.attributedTaskTurn(readCtx, t, agent)
+		items, _, clipped, attributed, readErr := s.attributedTaskTurn(readCtx, t, agent)
 		cancel()
-		if readFailed {
-			return nil, acceptgap.UnverifiableCloseoutError(t.ID)
+		if readErr != nil { // what the read, the computer and its session list say (acceptgap.ClassifyUnread)
+			row, listed := s.session(ctx, agent.MachineID, agent.SessionID)
+			missing := func() bool { return s.probeUnlistedSession(ctx, agent.MachineID, agent.SessionID, false).absent }
+			kind := acceptgap.ClassifyUnread(s.machineFresh(agent.MachineID), listed, errCode(readErr), row.Capabilities != nil && !row.Capabilities.Read, missing)
+			unread = append(unread, acceptgap.NewUnreadReport(cmp.Or(agent.Title, row.Title, agent.Agent), s.machineName(agent.MachineID), kind))
+			continue
 		}
 		if !attributed {
 			continue
@@ -77,21 +82,15 @@ func (s *Service) acceptanceCloseoutGaps(ctx context.Context, t Todo) ([]acceptg
 		if clipped {
 			whole, ok := s.taskFiles().AnswerWhole(ctx, agent.MachineID, agent.SessionID, items, answer)
 			if !ok {
-				return nil, acceptgap.UnverifiableCloseoutError(t.ID)
+				return nil, nil, acceptgap.UnverifiableCloseoutError(t.ID)
 			}
 			answer = whole
 		}
-		report := closeout.DeliveryBlock(acceptlanding.ReportLabels.Replace(answer))
-		if report == "" {
-			continue
+		if missing, waiting, ok := closeout.Gaps(closeout.DeliveryBlock(acceptlanding.ReportLabels.Replace(answer))); ok {
+			gaps = append(gaps, acceptgap.CloseoutGapLines(missing, waiting)...)
 		}
-		missing, waiting, ok := closeout.Gaps(report)
-		if !ok {
-			continue
-		}
-		gaps = append(gaps, acceptgap.CloseoutGapLines(missing, waiting)...)
 	}
-	return gaps, nil
+	return gaps, unread, nil
 }
 
 // Deferred or explicitly declined checks remain unmet in the persisted review. Only

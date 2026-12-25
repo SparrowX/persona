@@ -84,7 +84,7 @@ func TestClaudeBackgroundSessionListedLive(t *testing.T) {
 
 	m := byID(listSessions(t, n))
 	b := m[sidB]
-	if b.Status != proto.StatusWorking || b.SourceKind != sourceClaudeBg || b.PaneID != "" || b.Title != "deploy ⑂ try it" ||
+	if b.Status != proto.StatusWorking || b.SourceKind != proto.SourceClaudeBg || b.PaneID != "" || b.Title != "deploy ⑂ try it" ||
 		b.Agent != "claude" || b.Cwd != cwd || b.ReadOnlyReason == "" || b.LastText != "on it" {
 		t.Errorf("fork = %+v", b)
 	}
@@ -177,7 +177,7 @@ func TestParkedPaneShowingItsJob(t *testing.T) {
 	}
 
 	m := shown("lark lookup")
-	if b := m[sidB]; b.PaneID != "w1:p4" || b.TabID != "w1:t4" || b.SourceKind == sourceClaudeBg || b.ReadOnlyReason != "" {
+	if b := m[sidB]; b.PaneID != "w1:p4" || b.TabID != "w1:t4" || b.SourceKind == proto.SourceClaudeBg || b.ReadOnlyReason != "" {
 		t.Errorf("job shown in the pane = %+v", b)
 	}
 	if a := m[sidA]; a.PaneID != "" || a.Status != proto.StatusOffline {
@@ -185,7 +185,7 @@ func TestParkedPaneShowingItsJob(t *testing.T) {
 	}
 
 	m = shown("agents")
-	if b := m[sidB]; b.PaneID != "" || b.SourceKind != sourceClaudeBg {
+	if b := m[sidB]; b.PaneID != "" || b.SourceKind != proto.SourceClaudeBg {
 		t.Errorf("job, pane on the agents list = %+v", b)
 	}
 	if a := m[sidA]; a.PaneID != "w1:p4" || a.TabID != "w1:t4" || a.Status != proto.StatusIdle || a.ReadOnlyReason == "" {

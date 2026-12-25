@@ -10,6 +10,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import persona.android.PersonaApp
 import persona.core.contracts.*
 import persona.core.contracts.api.*
+import persona.core.data.AgentBotsRepository
 import persona.core.data.ChatDataRepositories
 import persona.core.data.CountsViewRepository
 import persona.core.data.ScopedHubData
@@ -40,6 +41,8 @@ class GroupStack internal constructor(
     val sidebarNavigation: SidebarNavigationRepository? = null,
     /** Hub-relayed canonical counts views (`counts_view`), cached per hub group. */
     val countsViews: CountsViewRepository? = null,
+    /** This hub's bots for the Agents list, cached with the pairing. */
+    val agentBots: AgentBots? = null,
 ) {
     val id: String get() = group.id
     internal val names = GroupNames(group.namespace)
@@ -160,7 +163,8 @@ class GroupStacks @Inject constructor(
             scope = data.coroutineScope,
             snapshots = repositories.snapshots,
         )
-        return GroupStack(group, data, connection, repositories, plain.inGroup(names), plain, sidebarNavigation, countsViews)
+        val agentBots = AgentBotsRepository(HttpAgentBots(connection) { current() }, view, data.coroutineScope, repositories.snapshots)
+        return GroupStack(group, data, connection, repositories, plain.inGroup(names), plain, sidebarNavigation, countsViews, agentBots)
     }
 
     private fun closeStack(stack: GroupStack) {

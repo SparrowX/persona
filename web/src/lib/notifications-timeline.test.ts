@@ -321,6 +321,137 @@ describe("a card that asked several questions (#23282)", () => {
   });
 });
 
+describe("Markdown question cards in Inbox History (#41541)", () => {
+  const raw = "**Publish the 2.4 notes**\n\nThe notes are drafted in `CHANGELOG.md`.\n\nPublish the 2.4 notes today?";
+  const plain = "Publish the 2.4 notes The notes are drafted in CHANGELOG.md. Publish the 2.4 notes today?";
+  const build = (rec: InteractionHistoryRecord) =>
+    buildUnifiedNotifications({ notifications: [], pendingInteractions: [], interactionHistory: [rec], todos: [], conversations, agentSessions, machines })[0];
+
+  it("strips Markdown marks for format: markdown cards (with and without header) while matching answers by the raw question", () => {
+    const withHeader = build({
+      interaction: {
+        id: "ix_md_header",
+        kind: "question",
+        format: "markdown",
+        machine_id: "mac-1",
+        session_id: "agent-1",
+        questions: [{ header: "Release", question: raw }],
+        created_at: "2026-12-01T09:00:00Z",
+      },
+      status: "answered",
+      resolved_at: "2026-12-01T09:05:00Z",
+      resolution: { answers: { [raw]: "Wait for Monday" } },
+    });
+    expect(withHeader.title).toBe("Release");
+    expect(withHeader.summary).toBe(plain);
+    expect(withHeader.outcomeText).toBe("Wait for Monday");
+    expect(withHeader.answers).toEqual([{ label: `Release：${plain}`, answer: "Wait for Monday" }]);
+
+    const withoutHeader = build({
+      interaction: {
+        id: "ix_md_plain",
+        kind: "question",
+        format: "markdown",
+        machine_id: "mac-1",
+        session_id: "agent-1",
+        questions: [{ question: raw }],
+        created_at: "2026-12-01T09:00:00Z",
+      },
+      status: "answered",
+      resolved_at: "2026-12-01T09:05:00Z",
+      resolution: { answers: { [raw]: "Wait for Monday" } },
+    });
+    expect(withoutHeader.title).toBe(plain);
+    expect(withoutHeader.summary).toBeUndefined();
+    expect(withoutHeader.outcomeText).toBe("Wait for Monday");
+    expect(withoutHeader.answers).toEqual([{ label: plain, answer: "Wait for Monday" }]);
+  });
+
+  it("formats multi-question Markdown cards in title, paired answers, and details while matching raw keys", () => {
+    const q1 = "**Publish** `CHANGELOG.md`?";
+    const q2 = "Notify *team*?";
+    const orphan = "**Legacy** question?";
+    const item = build({
+      interaction: {
+        id: "ix_md_multi",
+        kind: "question",
+        format: "markdown",
+        machine_id: "mac-1",
+        session_id: "agent-1",
+        questions: [{ question: q1 }, { question: q2 }],
+        created_at: "2026-12-01T09:00:00Z",
+      },
+      status: "answered",
+      resolved_at: "2026-12-01T09:05:00Z",
+      resolution: { answers: { [q2]: "Tomorrow", [q1]: "Yes", [orphan]: "Later" } },
+    });
+    expect(item.title).toBe("Publish CHANGELOG.md?和Notify team?");
+    expect(item.summary).toBeUndefined();
+    expect(item.outcomeText).toBe("Publish CHANGELOG.md?：Yes · Notify team?：Tomorrow · Later");
+    expect(item.answers).toEqual([
+      { label: "Publish CHANGELOG.md?", answer: "Yes" },
+      { label: "Notify team?", answer: "Tomorrow" },
+      { label: "Legacy question?", answer: "Later" },
+    ]);
+  });
+
+  it("falls back to trimmed raw text when a Markdown question has marks alone", () => {
+    const item = build({
+      interaction: {
+        id: "ix_md_marks_only",
+        kind: "question",
+        format: "markdown",
+        machine_id: "mac-1",
+        session_id: "agent-1",
+        questions: [{ question: "---" }],
+        created_at: "2026-12-01T09:00:00Z",
+      },
+      status: "answered",
+      resolved_at: "2026-12-01T09:05:00Z",
+      resolution: { answers: { "---": "OK" } },
+    });
+    expect(item.title).toBe("---");
+    expect(item.answers).toEqual([{ label: "---", answer: "OK" }]);
+  });
+
+  it.each([undefined, "ansi"] as const)("keeps non-Markdown cards (%s) as written", (format) => {
+    const item = build({
+      interaction: {
+        id: `ix_fmt_${format ?? "none"}`,
+        kind: "question",
+        format,
+        machine_id: "mac-1",
+        session_id: "agent-1",
+        questions: [{ header: "Release", question: raw }],
+        created_at: "2026-12-01T09:00:00Z",
+      },
+      status: "answered",
+      resolved_at: "2026-12-01T09:05:00Z",
+      resolution: { answers: { [raw]: "Wait for Monday" } },
+    });
+    expect(item.title).toBe("Release");
+    expect(item.summary).toBe(raw);
+    expect(item.answers).toEqual([{ label: `Release：${raw}`, answer: "Wait for Monday" }]);
+
+    const noHeader = build({
+      interaction: {
+        id: `ix_fmt_nh_${format ?? "none"}`,
+        kind: "question",
+        format,
+        machine_id: "mac-1",
+        session_id: "agent-1",
+        questions: [{ question: raw }],
+        created_at: "2026-12-01T09:00:00Z",
+      },
+      status: "answered",
+      resolved_at: "2026-12-01T09:05:00Z",
+      resolution: { answers: { [raw]: "Wait for Monday" } },
+    });
+    expect(noHeader.title).toBe(raw);
+    expect(noHeader.answers).toEqual([{ label: raw, answer: "Wait for Monday" }]);
+  });
+});
+
 describe("where an answered card came from (#23839)", () => {
   const rec = (over: Partial<Interaction>): InteractionHistoryRecord => ({
     interaction: { id: "ix_from", kind: "permission", machine_id: "mac-1", tool_name: "Bash", created_at: "2026-12-01T09:00:00Z", ...over } as Interaction,

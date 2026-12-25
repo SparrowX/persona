@@ -22,6 +22,9 @@ var ErrTodoWorkspaceReclaiming = fmt.Errorf("%w: workspace cleanup is in progres
 // ErrTodoRunChanged identifies a dispatch that belongs to an obsolete execution attempt.
 var ErrTodoRunChanged = fmt.Errorf("%w: execution run changed", ErrTodoStateConflict)
 
+// ErrTodoPutOff means the to-do is put off to Someday and its queued start was cancelled: it does not start automatically.
+var ErrTodoPutOff = errors.New("todo put off to Someday")
+
 // ErrInvalidExpectedVersion reports a negative expected_version guard supplied by a caller.
 var ErrInvalidExpectedVersion = errors.New("expected_version must be non-negative")
 
@@ -462,6 +465,9 @@ func (d *DB) queueTodoRun(ctx context.Context, id string, restart bool, expected
 		}
 		if edit.completed() || cur.StartError != "" {
 			return ErrTodoCompleted
+		}
+		if !take && cur.SomedayUntil != nil && cur.SomedayUntil.After(time.Now()) {
+			return ErrTodoPutOff
 		}
 		row, run = cur, edit.run()
 		var change TodoStateRecord

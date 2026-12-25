@@ -345,6 +345,62 @@ class HelperTests(unittest.TestCase):
                 module["main"]()
             self.assertEqual(calls, [(Path(root) / "runtime", 1, watcher_flags)])
 
+    def test_interactive_reviewer_rejects_nonfinite_schema_and_zero_slots_before_slot(self):
+        import socket
+        module = runpy.run_path(str(HERE / "herdr_review.py"))
+        schema, watcher_flags = self._watcher_flags()
+        raw_cases = [
+            ("NaN minimum", schema.replace('"minimum":1', '"minimum":NaN')),
+            ("Infinity minimum", schema.replace('"minimum":1', '"minimum":Infinity')),
+            ("-Infinity minimum", schema.replace('"minimum":1', '"minimum":-Infinity')),
+            ("1e999 minimum", schema.replace('"minimum":1', '"minimum":1e999')),
+            ("-1e999 maximum", schema.replace('"minimum":1', '"minimum":1,"maximum":-1e999')),
+            ("nonfinite multipleOf", schema.replace(
+                '"minLength":1', '"minLength":1,"multipleOf":1e999', 1)),
+        ]
+        for name, bad_schema in raw_cases:
+            with self.subTest(name):
+                with self.assertRaisesRegex(RuntimeError, "schema is invalid"):
+                    module["validate_schema"](bad_schema)
+        marker = "PR_REVIEW_RESULT_0123456789abcdef01234567"
+        minimal_schema = ('{"type":"object","properties":{"findings":{"type":"array"}},'
+                          '"required":["findings"]}')
+        screen = "● " + marker + '\n  {"findings":[],"extra":NaN}\n  ' + marker
+        with self.assertRaisesRegex(RuntimeError, "invalid marked JSON"):
+            module["terminal_result"](screen, marker, minimal_schema)
+        with tempfile.TemporaryDirectory(prefix="hr-") as root:
+            socket_path = Path(root) / "sock"
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(socket_path))
+            server.listen(1)
+            self.addCleanup(server.close)
+
+            def write_config(slots):
+                path = Path(root) / ("config-%d.json" % slots)
+                path.write_text(json.dumps({
+                    "herdr_command": "herdr", "session": "test",
+                    "runtime_directory": str(Path(root) / "runtime"),
+                    "reviewer_launcher": "cc_k3", "socket_path": str(socket_path), "slots": slots,
+                }))
+                return path
+
+            bad_flags = list(watcher_flags)
+            bad_flags[bad_flags.index("--json-schema") + 1] = schema.replace(
+                '"minimum":1', '"minimum":1e999')
+            acquire = unittest.mock.Mock()
+            with patch.dict(module["main"].__globals__, {"acquire_slot": acquire}), \
+                    patch.object(sys, "argv", [
+                        "herdr_review.py", str(write_config(1)), "--", *bad_flags]):
+                with self.assertRaisesRegex(RuntimeError, "schema is invalid"):
+                    module["main"]()
+            acquire.assert_not_called()
+            with patch.dict(module["main"].__globals__, {"acquire_slot": acquire}), \
+                    patch.object(sys, "argv", [
+                        "herdr_review.py", str(write_config(0)), "--", *watcher_flags]):
+                with self.assertRaisesRegex(RuntimeError, "slots must be between 1 and 64"):
+                    module["main"]()
+            acquire.assert_not_called()
+
     def test_interactive_reviewer_uses_validator_for_without_top_level_check_schema(self):
         import types
         module = runpy.run_path(str(HERE / "herdr_review.py"))

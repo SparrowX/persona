@@ -90,3 +90,22 @@ func TestDecisionPushLinksAndFormatting(t *testing.T) {
 		t.Errorf("ja unlabeled = %q", line)
 	}
 }
+
+func TestVerificationDetailsFromOlderAsks(t *testing.T) {
+	const web = "https://hub.example.com"
+	const verdict = "Done: please verify the result"
+	const note = "  The route is ready. "
+	for _, tc := range []struct {
+		reason, link, wantSummary, wantLink string
+	}{
+		{"", web + "/s/node/worker?tab=chat", "The route is ready.", ""},
+		{" Checked both routes. ", web + "/todos/trip", "Checked both routes.", ""},
+		{"", web + "/todos?id=trip", "The route is ready.", ""},
+		{verdict, "https://example.com/team/trips/pull/7", "", "https://example.com/team/trips/pull/7"},
+	} {
+		summary, link := VerificationDetails([]string{tc.reason, "", note}, []string{"", tc.link}, verdict, web, "trip", "node", "worker")
+		if summary != tc.wantSummary || link != tc.wantLink {
+			t.Errorf("details = %q, %q; want %q, %q", summary, link, tc.wantSummary, tc.wantLink)
+		}
+	}
+}

@@ -59,6 +59,7 @@ func recordWatermark(cur, peak *atomic.Int64, delta int64) {
 type prefetchOpts struct {
 	windowSize int            // <=0: default 3*W (12 at W=4)
 	probe      *prefetchProbe // nil in production (uses internal probe logged on Close())
+	lang       string         // non-empty on a resumed pass: the frozen Stage 1 language
 }
 
 // prefetchSnap holds the pre-Stage-2 immutable snapshot taken on the main goroutine so background
@@ -225,9 +226,13 @@ func (c *Curator) newPrefetchWindow(ctx context.Context, day string, metered *mo
 			}
 		}
 	}
+	stageLang := opts.lang
+	if stageLang == "" {
+		stageLang = c.language()
+	}
 	snap := prefetchSnap{
 		cfg:              c.Config(),
-		lang:             c.language(),
+		lang:             stageLang,
 		regTypes:         regTypes,
 		regPreds:         regPreds,
 		stageLedger:      stageLedger,

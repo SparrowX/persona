@@ -128,14 +128,17 @@ func (h *Manager) admitRecordingRequest(w http.ResponseWriter, r *http.Request, 
 	return r.WithContext(context.WithValue(r.Context(), recordingProxyRunContext{}, run)), release, true
 }
 
-func (h *Manager) verifyRecordingCandidateRoutes(p *extension.Extension) bool {
-	if p == nil || p.Problem != "" || p.PendingBuiltin != nil || p.Manifest == nil ||
-		p.Record.Source != extension.SourceBuiltin || p.Record.StorageKey() != recordingExtensionID ||
-		!p.Record.Enabled || !p.Record.Granted.Covers(p.Manifest.Permissions) {
+func recordingHandoffShape(m *extension.Manifest) bool {
+	if m == nil || m.ID != recordingExtensionID || m.Runtime == nil || !m.Runtime.HTTP || !m.Runtime.SpeaksRPC() || m.Runtime.IsDeno() || m.Node != nil {
+		return false
+	}
+	allowed := extension.Permissions{Hub: []string{extension.ScopeKBRead, extension.ScopeModels}}
+	if !allowed.Covers(m.Permissions) || m.Permissions.HubAPI || len(m.Permissions.Network) != 0 ||
+		len(m.Secrets) != 0 || len(m.HostIntegrations) != 0 || len(m.Tools) != 0 || m.Auth != nil {
 		return false
 	}
 	declared := map[string]bool{}
-	for _, api := range p.Manifest.APIs() {
+	for _, api := range m.APIs() {
 		if api.Prefix != recordingExtensionPrefix {
 			continue
 		}
@@ -152,6 +155,44 @@ func (h *Manager) verifyRecordingCandidateRoutes(p *extension.Extension) bool {
 		}
 	}
 	return len(declared) == len(assistantwire.MigratableRecordingRoutes)
+}
+
+func claimsRecording(m *extension.Manifest) bool {
+	if m == nil {
+		return false
+	}
+	if m.ID == recordingExtensionID {
+		return true
+	}
+	for _, api := range m.APIs() {
+		if api.Prefix == recordingExtensionPrefix {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Manager) trustedRecordingProvenance(p *extension.Extension) bool {
+	if p == nil || p.Record.Remote != nil || p.Record.StorageKey() != recordingExtensionID {
+		return false
+	}
+	switch p.Record.Source {
+	case extension.SourceBuiltin:
+		return true
+	case extension.SourceInstalled:
+		return p.Record.VerifiedBuiltinPredecessor() && h.signedOfficialPackage(p.Record)
+	default:
+		return false
+	}
+}
+
+func (h *Manager) verifyRecordingCandidateRoutes(p *extension.Extension) bool {
+	if p == nil || p.Problem != "" || p.PendingBuiltin != nil || p.Manifest == nil ||
+		!h.trustedRecordingProvenance(p) ||
+		!p.Record.Enabled || !p.Record.Granted.Covers(p.Manifest.Permissions) {
+		return false
+	}
+	return recordingHandoffShape(p.Manifest)
 }
 
 const recordingExtensionPrefix = "recordings"

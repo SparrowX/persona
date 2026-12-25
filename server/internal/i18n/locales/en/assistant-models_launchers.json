@@ -61,6 +61,7 @@
   "role_optional": "Optional model",
   "err_scope_none": "{provider} stays with the Persona server: no computer gets its key. Change its Devices in Settings › Model providers, or pick another provider",
   "err_scope_machine": "{provider} is not set up for {machine}. Add this computer to its Devices in Settings › Model providers, or pick another provider",
+  "err_scope_node_outdated": "{provider} can't run on {machine} until Persona there is updated. Update it, or pick another provider",
   "err_scope_loopback": "{provider} is not given to {machine}: its only address there, {url}, is a loopback address that only the Persona server's own computer reaches. Give the provider a remote Base URL (remote_base_url) that computer can reach, or pick another provider",
   "err_own_service": "{machine} already has its own {harness} service, and {provider} skips such computers. Turn on “Also use on computers with their own sign-in” in its Devices, or pick another provider",
   "err_pull_unknown": "{provider} is no longer a model provider in Persona",
@@ -82,5 +83,12 @@
   "err_fallback_effort": "Fallback thinking effort {effort} is not supported",
   "err_fallback_fields": "Fallback providers only accept name, display_name and fallbacks",
   "err_fallback_kind_change": "Cannot change a fallback provider to or from another connection type",
-  "err_fallback_no_target": "Fallback provider {name} has no usable target"
+  "err_fallback_no_target": "Fallback provider {name} has no usable target",
+  "err_local_claude": "A launcher that runs this computer's own CLI supports Claude Code only",
+  "err_local_gateway": "A launcher that runs this computer's own CLI signs in by itself: leave out the gateway address, key, headers, proxy and preset",
+  "err_local_own_service": "A launcher that runs this computer's own CLI is always used there: own_service can't be skip",
+  "err_local_scope": "Choose which computers have this launcher",
+  "err_local_change": "A provider can't change between a gateway and this computer's own CLI: delete it and add it again",
+  "err_program": "The program must be a name on PATH, an absolute path or a ~/ path",
+  "err_program_local": "Only a launcher that runs this computer's own CLI names a program"
 }

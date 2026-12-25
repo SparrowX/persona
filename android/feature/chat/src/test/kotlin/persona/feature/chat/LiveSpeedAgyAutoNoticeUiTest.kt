@@ -313,7 +313,7 @@ class LiveSpeedAgyAutoNoticeUiTest {
         // Mode menu still hides Auto-review, preserves Default permissions, and shows the degradation notice.
         rule.onNodeWithTag("chat-mode").performClick()
         rule.waitForIdle()
-        popupNode(hasText("Default permissions")).assertExists()
+        popupNode(hasText("Ask per request")).assertExists()
         popupNode(hasText("Auto-review")).assertDoesNotExist()
         popupNode(hasTestTag("chat-mode-auto-degraded")).assertExists()
 

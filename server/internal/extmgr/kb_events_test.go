@@ -98,7 +98,7 @@ func TestKBEventsRejectInvalidPayloads(t *testing.T) {
 	h := newTestManager(t)
 	// A nil registry would panic if a rejected payload reached the worker.
 	h.extensions = &extensions{}
-	for _, raw := range []string{`{}`, `{"kind":"unknown","id":"p","what":"metadata"}`, `{"kind":"people","id":"p","what":"raw private contents"}`, `[]`, `null`} {
+	for _, raw := range []string{`{}`, `{"kind":"unknown","id":"p","what":"metadata"}`, `{"kind":"people","id":"p","what":"raw private contents"}`, `{"kind":"recordings","id":"r","what":"link_backfill"}`, `[]`, `null`} {
 		h.AssistantSaid(assistantwire.EventKBChanged, json.RawMessage(raw))
 	}
 	h.AssistantSaid(assistantwire.EventKBForgotten, json.RawMessage(`{}`))

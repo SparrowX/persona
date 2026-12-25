@@ -1,4 +1,5 @@
 {
-  "spawned_agents": "{count} agents it spawned",
+  "spawned_agents_one": "{count} agent it spawned",
+  "spawned_agents_other": "{count} agents it spawned",
   "secretary": "Secretary"
 }

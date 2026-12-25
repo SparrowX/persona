@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelretry"
@@ -57,6 +58,8 @@ type hubRD1 struct {
 	*platformtest.FakeBase
 
 	mu sync.Mutex
+	// devLayer is the physical device layer; nil for none.
+	devLayer models.DeviceLayer
 	// hello is the hub's manager.hello answer; settings are the root Settings a Service made on the hub starts with
 	// (withSettings).
 	hello    assistantwire.Hello
@@ -471,6 +474,15 @@ type modelsHostRD1 struct {
 	*hostRD1
 }
 
+// oldNodeRD1 is a device layer whose computers are connected and announce no capability.
+type oldNodeRD1 struct{ models.DeviceLayer }
+
+func (oldNodeRD1) Summary(id string) (devices.Summary, bool) {
+	return devices.Summary{ID: id, Kind: "link", Reachable: true}, true
+}
+func (oldNodeRD1) Canonical(id string) string   { return id }
+func (oldNodeRD1) ConnectedAt(string) time.Time { return time.Time{} }
+
 // nilModelsHostRD1 holds the models' nil Host deeper than everything hostRD1 answers, its FakeBase's included.
 type nilModelsHostRD1 struct{ nilModelsMidRD1 }
 
@@ -486,7 +498,7 @@ func (h *modelsHostRD1) HistoryTimeout() time.Duration { return 5 * time.Second 
 // DeviceLayer and PhysicalDeviceLayer are Service.devs: none.
 func (h *modelsHostRD1) DeviceLayer() models.DeviceLayer { return nil }
 
-func (h *modelsHostRD1) PhysicalDeviceLayer() models.DeviceLayer { return nil }
+func (h *modelsHostRD1) PhysicalDeviceLayer() models.DeviceLayer { return h.devLayer }
 
 // Canonical is the root's canonical with no device layer: every machine is its own name.
 func (h *modelsHostRD1) Canonical(machine string) string { return machine }
@@ -806,6 +818,10 @@ func sessionTurnErrorCodeRD1(c proto.Session) string {
 	// Preserve the runtime's own runtime_step_desync (#18239): its words match no other code.
 	if code == "" && runtimeStepDesyncRD1(c) {
 		return proto.TurnErrorRuntimeStepDesync
+	}
+	// Preserve the runtime's own foreground_unconfirmed (#39600): an unknown outcome is not a model failure.
+	if c.TurnErrorCode == proto.TurnErrorForegroundUnconfirmed && c.TurnErrorKind == proto.TurnErrorUser {
+		return proto.TurnErrorForegroundUnconfirmed
 	}
 	// turn_error_desync.go's upstreamInvalidArgument: the runtime's bare 400 keeps its code over a 400's words.
 	if c.TurnErrorCode == proto.TurnErrorUpstreamInvalidArgument && c.TurnErrorKind == proto.TurnErrorTransient &&

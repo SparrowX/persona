@@ -58,6 +58,8 @@ func isolateNodeTestHome() (string, func()) {
 		panic(err)
 	}
 	codexhome.RemoveStaleTempDirs(dir, "cxbus", time.Now())
+	// Homes left by killed runs (test timeout, SIGKILL) never reach the exit cleanup; sweep those older than a day.
+	codexhome.RemoveStaleTempDirs(dir, "persona-node-test-home-", time.Now())
 	if resolved, err := filepath.EvalSymlinks(home); err == nil {
 		home = resolved
 	}
@@ -80,11 +82,25 @@ func isolateNodeTestHome() (string, func()) {
 	return home, func() { _ = os.RemoveAll(home) }
 }
 
+// nodeTestHomeCleanup removes this process's throw-away home. Test helper processes (fake CLIs, adapters, plugins)
+// call os.Exit from inside m.Run, which skips the cleanup TestMain runs after m.Run returns; exitNodeTest runs the
+// closure first so those processes do not leave a persona-node-test-home-* directory behind (#40717). It is a no-op
+// for partition/child processes that inherited the marker and reuse the parent's home.
+var nodeTestHomeCleanup func()
+
+func exitNodeTest(code int) {
+	if nodeTestHomeCleanup != nil {
+		nodeTestHomeCleanup()
+	}
+	os.Exit(code)
+}
+
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && (os.Args[1] == "mcp" || os.Args[1] == "readonly-reports-mcp-test") {
 		os.Exit(runReadonlyReportsMCP())
 	}
 	_, cleanupHome := isolateNodeTestHome()
+	nodeTestHomeCleanup = cleanupHome
 	code, done := nodeTestModes()
 	if !done {
 		// A plain run of the whole package: its tests in concurrent processes of this binary (partition_test.go, #5734).
@@ -152,7 +168,7 @@ func nodeTestModes() (code int, done bool) {
 	}
 	if os.Getenv("GO_WANT_FAKE_CURSOR_ACP") == "1" { // fake cursor-agent acp before TestMain unsets PERSONA_HOME
 		runFakeCursorACPServer()
-		os.Exit(0)
+		exitNodeTest(0)
 	}
 	if os.Getenv("NODE_TEST_PREFLIGHT") == "1" { // the test binary as the preflight's child (preflight_test.go)
 		// NODE_TEST_PREFLIGHT_SLOW: start that much later, as on a busy machine; NODE_TEST_PREFLIGHT_STARTED: a file

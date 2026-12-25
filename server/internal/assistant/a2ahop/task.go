@@ -903,7 +903,7 @@ func (s *Engine) DispatchCollabTurn(ctx context.Context, req collabwire.TurnDisp
 		s.A2ASignal()
 		return t.ID, nil
 	}
-	read := func(owner, id string) (a2aTaskView, error) {
+	read := func(ctx context.Context, owner, id string) (a2aTaskView, error) {
 		t, err := s.A2AGet(ctx, st, s.A2AConfig(ctx), a2aCaller{Owner: owner}, id)
 		if err != nil || t.Owner != owner {
 			return a2aTaskView{}, errA2ANotFound

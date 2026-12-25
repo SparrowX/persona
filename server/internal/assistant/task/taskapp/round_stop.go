@@ -74,6 +74,8 @@ func InterruptedRound() RoundStop { return RoundStop{interrupted: true} }
 // updated before the round began: it did nothing the hub heard of in this round, like an earlier round's worker whose
 // computer went offline before other workers ran this one. The row also says which ends its own compaction wrote, and
 // whether a turn without a native end is over (withoutEnd).
+// Supersession alone does not skip a worker here: an earlier link may still have written in the resumed round. It
+// passes only when its row predates the round or its transcript shows no work of that round.
 func ResumedRoundStop[A any](ctx context.Context, ledgerInterrupted bool, agents []A,
 	worker func(A) (machine, sid string, released *time.Time),
 	read func(ctx context.Context, machine, sid string) ([]proto.Item, bool),
@@ -144,7 +146,7 @@ func withoutEnd(who string, row proto.Session, items []proto.Item, from time.Tim
 		return InterruptedRound()
 	case row.Status == proto.StatusOffline:
 		return RoundStop{unsure: "cannot tell whether " + who + " finished the latest round before it stopped, or was cut off in the middle of it (nothing it recorded tells the two apart)"}
-	case heard && AgentSettled(row, false, time.Time{}, false) && !HasTurnDurationItem(items):
+	case heard && (row.Status == proto.StatusDone || row.Status == proto.StatusIdle) && AgentSettled(row, false, time.Time{}, false) && !HasTurnDurationItem(items):
 		return RoundStop{}
 	}
 	return RoundStop{open: who}

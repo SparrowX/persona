@@ -213,6 +213,17 @@ func TestPutUploadAttendanceGoesThroughDocumentWrite(t *testing.T) {
 }
 
 func TestPutAndAppendReturnMetaRevisionNotCASRevision(t *testing.T) {
+	t.Run("rename", func(t *testing.T) {
+		docs := &fakeRecordingDocs{renameOut: &docwriter.WriteOutcome{Status: docwriter.StatusStored, Revision: 7, MetaRevision: 4}}
+		rec := serveRecordingHTTP(t, docs, http.MethodPut, "/"+httpContractID+"/title", `{"title":"Design review"}`)
+		var body struct {
+			Revision int64 `json:"revision"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK || body.Revision != 4 {
+			t.Fatalf("%d %s (%v), want the content's revision 4 (the saves are at 7)", rec.Code, rec.Body.String(), err)
+		}
+	})
+
 	t.Run("stale put", func(t *testing.T) {
 		docs := &fakeRecordingDocs{putOut: &docwriter.WriteOutcome{
 			Status: docwriter.StatusStale, Revision: 3, MetaRevision: 9, Attendance: "off",

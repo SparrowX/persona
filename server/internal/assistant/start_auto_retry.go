@@ -44,7 +44,7 @@ func autoRetryableStart(err error) bool {
 	_, ws := errors.AsType[*workspaceBusyQueueError](err)
 	_, rb := errors.AsType[*requestBlocked](err)
 	_, msg := errors.AsType[*i18n.Message](err)
-	return startfailure.AutoRetryable(err, b || d || q || qs || ws || rb || isAdmissionDenied(err) || errors.Is(err, errGatewayTaskHandled),
+	return startfailure.AutoRetryable(err, b || d || q || qs || ws || rb || isAdmissionDenied(err) || errors.Is(err, errGatewayTaskHandled) || errors.Is(err, db.ErrTodoPutOff),
 		models.StartRefused(err) || models.StartStalled(err) || launcherSpecificFailure(err),
 		msg && !errors.Is(err, errMachineOffline),
 		taskapp.TransientStartErr(err) || models.StartWaitEnded(err) || errors.Is(err, errMachineOffline) || errors.Is(err, apierr.ErrOffline), wsCode, wsReason)
@@ -83,7 +83,7 @@ func (s *Service) startAutoRetriesOf(ctx context.Context, id string) (out *start
 
 func (s *Service) autoRetryStillWanted(id string) bool {
 	t, ok := s.todoNow(id)
-	return ok && t.DoneAt == nil && !t.Cancelled() && len(activeTodoAgents(t)) == 0
+	return ok && t.DoneAt == nil && !t.Cancelled() && len(activeTodoAgents(t)) == 0 && !db.TodoPutOff(t.SomedayUntil)
 }
 
 func liveWorkspaceSession(c proto.Session) bool {

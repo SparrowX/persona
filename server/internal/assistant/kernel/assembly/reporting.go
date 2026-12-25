@@ -113,9 +113,11 @@ type healthTellPorts struct {
 	UserSpoke         func(ctx context.Context, ref assistantwire.SessionRef)
 }
 
-// NewHealthTell constructs Tell Health on the root's narrow ports.
-func NewHealthTell(base platform.Base, routes platform.Routes, p HealthTellPorts) *healthtell.Component {
-	return healthtell.New(healthTellHost{Base: base, Routes: routes, healthTellPorts: p})
+// NewHealthTell constructs Tell Health on the root's narrow ports and its claimed-tool surface.
+func NewHealthTell(base platform.Base, routes platform.Routes, claim healthtell.ClaimHost, p HealthTellPorts) *healthtell.Component {
+	c := healthtell.New(healthTellHost{Base: base, Routes: routes, healthTellPorts: p})
+	c.SetClaimHost(claim)
+	return c
 }
 
 type healthTellHost struct {

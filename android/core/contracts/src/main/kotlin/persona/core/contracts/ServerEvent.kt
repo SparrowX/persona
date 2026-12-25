@@ -379,6 +379,12 @@ data class ExtensionAuthEvent(val extension: String, val auth: persona.core.cont
 data object DirectionsEvent : ServerEvent
 
 /**
+ * The personal Agents and bots changed (`agents`): some rows of `GET /api/v1/agents/sessions`, or the list itself. No row
+ * travels with it, so a page that shows them reads the list again.
+ */
+data object AgentsChangedEvent : ServerEvent
+
+/**
  * The assistant's Dashboards places changed (#15017, `assistant_pages`, payload `{}`): a page was kept, pinned,
  * unpinned, renamed, removed or restored, or the switch in Settings › Assistant was turned. Only from a hub that
  * says `assistant_pages`; the clients read the extension places list (`GET /api/v1/extensions/-/ui`) again.
@@ -608,6 +614,7 @@ object ServerEventSerializer : KSerializer<ServerEvent> {
                 require(it.conversation.isNotBlank()) { "A conversation_topics event names its conversation" }
             }
             "directions" -> DirectionsEvent
+            "agents" -> AgentsChangedEvent
             "assistant_pages" -> AssistantPagesEvent
             "assistant_settings" -> decodeAssistantSettingsEvent(obj)
             "assistant_watches" -> AssistantWatchesEvent(
@@ -707,6 +714,7 @@ object ServerEventSerializer : KSerializer<ServerEvent> {
             is WorkspaceBoardEvent -> "workspace_board" to output.json.encodeToJsonElement(value)
             is WorkspaceBoardSettingsEvent -> "workspace_board_settings" to output.json.encodeToJsonElement(value)
             DirectionsEvent -> "directions" to JsonObject(emptyMap())
+            AgentsChangedEvent -> "agents" to JsonObject(emptyMap())
             AssistantPagesEvent -> "assistant_pages" to JsonObject(emptyMap())
             is AssistantSettingsChangedEvent -> "assistant_settings" to buildJsonObject {
                 value.manager?.let { put("manager", it) }

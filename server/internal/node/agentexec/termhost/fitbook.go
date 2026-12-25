@@ -46,23 +46,23 @@ type FitBook struct {
 	locks  map[string]*sync.Mutex
 }
 
-// FitBooks is the registry of books keyed by node directory.
-var FitBooks = struct {
+// fitBooks is the registry of books keyed by node directory.
+var fitBooks = struct {
 	sync.Mutex
 	by map[string]*FitBook
 }{by: map[string]*FitBook{}}
 
 // BookFor returns the book of a node directory (an in-memory one without a directory: tests).
 func BookFor(dir string) *FitBook {
-	FitBooks.Lock()
-	defer FitBooks.Unlock()
-	b := FitBooks.by[dir]
+	fitBooks.Lock()
+	defer fitBooks.Unlock()
+	b := fitBooks.by[dir]
 	if b == nil {
 		b = &FitBook{}
 		if dir != "" {
 			b.path = filepath.Join(dir, FitsFile)
 		}
-		FitBooks.by[dir] = b
+		fitBooks.by[dir] = b
 	}
 	return b
 }
@@ -70,19 +70,19 @@ func BookFor(dir string) *FitBook {
 // ForgetBook drops the cached book for dir so the next BookFor reloads its file from disk. It models a fresh
 // process reading a record a previous run left; tests use it to seed the file before the sweep.
 func ForgetBook(dir string) {
-	FitBooks.Lock()
-	defer FitBooks.Unlock()
-	delete(FitBooks.by, dir)
+	fitBooks.Lock()
+	defer fitBooks.Unlock()
+	delete(fitBooks.by, dir)
 }
 
 // FitsFile is where a node keeps the fits it has not given back (in its directory, there only while one is).
 const FitsFile = "terminal-fits.json"
 
-// FitRecordMaxAge bounds how long a sweep keeps a record the host never answers for.
-const FitRecordMaxAge = 24 * time.Hour
+// fitRecordMaxAge bounds how long a sweep keeps a record the host never answers for.
+const fitRecordMaxAge = 24 * time.Hour
 
-// FitUnfitWait bounds giving a fit back.
-const FitUnfitWait = 10 * time.Second
+// fitUnfitWait bounds giving a fit back.
+const fitUnfitWait = 10 * time.Second
 
 // Lock serializes what is done to one pane's fit (a fit, giving it back, a sweep): the next drive's fit waits until
 // the last one let go.
@@ -209,8 +209,8 @@ func (b *FitBook) Still(r fitRecord) bool {
 	return ok && cur.ID == r.ID && !b.live[r.ID]
 }
 
-// NewFitID returns a random record id.
-func NewFitID() string {
+// newFitID returns a random record id.
+func newFitID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])

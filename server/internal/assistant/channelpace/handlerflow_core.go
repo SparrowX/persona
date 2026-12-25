@@ -52,7 +52,7 @@ func ReceiveMessage(raw json.RawMessage) (channel.Message, error) {
 	if !channel.AllowedChannelPurpose(m.Purpose) {
 		return m, fmt.Errorf("purpose %q: lark.agent or assistant", m.Purpose)
 	}
-	m.ModelOverride = m.ModelOverride.Normalized()
+	m.ModelOverride = channel.NormalizedModelOverride(m.ModelOverride)
 	if m.TargetOverride != nil {
 		if err := m.TargetOverride.Check(); err != nil {
 			return m, err

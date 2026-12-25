@@ -28,7 +28,25 @@ const (
 	guestBusy        = "guest_busy"
 )
 
+type topicRule struct {
+	Sender string `json:"sender_id"`
+	Allow  string `json:"allow"`
+	Deny   string `json:"deny"`
+}
+
+type guestPolicy struct {
+	Plain     bool        `json:"guest_dm_plain"`
+	Scope     string      `json:"guest_group_scope"`
+	Groups    []string    `json:"guest_groups"`
+	Excluded  []string    `json:"guest_excluded_groups"`
+	Allow     string      `json:"guest_topic_allow"`
+	Deny      string      `json:"guest_topic_deny"`
+	Overrides []topicRule `json:"guest_topic_overrides"`
+}
+
 type config struct {
+	rules            guestRules
+	policy           guestPolicy
 	enabled          bool
 	mode             string
 	senders          map[string]bool
@@ -71,19 +89,22 @@ type descriptor struct {
 }
 
 type message struct {
-	ID       string            `json:"id"`
-	Text     string            `json:"text"`
-	ChatID   string            `json:"chat_id"`
-	ChatKind string            `json:"chat_kind"`
-	Owner    *bool             `json:"owner"`
-	Guest    *descriptor       `json:"guest"`
-	Context  string            `json:"context"`
-	Quote    string            `json:"quote"`
-	Forward  string            `json:"forward"`
-	Thread   string            `json:"thread"`
-	Topic    string            `json:"topic"`
-	Images   []json.RawMessage `json:"images"`
-	Files    []json.RawMessage `json:"files"`
+	ID       string      `json:"id"`
+	Text     string      `json:"text"`
+	ChatID   string      `json:"chat_id"`
+	ChatKind string      `json:"chat_kind"`
+	Owner    *bool       `json:"owner"`
+	Guest    *descriptor `json:"guest"`
+	Context  string      `json:"context"`
+	Quote    string      `json:"quote"`
+	Forward  string      `json:"forward"`
+	Thread   string      `json:"thread"`
+	Topic    string      `json:"topic"`
+	// TopicRoot is the existing topic root a verified in-topic visitor request was written under. It is routing
+	// metadata only; admission still rejects thread/context/quote bundles that could carry owner context.
+	TopicRoot string            `json:"topic_root"`
+	Images    []json.RawMessage `json:"images"`
+	Files     []json.RawMessage `json:"files"`
 }
 
 // Host is the manager surface needed by admission and hand-over. It is the
@@ -91,10 +112,23 @@ type message struct {
 // their package-local name.
 type Host = guestdm.Host
 
+// seenRequest records the result of the most recent hand-over attempt for a message id. A retry must recover
+// the positive receipt after a lost response without starting another turn, while a topic-gate miss stays silent.
+const (
+	seenPending  = "pending"
+	seenAdmitted = "admitted"
+	seenIgnored  = "ignored"
+)
+
+type seenRequest struct {
+	at      time.Time
+	outcome string
+}
+
 // Service owns process-local duplicate, busy and rate-limit state.
 type Service struct {
 	mu        sync.Mutex
-	seen      map[string]time.Time
+	seen      map[string]seenRequest
 	hours     map[string][]time.Time
 	days      map[string][]time.Time
 	running   map[string]bool

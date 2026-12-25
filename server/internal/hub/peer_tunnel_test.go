@@ -122,7 +122,7 @@ func startRealTunnelHub(t *testing.T, opts realTunnelHubOpts) *realTunnelHub {
 	if meshLogs {
 		logger = log.New(os.Stderr, "["+opts.name+"] ", log.Lmicroseconds)
 	}
-	h := &Hub{
+	h := withLive(&Hub{
 		cfg:     cfg,
 		version: "test",
 		logger:  logger,
@@ -131,8 +131,7 @@ func startRealTunnelHub(t *testing.T, opts realTunnelHubOpts) *realTunnelHub {
 		calls:   map[string]chan proto.ToolResult{},
 		push:    newPusher(dir, nil, func(string, ...any) {}),
 		store:   opts.store,
-	}
-	h.live = newLiveActivities(h)
+	})
 	h.push.hubID = h.hubID
 	h.public.id = opts.id
 	h.public.testPlaintext = plainLn

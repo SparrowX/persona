@@ -1,0 +1,4 @@
+{
+  "description": "Shrink-only baseline of unbounded io.ReadAll calls on HTTP request/response bodies in extensions/ non-test Go code. Counts may stay the same or decrease, never increase; files not listed allow 0. Wrap bodies with ext.ReadBounded, io.LimitReader, or http.MaxBytesReader.",
+  "files": {}
+}

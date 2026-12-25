@@ -54,6 +54,12 @@ func NewControlledBackup(home, fromVersion, toVersion string, files []string, la
 	return ControlledBackup{home: home, fromVersion: fromVersion, toVersion: toVersion, files: slices.Clone(files), lang: lang}
 }
 
+// ToVersion is the candidate version label the backup was taken for; the paired recovery manifest records it.
+func (a ControlledBackup) ToVersion() string { return a.toVersion }
+
+// FromVersion is the version the installation ran before the controlled switch.
+func (a ControlledBackup) FromVersion() string { return a.fromVersion }
+
 // NewManagerControlledBackup collects the standalone Manager's private configuration and keys.
 func NewManagerControlledBackup(home, fromVersion, toVersion, packageState string, lang i18n.Lang) (ControlledBackup, error) {
 	files := []string{filepath.Join(home, "manager.json"), filepath.Join(home, "hub.json")}

@@ -813,6 +813,31 @@ class ConversationPlacementSettingsTest {
         }
     }
 
+    /** The Bots section on top of Agents (#41195): off until it is turned on here, for this kind of window. */
+    @Test fun botsAreShownOnTopOfAgentsOrHiddenAndHaveNoOverflowMenu() {
+        showSecondaryPages(secondarySnapshot("old", accepted = false))
+        open("Agents")
+        open("Agents list")
+        rule.onNodeWithText("Bots").performScrollTo()
+        capture("bots") { row("Bots", "Hide").assertIsEnabled() }
+        open("Bots")
+        choice("Move to More").assertDoesNotExist()
+        choice("Show").performClick()
+        rule.runOnIdle {
+            val (_, change) = editor.visibilityEdits.single()
+            assertEquals(SecondaryAction.DirectoryBots.id, change.target.id)
+            assertEquals(phone, change.target.scope)
+            assertEquals(UIPlacementVisibility.Pinned, change.visibility)
+            assertTrue(change.adoptBinding)
+            editor.state.value = UIPlacementEditorState(secondarySnapshot("shown", overrides = listOf(UIPlacementBucket(phone,
+                SecondaryPlacementRegion.AgentsDirectory.region.id, entries = listOf(UIPlacementEntry(SecondaryAction.DirectoryBots.id, visibility = change.visibility))))),
+                UIPlacementAccess.Ready)
+        }
+        row("Bots", "Show").assertExists()
+        rule.onNodeWithContentDescription("Move New agent up").assertExists()
+        rule.onNodeWithContentDescription("Move Bots up").assertDoesNotExist() // its place is on top of the list, not in a bar
+    }
+
     @Test fun secondaryPagesEditAndRestoreTheCurrentWindow() {
         val preview = secondarySnapshot("old", accepted = false)
         showSecondaryPages(preview)

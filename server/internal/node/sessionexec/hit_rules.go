@@ -14,12 +14,12 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-// SearchItemText is the text of it that sessions.search indexes, and the role a
+// searchItemText is the text of it that sessions.search indexes, and the role a
 // hit on it reports. ok is false for an item the search never looks inside
 // (thinking, images, an injected or delivered message) or, without
 // includeTools, a tool call or its output. The text is never redacted here:
-// SearchHitFor redacts before a snippet is built.
-func SearchItemText(it proto.Item, includeTools bool) (text, role string, ok bool) {
+// searchHitFor redacts before a snippet is built.
+func searchItemText(it proto.Item, includeTools bool) (text, role string, ok bool) {
 	if text, ok := searchtext.IndexText(it); ok {
 		return text, it.Role, true
 	}
@@ -46,10 +46,10 @@ func SearchItemText(it proto.Item, includeTools bool) (text, role string, ok boo
 	}
 }
 
-// SearchHitFor returns the redacted snippet and match ranges for words in text,
+// searchHitFor returns the redacted snippet and match ranges for words in text,
 // or ok=false when there is no showable hit. It redacts whole text before
 // cutting the snippet; a match whose words a redaction span swallowed is dropped.
-func SearchHitFor(text string, words []string) (snippet string, ranges [][2]int, ok bool) {
+func searchHitFor(text string, words []string) (snippet string, ranges [][2]int, ok bool) {
 	sanitized, err := transcript.SanitizeShareText(text)
 	if err != nil {
 		return "", nil, false
@@ -69,7 +69,7 @@ func SearchHitFor(text string, words []string) (snippet string, ranges [][2]int,
 func SearchItemsForHits(f *transcript.File, items []proto.Item, words []string, includeTools bool, max int) (hits []devicewire.SearchHit, more, totalBytes int) {
 	for i := len(items) - 1; i >= 0; i-- {
 		it := items[i]
-		text, role, ok := SearchItemText(it, includeTools)
+		text, role, ok := searchItemText(it, includeTools)
 		if !ok {
 			continue
 		}
@@ -81,7 +81,7 @@ func SearchItemsForHits(f *transcript.File, items []proto.Item, words []string, 
 			if err != nil {
 				continue // the line changed since the page copy was read: no hit, never a stale one
 			}
-			text, role, ok = SearchItemText(full, includeTools)
+			text, role, ok = searchItemText(full, includeTools)
 			if !ok {
 				continue
 			}
@@ -89,7 +89,7 @@ func SearchItemsForHits(f *transcript.File, items []proto.Item, words []string, 
 		if !searchtext.Matches(text, words) {
 			continue
 		}
-		snippet, ranges, ok := SearchHitFor(text, words)
+		snippet, ranges, ok := searchHitFor(text, words)
 		if !ok {
 			continue
 		}

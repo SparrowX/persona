@@ -54,6 +54,9 @@ export function AgentsDisplayRow() {
     {value?.keep_seen_unread !== undefined && <Row label={t("settings.keep_seen_unread")} hint={t("settings.keep_seen_unread_hint")} wrapHint anchor="agents-keep-seen-unread">
       <Switch on={value.keep_seen_unread} disabled={saving} onChange={(on) => void saveAgentsDisplay({ keep_seen_unread: on })} label={t("settings.keep_seen_unread")} />
     </Row>}
+    {value?.hide_dispatched_agents !== undefined && <Row label={t("settings.hide_dispatched_agents")} hint={t("settings.hide_dispatched_agents_hint")} wrapLabel wrapHint anchor="hide-dispatched-agents">
+      <Switch on={value.hide_dispatched_agents} disabled={saving} onChange={(on) => void saveAgentsDisplay({ hide_dispatched_agents: on })} label={t("settings.hide_dispatched_agents")} />
+    </Row>}
     {value?.hide_agent_introduced_unread !== undefined && <Row label={t("settings.hide_agent_introduced_unread")} hint={t("settings.hide_agent_introduced_unread_hint")} wrapHint anchor="quiet-agent-introduced-unread">
       <Switch on={value.hide_agent_introduced_unread} disabled={saving} onChange={(on) => void saveAgentsDisplay({ hide_agent_introduced_unread: on })} label={t("settings.hide_agent_introduced_unread")} />
     </Row>}
@@ -66,7 +69,7 @@ export function AgentsDisplayRow() {
       value.unread_quiet_prefixes !== undefined ||
       value.unread_settle_hours !== undefined
     ) && <Suspense fallback={null}><UnreadQuietSettings value={value} saving={saving} /></Suspense>}
-    {saving && <SettingsHint><span role="status">{change && "use_herdr_tab_name" in change ? t("settings.herdr_tab_name_saving") : change && ("hide_agent_introduced_unread" in change || "hide_background_unread" in change || "hide_routine_task_unread" in change || "unread_quiet_origins" in change || "unread_quiet_prefixes" in change || "unread_settle_hours" in change) ? t("settings.hide_agent_introduced_unread_saving") : change && "botmux_owner_union_id" in change ? t("settings.botmux_owner_saving") : change && "keep_seen_unread" in change ? t("settings.keep_seen_unread_saving") : t("settings.botmux_saving")}</span></SettingsHint>}
+    {saving && <SettingsHint><span role="status">{change && "use_herdr_tab_name" in change ? t("settings.herdr_tab_name_saving") : change && "hide_dispatched_agents" in change ? t("settings.hide_dispatched_agents_saving") : change && ("hide_agent_introduced_unread" in change || "hide_background_unread" in change || "hide_routine_task_unread" in change || "unread_quiet_origins" in change || "unread_quiet_prefixes" in change || "unread_settle_hours" in change) ? t("settings.hide_agent_introduced_unread_saving") : change && "botmux_owner_union_id" in change ? t("settings.botmux_owner_saving") : change && "keep_seen_unread" in change ? t("settings.keep_seen_unread_saving") : t("settings.botmux_saving")}</span></SettingsHint>}
     {error !== undefined && <RowFailed text={errorText(error)} retry={t("app.retry")} onRetry={() => void retryAgentsDisplay()} />}
   </>;
 }

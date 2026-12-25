@@ -16,8 +16,8 @@ describe("session action text with a late catalog", () => {
 
     await initI18n("en");
 
-    expect(t("lib-session-actions.mode_default")).toBe("Default permissions");
-    expect(actions.modeTitle("default")).toBe("Default permissions");
+    expect(t("lib-session-actions.mode_default")).toBe("Ask per request");
+    expect(actions.modeTitle("default")).toBe("Ask per request");
     expect(actions.effortTitle("high")).toBe("High");
     expect(actions.effortTitle("auto")).toBe("Default");
     expect(actions.listedModeOption("default")).toMatchObject({
@@ -40,7 +40,7 @@ describe("session action text with a late catalog", () => {
     const rows = header.modeMenuItems(session, () => {});
     expect(rows[0]).toMatchObject({
       key: "default",
-      label: "Default permissions",
+      label: "Ask per request",
       detail: "Asks before editing files or running commands",
     });
     expect(rows.some((row) => row.label.startsWith("lib-session-actions."))).toBe(false);

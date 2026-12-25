@@ -10,7 +10,7 @@ import { bytes } from "../../lib/format";
 import { withoutCutMark } from "../../lib/tool-detail";
 import { parseUserText } from "../../lib/turns";
 import type { Item, ItemsPage } from "../../lib/types";
-import { t } from "../../i18n";
+import { formatNumber, t } from "../../i18n";
 import { cx, Spinner } from "../../ui/atoms";
 import { DisclosureHeader, DisclosureSection } from "../../ui/DisclosureSection";
 import { Icon } from "../../ui/icons";
@@ -238,7 +238,7 @@ function CompactHandoff({ todo, id, sw, fallback, more, mid }: { todo: string; i
     return () => request.abort();
   }, [id, todo]);
   const budget = state?.budget && state.budget.limit_tokens > 0 ? state.budget : undefined;
-  const usage = budget ? t("chat-engine.handoff_budget", { kept: budget.kept_tokens.toLocaleString(), limit: budget.limit_tokens.toLocaleString() }) : "";
+  const usage = budget ? t("chat-engine.handoff_budget", { kept: formatNumber(budget.kept_tokens), limit: formatNumber(budget.limit_tokens) }) : "";
   const targetMachine = state?.target_machine || mid;
   const fromRole = state?.source_tier ?? sw.fromTier;
   const toRole = state?.target_tier ?? sw.toTier;

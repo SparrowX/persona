@@ -305,6 +305,10 @@ func validateProposal(todoID string, fromExt bool, extID, origin string, in assi
 	if in.CompletionMode != nil && !in.CompletionMode.Valid() {
 		return assistantwire.TaskPlanProposalExec{}, NewFailure(http.StatusBadRequest, "invalid_input", fmt.Sprintf("completion_mode %q must be inherit, draft, ready, landed or verified", *in.CompletionMode))
 	}
+	boundary, err := in.BoundaryConstraints.Normalize()
+	if err != nil {
+		return assistantwire.TaskPlanProposalExec{}, NewFailure(http.StatusBadRequest, "invalid_input", err.Error())
+	}
 	ownerStep := strings.TrimSpace(in.OwnerStep)
 	switch ownerStep {
 	case "", "money", "outward", "irreversible":
@@ -345,6 +349,7 @@ func validateProposal(todoID string, fromExt bool, extID, origin string, in assi
 		Goal:                 strings.TrimSpace(in.Goal),
 		DoneWhen:             cleanLines(in.DoneWhen),
 		OutOfBounds:          cleanLines(in.OutOfBounds),
+		BoundaryConstraints:  boundary,
 		ExpectMinutes:        min(in.ExpectMinutes, maxExpectMinutes),
 		Cwd:                  strings.TrimSpace(in.Cwd),
 		Workspace:            ws,

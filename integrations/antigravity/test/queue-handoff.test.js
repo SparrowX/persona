@@ -12,7 +12,7 @@ import { AgyAcpClient } from '../lib/acp.js'
 import { cleanUserText, stepsToItems, toPersonaId } from '../lib/map.js'
 import { createQueuedInputs } from '../lib/queued-inputs.js'
 import { buildPromptBlocks, comparablePromptText, createPromptRetries, PromptSession } from '../lib/prompt-session.js'
-import { createAgyRuntime } from '../lib/runtime.js'
+import { createAgyRuntime } from './fast-timing.mjs'
 
 const FAKE_REWIND = fileURLToPath(new URL('./fake-acp-rewind.mjs', import.meta.url))
 
@@ -133,16 +133,13 @@ input.on('line', (line) => {
     return
   }
   if (req.method === 'session/set_mode') {
-    if (ctrl.failSetMode) {
-      send({ id: req.id, error: { code: -32000, message: 'Setup failed before prompt' } })
-      return
-    }
+    const answer = ctrl.failSetMode ? { error: { code: -32000, message: 'Setup failed before prompt' } } : { result: {} }
     const ms = Number(ctrl.setModeDelayMs || 0)
     if (ms > 0) {
-      setTimeout(() => send({ id: req.id, result: {} }), ms)
+      setTimeout(() => send({ id: req.id, ...answer }), ms)
       return
     }
-    send({ id: req.id, result: {} })
+    send({ id: req.id, ...answer })
     return
   }
   if (!req.method && req.id !== undefined) {
@@ -280,16 +277,16 @@ function heldPromptExport(fx) {
   const log = join(brain, '.system_generated', 'logs', 'transcript_full.jsonl')
   const marker = join(brain, '.persona-turn-completion')
   let stepIndex = 0
-  const step = (type, source, content, client_msg_id, media) => appendJsonLine(log, {
+  const step = (type, source, content, client_msg_id, media, model) => appendJsonLine(log, {
     step_index: stepIndex++, type, source, content, status: 'DONE', created_at: new Date().toISOString(),
-    client_msg_id: typeof client_msg_id === 'string' ? client_msg_id : undefined, media,
+    client_msg_id: typeof client_msg_id === 'string' ? client_msg_id : undefined, media, model,
   })
   const promptRequests = () => fx.calls().filter(call => call.method === 'session/prompt')
   writeFileSync(log, '')
   return {
     marker: () => readFileSync(marker, 'utf8').trim(),
     input: (text, id, media) => step('USER_INPUT', 'USER_EXPLICIT', text, id, media),
-    reply: text => step('PLANNER_RESPONSE', 'MODEL', text),
+    reply: (text, model) => step('PLANNER_RESPONSE', 'MODEL', text, undefined, undefined, model),
     backgroundTask: (num = 1, description = 'Background work') => {
       const createdAt = new Date().toISOString()
       appendJsonLine(log, {
@@ -303,6 +300,9 @@ function heldPromptExport(fx) {
     },
     checkpoint: () => step('CHECKPOINT', 'SYSTEM', '# Resuming from compaction'),
     prompts: () => promptRequests().map(call => call.params.prompt[0].text),
+    // The last prompt as Antigravity records it: its blocks run together, a context resource under a label.
+    recorded: () => promptRequests().at(-1).params.prompt.map(block => block.type === 'text' ? block.text
+      : block.resource.uri.startsWith('persona-context:') ? `Content of ${block.resource.uri}:\n${block.resource.text}` : '').join(''),
     respond: (index, error) => {
       const { id, worker_pid } = promptRequests()[index]
       fx.pushUpdate({ replyTo: id, worker_pid, error })
@@ -4477,6 +4477,237 @@ test('incompatible queue heads are refused for background work and left to the h
   }
 })
 
+const MESSAGE = kind => `<persona-context kind="message-source" title="">\n${JSON.stringify(kind)}\n</persona-context>\n`
+const SUPERVISION = MESSAGE({ kind: 'supervision', relay_id: 'relay-sup' })
+const RELAY = MESSAGE({ kind: 'relay', relay_id: 'relay-chat' })
+const OWN_MODEL = { model: 'test-model', effort: 'medium' }
+const OTHER_MODEL = { model: 'other-model', temporary_model: true }
+
+// A turn whose foreground is done while a command it started runs on, so that its native request stays open.
+async function heldByWork(t, { opening = {}, options = {}, runtime = {}, control = {}, whileBusy } = {}) {
+  const fx = await startFixture(t, control, { promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120, ...runtime })
+  const history = heldPromptExport(fx)
+  const send = (text, id, more) => fx.n.peer.call('session.send', { session_id: fx.pid, assistant: true, text, client_msg_id: id, ...options, ...more })
+  const inEffect = opening.model || 'test-model'
+  const answered = async (text, id, reply, model = inEffect) => {
+    history.input(history.recorded(), id)
+    history.reply(reply, model)
+    await until('the reply is seen', () => fx.row()?.status === 'done' && !fx.row().queued, SLOW)
+  }
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Opening turn', client_msg_id: 'open', ...options })
+  await until('the first prompt is written', () => history.prompts().length === 1, SLOW)
+  history.respond(0)
+  await answered('Opening turn', 'open', 'Opened.', 'test-model')
+  await until('the first turn ends', () => fx.runtime.idle(), SLOW)
+  const start = (opening.temporary_model ? SUPERVISION : '') + 'Start the long check.'
+  const started = send(start, 'start', opening)
+  await until('the turn that leaves work behind is written', () => history.prompts().length === 2, SLOW)
+  await started
+  await whileBusy?.(send, fx)
+  history.input(start, 'start')
+  history.backgroundTask(1, 'Long check')
+  history.reply('It runs in the background.', inEffect)
+  await until('the foreground is done and the work runs', () => fx.row()?.status === 'done' && fx.row().background?.length === 1, SLOW)
+  const written = n => until(`prompt ${n} is written`, () => history.prompts().length === n, 4_000)
+  const models = () => fx.calls().filter(call => call.method === 'session/set_model').map(call => call.params.modelId)
+  const workGoesOn = () => {
+    assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
+    assert.equal(fx.row().background?.length, 1)
+  }
+  const call = (method, params) => fx.n.peer.call(method, { session_id: fx.pid, ...params })
+  return { fx, history, call, send, answered, written, models, workGoesOn }
+}
+
+for (const [held, opening] of [["the owner's turn", {}], ['a supervision turn', { temporary_model: true }]]) {
+  for (const [named, options] of [['no model named', {}], ['the same model named', OWN_MODEL]]) {
+    test(`background work of ${held} lets every message in, ${named}`, async t => {
+      const { send, answered, written, workGoesOn } = await heldByWork(t, { opening, options })
+      let n = 2
+      for (const [text, more] of [[SUPERVISION + 'The report is in.', { temporary_model: true }], [RELAY + 'The other conversation is done.', {}], ['How is it going?', {}]]) {
+        await Promise.all([send(text, `m${++n}`, more), written(n)])
+        await answered(text, `m${n}`, `Answer ${n}.`)
+      }
+      workGoesOn()
+    })
+  }
+}
+
+test('a supervision message with a model of its own goes in at once on the model in effect', async t => {
+  const { send, answered, written, models, fx, workGoesOn } = await heldByWork(t, { options: OWN_MODEL })
+  const before = models()
+  await Promise.all([send(SUPERVISION + 'The report is in.', 'sup', { ...OTHER_MODEL, effort: 'high' }), written(3)])
+  await answered(SUPERVISION + 'The report is in.', 'sup', 'Noted.')
+  await Promise.all([send('How is it going?', 'own'), written(4)])
+  await answered('How is it going?', 'own', 'Well.')
+  assert.deepEqual(models(), before, 'the model did not change')
+  assert.equal(fx.row().model, 'test-model')
+  workGoesOn()
+})
+
+test("work a supervision turn left on a borrowed model holds the owner's words back only so long", async t => {
+  const { history, send, answered, written, models, workGoesOn } = await heldByWork(t, {
+    options: OWN_MODEL, opening: { ...OTHER_MODEL, effort: undefined }, runtime: { modelYieldMs: 900 },
+  })
+  assert.equal(models().at(-1), 'other-model', 'the turn runs on the borrowed model')
+  await assert.rejects(send('How is it going?', 'own'), BACKGROUND_BUSY)
+  assert.equal(history.prompts().length, 2)
+  await new Promise(done => setTimeout(done, 900))
+  await Promise.all([send('How is it going?', 'own'), written(3)])
+  await answered('How is it going?', 'own', 'Well.')
+  await Promise.all([send('And the other one?', 'new'), written(4)]) // one that was never refused does not wait all over again
+  await answered('And the other one?', 'new', 'Well too.')
+  // What never yields, however long the request is held.
+  for (const change of [
+    { mode: 'plan' }, { effort: undefined, orchestrator: { planner: 'other-model', executor: 'other-model' } }, { env: { PERSONA_EXAMPLE: 'other' } },
+    { guest_policy: { kind: 'guest_chat', tools: ['read_note'] }, guest_token: 'guest-example' },
+    { origin: 'inbox', origin_token: 'inbox-example', inbox_policy: { deny_read_paths: [] } },
+  ]) await assert.rejects(send('Under other rules.', 'rules', change), BACKGROUND_BUSY, JSON.stringify(change))
+  assert.equal(history.prompts().length, 4)
+  workGoesOn()
+})
+
+// The conversation names no model of its own, so the runtime reads it from the transcript.
+for (const [what, between] of [
+  ['the next turn', async () => {}],
+  ['a restart', async ({ fx }) => fx.restart()],
+  ['a turn that was stopped before it replied, and a restart', async ({ fx, history, send, written }) => {
+    await Promise.all([send('Never mind.', 'stopped'), written(4)])
+    history.respond(3, { code: -32000, message: 'Stopped before a reply' })
+    await until('it has ended', () => fx.runtime.idle(), SLOW)
+    await fx.restart()
+  }],
+]) {
+  for (const control of [{}, { omitOptions: ['thought_level'] }]) {
+    test(`a borrowed model that a message joined stays borrowed after ${what}${control.omitOptions ? ', no effort reported' : ''}`, async t => {
+      const held = await heldByWork(t, { opening: OTHER_MODEL, runtime: { modelYieldMs: 0 }, control })
+      const { fx, history, send, answered, written, models } = held
+      await Promise.all([send('How is it going?', 'own'), written(3)])
+      await answered('How is it going?', 'own', 'Well.')
+      history.respond(1)
+      history.respond(2)
+      await until('the request closes', () => fx.runtime.idle(), SLOW)
+      await between(held)
+      for (const text of ['And now?', 'And later?']) {
+        const n = history.prompts().length + 1
+        await Promise.all([send(text, `next${n}`), written(n)])
+        assert.equal(history.recorded(), text, 'a turn of its own carries no mark')
+        assert.equal(models().at(-1), 'test-model', text)
+        await answered(text, `next${n}`, 'Fine.', 'test-model')
+        history.respond(n - 1)
+        await until('the turn ends', () => fx.runtime.idle(), SLOW)
+        assert.equal(fx.row().model, 'test-model')
+      }
+    })
+  }
+}
+
+test('a message that joined a borrowed model keeps its text, its id and its receipt', async t => {
+  const waiting = 'Tell me when it is done.', command = '/plan the next trip'
+  const { fx, history, call, answered, send, written } = await heldByWork(t, {
+    opening: OTHER_MODEL, runtime: { modelYieldMs: 400 },
+    whileBusy: async send => assert.equal((await send(waiting, 'waiting')).queued, true),
+  })
+  await written(3)
+  assert.match(history.recorded(), /title="Borrowed model"/)
+  history.input(history.recorded()) // Antigravity records no id: the receipt has to come from the text
+  history.reply('I will.', 'other-model')
+  await until('its reply is seen', () => fx.row()?.status === 'done' && !fx.row().queued, SLOW)
+  await Promise.all([send(command, 'command'), written(4)])
+  const blocks = fx.calls().filter(call => call.method === 'session/prompt').at(-1).params.prompt
+  assert.deepEqual(blocks.filter(block => block.type === 'text').map(block => block.text), [command], 'a command starts its own block')
+  await answered(command, 'command', 'Planned.')
+  const own = async () => (await call('session.items', { limit: 50 })).items.filter(item => item.role === 'user' && item.client_msg_id).map(item => [item.client_msg_id, item.text])
+  const shown = [['open', 'Opening turn'], ['start', 'Start the long check.'], ['waiting', waiting], ['command', command]]
+  assert.deepEqual((await own()).map(([id, text]) => [id, text.replace(SUPERVISION, '')]), shown, 'while the request is open')
+  for (const n of [1, 2, 3]) history.respond(n)
+  await until('the request closes', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual((await own()).map(([id, text]) => [id, text.replace(SUPERVISION, '')]), shown, 'from the transcript')
+  await fx.restart()
+  assert.deepEqual((await own()).map(([id, text]) => [id, text.replace(SUPERVISION, '')]), shown, 'after a restart')
+  assert.equal(fx.row().queued, undefined, 'an answered message is not queued any more')
+  await send(waiting, 'waiting')
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(history.prompts().length, 4, 'the same message sent again is known')
+})
+
+test('a permission change while the turn runs does not end the borrowing of an effort', async t => {
+  const { fx, history, send } = await heldByWork(t, {
+    options: OWN_MODEL, opening: { ...OWN_MODEL, effort: 'high', temporary_model: true },
+    whileBusy: (_, fx) => fx.n.peer.call('session.modes', { session_id: fx.pid, permission_mode: 'plan' }),
+  })
+  const efforts = fx.calls().filter(call => call.params?.configId === 'thought_level').map(call => call.params.value)
+  assert.equal(efforts.at(-1), 'high', 'the borrowed effort is still in effect')
+  await assert.rejects(send('How is it going?', 'own', { mode: 'plan' }), BACKGROUND_BUSY)
+  assert.equal(history.prompts().length, 2)
+})
+
+test('a permission change that puts the own model back ends the borrowing', async t => {
+  const { fx, send, answered, written, models, workGoesOn } = await heldByWork(t, { options: OWN_MODEL, opening: { ...OTHER_MODEL, effort: undefined } })
+  await assert.rejects(send('How is it going?', 'own'), BACKGROUND_BUSY)
+  await fx.n.peer.call('session.modes', { session_id: fx.pid, permission_mode: 'plan' })
+  assert.equal(models().at(-1), 'test-model')
+  await Promise.all([send('How is it going?', 'own', { mode: 'plan' }), written(3)])
+  await answered('How is it going?', 'own', 'Well.', 'test-model')
+  workGoesOn()
+})
+
+test('supervision and a message with another model join only a request on their own account', async t => {
+  const channel = { id: 'other-account', auth_mode: 'gemini-api-key', env: { GEMINI_API_KEY: 'other' } }
+  const { send, answered, written, workGoesOn } = await heldByWork(t, { options: { ...OWN_MODEL, channel }, runtime: { modelYieldMs: 0 } })
+  // Naming no account is naming the default one: the conversation went back to it while the work ran.
+  await assert.rejects(send('How is it going?', 'own', { model: 'other-model', channel: undefined }), BACKGROUND_BUSY)
+  for (const [id, more] of [['sup', OTHER_MODEL], ['sup-own', { ...OWN_MODEL, temporary_model: true }], ['sup-none', { model: undefined, effort: undefined, temporary_model: true }]]) {
+    await assert.rejects(send(SUPERVISION + 'The report is in.', id, { ...more, channel: undefined }), BACKGROUND_BUSY)
+  }
+  await Promise.all([send('How is it going?', 'again', { model: 'other-model' }), written(3)])
+  await answered('How is it going?', 'again', 'Well.')
+  workGoesOn()
+})
+
+test('neither supervision nor a message with another model joins while a permission change is on its way', async t => {
+  const { fx, call, send, answered, written, workGoesOn } = await heldByWork(t, { options: OWN_MODEL, runtime: { modelYieldMs: 0 } })
+  const modeCalls = () => fx.calls().filter(call => call.method === 'session/set_mode').length
+  const before = modeCalls()
+  fx.setControl({ setModeDelayMs: 400 })
+  const change = call('session.modes', { permission_mode: 'bypassPermissions' })
+  await until('the change is on its way', () => modeCalls() > before, SLOW)
+  for (const [id, more] of [['sup', OTHER_MODEL], ['sup-own', { ...OWN_MODEL, temporary_model: true }], ['own', { model: 'other-model' }]]) {
+    await assert.rejects(send((more.temporary_model ? SUPERVISION : '') + 'The report is in.', id, { ...more, mode: 'default' }), BACKGROUND_BUSY)
+  }
+  await change
+  await assert.rejects(send(SUPERVISION + 'The report is in.', 'sup-2', { ...OTHER_MODEL, mode: 'default' }), BACKGROUND_BUSY)
+  await Promise.all([send(SUPERVISION + 'The report is in.', 'sup-3', { ...OTHER_MODEL, mode: 'bypassPermissions' }), written(3)])
+  await answered(SUPERVISION + 'The report is in.', 'sup-3', 'Noted.')
+  workGoesOn()
+})
+
+test('a message queued while the turn was busy goes in by itself once its model has waited long enough', async t => {
+  const { history, written, fx, workGoesOn } = await heldByWork(t, {
+    options: OWN_MODEL, runtime: { modelYieldMs: 900 },
+    whileBusy: async send => assert.equal((await send('Use the other model.', 'early', { model: 'other-model' })).queued, true),
+  })
+  await new Promise(done => setTimeout(done, 400))
+  assert.equal(history.prompts().length, 2, 'it waits first')
+  await written(3)
+  await until('it left the queue', () => !fx.row().queued, SLOW)
+  workGoesOn()
+})
+
+test('a queued message whose turn came during a permission change goes in once the change is over', async t => {
+  const { history, call, written, fx, workGoesOn } = await heldByWork(t, {
+    options: OWN_MODEL, runtime: { modelYieldMs: 500 },
+    whileBusy: async send => assert.equal((await send('Use the other model.', 'early', { model: 'other-model' })).queued, true),
+  })
+  fx.setControl({ setModeDelayMs: 1_200, failSetMode: true })
+  const change = assert.rejects(call('session.modes', { permission_mode: 'plan' }))
+  await new Promise(done => setTimeout(done, 900))
+  assert.equal(history.prompts().length, 2, 'it waits for the change')
+  await change
+  await written(3)
+  await until('it left the queue', () => !fx.row().queued, SLOW)
+  workGoesOn()
+})
+
 // #33670: when an incompatible assistant head expires and leaves the queue, PromptSession.next() must immediately
 // re-evaluate the newly promoted head so a compatible follow-up hands off instead of parking without a timer.
 test('compatible follow-up hands off immediately after an incompatible assistant head expires', async (t) => {
@@ -5579,19 +5810,23 @@ test('a long queue behind a channel_required head is refused at once with one tu
   await until('warmup settled', () => n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === toPersonaId(warmupRaw))?.status !== 'working', SLOW)
 
   // The head waits in setup while 120 inputs without a channel queue behind it, then one that brings its channel.
+  // A 121-item backlog drains through the fake process and file-backed queue; under a busy 4-CPU runner the default
+  // 30 s RPC deadline can expire before the drain finishes, so give this deliberately large backlog a wide deadline.
+  const sendBacklog = (params) => n2.peer.call('session.send', params, { timeoutMs: 120_000 })
+  const BACKLOG_SLOW = 60_000
   blockStamp = true
   const credGate = rt2._checkCredentials(true)
   await stampEntered
-  const head = n2.peer.call('session.send', { session_id: first.pid, text: 'head, no channel', assistant: true, client_msg_id: 'cmsg-backlog-head' })
+  const head = sendBacklog({ session_id: first.pid, text: 'head, no channel', assistant: true, client_msg_id: 'cmsg-backlog-head' })
   const backlog = []
   for (let i = 0; i < 120; i++) {
-    backlog.push(n2.peer.call('session.send', { session_id: first.pid, text: `backlog ${i}`, assistant: true, client_msg_id: `cmsg-backlog-${i}` })
+    backlog.push(sendBacklog({ session_id: first.pid, text: `backlog ${i}`, assistant: true, client_msg_id: `cmsg-backlog-${i}` })
       .then((value) => value, (error) => error))
   }
-  const withChannel = n2.peer.call('session.send', { session_id: first.pid, text: 'brings its channel', assistant: true, channel: savedChannel, client_msg_id: 'cmsg-backlog-channel' })
+  const withChannel = sendBacklog({ session_id: first.pid, text: 'brings its channel', assistant: true, channel: savedChannel, client_msg_id: 'cmsg-backlog-channel' })
     .then((value) => value, (error) => error)
   await until('the whole backlog queued behind the head', () =>
-    (n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)?.queued?.length ?? 0) >= 121, SLOW)
+    (n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)?.queued?.length ?? 0) >= 121, BACKLOG_SLOW)
   blockStamp = false
   releaseStamp()
   await credGate
@@ -5602,13 +5837,13 @@ test('a long queue behind a channel_required head is refused at once with one tu
   }
 
   await until('the input with its channel reached ACP', () =>
-    first.calls().some((c) => c.method === 'session/prompt' && c.params?.sessionId === SESSION && JSON.stringify(c.params?.prompt).includes('brings its channel')), SLOW)
+    first.calls().some((c) => c.method === 'session/prompt' && c.params?.sessionId === SESSION && JSON.stringify(c.params?.prompt).includes('brings its channel')), BACKLOG_SLOW)
   first.pushUpdate({ sessionId: SESSION, sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } })
   first.pushUpdate({ sessionId: SESSION, end: true })
   await until('the queue is empty and the session idle', () => {
     const row = n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)
     return row && row.status !== 'working' && !(row.queued?.length)
-  }, SLOW)
+  }, BACKLOG_SLOW)
   const answer = await withChannel
   assert.ok(!refused(answer), `the input with its channel is not refused: ${JSON.stringify(answer)}`)
 

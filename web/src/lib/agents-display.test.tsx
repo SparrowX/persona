@@ -415,3 +415,59 @@ it("resolves queued saveAgentsDisplay promises only after persistence and invoke
   expect(await p3).toBe(false);
   expect(quietSavedCalls).toBe(1);
 });
+
+it("offers hide_dispatched_agents only on supporting hubs and persists single-field PUTs", async () => {
+  let hideDispatched: boolean | undefined;
+  const puts: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
+    if (init?.method === "PUT") {
+      const body = JSON.parse(init.body as string) as Record<string, unknown>;
+      expect(Object.keys(body)).toEqual(["hide_dispatched_agents"]);
+      puts.push(body);
+      hideDispatched = Boolean(body.hide_dispatched_agents);
+    }
+    return json({ show_botmux: false, configured: true, hide_dispatched_agents: hideDispatched });
+  }));
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const toggle = () => host.querySelector<HTMLButtonElement>('[data-settings-row="hide-dispatched-agents"] [role="switch"]');
+  await act(async () => { root.render(<AgentsDisplayRow />); });
+  expect(toggle()).toBeNull();
+
+  hideDispatched = false;
+  await act(refreshAgentsDisplay);
+  expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+
+  await act(async () => { toggle()!.click(); });
+  expect(puts).toEqual([{ hide_dispatched_agents: true }]);
+  expect(toggle()?.getAttribute("aria-checked")).toBe("true");
+
+  await act(async () => { toggle()!.click(); });
+  expect(puts).toEqual([{ hide_dispatched_agents: true }, { hide_dispatched_agents: false }]);
+  expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+  await act(async () => { root.unmount(); });
+});
+
+it("excludes hidden_in_agents sessions from isSidebarAgent, splitAgentSessions, and stateCounts", async () => {
+  const { isSidebarAgent } = await import("./sidebar-agent");
+  const { splitAgentSessions } = await import("./agent-groups");
+  const { stateCounts } = await import("./sessions");
+  const standalone = {
+    machine_id: "box", session_id: "s-manual", assistant: false, title: "Manual",
+    cwd: "/code/app", status: "working", state: "working", updated_at: "2026-12-24T12:00:00Z",
+    seen_at: "2026-12-24T12:00:00Z", state_since: "2026-12-24T12:00:00Z", pending_interactions: 0, started_by_persona: false,
+  };
+  const dispatched = {
+    ...standalone, session_id: "s-dispatched", title: "Dispatched", state: "needs_you",
+    started_by_persona: true, hidden_in_agents: true,
+  };
+  expect(isSidebarAgent(standalone as never)).toBe(true);
+  expect(isSidebarAgent(dispatched as never)).toBe(false);
+  const { live, recent } = splitAgentSessions([standalone as never, dispatched as never], [{ id: "box", name: "Box", online: true } as never]);
+  expect(live.map((s) => s.session_id)).toEqual(["s-manual"]);
+  expect(recent).toEqual([]);
+  const counts = stateCounts([standalone as never, dispatched as never]);
+  expect(counts.working).toBe(1);
+  expect(counts.needs).toBe(0);
+  expect(counts.badge).toBe(0);
+});

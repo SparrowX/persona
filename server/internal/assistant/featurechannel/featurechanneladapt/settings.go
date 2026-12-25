@@ -19,9 +19,11 @@ type managerField struct {
 // clients may still send) but that no longer back a registered feature choice. Their feature was
 // removed, graduated to the default or withdrawn, so the key is ignored by the decision rather than
 // reported as settings/spec drift. Keep this set explicit: any other leftover name still means the
-// settings and spec/features.yaml disagree (#35466, Phase 3B of #28869; todo_detail_layout #36568).
+// settings and spec/features.yaml disagree (#35466, Phase 3B of #28869; todo_detail_layout #36568;
+// sidebar_derived_nav #41320).
 var retiredSettingNames = map[string]struct{}{
 	"hide_leader_view_bar": {},
+	"sidebar_derived_nav":  {},
 	"todo_detail_layout":   {},
 }
 

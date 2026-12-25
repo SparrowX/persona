@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hub/peercount"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -85,16 +83,12 @@ type Host interface {
 	RevokePeerAuth(list []db.ExportedToken)
 	Revoked(id string)
 
-	Group() Group
-	CenterID() string
-	IsCenter() bool
-	IsMember() bool
-	LeftGroup()
 	FleetRegroup()
-	InstallGroup(cur, next Group, why string)
-	ProposeGroupLocked(cur, g Group, promote bool) (Group, error)
+	GroupChanged(oldCenter, newCenter string)
 	DRSelfFenced() bool
+	DRInstance() string
 	DRCenterInstance() string
+	EnterDRSelfFence(ctx context.Context, localTerm, observedTerm int64, observedFrom, reason string)
 	RememberDRCenterInstance(hubID, instance string)
 	CheckDRPeerHello(peerHubID string, hello Hello) error
 	ApplyDRPeerHello(l *Link) error
@@ -133,5 +127,4 @@ type Host interface {
 	StopHandoverRetry()
 	DecodeJSONBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error
 	WriteBodyErr(w http.ResponseWriter, err, bad error)
-	PersistGroup(ctx context.Context, queryRow func(context.Context, string, ...any) pgx.Row, self string, g Group, promote bool) (Group, error)
 }

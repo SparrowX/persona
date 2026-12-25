@@ -145,8 +145,11 @@ type Writer interface {
 	// Locks().Recordings. It takes Locks().Files and Locks().Meta itself.
 	CommitRecording(r *Recording, segs []kbwire.RecordingSegment) error
 	// PutMeta writes r's meta.json as the knowledge base writes every entry's (its tagging rules, the commit
-	// recovery, the change feed). PutSummary writes recording id's summary.md unless the user wrote it.
+	// recovery, the change feed). PutMetaChange does the same with an explicit change kind (for example
+	// ChangeLinkBackfill for link-only historical backfill). PutSummary writes recording id's summary.md unless the
+	// user wrote it.
 	PutMeta(r *Recording) error
+	PutMetaChange(r *Recording, what Change) error
 	PutSummary(id ID, text string) error
 	// PutPhotoBook writes recording id's photos.json and photos.md from b (start and zone place the photos' clock
 	// times). PutArtifactBook writes artifacts.json and artifacts.md from b. The caller holds Locks().Files and
@@ -236,13 +239,16 @@ type Files map[File][]byte
 type Change string
 
 const (
-	ChangeSummary  Change = "summary"
-	ChangeMetadata Change = "metadata"
-	ChangeMessages Change = "messages" // the transcript
+	ChangeSummary      Change = "summary"
+	ChangeMetadata     Change = "metadata"
+	ChangeMessages     Change = "messages"      // the transcript
+	ChangeLinkBackfill Change = "link_backfill" // link-only historical metadata backfill
 )
 
 // Known: c is one of the changes above.
-func (c Change) Known() bool { return c == ChangeSummary || c == ChangeMetadata || c == ChangeMessages }
+func (c Change) Known() bool {
+	return c == ChangeSummary || c == ChangeMetadata || c == ChangeMessages || c == ChangeLinkBackfill
+}
 
 // MeetingPart is a part of meeting.json's view whose revision moved (the Part constants).
 type MeetingPart string

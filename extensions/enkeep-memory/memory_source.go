@@ -421,6 +421,43 @@ func decodeMemoryParams(raw json.RawMessage, out *memsrc.Params) error {
 			out.Layers = cleaned
 		}
 	}
+	// Unified recall scene fields, all optional and hash-participating.
+	out.TaskType = strings.ToLower(strings.TrimSpace(out.TaskType))
+	if len(out.TaskType) > 40 || (out.TaskType != "" && !memsrc.ValidWireEnumToken(out.TaskType)) {
+		return fmt.Errorf("invalid task_type %q", out.TaskType)
+	}
+	out.ErrorSig = strings.TrimSpace(out.ErrorSig)
+	if len(out.ErrorSig) > 256 {
+		return fmt.Errorf("error_sig at most 256 bytes")
+	}
+	if len(out.ToolScopes) > 8 {
+		return fmt.Errorf("tool_scopes at most 8 items")
+	}
+	if len(out.ToolScopes) > 0 {
+		cleaned := make([]string, 0, len(out.ToolScopes))
+		for _, ts := range out.ToolScopes {
+			ts = strings.ToLower(strings.TrimSpace(ts))
+			if ts == "" || len(ts) > 64 {
+				continue
+			}
+			cleaned = append(cleaned, ts)
+		}
+		out.ToolScopes = cleaned
+	}
+	if len(out.Kinds) > 8 {
+		return fmt.Errorf("kinds at most 8 items")
+	}
+	if len(out.Kinds) > 0 {
+		cleaned := make([]string, 0, len(out.Kinds))
+		for _, k := range out.Kinds {
+			k = strings.ToLower(strings.TrimSpace(k))
+			if k == "" {
+				continue
+			}
+			cleaned = append(cleaned, k)
+		}
+		out.Kinds = cleaned
+	}
 	return nil
 }
 
@@ -433,6 +470,8 @@ func (a *app) memory(ctx context.Context, method string, raw json.RawMessage) (a
 		return a.memoryTensionBrief(ctx, raw)
 	case "ledger_feedback":
 		return a.memoryLedgerFeedback(ctx, raw)
+	case "recall":
+		return a.memoryRecall(ctx, raw)
 	case "entries":
 	default:
 		return nil, ext.UnknownMethod("memory." + method)
@@ -1429,7 +1468,39 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 		a.memCacheMu.Unlock()
 		return exitTraceResult{cands: cands, traces: traces}
 	})
-	return res.cands, res.traces
+	outCands := res.cands
+	// Keep the offline exit-trace standing ID set at parity with the served
+	// memory.entries page: both carry the value-free Seg 4 catalog when it fits.
+	// Only use an index already built by Publish / a preceding serve read so
+	// pure offline audit compilations without a hot projection stay unchanged.
+	if profile == memsrc.StandingProfileNucleus4K {
+		if idx := a.recallIndex.Load(); idx != nil {
+			cat := idx.Catalog()
+			outCands = memsrc.AppendRecallCatalogCandidate(res.cands, &cat)
+		}
+	}
+	return outCands, res.traces
+}
+
+// recallCatalogDataForState returns the bounded hot-index catalog summary,
+// building the index once from the published state if the publish worker has
+// not done so yet. Read-only.
+func (a *app) recallCatalogDataForState(st *store.State) *memsrc.RecallCatalogData {
+	if a == nil {
+		return nil
+	}
+	idx := a.recallIndex.Load()
+	if idx == nil {
+		idx = BuildRecallIndexFromState(st, a.sharedRejectedLineages(), memsrc.DefaultRecallIndexOptions())
+		if idx != nil {
+			a.recallIndex.Store(idx)
+		}
+	}
+	if idx == nil {
+		return nil
+	}
+	cat := idx.Catalog()
+	return &cat
 }
 
 // memoryPage is one page from the snapshot, with the pool's counts; not_ready before the first snapshot. It is the hub's
@@ -1472,6 +1543,14 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	isUnified := isUnifiedStandingProfile(profile)
 	if isUnified {
 		p.UnifiedLine = true
+	}
+	// Seg 4 RecallCatalog: attach the value-free catalog summary for the
+	// nucleus4k standing prefix. The hot index is rebuilt after Publish; build
+	// it once lazily if the first read races startup.
+	if profile == memsrc.StandingProfileNucleus4K {
+		if cat := a.recallCatalogDataForState(eff); cat != nil {
+			p.RecallCatalog = cat
+		}
 	}
 	// Capture carrier snapshots (overview + ledger) and claims_read input ONCE
 	// at request entry so aliases, extras, and self-card/atlas read one consistent pair.
@@ -1572,7 +1651,8 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		hook()
 	}
 	active, reincluded := a.wireApplicabilityFlags()
-	defer eff.AcquireServeTransient()()
+	// Sidecar reads are served on demand by the shared byte-bounded read cache;
+	// no whole-file stream lease is taken during pool warm-up.
 	defer attachScopedClaimsCachesForMode(eff, &claimsIn, isUnified || active)()
 	extras, extrasGen := a.memoryExtrasWithGenAndSnapshots(eff, asOfDay, profile, memGen, claimsIn, snaps)
 	if a.isClosed() || a.c.Live.Snapshot() != snap || a.memCacheGeneration() != memGen {
@@ -1594,6 +1674,14 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		ActiveSources:     snap.RetiredSources,
 		WireApplicability: active,
 		WireHubReincluded: reincluded,
+	}
+	// Inject the Seg 4 value-free catalog for the nucleus4k warm build so the
+	// cached room view carries it and the catalog cache fingerprint varies
+	// with the projection version.
+	if profile == memsrc.StandingProfileNucleus4K {
+		if cat := a.recallCatalogDataForState(eff); cat != nil {
+			wp.RecallCatalog = cat
+		}
 	}
 	if active {
 		wp.WirePlaceIndex = a.wirePlaceIndexSnapshot()

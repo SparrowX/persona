@@ -16,17 +16,19 @@ import (
 
 // CheckDefaultByteBudget exercises CheckByteBudget with the standard multibyte review fixture.
 func CheckDefaultByteBudget(t *testing.T, fixture Fixture) {
+	// Every character takes three bytes, as in Chinese or Japanese text, so a clip by characters leaves too many bytes.
+	wide := func(characters int) string { return strings.Repeat("€", characters) }
 	CheckByteBudget(t, fixture, db.ReviewSnapshot{
-		Title:    strings.Repeat("架构评审文档", 30),
-		Markdown: "# " + strings.Repeat("重要章节标题内容", 20),
+		Title:    wide(180),
+		Markdown: "# " + wide(160),
 	}, db.ReviewComment{
 		SectionKey:   "sec-1",
-		SectionLabel: strings.Repeat("核心架构章节", 8),
-		AuthorName:   "评审者",
+		SectionLabel: wide(48),
+		AuthorName:   wide(3),
 		AuthorRole:   "reviewer",
 		Visibility:   "public",
-		QuoteText:    strings.Repeat("关键条款<&>", 10),
-		Body:         strings.Repeat("中文多字节意见<>\"", 40),
+		QuoteText:    strings.Repeat(wide(4)+"<&>", 10),
+		Body:         strings.Repeat(wide(7)+"<>\"", 40),
 		IPHash:       strings.Repeat("a", 64),
 	})
 }

@@ -5,6 +5,7 @@
 package exttoolstest
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"sync/atomic"
@@ -66,12 +67,13 @@ func (l *Listing) RequireOneResolution(t testing.TB, owner Owner, bindings ...ex
 		scenes = append(scenes, scene{true, b.Space(), true, b}, scene{true, "another", true, b}, scene{true, b.Space(), false, b}, scene{false, b.Space(), true, b})
 	}
 	for _, s := range scenes {
+		call := exttools.NewSpaceCall(s.assistant, s.space, s.known, "", false, false)
 		var got []proto.Tool
 		once(fmt.Sprintf("FilterSpaceTools %+v", s), func() {
-			got = exttools.FilterSpaceTools(slices.Clone(tools), owner, s.assistant, s.space, s.known, s.binding)
+			got = exttools.FilterSpaceTools(context.Background(), slices.Clone(tools), owner, call, s.binding)
 		})
 		want := slices.DeleteFunc(names(tools), func(name string) bool {
-			return !exttools.SpaceCallAllowed(owner, s.assistant, name, s.space, s.known, s.binding)
+			return !exttools.SpaceCallAllowed(context.Background(), owner, call, name, s.binding)
 		})
 		if !slices.Equal(names(got), want) {
 			t.Fatalf("FilterSpaceTools %+v = %v, want what direct calls allow: %v", s, names(got), want)

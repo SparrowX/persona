@@ -128,6 +128,8 @@ internal fun agentTreeEntries(
      * ([TreeIdleEntry.fold]) that folds them again. Closed, "N more idle" opens them as before.
      */
     hideIdle: Boolean = false,
+    /** Another section of the list ends right above the tree (Bots in the sidebar), so its first heading is set off like the next ones. */
+    follows: Boolean = false,
 ): List<AgentTreeEntry> {
     val entries = mutableListOf<AgentTreeEntry>()
     fun group(group: AgentListGroup, space: Boolean, depth: Int, first: Boolean) {
@@ -182,14 +184,14 @@ internal fun agentTreeEntries(
     }
     val byId = list.groups.associateBy { it.id }
     val treeIds = list.machines.flatMap { it.groups }.toSet()
-    list.groups.filter { it.id == "pinned" }.forEach { group(it, space = false, depth = 0, first = entries.isEmpty()) }
+    list.groups.filter { it.id == "pinned" }.forEach { group(it, space = false, depth = 0, first = entries.isEmpty() && !follows) }
     // Computer headings only while the list holds more than one computer, as iOS's `byHost` (#4338 A7): one computer's
     // name over its own list says nothing.
     val headed = machineFilter.isEmpty() && list.machines.size > 1
     list.machines.forEach { machine ->
         // A computer whose sessions are all pinned has nothing left to hold here; "Pinned" says where they run.
         if (machine.groups.none(byId::containsKey)) return@forEach
-        if (headed) entries += TreeMachineEntry(machine, first = entries.isEmpty())
+        if (headed) entries += TreeMachineEntry(machine, first = entries.isEmpty() && !follows)
         if (headed && machine.folded) return@forEach
         val groups = machine.groups.mapNotNull(byId::get)
         // The idle repositories come last, under their heading.
@@ -205,7 +207,7 @@ internal fun agentTreeEntries(
     // sits one step in and is gone while that one is folded.
     list.groups.filter { it.id != "pinned" && it.id !in treeIds }.forEach {
         if (it.under != null && byId[it.under]?.folded != false) return@forEach
-        group(it, space = false, depth = if (it.under != null) 1 else 0, first = entries.isEmpty())
+        group(it, space = false, depth = if (it.under != null) 1 else 0, first = entries.isEmpty() && !follows)
     }
     val nested = mutableListOf<AgentTreeEntry>()
     fun append(entry: AgentTreeEntry) {

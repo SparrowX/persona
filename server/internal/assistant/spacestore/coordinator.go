@@ -9,6 +9,8 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
+const maxDrainConcurrency = 2
+
 type Store struct {
 	ctx         context.Context
 	db          Repository
@@ -17,6 +19,8 @@ type Store struct {
 	lanes       sync.Map
 	seen        sync.Map
 	windowStart time.Time
+	semOnce     sync.Once
+	sem         chan struct{}
 }
 
 type lane struct {
@@ -53,6 +57,32 @@ func (s *Store) Signal(slug string, force bool) {
 	go s.drain(slug, l)
 }
 
+func (s *Store) drainSem() chan struct{} {
+	s.semOnce.Do(func() {
+		if s.sem == nil {
+			s.sem = make(chan struct{}, maxDrainConcurrency)
+		}
+	})
+	return s.sem
+}
+
+func (s *Store) acquireDrainSlot() bool {
+	if s.ctx.Err() != nil {
+		return false
+	}
+	sem := s.drainSem()
+	select {
+	case sem <- struct{}{}:
+		return true
+	case <-s.ctx.Done():
+		return false
+	}
+}
+
+func (s *Store) releaseDrainSlot() {
+	<-s.drainSem()
+}
+
 func (s *Store) drain(slug string, l *lane) {
 	for {
 		l.queue.Lock()
@@ -65,17 +95,25 @@ func (s *Store) drain(slug string, l *lane) {
 		force := l.force
 		l.dirty, l.force = false, false
 		l.queue.Unlock()
-		l.serial.Lock()
-		ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
-		err := s.synchronize(ctx, slug, l, force)
-		cancel()
-		l.serial.Unlock()
+		if !s.acquireDrainSlot() {
+			continue
+		}
+		err := s.runDrainPass(slug, l, force)
 		if errors.Is(err, db.ErrSpaceDocChanged) {
 			s.Signal(slug, true)
 		} else if err != nil && !errors.Is(err, context.Canceled) {
 			s.log("space document: slug=%s sync: %v", slug, err)
 		}
 	}
+}
+
+func (s *Store) runDrainPass(slug string, l *lane, force bool) error {
+	defer s.releaseDrainSlot()
+	l.serial.Lock()
+	defer l.serial.Unlock()
+	ctx, cancel := context.WithTimeout(db.Background(s.ctx), time.Minute)
+	defer cancel()
+	return s.synchronize(ctx, slug, l, force)
 }
 
 func (s *Store) Wait(ctx context.Context, slug string) error {

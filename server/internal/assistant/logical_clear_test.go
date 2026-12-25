@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/testkit"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1247,5 +1248,25 @@ func TestDirectionClearFallbackNoticeLanguagesAndSecrets(t *testing.T) {
 		if out, err := r.s.logicalHistory().DirectionClearReceipt(ctx, r.d, c, op, assistantwire.DirectionClearResponse{OperationID: "lost-intent"}); err != nil || out.Code != clearNotLoggedIn || out.Launcher != "" {
 			t.Fatalf("receipt of a refusal without its intent: %+v %v", out, err)
 		}
+	})
+}
+
+// A cleared context starts a new segment, whose row has no refused turn: what waited goes in there.
+func TestDirectionClearOpensRefusedConversation(t *testing.T) {
+	s, _, devices := clearTestFixture(t, proto.StatusIdle, true)
+	rows, _ := s.devs.Sessions("server")
+	rows[slices.IndexFunc(rows, func(c proto.Session) bool { return c.SessionID == "lead-chat" })].TurnError = "The model's safeguards flagged this request."
+	devices.setSessions("server", rows)
+	reply, err := s.toolConversationSend(t.Context(), "side-chat", json.RawMessage(`{"id":"lead-chat","text":"Waits for the clear"}`))
+	if err != nil || !strings.Contains(reply, "queued") || len(devices.callsTo("server", DeviceAssistantSend)) != 0 {
+		t.Fatalf("%q %v", reply, err)
+	}
+	clearTestPost(t, s, "lead-chat", "")
+	waitFor(t, "the message to go into the new segment", func() bool {
+		s.logicalSweep(t.Context())
+		list, _ := s.devs.Sessions("server")
+		s.drainRelays("server", list)
+		calls := devices.callsTo("server", DeviceAssistantSend)
+		return len(calls) == 1 && strings.Contains(string(calls[0]), "Waits for the clear")
 	})
 }

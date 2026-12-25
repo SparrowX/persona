@@ -284,3 +284,53 @@ it("keeps a refusal through inventory refreshes but lets the same session open i
   await settle();
   expect(host.querySelector("[data-test-terminal]")).not.toBeNull();
 });
+
+it("does not pollute persona.sessionView on passive ?view=term or ⋯ › Resume in terminal, and persists explicit header switches", async () => {
+  const { navigate } = await import("../../lib/router");
+  const { readView } = await import("../../lib/session-view");
+  const { setAgentDefaultView } = await import("../../lib/agent-default-view-write");
+  try {
+    // Passive ?view=term opens terminal without persisting per-agent memory.
+    act(() => navigate({ name: "session", mid: "mac", sid: "s1", view: "term" }, true));
+    await open(<ChatView mid="mac" sid="s1" inPage />);
+    expect(host.querySelector("[data-test-terminal]")?.closest("[inert]")).toBeNull();
+    expect(readView("mac", "s1")).toBeUndefined();
+
+    // Returning without ?view= lands on Chat (default).
+    act(() => navigate({ name: "session", mid: "mac", sid: "s1" }, true));
+    await settle();
+    expect(host.querySelector("[data-test-terminal]")?.closest("[inert]")).not.toBeNull();
+
+    // ⋯ › Resume in terminal opens terminal without polluting persona.sessionView.
+    act(() => applyCompleteSessions([row({ status: "offline", state: "offline", capabilities: { read: true, terminal: true } })]));
+    await settle();
+    act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.more_actions")}"]`)!.click());
+    await settle();
+    openAgentMore();
+    const resumeItem = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
+      .find((item) => item.textContent?.includes(t("chat-chatview.resume_in_terminal")));
+    expect(resumeItem).toBeDefined();
+    act(() => resumeItem!.click());
+    await settle();
+    expect(location.search).toContain("view=term");
+    expect(readView("mac", "s1")).toBeUndefined();
+
+    // Explicit header toggle persists per-agent memory.
+    const chatBtn = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.chat")}"]`)!;
+    act(() => chatBtn.click());
+    await settle();
+    expect(readView("mac", "s1")).toBe("chat");
+    act(() => terminalButton()!.click());
+    await settle();
+    expect(readView("mac", "s1")).toBe("term");
+
+    // Default Agent view setting applies to unremembered agents.
+    setAgentDefaultView("term");
+    act(() => navigate({ name: "session", mid: "mac", sid: "s2" }, true));
+    await open(<ChatView key="s2" mid="mac" sid="s2" inPage />, row({ session_id: "s2" }));
+    expect(host.querySelector("[data-test-terminal]")?.closest("[inert]")).toBeNull();
+    expect(readView("mac", "s2")).toBeUndefined();
+  } finally {
+    setAgentDefaultView("chat");
+  }
+});

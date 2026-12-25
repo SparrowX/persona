@@ -17,6 +17,9 @@
     {"name": "conversation_layout_preview_port", "value": "本地预览"},
     {"name": "conversation_layout_file_browser", "value": "文件浏览"},
     {"name": "conversation_layout_shown", "value": "显示"},
-    {"name": "conversation_layout_restore_group", "value": "恢复此组默认设置"}
+    {"name": "conversation_layout_restore_group", "value": "恢复此组默认设置"},
+    {"name": "conversation_layout_sidebar_mode", "value": "侧栏布局"},
+    {"name": "conversation_layout_sidebar_mode_default", "value": "单列标准"},
+    {"name": "conversation_layout_sidebar_mode_three_column", "value": "三栏分栏"}
   ]
 }

@@ -337,10 +337,19 @@ export function stepPlan(s: Step): PlanList | undefined {
 /** A plan of two or more items, which draws the header's chip and the pill (cindy draws none for a list of one). */
 export const isPlanOfTwo = (plan: PlanList | undefined): plan is PlanList => !!plan && plan.total >= 2 && plan.todos.length > 0;
 
+/** Locatable DOM anchor in the chat transcript for a plan step with recorded progress. */
+export interface PlanStepAnchor {
+  /** Tool call (`tool_use_id`, DOM `[data-tool-use]`) where this step entered `in_progress` or was updated. */
+  call?: string;
+  /** Plan chip id (`data-plan-id`) fallback when no individual tool call id is available. */
+  planId?: string;
+}
+
 export interface Todo {
   content: string;
   status: "pending" | "in_progress" | "completed";
   activeForm?: string;
+  anchor?: PlanStepAnchor;
 }
 
 export function planTodos(s: ToolStep): Todo[] {

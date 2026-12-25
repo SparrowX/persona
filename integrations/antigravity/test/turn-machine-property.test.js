@@ -9,10 +9,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { isReleased, markForegroundActivity, steerSent } from "../lib/turn-machine.js";
 import {
   createTurnMachineState,
-  steerSent,
-  markForegroundActivity,
   evaluateForegroundSettle,
   settleEvidence,
   applyForegroundSettled,
@@ -22,9 +21,8 @@ import {
   applyDetached,
   applyCompaction,
   decideQueueDrive,
-  isReleased,
   foregroundWorkActive,
-} from "../lib/turn-machine.js";
+} from "./turn-machine-model.js";
 
 const QUIET_MS = 5_000;
 const GRACE_MS = 5_000;

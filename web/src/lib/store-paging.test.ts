@@ -76,7 +76,7 @@ const settle = () => vi.advanceTimersByTimeAsync(0);
 const settleThrottled = () => vi.advanceTimersByTimeAsync(2_100);
 function hello(features: string[]) {
   connect();
-  Socket.last.push({ type: "hello", features });
+  Socket.last.push({ type: "hello", event_stream: "s1", event_seq: 1, features });
 }
 
 function countsShown() {
@@ -184,7 +184,7 @@ describe("negotiated bounded runtime lists", () => {
     hello(["sessions_list", "sessions_lookup"]);
     await settle();
     expired = true;
-    Socket.last.push({ type: "hello", features: ["sessions_list", "sessions_lookup"], resumed: true });
+    Socket.last.push({ type: "hello", event_stream: "s1", event_seq: 2, features: ["sessions_list", "sessions_lookup"], resumed: true });
     Socket.last.push({ type: "sessions_list", revision: "new-epoch" });
     await settle();
     expect(requests.filter((r) => r.pathname === "/api/v1/sessions" && r.searchParams.has("limit") && !r.searchParams.has("since"))).toHaveLength(2);
@@ -227,6 +227,11 @@ describe("negotiated bounded runtime lists", () => {
     expect(getSession("demo", "s0")?.queued).toBeUndefined();
     expect(getSession("demo", "s0")?.queued_relayed).toBeUndefined();
     expect(getSession("demo", "s0")?.withdrawn_queued_ids).toBeUndefined();
+    // Even if a complete row carries orphan queued_unconfirmed or queued_relayed without queued, drop them.
+    upsertSession(session("s0", { waiting: undefined, title: "Orphan unconfirmed without queued", queued_unconfirmed: [0], queued_relayed: 1 }));
+    expect(getSession("demo", "s0")?.queued).toBeUndefined();
+    expect(getSession("demo", "s0")?.queued_unconfirmed).toBeUndefined();
+    expect(getSession("demo", "s0")?.queued_relayed).toBeUndefined();
   });
   it("retains a clicked filtered-row hint without treating it as complete detail", async () => {
     hello(["sessions_list", "sessions_lookup"]);

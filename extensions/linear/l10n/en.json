@@ -1,0 +1,10 @@
+{
+  "name": "Linear Work Items",
+  "description": "Work with Linear in Persona: your in-progress assigned items with statuses and priorities by team workflow, plus details and discussions. Create items, change status or assignee and post comments; whether the assistant asks first follows your autonomy setting. Optionally keep your Persona to-dos in step with a team, and bind projects to directions (off by default). A personal API key is encrypted in the Hub; it runs no arbitrary GraphQL.",
+  "ui": {
+    "linear": "Work items"
+  },
+  "schedules": {
+    "todo-sync": "Sync with Persona to-dos (only once you turn it on)"
+  }
+}

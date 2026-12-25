@@ -372,3 +372,61 @@ func TestMessageKindRingRecordsInteractiveCard(t *testing.T) {
 		t.Fatalf("kind = %q, want interactive", kind)
 	}
 }
+
+// FeishuMessages only passes card_msg_content_type=user_card_content when the caller opts in with
+// user_card_content=true, leaving default message/merge_forward readbacks unchanged.
+func TestFeishuMessagesUserCardContentOptIn(t *testing.T) {
+	needsLarkModule(t)
+	var mu sync.Mutex
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tenant_access_token/internal") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "tenant_access_token": "tok", "expire": 7200})
+			return
+		}
+		mu.Lock()
+		queries = append(queries, r.URL.RawQuery)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"items": []map[string]any{{
+					"message_id": "om_card_1",
+					"msg_type":   "interactive",
+					"body":       map[string]any{"content": `{"schema":"2.0","body":{"elements":[]}}`},
+				}},
+			},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	h := newTestManager(t)
+	h.bots.mu.Lock()
+	h.bots.loaded = true
+	h.bots.api = botport.New("cli", "sec", srv.URL)
+	h.bots.set.Enabled = true
+	h.bots.set.Owner = &BotOwner{OpenID: "ou_1", ChatID: "oc_dm"}
+	h.bots.mu.Unlock()
+
+	plainParams, _ := json.Marshal(map[string]any{"message_id": "om_card_1"})
+	if _, err := h.feishuCall(context.Background(), assistantwire.FeishuMessages, plainParams); err != nil {
+		t.Fatalf("FeishuMessages default err = %v", err)
+	}
+	optInParams, _ := json.Marshal(map[string]any{"message_id": "om_card_1", "user_card_content": true})
+	if _, err := h.feishuCall(context.Background(), assistantwire.FeishuMessages, optInParams); err != nil {
+		t.Fatalf("FeishuMessages opt-in err = %v", err)
+	}
+
+	mu.Lock()
+	got := append([]string(nil), queries...)
+	mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("GET queries = %v, want 2", got)
+	}
+	if got[0] != "user_id_type=open_id" {
+		t.Fatalf("default query = %q, want user_id_type=open_id", got[0])
+	}
+	if got[1] != "user_id_type=open_id&card_msg_content_type=user_card_content" {
+		t.Fatalf("opt-in query = %q, want card_msg_content_type=user_card_content", got[1])
+	}
+}

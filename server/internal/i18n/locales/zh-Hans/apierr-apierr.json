@@ -5,6 +5,8 @@
   "claude_missing_here": "这台电脑上还没装 Claude Code。",
   "launcher_missing": "在 {machine} 上找不到「{launcher}」这个模型入口，可能被删了。",
   "launcher_missing_here": "在这台电脑上找不到「{launcher}」这个模型入口，可能被删了。",
+  "launcher_missing_program": "{machine} 上启动器「{launcher}」要运行的程序 {program} 不存在或不能执行。",
+  "launcher_missing_program_here": "这台电脑上启动器「{launcher}」要运行的程序 {program} 不存在或不能执行。",
   "model_not_offered": "模型入口「{launcher}」不提供模型「{model}」。",
   "model_not_offered_available": "模型入口「{launcher}」不提供模型「{model}」。可用模型：{models}。",
   "not_logged_in": "{machine} 上这个对话的 Claude Code 配置还没有登录。请在 {machine} 上登录该配置，或者改用 API Key。",
@@ -61,5 +63,12 @@
   "modes_process_unknown_machine": "Persona 无法识别 {machine} 上对应此会话的 Claude Code 进程，因此无法安全重启为「完全访问」。请先查看 {machine} 上的终端，或停止并恢复该会话后再试。",
   "modes_bypass_unavailable_machine": "{machine} 上这个运行中的 Agent 切不到「全部放行」。请确认当前权限模式，或在终端页停止后恢复，或新开一个 Agent。",
   "modes_no_composer_machine": "{machine} 的终端里没看到 Claude Code 的输入框（可能有对话框挡着，或者 Agent 已退出）。请检查 {machine} 上的终端再试。",
-  "modes_tui_failed_machine": "未能在 {machine} 的终端里切换到目标权限模式。请先在 {machine} 上确认当前权限模式，再重试。"
+  "modes_tui_failed_machine": "未能在 {machine} 的终端里切换到目标权限模式。请先在 {machine} 上确认当前权限模式，再重试。",
+  "agy_auth_mode_oauth": "Google 账号登录",
+  "agy_auth_mode_gemini_api_key": "Gemini API 密钥",
+  "agy_auth_mode_other": "其他登录方式",
+  "agy_sign_in_changed": "此对话创建时 {machine} 上的 Antigravity 使用的是{saved_sign_in}，现在已切换为{current_sign_in}，消息尚未发出。请确认将此对话切换到当前登录方式，或在新对话里继续。",
+  "agy_sign_in_changed_here": "此对话创建时这台电脑上的 Antigravity 使用的是{saved_sign_in}，现在已切换为{current_sign_in}，消息尚未发出。请确认将此对话切换到当前登录方式，或在新对话里继续。",
+  "agy_channel_required": "{machine} 上的这段 Antigravity 对话需要其原有账号或渠道才能恢复，消息尚未发出。请改用原有账号或渠道，或在新对话里继续。",
+  "agy_channel_required_here": "这段 Antigravity 对话需要其原有账号或渠道才能恢复，消息尚未发出。请改用原有账号或渠道，或在新对话里继续。"
 }

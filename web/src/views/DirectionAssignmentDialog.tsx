@@ -348,6 +348,15 @@ function DirectionAssignmentDialogView({
           </p>
         )}
 
+        {!leader && (
+          <p
+            data-direction-unified-hint=""
+            className="rounded-control border border-line bg-field px-3 py-2 text-label text-ink-2"
+          >
+            {t("direction-sessions.assign_unified_hint")}
+          </p>
+        )}
+
         {leader ? (
           <div className="flex flex-col gap-3">
             <div

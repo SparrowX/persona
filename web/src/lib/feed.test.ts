@@ -612,6 +612,28 @@ describe("a task whose agent did not start (#1077, #1142)", () => {
     expect(startInFlight(own, { p2: { ...taking.p2, state: "dismissed" } })).toBe(false);
   });
 
+  it("prefers the hub view to an old plan", () => {
+    const view = { phase: "todo", section: "todo", reason: "rest", rank: 0 } as const;
+    expect(startInFlight(todo({ view }), {})).toBe(false);
+    expect(startInFlight(todo({ view: { ...view, phase: "working", section: "working", reason: "starting" } }), {})).toBe(true);
+  });
+
+  it("only infers a legacy restart from a started plan newer than every Agent link", () => {
+    const released = { machine_id: "box", session_id: "example-old-agent", linked_at: "2026-11-04T10:01:00Z", released_at: "2026-11-04T10:04:00Z" };
+    const oldPlan: TaskPlan = { id: "p1", conversation: "c1", state: "started", created_at: "2026-11-04T10:00:00Z",
+      tasks: [{ title: "Example task", prompt: "", machine: "box", cwd: "/example", todo_id: "t1" }] };
+    const takeover: TaskPlan = { ...oldPlan, id: "p2", created_at: "2026-11-04T10:03:00Z" };
+    const prior = todo({ agents: [released] });
+    const finished = todo({ agents: [released, { ...released, session_id: "example-new-agent", linked_at: "2026-11-04T10:05:00Z", released_at: "2026-11-04T10:06:00Z" }] });
+
+    expect(startInFlight(prior, {})).toBe(false);
+    expect(startInFlight(prior, { p1: oldPlan })).toBe(false);
+    expect(startInFlight(prior, { p2: takeover })).toBe(true);
+    expect(startInFlight(prior, { p2: { ...takeover, state: "open" } })).toBe(false);
+    expect(startInFlight(finished, { p2: takeover })).toBe(false);
+    expect(startInFlight(todo({ agents: [released], phase: "working", working: { reason: "starting" } }), {})).toBe(true);
+  });
+
   it.each([
     [false, { phase: "idle" }],
     [false, { phase: "idle", idle: { reason: "not_started" } }],

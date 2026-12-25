@@ -235,12 +235,9 @@ describe("the headings' icon buttons on a touch screen (#11511)", () => {
       expect(newAgent.tagName).toBe("BUTTON");
       expect(newAgent.getAttribute("title")).toBe(t("sidebar.new_agent"));
 
-      // Clicking Agents' "+" opens its menu and triggers onNewAgent from the menu item.
+      // Clicking Agents' "+" goes straight to the New Agent page, with no menu in between (#40162).
       act(() => newAgent.click());
-      const menuItem = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
-        .find((el) => el.textContent?.includes(t("sidebar.new_agent")));
-      expect(menuItem).toBeDefined();
-      act(() => menuItem!.click());
+      expect(document.querySelector('[role="menu"]')).toBeNull();
       expect(onNewAgent).toHaveBeenCalledTimes(1);
 
       // Folding Persona chats keeps its "+" visible outside the folded body.

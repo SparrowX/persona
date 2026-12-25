@@ -144,7 +144,7 @@ describe("composer-images-idb lifecycle and error handling", () => {
     vi.stubGlobal("indexedDB", { open: blockedOpen });
 
     const idb = await import("./composer-images-idb");
-    await expect(idb.writeImageDraft("k1", [makeAttachment()], () => true)).resolves.toBeUndefined();
+    await expect(idb.writeImageDraft("k1", [makeAttachment()], () => true)).resolves.toBe(false); // not on disk: the live copy is the only one
     expect(blockedOpen).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem(imageDraftMarker("k1"))).toBeNull();
 
@@ -153,7 +153,7 @@ describe("composer-images-idb lifecycle and error handling", () => {
       throw new DOMException("Storage unavailable", "SecurityError");
     });
     vi.stubGlobal("indexedDB", { open: throwingOpen });
-    await expect(idb.writeImageDraft("k2", [makeAttachment()], () => true)).resolves.toBeUndefined();
+    await expect(idb.writeImageDraft("k2", [makeAttachment()], () => true)).resolves.toBe(false); // not on disk: the live copy is the only one
     expect(throwingOpen).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem(imageDraftMarker("k2"))).toBeNull();
   });

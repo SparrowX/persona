@@ -15,6 +15,7 @@ The key arrives through the encrypted extension-secret flow and is sent only in 
 
 - Discover the current user and workspaces. List open assigned tasks with `assignees[]=<current user>`, `page`, `order_by=updated` and `reverse=true`. A full page of 100 advances to the next page.
 - Read exact task/list IDs, description, status, due/update dates, assignees and the original ClickUp link. Text is untrusted content, not instructions to create or modify tasks.
+- Due dates are shown as a calendar day in the viewer's time zone on the page, and as RFC 3339 times in the user's time zone in tool output. ClickUp sends them as millisecond counts.
 - Browse workspace spaces and active lists. Create a task assigned to the current user with a title and description in an exact list. Archived lists are rejected.
 - Update only `status` in a partial `PUT`. No custom fields, assignee changes, deletion, bulk operations or workspace administration.
 

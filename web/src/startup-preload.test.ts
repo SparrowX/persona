@@ -9,11 +9,9 @@ import { brotliCompressSync, brotliDecompressSync, constants, gzipSync } from "n
 import { LANG_MATCHES, LANGS, preferredLanguage } from "./i18n";
 import { rememberHubModules } from "./core/module-hub-storage";
 import { storedKeyAlias } from "./lib/compatibility";
-import { assetsIn } from "./lib/sw-routes";
-import {
-  brotliCopies, BROTLI_MIN_SIZE, earlyAssistantScript, earlyCatalogBytes, EARLY_CATALOG_BUDGET, EXPORT_NAME_PLACEHOLDER, FIRST_SCREEN_LOW_ROOM, firstScreenBytes, firstScreenOverBudget, firstScreenRoom, fontStartupScript, gzipBytes,
-  HASH_PLACEHOLDER, idleImports, localeDirs, nameHashes, placeholderExportNames, placeholderHashes, preloadAfterBase, preloadScript, standalonePages, startupGaps, startupSurplus,
-} from "./startup-preload";
+import { shellFingerprint } from "./lib/new-version";
+import { assetsIn, laterIn } from "./lib/sw-routes";
+import { brotliCopies, BROTLI_MIN_SIZE, earlyAssistantScript, earlyCatalogBytes, EARLY_CATALOG_BUDGET, EXPORT_NAME_PLACEHOLDER, FIRST_SCREEN_LOW_ROOM, firstScreenBytes, firstScreenOverBudget, firstScreenRoom, fontStartupScript, gzipBytes, HASH_PLACEHOLDER, idleImports, localeDirs, nameHashes, placeholderExportNames, placeholderHashes, preloadAfterBase, preloadScript, standalonePages, startupGaps, startupSurplus, stylesheetScript } from "./startup-preload";
 
 const langs = localeDirs(join(__dirname, "i18n/locales"));
 
@@ -62,6 +60,50 @@ describe("preload insertion", () => {
   it("preserves the script source verbatim", () => {
     const script = "\nconst substitutions = \"$& $$ $1 $` $'\";\n";
     expect(preloadAfterBase('<head><base href="/">\n</head>', script)).toContain(`<script>${script}</script>`);
+  });
+});
+
+describe("the page's stylesheet", () => {
+  const sheet = { part: "assets/first-screen-1a2b3c4d.css", whole: "assets/entry-shared-CVSFASDR.css" };
+  const PART = `<link rel="stylesheet" crossorigin href="./${sheet.part}" data-whole-href="./${sheet.whole}">`;
+  const WHOLE = `<link rel="stylesheet" crossorigin href="./${sheet.whole}">`;
+
+  afterEach(() => {
+    history.replaceState(null, "", "/");
+    document.head.innerHTML = "";
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["/", "/", PART], ["/persona", "/", PART], ["/persona/", "/", PART], ["/?x=1", "/", PART], ["/sub/", "/sub/", PART], ["/sub/persona", "/sub/", PART],
+    ["/#authorize-browser?code=1", "/", WHOLE], ["/persona/new", "/", WHOLE], ["/inbox", "/", WHOLE], ["/s/mac/1", "/", WHOLE], ["/sub/inbox", "/sub/", WHOLE], ["/sub", "/sub/", WHOLE],
+  ])("%s under %s links %s", async (address, base, link) => {
+    document.head.innerHTML = `<base href="${base}" />`;
+    history.replaceState(null, "", address);
+    const write = vi.spyOn(document, "write").mockImplementation(() => {});
+    new Function(preloadScript({ ...files, sheet }))();
+    new Function(stylesheetScript(sheet))();
+    expect(write.mock.calls).toEqual([[link]]);
+    // Asked for before the rest: the parser reaches the link itself only after the scripts above it.
+    expect(document.head.querySelector("link")?.getAttribute("href")).toBe(`./${link === PART ? sheet.part : sheet.whole}`);
+    if (link !== PART) return;
+    // Only an address whose first messages the page waits for may start with the part (lib/first-screen-gate.ts).
+    vi.resetModules();
+    expect((await import("./lib/first-screen-gate")).isMainConversationAddress()).toBe(true);
+  });
+
+  it("links the whole one when the script before it did not run", () => {
+    const write = vi.spyOn(document, "write").mockImplementation(() => {});
+    delete (window as { __personaFirstPart?: boolean }).__personaFirstPart;
+    new Function(stylesheetScript(sheet))();
+    expect(write.mock.calls).toEqual([[WHOLE]]);
+  });
+
+  it("names both files where the offline shell and the new-version check look for them", () => {
+    const html = preloadAfterBase(`<head><base href="/"><script>${stylesheetScript(sheet)}</script><script type="module" src="./assets/main.js"></script></head>`, preloadScript({ ...files, sheet }));
+    expect(assetsIn(html)).toEqual(expect.arrayContaining([`/${sheet.part}`, `/${sheet.whole}`]));
+    expect(laterIn(html)).toEqual([`/${sheet.whole}`]);
+    expect(shellFingerprint(html).split(" ")).toEqual(expect.arrayContaining([`/${sheet.part}`, `/${sheet.whole}`]));
   });
 });
 

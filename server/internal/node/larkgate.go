@@ -22,28 +22,8 @@ import (
 	"github.com/nwverse/persona/server/internal/writeboundary"
 )
 
-// The assistant's skills call HTTP APIs as the user through commands (`<command> METHOD PATH [BODY]`, the
-// command gates the hub hands over: plugins' assistant.gate, docs/extensions/extensions.md "Assistant") and through lark-cli. Every Bash
-// call of the assistant passes a PreToolUse hook that reads the command (docs/assistant/assistant.md):
-//
-//   - only gated calls (and a few output filters): each call goes by its gate's rules (the first match: allow, confirm
-//     on the phone first with method, path and body on the card, or deny; none matching is confirmed); lark-cli's
-//     by its own risk level (larkcligate.go). An owner's local, non-Inbox Full access (bypass)
-//     conversation gets no cards at all (#25228): what would ask is let through, while deny rules, secret denials,
-//     Inbox limits and requests the gate cannot bind still refuse. Non-Lark commands such as
-//     rm, git and tee remain outside this gate. Local redirect targets do not change a call's classification.
-//     Opaque execution requires confirmation when the
-//     command text names the CLI (including paths or interpreter code), or an expansion supplies
-//     a command name. A script file with no CLI name in the command text is outside this gate:
-//     its contents may still invoke the CLI. This residual risk is accepted; we do not read scripts.
-//     Explicit deny and space rules take priority.
-//   - anything naming a gate's secret, a process's environ, curl / wget at a gate's API, or curl flags that would
-//     print or redirect the credentials: denied.
-//   - anything else: no decision; the usual permission flow applies, including its bypass mode.
-
-// larkCall is one gated command's or lark-cli's invocation read off a Bash command.
-
-// larkVerdict: what the gate makes of a whole Bash command.
+// Assistant Bash gate for skill command gates and lark-cli (docs/assistant/assistant.md, #25228).
+// Gated calls follow their rules/risk levels; secret exposure and Inbox limits always deny; other commands pass through.
 
 // larkGate decides an assistant Bash call (see the top of the file); nil leaves it to the usual permission flow.
 func (n *Node) larkGate(ctx context.Context, in hookInput, ix proto.Interaction) (any, error) {
@@ -226,6 +206,11 @@ func (n *Node) larkCheckOutcomeCore(ctx context.Context, session, cwd, command s
 	}
 	if v.Deny != "" {
 		return larkCheckOutcome{decision: "deny", reason: v.Deny}, nil
+	}
+	if !slices.ContainsFunc(v.Calls, func(c larkCall) bool { return larkDecision(cfg, c) == "deny" }) {
+		if reason, deny := n.docWriteRedirect(ctx, session, cwd, command, ""); deny {
+			return larkCheckOutcome{decision: "deny", reason: reason}, nil
+		}
 	}
 	// Prepared CLI-only scripts defer to actual argv checks. Keep any identified
 	// explicit deny here; other shell-dependent validation belongs to execution.
@@ -535,17 +520,7 @@ func (n *Node) larkCheckOutcomeCore(ctx context.Context, session, cwd, command s
 // confirmCustomRule raises a confirmation card for a matched custom command_gate rule with action "confirm".
 // When the command also contains parsed gated calls that require one-use proxy grants, it mints grants upon
 // approval (respecting the editable_text guard so edited sends only mint their rewritten grant).
-func (n *Node) confirmCustomRule(
-	ctx context.Context, snapshot execpolicy.Snapshot,
-	cfg proto.AssistantLark,
-	session string,
-	ix proto.Interaction,
-	v larkVerdict,
-	command, analysisCommand string,
-	g proto.CommandGate,
-	write, knownGateWrite, confirmWrites bool,
-	rule proto.CommandGateRule,
-) (larkCheckOutcome, error) {
+func (n *Node) confirmCustomRule(ctx context.Context, snapshot execpolicy.Snapshot, cfg proto.AssistantLark, session string, ix proto.Interaction, v larkVerdict, command, analysisCommand string, g proto.CommandGate, write, knownGateWrite, confirmWrites bool, rule proto.CommandGateRule) (larkCheckOutcome, error) {
 	lang := i18n.From(ctx)
 	ix.Kind = proto.IxPermission
 	ix.AlwaysKeys = nil
@@ -577,6 +552,33 @@ func (n *Node) confirmCustomRule(
 	}
 	n.observeCLIWrites(session, cfg.Gates, v.Calls)
 	return out, nil
+}
+
+func (n *Node) docPreparePermAllowed(ctx context.Context, sid, cwd string) bool {
+	if n.peer == nil || webBundleSessionReserved(sid) || n.isRoundFork(sid) || isAgyDesktopSessionID(sid) || n.isVisitorSession(sid) || n.isRouterSession(sid) {
+		return false
+	}
+	if n.state != nil {
+		if st, ok := n.state.get(sid); ok && st.EngineRuntime == agyDesktopRuntimeID {
+			return false
+		}
+	}
+	n.mu.Lock()
+	proc := n.processes.Session(sid)
+	n.mu.Unlock()
+	guest, _, _, _, _ := n.guestSessionInfo(sid, cwd)
+	return !guest && (proc == nil || proc.toolSet == "") && n.localToolVisibleThrough(ctx, n.canonicalAssistantSession(sid), larkgateport.OutboundDocPrepareToolName, larkgateport.OutboundDocPrepareToolName)
+}
+
+func (n *Node) docWriteRedirect(ctx context.Context, sid, cwd, command string, actionID proto.OutboundActionID) (string, bool) {
+	if n.peer == nil || !strings.Contains(command, "lark-cli") {
+		return "", false
+	}
+	cfg, known := n.assistantLarkKnown(ctx)
+	if !known || cfg.OutboundDocBriefMode != proto.OutboundComposeModeEnforce || !larkgateport.HasUncoveredCLIDocWriteWithActionID(command, actionID) || !n.docPreparePermAllowed(ctx, sid, cwd) {
+		return "", false
+	}
+	return larkgateport.UncoveredDocWriteRedirectMessage(), true
 }
 
 func (n *Node) observeCLIWrites(session string, gates []proto.CommandGate, calls []larkCall) {
@@ -724,9 +726,7 @@ func (n *Node) assistantLark(ctx context.Context) proto.AssistantLark {
 	return cfg
 }
 
-// assistantLarkKnown is assistantLark, and whether that configuration is one fetched from the manager and still
-// current: false for the empty one of a node that has fetched none yet and for one invalidated since. Both come from
-// the same read of the cache, so a check made on them holds for the configuration it uses.
+// assistantLarkKnown returns the cached AssistantLark and whether it is verified against the manager.
 func (n *Node) assistantLarkKnown(ctx context.Context) (proto.AssistantLark, bool) {
 	snap := n.policySnapshot(ctx)
 	return snap.Config(), snap.Verified()

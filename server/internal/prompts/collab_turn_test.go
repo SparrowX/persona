@@ -32,14 +32,18 @@ func TestCollabTurnGolden(t *testing.T) {
 	}
 }
 
-// The chair's summary prompt (#24839), once per owner language the caller passes.
+// The chair's summary prompt (#24839), once per owner language the caller passes, and its suggestion on another round.
 func TestCollabChairSummaryGolden(t *testing.T) {
-	for _, c := range []struct{ file, lang string }{
-		{"collab_chair_summary.en.golden", "English"},
-		{"collab_chair_summary.zh-Hans.golden", "简体中文"},
-		{"collab_chair_summary.ja.golden", "日本語"},
+	for _, c := range []struct {
+		file, lang string
+		render     func(CollabChairSummary) string
+	}{
+		{"collab_chair_summary.en.golden", "English", RenderCollabChairSummary},
+		{"collab_chair_summary.zh-Hans.golden", "简体中文", RenderCollabChairSummary},
+		{"collab_chair_summary.ja.golden", "日本語", RenderCollabChairSummary},
+		{"collab_chair_advice.golden", "English", RenderCollabChairAdvice},
 	} {
-		got := RenderCollabChairSummary(CollabChairSummary{
+		got := c.render(CollabChairSummary{
 			GroupName: "Feishu · Release cadence", Topic: "Release cadence", ChairName: "Host",
 			RunID: "run_000003", TurnID: "summary_run_000003_2", Agenda: []string{"Pick a cadence"},
 			Messages: []CollabTurnLine{

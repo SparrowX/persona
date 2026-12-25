@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,10 +39,11 @@ type codexPayload struct {
 	// task_complete: what failed the turn, null when it ended well ({message, codex_error_info}, CodexTurnError)
 	Error json.RawMessage `json:"error"`
 	// session_meta
-	ID         string `json:"id"`
-	Cwd        string `json:"cwd"`
-	CLIVersion string `json:"cli_version"`
-	Originator string `json:"originator"`
+	ID           string `json:"id"`
+	Cwd          string `json:"cwd"`
+	CLIVersion   string `json:"cli_version"`
+	Originator   string `json:"originator"`
+	ThreadSource string `json:"thread_source"` // "subagent": a thread another one started
 	// turn_context
 	Model          string `json:"model"`
 	ApprovalPolicy string `json:"approval_policy"`
@@ -341,6 +343,7 @@ func parseCodexLine(seq int, line []byte, meta *Meta) []proto.Item {
 	switch l.Type {
 	case "session_meta":
 		meta.Cwd, meta.Version, meta.Surface = p.Cwd, p.CLIVersion, CodexSurface(p.Originator)
+		meta.OrcaRollout = p.Originator == orcaOriginator && p.ThreadSource != "subagent"
 		if meta.StartedAt.IsZero() {
 			meta.StartedAt = l.Timestamp
 		}
@@ -419,7 +422,7 @@ func parseCodexLine(seq int, line []byte, meta *Meta) []proto.Item {
 		meta.codexUsage = proto.TokenUsage{}
 		meta.clearTurnError()
 		meta.turnWorked, meta.turnErrorCounted = false, false
-		meta.turnParts = nil
+		meta.turnParts, meta.QuietEnd = nil, false
 		meta.codexSeen = nil // an item repeats only within its turn: a long rollout keeps no ids of the turns before
 		return nil
 	case "task_complete":
@@ -603,8 +606,22 @@ func codexItemLines(seq int, ts time.Time, turnID string, it *codexItem, meta *M
 		}
 		rawText := strings.TrimSpace(strings.Join(parts, "\n"))
 		meta.observeUserText(rawText, false)
-		items, paseo := paseoInput(func(n int, role, kind string) proto.Item { return mk(n, it.ID, role, kind) }, 0, rawText)
-		if paseo && (len(images) == 0 || attachImages(items, images)) {
+		number := func(n int, role, kind string) proto.Item { return mk(n, it.ID, role, kind) }
+		items, read := paseoInput(number, 0, rawText)
+		if !read {
+			items, read = meta.orcaItems(number, 0, rawText, func(n int, words string) []proto.Item {
+				if words = strings.TrimSpace(StripAutomaticPromptContext(words)); words == "" {
+					return nil
+				}
+				u := number(n, "user", proto.KindText)
+				clipUserText(&u, words)
+				return []proto.Item{u}
+			})
+			if read && len(items) == 0 {
+				rawText = "" // nothing but Orca's context: only pictures are left to show
+			}
+		}
+		if read && (len(images) == 0 || attachImages(items, images)) {
 			if len(images) > 0 {
 				meta.ContextStats.ConversationBytes += int64(len(images)) * imageTokenBytesEstimate
 			}
@@ -619,9 +636,7 @@ func codexItemLines(seq int, ts time.Time, turnID string, it *codexItem, meta *M
 				markWake(items)
 				meta.codexUserID = items[0].ID
 			}
-			if meta.FirstUser == "" && len(items) > 0 && items[0].Kind == proto.KindText {
-				meta.FirstUser = items[0].Text
-			}
+			meta.noteFirst(items)
 			return items
 		}
 		fullText := strings.TrimSpace(StripAutomaticPromptContext(rawText) + imagesNote(images))
@@ -654,22 +669,27 @@ func codexItemLines(seq int, ts time.Time, turnID string, it *codexItem, meta *M
 		if it.Phase == "final_answer" {
 			text, quiet = codexHeartbeatAnswer(text)
 		}
-		text, vizRefs := splitVisualizations(codexThreadLinks(text))
-		if text == "" && len(vizRefs) == 0 {
+		text, vizRefs := splitVisualizations(codexThreadLinks(text), true)
+		text, silent := meta.orcaReply(text, len(vizRefs) > 0)
+		if text == "" && len(vizRefs) == 0 && !silent {
 			return nil
 		}
 		// AgentMessage is what Codex said, including narration between tool calls; only Reasoning is thinking.
-		if t := WithoutBotmuxSentinel(text); t != "" {
-			meta.LastText = t
+		if t := WithoutBotmuxSentinel(cmp.Or(text, visualizationNames(vizRefs))); t != "" {
+			meta.LastText, meta.QuietEnd = t, false
 			meta.turnSaid(t)
 		}
 		var out []proto.Item
-		if text != "" {
+		if text != "" || silent {
 			meta.ContextStats.ConversationBytes += estimateWeightedBytes(text)
 			a := mk(0, it.ID, "assistant", proto.KindText)
 			a.Narration = it.Phase == "commentary"
 			a.CodexHeartbeatQuiet = quiet
 			a.Text = clip(text)
+			if silent {
+				a = OrcaQuietReply(a)
+				meta.quietEnd(ts)
+			}
 			out = append(out, a)
 		}
 		for _, ref := range vizRefs {

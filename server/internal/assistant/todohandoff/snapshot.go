@@ -521,7 +521,7 @@ func ExtractTranscriptWithResults(items []proto.Item) (files, commands, failed [
 				speaker = "persona"
 			}
 			turns = append(turns, prompts.TodoContextTurn{Speaker: speaker, Text: txt, Seq: it.Seq, Clipped: it.FullSize != 0})
-		case it.Role == "assistant" && it.Kind == proto.KindText:
+		case it.Role == "assistant" && it.Kind == proto.KindText && !it.CodexHeartbeatQuiet:
 			txt := cleanEvidence(it.Text)
 			if txt == "" {
 				continue
@@ -676,6 +676,7 @@ var runtimeTrailerPrefixes = func() []string {
 		firstNonEmptyLine(prompts.RenderReadonlyTaskConstraint("English")),
 		firstNonEmptyLine(prompts.RenderPlanFirstTaskConstraint()),
 		firstNonEmptyLine(prompts.RenderTaskDoneWhen([]string{"x"})),
+		firstNonEmptyLine(prompts.RenderTaskOutOfBounds([]string{"x"})),
 	}
 	out := make([]string, 0, len(raw))
 	for _, p := range raw {

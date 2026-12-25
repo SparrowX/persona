@@ -22,8 +22,9 @@ export { NavPageIcon, type NavPageIconProps } from "./NavPageIcon";
 
 // The extension page is its own chunk (#1794): App.tsx reaches this file for the sidebar's and the nav page's icons and
 // titles, and the first screen draws no extension UI. A page, a card and a section (ExtensionPlaces.tsx) each wait under
-// their own Suspense (the page keeps its top bar) with the Loading that ExtensionUI shows while it asks for its view.
-export const ExtensionUI = lazyPage(() => import("../settings/ExtensionView").then((m) => m.ExtensionUI), { routes: ["extension"] });
+// their own Suspense (the page keeps its top bar) with the Loading that ExtensionUI shows while it asks for its view. Not
+// a `page`: the side panel (ExtensionSidePanel.tsx) draws it beside the conversation.
+export const ExtensionUI = lazyPage(() => import("../settings/ExtensionView").then((m) => m.ExtensionUI), { routes: ["extension"], page: false });
 
 /** A nav_page's icon from the fixed vocabulary, as one of the web's icons: the glyph a row draws for the name (#16281),
  *  and `map`; unknown: the extension's. */

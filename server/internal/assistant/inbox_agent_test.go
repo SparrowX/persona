@@ -5,7 +5,6 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -204,32 +202,9 @@ func TestInboxAgentNoMachineFails(t *testing.T) {
 
 // definiteStartError separates refusals that cannot have started anything from failures whose result is unknown.
 func TestInboxDefiniteStartError(t *testing.T) {
-	cases := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"no inbox machine", errNoInboxMachine, true},
-		{"no device", ErrNoDevice, true},
-		{"inbox launcher incompatible sentinel", models.ErrInboxLauncherIncompatible, true},
-		{"no machine code", &rpc.Error{Code: proto.CodeNoMachine}, true},
-		{"machine pending", &rpc.Error{Code: proto.CodeMachinePending}, true},
-		{"claude missing", &rpc.Error{Code: proto.CodeClaudeMissing}, true},
-		{"launcher missing", &rpc.Error{Code: proto.CodeLauncherMissing}, true},
-		{"launcher incompatible code", &rpc.Error{Code: proto.CodeLauncherIncompatible}, true},
-		{"node outdated", &rpc.Error{Code: proto.CodeNodeOutdated}, true},
-		{"deadline", context.DeadlineExceeded, false},
-		{"dropped", rpc.ErrDropped, false},
-		{"closed", rpc.ErrClosed, false},
-		{"offline", apierr.ErrOffline, false},
-		{"timeout code", &rpc.Error{Code: "timeout"}, false},
-		{"unreachable code", &rpc.Error{Code: "node_unreachable"}, false},
-		{"plain error", errors.New("upstream 502 bad gateway"), false},
-		{"empty code", &rpc.Error{Message: "boom"}, false},
-	}
-	for _, c := range cases {
-		if got := definiteStartError(c.err); got != c.want {
-			t.Errorf("%s: definite = %v, want %v", c.name, got, c.want)
+	for _, err := range []error{errNoInboxMachine, ErrNoDevice, models.ErrInboxLauncherIncompatible} { // the codes: inboxreconcile
+		if !definiteStartError(err) {
+			t.Errorf("%v: not definite", err)
 		}
 	}
 }

@@ -50,9 +50,25 @@ func FoldWork(items []proto.Item) []proto.Item {
 }
 
 // FoldWorkLatest is FoldWork for the latest page: its newest commentary may still be the running turn's current
-// answer, so it stays visible until a final answer follows it.
+// answer, so it stays visible until a final answer follows it. A thought the page ends on (LastSaid) stays too: a chat
+// read from its runtime's own record may have only its start so far, and gets it again as it grows
+// (docs/integrations/orca.md "What a journal's rows become"). In the fold it would take the fold's place then, and every
+// other step with it.
 func FoldWorkLatest(items []proto.Item) []proto.Item {
+	if i := LastSaid(items); i >= 0 && items[i].Kind == proto.KindThinking {
+		return append(foldWork(items[:i], true), items[i:]...)
+	}
 	return foldWork(items, true)
+}
+
+// LastSaid is the last of items that is no notice, -1 for none: only that one can still be growing.
+func LastSaid(items []proto.Item) int {
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Kind != proto.KindNotice {
+			return i
+		}
+	}
+	return -1
 }
 
 // FoldPage keeps Claude's public paragraphs in order on both initial and older pages.

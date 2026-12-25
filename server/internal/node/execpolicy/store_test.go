@@ -13,9 +13,10 @@ import (
 func TestSnapshotIsDetachedAndInvalidationFencesLateFetch(t *testing.T) {
 	var store PolicyStore
 	cfg := proto.AssistantLark{
-		WriteBoundary: proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce, WritableRoots: []string{"/work"}, OSSandbox: true},
-		Gates:         []proto.CommandGate{{Command: "example", Auth: &proto.GateAuth{Header: "X-Test"}, Env: map[string]string{"base": "one"}, Rules: []proto.LarkRule{{Action: "allow", Body: map[string]any{"nested": []any{"one"}}}}}},
-		CLI:           &proto.LarkCLI{Bin: "one"}, MCPServers: []proto.AssistantMCPServer{{Args: []string{"one"}}},
+		OutboundDocBriefMode: proto.OutboundComposeModeEnforce,
+		WriteBoundary:        proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce, WritableRoots: []string{"/work"}, OSSandbox: true},
+		Gates:                []proto.CommandGate{{Command: "example", Auth: &proto.GateAuth{Header: "X-Test"}, Env: map[string]string{"base": "one"}, Rules: []proto.LarkRule{{Action: "allow", Body: map[string]any{"nested": []any{"one"}}}}}},
+		CLI:                  &proto.LarkCLI{Bin: "one"}, MCPServers: []proto.AssistantMCPServer{{Args: []string{"one"}}},
 		Policy: proto.CommandGatePolicy{Rules: []proto.CommandGateRule{{Prefix: []string{"one"}}}},
 	}
 	old, changed, ok := store.Publish(store.Snapshot(), cfg, time.Now())
@@ -38,10 +39,10 @@ func TestSnapshotIsDetachedAndInvalidationFencesLateFetch(t *testing.T) {
 	store.Keep("session", got.WriteBoundary)
 	store.Invalidate()
 	current, _, ok := store.Publish(old, cfg, time.Now())
-	if ok || current.Verified() || !current.Invalid() || current.Config().Gates[0].Rules[0].Action != "deny" {
-		t.Fatal("late fetch restored invalidated allow")
+	if ok || current.Verified() || !current.Invalid() || current.Config().Gates[0].Rules[0].Action != "deny" || current.Config().OutboundDocBriefMode != "" {
+		t.Fatal("late fetch restored invalidated allow or stale OutboundDocBriefMode")
 	}
-	if old.Config().Gates[0].Rules[0].Action != "allow" {
+	if old.Config().Gates[0].Rules[0].Action != "allow" || old.Config().OutboundDocBriefMode != proto.OutboundComposeModeEnforce {
 		t.Fatal("invalidation changed a prior snapshot")
 	}
 	if b := store.Launch("session"); !b.OSSandbox || len(b.WritableRoots) != 0 {

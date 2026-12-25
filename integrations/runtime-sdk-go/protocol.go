@@ -480,6 +480,7 @@ type ChannelSpec struct {
 	ID       string            `json:"id"`
 	AuthMode string            `json:"auth_mode"`
 	Rev      string            `json:"rev,omitempty"`
+	Migrate  bool              `json:"migrate,omitempty"`
 	Env      map[string]string `json:"env,omitempty"`
 }
 
@@ -553,6 +554,7 @@ type DriverModelsResult struct {
 
 // DriverInvokeRequest is the optional request payload for driver.invoke.
 type DriverInvokeRequest struct {
+	Launcher  string            `json:"launcher,omitempty"`
 	Model     string            `json:"model,omitempty"`
 	Prompt    string            `json:"prompt"`
 	System    string            `json:"system,omitempty"`

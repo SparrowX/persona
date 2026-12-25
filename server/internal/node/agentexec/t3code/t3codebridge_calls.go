@@ -707,7 +707,7 @@ func (b *t3codeBridge) messageText(ctx context.Context, threadID string, it t3co
 		if !it.TextTruncated {
 			return text.String(), nil
 		}
-		if it.NextTextOffset <= offset || page+1 >= ReadPages {
+		if it.NextTextOffset <= offset || page+1 >= readPages {
 			break
 		}
 		offset = it.NextTextOffset
@@ -750,7 +750,7 @@ func (b *t3codeBridge) sessionItems(ctx context.Context, threadID string, limit 
 	// updates from the oldest, so reaching the page budget always leaves a resumable range.
 	forward := afterSeq != nil
 	items := []proto.Item{}
-	for page := 0; page < ReadPages && start < end; page++ {
+	for page := 0; page < readPages && start < end; page++ {
 		args := agentjson.Object{
 			"threadId": threadID, "view": "activity", "limit": min(100, end-start),
 			"maxCharsPerItem": 20000, "runLimit": 1,

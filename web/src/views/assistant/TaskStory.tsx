@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { formatDate, t } from "../../i18n";
 import { errorText } from "../../lib/api";
+import { stripBase } from "../../lib/base";
+import { hubLinkTarget } from "../../lib/link-more";
 import { ago } from "../../lib/format";
 import { fetchTodoJourney, type TodoJourney, type TodoJourneyEvent } from "../../lib/task-story-journey";
 import { storyEvidenceURL, taskStory, taskStoryEventText, type TaskStory } from "../../lib/task-story";
@@ -16,7 +18,7 @@ import { deriveTaskStoryDiagram, resolveTaskStoryDiagramSelection, type TaskStor
 import { taskStoryDiagramStory } from "../tasks/task-story-diagram-story";
 import { projectTasksDetailToolbar } from "../tasks/tasks-detail-toolbar-placements";
 import { DisclosureSection } from "../../ui/DisclosureSection";
-import { canRenderEvidenceLink, EvidenceLinks } from "./EvidenceLink";
+import { EvidenceLinks } from "./EvidenceLink";
 import {
   projectTaskStory,
   TASK_STORY_CLAIM_LINK,
@@ -50,12 +52,23 @@ export function taskDetailStoryTodo(task: TaskDetailRow): Todo {
   } as Todo;
 }
 
+// Story-only fallback predicate: the shared EvidenceLink component and its call graph stay untouched.
+// It mirrors its safe-URL and redundant self-/todos/<id> rejection without rendering a second host.
+function canRenderStoryEvidence(link: string | undefined, todoId: string): boolean {
+  const safe = storyEvidenceURL(link);
+  if (!safe) return false;
+  const parsed = new URL(safe);
+  if (parsed.search || parsed.hash) return true;
+  const path = stripBase(hubLinkTarget(safe)?.pathname ?? parsed.pathname).replace(/\/+$/, "");
+  return path !== `/todos/${encodeURIComponent(todoId)}` && path !== `/todos/${todoId}`;
+}
+
 function ClaimEvidence({ todoId, claim, compact = false }: { todoId: string; claim: { url?: string; evidence?: string; id: string }; compact?: boolean; placementId?: WebUIPlacementEntryID }) {
   const publicPlacements = usePublicUIPlacements();
   const narrow = useMedia(ONE_PANE);
   const storyPlacement = projectTaskStory(publicPlacements, narrow ? "compact" : "regular");
-  if (claim.url && canRenderEvidenceLink(claim.url, todoId)) return storyPlacement.showClaimLink
-    ? <EvidenceLinks ask={{ link: claim.url }} todoId={todoId} chip="field" placementId={TASK_STORY_CLAIM_LINK} />
+  if (claim.url && canRenderStoryEvidence(claim.url, todoId)) return storyPlacement.showClaimLink
+    ? <EvidenceLinks ask={{ link: claim.url }} todoId={todoId} chip="field" data-ui-placement={TASK_STORY_CLAIM_LINK} />
     : null;
   if (claim.evidence) return <span data-task-story-evidence-text title={compact ? claim.evidence : undefined}
     className={cx("min-w-0 text-ink-3 [overflow-wrap:anywhere]", compact && "truncate")}>{claim.evidence}</span>;
@@ -173,8 +186,8 @@ function EventEvidence({ event, todoId }: { event: TodoJourneyEvent; todoId: str
   const narrow = useMedia(ONE_PANE);
   const storyPlacement = projectTaskStory(publicPlacements, narrow ? "compact" : "regular");
   const url = storyEvidenceURL(event.url) ?? storyEvidenceURL(event.deep_link);
-  if (url && canRenderEvidenceLink(url, todoId)) return storyPlacement.showEventEvidence
-    ? <EvidenceLinks ask={{ link: url }} todoId={todoId} chip="field" placementId={TASK_STORY_EVENT_EVIDENCE} />
+  if (url && canRenderStoryEvidence(url, todoId)) return storyPlacement.showEventEvidence
+    ? <EvidenceLinks ask={{ link: url }} todoId={todoId} chip="field" data-ui-placement={TASK_STORY_EVENT_EVIDENCE} />
     : null;
   return <span data-task-story-evidence-ref={event.ref || event.id} className="shrink-0 text-submeta text-ink-3">{t("task-story.journey_record")}</span>;
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -76,14 +77,17 @@ func IsInboundTransient(err error) bool {
 		return false
 	}
 	low := strings.ToLower(err.Error())
+	for i, code := range httpstatus.Codes(low) {
+		if code == "503" && (strings.HasSuffix(low[:i], "http ") || strings.HasPrefix(low[i+3:], " service")) {
+			return true
+		}
+	}
 	for _, needle := range []string{
 		"not connected to the hub",
 		"hub stopping",
 		"connection refused",
 		"connection reset",
 		"service unavailable",
-		"http 503",
-		"503 service",
 		"context deadline exceeded",
 		"device inventory unavailable",
 		"try_again",
@@ -161,7 +165,7 @@ func inboundTransientCode(err error) string {
 		return "bus_disconnected"
 	case errors.Is(err, context.DeadlineExceeded), strings.Contains(low, "deadline exceeded"), strings.Contains(low, "timeout"):
 		return "inventory_timeout"
-	case strings.Contains(low, "503"), strings.Contains(low, "service unavailable"):
+	case httpstatus.Has(low, "503"), strings.Contains(low, "service unavailable"):
 		return "service_unavailable"
 	default:
 		return "transient_unavailable"

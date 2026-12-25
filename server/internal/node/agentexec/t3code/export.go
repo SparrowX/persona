@@ -14,20 +14,6 @@ type Bridge = t3codeBridge
 // MCP is the bridge's MCP client to the T3 Code server.
 type MCP = t3codeMCP
 
-// Question is a pending T3 Code question/request.
-type Question = t3codeQuestion
-
-// WaitingFileBody is the persisted kept-waiting-session file shape.
-type WaitingFileBody = t3codeWaitingFileBody
-
-// Modes maps a Persona permission mode to T3 runtime/interaction modes.
-var Modes = t3codeModes
-
-// NewBasicBridge constructs a bridge without RuntimeHost wiring (unit tests).
-func NewBasicBridge(mcp *MCP, conn net.Conn, logf func(string, ...any)) *Bridge {
-	return newT3CodeBridge(mcp, conn, logf)
-}
-
 // ServerState is the running T3 server's server-runtime.json state.
 type ServerState = t3codeServerState
 
@@ -67,9 +53,6 @@ func NewBridge(mcp *MCP, conn net.Conn, logf func(string, ...any), seen *visit.V
 
 // Run serves the bridge until ctx ends or the connection fails.
 func (b *Bridge) Run(ctx context.Context, version string) error { return b.run(ctx, version) }
-
-// WithinCeiling reports whether a runtime mode is at/under the approval ceiling.
-func WithinCeiling(runtimeMode string) bool { return t3codeWithinCeiling(runtimeMode) }
 
 // LaunchedClaude accepts direct children and one T3 process launcher. A grandparent match or argv alone
 // would let an unrelated child of the server stand in for that launcher.

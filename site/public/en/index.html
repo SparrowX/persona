@@ -1027,7 +1027,7 @@ html:not(.js) .sw::after,.ext.in .sw::after{transform:translateX(16px)}
 <script type="module">
 // The download section: each device's files from the latest stable release, straight from GitHub
 // (site/public/releases/model.js decides which file; docs/operations/site.md "Releases page").
-import { DEVICES, archLabel, detectPlatform, downloadFor, formatDate, formatSize, latestRelease } from "/releases/model.js";
+import { DEVICES, archLabel, detectPlatform, downloadsForDevice, formatDate, formatSize, latestRelease } from "/releases/model.js";
 const det = detectPlatform(navigator);
 const svgDown = () => {
   const t = document.createElement("template");
@@ -1058,11 +1058,9 @@ try {
     const dev = DEVICES.find((d) => d.id === tile.dataset.id);
     if (!dev || dev.store || dev.guide) continue;
     const mine = dev.id === det.platform;
-    const arches = mine ? dev.arches.slice().sort((a, b) => (a === det.arch ? -1 : b === det.arch ? 1 : 0)) : dev.arches;
     const links = [];
-    arches.forEach((arch) => {
-      const d = downloadFor(data, dev.id, arch);
-      if (!d) return;
+    for (const { arch, d } of downloadsForDevice(data, dev, mine ? det.arch : "")) {
+      if (!d) continue;
       const a = document.createElement("a");
       a.className = mine && links.length === 0 ? "dl-btn main" : "dl-btn";
       a.href = d.asset.url;
@@ -1074,7 +1072,7 @@ try {
       size.textContent = formatSize(d.asset.size) + (d.current ? "" : ` · ${d.tag}`);
       a.append(svgDown(), label, size);
       links.push(a);
-    });
+    }
     if (links.length) tile.querySelector(".dl-btns").replaceChildren(...links);
   }
 } catch {

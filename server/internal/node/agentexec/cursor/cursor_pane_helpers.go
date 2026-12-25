@@ -60,47 +60,113 @@ func ReadTranscriptEnded(path string, size int64) (ended, ok bool) {
 	return json.Unmarshal(buf, &rec) == nil && rec.Type == "turn_ended", true
 }
 
+// SanitizeHookTranscriptPath accepts tp only when it is an absolute path inside the Cursor home
+// (resolving the deepest existing ancestor symlink of both) and ends with "<conv>.jsonl".
+func SanitizeHookTranscriptPath(home, conv, tp string) string {
+	if tp == "" {
+		return ""
+	}
+	if !filepath.IsAbs(tp) || !pathUnderRoot(cursorRoot(home), tp) || !strings.HasSuffix(strings.ToLower(tp), conv+".jsonl") {
+		return ""
+	}
+	return tp
+}
+
+func pathUnderRoot(dir, path string) bool {
+	if dir == "" || path == "" {
+		return false
+	}
+	real := func(p string) string {
+		p = filepath.Clean(p)
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		cur := p
+		var tail []string
+		for {
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				return p
+			}
+			tail = append(tail, filepath.Base(cur))
+			cur = parent
+			if r, err := filepath.EvalSymlinks(cur); err == nil {
+				slices.Reverse(tail)
+				return filepath.Join(append([]string{r}, tail...)...)
+			}
+		}
+	}
+	d, p := real(dir), real(path)
+	rel, err := filepath.Rel(d, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// NormalizeDefaultMode normalizes a Cursor ACP default permission mode, falling back to
+// bypassPermissions when mode is empty or unsupported.
+func NormalizeDefaultMode(mode string) string {
+	mode = strings.TrimSpace(mode)
+	if mode != "" {
+		mode = normalizeCursorACPMode(mode)
+	}
+	if !cursorACPPermissionModes.Has(mode) {
+		return proto.ModeBypass
+	}
+	return mode
+}
+
+// HasACPDiskSession reports whether id is a valid Cursor ACP session ID with an existing
+// session directory on disk under home.
+func HasACPDiskSession(home, id string) bool {
+	uuid, ok := cursorACPUUIDFromID(id)
+	if !ok {
+		return false
+	}
+	dir := filepath.Join(cursorACPSessionsRoot(home), uuid)
+	_, ok = readCursorACPDiskSession(dir, uuid)
+	return ok
+}
+
 // ApplyPaneHookEvent transitions a pane's cursorPaneReport for one non-preCompact hook event.
 func ApplyPaneHookEvent(prev PaneReport, had bool, h HookInput, transcriptPath string, now time.Time) (next PaneReport, ignore bool) {
 	conv := h.Conversation()
 	next = prev
 	switch h.Event() {
 	case "sessionStart":
-		next = NewPaneReport(conv)
+		next = cursorPaneReport{conversation: conv}
 	case "beforeSubmitPrompt":
-		if conv != prev.Conversation() {
-			next = NewPaneReport(conv)
+		if conv != prev.conversation {
+			next = cursorPaneReport{conversation: conv}
 		}
-		next.SetTurnAt(now)
-		next.SetCommand("")
+		next.turnAt = now
+		next.command = ""
 	default:
 		// A tool event or a stop of another conversation (a subagent's) does not move the pane's link.
-		if had && prev.Conversation() != "" && conv != prev.Conversation() {
+		if had && prev.conversation != "" && conv != prev.conversation {
 			return prev, true
 		}
-		next.SetConversation(conv)
+		next.conversation = conv
 		switch h.Event() {
 		case "beforeShellExecution", "beforeMCPExecution":
-			next.SetCommand(h.Command())
-			next.SetCommandAt(now)
-			if next.TurnAt().IsZero() {
-				next.SetTurnAt(now)
+			next.command = h.Command()
+			next.commandAt = now
+			if next.turnAt.IsZero() {
+				next.turnAt = now
 			}
 		case "postToolUse":
-			next.SetCommand("")
-			if next.TurnAt().IsZero() {
-				next.SetTurnAt(now)
+			next.command = ""
+			if next.turnAt.IsZero() {
+				next.turnAt = now
 			}
 		case "stop", "sessionEnd":
-			next.SetTurnAt(time.Time{})
-			next.SetCommand("")
+			next.turnAt = time.Time{}
+			next.command = ""
 		}
 	}
 	if transcriptPath != "" {
-		next.SetPath(transcriptPath)
+		next.path = transcriptPath
 	}
-	next.SetEvent(h.Event())
-	next.SetAt(now)
+	next.event = h.Event()
+	next.at = now
 	return next, false
 }
 
@@ -167,15 +233,15 @@ func DecoratePaneSession(s *proto.Session, snap *Snapshot, makeSnippet func(stri
 	if s == nil || snap == nil {
 		return
 	}
-	if rev := snap.Size(); rev > s.Rev {
+	if rev := snap.size; rev > s.Rev {
 		s.Rev = rev
 	}
-	if s.UpdatedAt.IsZero() || snap.Mtime().After(s.UpdatedAt) {
-		s.UpdatedAt = snap.Mtime().UTC()
+	if s.UpdatedAt.IsZero() || snap.mtime.After(s.UpdatedAt) {
+		s.UpdatedAt = snap.mtime.UTC()
 	}
 	if s.LastText == "" {
-		for i := len(snap.Items()) - 1; i >= 0; i-- {
-			if it := snap.Items()[i]; it.Role == "assistant" && it.Kind == "text" {
+		for i := len(snap.items) - 1; i >= 0; i-- {
+			if it := snap.items[i]; it.Role == "assistant" && it.Kind == "text" {
 				s.LastText = makeSnippet(it.Text)
 				break
 			}
@@ -197,21 +263,21 @@ func ResolvePaneStatus(
 	case proto.StatusWorking:
 		return baseStatus
 	case proto.StatusBlocked:
-		if hooked && r.TurnAt().IsZero() && (r.Event() == "stop" || r.Event() == "sessionEnd" || r.Event() == "sessionStart") {
+		if hooked && r.turnAt.IsZero() && (r.event == "stop" || r.event == "sessionEnd" || r.event == "sessionStart") {
 			return proto.StatusIdle
 		}
 		return baseStatus
 	}
 	if hooked {
-		if r.TurnAt().IsZero() || now.Sub(r.At()) > cursorTurnStale {
+		if r.turnAt.IsZero() || now.Sub(r.at) > cursorTurnStale {
 			return baseStatus
 		}
-		path := r.Path()
+		path := r.path
 		if path == "" && transcriptOf != nil {
-			path = transcriptOf(r.Conversation())
+			path = transcriptOf(r.conversation)
 		}
 		if path != "" && transcriptEnded != nil {
-			if ended, mtime, ok := transcriptEnded(path); ok && ended && mtime.After(r.TurnAt()) {
+			if ended, mtime, ok := transcriptEnded(path); ok && ended && mtime.After(r.turnAt) {
 				return baseStatus
 			}
 		}

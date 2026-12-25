@@ -85,6 +85,17 @@ export function readPageThemeTokens(doc?: Document): ThemeSnapshot {
   return { dark, vars, chart };
 }
 
+/** The snapshot's values for a page that draws its own charts: the `--p-*` set and, as `--p-chart-1…5`, the page's chart
+ *  colors. The fifth is amber: teal lies too close to the fourth for color-blind readers. */
+export function chartPageVars(snap: ThemeSnapshot): Record<string, string> {
+  const vars: Record<string, string> = { ...snap.vars };
+  (["--series-1", "--series-2", "--series-3", "--series-4", "--hue-amber"] as const).forEach((token, i) => {
+    const value = snap.chart?.[token];
+    if (value) vars[`--p-chart-${i + 1}`] = value;
+  });
+  return vars;
+}
+
 /** Builds the inline `:root{...}` CSS declaration block for `frameShell` and native Tier 1 / Lane 2B documents. */
 export function serializeThemeVarsCss(dark: boolean, vars?: Readonly<Record<string, string>>): string {
   // A sandboxed frame cannot read the page's custom properties, so it gets their values: the page's own, read now, under

@@ -83,7 +83,9 @@
     <string name="assistant_cap_sensitive_locked_hint">高敏感工具：受安全策略锁定，仅按需加载，不可固定。</string>
     <string name="assistant_cap_metric_calls">%1$d 次调用（直调 %2$d · 按需 %3$d）</string>
     <string name="assistant_cap_metric_rates">折叠率 %1$s · 错误率 %2$s · %3$s</string>
-    <string name="assistant_cap_metric_calls_short">%1$d 次调用</string>
+    <plurals name="assistant_cap_metric_calls_short">
+        <item quantity="other">%1$d 次调用</item>
+    </plurals>
     <string name="assistant_cap_metric_error_rate">错误率 %1$s</string>
     <string name="assistant_cap_tool_enabled_label">在此场景启用</string>
     <string name="assistant_cap_pin_default">默认</string>

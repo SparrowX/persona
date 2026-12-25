@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -115,7 +116,7 @@ func (n *Node) waitCodexBox(ctx context.Context, pane string, maxWait time.Durat
 		if err := n.codexStartupFailure(ctx, pane, text, exit); err != nil {
 			return err
 		}
-		if codexSignInScreen(text) { // no input box comes before someone signs in (codex_start.go)
+		if codexstart.SignInScreen(text) { // no input box comes before someone signs in (codex_start.go)
 			return codexNotLoggedIn()
 		}
 		if n.answerCodexStartDialog(ctx, pane, text) {
@@ -152,12 +153,6 @@ func (n *Node) answerCodexStartDialog(ctx context.Context, pane, text string) bo
 	}
 	return false
 }
-
-// Codex's own update offer has these three choices. Escape skips it independently
-// of the highlighted choice or whether this CLI requires Enter after a number.
-// Never type Enter here: the default choice runs the installer. Other dialogs,
-// or an update offer quoted inside a composer, do not authorize any key.
-func codexSkipUpdateKeys(text string) []string { return codexask.SkipUpdateKeys(text) }
 
 // openCodexWait makes the waiting row of a Codex the start opened with no message and answers with it.
 func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode string, execution modelExecution, began time.Time, reportToken string) *proto.Session {

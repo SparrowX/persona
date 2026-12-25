@@ -42,6 +42,9 @@ func (s *Service) startResolved(ctx context.Context, r assistantwire.ResolvedLau
 		s.setPlanThen(ctx, string(r.Machine), params, r.Capability)
 	}
 	mid, companion := string(r.Machine), r.Host == "companion"
+	if err := s.enforceStartBoundarySupport(ctx, mid, &r, params); err != nil {
+		return proto.Session{}, err
+	}
 	var res struct {
 		Session proto.Session `json:"session"`
 	}

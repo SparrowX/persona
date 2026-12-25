@@ -14,12 +14,18 @@ export const CLOCK_SLACK_MS = 120_000;
 // i18n-ignore: matches the words the hub writes into the text it cut
 const CUT_MARK = "\n…（已截断";
 
+/** A picture as the terminal runner types it, before the message's words (node tuisubmit.MessageText): the transcript then
+ *  has no image item for it. Only the runner's own form, its persona-tui directory and image-N-I file, as the node
+ *  matches it (echomatch.go tuiImageMarkers): a similar note a person typed keeps its words and is no picture. */
+const TYPED_IMAGE = /\[Image attached: [^\]]*persona-tui-[^\]]*image-\d+-\d+\.(?:png|jpe?g|gif|webp)\]/g;
+
 /** Comparable form: the phone's image note, pasted wrappers and Claude's "[Image #21]" placeholders removed, no whitespace. */
 export function normalizeWords(s: string): string {
   return s
     .replace(/<attached_images>[\s\S]*?<\/attached_images>/g, "")
     .replace(/<[\\/]*pasted_content[^>]*>/g, "")
     .replace(/\[Image #\d+\]/g, "")
+    .replace(TYPED_IMAGE, "")
     .replace(/\s+/g, "");
 }
 
@@ -52,6 +58,12 @@ export interface Sent {
   /** Its send ended in doubt: it is settled by words alone, so only a copy written after it counts (5 s for the
    *  clocks, not CLOCK_SLACK_MS), and an earlier message with the same words does not stand in for it. */
   inDoubt?: boolean;
+  /** Nothing says it was accepted: a typed picture's line, which never carries an id, counts only when written after it,
+   *  or the copy of an equal message sent seconds before would stand in for one that never went. */
+  unaccepted?: boolean;
+  /** Only the hub's tie finds it: a reload cut its send off before any answer, so an equal message's copy must not hide
+   *  that this one may never have gone. */
+  idOnly?: boolean;
 }
 
 export interface Seen {
@@ -74,10 +86,12 @@ export interface Seen {
  *  one, its start. An older message with the same words (a second "Continue") is not it. */
 export function isEcho(sent: Sent, user: Seen): boolean {
   if (user.client_msg_id && sent.id) return user.client_msg_id === sent.id;
-  if (user.source || user.injected || user.from) return false;
+  if (sent.idOnly || user.source || user.injected || user.from) return false;
   const at = timeOrNaN(user.ts);
-  if (!Number.isNaN(at) && at < sent.at - (sent.inDoubt ? 5_000 : CLOCK_SLACK_MS)) return false;
-  if (user.images.length + (user.photos?.length ?? 0) < sent.images.length) return false;
+  const typed = user.text.match(TYPED_IMAGE)?.length ?? 0;
+  const slack = typed && sent.unaccepted ? 0 : sent.inDoubt ? 5_000 : CLOCK_SLACK_MS;
+  if (!Number.isNaN(at) && at < sent.at - slack) return false;
+  if (user.images.length + (user.photos?.length ?? 0) + typed < sent.images.length) return false;
   const cut = user.text.lastIndexOf(CUT_MARK);
   if (cut >= 0) {
     const start = normalizeWords(user.text.slice(0, cut));
@@ -115,8 +129,9 @@ export function echoed<T>(sent: T[], users: Seen[], describe: (t: T) => Sent, cl
   return found;
 }
 
-/** The items the hub tied to a sent message, one per message (any role or kind: the user row, its images, a queued
- *  copy, the notice a /compact became): what a caller passes to `echoed` / `isEcho` besides the user messages. */
+/** The items the hub tied to a sent message, one per message (any role or kind: the user row, its images, the notice a
+ *  /compact became): what a caller passes to `echoed` / `isEcho` besides the user messages. One marked `queued` is the
+ *  message itself, absorbed by the running turn, and not one still waiting (that is Session.queued). */
 export function taggedSeen(items: Item[]): Seen[] {
   const seen = new Map<string, Seen>();
   for (const it of items) {

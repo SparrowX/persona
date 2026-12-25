@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -200,7 +201,7 @@ func TestClaudeDesktopArchivedLiveProcessAndPaneStayIdle(t *testing.T) {
 	// Transcript with claude-desktop entrypoint and an end-of-turn blocked ask.
 	writeTranscript(t, home, home, sidA, time.Now(),
 		`{"type":"user","uuid":"u1","timestamp":"2026-12-05T00:00:00Z","cwd":"`+home+`","sessionId":"`+sidA+`","entrypoint":"claude-desktop","message":{"role":"user","content":"ship it?"}}`,
-		`{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2026-12-05T00:00:04Z","cwd":"`+home+`","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"`+endOfTurnTool+`","input":{"recap":"r","ask":"Deploy now?","blocked":true}}]}}`,
+		`{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2026-12-05T00:00:04Z","cwd":"`+home+`","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"`+claude.EndOfTurnTool+`","input":{"recap":"r","ask":"Deploy now?","blocked":true}}]}}`,
 		`{"type":"user","uuid":"r1","parentUuid":"a1","timestamp":"2026-12-05T00:00:05Z","cwd":"`+home+`","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"shown"}]}}`,
 		`{"type":"assistant","uuid":"a2","parentUuid":"r1","timestamp":"2026-12-05T00:00:06Z","cwd":"`+home+`","message":{"role":"assistant","content":[{"type":"text","text":"Ready to deploy?"}]}}`,
 		strings.Repeat(" ", 4096))

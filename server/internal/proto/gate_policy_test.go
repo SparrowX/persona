@@ -509,6 +509,36 @@ func TestApprovalInlinePreviewClosedSet(t *testing.T) {
 	}
 }
 
+func TestOutboundComposeModeClosedSetAndWireOmitEmpty(t *testing.T) {
+	for _, tc := range []struct {
+		mode  OutboundComposeMode
+		valid bool
+		wire  string
+	}{
+		{"", false, `{}`},
+		{OutboundComposeModeOff, true, `{}`},
+		{OutboundComposeModeShadow, true, `{"outbound_doc_brief_mode":"shadow"}`},
+		{OutboundComposeModeEnforce, true, `{"outbound_doc_brief_mode":"enforce"}`},
+		{OutboundComposeMode("bogus"), false, `{}`},
+	} {
+		if tc.mode.Valid() != tc.valid {
+			t.Fatalf("OutboundComposeMode(%q).Valid() = %v, want %v", tc.mode, tc.mode.Valid(), tc.valid)
+		}
+		cfg := (AssistantLark{}).WithOutboundDocBriefMode(tc.mode)
+		data, err := json.Marshal(cfg)
+		if err != nil || string(data) != tc.wire {
+			t.Fatalf("mode %q wire = %s err=%v, want %s", tc.mode, data, err, tc.wire)
+		}
+		var back AssistantLark
+		if err := json.Unmarshal(data, &back); err != nil {
+			t.Fatalf("unmarshal %s: %v", data, err)
+		}
+		if back.OutboundDocBriefMode != cfg.OutboundDocBriefMode {
+			t.Fatalf("round trip = %q, want %q", back.OutboundDocBriefMode, cfg.OutboundDocBriefMode)
+		}
+	}
+}
+
 func TestCommandGatePolicyModeUnattendedAndTrustedCLIs(t *testing.T) {
 	// Zero value still omits policy on the wire.
 	zero := CommandGatePolicy{}

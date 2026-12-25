@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"maps"
@@ -278,7 +277,6 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 	if msg.ReviewRefusal != "" {
 		return msg, false, true, false // only the ledger write can retire this receipt
 	}
-	var signals []superviseSignal
 	if msg.Signals == "" {
 		if legacySuperviseEntryIDRe.MatchString(msg.Text) {
 			if err := s.ensureTodosLoaded(ctx); err != nil {
@@ -296,7 +294,8 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 		}
 		return msg, false, false, false
 	}
-	if err := json.Unmarshal([]byte(msg.Signals), &signals); err != nil || len(signals) == 0 {
+	signals, valid := decodeDigestSignals(msg.Signals)
+	if !valid || len(signals) == 0 {
 		return msg, false, true, false
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
@@ -328,11 +327,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 		signals, deferred = s.partitionFinalWakeSignals(ctx, signals, now, "drain")
 	}
 	// A tried message cannot change its text or identity; do not let wake partitioning strand it at the queue head.
-	var retry []superviseSignal
-	ctx, signals, retry = s.allStoppedBatch(ctx, signals)
-	if len(retry) > 0 {
-		return msg, false, true, false
-	}
+	ctx, signals, unresolved := s.allStoppedBatch(ctx, signals)
 	here, web := s.settings(ctx), s.webBase(ctx)
 	groups := map[string][]superviseSignal{}
 	entries := map[string][]prompts.SuperviseEntry{}
@@ -439,7 +434,8 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 			}
 			target := s.queuedDigestTarget(ctx, here, to, msg, g)
 			if target == "" {
-				return msg, false, true, false
+				unresolved = append(unresolved, g)
+				continue
 			}
 			if !tried && (e.DriftCheck != "" || g.DriftCheck != "") {
 				if t, ok := s.todoNow(g.Todo); !ok || !s.driftCheckStillValid(ctx, target, t, e, g) {
@@ -450,6 +446,14 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 			groups[target] = append(groups[target], g)
 			entries[target] = append(entries[target], e)
 		}
+	}
+	// Retry an absorbed sibling separately. Only split a single untried head with work ready here.
+	if len(unresolved) > 0 && (anywhere || len(absorbed) > 0 || len(groups[to]) == 0) {
+		return msg, false, true, false
+	}
+	for _, g := range unresolved {
+		g.hold = g.hold.Defer(now, time.Time{}, "")
+		deferred = append(deferred, g)
 	}
 	if len(groups) == 0 && len(deferred) == 0 {
 		if anywhere {
@@ -562,6 +566,12 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 		b.mu.Unlock()
 		return msg, false, true, false
 	}
+	if len(unresolved) > 0 {
+		if _, eligible := eligibleBacklogSupervision(to, msg, b.doubted); !eligible {
+			b.mu.Unlock()
+			return msg, false, true, false
+		}
+	}
 	if len(absorbed) > 0 {
 		remaining, ok := supervisequeue.RemoveAbsorbed(q, absorbed, sameRelayValue)
 		if !ok {
@@ -604,18 +614,8 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 			delete(state.Queue, to)
 		}
 	}
-	// Keep a durable copy of every deferred idle in the queue rewrite itself. If the process stops before the
-	if len(deferred) > 0 {
-		state.SupervisePending = maps.Clone(state.SupervisePending)
-		if state.SupervisePending == nil {
-			state.SupervisePending = map[string]superviseSignal{}
-		}
-		for _, g := range deferred {
-			if _, newer := state.SupervisePending[g.id()]; !newer {
-				state.SupervisePending[g.id()] = g
-			}
-		}
-	}
+	// A crash after the rewrite must leave every deferred signal in the durable outbox.
+	state.SupervisePending, deferred = supervisequeue.WithDeferred(state.SupervisePending, deferred, superviseSignal.id)
 	// Save moves and the corresponding source removal together, before anything can send the new payload.
 	if _, err := s.commitRelayLocked(ctx, state); err != nil {
 		b.mu.Unlock()
@@ -703,7 +703,7 @@ func (s *Service) restoreDrainedWakeSignals(ctx context.Context, deferred []supe
 	s.turnsUntold(ctx, deferred)
 	s.supervise.dedupMu.Unlock()
 	for i := range deferred {
-		deferred[i].batchTo, deferred[i].batchUntil = "", time.Time{}
+		deferred[i].queuedCopy, deferred[i].batchTo, deferred[i].batchUntil = false, "", time.Time{}
 	}
 	s.restoreDigest(deferred, now, time.Time{})
 }
@@ -724,9 +724,8 @@ func (s *Service) queuedDigestSignals(to string) []superviseSignal {
 		if msg.Tool != superviseTool || i == 0 && b.draining[to] { // on its way: replaceQueuedSupervise leaves it too
 			continue
 		}
-		var list []superviseSignal
 		if msg.Signals != "" {
-			_ = json.Unmarshal([]byte(msg.Signals), &list)
+			list, _ := decodeDigestSignals(msg.Signals)
 			return list
 		}
 		return legacy

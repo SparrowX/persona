@@ -211,6 +211,7 @@ internal fun SpatialMachineManagementSection(
     onToggleExpanded: () -> Unit,
     state: SpatialUiState,
     callbacks: MachineManagementCallbacks,
+    actionsEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpatialPalette.current
@@ -224,8 +225,9 @@ internal fun SpatialMachineManagementSection(
         rawDetail
     }
     val isDemo = state.workspaceMode == WorkspaceMode.Demo
-    val managementAvailable = SpatialMachineManagementModel.isManagementAvailable(state.workspaceMode)
-    val canRename = managementAvailable && SpatialMachineManagementModel.canRename(isDemo, state.hubFeatures)
+    val workspaceManagementAvailable = SpatialMachineManagementModel.isManagementAvailable(state.workspaceMode)
+    val managementAvailable = actionsEnabled && workspaceManagementAvailable
+    val canRename = workspaceManagementAvailable && SpatialMachineManagementModel.canRename(isDemo, state.hubFeatures)
     val canRemove = managementAvailable && SpatialMachineManagementModel.canRemove(isDemo, state.hubFeatures)
     val liveRemovalOnlineAndFresh = isDemo ||
         (SpatialMachineManagementModel.isLiveDestructiveOnline(state.workspaceMode) && mm.liveRemovalAuthorized)
@@ -242,6 +244,7 @@ internal fun SpatialMachineManagementSection(
         detail.runtimeReloadGen,
         state.workspaceMode,
         state.machineManagement.hubGeneration,
+        managementAvailable,
     ) {
         if (expanded && managementAvailable) {
             callbacks.onLoadRuntime(mid, false, renderedOwner)
@@ -312,6 +315,7 @@ internal fun SpatialMachineManagementSection(
             val fbToken = fb.token
             SpatialMachineFeedbackBanner(
                 feedback = fb,
+                actionsEnabled = managementAvailable,
                 onDismiss = { callbacks.onDismissMachineFeedback(mid, fbToken) },
             )
         }
@@ -349,7 +353,41 @@ internal fun SpatialMachineManagementSection(
             }
         }
 
-        if (!expanded || !managementAvailable) return
+        // P2-07(R31) & P2-01(R32): Render the inline rename editor from ONE stable Compose call site
+        // while machine identity stays fresh so focus/selection/IME composition survive card refreshes!
+        if (!expanded || !workspaceManagementAvailable) return
+
+        // Inline Rename Form (single stable call site; gated by machine_rename)
+        if (activeRenameDraft != null && canRename) {
+            val draftToken = activeRenameDraft.draftToken
+            val effCanon = persona.spacepro.state.SpatialComputerPairingModel.canonicalNameKey(
+                activeRenameDraft.draftName.trim().ifEmpty { mid },
+            )
+            val pairingCp = state.computerPairing
+            val idCanon = persona.spacepro.state.SpatialComputerPairingModel.canonicalNameKey(mid)
+            // P2-04(R34) & P2-02(R35): Derive separate live reservation states for Save and Reset-to-ID
+            // so a reserved ID disables Reset with feedback without disabling an otherwise valid Save!
+            val destinationReserved = effCanon.isNotEmpty() && (
+                effCanon in pairingCp.unresolvedTransitionCanonicalNames ||
+                    effCanon in pairingCp.activeAddReservedCanonicalNames
+                )
+            val resetReserved = idCanon.isNotEmpty() && (
+                idCanon in pairingCp.unresolvedTransitionCanonicalNames ||
+                    idCanon in pairingCp.activeAddReservedCanonicalNames
+                )
+            SpatialMachineRenamePanel(
+                draft = activeRenameDraft,
+                actionsEnabled = managementAvailable,
+                destinationReserved = destinationReserved,
+                resetReserved = resetReserved,
+                onChange = { callbacks.onUpdateRenameDraft(mid, it, draftToken) },
+                onSave = { callbacks.onSubmitRename(mid, null, draftToken) },
+                onResetToId = { callbacks.onSubmitRename(mid, "", draftToken) },
+                onCancel = { callbacks.onCloseRename(draftToken) },
+            )
+        }
+
+        if (!managementAvailable) return
 
         // Lifecycle action row: Reconnect, Redeploy, feature-gated Rename, feature-gated Remove.
         val secondaryColors = ButtonDefaults.buttonColors(
@@ -407,7 +445,7 @@ internal fun SpatialMachineManagementSection(
                             callbacks.onOpenRename(mid, renderedOwner)
                         }
                     },
-                    enabled = !detail.removing && mm.renameDraft?.saving != true,
+                    enabled = managementAvailable && !detail.removing && mm.renameDraft?.saving != true,
                     size = ButtonDefaults.Regular,
                     modifier = Modifier.spatialCompactHitTarget(),
                     colors = if (activeRenameDraft != null) {
@@ -475,18 +513,6 @@ internal fun SpatialMachineManagementSection(
             }
         }
 
-        // Inline Rename Form (gated by machine_rename)
-        if (activeRenameDraft != null && canRename) {
-            val draftToken = activeRenameDraft.draftToken
-            SpatialMachineRenamePanel(
-                draft = activeRenameDraft,
-                onChange = { callbacks.onUpdateRenameDraft(mid, it, draftToken) },
-                onSave = { callbacks.onSubmitRename(mid, null, draftToken) },
-                onResetToId = { callbacks.onSubmitRename(mid, "", draftToken) },
-                onCancel = { callbacks.onCloseRename(draftToken) },
-            )
-        }
-
         // Inline 2-Step Remove Confirmation (gated by machine_remove and fresh live online socket authority)
         if (activeRemovePrompt != null && canRemove && liveRemovalOnlineAndFresh) {
             val confirmToken = activeRemovePrompt.confirmToken
@@ -501,6 +527,7 @@ internal fun SpatialMachineManagementSection(
         SpatialMachineHerdrCard(
             machine = machine,
             detail = detail,
+            actionsEnabled = managementAvailable,
             onStartHerdr = { callbacks.onStartHerdr(mid, renderedOwner) },
         )
 
@@ -518,6 +545,9 @@ internal fun SpatialMachineManagementSection(
 @Composable
 private fun SpatialMachineRenamePanel(
     draft: SpatialMachineRenameDraft,
+    actionsEnabled: Boolean = true,
+    destinationReserved: Boolean = false,
+    resetReserved: Boolean = false,
     onChange: (String) -> Unit,
     onSave: () -> Unit,
     onResetToId: () -> Unit,
@@ -548,7 +578,7 @@ private fun SpatialMachineRenamePanel(
                 textStyle = spatialMetaStyle().copy(color = PicoTheme.colorScheme.labelPrimary),
                 cursorBrush = SolidColor(palette.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { onSave() }),
+                keyboardActions = KeyboardActions(onDone = { if (actionsEnabled && !destinationReserved && !draft.saving && !overLimit) onSave() }),
                 modifier = Modifier
                     .weight(1f)
                     .defaultMinSize(minHeight = SpatialTokens.CompactHitMin),
@@ -591,6 +621,15 @@ private fun SpatialMachineRenamePanel(
             )
         }
 
+        // P2-02(R36): Render reservation notice and rename errors independently so a Reset-only
+        // reservation never hides an otherwise valid Save failure!
+        if (destinationReserved || resetReserved) {
+            Text(
+                text = stringResource(R.string.spacepro_pair_computer_pending_action_body),
+                style = spatialMetaStyle(),
+                color = palette.needsYouText,
+            )
+        }
         if (draft.errorKind != null || !draft.errorDetail.isNullOrBlank()) {
             Text(
                 text = resolveErrorText(draft.errorKind, draft.errorDetail),
@@ -606,7 +645,7 @@ private fun SpatialMachineRenamePanel(
         ) {
             Button(
                 onClick = onSave,
-                enabled = !draft.saving && !overLimit,
+                enabled = actionsEnabled && !destinationReserved && !draft.saving && !overLimit,
                 size = ButtonDefaults.Regular,
                 modifier = Modifier.spatialCompactHitTarget(),
                 colors = ButtonDefaults.buttonColors(
@@ -627,12 +666,12 @@ private fun SpatialMachineRenamePanel(
             SpatialGitPillButton(
                 label = stringResource(R.string.spacepro_machine_mgmt_rename_reset),
                 onClick = onResetToId,
-                enabled = !draft.saving,
+                enabled = actionsEnabled && !resetReserved && !draft.saving,
             )
             SpatialGitPillButton(
                 label = stringResource(R.string.spacepro_cancel),
                 onClick = onCancel,
-                enabled = !draft.saving,
+                enabled = actionsEnabled && !draft.saving,
             )
         }
     }
@@ -720,6 +759,7 @@ private fun SpatialMachineRemoveConfirmPanel(
 private fun SpatialMachineHerdrCard(
     machine: Machine,
     detail: SpatialMachineDetailManagementState,
+    actionsEnabled: Boolean = true,
     onStartHerdr: () -> Unit,
 ) {
     val palette = LocalSpatialPalette.current
@@ -801,7 +841,7 @@ private fun SpatialMachineHerdrCard(
                     ) {
                         Button(
                             onClick = onStartHerdr,
-                            enabled = machine.online && !detail.herdrStarting && !detail.removing,
+                            enabled = actionsEnabled && machine.online && !detail.herdrStarting && !detail.removing,
                             size = ButtonDefaults.Regular,
                             modifier = Modifier.spatialCompactHitTarget(),
                             colors = ButtonDefaults.buttonColors(
@@ -1190,6 +1230,7 @@ private fun SpatialMachineFeedbackBanner(
     feedback: SpatialMachineFeedback,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    actionsEnabled: Boolean = true,
 ) {
     val palette = LocalSpatialPalette.current
     val message = if (feedback.isError) {
@@ -1217,6 +1258,7 @@ private fun SpatialMachineFeedbackBanner(
         SpatialGitPillButton(
             label = stringResource(R.string.spacepro_close),
             onClick = onDismiss,
+            enabled = actionsEnabled,
         )
     }
 }

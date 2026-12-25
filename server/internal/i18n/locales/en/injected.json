@@ -23,6 +23,8 @@
   "extension_event": "Extension event: {title}",
   "extension_event_generic": "Extension event",
   "answer_again_failed": "The Assistant did not give an answer. Try sending your message again.",
+  "restart_continued": "Continued automatically after a restart",
+  "restart_interrupted": "This turn was interrupted by a restart. Try sending your message again.",
   "approval_approved": "Approved tool retry",
   "approval_applied": "Approved change applied",
   "approval_covered": "Already allowed",

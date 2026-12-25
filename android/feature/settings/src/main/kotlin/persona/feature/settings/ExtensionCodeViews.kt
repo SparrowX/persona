@@ -162,7 +162,7 @@ internal fun CodeHeader(item: ExtensionViewItem, handle: ExtensionViewHandle, mo
             verticalAlignment = Alignment.Top,
         ) {
             when {
-                avatar != null -> JAvatar(avatar.text?.takeIf(String::isNotBlank) ?: item.title.orEmpty().take(1), size = Tokens.Space.xxl)
+                avatar != null -> JAvatar(avatar.text?.takeIf(String::isNotBlank) ?: item.title.orEmpty(), size = Tokens.Space.xxl)
                 thumbnail != null -> HeaderThumbnail(thumbnail, handle)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
@@ -354,7 +354,7 @@ internal fun CommentLine(c: ExtensionViewComment) {
         return
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = rowPadding, vertical = Tokens.Space.m), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
-        JAvatar(c.avatar?.text?.takeIf(String::isNotBlank) ?: c.author.take(1), size = Tokens.Space.xl + Tokens.Space.xs)
+        JAvatar(c.avatar?.text?.takeIf(String::isNotBlank) ?: c.author, size = Tokens.Space.xl + Tokens.Space.xs)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(c.author, style = type.callout.copy(fontWeight = FontWeight.SemiBold), color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,

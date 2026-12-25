@@ -452,7 +452,7 @@ func (c *Component) declaredSpawnModel(ctx context.Context, machine string, pare
 	}
 	kind, preset, gateway := "launcher", "", ""
 	ctx = WithSettingsMemo(ctx)
-	if l, ok := c.ManagedNamed(ctx, name); ok && (l.Kind != "api" || MessagesAPI(l.API)) && c.LauncherScopeErr(ctx, machine, name) == nil {
+	if l, ok := c.ManagedOn(ctx, machine, name); ok && (l.Kind != "api" || MessagesAPI(l.API)) && c.LauncherScopeErr(ctx, machine, name) == nil {
 		if l.GatewayCatalog != nil {
 			return providerOffers(l, model)
 		}

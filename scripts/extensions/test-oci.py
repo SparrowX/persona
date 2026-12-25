@@ -204,6 +204,78 @@ class OCITests(unittest.TestCase):
         self.assertEqual(oci.verify_package(self.server.client(None, None), "demo", "1.2.3", package), ref)
         self.assertEqual(obj["layers"][0]["annotations"]["org.opencontainers.image.title"], "demo-1.2.3__darwin-arm64.tar.gz")
 
+    def test_missing_exception_has_default_message(self):
+        self.assertEqual(str(oci.Missing()), "OCI resource not found")
+        self.assertEqual(str(oci.Missing("custom detail")), "custom detail")
+
+    def test_push_once_retries_transient_404_after_manifest_put(self):
+        put_seen = False
+        transient_404s_left = 3
+        sleeps = []
+
+        def transport(method, url, headers=None, data=None, limit=oci.MAX_BLOB):
+            nonlocal put_seen, transient_404s_left
+            if method == "PUT" and "/manifests/" in url:
+                put_seen = True
+                return self.server(method, url, headers, data, limit)
+            if put_seen and method == "GET" and "/manifests/" in url and transient_404s_left > 0:
+                transient_404s_left -= 1
+                self.server.calls.append((method, url, headers or {}, data))
+                return 404, {}, b""
+            return self.server(method, url, headers, data, limit)
+
+        client = oci.Registry(oci.repository("demo"), "synthetic", "synthetic",
+                              transport=transport, sleeper=sleeps.append)
+        ref = client.push_once("demo", "1.2.3", b"archive")
+        self.assertEqual(ref, oci.digest(self.server.manifests["1.2.3"]))
+        self.assertEqual(sleeps, list(oci.POST_PUT_READBACK_DELAYS[:3]))
+        # Must not re-PUT the manifest during readback retries.
+        manifest_puts = [c for c in self.server.calls if c[0] == "PUT" and "/manifests/" in c[1]]
+        self.assertEqual(len(manifest_puts), 1)
+
+    def test_push_once_fails_clearly_when_post_put_404_persists(self):
+        put_seen = False
+        sleeps = []
+
+        def transport(method, url, headers=None, data=None, limit=oci.MAX_BLOB):
+            nonlocal put_seen
+            if method == "PUT" and "/manifests/" in url:
+                put_seen = True
+                return self.server(method, url, headers, data, limit)
+            if put_seen and method == "GET" and "/manifests/" in url:
+                self.server.calls.append((method, url, headers or {}, data))
+                return 404, {}, b""
+            return self.server(method, url, headers, data, limit)
+
+        client = oci.Registry(oci.repository("demo"), "synthetic", "synthetic",
+                              transport=transport, sleeper=sleeps.append)
+        with self.assertRaisesRegex(ValueError, "published manifest not readable after upload"):
+            client.push_once("demo", "1.2.3", b"archive")
+        self.assertEqual(sleeps, list(oci.POST_PUT_READBACK_DELAYS))
+        post_put_gets = [c for c in self.server.calls if c[0] == "GET" and "/manifests/" in c[1]]
+        # Two pre-PUT existing() checks + 1 initial readback + len(delays) retries.
+        self.assertEqual(len(post_put_gets), 2 + len(oci.POST_PUT_READBACK_DELAYS) + 1)
+
+    def test_push_once_does_not_retry_non_404_error_after_manifest_put(self):
+        put_seen = False
+        sleeps = []
+
+        def transport(method, url, headers=None, data=None, limit=oci.MAX_BLOB):
+            nonlocal put_seen
+            if method == "PUT" and "/manifests/" in url:
+                put_seen = True
+                return self.server(method, url, headers, data, limit)
+            if put_seen and method == "GET" and "/manifests/" in url:
+                self.server.calls.append((method, url, headers or {}, data))
+                return 500, {}, b""
+            return self.server(method, url, headers, data, limit)
+
+        client = oci.Registry(oci.repository("demo"), "synthetic", "synthetic",
+                              transport=transport, sleeper=sleeps.append)
+        with self.assertRaisesRegex(ValueError, "HTTP 500"):
+            client.push_once("demo", "1.2.3", b"archive")
+        self.assertEqual(sleeps, [])
+
 
 if __name__ == "__main__":
     unittest.main()

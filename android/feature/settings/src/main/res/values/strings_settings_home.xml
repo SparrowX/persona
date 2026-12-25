@@ -65,6 +65,9 @@
     <string name="settings_home_labs">Labs</string>
     <string name="settings_home_labs_detail">Trial features</string>
     <string name="settings_search_labs_aliases">labs experimental trials preview native chats inbox todos timeline highlights agents</string>
+    <string name="settings_hide_dispatched_agents">Show dispatched Agents only under their conversations</string>
+    <string name="settings_hide_dispatched_agents_hint">When enabled, Agents dispatched from conversations stay attached under their owning conversations and tasks and are hidden from the Agents list. You can still view and open them from their conversation or task. Syncs across your devices.</string>
+    <string name="settings_hide_dispatched_agents_saving">Saving dispatched Agents display setting…</string>
     <string name="settings_hide_agent_introduced_unread">Quiet Agent-introduced sessions</string>
     <string name="settings_hide_agent_introduced_unread_hint">Skip finished notifications and hide sessions introduced by Agents (Codex, Antigravity, Claude, or Persona) from Unread by default. Approvals and questions always stay visible. Syncs across your devices.</string>
     <string name="settings_hide_agent_introduced_unread_saving">Saving Unread noise setting…</string>

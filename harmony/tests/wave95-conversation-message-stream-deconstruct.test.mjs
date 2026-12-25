@@ -235,7 +235,7 @@ test('a detached or superseded expansion cannot move the manual reading anchor',
 
 test('history restores context-only diagnostics and provider failures suppress only the matching echo', () => {
   const { view, model } = fixture();
-  const diagnostic = { cacheHitPercent: null, cacheExpired: false };
+  const diagnostic = { cacheHitPercent: null };
   view.liveSelectedRow = () => ({ data: () => ({ diagnostic }) });
   assert.equal(view.sessionDiagnostics, null);
   view.viewingHistory = true;

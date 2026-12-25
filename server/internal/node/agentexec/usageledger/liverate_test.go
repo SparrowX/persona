@@ -25,9 +25,9 @@ func TestLiveRateBucketAlignment(t *testing.T) {
 	now := liveBase
 	l, _ := newTestLive(t, now)
 	// T-4 and T-5 both land in the bucket starting T-5; T-6 lands in T-10.
-	l.Observe(liveNanos(now.Unix()-4), "m", "claude", "s1", 10, true)
-	l.Observe(liveNanos(now.Unix()-5), "m", "claude", "s1", 20, true)
-	l.Observe(liveNanos(now.Unix()-6), "m", "claude", "s2", 7, false)
+	l.observe(liveNanos(now.Unix()-4), "m", "claude", "s1", 10, true)
+	l.observe(liveNanos(now.Unix()-5), "m", "claude", "s1", 20, true)
+	l.observe(liveNanos(now.Unix()-6), "m", "claude", "s2", 7, false)
 
 	if got := l.buckets[now.Unix()-5]; got == nil {
 		t.Fatalf("missing bucket %d", now.Unix()-5)
@@ -44,10 +44,10 @@ func TestLiveRateSnapshotMetrics(t *testing.T) {
 	now := liveBase
 	l, _ := newTestLive(t, now)
 	// Latest complete bucket T-5: 100 output tokens, 2 requests, 2 sessions.
-	l.Observe(liveNanos(now.Unix()-4), "claude", "claude", "s1", 60, true)
-	l.Observe(liveNanos(now.Unix()-3), "codex", "codex", "s2", 40, true)
+	l.observe(liveNanos(now.Unix()-4), "claude", "claude", "s1", 60, true)
+	l.observe(liveNanos(now.Unix()-3), "codex", "codex", "s2", 40, true)
 	// Bucket T-10 (also inside the 180s window): 50 tokens, 1 request.
-	l.Observe(liveNanos(now.Unix()-9), "claude", "claude", "s1", 50, true)
+	l.observe(liveNanos(now.Unix()-9), "claude", "claude", "s1", 50, true)
 
 	rep := l.Snapshot(now, proto.LiveRateWindowDefaultSeconds)
 	if rep.WindowSeconds != 180 || rep.BucketSeconds != 5 {
@@ -132,9 +132,9 @@ func TestLiveRateWindowValidation(t *testing.T) {
 		{2000, 0, false},
 	}
 	for _, c := range cases {
-		got, ok := LiveWindow(c.in)
+		got, ok := liveWindow(c.in)
 		if ok != c.ok || (ok && got != c.want) {
-			t.Fatalf("LiveWindow(%d) = %d,%v want %d,%v", c.in, got, ok, c.want, c.ok)
+			t.Fatalf("liveWindow(%d) = %d,%v want %d,%v", c.in, got, ok, c.want, c.ok)
 		}
 	}
 }
@@ -142,7 +142,7 @@ func TestLiveRateWindowValidation(t *testing.T) {
 func TestLiveRateIdleExpiry(t *testing.T) {
 	now := liveBase
 	l, clock := newTestLive(t, now)
-	l.Observe(liveNanos(now.Unix()-4), "m", "claude", "s1", 10, true)
+	l.observe(liveNanos(now.Unix()-4), "m", "claude", "s1", 10, true)
 
 	// Within the fresh window: live.
 	if rep := l.Snapshot(now.Add(10*time.Second), 180); rep.State != "live" {
@@ -154,7 +154,7 @@ func TestLiveRateIdleExpiry(t *testing.T) {
 	}
 	// Advance beyond retention: the bucket is pruned and the ring empties.
 	*clock = now.Add(31 * time.Minute)
-	frame := l.Drain(*clock)
+	frame := l.drain(*clock)
 	if frame != nil {
 		t.Fatalf("expected no frame after retention, got %d buckets", len(frame.Buckets))
 	}
@@ -169,9 +169,9 @@ func TestLiveRateIdleExpiry(t *testing.T) {
 func TestLiveRateDrainFullThenDeltaAndSilence(t *testing.T) {
 	now := liveBase
 	l, _ := newTestLive(t, now)
-	l.Observe(liveNanos(now.Unix()-4), "m", "claude", "s1", 10, true)
+	l.observe(liveNanos(now.Unix()-4), "m", "claude", "s1", 10, true)
 
-	first := l.Drain(now)
+	first := l.drain(now)
 	if first == nil || !first.Full || len(first.Buckets) != 1 {
 		t.Fatalf("first drain must be full with 1 bucket, got %+v", first)
 	}
@@ -179,12 +179,12 @@ func TestLiveRateDrainFullThenDeltaAndSilence(t *testing.T) {
 		t.Fatalf("bad full bucket %+v", first.Buckets[0])
 	}
 	// No change: silent.
-	if f := l.Drain(now.Add(time.Second)); f != nil {
+	if f := l.drain(now.Add(time.Second)); f != nil {
 		t.Fatalf("expected silence with no changes, got %+v", f)
 	}
 	// New change: delta only, not full.
-	l.Observe(liveNanos(now.Unix()-3), "m", "claude", "s1", 5, false)
-	second := l.Drain(now.Add(2 * time.Second))
+	l.observe(liveNanos(now.Unix()-3), "m", "claude", "s1", 5, false)
+	second := l.drain(now.Add(2 * time.Second))
 	if second == nil || second.Full || len(second.Buckets) != 1 {
 		t.Fatalf("second drain must be one delta bucket, got %+v", second)
 	}
@@ -197,7 +197,7 @@ func TestLiveRateOldRecordIgnored(t *testing.T) {
 	now := liveBase
 	l, _ := newTestLive(t, now)
 	// A record 31 minutes old is outside retention and must not create a bucket.
-	l.Observe(liveNanos(now.Unix()-1860), "m", "claude", "s1", 100, true)
+	l.observe(liveNanos(now.Unix()-1860), "m", "claude", "s1", 100, true)
 	l.mu.Lock()
 	n := len(l.buckets)
 	l.mu.Unlock()
@@ -209,7 +209,7 @@ func TestLiveRateOldRecordIgnored(t *testing.T) {
 func TestMeterLiveDedupForkAndMore(t *testing.T) {
 	now := liveBase
 	m := NewMeter()
-	m.Live = NewLiveRate()
+	m.Live = newLiveRate()
 	cutoff := now.Add(-26 * time.Hour)
 	uf := &File{}
 
@@ -258,7 +258,7 @@ func TestMeterLiveDedupForkAndMore(t *testing.T) {
 func TestMeterLiveTimestamplessMoreAttributedToRequest(t *testing.T) {
 	now := liveBase
 	m := NewMeter()
-	m.Live = NewLiveRate()
+	m.Live = newLiveRate()
 	cutoff := now.Add(-26 * time.Hour)
 	uf := &File{}
 
@@ -276,7 +276,7 @@ func TestMeterLiveTimestamplessMoreAttributedToRequest(t *testing.T) {
 	more.Tokens.Output = 7
 	m.Add(uf, more, cutoff)
 
-	frame := m.Live.Drain(now)
+	frame := m.Live.drain(now)
 	if frame == nil || len(frame.Buckets) != 1 {
 		t.Fatalf("want one full bucket, got %+v", frame)
 	}
@@ -288,20 +288,20 @@ func TestMeterLiveTimestamplessMoreAttributedToRequest(t *testing.T) {
 
 func TestLiveRateConcurrentRace(t *testing.T) {
 	now := liveBase
-	l := NewLiveRate()
+	l := newLiveRate()
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
 		go func(g int) {
 			defer wg.Done()
 			for i := 0; i < 200; i++ {
-				l.Observe(liveNanos(now.Unix()-int64(i%300)), "m", "claude", "s", int64(i), i%3 == 0)
+				l.observe(liveNanos(now.Unix()-int64(i%300)), "m", "claude", "s", int64(i), i%3 == 0)
 			}
 		}(g)
 	}
 	wg.Wait()
 	_ = l.Snapshot(now, 1800)
-	_ = l.Drain(now)
+	_ = l.drain(now)
 }
 
 func abs(x float64) float64 {

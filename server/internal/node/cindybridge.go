@@ -16,18 +16,8 @@ import (
 
 const cindyRuntimeID = cindy.RuntimeID
 
-// Compatibility aliases for the node white-box tests that predate the Cindy
-// extraction. The implementation lives in server/internal/node/agentexec/cindy.
-type cindyDBRow = cindy.DBRow
-
-var mapCindySessionRow = cindy.MapSessionRow
-
-// Test and lifecycle knobs. Tests override these to isolate timing and the binary.
-var (
-	cindyBridgePoll    = cindy.PollInterval
-	cindyBridgeRestart = cindy.RestartInterval
-	cindyBin           = cindy.FindBin
-)
+// Test seam for overriding installed Cindy binary discovery (e.g. bridge lifecycle tests).
+var cindyBin = cindy.FindBin
 
 // cindyBridgeState is the RuntimeHost-owned lifecycle wrapper for the Cindy bridge.
 type cindyBridgeState struct {
@@ -90,13 +80,13 @@ func (rh *RuntimeHost) cindyBridgeLoop(ctx context.Context, done chan struct{}) 
 			}
 			if err != nil {
 				rh.setCindyStatus(err.Error())
-				rh.logger.Printf("cindy bridge: %v (again in %s)", err, cindyBridgeRestart)
+				rh.logger.Printf("cindy bridge: %v (again in %s)", err, cindy.RestartInterval)
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(cindyBridgeRestart):
+		case <-time.After(cindy.RestartInterval):
 		}
 	}
 }
@@ -126,7 +116,6 @@ func (rh *RuntimeHost) runCindyBridge(ctx context.Context, ep *cindy.Endpoint) e
 		ver = rh.version
 	}
 	b := cindy.NewBridge(ep, bridgeEnd, rh.logger.Printf)
-	b.SetPollInterval(cindyBridgePoll)
 	rh.setCindyStatus("")
 	return b.Run(ctx, ver)
 }

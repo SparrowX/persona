@@ -239,7 +239,7 @@ func TestWatcherLogsAFailedSnapshot(t *testing.T) {
 func TestReadUsageReadsTheRuntime(t *testing.T) {
 	runtime.GC() // the live heap is measured by a collection
 	u := readUsage()
-	if u.inUse == 0 || u.live == 0 || u.goroutines == 0 || u.live > u.inUse {
+	if u.inUse == 0 || u.live == 0 || u.heapAlloc == 0 || u.nextGC == 0 || u.totalAlloc == 0 || u.numGC == 0 || u.goroutines == 0 || u.live > u.inUse {
 		t.Fatalf("usage %+v", u)
 	}
 }

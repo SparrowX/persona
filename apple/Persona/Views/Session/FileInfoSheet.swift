@@ -160,7 +160,7 @@ struct FileInfoSheet: View {
         VStack(spacing: Theme.Space.xs) {
             ThemedIcon(isDir ? Theme.Icon.folderFilled : FileViewer.symbol(for: name))
                 .font(Theme.Font.title)
-                .foregroundStyle(isDir ? Theme.accent : Color.secondary)
+                .foregroundStyle(isDir ? Theme.accent : FileGlyph(name).tint ?? Color.secondary)
             Text(name).font(Theme.Font.heading).multilineTextAlignment(.center).lineLimit(3)
             Text(kind).font(Theme.Font.label).foregroundStyle(.secondary)
             if loading { ProgressView().padding(.top, Theme.Space.xs) }

@@ -12,7 +12,7 @@ import { useRoster } from "../lib/managers";
 import type { Route } from "../lib/router";
 import { loadModule, moduleById, moduleDisabledForManager, moduleExtensionAt, modulePagesVisible, moduleState, type ModuleDescriptor, type ModuleExtensionPageProps, type ModulePageProps } from "./module-host";
 
-const ModuleUnavailable = lazyPage(() => import("./ModuleUnavailable").then((m) => m.ModuleUnavailable), { listed: false });
+const ModuleUnavailable = lazyPage(() => import("./ModuleUnavailable").then((m) => m.ModuleUnavailable), { listed: false, page: true });
 
 // by descriptor: a module registered again (a test) gets a page of its own
 const pages = new WeakMap<ModuleDescriptor, Map<string | undefined, LazyPageComponent<ModulePageProps>>>();
@@ -29,7 +29,7 @@ function pageOf(d: ModuleDescriptor, manager?: string): LazyPageComponent<Module
           if (!code.Page) throw new Error(`module "${id}" has no page`);
           return code.Page;
         }),
-      { listed: false },
+      { listed: false, page: true },
     );
     scoped.set(manager, page);
   }
@@ -68,7 +68,7 @@ function extensionPageOf(d: ModuleDescriptor): LazyPageComponent<ModuleExtension
           if (!code.ExtensionPage) throw new Error(`module "${id}" has no extension page`);
           return code.ExtensionPage;
         }),
-      { listed: false },
+      { listed: false, page: true },
     );
     extensionPages.set(d, page);
   }

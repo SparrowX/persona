@@ -620,52 +620,79 @@ struct QuoteFlashMark: Equatable {
 }
 
 /// Plain text (a message you sent) with the paths that are there on the conversation's machine as underlined links
-/// (docs/apple/ios.md「File viewer」); a tap opens the file viewer at the path's line (`PathLinkURL`, the chat's `openURL`). Until
-/// the machine answers, and outside a chat, the text as it is: the same words in the same place. In the chat's bubbles
+/// (docs/apple/ios.md「File viewer」), a file as its name with its icon (#40074); a tap opens the file viewer at the path's line
+/// (`PathLinkURL`, the chat's `openURL`). Until the machine answers, and outside a chat, the text as it is. In the chat's bubbles
 /// its web addresses (`http(s)://`, `www.`, where `Links` finds them) are links too, opened in the app as a reply's
 /// are, and a long press on one shows its address (#26211).
 struct PathText: View {
     @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.fileScope) private var scope
+    @Environment(\.chatPin) private var pin
     var text: String
     var refs: [PathRef]
     var link: Color
     /// Its web addresses as links (your bubble in a chat).
     var webLinks = false
+    /// A path stays as it was written, without an icon: where the system selects the words (`textSelection`), which copies all
+    /// that is drawn, an icon's room too.
+    var asWritten = false
 
     var body: some View {
-        if let linked {
-            Text(linked).tint(link).pressableLinks(plain: text)
+        if let linked = Self.linked(text, refs, web: webLinks, link: link, model: model, scope: scope, pin: pin, asWritten: asWritten) {
+            Group {
+                if linked.icons.isEmpty {
+                    Text(linked.words).tint(link)
+                } else {
+                    Text(linked.words).tint(link).textRenderer(InlineFileIconRenderer(icons: linked.icons, words: DrawnWords(linked.words), formulas: false))
+                }
+            }
+            .pressableLinks(linked.words)
+            .transformEnvironment(\.pressesLinks) { $0 = $0 || linked.files } // a long press on one shows its whole path
         } else {
             Text(text)
         }
     }
 
-    private var linked: AttributedString? {
+    /// The words with their links, the icons of the files among them and whether there are any; nil with nothing to link. Also how your own message
+    /// is laid out to select its words (`SelectableInLift`).
+    static func linked(_ text: String, _ refs: [PathRef], web webLinks: Bool, link: Color, model: AppModel?,
+                       scope: FileScope?, pin: ChatPin?, asWritten: Bool = false) -> (words: AttributedString, icons: [Int: InlineFileIcon], files: Bool)? {
         let web = webLinks ? WebLinks.spans(in: text) : []
         // Only a message with paths reads the presence (and is drawn again when an answer comes).
         var picked: [PathRef] = []
         if !refs.isEmpty, let model, let scope { picked = PathRefs.pick(refs) { model.filePresence.linkable($0, in: scope) } }
-        return picked.isEmpty && web.isEmpty ? nil : Self.attributed(text, picked, web: web, link: link)
+        guard !picked.isEmpty || !web.isEmpty else { return nil }
+        // As a reply's (`LinkedMarkdown`): a file is its name with its icon, a folder its path with a folder's.
+        let kinds = Dictionary(picked.map { ref in (ref.path, scope.flatMap { model?.filePresence.kind(ref.path, in: $0) }) }) { a, _ in a }
+        let drawn = asWritten ? [] : LinkedMarkdown.settled(Array(kinds.keys), model: model, scope: scope, pin: pin)
+        let nameable = refs.filter { !PathMarkdown.isOptionValue(text as NSString, before: $0.range.location) }.map(\.path)
+        let names = PathMarkdown.names(of: PathRefs.unique(nameable, limit: 40)).filter { drawn.contains($0.key) && kinds[$0.key] == .file }
+        let words = attributed(text, picked, web: web, link: link, names: names, marks: drawn)
+        return (words, InlineFileIcons.icons(in: DrawnWords(words), folders: Set(kinds.filter { $0.value == .dir }.keys), link: link), !picked.isEmpty && !asWritten)
     }
 
     /// `text` with `refs` (in order, none overlapping) and its web links as links; a path inside a web address is
     /// the address's.
-    static func attributed(_ text: String, _ refs: [PathRef], web: [WebLinks.Span] = [], link: Color) -> AttributedString {
+    static func attributed(_ text: String, _ refs: [PathRef], web: [WebLinks.Span] = [], link: Color, names: [String: String] = [:],
+                           marks: Set<String> = []) -> AttributedString {
         let ns = text as NSString
-        var spans: [(range: NSRange, url: URL)] = web.map { ($0.range, $0.url) }
+        var spans: [(range: NSRange, url: URL, mark: String, words: String)] = web.map { ($0.range, $0.url, "", ns.substring(with: $0.range)) }
         for r in refs where !web.contains(where: { NSIntersectionRange($0.range, r.range).length > 0 }) {
-            if let url = PathLinkURL.make(r.path, line: r.line) { spans.append((r.range, url)) }
+            guard let url = PathLinkURL.make(r.path, line: r.line) else { continue }
+            let written = ns.substring(with: r.range)
+            let words = names[r.path].flatMap { PathMarkdown.isOptionValue(ns, before: r.range.location) ? nil : $0 + written.dropFirst(r.path.count) } ?? written
+            spans.append((r.range, url, marks.contains(r.path) ? PathMarkdown.mark : "", words))
         }
         spans.sort { $0.range.location < $1.range.location }
         var out = AttributedString()
         var at = 0
         for s in spans where s.range.location >= at {
             out += AttributedString(ns.substring(with: NSRange(location: at, length: s.range.location - at)))
-            var a = AttributedString(ns.substring(with: s.range))
+            var a = AttributedString(s.words)
+            a.underlineStyle = .single // the words, not the icon
+            a = AttributedString(s.mark) + a
             a.link = s.url
             a.foregroundColor = link
-            a.underlineStyle = .single
             out += a
             at = NSMaxRange(s.range)
         }

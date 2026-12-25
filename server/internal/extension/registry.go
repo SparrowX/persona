@@ -198,6 +198,9 @@ type Change struct {
 	Kind string // installed | upgraded | rolled_back | removed | enabled | disabled | config | secret | attached | detached
 	// Old is the plugin before the change (removed, upgraded, rolled back).
 	Old *Extension
+	// Actor is the audited operator for the plan-driven install/upgrade change ("admin UI", an automatic
+	// upgrade actor, …); empty for changes not started by a plan.
+	Actor string
 }
 
 // Registry is every plugin the hub knows: built-in, from hub.json and installed.
@@ -221,6 +224,10 @@ type Registry struct {
 	OnChange func(Change)
 	// Logf is the hub's log (what Load did about an interrupted uninstall); nil: nothing is logged.
 	Logf func(format string, args ...any)
+	// LegacyReusedTools keeps reused host-tool links under tools/<slot>/machine-<name>-<hash>/bin
+	// (deferring migration on Load and writing legacy-compatible paths on Install/Upgrade) while an
+	// unconfirmed upgrade or an N-1 supervisor may still roll back to a pre-v11 binary.
+	LegacyReusedTools func() bool
 	// RemoteManifest asks a remote plugin for its manifest (the hub's host; initialize, or GET /manifest).
 	RemoteManifest func(ctx context.Context, r Remote) (*Manifest, error)
 	// CanEnable says why a plugin (its record and manifest) may not be on now, nil when it may: asked before it is
@@ -251,6 +258,13 @@ type Registry struct {
 	// shape alone never prove its source. The composition root owns the product-specific shape; nil keeps the
 	// generic gate for every package.
 	TriageRulesExempt func(m *Manifest, source Source, verifiedOfficial bool) bool
+	// HostManagedTool reports that the host composition owns a reserved mcp_tools
+	// name for extensionID (its definition and execution are offered through the
+	// host-managed seam). Such an extension may still declare the same name in its
+	// manifest for older managers that lack the host offer; the manager deduplicates
+	// the two declarations at listing. Any other extension remains refused by the
+	// exact-name and family reservations. Nil keeps the strict hub-ownership rule.
+	HostManagedTool func(extensionID, toolID string) bool
 
 	operationMu sync.Mutex // serializes package/record changes, including plan recovery and cleanup
 	planProblem error      // while a commit confirmation or package recovery is unresolved, no new writes; wait for a reload
@@ -440,7 +454,9 @@ func (r *Registry) Load(ctx context.Context) error {
 		return err
 	}
 	r.recoverUninstalls(ctx, rows) // before the rows are read: a package put back is found where its row says
-	r.migrateReusedTools()         // move any legacy tools/<id>/machine-<name> links into machine-tools/<id>/<name>
+	if !r.useLegacyReusedTools() {
+		r.migrateReusedTools() // move any legacy tools/<id>/machine-<name> links into machine-tools/<id>/<name>
+	}
 	r.mu.Lock()
 	r.dropStalePreviews()
 	clear(r.dormant)

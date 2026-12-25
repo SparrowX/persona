@@ -68,5 +68,7 @@
   "relay_wait_default": "相手先の会話がキュー配信を受け付けるのを待っています",
   "a2a_wait_behind_task": "相手先セッションで先行する A2A タスクが処理中です。",
   "a2a_wait_busy": "相手先セッションがまだビジー状態でアイドルになっていません。",
-  "a2a_queue_timeout_alert": "キュー待機タイムアウト通知：{target} 宛ての A2A タスク {task} は {waited} 待機しても未配信です。現在の理由：{reason} このまま待機するか、a2a_read で状況を確認、a2a_cancel でキャンセル、または優先チャネルが有効な場合は priority=\"urgent\"/\"p0\" で再送してください（通知はこの一度のみです）。"
+  "a2a_queue_timeout_alert": "キュー待機タイムアウト通知：{target} 宛ての A2A タスク {task} は {waited} 待機しても未配信です。現在の理由：{reason} このまま待機するか、a2a_read で状況を確認、a2a_cancel でキャンセル、または優先チャネルが有効な場合は priority=\"urgent\"/\"p0\" で再送してください（通知はこの一度のみです）。",
+  "safety_refusal_hold_title": "自動更新を一時停止しました",
+  "safety_refusal_hold_body": "「{name}」は安全上の拒否後に自動更新を一時停止しています。会話を巻き戻すか、新しいメッセージを送信するか、準備ができたら「更新を再開」を選んでください。"
 }

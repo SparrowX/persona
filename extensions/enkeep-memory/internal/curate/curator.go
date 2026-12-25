@@ -120,6 +120,9 @@ type Curator struct {
 	// set them only when no pass is running.
 	DailyStageHook func(stage string)
 	DailyUnitHook  func(done int)
+	// CommitPhaseObserver records the S5 commit ordering (save, ledger release,
+	// publish, unlock, post-commit reclaim). For tests only; nil in production.
+	CommitPhaseObserver func(phase, detail string)
 
 	// runMu strictly serializes primary background write passes (RunDaily, RunWeekly, RunSynth, Forget, Revalidate,
 	// and LiveDelta drain commits) so releasing c.St.Lock() between weekly stages/batches never lets concurrent
@@ -359,6 +362,9 @@ type Unit struct {
 	// StaleFetchedAt is populated when the KB completeness envelope reports a stale body
 	// (body_source_updated_at or modified_at > body_fetched_at) and propagated into Evidence.Note.
 	StaleFetchedAt string
+	// ObsFP and ObsHash are, for a document or meeting unit, its entry's fingerprint and its content's hash: what the
+	// commit of the day's daily pass records (docobserved.go) so a later day's pickup of it can be told unchanged.
+	ObsFP, ObsHash string
 }
 
 func (c *Curator) recordBodyStateSkip(ref, state string) {
@@ -781,8 +787,16 @@ func (c *Curator) unitsWhereForKinds(ctx context.Context, day string, kinds []st
 // non-admitted recording resolutions to be committed (cursor + DirtyRecordings cleanup)
 // at Stage 5 of a non-dry RunDaily pass instead of mutating state during Stage 1 read.
 func (c *Curator) unitsWithStatsAndRecordingResolutions(ctx context.Context, day string) ([]Unit, int, []recordingDirtyResolution, error) {
+	return c.unitsWithStatsAndRecordingResolutionsAllowingPastEnd(ctx, day, nil)
+}
+
+// unitsWithStatsAndRecordingResolutionsAllowingPastEnd is the resume path for a
+// legacy checkpoint without a frozen snapshot. A non-day entity whose ref is in
+// the existing unit frame remains readable even when a later edit moved its
+// Updated timestamp past the target-day end.
+func (c *Curator) unitsWithStatsAndRecordingResolutionsAllowingPastEnd(ctx context.Context, day string, allowPastEnd func(kind, id string) bool) ([]Unit, int, []recordingDirtyResolution, error) {
 	var resolutions []recordingDirtyResolution
-	us, refused, err := c.unitsWhereForKindsWithStatsAndResolutions(ctx, day, nil, nil, &resolutions)
+	us, refused, err := c.unitsWhereForKindsWithStatsAndResolutions(ctx, day, nil, nil, &resolutions, allowPastEnd)
 	return us, refused, resolutions, err
 }
 
@@ -791,7 +805,7 @@ func (c *Curator) unitsWithStatsAndRecordingResolutions(ctx context.Context, day
 // PeopleCatchUp, and Triage).
 func (c *Curator) unitsReadOnly(ctx context.Context, day string) ([]Unit, error) {
 	var discard []recordingDirtyResolution
-	us, _, err := c.unitsWhereForKindsWithStatsAndResolutions(ctx, day, nil, nil, &discard)
+	us, _, err := c.unitsWhereForKindsWithStatsAndResolutions(ctx, day, nil, nil, &discard, nil)
 	return us, err
 }
 
@@ -799,10 +813,10 @@ func (c *Curator) unitsReadOnly(ctx context.Context, day string) ([]Unit, error)
 // platform explicitly refused (kbsrc.ErrReadRefused) with a content-free log line and returning the skip count.
 // Transient network, timeout, offline, and unexpected errors still fail the read.
 func (c *Curator) unitsWhereForKindsWithStats(ctx context.Context, day string, kinds []string, keep func(kind, id string) bool) ([]Unit, int, error) {
-	return c.unitsWhereForKindsWithStatsAndResolutions(ctx, day, kinds, keep, nil)
+	return c.unitsWhereForKindsWithStatsAndResolutions(ctx, day, kinds, keep, nil, nil)
 }
 
-func (c *Curator) unitsWhereForKindsWithStatsAndResolutions(ctx context.Context, day string, kinds []string, keep func(kind, id string) bool, resolutions *[]recordingDirtyResolution) ([]Unit, int, error) {
+func (c *Curator) unitsWhereForKindsWithStatsAndResolutions(ctx context.Context, day string, kinds []string, keep func(kind, id string) bool, resolutions *[]recordingDirtyResolution, allowPastEnd func(kind, id string) bool) ([]Unit, int, error) {
 	start, err := time.ParseInLocation("2006-01-02", day, c.loc())
 	if err != nil {
 		return nil, 0, err
@@ -810,16 +824,20 @@ func (c *Curator) unitsWhereForKindsWithStatsAndResolutions(ctx context.Context,
 	// The next local midnight, not start+24h: a day is 23 or 25 hours long when daylight saving time changes.
 	end := start.AddDate(0, 0, 1)
 	var entries []wire.KBEntry
+	// What the hub took in is listed up to the day's end only: chats and the like are read open-ended (by day), but
+	// the documents and meetings it took in after this day belong to the days after it, and listed here they would
+	// crowd out the day's own once the per-read cap cuts the newest first.
+	rctx := kbsrc.WithObservedUntil(ctx, end)
 	if len(kinds) > 0 {
 		if kr, ok := c.Src.(interface {
 			RecentForKinds(context.Context, time.Time, time.Time, []string) ([]wire.KBEntry, error)
 		}); ok {
-			storeIOOf(ctx).do(func() { entries, err = kr.RecentForKinds(ctx, start, time.Time{}, kinds) })
+			storeIOOf(ctx).do(func() { entries, err = kr.RecentForKinds(rctx, start, time.Time{}, kinds) })
 		} else {
-			entries, err = c.src(ctx).Recent(ctx, start, time.Time{})
+			entries, err = c.src(ctx).Recent(rctx, start, time.Time{})
 		}
 	} else {
-		entries, err = c.src(ctx).Recent(ctx, start, time.Time{})
+		entries, err = c.src(ctx).Recent(rctx, start, time.Time{})
 	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("kb.recent: %w", err)
@@ -827,11 +845,43 @@ func (c *Curator) unitsWhereForKindsWithStatsAndResolutions(ctx context.Context,
 	var out []Unit
 	refusedSkipped := 0
 	seenRecs := map[string]bool{}
+	pickups, pickupReads, pickupsCapped, pickupsUnchanged, pickupsMentionsOnly := 0, 0, 0, 0, 0
 	for _, e := range entries {
 		kind := e.Kind
 		byDay := kind == "chats" || srcs.DayKind(kind) // read with Day: listed whenever active since the day began
-		if kind == "" || !slices.Contains(unitKinds, kind) || (!byDay && !e.Updated.Before(end)) || (keep != nil && !keep(kind, e.ID)) {
+		movedPastEnd := !byDay && !e.Updated.Before(end)
+		if kind == "" || !slices.Contains(unitKinds, kind) ||
+			(movedPastEnd && (allowPastEnd == nil || !allowPastEnd(kind, e.ID))) ||
+			(keep != nil && !keep(kind, e.ID)) {
 			continue
+		}
+		// A document or meeting the hub listed only because it took it in on or after this day, though it was written
+		// before the day began (a pickup): it belongs to the day it was taken in, is not read again while it stays as
+		// it was read, and no more than docObsPickupCap are taken of a day that have never been read. What counts
+		// against the cap is a pickup that gave a unit, not one the read found empty or refused; reads are bounded all
+		// the same (docObsPickupReads), so a hub full of such shells cannot flood the day either.
+		pickup := isDocPickup(kind, e, start)
+		var fp string
+		var rec *docObsRecord
+		if pickup {
+			if !kbsrc.ObservedAt(e).Before(end) {
+				continue // taken in on a later day: that day reads it
+			}
+			fp = entryFingerprint(e)
+			rec = c.docObsOf(kind + "/" + e.ID)
+			if rec != nil && rec.fp == fp && rec.day != day {
+				pickupsUnchanged++
+				continue
+			}
+			if rec == nil {
+				if pickups >= docObsPickupCap || pickupReads >= docObsPickupReads {
+					pickupsCapped++
+					continue
+				}
+				pickupReads++
+			}
+		} else if slices.Contains(kbsrc.ObservedKinds, kind) {
+			fp = entryFingerprint(e)
 		}
 		if err := yieldStep(ctx); err != nil {
 			return nil, 0, err
@@ -851,9 +901,28 @@ func (c *Curator) unitsWhereForKindsWithStatsAndResolutions(ctx context.Context,
 			}
 			return nil, refusedSkipped, err
 		}
+		if ok && pickup && kind == "docs" && isMentionsOnlyDoc(u.Meta.Signals) {
+			pickupsMentionsOnly++
+			continue
+		}
+		if ok && fp != "" && u.ObsHash != "" {
+			u.ObsFP = fp
+			if pickup {
+				if rec := c.docObsOf(u.Ref); rec != nil && rec.hash == u.ObsHash && rec.day != day {
+					pickupsUnchanged++ // the entry moved, the text did not
+					continue
+				}
+			}
+		}
 		if ok {
+			if pickup && rec == nil {
+				pickups++
+			}
 			out = append(out, u)
 		}
+	}
+	if pickupsUnchanged > 0 || pickupsCapped > 0 || pickupsMentionsOnly > 0 {
+		c.logf("read %s: document pickups skipped: unchanged=%d over_cap=%d mentions_only=%d", day, pickupsUnchanged, pickupsCapped, pickupsMentionsOnly)
 	}
 	if keep == nil || keep("recordings", "") {
 		extraRecs, err := c.scanRecordingUnitsWithResolutions(ctx, day, keep, seenRecs, resolutions)
@@ -943,6 +1012,9 @@ func (c *Curator) unitWithResolutions(ctx context.Context, kind string, e wire.K
 		rendered := extractMetaEntityLines(d, c.loc())
 		for i, l := range rendered {
 			u.Lines = append(u.Lines, norm.Line{N: i + 1, Body: l})
+		}
+		if slices.Contains(kbsrc.ObservedKinds, kind) {
+			u.ObsHash = docContentHash(d, u.Meta)
 		}
 		return u, len(u.Lines) > 0, nil
 	}

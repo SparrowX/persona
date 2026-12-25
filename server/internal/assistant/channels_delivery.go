@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/channelpace"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -399,15 +400,17 @@ type preparedChannelTurn struct {
 	Send            map[string]any    `json:"send,omitempty"`
 }
 
+type channelModelOverride = wire.ChannelModelOverride
+
 type channelFirstTurn struct {
-	Text          string                 `json:"text"`
-	Images        []proto.Image          `json:"images,omitempty"`
-	Main          bool                   `json:"main,omitempty"`
-	Public        bool                   `json:"public,omitempty"`
-	Purpose       string                 `json:"purpose,omitempty"`
-	DefaultTags   []string               `json:"default_tags,omitempty"`
-	Pick          *models.TierCandidate  `json:"pick,omitempty"`
-	ModelOverride *channel.ModelOverride `json:"model_override,omitempty"`
+	Text          string                `json:"text"`
+	Images        []proto.Image         `json:"images,omitempty"`
+	Main          bool                  `json:"main,omitempty"`
+	Public        bool                  `json:"public,omitempty"`
+	Purpose       string                `json:"purpose,omitempty"`
+	DefaultTags   []string              `json:"default_tags,omitempty"`
+	Pick          *models.TierCandidate `json:"pick,omitempty"`
+	ModelOverride *channelModelOverride `json:"model_override,omitempty"`
 	// Epoch is the connected node's receipt lifetime. An older node can be
 	// called once, but its lost reply cannot authorize another start.
 	Epoch string                       `json:"epoch,omitempty"`
@@ -444,7 +447,7 @@ func (s *Service) startChannelConversation(ctx context.Context, channelID, machi
 	ctx = context.WithValue(ctx, channelStartKey{}, attempt)
 	params := StartParams{Text: start.Text, Images: start.Images, Main: start.Main, MachineID: machine,
 		Purpose: start.Purpose, Origin: OriginChannel, OriginRef: channelID, Public: start.Public}
-	if ov := start.ModelOverride.Normalized(); ov != nil && !start.Main {
+	if ov := channel.NormalizedModelOverride(start.ModelOverride); ov != nil && !start.Main {
 		selected := params
 		if pick := start.Pick; pick != nil {
 			selected.Launcher, selected.Model, selected.Effort = pick.Launcher, pick.Model, pick.Effort

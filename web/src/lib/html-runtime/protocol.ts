@@ -16,6 +16,8 @@ export interface CardInfo {
   /** The app's language (Intl), and whether it is dark (prefers-color-scheme inside the card). */
   lang: string;
   dark: boolean;
+  /** The frame's theme values (`--p-*`), for a script that reads one with getComputedStyle. */
+  vars?: Readonly<Record<string, string>>;
   /** Optional runtime profile ("card" default; "extension_web" for Tier 1 extension Web bundles). */
   profile?: RuntimeProfile;
   /** Optional bridge mode ("card" is the default for Assistant cards). */

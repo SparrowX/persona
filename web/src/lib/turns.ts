@@ -154,6 +154,10 @@ export interface Segment {
   /** The exchange ended in a model API error or an interruption after everything in it (turnLines, lineError): its last
    *  words are not a finished reply, and say so (cindy's "This reply did not complete", #5314). */
   cut?: boolean;
+  /** The latest explicit close or idle wake within this segment. Foreground work starts after this record. */
+  foregroundBoundary?: Item;
+  /** Its message did not start a turn (a queued follow-up, a task notice): the segment before it is in the same turn. */
+  joinsTurn?: true;
   /** The turn is still running and a later segment owns its live activity. */
   turnContinues?: true;
   /** The turn is still running and no later segment has work or a reply yet. */
@@ -388,6 +392,15 @@ export function mergeItems(have: Item[], batch: Item[]): Item[] {
 /** The lists mergeItems made: in order, an id once, and no fold beside the work it stands for. */
 const mergedLists = new WeakSet<Item[]>();
 
+// A consumer may reuse a running total only across pure appends. Move the key rather
+// than copying it: two updates based on the same old list can have different tails.
+const appendKeys = new WeakMap<readonly Item[], object>();
+export function appendKey(items: readonly Item[]): object {
+  let key = appendKeys.get(items);
+  if (!key) appendKeys.set(items, key = {});
+  return key;
+}
+
 /** Where each item of a merged list is, by id (`from` more than its place now, as the oldest are cut), and the last line
  *  any of its folds reaches. It moves on to the list made from this one; a list merged into twice (React runs an updater
  *  again after an interrupted render) has it counted anew. */
@@ -412,6 +425,7 @@ function appendLive(have: Item[], batch: Item[]): Item[] | undefined {
   if (!mergedLists.has(have) || batch.some((it) => it.kind === "fold" || it.fold || isUserInput(it))) return undefined;
   const index = indexOfList(have);
   const added = new Map<string, number>();
+  let prefix = appendKeys.get(have);
   let next = have;
   for (const it of batch) {
     const place = index.at.get(it.id);
@@ -432,6 +446,7 @@ function appendLive(have: Item[], batch: Item[]): Item[] | undefined {
       continue;
     }
     if (next === have) next = have.slice();
+    if (at < have.length) prefix = undefined;
     next[at] = renewed;
   }
   if (!added.size && next.every((it, i) => it === have[i])) {
@@ -439,6 +454,10 @@ function appendLive(have: Item[], batch: Item[]): Item[] | undefined {
     return have;
   }
   for (const [id, at] of added) index.at.set(id, at + index.from);
+  if (prefix) {
+    appendKeys.delete(have);
+    appendKeys.set(next, prefix);
+  }
   listIndexes.delete(have);
   listIndexes.set(next, index);
   return next;
@@ -459,6 +478,14 @@ export function withoutOldest(items: Item[], start: number): Item[] {
     listIndexes.set(rest, index);
   }
   return rest;
+}
+
+/** What of a catch-up (`batch`) joins the loaded rows. It can bring a line from before them again, written again where it
+ *  stands (a command that ran for long and has ended, #41364). While older pages are not loaded (`more`) the page it is on
+ *  brings it: in front of the rows it would be what the next older page starts before, and the lines between would never
+ *  load. */
+export function fromLoaded(rows: readonly Item[], more: boolean, batch: Item[]): Item[] {
+  return more && rows.length ? batch.filter((it) => it.seq >= rows[0].seq) : batch;
 }
 
 /** `it` with what the item it replaces was marked with. */
@@ -784,6 +811,37 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
   let cur: Segment | null = null;
   let lastUserEntry = "";
   const tools = new Map<string, Extract<Step, { kind: "tool" }>>();
+  // Match settledInputGroup.observe and WithoutEarlierTurnEnds independently of bubble grouping.
+  // A non-input breaks adjacency but leaves the opener available for a later duration.
+  let ids: Set<string> | undefined;
+  let previousInput: Item | undefined;
+  let groupStart = 0;
+  const observe = (it: Item) => {
+    if (!it.queued && (isWake(it) || (isUserMessage(it) && !it.task && !it.tool_use_id))) {
+      const hash = it.id.lastIndexOf("#");
+      const continued = previousInput && it.seq === previousInput.seq && (it.seq > 0 ||
+        (it.seq === 0 && hash > 0 && !ids?.has(it.id) &&
+          previousInput.id.lastIndexOf("#") === hash && it.id.slice(0, hash) === previousInput.id.slice(0, hash)));
+      if (!continued) {
+        ids = new Set();
+        groupStart = out.length - 1;
+        if (isWake(it)) out[groupStart].foregroundBoundary = it;
+      }
+      ids!.add(it.id);
+      previousInput = it;
+      return;
+    }
+
+    const duration = (it.kind as string) === "turn_duration";
+    const uid = (it as { turn_duration?: { user_item_id?: string } }).turn_duration?.user_item_id;
+    // Legacy unbound ends and pages without an opener close in place. Skip earlier ends entirely.
+    if (duration && uid && ids && !ids.has(uid) && !it.compact) return;
+    previousInput = undefined;
+    if (it.queued && it.role === "user") ids?.add(it.id);
+    if (duration || it.compact || isInterruptNotice(it)) {
+      for (let i = groupStart; i < out.length; i++) out[i].foregroundBoundary = it;
+    }
+  };
 
   const open = (id: string): Segment => {
     const s: Segment = { id, steps: [], tools: 0, thoughts: 0, replies: 0, folds: [] };
@@ -792,7 +850,11 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
   };
 
   for (const it of withoutReplayedInputs(items)) {
-    if (attached.has(it.id)) continue; // what its subagent used: chatLines counts it where it was launched
+    const attachedNotice = attached.has(it.id);
+    if (attachedNotice && !isWake(it)) {
+      observe(it);
+      continue;
+    }
     const entry = it.id.split("#")[0];
     if (viewFeedbackOnly(it)) continue;
     if (isUserMessage(it)) {
@@ -804,6 +866,7 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
       // Coalesce untagged multipart continuation blocks into an injected input, while splitting out genuine
       // owner sends (client_msg_id) and preventing non-injected sourced relays from absorbing owner text.
       if (cur?.user?.injected && entry === lastUserEntry && !cur.steps.length && !cur.answer && !isClientOwnerSend && !cur.user.rawInput!.some((i) => i.id === it.id)) {
+        observe(it);
         cur.user.rawInput!.push(it);
         if (it.kind === "image") cur.user.images.push(it);
         continue;
@@ -814,6 +877,7 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
         cur.user = { id: it.id, text: injected.line, images: [], queued: it.queued, ts: it.ts, contexts: [], injected, source: turnSource(it, injected), rawInput: [it] };
         cur.start = it.ts;
         lastUserEntry = entry;
+        observe(it);
         continue;
       }
       // Keep default-off multipart continuations (same entry m#0 + untagged m#1) intact while still splitting
@@ -827,6 +891,7 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
       } else {
         cur.user.rawInput!.push(it);
       }
+      observe(it);
       lastUserEntry = entry;
       cur.user!.client_msg_id ??= it.client_msg_id || undefined;
       if (it.before_compact) cur.user!.beforeCompact = true;
@@ -856,6 +921,8 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
       cur = open(`seg:${it.id}`);
       cur.start = it.ts;
     }
+    observe(it);
+    if (attachedNotice) continue; // chatLines counts this notice with its launching tool
     if (it.ts) cur.end = it.ts;
     countUsage(cur, it);
     if (cur.ttftMs === undefined && typeof it.ttft_ms === "number" && Number.isFinite(it.ttft_ms) && it.ttft_ms >= 0) {
@@ -907,6 +974,8 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
     }
   }
 
+  for (let i = groupStart + 1; i < out.length; i++) out[i].joinsTurn = true;
+
   // the answer: the last thing the agent said in the segment
   let previous: string | undefined;
   const clampTs = (ts: string | undefined, limit: string | undefined): string | undefined => {
@@ -943,6 +1012,38 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
     previous = continueSourceLabel(s, previous);
   }
   return out;
+}
+
+export interface ForegroundTurn {
+  input?: Pick<Item, "id" | "ts">;
+  steps: readonly Step[];
+  answer?: Item;
+}
+
+/** A segment can contain work from several turns. Older steps remain inspectable, even when a close or wake
+ *  leaves an unresolved call behind. Only steps after the latest boundary can describe the current foreground. */
+export function foregroundTurnOf(seg: Segment | undefined): ForegroundTurn | undefined {
+  if (!seg) return undefined;
+  const boundary = seg.foregroundBoundary;
+  if (!boundary) return { input: seg.user, steps: seg.steps, answer: seg.answer };
+
+  const steps = seg.steps.filter((step) => blockOrder(step.kind === "tool" ? step.use : step.item, boundary) > 0);
+  const firstWork = steps.find((step) => step.kind === "tool" || step.kind === "thinking");
+  const firstWorkItem = firstWork?.kind === "tool" ? firstWork.use : firstWork?.item;
+  const input = isWake(boundary) ? boundary : firstWorkItem;
+  const answer = seg.answer;
+  const answered = answer && blockOrder(answer, boundary) > 0 &&
+    !steps.some((step) => step.kind === "thinking" && step.item.text?.trim() && blockOrder(step.item, answer) > 0);
+  return { input, steps, answer: answered ? answer : undefined };
+}
+
+/** Whether the open turn still waits for a tool, in any of its segments. A boundary settles everything before it. */
+export function foregroundToolPending(segs: readonly Segment[]): boolean {
+  for (let i = segs.length - 1; i >= 0; i--) {
+    if (foregroundTurnOf(segs[i])!.steps.some((step) => step.kind === "tool" && !step.result)) return true;
+    if (segs[i].foregroundBoundary || !segs[i].joinsTurn) return false;
+  }
+  return false;
 }
 
 /** Keep consecutive provenance labels quiet without hiding any individual message. */
@@ -2011,6 +2112,11 @@ export function projectChatLines(items: Item[], input: ChatLinesOptions) {
     const continuesOwner = b.kind === "turn" && ownerTurn !== undefined && continuesOwnerTurn(ownerTurn, b.turn.ordered, pairedByUseId, ambiguousUseIds);
     if (b.kind === "turn" && b.turn.users.length) {
       flush(b.turn.users[0]?.ts);
+      // A restart cut the turn before off and this one carries it on: it was not left without an answer.
+      if (injectedOf(b.turn.users[0])?.state === "restart_continued") {
+        const cutOff = out.findLast((line) => line.kind === "segment");
+        if (cutOff) delete cutOff.seg.emptyResponse;
+      }
       turnHasOwner = detachMain && b.turn.users.some((it) => {
         if (it.kind === "image") return Boolean(it.client_msg_id);
         if (it.kind !== "text" || it.from) return false;
@@ -2265,6 +2371,48 @@ export function withoutTrailingEmptyResponse(lines: ChatLine[]): ChatLine[] {
 export function emptyResponseKey(line: ChatLine): string | undefined {
   if (line.kind !== "segment" || !line.seg.emptyResponse || !line.seg.user) return undefined;
   return `${line.id}|${line.seg.user.id}`;
+}
+
+/**
+ * The original owner segment ids whose bounded automatic empty-reply nudges are spent. The hub records this on the
+ * exhaustion feed notice (`empty_nudge_exhausted` + `owner_item_id`); the owner segment keeps its emptyResponse marker
+ * across the injected nudge blocks even though the nudges, not the owner, are the last transcript lines.
+ */
+export function exhaustedEmptyOwnerIds(feed: readonly { kind?: string; ref?: string; body?: Record<string, unknown> | null }[] | undefined): Set<string> {
+  const ids = new Set<string>();
+  for (const item of feed ?? []) {
+    if (item.kind !== "notice" || item.body?.empty_nudge_exhausted !== true) continue;
+    // New hubs carry the owner item id in the notice body; older hubs stored it in the feed item's Ref.
+    const bodyId = typeof item.body?.owner_item_id === "string" ? item.body.owner_item_id : "";
+    const ownerId = bodyId || item.ref || "";
+    if (ownerId) ids.add(ownerId);
+  }
+  return ids;
+}
+
+/**
+ * Whether an emptyResponse segment is the live last line or the exhaustion-anchored original owner turn. The
+ * exhaustion anchor is only safe while every line after the owner segment is one of its own injected answer_again
+ * nudges: once the conversation has moved on (a newer owner turn, an error card, a divider), Retry would replay the
+ * stale owner payload out of order. `following` is the full ordered timeline; callers that cannot supply it keep the
+ * older id-set-only behaviour for compatibility.
+ */
+export function retryEmptyAllowed(
+  line: ChatLine,
+  lastLineId: string | undefined,
+  exhaustedOwners: ReadonlySet<string>,
+  following?: readonly ChatLine[],
+): boolean {
+  if (line.kind !== "segment" || !line.seg.emptyResponse) return false;
+  if (line.id === lastLineId) return true;
+  const ownerId = line.seg.user?.id;
+  if (!ownerId || !exhaustedOwners.has(ownerId)) return false;
+  if (following === undefined) return true;
+  const index = following.findIndex((candidate) => candidate.id === line.id);
+  if (index < 0) return false;
+  return following.slice(index + 1).every((candidate) => (
+    candidate.kind === "segment" && candidate.seg.user?.injected?.state === "answer_again"
+  ));
 }
 
 /** The top-level segments marked emptyResponse whose message `unconfirmed` holds: turns this page saw open that ended

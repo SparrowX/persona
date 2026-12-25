@@ -107,16 +107,16 @@ func TestRapidBgStatusMapping(t *testing.T) {
 			"waiting": proto.StatusBlocked,
 		}
 		for raw, want := range cases {
-			got, ok := mapStatus(raw)
-			if !ok || got != want {
-				t.Fatalf("mapStatus(%q) = (%q,%v), want (%q,true)", raw, got, ok, want)
+			got := MapBgStatus(raw)
+			if got != want {
+				t.Fatalf("MapBgStatus(%q) = %q, want %q", raw, got, want)
 			}
 		}
 		// Any unknown raw status is unmapped so the caller applies StatusUnknown.
 		raw := rapid.StringMatching(`[a-z]{1,8}`).Draw(t, "raw")
-		if _, ok := mapStatus(raw); ok {
+		if got := MapBgStatus(raw); got != "" {
 			if _, known := cases[raw]; !known {
-				t.Fatalf("unexpected mapping for unknown status %q", raw)
+				t.Fatalf("unexpected mapping for unknown status %q: %q", raw, got)
 			}
 		}
 	})

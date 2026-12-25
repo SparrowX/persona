@@ -27,6 +27,7 @@ internal class SpatialWorkspaceCoordinator(
     private val onPopOutAgentWindow: (context: Context, sessionKey: SessionKey, expectedHubGen: Long?, expectedLayoutVersion: Long?) -> Unit,
     private val onRefreshHubParityAutomatic: () -> Unit,
     private val onReconcileSwarmVisibility: () -> Unit,
+    private val onReconcileComputerPairingVisibilityLocked: () -> Unit = {},
 ) {
     private val customPresetsPersistLock = Any()
     private var customPresetsVersion: Long = 0L
@@ -277,6 +278,7 @@ internal class SpatialWorkspaceCoordinator(
 
     /** Caller MUST hold [runtime.hubStorageLock]. */
     fun reconcileMachinesPeriodicRefreshLocked() {
+        onReconcileComputerPairingVisibilityLocked()
         if (!shouldRunMachinesPeriodicRefreshLocked()) {
             runtime.machinesPeriodicRefreshJob?.cancel()
             runtime.machinesPeriodicRefreshJob = null

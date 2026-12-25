@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -306,18 +307,6 @@ func TestStartProbeReadsLocalizedLines(t *testing.T) {
 			t.Errorf("%s: refused %v, other %q", tc.name, refused, other)
 		}
 	}
-	// The screen is read again for such a line: one a shell prefixes, not a prompt or Claude's output.
-	for screen, want := range map[string]bool{
-		"$ cc\nbash: 行 1: cc: 未找到命令\n$ ": true,
-		"$ cc\n-bash：cc：未找到命令":           true,
-		"user@host:~$ cc":                false,
-		"  ⎿  bash: x\n":                 false,
-		"bash-5.3$ cc":                   false,
-	} {
-		if got := mayHaveShellMiss(screen); got != want {
-			t.Errorf("mayHaveShellMiss(%q) = %v, want %v", screen, got, want)
-		}
-	}
 }
 
 // What the shell says of a start line whose head something ate (#2570): the start file itself refused (". " eaten),
@@ -357,5 +346,12 @@ func TestStartProbeSeesARejectedLine(t *testing.T) {
 				t.Errorf("rejected %q, want %q", got, tc.rejected)
 			}
 		})
+	}
+}
+
+func TestStartVerdictReadsAMissingLocalProgram(t *testing.T) {
+	p, screen := &startProbe{anchor: probeID, launcher: "mycc"}, typed("$ ", "launch mycc")+"\n"+nodekit.LocalProgramLine("mycc", "gone", errors.New("not found"))+"\n$ "
+	if refused, _ := p.verdict(screen, shellBack); !mayHaveShellMiss(screen) || rpcCode(refused) != proto.CodeLauncherMissing {
+		t.Fatalf("refused %v", refused)
 	}
 }

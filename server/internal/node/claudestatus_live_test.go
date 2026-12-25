@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 )
 
 // Against a working claude pane (read only): PERSONA_LIVE_PANE=<pane> go test -tags herdrlive -run TestLiveClaudeStatus
@@ -19,13 +20,13 @@ func TestLiveClaudeStatus(t *testing.T) {
 		t.Skip("PERSONA_LIVE_PANE not set")
 	}
 	n := &Node{hosts: herdrHosts(herdr.New())}
-	text, err := n.readPane(context.Background(), pane, "visible", liveLines)
+	text, err := n.readPane(context.Background(), pane, "visible", claude.LiveLines)
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, ok := parseClaudeStatus(text)
+	l, ok := claude.ParseStatus(text)
 	for _, line := range strings.Split(text, "\n") {
-		if statusLineRE.MatchString(line) {
+		if claude.StatusLineRE.MatchString(line) {
 			t.Logf("screen: %s", line)
 		}
 	}

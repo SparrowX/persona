@@ -1,4 +1,5 @@
 import Foundation
+import PersonaKit
 
 /// Which words a tap looks up (#10977): a Latin word of 2 to 40 letters, with an apostrophe or a hyphen only between
 /// letters ("don't", "well-known"). Pure and nonisolated, so the tests and the views share one rule. Anything that
@@ -71,7 +72,8 @@ nonisolated enum TextLookupWords {
         if hi - NSMaxRange(range) > half { hi = NSMaxRange(range) + half }
         // Never cut a surrogate pair in half.
         let sub = s.rangeOfComposedCharacterSequences(for: NSRange(location: lo, length: hi - lo))
-        return s.substring(with: sub).trimmingCharacters(in: .whitespacesAndNewlines)
+        // The room of a linked file's icon is no part of what was written.
+        return s.substring(with: sub).replacingOccurrences(of: PathMarkdown.mark, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\n", with: " ")
     }
 

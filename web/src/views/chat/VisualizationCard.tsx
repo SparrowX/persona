@@ -1,16 +1,18 @@
-// A Codex "visualize" fragment (#10321): a self-contained HTML file the node wrote under its visualizations
-// directory, fetched through the session's visualization route and run in the same offline QuickJS sandbox as
-// assistant HTML cards (ui/HtmlCard.tsx). The fragments get no bridge: every persona.* call is refused. A wide
-// fragment may take 1024 px, another 736; the frame follows what it draws up to 640 px tall, and off screen the
-// runtime is torn down while the fetched bytes stay cached, so several on one turn stay cheap.
+// An HTML page an agent shows in its reply (a Codex "visualize" fragment, #10321; Persona's own ::persona-visual; an
+// inline visual of an Orca chat, #41194), fetched through the session's visualization route and run in the same offline
+// QuickJS sandbox as assistant HTML cards (ui/HtmlCard.tsx). The fragments get no bridge: every persona.* call is
+// refused. A wide fragment may take 1024 px, another 736; the frame follows what it draws up to 640 px tall, and off
+// screen the runtime is torn down while the fetched bytes stay cached, so several on one turn stay cheap. The page gets
+// the app's theme values, chart colors too; when they change it starts again, as its script may have drawn with them.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { currentLanguage, t } from "../../i18n";
-import { visualizationHTML } from "../../lib/api";
+import { ApiError, visualizationHTML } from "../../lib/api";
 import { baseName } from "../../lib/format";
 import { claimSlot, releaseSlot, runCard, type RunningCard } from "../../lib/html-runtime/host";
 import { FRAME_MIN, frameHeight, HEIGHT_MAX } from "../../lib/html-runtime/height";
 import { HIDDEN_GRACE_MS } from "../../lib/html-runtime/limits";
 import { FRAME_SANDBOX } from "../../lib/html-runtime/sanitize";
+import { chartPageVars, observePageThemeTokens, readPageThemeTokens } from "../../lib/html-runtime/theme-tokens";
 import type { Item } from "../../lib/types";
 import { Button, cx, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -31,6 +33,8 @@ export default function VisualizationCard({ item, mid, sid }: { item: Item; mid:
   const [visible, setVisible] = useState(false);
   const [html, setHtml] = useState<string | null>(null);
   const [fetchFailed, setFetchFailed] = useState(false);
+  // what the reader can do about a page that can't be read, in the hub's words: Orca isn't running on that computer
+  const [remedy, setRemedy] = useState("");
   const [phase, setPhase] = useState<Phase>("idle");
   // how tall what the running fragment draws is, null until it says
   const [content, setContent] = useState<number | null>(null);
@@ -49,6 +53,12 @@ export default function VisualizationCard({ item, mid, sid }: { item: Item; mid:
     setPhase("idle");
     setContent(null);
   }, []);
+
+  // observePageThemeTokens tells the theme there is now first, which the page is about to start with anyway
+  useEffect(() => {
+    let first = true;
+    return observePageThemeTokens(() => (first ? (first = false) : halt()));
+  }, [halt]);
 
   // on-screen state; leaving tears the runtime down, the fetched bytes stay cached
   useEffect(() => {
@@ -90,9 +100,10 @@ export default function VisualizationCard({ item, mid, sid }: { item: Item; mid:
         fetching.current = true;
         try {
           text = await visualizationHTML(mid, sid, item.id);
-        } catch {
+        } catch (e) {
           fetching.current = false;
           if (!alive.current) return;
+          setRemedy(e instanceof ApiError && e.body.reason === "orca_away_page" ? e.message : "");
           releaseSlot(slot.current);
           slot.current = null;
           setFetchFailed(true);
@@ -112,10 +123,13 @@ export default function VisualizationCard({ item, mid, sid }: { item: Item; mid:
   useEffect(() => {
     if (html === null || phase !== "loading" || run.current || !frame.current) return;
     const f = frame.current;
+    const theme = readPageThemeTokens();
+    const vars = chartPageVars(theme);
     const card = runCard({
       frame: f,
       html,
-      info: { width: Math.round(f.clientWidth) || 320, height: HEIGHT_MAX, dpr: window.devicePixelRatio || 1, lang: currentLanguage(), dark: document.documentElement.classList.contains("dark") },
+      themeVars: vars,
+      info: { width: Math.round(f.clientWidth) || 320, height: HEIGHT_MAX, dpr: window.devicePixelRatio || 1, lang: currentLanguage(), dark: theme.dark, vars },
       // visualization fragments are offline artifacts: no reply/open bridge, so every call is refused
       onBridge: async () => false,
       onState: (s) => {
@@ -149,8 +163,8 @@ export default function VisualizationCard({ item, mid, sid }: { item: Item; mid:
       {failed ? (
         <div className="flex flex-col items-start gap-2 px-4 py-3">
           <p className="text-meta leading-relaxed break-words text-ink-2 select-text">
-            {t("chat-visualization.failed")}
-            {viz?.path ? <span className="text-ink-3"> {baseName(viz.path)}</span> : null}
+            {fetchFailed && remedy ? remedy : t("chat-visualization.failed")}
+            {viz?.path && !(fetchFailed && remedy) ? <span className="text-ink-3"> {baseName(viz.path)}</span> : null}
           </p>
           <Button tone="quiet" icon="retry" onClick={() => { setFetchFailed(false); halt(); }}>
             <span className="truncate">{t("chat-visualization.retry")}</span>

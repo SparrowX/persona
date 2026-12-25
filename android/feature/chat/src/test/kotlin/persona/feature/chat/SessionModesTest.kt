@@ -32,7 +32,7 @@ class SessionModesTest {
         assertEquals("完全访问", SessionModes.switchable(claude("bypassPermissions")).last().title(res))
         // A newer Claude Code's mode is listed by its raw name, so the current one still shows as picked.
         assertEquals("future", SessionModes.switchable(claude("future")).last().title(res))
-        assertEquals("默认权限", SessionModes.modeLabel("default", res))
+        assertEquals("逐项确认", SessionModes.modeLabel("default", res))
         assertEquals("很高", SessionModes.effortLabel("xhigh", res))
         assertEquals("future", SessionModes.modeLabel("future", res))
         assertNull(SessionModes.modeLabel(null, res))
@@ -184,7 +184,7 @@ class SessionModesTest {
         for (s in listOf(degradedAgent, degradedAssistant)) {
             val options = SessionModes.switchable(s)
             assertEquals(noAuto, options.map { it.id })
-            assertEquals("默认权限", options.first().title(res))
+            assertEquals("逐项确认", options.first().title(res))
             assertTrue(SessionModes.autoModeDegraded(s))
             assertEquals(R.string.chat_modes_auto_degraded_bypass, SessionModes.autoDegradedNote(s))
             // Native or explicitly chosen bypassPermissions must not trigger the chat banner on its own.

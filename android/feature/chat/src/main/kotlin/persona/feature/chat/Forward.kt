@@ -471,6 +471,8 @@ internal data class ForwardDraft(
     /** The item the hub cut for the page (`full_size`): its whole text is read when it goes. */
     val cut: String? = null,
     val photos: List<String> = emptyList(),
+    /** [words], the message's or the whole of a cut one, as they go: the pages a reply shows are named after them. */
+    val said: (words: String) -> String = { it },
 )
 
 /**
@@ -509,7 +511,8 @@ internal fun deliverForward(target: ForwardTarget, messages: List<ForwardPlaceme
  * (the whole of it read when it goes, if cut). [session] and [machine] are the chat's, as its page has them.
  */
 internal fun forwardDraftOf(target: MessageTarget, key: SessionKey, session: Session?, machine: Machine?, style: ChatRenderStyle,
-    forwarding: ChatForwarding, maxPhotos: Int = persona.core.contracts.ImageLimits.DEFAULT_PER_MESSAGE): ForwardDraft {
+    forwarding: ChatForwarding, maxPhotos: Int = persona.core.contracts.ImageLimits.DEFAULT_PER_MESSAGE,
+    said: (words: String) -> String = { it }): ForwardDraft {
     val persona = style == ChatRenderStyle.Assistant || session?.assistant == true
     val role = when {
         target.from != null -> ForwardMessage.Role.Other
@@ -524,5 +527,5 @@ internal fun forwardDraftOf(target: MessageTarget, key: SessionKey, session: Ses
         project = if (persona) null else session?.forwardProject, machine = if (persona) null else machine?.displayName,
         time = parseTime(target.time))
     return ForwardDraft(source, target.raw, target.cut,
-        photos = if (role == ForwardMessage.Role.User) messageModel(target.raw, user = true).images.take(maxPhotos) else emptyList())
+        photos = if (role == ForwardMessage.Role.User) messageModel(target.raw, user = true).images.take(maxPhotos) else emptyList(), said = said)
 }

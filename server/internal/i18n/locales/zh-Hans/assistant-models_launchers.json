@@ -61,6 +61,7 @@
   "role_optional": "可选模型",
   "err_scope_none": "{provider} 只留在 Persona 服务器上，不会把 Key 给任何电脑。请在 设置 › 模型供应商 里修改它的“电脑”，或换一个供应商",
   "err_scope_machine": "{provider} 没有给 {machine} 用。请在 设置 › 模型供应商 里把这台电脑加到它的“电脑”中，或换一个供应商",
+  "err_scope_node_outdated": "需要先更新 {machine} 上的 Persona，{provider} 才能在那里运行。请更新后再试，或换一个供应商",
   "err_scope_loopback": "{provider} 没有下发给 {machine}：它在那台电脑上只有回环地址 {url}，只有 Persona 服务器本机能连上。请给这个供应商配置那台电脑能访问的远端 Base URL（remote_base_url），或换一个供应商",
   "err_own_service": "{machine} 已经有自己的 {harness} 服务，而 {provider} 设置为跳过这样的电脑。请在它的“电脑”里打开“已有登录的电脑也用”，或换一个供应商",
   "err_pull_unknown": "{provider} 已经不是 Persona 里的模型供应商了",
@@ -82,5 +83,12 @@
   "err_fallback_effort": "不支持降级思考档位 {effort}",
   "err_fallback_fields": "降级组合供应商仅支持 name、display_name 和 fallbacks",
   "err_fallback_kind_change": "不能将降级组合供应商与其他接入类型互相转换",
-  "err_fallback_no_target": "降级组合供应商 {name} 当前没有可用目标"
+  "err_fallback_no_target": "降级组合供应商 {name} 当前没有可用目标",
+  "err_local_claude": "使用本机 CLI 的启动器只支持 Claude Code",
+  "err_local_gateway": "使用本机 CLI 的启动器自己登录：不要填网关地址、密钥、请求头、代理或预设",
+  "err_local_own_service": "使用本机 CLI 的启动器在所选电脑上总是使用：own_service 不能是 skip",
+  "err_local_scope": "请选择哪些电脑上有这个启动器",
+  "err_local_change": "供应商不能在网关和本机 CLI 之间切换：请删除后重新添加",
+  "err_program": "程序只能是 PATH 里的名字、绝对路径或 ~/ 开头的路径",
+  "err_program_local": "只有使用本机 CLI 的启动器才能指定程序"
 }

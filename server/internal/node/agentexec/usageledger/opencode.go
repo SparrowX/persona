@@ -91,7 +91,7 @@ type QueryEnv interface {
 	Loggerf(format string, args ...any)
 }
 
-// OpencodeQuery reads opencode's SQLite steps.
+// opencodeQuery reads opencode's SQLite steps.
 type opencodeQuery struct {
 	Stamp      string
 	Last       int64
@@ -103,22 +103,22 @@ type opencodeQuery struct {
 	Dirs       map[string]string
 }
 
-// NewOpencodeQuery returns an empty query state.
-func NewOpencodeQuery() *OpencodeQuery { return &OpencodeQuery{} }
+// NewOpencodeQuery returns an empty opencode database query.
+func NewOpencodeQuery() Query { return &opencodeQuery{} }
 
 // Dir returns the session's recorded directory.
-func (o *OpencodeQuery) Dir(session string) string { return o.Dirs[session] }
+func (o *opencodeQuery) Dir(session string) string { return o.Dirs[session] }
 
 // Agent names the agent.
-func (*OpencodeQuery) Agent() string { return tokenuse.Opencode }
+func (*opencodeQuery) Agent() string { return tokenuse.Opencode }
 
 type opencodeRow struct {
 	RowID int64 `json:"rowid"`
 	tokenuse.OpencodeRow
 }
 
-// ReadDirs loads session directories for unseen sessions.
-func (o *OpencodeQuery) ReadDirs(ctx context.Context, env QueryEnv, recs []tokenuse.Record) {
+// readDirs loads session directories for unseen sessions.
+func (o *opencodeQuery) readDirs(ctx context.Context, env QueryEnv, recs []tokenuse.Record) {
 	if o.Dirs == nil {
 		o.Dirs = map[string]string{}
 	}
@@ -148,7 +148,7 @@ func (o *OpencodeQuery) ReadDirs(ctx context.Context, env QueryEnv, recs []token
 	}
 }
 
-func (o *OpencodeQuery) querySQL(ctx context.Context, env QueryEnv, sql string) ([]opencodeRow, bool) {
+func (o *opencodeQuery) querySQL(ctx context.Context, env QueryEnv, sql string) ([]opencodeRow, bool) {
 	db := env.DBPath()
 	if db == "" {
 		return nil, false
@@ -168,7 +168,7 @@ func (o *OpencodeQuery) querySQL(ctx context.Context, env QueryEnv, sql string) 
 	return rows, true
 }
 
-func (o *OpencodeQuery) seedMaxRowID(ctx context.Context, env QueryEnv, db string) int64 {
+func (o *opencodeQuery) seedMaxRowID(ctx context.Context, env QueryEnv, db string) int64 {
 	var rows []struct {
 		Last int64 `json:"last"`
 	}
@@ -179,7 +179,7 @@ func (o *OpencodeQuery) seedMaxRowID(ctx context.Context, env QueryEnv, db strin
 }
 
 // Poll returns finished records since the last poll.
-func (o *OpencodeQuery) Poll(ctx context.Context, env QueryEnv, cutoff time.Time) []tokenuse.Record {
+func (o *opencodeQuery) Poll(ctx context.Context, env QueryEnv, cutoff time.Time) []tokenuse.Record {
 	db := env.DBPath()
 	if db == "" {
 		return nil
@@ -229,12 +229,12 @@ func (o *OpencodeQuery) Poll(ctx context.Context, env QueryEnv, cutoff time.Time
 			delete(o.Pending, id)
 		}
 	}
-	o.ReadDirs(ctx, env, out)
+	o.readDirs(ctx, env, out)
 	return out
 }
 
 // Between returns records finished in [start,end).
-func (o *OpencodeQuery) Between(ctx context.Context, env QueryEnv, start, end time.Time) ([]tokenuse.Record, error) {
+func (o *opencodeQuery) Between(ctx context.Context, env QueryEnv, start, end time.Time) ([]tokenuse.Record, error) {
 	rows, _ := o.querySQL(ctx, env, betweenSQL(start.UnixMilli(), end.UnixMilli()))
 	var out []tokenuse.Record
 	for _, r := range rows {
@@ -242,12 +242,12 @@ func (o *OpencodeQuery) Between(ctx context.Context, env QueryEnv, start, end ti
 			out = append(out, rec)
 		}
 	}
-	o.ReadDirs(ctx, env, out)
+	o.readDirs(ctx, env, out)
 	return out, ctx.Err()
 }
 
 // First returns the earliest request time.
-func (o *OpencodeQuery) First(ctx context.Context, env QueryEnv) time.Time {
+func (o *opencodeQuery) First(ctx context.Context, env QueryEnv) time.Time {
 	db := env.DBPath()
 	if db == "" {
 		return time.Time{}

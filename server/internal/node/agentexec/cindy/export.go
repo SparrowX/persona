@@ -3,7 +3,6 @@ package cindy
 import (
 	"context"
 	"io"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/agentjson"
 )
@@ -15,7 +14,7 @@ type Endpoint = cindyEndpoint
 type DBRow = cindyDBRow
 
 // MapSessionRow maps a Cindy row to the Persona runtime session row and its id.
-func MapSessionRow(r cindyDBRow, isRunning, isBlocked bool, aliases map[string]string) (agentjson.Object, string) {
+func MapSessionRow(r DBRow, isRunning, isBlocked bool, aliases map[string]string) (agentjson.Object, string) {
 	return mapCindySessionRow(r, isRunning, isBlocked, aliases)
 }
 
@@ -26,9 +25,6 @@ func NewBridge(ep *Endpoint, conn io.ReadWriteCloser, logf func(string, ...any))
 
 // Run serves the bridge until ctx ends or the connection fails.
 func (b *cindyBridge) Run(ctx context.Context, version string) error { return b.run(ctx, version) }
-
-// SetPollInterval overrides the session refresh interval (tests and the node lifecycle).
-func (b *cindyBridge) SetPollInterval(d time.Duration) { b.pollInterval = d }
 
 // DiscoverEndpoint finds a running Cindy host endpoint or its profile database.
 func DiscoverEndpoint(ctx context.Context, dirs []string) (*Endpoint, bool) {
@@ -42,4 +38,4 @@ func DataDirs() []string { return cindyDataDirs() }
 func InstalledVersion(bin string, dirs []string) string { return cindyInstalledVersion(bin, dirs) }
 
 // FindBin locates the installed Cindy executable.
-func FindBin() string { return cindyBin() }
+func FindBin() string { return findCindyBin() }

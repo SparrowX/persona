@@ -83,6 +83,7 @@ import {
 // a finished reply's Sources row (#9132): its chunk loads only for a turn that looked something up on the web
 const TurnSources = lazy(() => import("./TurnSources").then((m) => ({ default: m.TurnSources })));
 // Source messages load when the transcript contains an automatic or relayed input.
+const RewindSlot = lazy(() => import("./RewindSlot").then((m) => ({ default: m.RewindSlot })));
 const SourceMessage = lazy(() => import("./SourceMessage").then((m) => ({ default: m.SourceMessage })));
 // botmux sessions as in Lark: only a botmux session's chat needs them
 const BotmuxPart = lazy(() => import("./BotmuxMessages"));
@@ -203,13 +204,13 @@ export function UserBubble({ msg, mid, sid, lineId, pending, sendState, dimmed, 
   const feedback = useMessageFeedback(mid, sid, msg.client_msg_id ?? msg.id?.replace(/^(pending:|outbox:)/, "") ?? "");
   // A transcript echo confirms delivery. A short-lived send receipt cannot tell how long this turn is running.
   const waiting = confirmed && turnLive && msg.queued;
-  const delivery = waiting && <span className="text-label text-right text-ink-2">{t("chat-segmentview.queued")}</span>;
+  const { opening, inQueue } = useChatContext();
+  const delivery = waiting && !inQueue?.includes(msg.id) && <span className="text-label text-right text-ink-2">{t("chat-segmentview.queued")}</span>;
   // the chat's last message keeps its time on screen under the bubble (#5285); a hover shows the others' beside it
   const pinned = useIsLatestMessage(msg.ts) && !local && !waiting;
   const editNode = confirmed && chat?.inPlaceEdit?.targetId === msg.id ? chat.inPlaceEdit.node : undefined;
   const switcher = confirmed && !editNode ? chat?.branchSwitchers?.[msg.id] : undefined;
   // the message an extension opened the conversation with (#3758)
-  const { opening } = useChatContext();
   const openedBy = opening && opening.id === msg.id ? opening : undefined;
   const botmuxDecoded = Boolean(msg.botmux) && useBotmuxMode() !== "all";
   const rawTexts = useMemo(() => msg.rawInput?.filter((item) => item.kind === "text") ?? [], [msg.rawInput]);
@@ -528,6 +529,7 @@ export const SegmentView = memo(function SegmentView({
   dockTurnClock,
   liveLabel,
   plan,
+  planSegs,
   launcher,
 }: {
   seg: Segment;
@@ -556,8 +558,10 @@ export const SegmentView = memo(function SegmentView({
   /** The chat's newest plan (latest-plan.ts, the pill's), passed to its last exchange only: its outermost header shows
    *  it as a chip while the exchange runs, or once it was cut short (PlanCard.tsx PlanHead). */
   plan?: LatestPlan;
+  /** Loaded chat segments forwarded only to the exchange showing `plan` so PlanReveal can anchor earlier-exchange steps. */
+  planSegs?: readonly Segment[];
 }) {
-  const { preparingWindow, subagents, tasks, scope, workflowCalls = NO_WORKFLOW_CALLS, lineStyle, collaborationRoles: rolesOn, manager, closeoutSegment, children } = useChatContext();
+  const { watchSegment, preparingWindow, subagents, tasks, scope, workflowCalls = NO_WORKFLOW_CALLS, lineStyle, collaborationRoles: rolesOn, manager, closeoutSegment, children } = useChatContext();
   const processBlocks = useMessageProcessBlocks();
   const turnDone = !live && !seg.turnContinues;
   const showFinishedDetails = turnDone && !trace;
@@ -580,11 +584,13 @@ export const SegmentView = memo(function SegmentView({
     [own, nesting, placed, collaborationRoles, mid],
   );
   const turnStart = seg.user?.ts ?? seg.start;
+  const ownPlanSegs = useMemo(() => (plan ? planSegs ?? [seg] : undefined), [plan, planSegs, seg]);
   const p = useMemo<WorkProps>(() => {
     const agent = (s: ToolStep) =>
       isNestedSubagentStep(s) ? nestedSubagentStatus(subagentFor(subagents, s.use)) : agentStatus(s.result, subagentFor(subagents, s.use), !turnDone, s.use.tool_use_id ? tasks.notes.get(s.use.tool_use_id) : undefined);
-    return { mid, sid, scope, expandFold, agentStatus: agent, segment: seg.id, workflowCalls, trace, lineStyle, collaborationRoles: rolesOn, manager, turnLive: live, plan: live || seg.cut ? plan : undefined, cut: seg.cut, liveLabel: live ? liveLabel : undefined };
-  }, [mid, sid, scope, expandFold, subagents, tasks, live, turnDone, seg.id, workflowCalls, trace, lineStyle, rolesOn, manager, plan, seg.cut, liveLabel]);
+    const activePlan = live || seg.cut ? plan : undefined;
+    return { mid, sid, scope, expandFold, agentStatus: agent, segment: seg.id, workflowCalls, trace, lineStyle, collaborationRoles: rolesOn, manager, turnLive: live, plan: activePlan, planSegs: activePlan ? ownPlanSegs : undefined, cut: seg.cut, liveLabel: live ? liveLabel : undefined };
+  }, [mid, sid, scope, expandFold, subagents, tasks, live, turnDone, seg.id, workflowCalls, trace, lineStyle, rolesOn, manager, plan, ownPlanSegs, seg.cut, liveLabel]);
   const identity = segmentIdentity(seg);
   const resolvedLineId = lineId ?? identity;
   const workIdentity = processBlocks.combineThinkingAndWork ? identity : `${identity}:work`;
@@ -626,7 +632,7 @@ export const SegmentView = memo(function SegmentView({
   }, [processBlocks.combineThinkingAndWork, processBlocks.showWorkSteps, steps, live, turnStart, newWords, identity, seg.cut, collaborationRoles, workOpen, scope]);
   const thinkingProps = useMemo<WorkProps>(() => ({ ...p, thinkingBlock: true }), [p]);
   const workOnlyProps = useMemo<WorkProps>(() => ({ ...p, hideThinking: true }), [p]);
-  useCallSeeker(scope, nodes);
+  useCallSeeker(scope, processBlocks.combineThinkingAndWork ? nodes : workOnlyNodes);
   // the pictures the agent looked at this turn, between its work and its last words
   const images = useMemo(() => turnImages(seg, getState().machines.find((m) => m.id === mid)?.name), [seg, mid]);
   // The same text slot serves the preview, trailing live narration, and final reply.
@@ -695,6 +701,7 @@ export const SegmentView = memo(function SegmentView({
   // short-lived owner. Reserve its collapsed height until the permanent row takes over.
   const mounted = !preparingWindow || !internalReview || live;
   const [reviewOpen, setReviewOpen] = useExpanded(`${scope}review:${seg.id}`);
+  const rewindsHere = Boolean(useChatActions()?.rewind?.open);
   useReveal(scope, internalReview ? revealIds : [], () => {
     if (reviewOpen) return;
     setReviewOpen(true);
@@ -706,6 +713,8 @@ export const SegmentView = memo(function SegmentView({
       {toolViewCount > 0 && <Suspense key="tool-views" fallback={null}><ToolViews steps={own} mid={mid} sid={sid} onContentChange={live ? setToolViewsPresent : undefined} /></Suspense>}
     </>
   );
+  // A message the owner did not type has no menu of its own: "Rewind to here" goes with it (RewindSlot).
+  const rewindHere = rewindsHere && !approvalResult && seg.user && !isOwnMessage(seg.user) && <Suspense fallback={null}><RewindSlot msg={seg.user} trace={trace} /></Suspense>;
   const segmentBody = (
     <Fragment>
       {/* the first message the conversation's new engine got (#5054): the switch divider above it, the user's words below */}
@@ -726,6 +735,7 @@ export const SegmentView = memo(function SegmentView({
           : seg.user.from ? <PeerMessage msg={seg.user} mid={mid} sid={sid} />
           : isLoopTick(seg.user) ? <LoopTick msg={seg.user} />
           : <UserBubble msg={seg.user} mid={mid} sid={sid} lineId={resolvedLineId} turnLive={(live || seg.turnWaiting === true) && !seg.steps.length && !seg.answer} />))}
+      {rewindHere}
       {/* the reply below came from another model than the one before it (cindy: after the message that started it) */}
       {/* a Persona conversation's upstream refusal says why on this line, its notice drawing nothing (#23233) */}
       {seg.modelChange?.refusal && <ModelChangeDivider from={seg.modelChange.from} to={seg.modelChange.to} refusal={seg.modelChange.refusal} />}
@@ -778,7 +788,7 @@ export const SegmentView = memo(function SegmentView({
     </Fragment>
   );
   return (
-    <section className="flex flex-col gap-3.5" style={{ "--seg-est": `${estimate}px` } as CSSProperties} data-segment data-segment-identity={identity} data-comment-turn={seg.user?.id}>
+    <section ref={watchSegment} className="flex flex-col gap-3.5" style={{ "--seg-est": `${estimate}px` } as CSSProperties} data-segment data-segment-identity={identity} data-comment-turn={seg.user?.id}>
       {mounted ? (
         internalReview ? (
           <div data-internal-card-review={internalReview.source} className="rounded-control border border-line bg-inset/60 px-3 py-2">

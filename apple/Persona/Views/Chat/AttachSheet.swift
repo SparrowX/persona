@@ -335,7 +335,8 @@ private final class AttachSheetState {
         }
     }
     private(set) var contextActions = AttachContextAction.all(in: nil)
-    var initialWidth: CGFloat = Theme.Space.flush
+    private(set) var layoutWidth: CGFloat = Theme.Space.flush
+    @ObservationIgnored private(set) var rawLayoutWidth: CGFloat = Theme.Space.flush
     /// False on a cold opening's presentation frame so `UISheetPresentationController` animates in without laying out
     /// `LazyVGrid` in the same frame; `LiftFrames` skips one display-link tick to mount it on a later frame and keeps it
     /// ready across warm openings.
@@ -356,6 +357,17 @@ private final class AttachSheetState {
     @ObservationIgnored var setExternalCaption: (String) -> Void = { _ in }
     @ObservationIgnored var afterPreview: (() -> Void)?
     @ObservationIgnored var gridAwayFromTop = false
+
+    func setLayoutWidth(_ next: CGFloat) {
+        guard next > 0, rawLayoutWidth != next else { return }
+        rawLayoutWidth = next
+        layoutWidth = next
+    }
+
+    func resetLayoutWidth() {
+        rawLayoutWidth = Theme.Space.flush
+        layoutWidth = Theme.Space.flush
+    }
 
     func setGridReady(_ ready: Bool) {
         guard isGridReady != ready else { return }
@@ -398,7 +410,6 @@ private struct AttachSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.buiTheme) private var theme
     private var library: AttachLibrary { panel.library }
-    @State private var width: CGFloat = 0
     @FocusState private var captionFocused: Bool
 
     private var picked: [String] { panel.picked }
@@ -416,7 +427,7 @@ private struct AttachSheet: View {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("AttachSheet")
         #endif
-        let layoutWidth = width > 0 ? width : state.initialWidth
+        let layoutWidth = state.layoutWidth
         let previewBinding = Binding<AttachPreview?>(
             get: { state.previewing },
             set: { state.previewing = $0 }
@@ -428,10 +439,10 @@ private struct AttachSheet: View {
             // otherwise extends behind the floating pill even when the pill is in a safe area inset.
             bar(width: layoutWidth)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(minWidth: .zero, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(surface.ignoresSafeArea())
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { next in
-            if next > 0, next != width { width = next }
+            state.setLayoutWidth(next)
         }
         // Typing the caption opens the sheet to full, as the panel always did: the keyboard takes the half it rested
         // in, and the sheet stays open when the keyboard goes (#3004).
@@ -527,7 +538,7 @@ private struct AttachSheet: View {
                 .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(minWidth: .zero, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     @ViewBuilder private func photos(width: CGFloat) -> some View {
@@ -595,7 +606,7 @@ private struct AttachSheet: View {
         }
         .padding(.top, Theme.Space.xs)
         .padding(.bottom, Theme.Space.s)
-        .frame(maxWidth: .infinity)
+        .frame(minWidth: .zero, maxWidth: .infinity)
         .animation(reduceMotion ? nil : Theme.Motion.attachBarSwap, value: picked.isEmpty)
     }
 
@@ -759,7 +770,9 @@ private struct AttachGrid: View {
                     }
                 }
             }
+            .frame(minWidth: .zero, maxWidth: .infinity)
         }
+        .frame(minWidth: .zero, maxWidth: .infinity)
         .id(state.gridGeneration)
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 1 } action: { _, away in
@@ -1360,6 +1373,7 @@ private struct AttachSheetPresenter: UIViewRepresentable {
             loadTask = nil
             evictAfterClose = false
             lastInitialWidth = 0
+            state.resetLayoutWidth()
             state.setGridReady(false)
             state.gridAwayFromTop = false
             lastPanel?.library.forget()
@@ -1396,12 +1410,15 @@ private struct AttachSheetPresenter: UIViewRepresentable {
                 AttachWarmSlot.claim(self) { [weak self] in
                     self?.releaseWarmResources()
                 }
-                let shellWidth = shell.bounds.width
-                if shellWidth > 0, lastInitialWidth != shellWidth {
-                    lastInitialWidth = shellWidth
-                    state.initialWidth = shellWidth
+                let nextSeed = AttachLayout.initialWidth(safeWidth: shell.safeAreaLayoutGuide.layoutFrame.width,
+                                                         boundsWidth: shell.bounds.width)
+                if let nextWidth = AttachLayout.reopenWidth(current: state.rawLayoutWidth,
+                                                            lastSeed: lastInitialWidth, nextSeed: nextSeed) {
+                    lastInitialWidth = nextSeed
+                    state.setLayoutWidth(nextWidth)
                 }
                 let window = ensureWindow(in: scene, over: shell)
+                if window.frame != shell.bounds { window.frame = shell.bounds }
                 guard let presenter = rootController, presenter.presentedViewController == nil else {
                     pendingOpen = true
                     DispatchQueue.main.async { [weak self] in self?.retryPendingOpen() }

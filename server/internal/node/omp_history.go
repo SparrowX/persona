@@ -13,13 +13,8 @@ import (
 	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
 
-const ompFullEvery = light.FullEvery
-
-// ompFullIndex is the uncapped scan of one agent directory's sessions tree.
-type ompFullIndex = light.FullIndex
-
 // ompFull returns this node's full-catalog index, made on first use (tests build Nodes by hand).
-func (n *Node) ompFull() *ompFullIndex {
+func (n *Node) ompFull() *light.FullIndex {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.ompFullIndex == nil {
@@ -30,14 +25,14 @@ func (n *Node) ompFull() *ompFullIndex {
 
 // ompDiskAny resolves an omp session id to its file: the recent bounded scan first (its cache is warm on list
 // passes), then the uncapped catalog for sessions older than the 7-day / 80-row live window.
-func (n *Node) ompDiskAny(id string) (ompDiskSession, bool) {
+func (n *Node) ompDiskAny(id string) (light.DiskSession, bool) {
 	if id == "" {
-		return ompDiskSession{}, false
+		return light.DiskSession{}, false
 	}
 	if s, ok := n.ompDiskSession(id); ok {
 		return s, true
 	}
-	dir := filepath.Join(ompAgentDir(n.home), "sessions")
+	dir := filepath.Join(light.AgentDir(n.home), "sessions")
 	return n.ompFull().Find(dir, id)
 }
 
@@ -46,7 +41,7 @@ func (n *Node) ompDiskAny(id string) (ompDiskSession, bool) {
 // its own listHistory (the omp extension runs as runtime omp-<pid>); those rows are not duplicated here. A session
 // a live omp pane may still be writing is left to the live row, exactly as the live list does.
 func (n *Node) ompHistory(q historywire.Query, ownedOnly bool, runtimeIDs map[string]bool) []sessionhistory.Item[historywire.Row] {
-	dir := filepath.Join(ompAgentDir(n.home), "sessions")
+	dir := filepath.Join(light.AgentDir(n.home), "sessions")
 	keep := n.keptSessions()
 	var out []sessionhistory.Item[historywire.Row]
 	for _, d := range n.ompFull().Sessions(dir) {

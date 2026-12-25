@@ -316,7 +316,7 @@ private struct ArchiveRow: View, Equatable {
         } else if node.symlink {
             ThemedIcon(Theme.Icon.symlink).foregroundStyle(.secondary)
         } else {
-            ThemedIcon(FileViewer.symbol(for: node.name)).foregroundStyle(.secondary)
+            ThemedIcon(FileViewer.symbol(for: node.name)).foregroundStyle(block == nil ? FileGlyph(node.name).tint ?? Color.secondary : Color.secondary)
         }
     }
 

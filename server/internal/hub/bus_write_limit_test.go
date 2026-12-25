@@ -72,6 +72,9 @@ func TestHubBusWriteLimitKeepsManagerAndMachinesOnline(t *testing.T) {
 	}, nil)
 	requireThat(t, errors.Is(err, rpc.ErrMessageTooLarge) && !errors.Is(err, errBusOffline), "oversized callBus err = %v, want rpc.ErrMessageTooLarge (not errBusOffline)", err)
 
+	err = (&busNode{h: h, id: "box"}).Call(ctx, "session.send", map[string]string{"text": strings.Repeat("x", limit)}, nil)
+	requireThat(t, errors.Is(err, rpc.ErrMessageTooLarge) && errors.Is(err, rpc.ErrNotSent), "oversized node request: %v", err)
+
 	// 2. Oversized hub -> manager event fails locally.
 	err = h.notifyBus(busAssistant, "hub.big_event", map[string]string{
 		"secret": secretMarker,
@@ -89,6 +92,7 @@ func TestHubBusWriteLimitKeepsManagerAndMachinesOnline(t *testing.T) {
 	}, nil)
 	var re *rpc.Error
 	requireThat(t, errors.As(err, &re), "oversized hub reply err = %T %v, want *rpc.Error", err, err)
+	requireThat(t, !errors.Is(deviceError("box", err), rpc.ErrNotSent), "oversized response does not prove a skipped request")
 	if !strings.Contains(re.Message, "test.echo") || !strings.Contains(re.Message, "bytes") || strings.Contains(re.Message, secretMarker) {
 		t.Fatalf("unexpected oversized hub reply error: %q", re.Message)
 	}

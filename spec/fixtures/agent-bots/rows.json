@@ -1,0 +1,67 @@
+[
+  {
+    "name": "an item waits on the user",
+    "computer": {"id": "studio", "name": "Studio", "reachable": true},
+    "roster": {"bot_id": "bot-1", "name": "Helper", "agent": "claude", "paused": false, "specialty": "Reviews **pull requests**",
+      "home_session_id": "chat-1", "session_id": "6f1e2d3c-4b5a-4c69-8d7e-0a1b2c3d4e5f", "last_active_ms": 1795756238978,
+      "folder": "/home/example/.orca/bots/helper", "needs_you": 1, "open": 3, "state": "idle",
+      "last_said": "## Done - the **fix** is [ready](https://example.com/1)", "ask": "Merge the *fix* today?"},
+    "row": {"title": "Helper", "previewText": "Done - the fix is ready", "canSend": true, "rankTimeMs": 1795756238978,
+      "bot": {"machineId": "studio", "machineName": "Studio", "sessionId": "6f1e2d3c-4b5a-4c69-8d7e-0a1b2c3d4e5f", "agent": "claude",
+        "purpose": "Reviews pull requests", "status": "needs_you", "needsYou": 1, "openItems": 3, "ask": "Merge the fix today?"}}
+  },
+  {
+    "name": "a chat of the bot's is stopped on an approval: it needs the user, and asks nothing",
+    "computer": {"id": "studio", "name": "Studio", "reachable": true},
+    "roster": {"bot_id": "bot-1", "name": "Helper", "agent": "claude", "paused": false, "home_session_id": "chat-1",
+      "session_id": "6f1e2d3c-4b5a-4c69-8d7e-0a1b2c3d4e5f", "last_active_ms": 1795756238978, "folder": "/home/example/.orca/bots/helper",
+      "state": "blocked", "last_said": "Installing."},
+    "row": {"title": "Helper", "previewText": "Installing.", "canSend": true, "rankTimeMs": 1795756238978,
+      "bot": {"machineId": "studio", "machineName": "Studio", "sessionId": "6f1e2d3c-4b5a-4c69-8d7e-0a1b2c3d4e5f", "agent": "claude",
+        "status": "needs_you", "needsYou": 0, "openItems": 0}}
+  },
+  {
+    "name": "it works, with an Agent the apps do not know",
+    "computer": {"id": "studio", "name": "Studio", "reachable": true},
+    "roster": {"bot_id": "bot-2", "name": "Nightly", "agent": "antigravity", "agent_label": "Antigravity", "paused": true,
+      "home_session_id": "chat-2", "session_id": "70a1b2c3-4d5e-4f60-9a7b-8c9d0e1f2a3b", "last_active_ms": 1795756240000,
+      "folder": "/home/example/.orca/bots/nightly", "open": 1, "state": "working", "last_said": "Looking."},
+    "row": {"title": "Nightly", "previewText": "Looking.", "canSend": true, "rankTimeMs": 1795756240000,
+      "bot": {"machineId": "studio", "machineName": "Studio", "sessionId": "70a1b2c3-4d5e-4f60-9a7b-8c9d0e1f2a3b", "agent": "antigravity",
+        "agentLabel": "Antigravity", "status": "working", "needsYou": 0, "openItems": 1}}
+  },
+  {
+    "name": "it is paused",
+    "computer": {"id": "studio", "name": "Studio", "reachable": true},
+    "roster": {"bot_id": "bot-2", "name": "Nightly", "agent": "codex", "paused": true, "home_session_id": "chat-2",
+      "session_id": "70a1b2c3-4d5e-4f60-9a7b-8c9d0e1f2a3b", "last_active_ms": 1795756240000, "folder": "/home/example/.orca/bots/nightly",
+      "state": "idle", "last_said": "All green."},
+    "row": {"title": "Nightly", "previewText": "All green.", "canSend": true, "rankTimeMs": 1795756240000,
+      "bot": {"machineId": "studio", "machineName": "Studio", "sessionId": "70a1b2c3-4d5e-4f60-9a7b-8c9d0e1f2a3b", "agent": "codex",
+        "status": "paused", "needsYou": 0, "openItems": 0}}
+  },
+  {
+    "name": "at rest, and nothing more is known: no list has its chat, it has said nothing, the computer has no name",
+    "computer": {"id": "studio", "name": "", "reachable": true},
+    "roster": {"bot_id": "bot-3", "name": "Fresh", "agent": "claude", "paused": false, "home_session_id": "chat-3", "last_active_ms": 1795756000000},
+    "row": {"title": "Fresh", "canSend": false, "rankTimeMs": 1795756000000,
+      "bot": {"machineId": "studio", "agent": "claude", "status": "idle", "needsYou": 0, "openItems": 0}}
+  },
+  {
+    "name": "its computer is offline: what it said and asked last stays",
+    "computer": {"id": "studio", "name": "Studio", "reachable": false},
+    "roster": {"bot_id": "bot-1", "name": "Helper", "agent": "claude", "paused": false, "home_session_id": "chat-1",
+      "session_id": "6f1e2d3c-4b5a-4c69-8d7e-0a1b2c3d4e5f", "last_active_ms": 1795756238978, "folder": "/home/example/.orca/bots/helper",
+      "needs_you": 1, "open": 1, "state": "working", "last_said": "The fix is ready.", "ask": "Merge it?"},
+    "row": {"title": "Helper", "previewText": "The fix is ready.", "canSend": false, "rankTimeMs": 1795756238978,
+      "bot": {"machineId": "studio", "machineName": "Studio", "sessionId": "6f1e2d3c-4b5a-4c69-8d7e-0a1b2c3d4e5f", "agent": "claude",
+        "status": "unavailable", "needsYou": 1, "openItems": 1, "ask": "Merge it?"}}
+  },
+  {
+    "name": "it has no chat open",
+    "computer": {"id": "studio", "name": "Studio", "reachable": true},
+    "roster": {"bot_id": "bot-3", "name": "Fresh", "agent": "claude", "paused": false, "last_active_ms": 1795756000000},
+    "row": {"title": "Fresh", "canSend": false, "rankTimeMs": 1795756000000,
+      "bot": {"machineId": "studio", "machineName": "Studio", "agent": "claude", "status": "unavailable", "needsYou": 0, "openItems": 0}}
+  }
+]

@@ -29,6 +29,7 @@
   "show_all": "全 {count} 件を表示",
   "show_first": "最初の {count} 件を表示",
   "assign_title": "方向設定",
+  "assign_unified_hint": "すべてのチャットでタスクの追跡、プロジェクト連携、専用メモをそのまま使えます。ピン留めすると上部に常駐し誤削除から保護され、解除すると削除できるようになります。",
   "assign_role_group": "チャット方向の分類",
   "assign_standalone": "独立したチャット",
   "assign_standalone_desc": "方向にもせず、どの方向にも属さない通常のチャットとして扱います。",

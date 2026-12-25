@@ -1,0 +1,150 @@
+{
+  "name": "ChatScrollU4",
+  "spec": "ChatScrollU4.tla",
+  "configs": {
+    "normal": "cfg/normal.cfg",
+    "fault": "cfg/reset.cfg",
+    "deadlock": "cfg/deadlock.cfg",
+    "graph": "cfg/graph.cfg"
+  },
+  "invariants": [
+    "I1_LayoutPinOnlyFollowing",
+    "I2_AutoLoadOnlyWhenAllowed",
+    "I3_ReadingNeverAtEnd",
+    "I4_UserScrollNeverStolen",
+    "I5_TrackPressSafety"
+  ],
+  "required_actions": [
+    "ContentArrives",
+    "LayoutPin",
+    "UserScrollUp",
+    "RepinNearEnd",
+    "StartJumpToEnd",
+    "FinishJump",
+    "LandTarget",
+    "ReleaseLanding",
+    "AnchorDisclosure",
+    "ClearDisclosureAnchor",
+    "AutoLoadEarlier",
+    "PointerDown",
+    "TrackDragLeavesEnd",
+    "Reset"
+  ],
+  "probes": [
+    {
+      "name": "Reading",
+      "cfg": "cfg/probe_Reading.cfg",
+      "invariant": "ProbeReading",
+      "target": {
+        "mode": "reading",
+        "atEnd": false,
+        "readerLeftEnd": true
+      }
+    },
+    {
+      "name": "LandingTarget",
+      "cfg": "cfg/probe_LandingTarget.cfg",
+      "invariant": "ProbeLandingTarget",
+      "target": {
+        "mode": "landing_target",
+        "landingHeld": true,
+        "atEnd": false
+      }
+    },
+    {
+      "name": "DisclosureAnchor",
+      "cfg": "cfg/probe_DisclosureAnchor.cfg",
+      "invariant": "ProbeDisclosureAnchor",
+      "target": {
+        "mode": "disclosure_anchored",
+        "anchorHeld": true,
+        "atEnd": false
+      }
+    },
+    {
+      "name": "JumpingToEnd",
+      "cfg": "cfg/probe_JumpingToEnd.cfg",
+      "invariant": "ProbeJumpingToEnd",
+      "target": {
+        "mode": "jumping_to_end",
+        "atEnd": false
+      }
+    },
+    {
+      "name": "LayoutPinned",
+      "cfg": "cfg/probe_LayoutPinned.cfg",
+      "invariant": "ProbeLayoutPinned",
+      "target": {
+        "lastPinMode": "following"
+      }
+    },
+    {
+      "name": "AutoLoaded",
+      "cfg": "cfg/probe_AutoLoaded.cfg",
+      "invariant": "ProbeAutoLoaded",
+      "target": {
+        "lastAutoLoadMode": "reading"
+      }
+    },
+    {
+      "name": "DragLeftEnd",
+      "cfg": "cfg/probe_DragLeftEnd.cfg",
+      "invariant": "ProbeDragLeftEnd",
+      "target": {
+        "readerLeftEnd": true,
+        "dragging": false,
+        "pressOnView": true,
+        "trackPressed": true
+      }
+    }
+  ],
+  "ablation": {
+    "cfg": "cfg/ablate.cfg",
+    "expect_invariant": "AllSafe"
+  },
+  "invariant_cfg": "CONSTANTS Strict = TRUE\nINIT Init\nNEXT Next\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n",
+  "mutants": [
+    {
+      "id": "M1_pin_outside_following",
+      "old": "CanPinEndInLayout == IF Strict THEN mode = \"following\" ELSE TRUE",
+      "new": "CanPinEndInLayout == IF Strict THEN (mode = \"following\") \\/ (mode = \"landing_target\") ELSE TRUE",
+      "target": "I1_LayoutPinOnlyFollowing"
+    },
+    {
+      "id": "M2_autoload_during_jump",
+      "old": "  /\\ mode \\notin {\"jumping_to_end\", \"disclosure_anchored\"}",
+      "new": "  /\\ mode # \"disclosure_anchored\"",
+      "target": "I2_AutoLoadOnlyWhenAllowed"
+    },
+    {
+      "id": "M3_content_pins_in_reading",
+      "old": "  /\\ scrollTop' = IF mode = \"following\" THEN End ELSE scrollTop",
+      "new": "  /\\ scrollTop' = IF mode # \"jumping_to_end\" THEN End ELSE scrollTop",
+      "target": "I3_ReadingNeverAtEnd"
+    },
+    {
+      "id": "M4_scroll_up_stays_following",
+      "old": "  /\\ mode' = LeavingMode",
+      "new": "  /\\ mode' = \"following\"",
+      "target": "I4_UserScrollNeverStolen"
+    },
+    {
+      "id": "M5_track_press_ignores_target",
+      "old": "IsTrackPress(onView, inGutter) == onView /\\ inGutter",
+      "new": "IsTrackPress(onView, inGutter) == inGutter",
+      "target": "I5_TrackPressSafety"
+    },
+    {
+      "id": "M6_drag_without_track_press",
+      "old": "  /\\ dragging' = IsTrackPress(onView, inGutter)",
+      "new": "  /\\ dragging' = TRUE",
+      "target": "I5_TrackPressSafety"
+    }
+  ],
+  "workers": 1,
+  "timeout": 60,
+  "java_args": [
+    "-XX:+UseParallelGC",
+    "-XX:TieredStopAtLevel=1"
+  ]
+}

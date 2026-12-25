@@ -32,7 +32,13 @@ func newGateForwarder(socket string) (*http.Server, string, error) {
 			http.Error(w, "gate unavailable", http.StatusServiceUnavailable)
 		},
 	}
-	srv := &http.Server{Handler: proxy, ReadHeaderTimeout: 30 * time.Second}
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = http.NewResponseController(w).EnableFullDuplex()
+			proxy.ServeHTTP(w, r)
+		}),
+		ReadHeaderTimeout: 30 * time.Second,
+	}
 	srv.RegisterOnShutdown(transport.CloseIdleConnections)
 	go func() { _ = srv.Serve(ln) }()
 	return srv, "http://" + ln.Addr().String(), nil

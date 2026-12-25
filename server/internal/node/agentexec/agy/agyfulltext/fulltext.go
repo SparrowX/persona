@@ -47,17 +47,6 @@ func MatchingTailTruncation(preview, full string) bool {
 	return err == nil && omitted > 0 && len(full)-len(prefix) == omitted && strings.HasPrefix(full, prefix)
 }
 
-// MarshalArg encodes an argument value compactly without HTML escaping.
-func MarshalArg(v any) (string, bool) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return "", false
-	}
-	return strings.TrimSuffix(buf.String(), "\n"), true
-}
-
 // DecodeToolArgs decodes a JSON object argument map, keeping each value as its
 // raw JSON token so nested numbers and key order survive comparison.
 func DecodeToolArgs(raw json.RawMessage) (map[string]json.RawMessage, bool) {

@@ -24,6 +24,15 @@ type peer struct {
 	// decodeCfg normalizes a remote machine cfg through the root's concrete
 	// MachineConfig type so it is never retained as map[string]any.
 	decodeCfg MachineCfgDecoder
+
+	// Election write coordinator: sole owner of groupMu and pending election
+	// retries. Lock order is always groupMu -> Mesh.Mu.
+	groupMu           sync.Mutex
+	pendingGroup      Group
+	pendingPeer       string
+	pendingCredential string
+	pendingLocal      Group
+	groupUnread       bool // guarded by Mesh.Mu; failed startup read must not bootstrap a primary
 }
 
 // NewPeer binds a Host, its live mesh handle, the root tunnel state and the

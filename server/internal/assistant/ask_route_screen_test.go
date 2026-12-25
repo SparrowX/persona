@@ -212,7 +212,6 @@ func TestMissedCardsDeliverThreeBoundedRemindersWithoutPushingOwner(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRouteEnv(t, nil, tc.leaders)
-			shorten(t, &askHoldFor, time.Second)
 			pushQuietFor(t, e.s, true)
 			rows := append([]proto.Session(nil), e.agents...)
 			rows[0].Status, rows[0].UpdatedAt = proto.StatusBlocked, time.Now().UTC()

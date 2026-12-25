@@ -140,3 +140,28 @@ func TestAgentsListRowHeldAndCardLine(t *testing.T) {
 		t.Fatalf("AgentsListCardLine owner = %q", got)
 	}
 }
+
+// An Antigravity turn seen only on its terminal is not said to work or to have ended; every other row keeps its state.
+func TestAgyTerminalReadLabelsRequireNativeEvidence(t *testing.T) {
+	names := map[string]string{proto.StateWorking: "working", proto.StateUnread: "unread", proto.StateUnknown: "unknown"}
+	for _, state := range []string{proto.StateWorking, proto.StateUnread} {
+		row := proto.Session{Agent: "agy", PaneID: "w1:p1", State: state}
+		if todoruntime.AgentsListState(row) != proto.StateUnknown || todoruntime.AgentsListLabel(row, false, names) != names[proto.StateUnknown] {
+			t.Fatalf("unverified engine state %s leaked into Agent tools", state)
+		}
+		row.NativeTurnVerified = true
+		if todoruntime.AgentsListState(row) != state || todoruntime.AgentsListLabel(row, false, names) != names[state] {
+			t.Fatalf("verified %s was lost", state)
+		}
+		row.NativeTurnVerified, row.PaneID = false, ""
+		if todoruntime.AgentsListState(row) != state || todoruntime.AgentsListLabel(row, false, names) != names[state] {
+			t.Fatalf("headless AGY state %s was changed", state)
+		}
+	}
+	for _, agent := range []string{"claude", "codex"} {
+		row := proto.Session{Agent: agent, PaneID: "w1:p1", State: proto.StateWorking}
+		if todoruntime.AgentsListState(row) != proto.StateWorking {
+			t.Fatalf("%s engine state was changed", agent)
+		}
+	}
+}

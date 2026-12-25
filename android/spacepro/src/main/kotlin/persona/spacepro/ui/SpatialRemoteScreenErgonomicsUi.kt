@@ -2,6 +2,8 @@ package persona.spacepro.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -23,16 +26,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import persona.spacepro.R
 import persona.spacepro.remote.ScreenKeysyms
 import persona.spacepro.remote.ScreenPhase
+import persona.spacepro.state.RemoteScreenClipboardNote
+import persona.spacepro.state.RemoteScreenDiagnosticsFormat
+import persona.spacepro.state.RemoteScreenDisplayInfo
 import persona.spacepro.state.RemoteScreenTarget
+import persona.spacepro.state.RemoteScreenTransportSecurity
+import persona.spacepro.state.RemoteScreenViewportPolicy
+import persona.spacepro.state.RemoteScreenViewportState
 import kotlin.math.abs
 
 /** Honest input safety classification for Remote Screen matching [ScreenPhase.takesKeys] and WebView control. */
@@ -80,6 +90,24 @@ fun RemoteScreenErgonomicsStrip(
     zoom: Float,
     onSelectZoom: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    enableV2OptionalTools: Boolean = false,
+    zoomPresets: List<Float> = if (enableV2OptionalTools) {
+        RemoteScreenViewportPolicy.ZOOM_PRESETS_V2
+    } else {
+        SpatialRemoteScreenErgonomics.ZOOM_PRESETS
+    },
+    panModeEnabled: Boolean = false,
+    onTogglePanMode: ((Boolean) -> Unit)? = null,
+    hasPanOffset: Boolean = false,
+    onResetView: (() -> Unit)? = null,
+    displays: List<RemoteScreenDisplayInfo> = emptyList(),
+    selectedDisplayId: String? = null,
+    onSelectDisplay: ((String) -> Unit)? = null,
+    onSendClipboard: (() -> Unit)? = null,
+    canSendClipboard: Boolean = false,
+    clipboardNote: RemoteScreenClipboardNote? = null,
+    diagnosticsVisible: Boolean = false,
+    onToggleDiagnostics: (() -> Unit)? = null,
 ) {
     val palette = LocalSpatialPalette.current
     var showShortcuts by rememberSaveable(target.machineId) { mutableStateOf(false) }
@@ -99,31 +127,32 @@ fun RemoteScreenErgonomicsStrip(
         RemoteScreenInputState.Unconfirmed -> R.string.spacepro_remote_ergo_input_unconfirmed
         RemoteScreenInputState.Paused -> R.string.spacepro_remote_ergo_input_paused
     }
+    val isZoomed = zoom > RemoteScreenZoom.MIN
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(SpatialTokens.ControlRadius))
             .background(palette.readingInset)
-            .border(1.dp, palette.subtleBorder, RoundedCornerShape(SpatialTokens.ControlRadius))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .border(SpatialTokens.Hairline, palette.subtleBorder, RoundedCornerShape(SpatialTokens.ControlRadius))
+            .padding(horizontal = SpatialTokens.GapCozy, vertical = SpatialTokens.ComposerInset),
+        verticalArrangement = Arrangement.spacedBy(SpatialTokens.ComposerInset),
     ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(SpatialTokens.ComposerInset),
+            verticalArrangement = Arrangement.spacedBy(SpatialTokens.CompactGap),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(SpatialTokens.PillRadius))
                     .background(safetyContainer)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .padding(horizontal = SpatialTokens.InlineBannerPaddingVertical, vertical = SpatialTokens.TightGap),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(SpatialTokens.CompactGap),
             ) {
-                StatusDot(color = safetyTone, size = 7.dp)
+                StatusDot(color = safetyTone, size = SpatialTokens.CompactGap)
                 Text(
                     text = stringResource(safetyLabelRes),
                     style = spatialMetaStyle(),
@@ -134,10 +163,10 @@ fun RemoteScreenErgonomicsStrip(
 
             Row(
                 modifier = Modifier.selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(SpatialTokens.CompactGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SpatialRemoteScreenErgonomics.ZOOM_PRESETS.forEach { preset ->
+                zoomPresets.forEach { preset ->
                     val selected = SpatialRemoteScreenErgonomics.isNearPreset(zoom, preset)
                     val fill = if (selected) palette.accentFill else palette.controlFill
                     val ink = if (selected) palette.onAccent else palette.primaryInk
@@ -152,7 +181,7 @@ fun RemoteScreenErgonomicsStrip(
                                 role = Role.RadioButton,
                                 onClick = { onSelectZoom(RemoteScreenZoom.clamp(preset)) },
                             )
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                            .padding(horizontal = SpatialTokens.InlineBannerPaddingVertical, vertical = SpatialTokens.TightGap),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -162,6 +191,140 @@ fun RemoteScreenErgonomicsStrip(
                             maxLines = 1,
                         )
                     }
+                }
+            }
+
+            if (enableV2OptionalTools && isZoomed && onTogglePanMode != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(SpatialTokens.PillRadius))
+                        .background(if (panModeEnabled) palette.accentFill else palette.controlFill)
+                        .spatialCompactHitTarget()
+                        .spatialAdaptiveHover(SpatialTokens.PillRadius)
+                        .toggleable(
+                            value = panModeEnabled,
+                            role = Role.Checkbox,
+                            onValueChange = onTogglePanMode,
+                        )
+                        .padding(horizontal = SpatialTokens.InlineBannerPaddingVertical, vertical = SpatialTokens.TightGap),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.spacepro_remote_v2_pan_mode),
+                        style = spatialMetaStyle(),
+                        color = if (panModeEnabled) palette.onAccent else palette.primaryInk,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            if (enableV2OptionalTools && (isZoomed || hasPanOffset) && onResetView != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(SpatialTokens.PillRadius))
+                        .background(palette.controlFill)
+                        .spatialCompactHitTarget()
+                        .spatialAdaptiveHover(SpatialTokens.PillRadius)
+                        .clickable(
+                            role = Role.Button,
+                            onClick = onResetView,
+                        )
+                        .padding(horizontal = SpatialTokens.InlineBannerPaddingVertical, vertical = SpatialTokens.TightGap),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.spacepro_remote_v2_reset_view),
+                        style = spatialMetaStyle(),
+                        color = palette.primaryInk,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            if (enableV2OptionalTools && target.demoMode && displays.size > 1 && onSelectDisplay != null) {
+                Row(
+                    modifier = Modifier.selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(SpatialTokens.CompactGap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    displays.forEach { display ->
+                        val selected = display.id == selectedDisplayId
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(SpatialTokens.PillRadius))
+                                .background(if (selected) palette.accentFill else palette.controlFill)
+                                .spatialCompactHitTarget()
+                                .spatialAdaptiveHover(SpatialTokens.PillRadius)
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = { onSelectDisplay(display.id) },
+                                )
+                                .padding(horizontal = SpatialTokens.InlineBannerPaddingVertical, vertical = SpatialTokens.TightGap),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = display.label,
+                                style = spatialMetaStyle(),
+                                color = if (selected) palette.onAccent else palette.primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (enableV2OptionalTools && onSendClipboard != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(SpatialTokens.PillRadius))
+                        .background(if (canSendClipboard) palette.controlFill else palette.readingInset)
+                        .border(
+                            SpatialTokens.Hairline,
+                            if (canSendClipboard) palette.subtleBorder else Color.Transparent,
+                            RoundedCornerShape(SpatialTokens.PillRadius),
+                        )
+                        .spatialCompactHitTarget()
+                        .spatialAdaptiveHover(SpatialTokens.PillRadius)
+                        .clickable(
+                            enabled = canSendClipboard,
+                            role = Role.Button,
+                            onClick = onSendClipboard,
+                        )
+                        .padding(horizontal = SpatialTokens.InlineBannerPaddingVertical, vertical = SpatialTokens.TightGap),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.spacepro_remote_v2_send_clipboard),
+                        style = spatialMetaStyle(),
+                        color = if (canSendClipboard) palette.primaryInk else palette.secondaryInk,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            if (enableV2OptionalTools && onToggleDiagnostics != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(SpatialTokens.PillRadius))
+                        .background(if (diagnosticsVisible) palette.accentFill else palette.controlFill)
+                        .spatialCompactHitTarget()
+                        .spatialAdaptiveHover(SpatialTokens.PillRadius)
+                        .toggleable(
+                            value = diagnosticsVisible,
+                            role = Role.Checkbox,
+                            onValueChange = { onToggleDiagnostics() },
+                        )
+                        .padding(horizontal = SpatialTokens.InlineBannerPaddingVertical, vertical = SpatialTokens.TightGap),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.spacepro_remote_v2_diagnostics_toggle),
+                        style = spatialMetaStyle(),
+                        color = if (diagnosticsVisible) palette.onAccent else palette.primaryInk,
+                        maxLines = 1,
+                    )
                 }
             }
 
@@ -176,7 +339,7 @@ fun RemoteScreenErgonomicsStrip(
                         role = Role.Checkbox,
                         onValueChange = { showShortcuts = it },
                     )
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .padding(horizontal = SpatialTokens.InlineBannerPaddingVertical, vertical = SpatialTokens.TightGap),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -186,6 +349,17 @@ fun RemoteScreenErgonomicsStrip(
                     maxLines = 1,
                 )
             }
+        }
+
+        if (enableV2OptionalTools && clipboardNote != null) {
+            val isCaution = clipboardNote != RemoteScreenClipboardNote.HandedOff
+            Text(
+                text = stringResource(clipboardNoteRes(clipboardNote)),
+                style = spatialMetaStyle(),
+                color = if (isCaution) palette.cautionText else palette.secondaryInk,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
 
         if (showShortcuts) {
@@ -198,4 +372,161 @@ fun RemoteScreenErgonomicsStrip(
             )
         }
     }
+}
+
+private fun clipboardNoteRes(note: RemoteScreenClipboardNote): Int = when (note) {
+    RemoteScreenClipboardNote.HandedOff -> R.string.spacepro_remote_v2_clip_sent
+    RemoteScreenClipboardNote.HandedOffRedacted -> R.string.spacepro_remote_v2_clip_sent_redacted
+    RemoteScreenClipboardNote.HandedOffTruncated -> R.string.spacepro_remote_v2_clip_sent_truncated
+    RemoteScreenClipboardNote.HandedOffRedactedAndTruncated -> R.string.spacepro_remote_v2_clip_sent_redacted_truncated
+    RemoteScreenClipboardNote.Empty -> R.string.spacepro_remote_v2_clip_empty
+    RemoteScreenClipboardNote.ContainsControlChars -> R.string.spacepro_remote_v2_clip_controls_rejected
+    RemoteScreenClipboardNote.UnsupportedType -> R.string.spacepro_remote_v2_clip_unsupported
+    RemoteScreenClipboardNote.TooLarge -> R.string.spacepro_remote_v2_clip_too_large
+    RemoteScreenClipboardNote.BlockedNotLive -> R.string.spacepro_remote_v2_clip_not_live
+    RemoteScreenClipboardNote.HubTooOld -> R.string.spacepro_remote_screen_hub_too_old
+    RemoteScreenClipboardNote.NotReady -> R.string.spacepro_remote_screen_keys_not_ready
+    RemoteScreenClipboardNote.ReadFailed -> R.string.spacepro_remote_v2_clip_read_failed
+}
+
+/**
+ * Optional, default-hidden Cloud Crystal diagnostics HUD rendered over the Remote Screen viewport.
+ * Absorbs all pointer input on the HUD surface so taps never leak to the obscured remote desktop.
+ */
+@Composable
+fun RemoteScreenDiagnosticsOverlay(
+    target: RemoteScreenTarget,
+    viewport: RemoteScreenViewportState,
+    transportSecurity: RemoteScreenTransportSecurity,
+    onProbeBridgeRtt: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalSpatialPalette.current
+    val inputState = SpatialRemoteScreenErgonomics.inputState(target)
+    val inputLabel = when (inputState) {
+        RemoteScreenInputState.ViewOnly -> R.string.spacepro_remote_ergo_safe_view_only
+        RemoteScreenInputState.LiveActive -> R.string.spacepro_remote_ergo_live_control
+        RemoteScreenInputState.Unconfirmed -> R.string.spacepro_remote_ergo_input_unconfirmed
+        RemoteScreenInputState.Paused -> R.string.spacepro_remote_ergo_input_paused
+    }
+    val viewportText = RemoteScreenDiagnosticsFormat.viewportSize(viewport.viewportWidthPx, viewport.viewportHeightPx)
+    val rttText = RemoteScreenDiagnosticsFormat.bridgeRttMs(viewport.lastBridgeRttMs)
+    val showLiveTransport = !target.demoMode
+    val canProbe = !target.demoMode && target.phase == ScreenPhase.Live && onProbeBridgeRtt != null
+
+    Column(
+        modifier = modifier
+            .widthIn(max = SpatialTokens.PreviewViewportCompactHeight)
+            .clip(RoundedCornerShape(SpatialTokens.ControlRadius))
+            .background(palette.readingInset)
+            .border(SpatialTokens.Hairline, palette.subtleBorder, RoundedCornerShape(SpatialTokens.ControlRadius))
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        event.changes.forEach { it.consume() }
+                        if (event.changes.none { it.pressed }) break
+                    }
+                }
+            }
+            .padding(horizontal = SpatialTokens.GapCozy, vertical = SpatialTokens.InlineBannerPaddingVertical),
+        verticalArrangement = Arrangement.spacedBy(SpatialTokens.TightGap),
+    ) {
+        Text(
+            text = stringResource(R.string.spacepro_remote_v2_diagnostics_title),
+            style = spatialMetaStyle(),
+            color = palette.primaryInk,
+            maxLines = 1,
+        )
+        Text(
+            text = if (target.demoMode) {
+                stringResource(R.string.spacepro_remote_v2_diagnostics_demo)
+            } else {
+                stringResource(inputLabel)
+            },
+            style = spatialMetaStyle(),
+            color = palette.secondaryInk,
+            maxLines = 1,
+        )
+        Text(
+            text = stringResource(
+                R.string.spacepro_remote_v2_diagnostics_zoom_pan,
+                RemoteScreenDiagnosticsFormat.zoomPercent(viewport.zoom),
+                RemoteScreenDiagnosticsFormat.panOffset(viewport.panX, viewport.panY),
+            ),
+            style = spatialMetaStyle(),
+            color = palette.primaryInk,
+            maxLines = 1,
+        )
+        if (viewportText != null) {
+            Text(
+                text = stringResource(R.string.spacepro_remote_v2_diagnostics_viewport, viewportText),
+                style = spatialMetaStyle(),
+                color = palette.secondaryInk,
+                maxLines = 1,
+            )
+        }
+        if (target.demoMode && viewport.displays.size > 1) {
+            Text(
+                text = stringResource(R.string.spacepro_remote_v2_diagnostics_display, viewport.activeDisplay.label),
+                style = spatialMetaStyle(),
+                color = palette.secondaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (showLiveTransport) {
+            Text(
+                text = stringResource(transportSecurityRes(transportSecurity)),
+                style = spatialMetaStyle(),
+                color = if (transportSecurity == RemoteScreenTransportSecurity.Failed) {
+                    palette.cautionText
+                } else {
+                    palette.secondaryInk
+                },
+                maxLines = 1,
+            )
+            Text(
+                text = if (rttText != null) {
+                    stringResource(R.string.spacepro_remote_v2_diagnostics_rtt_value, rttText)
+                } else {
+                    stringResource(R.string.spacepro_remote_v2_diagnostics_rtt_empty)
+                },
+                style = spatialMetaStyle(),
+                color = palette.primaryInk,
+                maxLines = 1,
+            )
+            if (canProbe) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(SpatialTokens.PillRadius))
+                        .background(palette.controlFill)
+                        .spatialCompactHitTarget()
+                        .spatialAdaptiveHover(SpatialTokens.PillRadius)
+                        .clickable(
+                            role = Role.Button,
+                            onClick = onProbeBridgeRtt,
+                        )
+                        .padding(horizontal = SpatialTokens.InlineBannerPaddingVertical, vertical = SpatialTokens.TightGap),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.spacepro_remote_v2_diagnostics_probe),
+                        style = spatialMetaStyle(),
+                        color = palette.primaryInk,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun transportSecurityRes(state: RemoteScreenTransportSecurity): Int = when (state) {
+    RemoteScreenTransportSecurity.LoopbackHttp -> R.string.spacepro_remote_v2_diagnostics_tls_loopback
+    RemoteScreenTransportSecurity.Verifying -> R.string.spacepro_remote_v2_diagnostics_tls_verifying
+    RemoteScreenTransportSecurity.VerifiedSystemCa -> R.string.spacepro_remote_v2_diagnostics_tls_system
+    RemoteScreenTransportSecurity.VerifiedPin -> R.string.spacepro_remote_v2_diagnostics_tls_pinned
+    RemoteScreenTransportSecurity.Failed -> R.string.spacepro_remote_v2_diagnostics_tls_failed
+    RemoteScreenTransportSecurity.Unknown -> R.string.spacepro_remote_v2_diagnostics_tls_unknown
 }

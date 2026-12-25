@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 )
 
 // grantedOfficeProgram is where the office extension's program is in a persona-office skill on this computer.
@@ -176,7 +177,7 @@ func readFileString(t *testing.T, p string) string {
 func TestAssistantRestartsWhenItsNoAskRulesChange(t *testing.T) {
 	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
 	cwd, skills := t.TempDir(), filepath.Join(t.TempDir(), ".claude", "skills")
-	p := &assistantProc{agent: "claude", cwd: cwd, instructions: instructionsDigest(cwd), noAskSkills: skills,
+	p := &assistantProc{agent: "claude", cwd: cwd, instructions: nodeassistant.InstructionsDigest(cwd), noAskSkills: skills,
 		noAsk: assistantskills.NoAskKey(skills)}
 	if p.instructionsStale() {
 		t.Fatal("nothing changed, yet stale")
@@ -191,7 +192,7 @@ func TestAssistantRestartsWhenItsNoAskRulesChange(t *testing.T) {
 	if p.instructionsStale() {
 		t.Fatal("started with the rules of now, yet stale")
 	}
-	codex := &assistantProc{agent: "codex", cwd: cwd, instructions: instructionsDigest(cwd), noAskSkills: skills}
+	codex := &assistantProc{agent: "codex", cwd: cwd, instructions: nodeassistant.InstructionsDigest(cwd), noAskSkills: skills}
 	if codex.instructionsStale() {
 		t.Fatal("Codex's app-server is left as it is")
 	}

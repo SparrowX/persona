@@ -98,7 +98,7 @@ func ArchiveBusy(s proto.Session) bool {
 		return true
 	}
 	if s.Status == proto.StatusBlocked || s.State == proto.StateNeedsYou {
-		return !s.IsUnanswerableClaudeBg() && !ReadOnlyCodexWait(s)
+		return !s.IsUnanswerableExternalClaude() && !ReadOnlyCodexWait(s)
 	}
 	return false
 }

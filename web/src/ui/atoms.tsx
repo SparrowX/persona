@@ -39,6 +39,11 @@ export function cx(...c: (string | false | null | undefined)[]) {
   return c.filter(Boolean).join(" ");
 }
 
+/** The light that passes over a `chat-shimmer` label (styles.css): last in the label, with the label's own words. */
+export function ShimmerBand({ text }: { text: string }) {
+  return <span aria-hidden className="chat-shimmer-band" data-text={text} />;
+}
+
 // A light sweep across a label: work in progress.
 export function Shimmer({ children, className = "" }: { children: React.ReactNode; className?: string }) {
   return (
@@ -1517,7 +1522,7 @@ export function Dialog({
 /** A button on a toast ("Undo"): it runs, and the toast goes. */
 /** `sticky`: stays until it is closed or its button is used (a new version waiting, lib/new-version.ts). */
 /** `second`: one more button before it (e.g. View beside Undo, #25811), the same look. */
-export type ToastAction = { label: string; run: () => void; sticky?: boolean; durationMs?: number; second?: { label: string; run: () => void } };
+export type ToastAction = { label: string; run: () => void; sticky?: boolean; durationMs?: number; second?: { label: string; run: () => void }; /** Called once when this toast is closed, evicted or removed. */ onClose?: () => void };
 /** `leaving`: timed out or closed, playing its exit before it is gone (the stack removes it when that ends). */
 type Toast = { id: number; text: string; tone: "info" | "error" | "ok"; action?: ToastAction; leaving?: boolean };
 let toasts: Toast[] = [];
@@ -1530,8 +1535,10 @@ let toastsPaused = false;
 const toastsChanged = () => toastListeners.forEach((l) => l());
 
 function removeToast(id: number) {
-  if (!toasts.some((t) => t.id === id)) return;
+  const item = toasts.find((t) => t.id === id);
+  if (!item) return;
   toasts = toasts.filter((t) => t.id !== id);
+  item.action?.onClose?.();
   toastsChanged();
 }
 
@@ -1583,7 +1590,15 @@ export function toast(text: string, tone: Toast["tone"] = "info", action?: Toast
   const shown = action ? { text, tone } : gate.pass(text, tone, offlineNow(), Date.now());
   if (!shown) return;
   const id = ++toastId;
-  toasts.filter((t) => !t.leaving).slice(0, -2).forEach((t) => dropToast(t.id));
+  // Make room without evicting a sticky recovery notice: ordinary errors yield first, even when the notice is oldest.
+  const active = toasts.filter((t) => !t.leaving);
+  let excess = Math.max(0, active.length - 2);
+  for (const item of active) {
+    if (excess <= 0) break;
+    if (item.action?.sticky) continue;
+    dropToast(item.id);
+    excess--;
+  }
   toasts = [...toasts, { id, text: shown.text, tone: shown.tone, action }];
   // One with a button stays long enough to reach it.
   const ms = action ? Math.max(UNDO_TOAST_MS, action.durationMs ?? 0) : shown.tone === "error" ? 5200 : 2800;
@@ -1717,6 +1732,7 @@ export async function writeClipboard(text: string): Promise<boolean> {
     return true;
   } catch {
     // http (not a secure context) has no async clipboard
+    const focused = document.activeElement as HTMLElement | null;
     const ta = document.createElement("textarea");
     ta.value = text;
     ta.style.position = "fixed";
@@ -1729,6 +1745,8 @@ export async function writeClipboard(text: string): Promise<boolean> {
       return false;
     } finally {
       ta.remove();
+      // selecting took the focus from the button pressed: a dialog's keyboard user stays where they were
+      focused?.focus({ preventScroll: true });
     }
   }
 }

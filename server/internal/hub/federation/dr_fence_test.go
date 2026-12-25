@@ -243,10 +243,17 @@ type drFenceTestHost struct {
 func (h *drFenceTestHost) HubID() string                        { return h.selfID }
 func (h *drFenceTestHost) HubName() string                      { return "Primary" }
 func (h *drFenceTestHost) Version() string                      { return "test" }
-func (h *drFenceTestHost) Group() Group                         { return h.group }
 func (h *drFenceTestHost) DRSelfFenced() bool                   { return h.selfFenced }
+func (h *drFenceTestHost) DRInstance() string                   { return h.selfInstance }
 func (h *drFenceTestHost) DRCenterInstance() string             { return h.selfInstance }
+func (h *drFenceTestHost) GroupChanged(_, _ string)             {}
 func (h *drFenceTestHost) RememberDRCenterInstance(_, _ string) {}
+func (h *drFenceTestHost) EnterDRSelfFence(_ context.Context, _, observedTerm int64, observedFrom, reason string) {
+	h.selfFenced = true
+	h.fencedObserved = observedTerm
+	h.fencedFrom = observedFrom
+	h.fencedReason = reason
+}
 func (h *drFenceTestHost) CheckDRPeerHello(peerHubID string, hello Hello) error {
 	res := EvaluateDRFence(h.selfID, h.selfInstance, h.group, h.selfFenced, peerHubID, string(hello.Center), hello.Term, hello.Instance)
 	if res.Action() == DRFenceSelfFence {
@@ -262,12 +269,13 @@ func (h *drFenceTestHost) ApplyDRPeerHello(_ *Link) error { return nil }
 
 func TestPeerHelloFirstFrameTriggersSelfFence(t *testing.T) {
 	var epoch int64 = 1
+	running := true
 	host := &drFenceTestHost{
 		selfID:       "hub-primary",
 		selfInstance: "inst-old",
 		group:        Group{Center: "hub-primary", Term: 3},
 	}
-	p := NewPeer(host, &Mesh{Mu: new(sync.Mutex), Epoch: &epoch}, nil, nil)
+	p := NewPeer(host, &Mesh{Mu: new(sync.Mutex), Running: &running, Epoch: &epoch, Group: &host.group}, nil, nil)
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
 	l := &Link{HubID: "hub-member", Ctx: ctx, Cancel: cancel}

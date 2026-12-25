@@ -194,3 +194,33 @@ func ModelLedReviewCriteriaError(doneWhen []string, note string, checks []assist
 func AllCriteriaEvidenced(criteria []db.TodoCriterion) bool {
 	return len(criteria) > 0 && !slices.ContainsFunc(criteria, func(c db.TodoCriterion) bool { return c.State != "met" })
 }
+
+// CleanCriterionReports normalizes and validates worker-reported acceptance criterion updates.
+func CleanCriterionReports(reports []assistantwire.CriterionReport, doneWhen []string) ([]assistantwire.CriterionReport, error) {
+	if len(reports) > 0 && len(doneWhen) == 0 {
+		return nil, fmt.Errorf(`criteria: number must be between 1 and 0 (this task has no done_when entries; omit "criteria" and put proof in "text" and "evidence")`)
+	}
+	out := make([]assistantwire.CriterionReport, 0, len(reports))
+	seen := map[int]bool{}
+	for _, r := range reports {
+		if r.Number < 1 || r.Number > len(doneWhen) {
+			return nil, fmt.Errorf(`criteria: number must be between 1 and %d (got %d); expected [{"number":1,"state":"met|not_met|pending","evidence":"..."}]`, len(doneWhen), r.Number)
+		}
+		if seen[r.Number] {
+			return nil, fmt.Errorf("criteria: number %d appears twice; report each done_when entry at most once", r.Number)
+		}
+		seen[r.Number] = true
+		r.State = assistantwire.CriterionReportState(strings.ToLower(strings.TrimSpace(string(r.State))))
+		switch r.State {
+		case "pending", "met", "not_met":
+		default:
+			return nil, fmt.Errorf(`criteria: state must be pending, met or not_met (got %q); expected [{"number":1,"state":"met","evidence":"..."}]`, r.State)
+		}
+		r.Evidence = textfmt.Clip(strings.TrimSpace(r.Evidence), 600)
+		if r.State != "pending" && r.Evidence == "" && len(r.Artifacts) == 0 {
+			return nil, fmt.Errorf(`criteria: number %d needs evidence (provide "evidence" or "artifacts" when state is %q)`, r.Number, r.State)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}

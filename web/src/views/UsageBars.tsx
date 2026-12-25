@@ -3,6 +3,7 @@
 // Clicking opens a compact sidebar-flush upward popover (`UsagePopover` in the lazy chunk), keeping chat unobstructed.
 import { Fragment, useRef, useState, type ReactNode } from "react";
 import { t as tr } from "../i18n";
+import { countUse } from "../lib/ui-placement-activation";
 import { markId } from "../lib/agent-kind";
 import { useSidebarUsageMode, useUsageAlertAt } from "../lib/sidebar-usage";
 import { canonicalUsageProvider, displayUsageAccounts, isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, usedPercent, usePinnedUsageAccounts, useUsagePercentScale, useUsageWindows, type UnconnectedProvider, type UsageAccount, type UsageWindow } from "../lib/usage-windows";
@@ -55,8 +56,15 @@ const EMPTY_UNCONNECTED: readonly UnconnectedProvider[] = [];
 
 /** Adaptive bottom usage strip (#19559, #20073, #21634); unconnected items render only when no live, notice, or historical rows exist. */
 export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixed, attentionOnly = false, variant = "summary" }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number; attentionOnly?: boolean; variant?: SidebarUsageVariant }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const setOpen = (next: boolean | ((cur: boolean) => boolean)) => {
+    setOpenState((cur) => {
+      const value = typeof next === "function" ? next(cur) : next;
+      if (!cur && value) countUse("core/navigation.sidebar-usage");
+      return value;
+    });
+  };
   useEscapeClose(open, () => setOpen(false));
   const pinnedIds = usePinnedUsageAccounts();
   const percentScale = useUsagePercentScale();

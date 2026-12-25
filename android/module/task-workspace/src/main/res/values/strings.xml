@@ -166,4 +166,73 @@
     <string name="task_workspace_mergetrain_policy_auto_merge">Auto-merge</string>
     <string name="task_workspace_mergetrain_approved">Approved</string>
     <string name="task_workspace_mergetrain_conflicts">Merge conflict</string>
+
+    <string name="task_workspace_okr_heading">Direction OKR</string>
+    <string name="task_workspace_okr_loading">Loading OKR summary…</string>
+    <string name="task_workspace_okr_refresh">Refresh OKR</string>
+    <string name="task_workspace_okr_load_error_title">Could not load direction OKR</string>
+    <string name="task_workspace_okr_offline_body">Assistant is offline. Retry once it reconnects.</string>
+    <string name="task_workspace_okr_conflict_body">OKR state changed elsewhere. Refresh to load the latest version.</string>
+    <string name="task_workspace_okr_refresh_failed">Could not refresh OKR. Showing the last loaded summary.</string>
+    <string name="task_workspace_okr_no_metrics">No metrics configured for this direction yet.</string>
+    <string name="task_workspace_okr_no_measurement">No measurements recorded yet.</string>
+    <string name="task_workspace_okr_last_measured">Last measured %1$s</string>
+
+    <string name="task_workspace_okr_phase_planning">Planning</string>
+    <string name="task_workspace_okr_phase_tracking">Tracking</string>
+    <string name="task_workspace_okr_phase_review">Review</string>
+    <string name="task_workspace_okr_phase_closed">Closed</string>
+    <string name="task_workspace_okr_status_draft">Draft</string>
+    <string name="task_workspace_okr_status_paused">Paused</string>
+    <string name="task_workspace_okr_status_completed">Completed</string>
+    <string name="task_workspace_okr_status_archived">Archived</string>
+
+    <string name="task_workspace_okr_freshness_fresh">Fresh</string>
+    <string name="task_workspace_okr_freshness_stale">Stale</string>
+    <string name="task_workspace_okr_freshness_missing">Missing</string>
+    <string name="task_workspace_okr_collection_unauthorized">Collection paused</string>
+    <string name="task_workspace_okr_collection_offline">Collector offline</string>
+    <string name="task_workspace_okr_collection_unconfigured">Not configured</string>
+
+    <string name="task_workspace_okr_metric_current">Current</string>
+    <string name="task_workspace_okr_metric_target">Target</string>
+    <string name="task_workspace_okr_metric_baseline">Baseline</string>
+    <string name="task_workspace_okr_metric_delta">Net change</string>
+    <string name="task_workspace_okr_metric_progress">Progress</string>
+    <string name="task_workspace_okr_target_achieved">Achieved</string>
+    <string name="task_workspace_okr_target_in_progress">In progress</string>
+    <string name="task_workspace_okr_target_incomparable">Incomparable</string>
+    <string name="task_workspace_okr_target_no_baseline">No baseline</string>
+    <string name="task_workspace_okr_target_no_measurement">Awaiting data</string>
+    <string name="task_workspace_okr_budget_within">Within budget</string>
+    <string name="task_workspace_okr_budget_exceeded">Over budget</string>
+
+    <string name="task_workspace_okr_presentation_disclosure">Custom details</string>
+    <string name="task_workspace_okr_presentation_state_expanded">Expanded</string>
+    <string name="task_workspace_okr_presentation_state_collapsed">Collapsed</string>
+    <string name="task_workspace_okr_presentation_loading">Loading custom view…</string>
+    <string name="task_workspace_okr_presentation_load_error">Could not load custom view.</string>
+    <string name="task_workspace_okr_presentation_refresh">Refresh view</string>
+    <string name="task_workspace_okr_presentation_reload_latest">Load latest</string>
+    <string name="task_workspace_okr_presentation_unconfigured">No custom view configured for this direction.</string>
+    <string name="task_workspace_okr_presentation_no_facts">No structured facts recorded for this snapshot yet.</string>
+    <string name="task_workspace_okr_presentation_too_large_title">View exceeds display limit</string>
+    <string name="task_workspace_okr_presentation_too_large_desc">The custom view is too large to render here. Use the scalar summary above.</string>
+    <string name="task_workspace_okr_presentation_contract_changed_title">Schema changed</string>
+    <string name="task_workspace_okr_presentation_contract_changed_desc">The metric schema changed and this layout needs to be republished.</string>
+    <string name="task_workspace_okr_presentation_snapshot_changed_title">Snapshot updated</string>
+    <string name="task_workspace_okr_presentation_snapshot_changed_desc">A newer measurement batch arrived. Load the latest snapshot to avoid mixing pages.</string>
+    <string name="task_workspace_okr_presentation_layout_changed_title">Layout updated</string>
+    <string name="task_workspace_okr_presentation_layout_changed_desc">The view layout changed. Load the latest snapshot to continue.</string>
+    <string name="task_workspace_okr_presentation_degraded_text">Showing plain-text summary because this visual view is not supported here.</string>
+    <string name="task_workspace_okr_presentation_degraded_native">Custom view cannot be rendered here. Showing the authoritative summary above.</string>
+    <string name="task_workspace_okr_presentation_kind_table">Table</string>
+    <string name="task_workspace_okr_presentation_kind_matrix">Matrix</string>
+    <string name="task_workspace_okr_presentation_kind_chart">Chart</string>
+    <string name="task_workspace_okr_presentation_scope_complete">All %1$d rows</string>
+    <string name="task_workspace_okr_presentation_scope_paged">Rows %1$d–%2$d of %3$d</string>
+    <string name="task_workspace_okr_presentation_layout_version">v%1$d</string>
+    <string name="task_workspace_okr_presentation_page_status">Page %1$d / %2$d · %3$d rows</string>
+    <string name="task_workspace_okr_presentation_prev_page">Previous</string>
+    <string name="task_workspace_okr_presentation_next_page">Next</string>
 </resources>

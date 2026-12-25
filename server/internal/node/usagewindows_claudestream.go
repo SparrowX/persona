@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
+	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -14,55 +15,43 @@ import (
 // reads that stream for its Claude assistant conversations (readAssistant), so every turn refreshes the windows with no
 // process, credential or request of its own. An event without unifiedWindows (an API key or a gateway) adds nothing.
 
-// claudeStreamUsageKey is the usage source of the Claude conversations one launcher runs with one config directory
-// choice (modelExecution.ConfigDir): their newer report replaces their own older one and never another pair's, which
-// may be signed in to another account.
-func claudeStreamUsageKey(launcher, configDir string) string {
-	return usagequota.ClaudeStreamUsageKey(launcher, configDir)
-}
-
-// parseClaudeRateLimitEvent reads one stream-json line's rate_limit_event as the account's windows sampled at now.
-func parseClaudeRateLimitEvent(line []byte, now time.Time) (proto.UsageAccount, bool) {
-	return usagequota.ParseClaudeRateLimitEvent(line, now)
-}
-
 // claudeStreamLocalPlan resolves the non-secret .claude.json plan metadata for a stream conversation's launcher and
 // config directory choice strictly to a single execution profile (never falling back across distinct profiles).
-func (n *Node) claudeStreamLocalPlan(launcher, configDir string) claudeLocalPlan {
+func (n *Node) claudeStreamLocalPlan(launcher, configDir string) orchestrator.ClaudeLocalPlan {
 	if n.sessionScope != nil {
-		return readClaudeLocalPlan(claudeGlobalConfigPath(n.home, n.sessionScope.claude))
+		return orchestrator.ReadClaudeLocalPlan(usagequota.ClaudeGlobalConfigPath(n.home, n.sessionScope.claude))
 	}
 	if configDir == "default" {
-		return readClaudeLocalPlan(claudeGlobalConfigPath(n.home, ""))
+		return orchestrator.ReadClaudeLocalPlan(usagequota.ClaudeGlobalConfigPath(n.home, ""))
 	}
 	if configDir != "" {
 		expanded := proto.ExpandHome(configDir, n.home)
 		if !filepath.IsAbs(expanded) {
-			return claudeLocalPlan{}
+			return orchestrator.ClaudeLocalPlan{}
 		}
-		return readClaudeLocalPlan(claudeGlobalConfigPath(n.home, expanded))
+		return orchestrator.ReadClaudeLocalPlan(usagequota.ClaudeGlobalConfigPath(n.home, expanded))
 	}
 	if launcher == "" {
-		return claudeLocalPlan{}
+		return orchestrator.ClaudeLocalPlan{}
 	}
 	profileDir := n.assistantConfigDir(launcher, "")
 	if !filepath.IsAbs(profileDir) {
-		return claudeLocalPlan{}
+		return orchestrator.ClaudeLocalPlan{}
 	}
-	return readClaudeLocalPlan(claudeGlobalConfigPath(n.home, profileDir))
+	return orchestrator.ReadClaudeLocalPlan(usagequota.ClaudeGlobalConfigPath(n.home, profileDir))
 }
 
 // claudeStreamUsage keeps a rate_limit_event line as its launcher's usage source, the way a local runtime's
 // usage.windows report is kept (runtimeUsageWindows): nothing while collection is off, the newest sample wins, and the
 // next polls keep it like any quiet source.
 func (n *Node) claudeStreamUsage(launcher, configDir string, line []byte, now time.Time) {
-	a, ok := parseClaudeRateLimitEvent(line, now)
+	a, ok := usagequota.ParseClaudeRateLimitEvent(line, now)
 	if !ok {
 		return
 	}
 	local := n.claudeStreamLocalPlan(launcher, configDir)
-	applyClaudeLocalPlan(&a, local)
-	source := claudeStreamUsageKey(launcher, configDir)
+	usagequota.ApplyClaudeLocalPlan(&a, local.Plan(), local.FromDisplayName(), local.AccountKey())
+	source := usagequota.ClaudeStreamUsageKey(launcher, configDir)
 	n.restoreUsageWindows(now)
 	st := &n.usageWin
 	st.mu.Lock()
@@ -71,7 +60,7 @@ func (n *Node) claudeStreamUsage(launcher, configDir string, line []byte, now ti
 		return
 	}
 	accounts := st.copyAccounts()
-	accounts[source] = proto.UsageNodeAccount{UsageAccount: a, AccountKey: local.accountKey, SourceKey: source}
+	accounts[source] = proto.UsageNodeAccount{UsageAccount: a, AccountKey: local.AccountKey(), SourceKey: source}
 	st.setAccounts(accounts, now)
 	st.mu.Unlock()
 	n.persistUsageWindows()

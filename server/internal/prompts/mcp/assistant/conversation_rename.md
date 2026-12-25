@@ -34,7 +34,7 @@ Rename: direction name via main-only direction_name (no date/kind); ordinary kin
     },
     "topic": {
       "type": "string",
-      "description": "ordinary topic, at most 14 characters"
+      "description": "ordinary topic, max 14 CJK/28 ASCII"
     },
     "user_asked": {
       "type": "boolean",

@@ -76,6 +76,11 @@ internal fun LazyListScope.taskWorkspaceBoardItems(
     onLoadMoreHistory: () -> Unit,
     onRetryHistory: () -> Unit,
     onRetryBoard: () -> Unit,
+    onRefreshOkr: () -> Unit = {},
+    onSelectOkrMetric: (String) -> Unit = {},
+    onToggleOkrPresentation: () -> Unit = {},
+    onGoToOkrPresentationPage: (Int) -> Unit = {},
+    onReloadLatestOkrPresentation: () -> Unit = {},
 ) {
     val board = state.effectiveBoard ?: return
     val isSoftError = state.boardOutcome is TaskWorkspaceOutcome.Failed ||
@@ -137,6 +142,21 @@ internal fun LazyListScope.taskWorkspaceBoardItems(
             onSetStaleOnly = onSetStaleOnly,
             onClearFilters = onClearFilters,
         )
+    }
+
+    val activeOkrDirection = state.selectedDirectionId?.trim()?.takeIf { it.isNotEmpty() }
+    if (activeOkrDirection != null && (state.okr.directionId == null || state.okr.directionId == activeOkrDirection)) {
+        item(key = "tw-direction-okr-${state.scopeKey}-$activeOkrDirection") {
+            Spacer(Modifier.height(Tokens.Space.s))
+            DirectionOkrBoardCard(
+                okr = state.okr,
+                onRefresh = onRefreshOkr,
+                onSelectMetric = onSelectOkrMetric,
+                onTogglePresentation = onToggleOkrPresentation,
+                onGoToPage = onGoToOkrPresentationPage,
+                onReloadLatestPresentation = onReloadLatestOkrPresentation,
+            )
+        }
     }
 
     item(key = "tw-sections") {

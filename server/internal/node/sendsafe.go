@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 	"github.com/nwverse/persona/server/internal/node/engineport"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
@@ -292,7 +293,7 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 			if text, err = n.closeNotices(ctx, pane, text, false); err != nil {
 				return err
 			}
-			if kind == "claude" && effortPickerShown(text) {
+			if kind == "claude" && modelpool.EffortPickerShown(text) {
 				if text, err = n.closeStrayEffortPicker(ctx, pane, false); err != nil {
 					return err
 				}
@@ -344,7 +345,7 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 			return err
 		}
 		// A /effort picker left open is a settings picker, not a question: Esc closes it with nothing changed.
-		if effortPickerShown(screen.Plain(shown)) {
+		if modelpool.EffortPickerShown(screen.Plain(shown)) {
 			if _, err = n.closeStrayEffortPicker(ctx, pane, true); err != nil {
 				return err
 			}
@@ -418,8 +419,8 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 // whose user chose to clear that exact draft (clear_draft) has it cleared and the box confirmed free first
 // (clearClaudeBox). A host that cannot probe keeps the check from before the probe: only dialogs refuse.
 func (n *Node) plainBoxRefusal(ctx context.Context, pane, shown, clearDraft string) error {
-	text, _ := tuiPromptText(shown)
-	if promptTextEmpty(text) {
+	text, _ := modelpool.TuiPromptText(shown)
+	if modelpool.PromptTextEmpty(text) {
 		return nil
 	}
 	if h, _, err := n.paneHost(pane); err != nil {
@@ -440,7 +441,7 @@ func (n *Node) plainBoxRefusal(ctx context.Context, pane, shown, clearDraft stri
 		if err != nil {
 			return n.unreadScreen(pane, err)
 		}
-		if text, _ = tuiPromptText(s); promptTextEmpty(text) {
+		if text, _ = modelpool.TuiPromptText(s); modelpool.PromptTextEmpty(text) {
 			return nil
 		}
 	}
@@ -575,7 +576,7 @@ func dialogRefusal(plain string) error { return dialogRefusalOf(plain, true) }
 // notice, since the dialog's head and other options may be above them.
 func dialogRefusalOf(plain string, whole bool) error {
 	head, notice := screen.DialogHead(plain), whole && screen.NoticeOnly(plain)
-	picker := whole && !notice && effortPickerShown(plain) // Esc closes it, nothing changed: dismiss_notice may (effort_picker.go)
+	picker := whole && !notice && modelpool.EffortPickerShown(plain) // Esc closes it, nothing changed: dismiss_notice may (effort_picker.go)
 	msg := dialogMessage
 	if head != "" {
 		msg = "电脑上的终端正开着一个对话框（「" + clipDialog(head, 120) + "」），这条消息没有发出去："

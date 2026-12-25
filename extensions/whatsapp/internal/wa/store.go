@@ -284,6 +284,37 @@ func (s *Store) ResolveLIDToPN(lid string) (string, bool) {
 	return pn, ok
 }
 
+// SameIdentity reports whether two WhatsApp JIDs refer to the same user or chat, accounting for LID <-> PN mappings.
+func (s *Store) SameIdentity(a, b string) bool {
+	na := NormalizeJID(a)
+	nb := NormalizeJID(b)
+	if na == "" || nb == "" {
+		return false
+	}
+	if na == nb {
+		return true
+	}
+	if s == nil {
+		return false
+	}
+	ca := CanonicalizeChatJID(na, s)
+	cb := CanonicalizeChatJID(nb, s)
+	if ca != "" && cb != "" && ca == cb {
+		return true
+	}
+	if IsPhoneJID(na) {
+		if lid, ok := s.ResolvePNToLID(na); ok && lid == nb {
+			return true
+		}
+	}
+	if IsPhoneJID(nb) {
+		if lid, ok := s.ResolvePNToLID(nb); ok && lid == na {
+			return true
+		}
+	}
+	return false
+}
+
 // ResolvePNToLID resolves a canonical phone JID to its mapped LID JID if known.
 func (s *Store) ResolvePNToLID(pn string) (string, bool) {
 	pn = NormalizeJID(pn)
@@ -556,6 +587,13 @@ func (s *Store) UpsertChat(c Chat) error {
 // UpsertMessage inserts or updates one message (deduplicated by (chat_jid, id)) and updates the
 // parent chat's latest preview, unread count, and mention tracking. Returns whether the row was newly inserted.
 func (s *Store) UpsertMessage(m Message, chatHint Chat, isLive bool) (inserted bool, err error) {
+	return s.UpsertMessageWithOptions(m, chatHint, isLive, false)
+}
+
+// UpsertMessageWithOptions inserts or updates one message. When skipInbox is true, the message is still
+// indexed locally (for quotes, context, and search) without incrementing unread/mention counters or
+// updating last_mention_id so /agent traffic does not surface as inbox todos.
+func (s *Store) UpsertMessageWithOptions(m Message, chatHint Chat, isLive, skipInbox bool) (inserted bool, err error) {
 	chatJID := CanonicalizeChatJID(m.ChatJID, s)
 	if !IsSupportedChatJID(chatJID) || strings.TrimSpace(m.ID) == "" {
 		return false, nil
@@ -679,27 +717,29 @@ func (s *Store) UpsertMessage(m Message, chatHint Chat, isLive bool) (inserted b
 		}
 	}
 
-	if strings.TrimSpace(chat.LastMsgID) == "" || m.At.Unix() >= chat.LastMsgTS.Unix() {
-		chat.LastMsgID = m.ID
-		chat.LastMsgTS = m.At
-		chat.LastMsgText = m.Text
-		chat.LastMsgFrom = senderName
-		chat.LastMsgMine = m.Mine
-	}
-	if isLive && inserted {
-		if m.Mine {
-			chat.UnreadCount = 0
-			chat.MentionCount = 0
-		} else {
-			chat.UnreadCount++
-			if m.MentionedMe && chat.Kind == "group" {
-				chat.MentionCount++
+	if !skipInbox {
+		if strings.TrimSpace(chat.LastMsgID) == "" || m.At.Unix() >= chat.LastMsgTS.Unix() {
+			chat.LastMsgID = m.ID
+			chat.LastMsgTS = m.At
+			chat.LastMsgText = m.Text
+			chat.LastMsgFrom = senderName
+			chat.LastMsgMine = m.Mine
+		}
+		if isLive && inserted {
+			if m.Mine {
+				chat.UnreadCount = 0
+				chat.MentionCount = 0
+			} else {
+				chat.UnreadCount++
+				if m.MentionedMe && chat.Kind == "group" {
+					chat.MentionCount++
+				}
 			}
 		}
-	}
-	if m.MentionedMe && !m.Mine && chat.Kind == "group" && m.At.Unix() >= chat.LastMentionTS.Unix() {
-		chat.LastMentionID = m.ID
-		chat.LastMentionTS = m.At
+		if m.MentionedMe && !m.Mine && chat.Kind == "group" && m.At.Unix() >= chat.LastMentionTS.Unix() {
+			chat.LastMentionID = m.ID
+			chat.LastMentionTS = m.At
+		}
 	}
 	chat.UpdatedAt = time.Now()
 	if err := putChatTx(tx, chat); err != nil {

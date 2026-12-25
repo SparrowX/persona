@@ -38,5 +38,22 @@
   "client_compat_field_protocol": "客户端协议",
   "client_compat_field_seen": "最近活跃",
   "client_compat_field_reason": "原因",
-  "check_client_inventory": "无法读取已注册客户端的版本清单。"
+  "check_client_inventory": "无法读取已注册客户端的版本清单。",
+  "client_coverage_recoverable_one": "列表中有 1 台设备落后于最低要求但可恢复：在该设备上更新 Persona 应用即可。",
+  "client_coverage_recoverable_other": "列表中有 {count} 台设备落后于最低要求但可恢复：请在每台设备上更新 Persona 应用。",
+  "client_coverage_server_mismatch_one": "列表中有 1 台设备需要更新的服务器协议；仅更新应用无法解决。",
+  "client_coverage_server_mismatch_other": "列表中有 {count} 台设备需要更新的服务器协议；仅更新应用无法解决。",
+  "client_coverage_unobserved_devices": "有 {count} 个已注册凭据没有近期上报，未在此评估；它们也可能被拒绝。",
+  "client_coverage_unobserved_title": "以下范围不在本清单观测内；这里没有记录并不代表兼容：",
+  "client_coverage_surface_history": "超过 {days} 天的上报会被清理且不参与评估，因此长期未活跃的设备状态未知。",
+  "client_coverage_surface_native_only": "持久化清单仅覆盖原生手机、平板和手表应用。",
+  "client_coverage_surface_web": "Web 客户端使用 Hub 选定的构建，不在本设备清单范围内。",
+  "client_coverage_surface_cli": "CLI 与自动化客户端只使用协议、不上报原生应用构建号，因此不在清单内。",
+  "client_coverage_surface_http": "纯 HTTP 及其他 API 集成不会被本报告观测。",
+  "client_coverage_surface_extensions": "扩展由其各自的兼容性门禁检查，不会作为设备列在这里。",
+  "client_coverage_lockout_title": "高风险：所有已知可管理设备都被该最低门槛拒绝，可能锁死最后一个管理入口。",
+  "client_coverage_lockout_body": "在抬升门槛前，请保留一个可达的管理途径并确认其可用。",
+  "client_coverage_lockout_web": "在浏览器中打开随 Hub 提供的 Web 界面；它不受原生应用最低版本限制。",
+  "client_coverage_lockout_local": "在 Hub 机器上运行 personad upgrade check；如接受风险，再用 --allow-client-incompat 执行本机切换。",
+  "client_coverage_lockout_restore": "若切换已经发生，请恢复并启动此前版本的 Hub 程序；此直接路径不会生成 controlled-upgrade 恢复清单或数据库备份。"
 }

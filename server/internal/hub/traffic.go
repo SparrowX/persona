@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/hub/extterminal/socketflow"
 	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/sessionlist"
 )
@@ -22,6 +23,7 @@ type trafficLog struct {
 	rows    map[trafficKey]trafficCount
 	timer   *time.Timer
 	stopped bool
+	flow    socketflow.Counters
 }
 
 type trafficKey struct {

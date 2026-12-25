@@ -32,6 +32,8 @@ const { DirectionDetail } = await import("./DirectionDetail");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const HOUR = 3_600_000;
+/** What the page reads with "Expand tasks & agents in sidebar" on, its default. */
+const TREE_READ = `${DIRECTION_TREE_PATH}?conversation_homes=1`;
 const iso = (agoMs: number) => new Date(Date.now() - agoMs).toISOString();
 
 const makeTodo = (id: string, title: string, patch: Partial<Todo> = {}): Todo => ({
@@ -90,7 +92,7 @@ describe("Direction detail", () => {
     }));
     const read = apiMock.getMockImplementation()!;
     apiMock.mockImplementation((path, init) => {
-      if (path === DIRECTION_TREE_PATH) {
+      if (path === TREE_READ) {
         return Promise.resolve({ directions: [{ id: "dir_core", name: "Core Platform", counts: { needs_you: 1 }, tasks }] });
       }
       if (path === "/assistant/directions/dir_core") {
@@ -135,7 +137,7 @@ describe("Direction detail", () => {
 
   it("draws the direction's question outline only with its Labs switch on, and reads no outline while off", async () => {
     const read = apiMock.getMockImplementation()!;
-    apiMock.mockImplementation((path, init) => path === DIRECTION_TREE_PATH
+    apiMock.mockImplementation((path, init) => path === TREE_READ
       ? Promise.resolve({ directions: [{ id: "dir_core", name: "Core Platform", counts: { needs_you: 0 }, tasks: [] }] })
       : read(path, init));
     seed({ todos: [], assistant: { machine_id: "m1", main: "main", conversations: [] } });
@@ -164,7 +166,7 @@ describe("Direction detail", () => {
     }));
     const read = apiMock.getMockImplementation()!;
     apiMock.mockImplementation((path, init) => {
-      if (path === DIRECTION_TREE_PATH) {
+      if (path === TREE_READ) {
         return Promise.resolve({ directions: [{ id: "dir_core", name: "Core Platform", counts: { needs_you: 0 }, tasks }] });
       }
       return read(path, init);

@@ -27,7 +27,7 @@ func (m *Manager) WatchFor(ctx context.Context, watchID devicewire.TerminalOutpu
 	if !live || m.d.MachineID() == "" || conn.Err() != nil {
 		return nil
 	}
-	return NewOutputWatch(watchID, m.d.MachineID(), conn, epoch)
+	return newOutputWatch(watchID, m.d.MachineID(), conn, epoch)
 }
 
 // ReserveOutput reserves a local socket nonce after validating the transport and a live watch.

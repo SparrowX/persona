@@ -3,10 +3,7 @@
 package assistant
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -66,18 +63,6 @@ func TestConclusionPreparedBeforeProviderCall(t *testing.T) {
 	if calls != 1 || len(a.Earlier) != 1 {
 		t.Fatalf("calls=%d, ask=%+v", calls, a)
 	}
-}
-
-type conclusionFailStore struct {
-	Store
-	unavailable atomic.Bool
-}
-
-func (s *conclusionFailStore) PutSetting(ctx context.Context, key string, value any) error {
-	if key == acceptanceKey && s.unavailable.Load() {
-		return errors.New("synthetic acceptance store unavailable")
-	}
-	return s.Store.PutSetting(ctx, key, value)
 }
 
 // A failed preparation releases the claim for retry but must never reach the provider from memory alone. The retry

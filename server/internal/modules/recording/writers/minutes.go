@@ -176,7 +176,7 @@ func (e *engine) WriteMinutes(ctx context.Context, max int) int {
 		return 0
 	}
 	now := e.now()
-	e.matchRecordings(now)
+	e.matchRecordings(ctx, now)
 	if e.Model == nil && e.ModelFor == nil {
 		return 0
 	}
@@ -291,7 +291,7 @@ func (e *engine) dropAudioAfterMinutes(id string, drop bool) {
 }
 
 // matchRecordings links complete recordings to overlapping calendar events and imported meetings.
-func (e *engine) matchRecordings(now time.Time) {
+func (e *engine) matchRecordings(ctx context.Context, now time.Time) {
 	due, backfill, late := recordingwire.ClassifyMatchCandidates(e.Store.Recordings(), now, minutesImportWait)
 	if len(due) == 0 && len(backfill) == 0 && len(late) == 0 {
 		return
@@ -325,23 +325,20 @@ func (e *engine) matchRecordings(now time.Time) {
 		}
 		st.recMu.Unlock()
 	}
-	for _, id := range backfill {
-		if r, ok := st.Recording(id); !ok || !recordingwire.CanBackfillCalendarMatch(r) || matchCalendar(r, events, meetings) == nil {
-			continue
+	// Historical backfill is capped and paced per round so large libraries never burst disk I/O.
+	matchBackfill := func(r *Recording) (recordingwire.CalendarKind, recordingwire.ItemID, string, bool) {
+		it := matchCalendar(r, events, meetings)
+		if it == nil {
+			return "", "", "", false
 		}
-		st.recMu.Lock()
-		if r, ok := st.Recording(id); ok && recordingwire.CanBackfillCalendarMatch(r) {
-			if it := matchCalendar(r, events, meetings); it != nil {
-				if recordingwire.ApplyBackfillCalendarMatch(r, recordingwire.CalendarKind(it.Kind), recordingwire.ItemID(it.ID), oneLine(it.Title)) {
-					r.Name = st.recordingName(r)
-				}
-				if st.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false) == nil {
-					e.index(KindRecording, string(r.ID), r.Name, r.Tagging, r.OneLine, r.StartedAt)
-				}
-			}
-		}
-		st.recMu.Unlock()
+		return recordingwire.CalendarKind(it.Kind), recordingwire.ItemID(it.ID), oneLine(it.Title), true
 	}
+	e.backfill.Run(ctx, backfill, func(id string) bool {
+		r, ok := st.Recording(id)
+		return ok && recordingwire.CanBackfillCalendarMatch(r) && matchCalendar(r, events, meetings) != nil
+	}, func(id string) bool {
+		return recordingwire.BackfillCalendarMatch(st.core, recordingwire.ID(id), matchBackfill)
+	})
 	for _, id := range late {
 		st.recMu.Lock()
 		if r, ok := st.Recording(id); ok && r.CanMatchCalendar() && r.MatchedRev >= r.Revision && r.ImportedMeeting == nil {

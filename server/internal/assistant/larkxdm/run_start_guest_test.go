@@ -35,19 +35,8 @@ func TestRunStartGuest(t *testing.T) {
 		dropped := false
 		wantTools := ReadOnlyToolNamesWithReply()
 		book := map[string]GuestSessionEntry{
-			"uuid-placeholder-1": {
-				MachineID:      "mac",
-				Kind:           GuestKind,
-				LarkxDM:        "user_1/chat_1",
-				RuntimeSession: "agy-guest-1",
-				Tools:          wantTools,
-			},
-			"agy-guest-1": {
-				MachineID: "mac",
-				Kind:      GuestKind,
-				LarkxDM:   "user_1/chat_1",
-				Tools:     wantTools,
-			},
+			"uuid-placeholder-1": NewGuestSessionEntry("mac", GuestKind, "user_1/chat_1", "agy-guest-1", wantTools),
+			"agy-guest-1":        NewGuestSessionEntry("mac", GuestKind, "user_1/chat_1", "", wantTools),
 		}
 		sid, err := RunStartGuest(false, wantTools,
 			func() (string, error) { t.Fatal("startFull should not be called"); return "", nil },
@@ -121,32 +110,10 @@ func TestRunStartGuest(t *testing.T) {
 func TestGuestRuntimeAdoptedAndKnowsGuestSession(t *testing.T) {
 	tools := ReadOnlyToolNamesWithReply()
 	book := map[string]GuestSessionEntry{
-		"uuid-ph": {
-			MachineID:      "mac",
-			Kind:           GuestKind,
-			LarkxDM:        "user_1/chat_1",
-			RuntimeSession: "agy-rt-1",
-			Tools:          tools,
-		},
-		"agy-rt-1": {
-			MachineID: "mac",
-			Kind:      GuestKind,
-			LarkxDM:   "user_1/chat_1",
-			Tools:     tools,
-		},
-		"uuid-old": {
-			MachineID:      "mac",
-			Kind:           GuestKind,
-			LarkxDM:        "user_1/chat_1",
-			RuntimeSession: "agy-old",
-			Tools:          tools,
-		},
-		"agy-old": {
-			MachineID: "mac",
-			Kind:      GuestKind,
-			LarkxDM:   "user_1/chat_1",
-			Tools:     tools,
-		},
+		"uuid-ph":  NewGuestSessionEntry("mac", GuestKind, "user_1/chat_1", "agy-rt-1", tools),
+		"agy-rt-1": NewGuestSessionEntry("mac", GuestKind, "user_1/chat_1", "", tools),
+		"uuid-old": NewGuestSessionEntry("mac", GuestKind, "user_1/chat_1", "agy-old", tools),
+		"agy-old":  NewGuestSessionEntry("mac", GuestKind, "user_1/chat_1", "", tools),
 	}
 	lookup := func(id string) (GuestSessionEntry, bool) {
 		e, ok := book[id]

@@ -19,6 +19,7 @@ func globalAgentBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/agents.directory-new-in-group", pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/agents.directory-group-actions", more, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/agents.directory-include-hidden", hidden, "android"),
+				hostedPlacement("core/agents.directory-bots", hidden, "android"),
 			},
 		},
 		{

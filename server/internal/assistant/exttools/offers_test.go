@@ -1,6 +1,7 @@
 package exttools_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -42,9 +43,9 @@ func (m *fakeManager) ToolOffers() exttools.Offers {
 	out := exttools.Offers{}
 	for i := range 20 {
 		if name := fmt.Sprintf("plain_%02d", i); !taken[name] {
-			out[name] = exttools.NewOffer(wire.MCPToolAccessRead, false, func(exttools.SpaceBinding) bool { return false })
+			out[name] = exttools.NewOffer(wire.MCPToolAccessRead, false, func(context.Context, exttools.SpaceCall, exttools.SpaceBinding) bool { return false })
 		}
-		out[fmt.Sprintf("space_%02d", i)] = exttools.NewOffer(wire.MCPToolAccessWrite, true, func(b exttools.SpaceBinding) bool {
+		out[fmt.Sprintf("space_%02d", i)] = exttools.NewOffer(wire.MCPToolAccessWrite, true, func(_ context.Context, _ exttools.SpaceCall, b exttools.SpaceBinding) bool {
 			return b.Extension() == "samplex" && b.Kind() == "sample" && b.Installation() == installation
 		})
 	}
@@ -129,7 +130,8 @@ func TestFilterSpaceToolsBoundary(t *testing.T) {
 		{"an owner that offers nothing", struct{}{}, true, "qa-space", true, exttools.SpaceBinding{}, "builtin connector plain space"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := exttools.FilterSpaceTools(mixedTools(), tc.owner, tc.assistant, tc.space, tc.known, tc.binding)
+			got := exttools.FilterSpaceTools(context.Background(), mixedTools(), tc.owner,
+				exttools.NewSpaceCall(tc.assistant, tc.space, tc.known, "", false, false), tc.binding)
 			if listed(got) != tc.want {
 				t.Fatalf("listed %q, want %q", listed(got), tc.want)
 			}
@@ -157,7 +159,8 @@ func TestFilterSpaceToolsConcurrentReinstall(t *testing.T) {
 	for range 8 {
 		readers.Go(func() {
 			for range 50 {
-				got := exttools.FilterSpaceTools(mixedTools(), m, true, "qa-space", true, bound)
+				got := exttools.FilterSpaceTools(context.Background(), mixedTools(), m,
+					exttools.NewSpaceCall(true, "qa-space", true, "", false, false), bound)
 				n := len(slices.DeleteFunc(got, func(tool proto.Tool) bool { return !strings.HasPrefix(tool.Name, "space_") }))
 				if n != 0 && n != 20 {
 					t.Errorf("a list mixed two installations: %d of 20 space tools", n)
@@ -169,7 +172,8 @@ func TestFilterSpaceToolsConcurrentReinstall(t *testing.T) {
 	readers.Wait()
 	close(stop)
 	churn.Wait()
-	if got := exttools.FilterSpaceTools(mixedTools(), m, true, "qa-space", true, bound); listed(got) != "builtin connector space" {
+	if got := exttools.FilterSpaceTools(context.Background(), mixedTools(), m,
+		exttools.NewSpaceCall(true, "qa-space", true, "", false, false), bound); listed(got) != "builtin connector space" {
 		t.Fatalf("after the churn: %q", listed(got))
 	}
 }

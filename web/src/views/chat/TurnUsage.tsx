@@ -11,6 +11,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
+import { countUse } from "../../lib/ui-placement-activation";
 import { formatTokens } from "../../lib/tokens";
 import { formatCost, parseUsage, turnCost, usageLines, usageTotals, usePrices } from "../../lib/turn-cost";
 import { cx, EASE, EXIT_MS, useExit } from "../../ui/atoms";
@@ -156,6 +157,8 @@ function UsageTrigger({ label, fullLabel, compact, lines, details, title, tip, t
           clear();
           // a click pins the card; the tooltip closes, as a tooltip does. A finger has no hover: a tap holds either, and
           // the next tap on the text lets it go
+          const willPin = touch ? mode !== "pinned" : !tip;
+          if (willPin) countUse("core/message.turn-usage");
           if (touch) setMode((m) => (m === "pinned" ? "closed" : "pinned"));
           else setMode(tip ? "closed" : "pinned");
         }}

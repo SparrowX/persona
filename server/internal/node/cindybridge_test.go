@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/cindy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -78,9 +79,8 @@ func TestCindyEngineDetected(t *testing.T) {
 }
 
 func TestCindyBridgeSessionsAndOperations(t *testing.T) {
-	oldPoll, oldRestart := cindyBridgePoll, cindyBridgeRestart
-	cindyBridgePoll, cindyBridgeRestart = 30*time.Millisecond, 30*time.Millisecond
-	t.Cleanup(func() { cindyBridgePoll, cindyBridgeRestart = oldPoll, oldRestart })
+	swap(t, &cindy.PollInterval, 30*time.Millisecond)
+	swap(t, &cindy.RestartInterval, 30*time.Millisecond)
 
 	n, _ := runtimeNode(t)
 	home := t.TempDir()
@@ -169,13 +169,9 @@ func TestCindyBridgeSessionsAndOperations(t *testing.T) {
 		case "/api/sessions/list":
 			_ = json.NewEncoder(w).Encode(sessions)
 		case "/api/runtime/sessions":
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"sessionId": "s2", "isTurnRunning": true},
-			})
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"sessionId": "s2", "isTurnRunning": true}})
 		case "/api/project-aliases/list":
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"projectKey": "/code/app", "alias": "App Monorepo"},
-			})
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"projectKey": "/code/app", "alias": "App Monorepo"}})
 		case "/api/interactions/pending":
 			_ = json.NewEncoder(w).Encode([]any{})
 		case "/api/sessions/messages":

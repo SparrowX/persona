@@ -36,6 +36,8 @@ internal fun rememberChatRowActions(
             replyImages = replyImages, localImages = localImages,
             onRetryEmpty = if (emptyRetryLineId != null) ({ text -> currentRetryEmpty(text) }) else null,
             emptyRetryLineId = emptyRetryLineId,
-            compactResend = compactResend)
+            compactResend = compactResend,
+            page = { item -> repository.loadVisualization(key, item.id) },
+            items = currentItems)
     }
 }

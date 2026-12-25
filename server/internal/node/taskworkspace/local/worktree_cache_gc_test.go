@@ -67,7 +67,7 @@ func TestWorktreeCacheGCTTLEvictionAndBudgetCap(t *testing.T) {
 	_ = os.Remove(linkedOutside)
 
 	// Budget 1.5x one entry retains newestKept after expiredDir (TTL) and olderKept (LRU) are evicted.
-	n.SweepWorktreeCachesWithBudget(t.Context(), now, oneEntryBytes+oneEntryBytes/2)
+	n.sweepWorktreeCachesWithBudget(t.Context(), now, oneEntryBytes+oneEntryBytes/2)
 
 	if _, err := os.Stat(expiredDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected 8d expired entry evicted by TTL, err=%v", err)
@@ -83,7 +83,7 @@ func TestWorktreeCacheGCTTLEvictionAndBudgetCap(t *testing.T) {
 	}
 
 	// Budget 0 (low free disk watermark) must evict all remaining entries.
-	n.SweepWorktreeCachesWithBudget(t.Context(), now, 0)
+	n.sweepWorktreeCachesWithBudget(t.Context(), now, 0)
 	if _, err := os.Stat(newestKept); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected budget 0 low-disk eviction to clear newestKept, err=%v", err)
 	}
@@ -120,9 +120,9 @@ func TestWorktreeCacheGCOrphanCleanupOnLastWorktreeRemoval(t *testing.T) {
 	wt1 := filepath.Join(checkouts, "wt1")
 	wt2 := filepath.Join(checkouts, "wt2")
 	runGitTest(t, repo, "worktree", "add", "-b", "feat/1", wt1)
-	n.CopyLocalFiles(t.Context(), repo, wt1)
+	n.copyLocalFiles(t.Context(), repo, wt1)
 	runGitTest(t, repo, "worktree", "add", "-b", "feat/2", wt2)
-	n.CopyLocalFiles(t.Context(), repo, wt2)
+	n.copyLocalFiles(t.Context(), repo, wt2)
 
 	commonDir, _, err := ResolveWorktreeGitInfo(t.Context(), repo)
 	if err != nil {
@@ -170,7 +170,7 @@ func TestWorktreeCacheGCToggleOffPreservesLockedRootUntilUnlocked(t *testing.T) 
 	}
 
 	now := time.Now().UTC()
-	n.SweepWorktreeCachesWithBudget(t.Context(), now, -1)
+	n.sweepWorktreeCachesWithBudget(t.Context(), now, -1)
 
 	if _, err := os.Stat(entryDir); err != nil {
 		unlock()
@@ -185,7 +185,7 @@ func TestWorktreeCacheGCToggleOffPreservesLockedRootUntilUnlocked(t *testing.T) 
 	}
 
 	unlock()
-	n.SweepWorktreeCachesWithBudget(t.Context(), now, -1)
+	n.sweepWorktreeCachesWithBudget(t.Context(), now, -1)
 
 	if _, err := os.Stat(entryDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected unlocked cache entry to be purged on subsequent sweep, err=%v", err)
@@ -231,7 +231,7 @@ func TestWorktreeCacheGCSweepPreservesConcurrentRegistrationAndRemoval(t *testin
 	}
 	defer func() { beforeWorktreeCacheRegistryCommit = origHook }()
 
-	n.SweepWorktreeCachesWithBudget(t.Context(), now, targetCacheDefaultBudget)
+	n.sweepWorktreeCachesWithBudget(t.Context(), now, targetCacheDefaultBudget)
 
 	worktreeCacheRegistryMu.Lock()
 	got := readWorktreeCacheRootsLocked(n.worktreeCacheRegistryPath())

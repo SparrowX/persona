@@ -20,6 +20,28 @@ func TestConformance(t *testing.T) {
 	if err := wire.ValidateJSON("Manifest", manifest); err != nil {
 		t.Fatalf("manifest schema validation failed: %v", err)
 	}
+	var parsed struct {
+		Contributes struct {
+			UI []struct {
+				ID        string `json:"id"`
+				Placement string `json:"placement"`
+				Icon      string `json:"icon"`
+			} `json:"ui"`
+		} `json:"contributes"`
+	}
+	if err := json.Unmarshal(manifest, &parsed); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	if len(parsed.Contributes.UI) != 1 {
+		t.Fatalf("expected 1 UI contribution, got %d", len(parsed.Contributes.UI))
+	}
+	uiItem := parsed.Contributes.UI[0]
+	if uiItem.ID != app.ExtensionID || uiItem.Placement != "extension_page" {
+		t.Fatalf("expected UI entry %q with placement extension_page, got %+v", app.ExtensionID, uiItem)
+	}
+	if uiItem.Icon != "" {
+		t.Fatalf("extension_page must not declare nav_page-only icon, got %q", uiItem.Icon)
+	}
 	exttest.Check(t, manifest, exttest.Serve(t, program()))
 }
 

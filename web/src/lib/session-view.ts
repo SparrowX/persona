@@ -1,8 +1,10 @@
 // An agent's page switches its middle in place between its conversation and its terminal (docs/web/web.md "Terminal ⇄ chat"),
 // as Moshi's session page does: a "Terminal | Chat" switch in the header and ⌘J. Which one shows is the address's
-// `?view=chat|term`; an address without it shows what that agent's page showed last (kept per browser), else the
-// conversation. Pure helpers here, so they are tested without a DOM; the hook is the page's side of it.
+// `?view=chat|term`, else what the user explicitly switched that agent to (kept per browser), else the browser's
+// Default Agent view setting (lib/agent-default-view.ts, default "chat"). Passive `?view=term` arrivals never pollute
+// per-agent memory. Pure helpers here, so they are tested without a DOM; the hook is the page's side of it.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useAgentDefaultView, type AgentDefaultView } from "./agent-default-view";
 import { browserStorage } from "./compatibility";
 import { isStoppedAgent, sessionCan, activityOf } from "./format";
 import { paneRoute } from "./herdr-tree";
@@ -10,6 +12,7 @@ import { navigate, useRoute, type Route, type SessionView } from "./router";
 import { isPaneAddress } from "./terminals";
 import type { OutboxEntry } from "./outbox";
 import type { Interaction, Session } from "./types";
+export { canResumeOnSend, resumeMessageBody, terminalResume, type TerminalResume } from "./stopped-resume";
 
 const KEY = "persona.sessionView";
 /** How many agents' last view are kept; the oldest go first. */
@@ -38,22 +41,21 @@ export function terminalWaits(
   return s.status === "blocked" || interactions.some((ix) => ix.kind === "screen") || (newest?.state === "failed" && newest.code === "dialog_open");
 }
 
-/** What sits where an agent chat's composer goes: the composer, or a stopped Agent's read-only line (#4754) with
- *  Terminal and Resume. Not for the assistant's chats, or while the computer is offline (the composer's offline line
- *  says that, and Resume could not reach it). */
-export function composerSlot(s: Session | undefined, o: { assistant?: boolean; offline?: boolean } = {}): "composer" | "stopped" {
-  return !o.assistant && !o.offline && isStoppedAgent(s) ? "stopped" : "composer";
-}
-
 /** The composer says "view-only": a row whose source or capabilities refuse sending. A native row from an older node
  *  (no capabilities) is not one: a message still resumes it there. */
 export function viewOnlyRow(s: Session | undefined): boolean {
   return Boolean(s && !sessionCan(s, "send") && (s.source_kind || s.capabilities));
 }
 
-/** The view to draw: the address's, else the one remembered, else the conversation; an explicit terminal address stays on its unavailable surface when there is no terminal. */
-export function resolveView(url: SessionView | undefined, remembered: SessionView | undefined, canTerminal: boolean): SessionView {
-  return url === "term" ? "term" : canTerminal ? (url ?? remembered ?? "chat") : "chat";
+/** The view to draw: the address's, else the one explicitly remembered, else the browser's default view (default "chat");
+ *  an explicit terminal address stays on its unavailable surface when there is no terminal. */
+export function resolveView(
+  url: SessionView | undefined,
+  remembered: SessionView | undefined,
+  canTerminal: boolean,
+  defaultView: AgentDefaultView = "chat",
+): SessionView {
+  return url === "term" ? "term" : canTerminal ? (url ?? remembered ?? defaultView) : "chat";
 }
 
 const keyOf = (mid: string, sid: string) => `${mid}/${sid}`;
@@ -103,30 +105,28 @@ export function terminalTarget(mid: string, id: string, sessions: readonly Sessi
   return { name: "terminal", mid, id };
 }
 
-/** The agent page's own view: what shows, and how to switch it (the address changes, in place: Back leaves the page). */
-export function useSessionView(mid: string, sid: string, canTerminal: boolean): [SessionView, (v: SessionView) => void] {
+/** The agent page's own view: what shows, how to switch it explicitly (`setView`, remembered per agent), and how to
+ *  open a view without writing memory (`openView`, e.g. `⋯ › Resume in terminal`). */
+export function useSessionView(mid: string, sid: string, canTerminal: boolean): [SessionView, (v: SessionView) => void, (v: SessionView) => void] {
   const route = useRoute();
+  const defaultView = useAgentDefaultView();
   const [remembered, setRemembered] = useState(() => readView(mid, sid));
+  useEffect(() => { setRemembered(readView(mid, sid)); }, [mid, sid]);
   const onPage = route.name === "session" || route.name === "tab";
-  const work = onPage && route.work === true;
-  const view = resolveView(onPage ? route.view : undefined, remembered, canTerminal);
-  useEffect(() => {
-    if (!canTerminal || work) return;
-    rememberView(mid, sid, view);
-    setRemembered(view);
-  }, [mid, sid, view, canTerminal, work]);
-  // one function for the page's life, reading the address when called: the chat's header is memoized on it
+  const view = resolveView(onPage ? route.view : undefined, remembered, canTerminal, defaultView);
   const at = useRef(route);
   at.current = route;
+  const openView = useCallback((v: SessionView) => {
+    const now = at.current;
+    if (now.name === "session" || now.name === "tab") navigate({ ...now, view: v }, true);
+    else navigate({ name: "session", mid, sid, view: v });
+  }, [mid, sid]);
   const setView = useCallback((v: SessionView) => {
     const now = at.current;
     if (now.name !== "session" && now.name !== "tab") return;
-    // In the browser only a user's mode change is a preference. A pending-card link and a temporary pane loss are not.
-    if (now.work) {
-      rememberView(mid, sid, v);
-      setRemembered(v);
-    }
+    rememberView(mid, sid, v);
+    setRemembered(v);
     navigate({ ...now, view: v }, true);
   }, [mid, sid]);
-  return [view, setView];
+  return [view, setView, openView];
 }

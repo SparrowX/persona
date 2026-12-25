@@ -68,6 +68,7 @@ type sessionIDWire struct {
 // modeled by runtime-sdk-go's DriverInvokeRequest. It carries no plan/params
 // nesting and no local-only execution flags.
 type invokeWire struct {
+	Launcher  string `json:"launcher,omitempty"`
 	Model     string `json:"model,omitempty"`
 	Prompt    string `json:"prompt"`
 	System    string `json:"system,omitempty"`

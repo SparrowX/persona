@@ -197,9 +197,47 @@ func TestOrchestrationPolicyMCPToolConfirmationAndNotAutoApproved(t *testing.T) 
 					t.Fatalf("invalid value %s: %+v", value, r)
 				}
 			}
-			// Only a downgrade has a card now: from autonomous, a model_led write is one to guided.
-			if code, body, _ := doPolicyHTTP(t, svc, "PUT", "/api/v1/assistant", "assistant", "full", `{"orchestration_policy":"autonomous","confirm_autonomous":true}`); code != http.StatusOK {
-				t.Fatalf("enable autonomous: %d %s", code, body)
+			// Escalation guided -> autonomous requires an explicit owner confirmation card and cannot be approved by assistant.
+			escDone := make(chan proto.ToolResult, 1)
+			go func() {
+				escDone <- toolCall(`{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}`)
+			}()
+			var escCard proto.Interaction
+			select {
+			case escCard = <-hub.cards:
+			case <-time.After(3 * time.Second):
+				t.Fatal("no owner confirmation card for guided -> autonomous")
+			}
+			if escCard.DecisionClass != proto.DecisionInPerson ||
+				!strings.Contains(escCard.Summary, settings.OrchestrationGuided+" -> "+settings.OrchestrationAutonomous) ||
+				escCard.ToolName != "persona_settings" {
+				t.Fatalf("unexpected escalation card: %+v", escCard)
+			}
+			escRaw, _ := json.Marshal(tc.answer)
+			if _, err := svc.Action(ctx, assistant.Action{Op: "answer", InteractionID: escCard.ID, Answer: escRaw}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case r := <-escDone:
+				if r.IsError {
+					t.Fatalf("escalation set: %+v", r)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("settings tool escalation did not return")
+			}
+			wantAfterEsc := settings.OrchestrationGuided
+			if tc.applied {
+				wantAfterEsc = settings.OrchestrationAutonomous
+			}
+			if r := toolCall(`{"action":"get","key":"assistant.orchestration_policy"}`); r.IsError || r.Content[0].Text != wantAfterEsc {
+				t.Fatalf("after escalation answer = %+v, want %q", r, wantAfterEsc)
+			}
+
+			// Downgrade from autonomous: a model_led write is saved as guided through owner confirmation.
+			if !tc.applied {
+				if code, body, _ := doPolicyHTTP(t, svc, "PUT", "/api/v1/assistant", "assistant", "full", `{"orchestration_policy":"autonomous","confirm_autonomous":true}`); code != http.StatusOK {
+					t.Fatalf("enable autonomous: %d %s", code, body)
+				}
 			}
 			done := make(chan proto.ToolResult, 1)
 			go func() {

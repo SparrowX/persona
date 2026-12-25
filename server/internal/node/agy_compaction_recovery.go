@@ -1,12 +1,9 @@
 package node
 
-import "strings"
+import "github.com/nwverse/persona/server/internal/node/agentexec/agy"
 
-type agyCompactionCursor struct {
-	seen            map[string]struct{}
-	lastInput       string
-	explicitPending int // accepted commands whose checkpoints have not been observed yet
-}
+// agyCompactionCursor aliases the pure checkpoint-matching cursor owned by node/agentexec/agy.
+type agyCompactionCursor = agy.CompactionCursor
 
 func localAgyCompactionRuntime(h *runtimeConn) bool {
 	return h != nil && h.agent() == agyAgent && !h.isDaemon() && !h.remoteAgent()
@@ -17,7 +14,7 @@ func (n *Node) refreshAgyCompactions(id string, assistant bool, pass *codexListP
 		return
 	}
 	st, ok := n.state.get(id)
-	if !ok || st.RemoteAgent || !(assistant || st.RuntimeAssistant || st.TaskExecution || st.IsMain) {
+	if !ok || !agy.CompactionSessionEligible(st.RemoteAgent, assistant, st.RuntimeAssistant, st.TaskExecution, st.IsMain) {
 		return
 	}
 	if !localAgyCompactionRuntime(n.runtimes.ownerOf(id)) {
@@ -40,8 +37,8 @@ func (n *Node) observeAgyCompactionsLocked(id string, startedNew bool) *agyCompa
 }
 
 func (n *Node) observeAgyCompactionsLockedIn(id string, startedNew bool, pass *codexListPass) *agyCompactionCursor {
-	conversation, ok := strings.CutPrefix(id, agyAgent+"-")
-	if !ok || !validID(conversation) {
+	conversation, ok := agy.CompactionConversationID(id, validID)
+	if !ok {
 		return nil
 	}
 	u, readable := n.agyTranscriptMeta(conversation)
@@ -51,7 +48,7 @@ func (n *Node) observeAgyCompactionsLockedIn(id string, startedNew bool, pass *c
 	cursor := n.agyCompactions[id]
 	known := cursor != nil
 	if !known && (readable || startedNew) {
-		cursor = &agyCompactionCursor{seen: make(map[string]struct{}, len(u.Checkpoints()))}
+		cursor = agy.NewCompactionCursor(len(u.Checkpoints()))
 		if n.agyCompactions == nil {
 			n.agyCompactions = make(map[string]*agyCompactionCursor)
 		}
@@ -61,39 +58,13 @@ func (n *Node) observeAgyCompactionsLockedIn(id string, startedNew bool, pass *c
 	if !readable {
 		return cursor
 	}
-	var unmarkedBeforeNextInput int
-	needsRecovery := false
-	for _, checkpoint := range u.Checkpoints() {
-		if _, seen := cursor.seen[checkpoint.Key()]; seen {
-			continue
-		}
-		cursor.seen[checkpoint.Key()] = struct{}{}
-		if checkpoint.AfterInput() == cursor.lastInput && cursor.explicitPending > 0 {
-			if checkpoint.Explicit() {
-				cursor.explicitPending--
-			} else {
-				unmarkedBeforeNextInput++
-			}
-		} else if !checkpoint.Explicit() {
-			needsRecovery = true
-		}
-	}
-	// If the export omits the /compact input, match one unmarked checkpoint to each accepted
-	// command from the same turn, after accounting for the checkpoints with an explicit marker.
-	needsRecovery = needsRecovery || unmarkedBeforeNextInput > cursor.explicitPending
-	cursor.explicitPending = max(0, cursor.explicitPending-unmarkedBeforeNextInput)
-	if u.LastInput() != cursor.lastInput {
-		cursor.lastInput, cursor.explicitPending = u.LastInput(), 0
-	}
-	if known && needsRecovery {
+	if cursor.Observe(u.Checkpoints(), u.LastInput(), known) {
 		n.contextCompacted(id)
 	}
 	return cursor
 }
 
 func (n *Node) explicitRuntimeContextCompacted(id string, cursor *agyCompactionCursor) {
-	if cursor != nil {
-		cursor.explicitPending++
-	}
+	cursor.MarkExplicitPending()
 	n.contextCompacted(id)
 }

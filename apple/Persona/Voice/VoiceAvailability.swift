@@ -382,9 +382,6 @@ extension APIClient {
         var info: VoiceInfoState?
         /// The roster's default manager when it was asked (nil: not read, or a hub without one).
         var defaultID: String? = nil
-        /// The speech service the hub recommends while no voice extension can take a call (#23457, `calls.offer` of
-        /// GET /api/v1/extensions/-/speech-setup); nil when it can, when it offers none, and on a hub older than it.
-        var callsOffer: SpeechSetupOffer? = nil
 
         /// The manager the picked voice extension runs on, which `info` was asked of and every request to it names;
         /// nil for the default's.
@@ -428,32 +425,6 @@ extension APIClient {
                                           manager: probe?.manager, opens: opens)
     }
 
-    /// The speech service the group's hub recommends for calls while it can take none (#23457), as it said last.
-    func callsOffer(group: String) -> SpeechSetupOffer? { probes[group]?.callsOffer }
-
-    /// The hub's calls offer where `availability` misses only the hub's side (no voice extension, or one not set up):
-    /// its steps open instead of the refusal, from the composer's phone icon (#23457) and a call placed from Siri or
-    /// Recents (#23926). Nil for any other refusal, and while the hub offers nothing (an older hub, one that takes calls).
-    func callsSetupOffer(_ availability: VoiceAvailability, group: String) -> SpeechSetupOffer? {
-        switch availability {
-        case .noExtension, .needsSetup: callsOffer(group: group)
-        default: nil
-        }
-    }
-
-    /// What the calls offer's button does (#23457): posts `key` (nil: an offer that asks none) to the hub's calls setup
-    /// route, where the hub turns the service and voice on, checks and saves the key, and throws its words when it
-    /// refuses; then asks the hub again, so the next call goes through.
-    func setUpCalls(key: String?, api: APIClient) async throws {
-        let _: SpeechSetup = try await api.post("/api/v1/extensions/-/speech-setup/calls", body: CallsSetUp(key: key))
-        forget(group: api.group)
-        await refresh(group: api.group, api: api)
-    }
-
-    private nonisolated struct CallsSetUp: Encodable {
-        var key: String?
-    }
-
     /// Whether the group's hub takes a call at all (its voice extension), whatever the conversation.
     func extensionAvailability(group: String) -> VoiceAvailability {
         let probe = probes[group]
@@ -486,9 +457,6 @@ extension APIClient {
         }
         var probe = Probe(extensions: extensions, info: nil, defaultID: defaultManager(group))
         if let voice = VoiceAvailability.pick(extensions) { probe.info = await api.voiceManager(probe.manager).voiceInfo(voice.id) }
-        // A hub without the speech setup (older than #23457) answers 404: no offer, as before.
-        let setup: SpeechSetup? = try? await api.get("/api/v1/extensions/-/speech-setup")
-        probe.callsOffer = setup?.calls.ready == false ? setup?.calls.offer : nil
         askedAt[group] = now
         if probes[group] != probe { probes[group] = probe }
     }

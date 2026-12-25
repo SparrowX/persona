@@ -5,6 +5,8 @@
   "claude_missing_here": "Claude Code isn't installed on this computer yet.",
   "launcher_missing": "Can't find the model entry “{launcher}” on {machine}. It may have been removed.",
   "launcher_missing_here": "Can't find the model entry “{launcher}” on this computer. It may have been removed.",
+  "launcher_missing_program": "The program {program} that {launcher} runs on {machine} is missing or cannot be run.",
+  "launcher_missing_program_here": "The program {program} that {launcher} runs on this computer is missing or cannot be run.",
   "model_not_offered": "The model entry “{launcher}” doesn't offer the model “{model}”.",
   "model_not_offered_available": "The model entry “{launcher}” doesn't offer the model “{model}”. Available models: {models}.",
   "not_logged_in": "This conversation's Claude Code profile on {machine} isn't signed in. Sign in to that profile on {machine}, or use an API key.",
@@ -61,5 +63,12 @@
   "modes_process_unknown_machine": "Persona couldn’t identify which running Claude Code process on {machine} belongs to this session, so it couldn’t restart it in Full access. Check the terminal on {machine}, or stop and resume the session and try again.",
   "modes_bypass_unavailable_machine": "Full Access can’t be enabled while this Agent is running on {machine}. Check the current mode, or stop and resume it or start a new Agent in Full Access.",
   "modes_no_composer_machine": "Claude Code’s input box isn’t visible in the terminal on {machine} (a dialog may be open, or the Agent may have exited). Check the terminal on {machine}, then try again.",
-  "modes_tui_failed_machine": "Couldn’t switch the permission mode in the terminal on {machine}. Check the current mode on {machine}, then try again."
+  "modes_tui_failed_machine": "Couldn’t switch the permission mode in the terminal on {machine}. Check the current mode on {machine}, then try again.",
+  "agy_auth_mode_oauth": "a Google account sign-in",
+  "agy_auth_mode_gemini_api_key": "a Gemini API key",
+  "agy_auth_mode_other": "another sign-in",
+  "agy_sign_in_changed": "This conversation was started while Antigravity on {machine} used {saved_sign_in}, and it now uses {current_sign_in}. Nothing was sent. Switch this conversation to the current sign-in, or continue in a new conversation.",
+  "agy_sign_in_changed_here": "This conversation was started while Antigravity on this computer used {saved_sign_in}, and it now uses {current_sign_in}. Nothing was sent. Switch this conversation to the current sign-in, or continue in a new conversation.",
+  "agy_channel_required": "This Antigravity conversation on {machine} needs its configured account or channel to resume, so nothing was sent. Select its original account or channel, or continue in a new conversation.",
+  "agy_channel_required_here": "This Antigravity conversation needs its configured account or channel to resume, so nothing was sent. Select its original account or channel, or continue in a new conversation."
 }

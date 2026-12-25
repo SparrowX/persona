@@ -534,7 +534,7 @@ func (b *Book) Flush(ctx context.Context, conv string, snapshot func() (json.Raw
 }
 
 func (b *Book) flushLocked(ctx context.Context, key string, snapshot func() (json.RawMessage, bool)) error {
-	for range attempts {
+	for attempt := range attempts {
 		raw, ok := snapshot()
 		if !ok {
 			return ErrNotReady
@@ -563,8 +563,10 @@ func (b *Book) flushLocked(ctx context.Context, key string, snapshot func() (jso
 			}
 			val = canonical(cur)
 		}
+		updated := false
 		b.mu.Lock()
 		if b.epoch == ioEpoch && b.invalidateGen == ioInvGen {
+			updated = true
 			if !saved && next == 0 {
 				if b.rows[key].rev == old.rev {
 					delete(b.rows, key)
@@ -576,6 +578,17 @@ func (b *Book) flushLocked(ctx context.Context, key string, snapshot func() (jso
 			}
 		}
 		b.mu.Unlock()
+		if saved && attempt == attempts-1 && updated {
+			// A commit on the final attempt still has to observe the current
+			// snapshot; check it without spending another compare-and-set.
+			raw, ok = snapshot()
+			if !ok {
+				return ErrNotReady
+			}
+			if string(canonical(raw)) == string(val) {
+				return nil
+			}
+		}
 	}
 	return ErrConflict
 }
@@ -583,7 +596,7 @@ func (b *Book) flushLocked(ctx context.Context, key string, snapshot func() (jso
 // flushScopedLocked flushes headKey and convKey atomically while the caller holds their
 // stripe locks, rereading on revision conflict until both rows match snapshot.
 func (b *Book) flushScopedLocked(ctx context.Context, headKey, convKey string, snapshot func() (headRaw, convRaw json.RawMessage, ok bool)) error {
-	for range attempts {
+	for attempt := range attempts {
 		headRaw, convRaw, ok := snapshot()
 		if !ok {
 			return ErrNotReady
@@ -659,13 +672,26 @@ func (b *Book) flushScopedLocked(ctx context.Context, headKey, convKey string, s
 			b.mu.Unlock()
 			continue
 		}
+		updated := false
 		b.mu.Lock()
 		if b.epoch == ioEpoch && b.invalidateGen == ioInvGen {
+			updated = true
 			for k, v := range canonVals {
 				b.keep(k, makeRow(revs[k], v))
 			}
 		}
 		b.mu.Unlock()
+		if saved && attempt == attempts-1 && updated {
+			// A commit on the final attempt still has to observe the current
+			// snapshot; check it without spending another compare-and-set.
+			headNow, convNow, ok := snapshot()
+			if !ok {
+				return ErrNotReady
+			}
+			if string(canonical(headNow)) == string(headVal) && string(canonical(convNow)) == string(convVal) {
+				return nil
+			}
+		}
 	}
 	return ErrConflict
 }

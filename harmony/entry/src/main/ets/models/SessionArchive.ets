@@ -31,13 +31,15 @@ function sessionActivityToken(data: Record<string, Object>): string {
 }
 
 /**
- * Mirrors server `IsUnanswerableClaudeBg` (`#26069`): a blocked headless `claude_bg` session
- * with zero pending interactions, neither terminal nor approve capability, and no active background work.
+ * Mirrors server `IsUnanswerableExternalClaude` (`#26069`, `#40517`): a blocked external
+ * `claude_bg` or `claude_cli` session with zero pending interactions, neither terminal nor
+ * approve capability, and no active background work.
  */
 export function isUnanswerableClaudeBg(rawOrRow: Object | undefined | null): boolean {
   const data = sessionRecordData(rawOrRow);
   if (!Object.keys(data).length) return false;
-  if (Wire.text(data, 'source_kind').trim() !== 'claude_bg') return false;
+  const sourceKind = Wire.text(data, 'source_kind').trim();
+  if (sourceKind !== 'claude_bg' && sourceKind !== 'claude_cli') return false;
   if (Wire.text(data, 'status').trim() !== 'blocked') return false;
   if (Wire.number(data, 'pending_interactions') !== 0) return false;
   const capabilities = Wire.object(data, 'capabilities');

@@ -1,11 +1,7 @@
 package archguard
 
 import (
-	"fmt"
-	"go/importer"
-	"go/token"
 	"go/types"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1729,18 +1725,14 @@ func TestContractExternalInterfacesListed(t *testing.T) {
 		}
 	}
 	targets = append(targets, serverModule+"/internal/db", serverModule+"/internal/prompts")
-	listed, err := goListExport(serverDir, targets)
+	listed, err := listPackages(serverDir, targets)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fset := token.NewFileSet()
-	imp := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-		p, ok := listed[path]
-		if !ok || p.Export == "" {
-			return nil, fmt.Errorf("no export data for %s", path)
-		}
-		return os.Open(p.Export)
-	})
+	imp, err := sourceTypes.load(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const sdkPrefix = "github.com/nwverse/persona/sdk/go"
 	readable := func(pkgPath string) bool {
 		return pkgPath == serverModule || strings.HasPrefix(pkgPath, serverModule+"/") ||

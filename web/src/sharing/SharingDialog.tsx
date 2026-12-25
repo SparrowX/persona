@@ -4,7 +4,7 @@ import { credentialOwner, onCredentialChange } from "../lib/api";
 import { defaultKnown, defaultManager, onManagerChoice, shownManager } from "../lib/manager-choice";
 import { getState, onHubEvent, subscribe } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Button, Dialog, Spinner, Switch, toast } from "../ui/atoms";
+import { Button, Dialog, Spinner, Switch, toast, writeClipboard } from "../ui/atoms";
 import { askConfirm } from "../ui/confirm";
 import { Disclosure } from "../ui/Disclosure";
 import { DisclosureSection } from "../ui/DisclosureSection";
@@ -84,8 +84,8 @@ export default function SharingDialog({ session, targetKind, title, onClose }: {
   const copyURL = async (key: string, url: string) => {
     const current = modelRef.current; if (!url || !current?.client.valid()) return;
     setCopyState(null);
-    try { await navigator.clipboard.writeText(url); if (current === modelRef.current && current.client.valid()) setCopyState({ key, status: "copied" }); }
-    catch { if (current === modelRef.current && current.client.valid()) setCopyState({ key, status: "failed" }); }
+    const ok = await writeClipboard(url);
+    if (current === modelRef.current && current.client.valid()) setCopyState({ key, status: ok ? "copied" : "failed" });
   };
   // A new link is copied as it is made: the click that made it is the one that asked for it.
   const createdID = state?.createdID;

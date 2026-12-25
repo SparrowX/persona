@@ -28,22 +28,22 @@ func contextFixture(t *testing.T, root, rel, body string) {
 func TestContextDetailAgy(t *testing.T) {
 	home := t.TempDir()
 	src := ContextSources{
-		Home:         home,
-		Profile:      filepath.Join(home, ".gemini", "antigravity-cli"),
-		AssistantDir: filepath.Join(home, ".persona", "assistant"),
-		MemoryDir:    filepath.Join(home, ".claude", "memory"),
+		home:         home,
+		profile:      filepath.Join(home, ".gemini", "antigravity-cli"),
+		assistantDir: filepath.Join(home, ".persona", "assistant"),
+		memoryDir:    filepath.Join(home, ".claude", "memory"),
 	}
 	row := proto.Session{SessionID: "agy-abcd1234", Agent: "agy", Cwd: t.TempDir(), Assistant: true}
-	contextFixture(t, src.Home, ".gemini/GEMINI.md", "global rules\nAPI_KEY=hidden\n"+src.Home+"/docs\n"+strings.Repeat("a", 18000))
-	contextFixture(t, src.AssistantDir, "AGENTS.md", "assistant")
-	contextFixture(t, src.MemoryDir, "MEMORY.md", "index\nsecret: hidden")
-	contextFixture(t, src.Profile, "persona-supervision/abcd1234/AGENTS.md", "policy")
+	contextFixture(t, src.home, ".gemini/GEMINI.md", "global rules\nAPI_KEY=hidden\n"+src.home+"/docs\n"+strings.Repeat("a", 18000))
+	contextFixture(t, src.assistantDir, "AGENTS.md", "assistant")
+	contextFixture(t, src.memoryDir, "MEMORY.md", "index\nsecret: hidden")
+	contextFixture(t, src.profile, "persona-supervision/abcd1234/AGENTS.md", "policy")
 	contextFixture(t, row.Cwd, "GEMINI.md", "workspace\n\"env\": {\n\"foo\":\"hidden\"\n}")
-	contextFixture(t, src.Profile, "mcp/docs/z.json", "hidden")
-	contextFixture(t, src.Profile, "mcp/docs/a.json", "hidden")
-	contextFixture(t, src.Profile, "mcp/docs/sk-hidden.json", "hidden")
-	contextFixture(t, src.Profile, "builtin/skills/test/SKILL.md", "---\nname: plan\ndescription: >-\n  Workflow\n  notes\n---\nRead me\ntoken: hidden")
-	if err := os.Symlink(filepath.Join(src.Home, ".gemini/GEMINI.md"), filepath.Join(row.Cwd, "AGENTS.md")); err != nil {
+	contextFixture(t, src.profile, "mcp/docs/z.json", "hidden")
+	contextFixture(t, src.profile, "mcp/docs/a.json", "hidden")
+	contextFixture(t, src.profile, "mcp/docs/sk-hidden.json", "hidden")
+	contextFixture(t, src.profile, "builtin/skills/test/SKILL.md", "---\nname: plan\ndescription: >-\n  Workflow\n  notes\n---\nRead me\ntoken: hidden")
+	if err := os.Symlink(filepath.Join(src.home, ".gemini/GEMINI.md"), filepath.Join(row.Cwd, "AGENTS.md")); err != nil {
 		t.Fatal(err)
 	}
 	d, err := src.Collect(t.Context(), &row)
@@ -60,7 +60,7 @@ func TestContextDetailAgy(t *testing.T) {
 		t.Fatal(d.MCPServers)
 	}
 	b, _ := json.Marshal(d)
-	if strings.Contains(string(b), "hidden") || strings.Contains(string(b), src.Home) {
+	if strings.Contains(string(b), "hidden") || strings.Contains(string(b), src.home) {
 		t.Fatal("unsanitized response")
 	}
 }
@@ -69,19 +69,19 @@ func TestContextDetailHomeSymlinksAndDedup(t *testing.T) {
 	home := t.TempDir()
 	outside := t.TempDir()
 	src := ContextSources{
-		Home:         home,
-		Profile:      filepath.Join(home, ".gemini", "antigravity-cli"),
-		AssistantDir: filepath.Join(home, ".persona", "assistant"),
+		home:         home,
+		profile:      filepath.Join(home, ".gemini", "antigravity-cli"),
+		assistantDir: filepath.Join(home, ".persona", "assistant"),
 	}
-	row := proto.Session{SessionID: "agy-sym", Agent: "agy", Cwd: src.AssistantDir, Assistant: true}
+	row := proto.Session{SessionID: "agy-sym", Agent: "agy", Cwd: src.assistantDir, Assistant: true}
 	contextFixture(t, home, "config/GEMINI.md", "linked global rules")
 	contextFixture(t, home, "packs/my-skill/SKILL.md", "---\nname: my-skill\ndescription: Linked skill\n---\nBody")
-	contextFixture(t, src.AssistantDir, ".claude/skills/persona-work/SKILL.md", "---\nname: persona-work\ndescription: Work skill\n---\nBody")
+	contextFixture(t, src.assistantDir, ".claude/skills/persona-work/SKILL.md", "---\nname: persona-work\ndescription: Work skill\n---\nBody")
 	contextFixture(t, outside, "escape/SKILL.md", "---\nname: escape\ndescription: Outside home\n---\nsecret")
 	if err := os.MkdirAll(filepath.Join(home, ".gemini", "skills"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(src.AssistantDir, ".agents", "skills"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(src.assistantDir, ".agents", "skills"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(home, "config", "GEMINI.md"), filepath.Join(home, ".gemini", "GEMINI.md")); err != nil {
@@ -93,7 +93,7 @@ func TestContextDetailHomeSymlinksAndDedup(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, "escape"), filepath.Join(home, ".gemini", "skills", "escape")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(src.AssistantDir, ".claude", "skills", "persona-work"), filepath.Join(src.AssistantDir, ".agents", "skills", "persona-work")); err != nil {
+	if err := os.Symlink(filepath.Join(src.assistantDir, ".claude", "skills", "persona-work"), filepath.Join(src.assistantDir, ".agents", "skills", "persona-work")); err != nil {
 		t.Fatal(err)
 	}
 	d, err := src.Collect(t.Context(), &row)
@@ -125,7 +125,7 @@ func TestContextDetailRejectsHomeLinksToNonDocuments(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	src := ContextSources{Home: home, Profile: profile, MemoryDir: filepath.Join(profile, "memory")}
+	src := ContextSources{home: home, profile: profile, memoryDir: filepath.Join(profile, "memory")}
 	d, err := src.Collect(t.Context(), &proto.Session{Agent: "codex", Assistant: true})
 	if err != nil || len(d.Rules) != 0 || len(d.Skills) != 0 || d.MemoryIndex != nil {
 		t.Fatal("a link exposed a non-document file")
@@ -134,26 +134,26 @@ func TestContextDetailRejectsHomeLinksToNonDocuments(t *testing.T) {
 
 func TestContextDetailProfiles(t *testing.T) {
 	home := t.TempDir()
-	src := ContextSources{Home: home, Profile: filepath.Join(home, ".codex")}
+	src := ContextSources{home: home, profile: filepath.Join(home, ".codex")}
 	row := proto.Session{SessionID: "s", Agent: "codex", Cwd: t.TempDir()}
-	contextFixture(t, src.Profile, "config.toml", `[mcp_servers.notes]
+	contextFixture(t, src.profile, "config.toml", `[mcp_servers.notes]
 enabled_tools = ["write","read"]
 disabled_tools = ["write"]
 [mcp_servers.notes.env]
 PRIVATE="hidden"
 [mcp_servers.off]
 enabled=false`)
-	contextFixture(t, src.Profile, "AGENTS.md", "rules")
+	contextFixture(t, src.profile, "AGENTS.md", "rules")
 	contextFixture(t, row.Cwd, ".agents/skills/docs/SKILL.md", "help")
 	d, err := src.Collect(t.Context(), &row)
 	if err != nil || len(d.Rules) != 1 || len(d.Skills) != 1 || len(d.MCPServers) != 1 || !d.MCPServers[0].ConfiguredOnly || !slices.Equal(d.MCPServers[0].Eager, []string{"read"}) {
 		t.Fatal(d, err)
 	}
 	row.Agent = "claude"
-	contextFixture(t, src.Profile, "CLAUDE.md", "profile rules")
-	contextFixture(t, src.Profile, ".claude.json", `{"mcpServers":{"notes":{"tools":["configured"],"env":{"TOKEN":"hidden"}}}}`)
-	src.Tools = []string{"mcp__docs__find", "mcp__docs__open", "mcp__docs__find"}
-	src.Deferred = []string{"mcp__docs__open"}
+	contextFixture(t, src.profile, "CLAUDE.md", "profile rules")
+	contextFixture(t, src.profile, ".claude.json", `{"mcpServers":{"notes":{"tools":["configured"],"env":{"TOKEN":"hidden"}}}}`)
+	src.tools = []string{"mcp__docs__find", "mcp__docs__open", "mcp__docs__find"}
+	src.deferred = []string{"mcp__docs__open"}
 	d, err = src.Collect(t.Context(), &row)
 	if err != nil || len(d.Rules) != 1 || len(d.MCPServers) != 2 || !slices.Equal(d.MCPServers[0].Eager, []string{"find"}) || !slices.Equal(d.MCPServers[0].Lazy, []string{"open"}) || !slices.Equal(d.MCPServers[1].Eager, []string{"configured"}) {
 		t.Fatal(d, err)
@@ -162,9 +162,9 @@ enabled=false`)
 
 func TestContextDetailEscapedBudget(t *testing.T) {
 	home := t.TempDir()
-	src := ContextSources{Home: home, Profile: filepath.Join(home, ".codex")}
+	src := ContextSources{home: home, profile: filepath.Join(home, ".codex")}
 	for i := range 130 {
-		contextFixture(t, src.Profile, fmt.Sprintf("skills/skill%d/SKILL.md", i), "---\ndescription: '"+strings.Repeat("<", 512)+"'\n---\n"+strings.Repeat("&", 5000))
+		contextFixture(t, src.profile, fmt.Sprintf("skills/skill%d/SKILL.md", i), "---\ndescription: '"+strings.Repeat("<", 512)+"'\n---\n"+strings.Repeat("&", 5000))
 	}
 	d, err := src.Collect(t.Context(), &proto.Session{Agent: "codex"})
 	b, _ := json.Marshal(d)
@@ -201,7 +201,7 @@ func TestContextDetailRuntimeInjectionsCodexClaudeAgy(t *testing.T) {
 			`{"timestamp":"2026-12-24T01:00:02Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":` + mustJSONString(t, handoffTag+"\n\nPlease verify this.") + `}]}}}`,
 		}
 		contextFixture(t, filepath.Dir(rollout), filepath.Base(rollout), strings.Join(lines, "\n")+"\n")
-		src := ContextSources{Home: home, Profile: filepath.Join(home, ".codex"), TranscriptPath: rollout}
+		src := ContextSources{home: home, profile: filepath.Join(home, ".codex"), transcriptPath: rollout}
 		d, err := src.Collect(t.Context(), &proto.Session{SessionID: "codex-1", Agent: "codex", Assistant: true})
 		if err != nil {
 			t.Fatal(err)
@@ -231,7 +231,7 @@ func TestContextDetailRuntimeInjectionsCodexClaudeAgy(t *testing.T) {
 			`{"timestamp":"2026-12-24T01:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":` + mustJSONString(t, switchTag+"\n\nNext step") + `}]}}`,
 		}
 		contextFixture(t, filepath.Dir(rollout), filepath.Base(rollout), strings.Join(lines, "\n")+"\n")
-		src := ContextSources{Home: home, Profile: filepath.Join(home, ".codex"), TranscriptPath: rollout}
+		src := ContextSources{home: home, profile: filepath.Join(home, ".codex"), transcriptPath: rollout}
 		d, err := src.Collect(t.Context(), &proto.Session{SessionID: "codex-2", Agent: "codex"})
 		if err != nil {
 			t.Fatal(err)
@@ -248,7 +248,7 @@ func TestContextDetailRuntimeInjectionsCodexClaudeAgy(t *testing.T) {
 			`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<persona-context>\nLive snapshot line\nTOKEN=secret-tok\n</persona-context>"},{"type":"text","text":` + mustJSONString(t, handoffTag) + `},{"type":"text","text":"Actual question"}]}}`,
 		}
 		contextFixture(t, filepath.Dir(transcriptFile), filepath.Base(transcriptFile), strings.Join(lines, "\n")+"\n")
-		src := ContextSources{Home: home, Profile: filepath.Join(home, ".claude"), TranscriptPath: transcriptFile}
+		src := ContextSources{home: home, profile: filepath.Join(home, ".claude"), transcriptPath: transcriptFile}
 		d, err := src.Collect(t.Context(), &proto.Session{SessionID: "claude-1", Agent: "claude"})
 		if err != nil {
 			t.Fatal(err)
@@ -272,7 +272,7 @@ func TestContextDetailRuntimeInjectionsCodexClaudeAgy(t *testing.T) {
 			`{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":` + mustJSONString(t, content) + `}`,
 		}
 		contextFixture(t, filepath.Dir(agyFile), filepath.Base(agyFile), strings.Join(lines, "\n")+"\n")
-		src := ContextSources{Home: home, Profile: filepath.Join(home, ".gemini", "antigravity-cli"), TranscriptPath: agyFile}
+		src := ContextSources{home: home, profile: filepath.Join(home, ".gemini", "antigravity-cli"), transcriptPath: agyFile}
 		d, err := src.Collect(t.Context(), &proto.Session{SessionID: "agy-conv1", Agent: "agy"})
 		if err != nil {
 			t.Fatal(err)
@@ -290,7 +290,7 @@ func TestContextDetailRuntimeInjectionsCodexClaudeAgy(t *testing.T) {
 		rollout := filepath.Join(home, ".codex", "sessions", "2026", "12", "24", "rollout-huge.jsonl")
 		line := `{"timestamp":"2026-12-24T01:00:00Z","type":"event_msg","payload":{"type":"user_message","message":` + mustJSONString(t, blocks.String()+"Question") + `}}`
 		contextFixture(t, filepath.Dir(rollout), filepath.Base(rollout), line+"\n")
-		src := ContextSources{Home: home, Profile: filepath.Join(home, ".codex"), TranscriptPath: rollout}
+		src := ContextSources{home: home, profile: filepath.Join(home, ".codex"), transcriptPath: rollout}
 		d, err := src.Collect(t.Context(), &proto.Session{SessionID: "codex-huge", Agent: "codex"})
 		if err != nil {
 			t.Fatal(err)
@@ -326,10 +326,10 @@ enabled_tools = ["read"]
 		},
 	})
 	src := ContextSources{
-		Home:     home,
-		Profile:  profile,
-		Tools:    eager,
-		Deferred: lazy,
+		home:     home,
+		profile:  profile,
+		tools:    eager,
+		deferred: lazy,
 	}
 	d, err := src.Collect(t.Context(), &proto.Session{SessionID: "codex-asst", Agent: "codex", Assistant: true, Cwd: t.TempDir()})
 	if err != nil {
@@ -353,13 +353,13 @@ enabled_tools = ["read"]
 		t.Fatalf("unexpected persona counts/tokens: %+v", persona)
 	}
 
-	// Verify DiscoverMCP callback populates mounted persona MCP tools dynamically for Codex assistant sessions.
+	// Verify discoverMCP callback populates mounted persona MCP tools dynamically for Codex assistant sessions.
 	var queried assistantwire.MCPToolsQuery
 	dynSrc := ContextSources{
-		Home:             home,
-		Profile:          profile,
-		CanonicalSession: "canonical-codex-asst",
-		DiscoverMCP: func(_ context.Context, q assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error) {
+		home:             home,
+		profile:          profile,
+		canonicalSession: "canonical-codex-asst",
+		discoverMCP: func(_ context.Context, q assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error) {
 			queried = q
 			return assistantwire.MCPToolsReply{
 				Folding: true,
@@ -375,7 +375,7 @@ enabled_tools = ["read"]
 		t.Fatal(err)
 	}
 	if !queried.Assistant || queried.SessionID.String() != "canonical-codex-asst" || !queried.WithSOTASurface {
-		t.Fatalf("unexpected DiscoverMCP query: %+v", queried)
+		t.Fatalf("unexpected discoverMCP query: %+v", queried)
 	}
 	if len(dynDetail.MCPServers) != 2 || dynDetail.MCPServers[1].Name != "persona" || dynDetail.MCPServers[1].ConfiguredOnly ||
 		!slices.Equal(dynDetail.MCPServers[1].Eager, []string{"kb_search", "persona_tool_call", "persona_tools_search"}) ||

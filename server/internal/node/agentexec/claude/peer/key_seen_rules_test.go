@@ -32,7 +32,7 @@ func TestPeerKeyName(t *testing.T) {
 	if AuthRequired {
 		socket = `\\.\pipe\LOCAL\cc-msg-00112233445566778899aabbccddeeff`
 	}
-	if !PathUsable(socket) {
+	if !pathUsable(socket) {
 		t.Errorf("%s is not usable here", socket)
 	}
 }

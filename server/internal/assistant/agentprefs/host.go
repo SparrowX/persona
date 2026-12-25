@@ -59,7 +59,10 @@ type Component struct {
 	hideAgentIntroAt atomic.Int64
 	localKeepSeen    atomic.Bool
 	keepSeenLoaded   atomic.Bool
-	sharedKeepSeen   atomic.Int32                                     // 0=unset (use local), 1=false, 2=true
+	sharedKeepSeen   atomic.Int32 // 0=unset (use local), 1=false, 2=true
+	localHideDisp    atomic.Bool
+	hideDispLoaded   atomic.Bool
+	sharedHideDisp   atomic.Int32                                     // 0=unset (use local), 1=false, 2=true
 	localPolicy      atomic.Pointer[fleetinventory.UnreadQuietPolicy] // local fallback, warmed on reconnect
 	sharedPolicy     atomic.Pointer[fleetinventory.UnreadQuietPolicy] // nil on the manager that owns display settings
 	backgroundMu     sync.Mutex                                       // serialize startup reads and explicit writes

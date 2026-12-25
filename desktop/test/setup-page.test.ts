@@ -134,3 +134,143 @@ test("setup input detection preserves subpaths, gates HTTP-to-TLS upgrade on val
   assert.equal(trailingPair.kind, "pair");
   assert.equal(trailingPair.hasPin, true);
 });
+
+test("first-run onboarding keeps the no-hub guidance inside the collapsed help region with keyboard-accessible disclosure", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const html = await source("setup.html");
+  assert.match(
+    html,
+    /<button id="toggle-help"[^>]*aria-expanded="false"[^>]*aria-controls="onboarding-help"/,
+    "help toggle must start collapsed with aria-expanded and aria-controls",
+  );
+  const helpMatch = html.match(/<div id="onboarding-help"([^>]*)>([\s\S]*?)<\/div>\s*<\/div>\s*<!-- Persona Link section -->/);
+  assert.ok(helpMatch, "setup.html must define #onboarding-help");
+  const helpAttrs = helpMatch[1] ?? "";
+  const helpInner = helpMatch[2] ?? "";
+  assert.match(helpAttrs, /\bhidden\b/, "#onboarding-help must start hidden so default first-screen layout stays clean");
+  assert.match(helpAttrs, /role="region"/, "#onboarding-help must expose a region landmark");
+  assert.match(helpAttrs, /aria-labelledby="toggle-help"/, "#onboarding-help must be labelled by #toggle-help");
+
+  const disclosureMatch = helpInner.match(/<details id="onboarding-no-hub"([^>]*)>([\s\S]*?)<\/details>/);
+  assert.ok(disclosureMatch, "#onboarding-no-hub disclosure must live inside #onboarding-help");
+  const disclosureAttrs = disclosureMatch[1] ?? "";
+  const disclosureInner = disclosureMatch[2] ?? "";
+  assert.doesNotMatch(disclosureAttrs, /\bopen\b/, "#onboarding-no-hub must start closed");
+  assert.match(disclosureInner, /<summary[^>]*>[\s\S]*<svg[\s\S]*<span data-i18n="help_no_hub_toggle"><\/span>[\s\S]*<\/summary>/);
+  for (const key of ["help_no_hub_what", "help_no_hub_others", "help_no_hub_yours"]) {
+    assert.match(disclosureInner, new RegExp(`data-i18n="${key}"`), `#onboarding-no-hub must render ${key}`);
+  }
+
+  const js = await source("setup.js");
+  const start = js.indexOf('toggleHelpButton.addEventListener("click"');
+  const end = js.indexOf('openLinkViewButton.addEventListener("click"', start);
+  assert.notEqual(start, -1, "setup.js must wire toggleHelpButton");
+  assert.notEqual(end, -1, "setup.js must keep openLinkViewButton after help handlers");
+  const snippet = js.slice(start, end);
+
+  let clickHandler: (() => void) | undefined;
+  let toggleHandler: (() => void) | undefined;
+  let helpScrolled = 0;
+  let noHubScrolled = 0;
+  const attrs = new Map<string, string>([["aria-expanded", "false"]]);
+  const onboardingHelp = {
+    hidden: true,
+    scrollIntoView() { helpScrolled += 1; },
+  };
+  const onboardingNoHub = {
+    open: false,
+    addEventListener(event: string, fn: () => void) {
+      if (event === "toggle") toggleHandler = fn;
+    },
+    scrollIntoView() { noHubScrolled += 1; },
+  };
+  const toggleHelpButton = {
+    addEventListener(event: string, fn: () => void) {
+      if (event === "click") clickHandler = fn;
+    },
+    setAttribute(name: string, value: string) {
+      attrs.set(name, value);
+    },
+  };
+  runInNewContext(snippet, { toggleHelpButton, onboardingHelp, onboardingNoHub });
+  assert.ok(clickHandler, "toggleHelpButton must register a click listener");
+  assert.ok(toggleHandler, "onboardingNoHub must register a toggle listener");
+
+  clickHandler();
+  assert.equal(onboardingHelp.hidden, false);
+  assert.equal(attrs.get("aria-expanded"), "true");
+  assert.equal(helpScrolled, 1);
+
+  onboardingNoHub.open = true;
+  toggleHandler();
+  assert.equal(noHubScrolled, 1);
+
+  clickHandler();
+  assert.equal(onboardingHelp.hidden, true);
+  assert.equal(attrs.get("aria-expanded"), "false");
+  assert.equal(onboardingNoHub.open, false, "collapsing help resets the nested no-hub disclosure");
+});
+
+test("beginner onboarding and connection-failure copy are complete, aligned with current paths, and free of CLI walls in all locales", async () => {
+  const expectedPaths: Record<"en" | "zh-Hans" | "ja", readonly string[]> = {
+    en: [
+      "Settings › Devices",
+      "Settings › Devices & Persona Server › Devices & Pairing › Devices",
+      "Settings › Advanced › Devices",
+    ],
+    "zh-Hans": [
+      "设置 › 设备",
+      "设置 › 设备与 Persona 服务器 › 设备与配对 › 设备",
+      "设置 › 高级 › 设备",
+    ],
+    ja: [
+      "設定 › デバイス",
+      "設定 › デバイスと Persona サーバー › デバイスとペアリング › デバイス",
+      "設定 › 詳細 › デバイス",
+    ],
+  };
+  const cliWall = /\b(?:personad|persona-link|curl|docker|brew|npm|ssh)\b|`|\$\s/;
+  const techLeak = /\b(?:personad|TLS|18660|18662|ERR_[A-Z0-9_]+)\b/;
+  const requiredHelpKeys = [
+    "hub_hint",
+    "help_toggle",
+    "help_step_1",
+    "help_step_2",
+    "help_no_hub_toggle",
+    "help_no_hub_what",
+    "help_no_hub_others",
+    "help_no_hub_yours",
+  ] as const;
+  const recoveryErrorBodies = [
+    "err_invalid_url_body",
+    "err_cert_untrusted_body",
+    "err_cert_pin_mismatch_body",
+    "err_cert_expired_body",
+    "err_tls_protocol_body",
+    "err_connection_refused_body",
+    "err_dns_failed_body",
+    "err_timeout_body",
+    "err_offline_body",
+    "err_unknown_body",
+    "hub_connection_failed",
+    "hub_connection_retry_failed",
+  ] as const;
+
+  for (const locale of ["en", "zh-Hans", "ja"] as const) {
+    const words: Record<string, string> = JSON.parse(await source(`locales/${locale}.json`));
+    for (const key of requiredHelpKeys) {
+      const value = words[key];
+      assert.ok(typeof value === "string" && value.trim().length > 0, `${locale}.${key} must be non-empty`);
+      assert.doesNotMatch(value, cliWall, `${locale}.${key} must not contain raw CLI commands`);
+      assert.doesNotMatch(value, techLeak, `${locale}.${key} must stay plain-language`);
+    }
+    for (const path of expectedPaths[locale]) {
+      assert.ok((words.help_step_1 ?? "").includes(path), `${locale}.help_step_1 must include current Settings path: ${path}`);
+    }
+    for (const key of recoveryErrorBodies) {
+      const value = words[key];
+      assert.ok(typeof value === "string" && value.trim().length > 0, `${locale}.${key} must be non-empty`);
+      assert.doesNotMatch(value, techLeak, `${locale}.${key} must keep technical details behind disclosure`);
+    }
+  }
+});

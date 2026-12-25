@@ -3,11 +3,13 @@ package meeting
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1114,6 +1116,93 @@ func TestScanAutoJoinRefreshesExpiringTokenHandlesInvalidGrantAndReportsMissingA
 		mgr.mu.Lock()
 		defer mgr.mu.Unlock()
 		return mgr.activeByBot["bot-refresh"] == nil
+	})
+}
+
+func TestWatchLoopFinalizesOnFeishu122001MeetingStatusUnexpected(t *testing.T) {
+	// Verify isMeetingEndedError covers both structured APIError(122001) and wrapped plain errors.
+	if !isMeetingEndedError(&feishu.APIError{Op: "poll_meeting_events", Code: 122001, Msg: "unexpected"}) {
+		t.Fatal("expected APIError code 122001 to be classified as meeting ended")
+	}
+	if !isMeetingEndedError(errors.New("poll failed: Meeting Status Unexpected")) {
+		t.Fatal("expected wrapped 'meeting status unexpected' error text to be classified as meeting ended")
+	}
+
+	var joinCount atomic.Int32
+	var pollCount atomic.Int32
+	fakeFeishu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "tenant_access_token": "tok", "expire": 7200})
+		case "/open-apis/vc/v1/bots/join":
+			n := joinCount.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]string{"meeting_id": fmt.Sprintf("mt_122001_%d", n)}})
+		case "/open-apis/vc/v1/bots/events":
+			pollCount.Add(1)
+			mid := r.URL.Query().Get("meeting_id")
+			if mid == "mt_122001_1" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 122001, "msg": "meeting status unexpected"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{}}})
+		case "/open-apis/vc/v1/bots/leave":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 122001, "msg": "meeting status unexpected"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer fakeFeishu.Close()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(st, nil, nil)
+	mgr.pollInterval = 20 * time.Millisecond
+
+	client := feishu.NewClient("cli_1", "sec_1", "feishu").WithBaseURL(fakeFeishu.URL)
+	bot := store.BotConfig{ID: "bot-122001", Name: "Bot 122001"}
+
+	rec1, err := mgr.JoinByNumber(context.Background(), bot, client, "111222333", "", "Ended Meeting")
+	if err != nil {
+		t.Fatalf("first join failed: %v", err)
+	}
+
+	// watchLoop should detect 122001, finalize the record, and release activeByBot + activeByMeeting.
+	waitUntil(t, 2*time.Second, func() bool {
+		mgr.mu.Lock()
+		defer mgr.mu.Unlock()
+		return mgr.activeByBot[bot.ID] == nil && mgr.activeByMeeting[rec1.MeetingID] == nil && mgr.activeByMeeting["111222333"] == nil
+	})
+	if pollCount.Load() == 0 {
+		t.Fatal("expected watchLoop to poll at least once before finalizing")
+	}
+
+	gotRec, ok := st.FindMeeting(bot.ID, rec1.ID)
+	if !ok {
+		t.Fatalf("expected finalized meeting record %s in store", rec1.ID)
+	}
+	if gotRec.Status != "ended" {
+		t.Fatalf("expected finalized status 'ended', got %q (error=%q)", gotRec.Status, gotRec.Error)
+	}
+	if gotRec.Error != "" {
+		t.Fatalf("expected clean finalization without error on 122001 leave/poll, got %q", gotRec.Error)
+	}
+
+	// Slot release must allow the same bot to join a subsequent meeting without "already attending" error.
+	rec2, err := mgr.JoinByNumber(context.Background(), bot, client, "444555666", "", "Next Meeting")
+	if err != nil {
+		t.Fatalf("expected bot to join next meeting after 122001 finalization, got error: %v", err)
+	}
+	if rec2.MeetingID != "mt_122001_2" {
+		t.Fatalf("unexpected second meeting_id: %q", rec2.MeetingID)
+	}
+
+	_ = mgr.Leave(context.Background(), bot.ID, rec2.MeetingID)
+	waitUntil(t, 2*time.Second, func() bool {
+		mgr.mu.Lock()
+		defer mgr.mu.Unlock()
+		return mgr.activeByBot[bot.ID] == nil
 	})
 }
 

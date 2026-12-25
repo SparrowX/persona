@@ -36,6 +36,9 @@ export interface ReviewViewerInfo {
 export type ReviewViewer = ReviewViewerInfo;
 
 export interface CreatePublicCommentInput {
+  /** The same on every try of one comment: the hub stores it once and answers a retry with the stored one.
+   *  Left out for a hub from before the field. */
+  client_id?: string;
   section_key: string;
   parent_id?: string | null;
   body: string;
@@ -200,7 +203,7 @@ export function updatePublicProfile(token: string, displayName: string, inviteTo
   );
 }
 
-export function createPublicComment(
+function postPublicComment(
   token: string,
   payload: CreatePublicCommentInput,
   inviteToken?: string,
@@ -213,4 +216,20 @@ export function createPublicComment(
     },
     reviewInviteHeaders(token, inviteToken),
   );
+}
+
+/** Sends a comment. A hub from before `client_id` refuses the unknown field with `400 invalid_request` and stores
+ *  nothing, so the comment goes again without it, as pages of that time sent it. */
+export async function createPublicComment(
+  token: string,
+  payload: CreatePublicCommentInput,
+  inviteToken?: string,
+): Promise<{ comment: ReviewCommentItem; viewer: ReviewViewerInfo }> {
+  try {
+    return await postPublicComment(token, payload, inviteToken);
+  } catch (err) {
+    if (!payload.client_id || !(err instanceof ReviewApiError) || err.status !== 400 || err.code !== "invalid_request") throw err;
+    const { client_id: _, ...withoutId } = payload;
+    return postPublicComment(token, withoutId, inviteToken);
+  }
 }

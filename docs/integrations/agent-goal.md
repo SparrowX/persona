@@ -297,4 +297,4 @@ Plans: `MOCK_TASKS=1 MOCK_AGENT_PLANS=1` gives two working agents a plan (one of
 
 ## Out of scope
 
-- No setting, pausing, or clearing goals in the App: send `/goal …` in the terminal or in the composer (Claude Code commands are sent through as usual).
+- Native Apple and Android goal dialogs remain read-only for now; on those clients, send `/goal …` in the terminal or in the composer. On the Web client, `GoalBar`'s dialog supports updating or clearing the goal (and pausing or resuming Codex terminal goals) when the session accepts `/goal`.

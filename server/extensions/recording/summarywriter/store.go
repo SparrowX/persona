@@ -122,11 +122,13 @@ func (s *Service) commitWithRetry(ctx context.Context, key string, plan commitPl
 }
 
 // commit runs a plan with CAS retries and returns only the receipt/error. An
-// empty key gets a process-local unique idempotency key so a lost-response
-// resend replays the original receipt instead of writing twice.
+// empty key gets a unique idempotency key so a lost-response resend replays the
+// original receipt instead of writing twice. The host remembers a recording's
+// last keys on disk: one that counted from 1 in every process was refused after
+// a restart, and the minutes it carried were lost.
 func (s *Service) commit(ctx context.Context, key string, plan commitPlan) (kbdoc.CommitReceipt, error) {
 	if key == "" {
-		key = fmt.Sprintf("sw-%d", s.keySeq.Add(1))
+		key = fmt.Sprintf("sw-%s-%d", s.process, s.keySeq.Add(1))
 	}
 	r, _, err := s.commitWithRetry(ctx, key, plan)
 	return r, err

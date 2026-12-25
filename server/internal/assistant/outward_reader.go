@@ -32,7 +32,7 @@ func (s *Service) visitor(ctx context.Context, machine, session string) string {
 	return larkxdm.VisitorOf(ctx, machine, session, func(m, id string) (root string, unknown bool, from [][2]string) {
 		o, known := s.originOf(ctx, id)
 		m = s.canonical(cmp.Or(m, cmp.Or(o, &convOrigin{}).MachineID)) // a to-do's origin: a conversation, on its own machine
-		_, guest, err := larkxDMGuestOf(s, ctx, m, id)
+		_, guest, err := larkxdm.GuestKey(ctx, s.meetingSession(), m, id)
 		if root = cmp.Or(o, &convOrigin{}).DM; guest {
 			root = id
 		} else if o != nil && o.Origin == OriginTask && root == "" { // a run whose own record lost it: its task's (told once the schedule reads)

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -182,6 +183,27 @@ func TestNodeSessionReclaimedPaneSurvivesReload(t *testing.T) {
 		got := rows["session"]
 		if got.Pane != s.Pane || got.ReclaimedHerdr != (s.Pane == "" && s.ReclaimedHerdr) || got.StopCause != s.StopCause {
 			t.Fatalf("binding %q after reload: pane %q, reclaimed %t", s.Pane, got.Pane, got.ReclaimedHerdr)
+		}
+	}
+}
+
+// What a node put of its held messages can be read back with the stop cause, for the node that has to know that it is stored.
+func TestNodeSessionStopHasTheHeldMessages(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	for _, held := range []string{`[{"id":"h1","refused":"gone"}]`, ""} {
+		if err := d.PutNodeSession(ctx, "synthetic-machine", "synthetic-held", NodeSession{Launcher: "claude", Cwd: "workspace", RewindHeld: json.RawMessage(held)}); err != nil {
+			t.Fatal(err)
+		}
+		got, found, err := d.NodeSessionStop(ctx, "synthetic-machine", "synthetic-held")
+		var list []struct {
+			ID      string `json:"id"`
+			Refused string `json:"refused"`
+		}
+		if len(got.RewindHeld) > 0 {
+			err = errors.Join(err, json.Unmarshal(got.RewindHeld, &list))
+		}
+		if err != nil || !found || (len(list) == 1 && list[0].ID == "h1" && list[0].Refused == "gone") != (held != "") {
+			t.Fatalf("put %q, read %s, %v, %v", held, got.RewindHeld, found, err)
 		}
 	}
 }

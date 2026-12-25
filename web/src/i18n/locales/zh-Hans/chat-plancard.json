@@ -1,5 +1,6 @@
 {
   "step_of": "第 {step} / {total} 步",
   "close": "关闭计划",
-  "chip_label": "计划：第 {step} / {total} 步，{current}"
+  "chip_label": "计划：第 {step} / {total} 步，{current}",
+  "jump_step": "跳转到步骤：{step}"
 }

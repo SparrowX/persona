@@ -485,6 +485,10 @@
       "sf": "sparkle",
       "phosphor": "sparkle"
     },
+    "personalAgents": {
+      "sf": "person.crop.circle.badge.checkmark",
+      "phosphor": "robot"
+    },
     "phone": {
       "sf": "iphone",
       "phosphor": "device-mobile"

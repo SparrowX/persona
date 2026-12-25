@@ -65,7 +65,7 @@ func (h *Hub) health(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) healthWithSource(w http.ResponseWriter, r *http.Request, sourceOf func(*http.Request) source) {
 	port, fp, fpNext := h.tlsPins()
 	healthstatus.Write(w, r, sourceOf(r) == sourcePublic, healthstatus.NewMetadata(
-		h.hubID(), h.hubName(), h.centerID(), port, fp, fpNext, h.version, h.features(), h.build, h.upd == nil || h.upd.isConfirmed(),
+		h.hubID(), h.hubName(), h.centerID(), port, fp, fpNext, h.version, h.healthMon.features.Soon(h.defaultOwnerOrErr, h.features), h.build, h.upd == nil || h.upd.isConfirmed(),
 	), h.authorizeHealthStatus, func(r *http.Request, proof, tok, manager string) bool {
 		return h.extensionProof(r, proof, tok, manager) == proofOK
 	}, h.managerCaller(assistantwire.AssistantID))

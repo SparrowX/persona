@@ -23,6 +23,11 @@ data class ChatChromeBindings(
     val connection: HubConnection? = null,
     /** Worktree status and removal for Close Agent / Delete Chat (#4532), by the group's own machine ids; null: none offered. */
     val worktrees: (() -> persona.core.contracts.api.AgentCreationService?)? = null,
+    /**
+     * Optional shared single-flight coordinator for transparently resuming stopped Agents on send (#40706).
+     * When null, [ChatScreen] falls back to a page-scoped coordinator backed by [worktrees].
+     */
+    val stoppedResume: persona.core.domain.sort.StoppedAgentResumeCoordinator? = null,
     val onOpenSession: ((SessionKey) -> Unit)? = null,
     /** Opens a subagent's full detail view without redirecting back to its parent. */
     val onOpenSubagent: ((SessionKey) -> Unit)? = null,

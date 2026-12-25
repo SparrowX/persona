@@ -97,9 +97,9 @@ func (a *v2Adapter) do(ctx context.Context, acct core.NamedToken, method, path s
 	}
 	var req *http.Request
 	if rd != nil {
-		req, err = http.NewRequest(method, u.String(), rd)
+		req, err = http.NewRequestWithContext(ctx, method, u.String(), rd)
 	} else {
-		req, err = http.NewRequest(method, u.String(), nil)
+		req, err = http.NewRequestWithContext(ctx, method, u.String(), nil)
 	}
 	if err != nil {
 		return nil, core.Failed("%s", core.T(core.Locale(ctx), "The SolusVM panel address is not a usable URL.",

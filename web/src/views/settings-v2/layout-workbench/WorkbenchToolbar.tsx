@@ -129,7 +129,7 @@ export function WorkbenchToolbar({
     restoreOpen,
     restoreAlignRight,
   } = navigation.toolbar;
-  const { assistantName, totalHiddenCount } = layout;
+  const { assistantName, totalHiddenCount, regionsById } = layout;
   const {
     resetPlan,
     openRestoreDialog,
@@ -145,7 +145,14 @@ export function WorkbenchToolbar({
   } = restore;
   const { canWritePlacements, busy } = status;
   const { historyEntries, currentPayloadFingerprint, clearHistory, removeHistoryEntry } = history;
-  const { handleCopyToScope } = edits;
+  const { handleCopyToScope, handleVariantChange } = edits;
+  const sidebarConvRegion = regionsById.get("core/navigation.sidebar-conversations");
+  const showSidebarModeSwitcher =
+    scene !== "timeline" &&
+    Boolean(
+      sidebarConvRegion &&
+        sidebarConvRegion.offeredVariants.some((id) => id === "compact" || id === "three-column"),
+    );
 
   const copyTargets = COPY_TARGET_OPTIONS.filter((opt) => opt.scope !== effectiveScope);
   const currentWebClientScope = uIPlacementScope(`web:${previewViewport}`);
@@ -671,6 +678,53 @@ export function WorkbenchToolbar({
           </button>
         </div>
       </div>
+
+      {/* Quick sidebar mode switcher: always visible above the preview sidebar and bidirectionally synced with Inspector */}
+      {showSidebarModeSwitcher && sidebarConvRegion && (
+        <div
+          className="uil-sidebar-mode-strip"
+          data-testid="uil-sidebar-variant-switcher"
+          data-active-variant={sidebarConvRegion.variant}
+        >
+          <span className="uil-sidebar-mode-label">
+            {t("settings-ui-layout.variant_conv_switcher_aria")}
+          </span>
+          <div
+            className="uil-sidebar-mode-seg"
+            role="group"
+            aria-label={t("settings-ui-layout.variant_conv_switcher_aria")}
+          >
+            {(
+              [
+                { id: "default", labelKey: "settings-ui-layout.variant_conv_switcher_default" },
+                { id: "compact", labelKey: "settings-ui-layout.variant_conv_switcher_compact" },
+                { id: "three-column", labelKey: "settings-ui-layout.variant_conv_switcher_three_column" },
+              ] as const
+            ).map(({ id, labelKey }) => {
+              const selected = sidebarConvRegion.variant === id;
+              const offered = id === "default" || sidebarConvRegion.offeredVariants.includes(id);
+              const disabled = !canWritePlacements || !offered;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className="uil-sidebar-mode-btn"
+                  data-preview-conv-variant-btn={id}
+                  data-selected={selected ? "true" : undefined}
+                  aria-pressed={selected}
+                  disabled={disabled}
+                  onClick={() => {
+                    if (disabled || selected) return;
+                    handleVariantChange(sidebarConvRegion.region, id);
+                  }}
+                >
+                  {t(labelKey)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Conditional Scope Mismatch Strip — hidden cleanly whenever editing matches preview */}
       {scopeMismatch && (

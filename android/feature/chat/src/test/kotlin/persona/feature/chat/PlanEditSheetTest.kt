@@ -104,7 +104,7 @@ class PlanEditSheetTest {
         showCard(auto, mutableListOf())
         rule.onNodeWithText("自动审批").assertExists()
         rule.onNodeWithText("改一下").performClick()
-        rule.onNode(hasText("默认权限") and hasAnyAncestor(isDialog())).performClick()
+        rule.onNode(hasText("逐项确认") and hasAnyAncestor(isDialog())).performClick()
         rule.onNode(hasText("自动审批") and hasAnyAncestor(isDialog())).performClick()
         rule.onNode(hasText("开始") and hasAnyAncestor(isDialog())).performClick()
         rule.waitForIdle()

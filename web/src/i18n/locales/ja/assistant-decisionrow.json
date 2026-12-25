@@ -19,6 +19,13 @@
   "execution_fallback": "今回のみ「{mode}」に変更",
   "execution_readonly": "この環境は読み取り専用です。編集できる環境を選んでください。",
   "execution_unverified": "実行権限を確認できません。更新してから再度お試しください。",
+  "execution_agent_unknown_next": "続けるには、Persona にこの読み取り専用タスクを閉じて新しいタスクを始めてもらい、開始カードで権限をご自身で確認してください。または、Claude Code など Persona が判別できるランチャーに切り替えてください。",
+  "execution_agent_settings": "この Agent の権限は Agent 自身の設定で決まるため、ここから Persona が許可することはできません。",
+  "execution_new_task_next": "続けるには、Persona にこの読み取り専用タスクを閉じて新しいタスクを始めてもらってください。",
+  "execution_offline_next": "つながってから選んでください。別のコンピュータを使うには、Persona に新しいタスクを始めてもらってください。",
+  "execution_target_next": "続けるには、Persona にこの読み取り専用タスクを閉じて、コンピュータとフォルダを指定した新しいタスクを始めてもらってください。",
+  "execution_outdated": "このカードは、タスクの現在の会話やフォルダと一致しなくなりました。",
+  "execution_outdated_next": "更新しても変わらない場合は、Persona に新しいカードを出してもらってください。",
   "execution_changed": "実行権限が変わりました。内容を確認して選び直してください。",
   "execution_review": "タスクを開いて実行権限を確認",
   "default_at": "{time} まで返答がなければおすすめを採用",
@@ -82,5 +89,5 @@
   "context_changed": "変わったこと",
   "context_prior": "以前の判断",
   "review_details": "確認詳細",
-  "detail_items": "{count} 件"
+  "detail_items_other": "{count} 件"
 }

@@ -87,3 +87,28 @@ func TestReadClaudeAndAgyBrainContainment(t *testing.T) {
 		t.Error("ReadAgyBrain allowed symlink escape")
 	}
 }
+
+// A home reached through a symlink ("/home/me" -> "/data/home/me") still serves a marker whose path is the
+// physical one Codex recorded.
+func TestReadCodexThroughALinkedHome(t *testing.T) {
+	const thread = "01a20000-0000-7000-8000-000000000001"
+	physical, home := t.TempDir(), filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(physical, home); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(physical, ".codex", "visualizations", "2026", "11", "01", thread)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chart := filepath.Join(dir, "chart.html")
+	if err := os.WriteFile(chart, []byte("<div>hi</div>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := secgate.ReadCodex(filepath.Join(home, ".codex"), thread, "", chart, nil)
+	if err != nil || got != "<div>hi</div>" {
+		t.Fatalf("html = %q, %v", got, err)
+	}
+	if _, err := secgate.ReadCodex(filepath.Join(home, ".codex"), "01a20000-0000-7000-8000-000000000002", "", chart, nil); err == nil {
+		t.Fatal("another session read it")
+	}
+}

@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -49,7 +50,7 @@ func (r *ResidentReload) enter() (func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.paused {
-		return nil, &rpc.Error{Code: nodeproto.CodeRestarting, Message: nodeproto.CodeRestarting}
+		return nil, &rpc.Error{Code: nodeproto.CodeRestarting, Message: nodeproto.CodeRestarting, Data: json.RawMessage(`{"delivered":"none"}`)}
 	}
 	if r.active == 0 {
 		r.idle = make(chan struct{})
@@ -72,7 +73,7 @@ func (r *ResidentReload) enterHeadless() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.paused || r.headlessPaused || r.prepareHeadlessPaused {
-		return &rpc.Error{Code: nodeproto.CodeRestarting, Message: nodeproto.CodeRestarting}
+		return &rpc.Error{Code: nodeproto.CodeRestarting, Message: nodeproto.CodeRestarting, Data: json.RawMessage(`{"delivered":"none"}`)}
 	}
 	return nil
 }

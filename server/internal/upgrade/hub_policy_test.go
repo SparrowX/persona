@@ -3,6 +3,7 @@ package upgrade
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -183,8 +184,7 @@ func TestHistoricalBridgeRequiresRegisteredStep(t *testing.T) {
 
 func TestCompiledHubPolicySource(t *testing.T) {
 	for _, source := range []string{
-		``, `{}`, `{"format":2}`, `{"format":1,"client":{}}`, `{"format":1,"client":null}`,
-		`{"format":1,"client":{"min_client_protocol":2}}`, `{"format":1,"client":{"min_app_build":50}}`,
+		``, `{}`, `{"format":2}`,
 		`{"format":1,"hub_from_generation":1}`, `{"format":1,"config":[{"path":""}]}`,
 		`{"format":1,"hub_from_generation":null}`, `{"format":1,"manager_from_generation":null}`,
 	} {
@@ -192,14 +192,59 @@ func TestCompiledHubPolicySource(t *testing.T) {
 			t.Errorf("accepted invalid compiled source %q", source)
 		}
 	}
-	declaration, err := compiledHubPolicy([]byte(`{"format":1,"extensions":true,"config":[{"path":"sample"}]}`), Registry{})
+	// The client block is read for release-declared per-unit floors; the proto-owned scalar minima are
+	// projected over any values the source carries.
+	declaration, err := compiledHubPolicy([]byte(
+		`{"format":1,"extensions":true,"config":[{"path":"sample"}],"client":{"min_app_build":50,"min_client_protocol":9}}`), Registry{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	policy, err := ParseHubPolicy(declaration)
 	if err != nil || !policy.ReadsExtensions() || !policy.ReadsHubConfig() ||
-		policy.rules.Client != (clientRule{MinAppBuild: proto.MinAppBuild, MinClientProtocol: proto.MinClientProtocol}) {
+		!reflect.DeepEqual(policy.rules.Client, clientRule{MinAppBuild: proto.MinAppBuild, MinClientProtocol: proto.MinClientProtocol}) {
 		t.Fatalf("compiled policy: %+v, %v", policy, err)
+	}
+}
+
+func TestCompiledHubPolicyPreservesBuildFloors(t *testing.T) {
+	source := `{"format":1,"client":{"min_client_protocol":2,` +
+		`"build_floors":{"ios":202612241200,"android/beta":100001}}}`
+	raw, err := compiledHubPolicy([]byte(source), Registry{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := ParseHubPolicy(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFloors := map[string]int64{"ios": 202612241200, "android/beta": 100001}
+	if !reflect.DeepEqual(policy.rules.Client.BuildFloors, wantFloors) {
+		t.Fatalf("build_floors = %v, want %v (compiled=%s)", policy.rules.Client.BuildFloors, wantFloors, raw)
+	}
+	if policy.rules.Client.MinAppBuild != proto.MinAppBuild ||
+		policy.rules.Client.MinClientProtocol != proto.MinClientProtocol {
+		t.Fatalf("proto minima not projected over the declaration: %+v", policy.rules.Client)
+	}
+	// Verification must compare the declaration against the same compiled table, not a wiped client rule.
+	declared, err := ParseHubPolicy([]byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := declared.rules.verifyCompiled([]byte(source), Registry{}); err != nil {
+		t.Fatalf("verifyCompiled rejected a declaration carrying build_floors: %v", err)
+	}
+}
+
+// TestPublishedHubPolicyOmitsEmptyBuildFloors pins the default format-1 output so an N-1 Hub with
+// DisallowUnknownFields keeps decoding the published declaration unchanged during bridge preparation.
+func TestPublishedHubPolicyOmitsEmptyBuildFloors(t *testing.T) {
+	raw, err := PublishedHubPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf(`{"format":1,"client":{"min_client_protocol":%d}}`, proto.MinClientProtocol)
+	if string(raw) != want {
+		t.Fatalf("published policy = %s, want byte-identical format-1 %s", raw, want)
 	}
 }
 

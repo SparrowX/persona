@@ -45,19 +45,26 @@ func TestTakeTodoRunLeavesSomeday(t *testing.T) {
 				t.Fatalf("leaving Someday read as an edit: %v, %v", after, err)
 			}
 
-			// put off again while the start waits: the start, when its turn comes, is not a new takeover
+			// put off again while the start waits: the queued start is cancelled with the mark (it must not launch while
+			// the to-do is put off, #39660), and QueueTodoRun refuses a put-off to-do; the mark stays put.
 			if _, err := d.SetTodoSomeday(ctx, id, until); err != nil {
 				t.Fatal(err)
 			}
-			if again, err := d.QueueTodoRun(ctx, id, false, &run); err != nil || again != run {
-				t.Fatalf("queued start = %+v, %v", again, err)
+			if got := state(id); got.Lifecycle != "someday" || got.ExecutionState != "idle" || !sameMoment(mark(id), until) {
+				t.Fatalf("put off while queued = %+v, mark %v", got, mark(id))
 			}
-			if got := state(id); got.Lifecycle != "someday" || got.ExecutionState != "queued" || !sameMoment(mark(id), until) {
-				t.Fatalf("a later start took the mark: %+v, %v", got, mark(id))
+			if again, err := d.QueueTodoRun(ctx, id, false, &run); !errors.Is(err, ErrTodoPutOff) || again != (TodoRun{}) {
+				t.Fatalf("queued start of put-off to-do = %+v, %v; want ErrTodoPutOff", again, err)
 			}
-
-			// a start that then fails ends as any other: open and failed
-			if _, err := d.FailTodo(ctx, id, "Launch failed", at.Add(time.Minute), &run); err != nil {
+			// Taking it out of Someday and retrying queues a fresh run, which can then fail as any other.
+			if _, err := d.SetTodoSomeday(ctx, id, nil); err != nil {
+				t.Fatal(err)
+			}
+			fresh, err := d.QueueTodoRun(ctx, id, false, &run)
+			if err != nil || fresh.RunEpoch == run.RunEpoch {
+				t.Fatalf("queued start after leaving Someday = %+v, %v", fresh, err)
+			}
+			if _, err := d.FailTodo(ctx, id, "Launch failed", at.Add(time.Minute), &fresh); err != nil {
 				t.Fatal(err)
 			}
 			if got := state(id); got.Lifecycle != "open" || got.ExecutionState != "start_failed" {
@@ -75,8 +82,10 @@ func TestTakeTodoRunLeavesSomeday(t *testing.T) {
 		if _, err := d.SetTodoSomeday(ctx, "take-queued", &dated); err != nil {
 			t.Fatal(err)
 		}
-		if _, run, err := d.TakeTodoRun(ctx, "take-queued", true, nil); err != nil || run != first {
-			t.Fatalf("take = %+v, %v; want the queued run %+v", run, err, first)
+		// Putting the queued to-do off cancelled that start: the takeover queues a new run in the same attempt.
+		taken, run, err := d.TakeTodoRun(ctx, "take-queued", true, nil)
+		if err != nil || run.RunEpoch != first.RunEpoch+1 || taken == nil || taken.SomedayUntil != nil {
+			t.Fatalf("take = %+v, %+v, %v; want a fresh run over %+v", run, taken, err, first)
 		}
 		if got := state("take-queued"); got.Lifecycle != "open" || got.ExecutionState != "queued" || mark("take-queued") != nil {
 			t.Fatalf("state = %+v, mark %v", got, mark("take-queued"))

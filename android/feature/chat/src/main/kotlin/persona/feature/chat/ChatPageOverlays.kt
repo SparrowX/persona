@@ -43,6 +43,7 @@ internal fun ChatPageOverlays(
     session: Session?,
     readOnly: Boolean,
     canSend: Boolean,
+    canCompose: Boolean = canSend,
     send: (String?) -> Unit,
     onOpenPath: ((String, Int?) -> Unit)?,
     statusSheet: MutableState<Boolean>,
@@ -135,11 +136,12 @@ internal fun ChatPageOverlays(
     ChatMessageActions(key, session, machine, renderStyle, repository, readOnly, composer, messageMenu,
         quoteTarget = quoteTarget, onContext = onContext, onNotice = onNotice, onFork = onFork, rewindMenu = rewindMenu,
         onDelete = onDelete, onEditPending = onEditPending, imageLimits = imageLimits, eligibilityOf = eligibilityOf, onEditTarget = onEditTarget,
-        viewingHistory = viewingHistory, timeline = timeline, turns = turns, textUpdates = textUpdates, canonicalIds = canonicalIds)
+        viewingHistory = viewingHistory, timeline = timeline, turns = turns, textUpdates = textUpdates, canonicalIds = canonicalIds,
+        canCompose = canCompose)
     val context = LocalContext.current
     val resources = LocalResources.current
     viewer.value?.let { request ->
-        val canSpill = canSend && canUploadPhotos
+        val canSpill = canCompose && canUploadPhotos
         ChatImageViewer(request.images, request.index, onDismiss = { viewer.value = null },
             onAdmitEdited = if (readOnly) null else ({ attachment ->
                 admitViewerEditedPhoto(context, composer, attachment, imageLimits, canSpill = canSpill,

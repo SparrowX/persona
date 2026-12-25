@@ -2,10 +2,14 @@ package upgrade
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -225,6 +229,10 @@ func (s InstallState) ExecuteCutover(ctx context.Context, id AttemptID, registry
 	if err := backup.RotateControlledBackups(s.BackupRoot(), destination); err != nil {
 		logf("rotate controlled upgrade backups: %v", err)
 	}
+	// Build the paired recovery checklist from the verified backup and the candidate artifacts before crossing the
+	// commit fence. It is persisted atomically with may_commit so a crash at the boundary still leaves complete
+	// evidence for offline reconciliation instead of an opaque blind rollback.
+	manifest := s.newRecoveryManifest(status, plan, destination, archive.ToVersion(), programs, previous)
 	// Reopen only after Save has verified stopped writers. Discard all
 	// pre-backup snapshots and check unchanged tracks for direct startup too.
 	migrations := make(map[string]cutoverDatabase, len(plan.changes))
@@ -242,7 +250,7 @@ func (s InstallState) ExecuteCutover(ctx context.Context, id AttemptID, registry
 	if len(migrations) != len(plan.changes) {
 		return ErrInstallTransition
 	}
-	if err := s.markCutoverMayCommit(ctx, status); err != nil {
+	if err := s.markCutoverMayCommit(ctx, status, manifest); err != nil {
 		return err
 	}
 	if mayCommit != nil {
@@ -269,9 +277,64 @@ func (s InstallState) ExecuteCutover(ctx context.Context, id AttemptID, registry
 		}
 	}
 	if err := s.RecordCommitted(id); err != nil {
-		return errors.Join(err, s.RecordCommitUnknown(id))
+		// The database commit may already be durable even though the receipt write failed. Keep the fence and persist
+		// the paired manifest at commit_unknown; never infer a blind automatic rollback from an unproved outcome.
+		unknownErr := s.recordCommitOutcomeUnknown(id, "commit_receipt_unconfirmed")
+		return errors.Join(fmt.Errorf("controlled migration commit could not be confirmed: %w", err), unknownErr)
 	}
 	return nil
+}
+
+// newRecoveryManifest assembles the complete paired recovery checklist for one cutover attempt. Candidate artifact
+// digests are best-effort: an unreadable target is recorded with an empty digest rather than blocking the fence, and
+// the backup manifest remains the authoritative checksum inventory.
+func (s InstallState) newRecoveryManifest(status InstallStatus, plan CutoverPlan, destination, label string,
+	programs []update.Swapped, previous []string) *recoveryManifest {
+	artifacts := make([]recoveryArtifact, 0, len(programs))
+	for _, program := range programs {
+		artifacts = append(artifacts, recoveryArtifact{Target: program.Target, SHA256: sha256File(program.Target)})
+	}
+	backupManifest := filepath.Join(destination, backup.ManifestFileName)
+	return &recoveryManifest{
+		CandidateID:      status.CandidateID().String(),
+		CandidateLabel:   label,
+		CandidateBuild:   status.record.Build,
+		Artifacts:        artifacts,
+		Stage:            mayCommit,
+		Generations:      recoveryGenerations(plan.changes),
+		BackupPath:       destination,
+		BackupManifest:   backupManifest,
+		PreviousPrograms: slices.Clone(previous),
+		ReconcilePaths:   []string{s.path(attemptFile), backupManifest},
+		RecordedAt:       time.Now().UTC(),
+	}
+}
+
+func recoveryGenerations(changes []databaseChange) []recoveryGeneration {
+	out := make([]recoveryGeneration, 0, len(changes))
+	for _, change := range changes {
+		out = append(out, recoveryGeneration{
+			Part:     change.Part,
+			Identity: change.Identity,
+			From:     change.From,
+			To:       change.target(),
+		})
+	}
+	return out
+}
+
+// sha256File returns the lowercase hex SHA-256 of a regular file, or "" when it cannot be read or hashed.
+func sha256File(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (c databaseChange) open(ctx context.Context, target backup.Target, registry Registry, release HubPolicy,

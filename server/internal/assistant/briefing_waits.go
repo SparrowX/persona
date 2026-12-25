@@ -3,9 +3,11 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -23,7 +25,9 @@ func (s *Service) briefDirections(ctx context.Context, now time.Time, l i18n.Lan
 	if !ok { // the briefing module is off: no wait rows to work out
 		return nil, nil
 	}
-	ids, byID := briefingadapt.DirectionIDs(cfg.Main, s.supervisors(ctx).ActiveIDs(ctx))
+	baseIDs := s.supervisors(ctx).ActiveIDs(ctx)
+	extraIDs := s.activeConversationLineIDs(ctx, cfg, baseIDs, s.privateSeats(ctx, cfg.Main), convpins.SnapshotActiveConversationCap)
+	ids, byID := briefingadapt.DirectionIDs(cfg.Main, baseIDs, extraIDs...)
 	if len(ids) == 0 {
 		return nil, s.briefDisabledRoutines(ctx, now, l, nil)
 	}
@@ -142,16 +146,21 @@ func (s *Service) briefDirections(ctx context.Context, now time.Time, l i18n.Lan
 		w.Line = briefWaitLine(l, w, now, loc)
 		dirs[i].Waits = append(dirs[i].Waits, w)
 	}
+	kept := dirs[:0]
 	for i := range dirs {
 		if s.privateSupervisor(ctx, dirs[i].SpaceSlug) {
 			dirs[i].More = len(dirs[i].Waits)
 			dirs[i].Waits = nil
 			dirs[i].Link = ""
+			kept = append(kept, dirs[i])
 			continue
 		}
 		waits.FoldDirection(&dirs[i])
+		if briefingadapt.KeepBriefDirection(dirs[i], slices.Contains(baseIDs, dirs[i].ID)) {
+			kept = append(kept, dirs[i])
+		}
 	}
-	return dirs, s.briefDisabledRoutines(ctx, now, l, names)
+	return kept, s.briefDisabledRoutines(ctx, now, l, names)
 }
 
 func (s *Service) briefTaskWait(ctx context.Context, t Todo, agents []proto.Session, card *proto.Interaction, queue *TaskQueue,

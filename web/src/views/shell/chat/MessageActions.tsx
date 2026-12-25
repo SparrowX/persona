@@ -14,6 +14,7 @@
 // checkbox over it (Picking.tsx PickRow, which comes with Forward to): a click anywhere on it picks it or unpicks it, the
 // tick before it; its menus and bars are off. Not picking, the row is drawn as it always was.
 import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
+import { withUse, wrapUseItem } from "../../../lib/ui-placement-activation";
 import { t } from "../../../i18n";
 import { clock } from "../../../lib/format";
 import { sendDraft, type QuotedTask } from "../../../lib/drafts";
@@ -24,7 +25,7 @@ import type { StarOrigin } from "../../../lib/starred-rows";
 import type { MessagePinSource } from "../../../lib/message-pins";
 import type { UserMessage } from "../../../lib/turns";
 import type { Item } from "../../../lib/types";
-import { indexFooterActions, useMessageFooter, type MessageActionKey } from "./message-action-model";
+import { footerIDs, indexFooterActions, useMessageFooter, type MessageActionKey } from "./message-action-model";
 import { showsTurnUsage } from "./message-display-mode";
 import { copyText, cx, type MenuItem } from "../../../ui/atoms";
 import { Icon, type IconName } from "../../../ui/icons";
@@ -306,11 +307,12 @@ export function MessageActions({
   const canSaveAsPrompt = Boolean(isUser && chat?.canCompose && !chat?.viewingHistory && text.trim());
   const canScrollToTop = Boolean(!side && !isUser && corner);
   const canSelectText = Boolean(!imageOnly && text.trim());
-  const scrollToTop = () => {
+  const rawScrollToTop = () => {
     const el = rootRef.current;
     if (!el) return;
     el.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
   };
+  const scrollToTop = withUse("core/message.scroll-to-top", rawScrollToTop);
   type SideBarEntry =
     | { kind: "action"; action: Action; placementId?: MessageFooterEntryID }
     | { kind: "extra"; placementId: MessageFooterEntryID };
@@ -384,13 +386,13 @@ export function MessageActions({
     if (copyTimer.current) clearTimeout(copyTimer.current);
   }, []);
 
-  const triggerCopy = async () => {
+  const triggerCopy = withUse("core/message.copy", async () => {
     const ok = await copyShown();
     if (!ok || !rootRef.current) return;
     setCopied(true);
     if (copyTimer.current) clearTimeout(copyTimer.current);
     copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
-  };
+  });
 
   const openAt = (x: number, y: number) => setMenu({ anchor: { x, y } });
   const close = () => setMenu(null);
@@ -528,8 +530,10 @@ export function MessageActions({
                 </Suspense>
               );
             }
-            const { action: a, placementId } = entry;
-            const isCopy = a.key === "copy";
+            const { action: rawAction, placementId } = entry;
+            const isCopy = rawAction.key === "copy";
+            const useId = placementId ?? footerIDs[rawAction.key as keyof typeof footerIDs];
+            const a = !isCopy && useId && rawAction.key !== "scroll-to-top" ? wrapUseItem(useId, rawAction) : rawAction;
             return (
               // renders projected footer actions and native message edits
               <button
@@ -612,7 +616,7 @@ export function MessageActions({
         itemId={itemId} text={text} ts={ts} star={starAvailable ? starSource : undefined} pin={pinSource} loadStar={completeText} rewindText={editText ?? text} messageId={messageId} isUser={isUser} onDelete={onDelete} pick={pick}
         beforeCompact={userMessage?.beforeCompact} retiredSegment={userMessage?.retiredSegment} imageOnly={imageOnly} inPlaceEdit={inPlaceEdit}
         onSelectText={() => setSelecting(true)}
-        onScrollToTop={canScrollToTop ? scrollToTop : undefined}
+        onScrollToTop={canScrollToTop ? rawScrollToTop : undefined}
         placements={footerPlacements}
       />}
       {interactive && <SelectMessageText open={selecting} onClose={() => setSelecting(false)} text={text} load={completeText} plain={plain} />}

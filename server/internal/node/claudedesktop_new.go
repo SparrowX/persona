@@ -24,17 +24,8 @@ import (
 // with the orchestrator there.
 
 // claudeDesktopLauncher is the launcher a computer whose desktop app keeps Claude
-// Code sessions offers (launchers.list), and claudeDesktopSource its Source.
-const (
-	claudeDesktopLauncher = desktop.DesktopLauncherName
-	claudeDesktopSource   = desktop.DesktopLauncherSource
-)
-
-// desktopCheckMsg explains why Settings › Models' Test has no standalone command for this launcher.
-const desktopCheckMsg = desktop.DesktopCheckMsg
-
-// desktopScratchName is the folder, beside the folders of the app's sessions, that a start with no folder runs in.
-const desktopScratchName = desktop.DesktopScratchName
+// Code sessions offers (launchers.list).
+const claudeDesktopLauncher = desktop.DesktopLauncherName
 
 var (
 	// desktopSeedWait bounds the CLI writing the session; desktopImportWait the app importing it; desktopFirstSendWait
@@ -51,7 +42,7 @@ var (
 		if err != nil {
 			return err
 		}
-		argv := append(prefix, "-p", "--session-id", id, "/rename "+title)
+		argv := desktop.SeedArgv(prefix, id, title)
 		cmd := exec.CommandContext(ctx, program, argv...)
 		cmd.Dir = dir
 		cmd.Env = desktopSeedEnv(os.Environ())
@@ -83,15 +74,16 @@ func (n *Node) withDesktopLauncher(list []proto.Launcher) (out []proto.Launcher,
 	if n.sessionScope != nil || !n.desktopKeepsSessions() || slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == claudeDesktopLauncher }) {
 		return list, false
 	}
-	if _, err := desktopClaudeExecutable(n.home); err != nil {
+	if _, err := desktop.DesktopModelsExecutable(n.home, desktopExecPort{}); err != nil {
 		return list, false
 	}
 	return desktop.DesktopNewWithLauncher(list, true, true, false)
 }
 
-// isDesktopLauncher: name is the desktop app's launcher, not a login shell's of that name.
+// isDesktopLauncher: name is the desktop app's launcher, not a login shell's of that name. The classification core
+// lives in the desktop package; the node supplies its live shell-launcher set.
 func isDesktopLauncher(name string) bool {
-	return name == claudeDesktopLauncher && !shellLauncherNames()[name]
+	return desktop.IsLauncher(name, shellLauncherNames())
 }
 
 // errDesktopLauncherInTerminal refuses the desktop app's launcher where a terminal would run it; errCodexAppLauncherInTerminal
@@ -106,11 +98,13 @@ var (
 // nothing says the launcher of) runs plain claude or codex; a new start with one is refused (session.start sends it to
 // its app before this; Run Agent Here and a work session would type it into a shell).
 func terminalLauncher(launcher, resume string) (string, error) {
+	if command, refuseNew, handled := desktop.TerminalLauncher(launcher, resume, shellLauncherNames()); handled {
+		if refuseNew {
+			return "", errDesktopLauncherInTerminal
+		}
+		return command, nil
+	}
 	switch {
-	case isDesktopLauncher(launcher) && resume == "":
-		return "", errDesktopLauncherInTerminal
-	case isDesktopLauncher(launcher):
-		return "claude", nil
 	case isCodexAppLauncher(launcher) && resume == "":
 		return "", errCodexAppLauncherInTerminal
 	case isCodexAppLauncher(launcher):
@@ -164,9 +158,6 @@ func (n *Node) desktopPlanReady(id string) bool {
 	return n.desktopNewFlow().PlanReady(id)
 }
 
-// desktopStartMode is the permission mode a new session of the app starts in for a start asking mode (#9350).
-func desktopStartMode(mode string) string { return desktop.StartMode(mode) }
-
 // stampDesktopMode writes mode as the permissionMode of the user lines of the transcript at path that name none. The
 // byte transform lives in node/agentexec/claude/desktop; the node supplies its atomic writer.
 func stampDesktopMode(path, mode string) error {
@@ -182,9 +173,6 @@ func (n *Node) desktopStartDir(dir string) (string, error) {
 func (n *Node) desktopScratchDir() string {
 	return desktop.DesktopNewScratchDir(n.home, readClaudeDesktopIndex(n.home).About)
 }
-
-// desktopTitleMax is how many characters of the first message name a new chat in the Codex App's sidebar.
-const desktopTitleMax = desktop.TitleMax
 
 // desktopTitle names a new chat of the Codex App (codexapp_new.go).
 func desktopTitle(prompt, dir string) string { return desktop.PromptTitle(prompt, dir) }

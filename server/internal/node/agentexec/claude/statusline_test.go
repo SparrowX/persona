@@ -2,7 +2,9 @@ package claude
 
 import (
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -23,9 +25,32 @@ func TestMergeLiveEmitsTheLineGoingAway(t *testing.T) {
 		{name: "still no line", prev: nil, l: nil},
 		{name: "watch ended", prev: working, ended: true},
 	} {
-		got, emit := MergeLive(tc.prev, tc.l, tc.ended)
+		got, emit := mergeLive(tc.prev, tc.l, tc.ended)
 		if emit != tc.wantEmit || (emit && (got == nil) != tc.wantNull) {
-			t.Errorf("%s: MergeLive = %+v, %v; want emit %v, null %v", tc.name, got, emit, tc.wantEmit, tc.wantNull)
+			t.Errorf("%s: mergeLive = %+v, %v; want emit %v, null %v", tc.name, got, emit, tc.wantEmit, tc.wantNull)
+		}
+	}
+}
+
+func TestIsLiveHostAndReadBounds(t *testing.T) {
+	if LiveReadTimeout != 3*time.Second || LiveLines != 60 {
+		t.Fatalf("live bounds: timeout=%v lines=%d", LiveReadTimeout, LiveLines)
+	}
+	for _, tc := range []struct {
+		kind string
+		want bool
+	}{
+		{host.Herdr, true},
+		{host.HerdrCore, true},
+		{host.Orca, true},
+		{host.Tmux, true},
+		{host.Botmux, false},
+		{host.Tern, false},
+		{host.Rex, false},
+		{"", false},
+	} {
+		if got := IsLiveHost(tc.kind); got != tc.want {
+			t.Errorf("IsLiveHost(%q) = %v, want %v", tc.kind, got, tc.want)
 		}
 	}
 }

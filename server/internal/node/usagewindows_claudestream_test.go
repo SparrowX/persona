@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
+	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota/orchestrator"
 )
 
 // claudeRateLimitLine is a rate_limit_event as Claude Code 2.1.330 printed it after a reply (stream-json, a
@@ -35,7 +38,7 @@ func TestClaudeStreamUsageKeepsTheNewestSamplePerLauncher(t *testing.T) {
 		t.Helper()
 		n.usageWin.mu.Lock()
 		defer n.usageWin.mu.Unlock()
-		a, ok := n.usageWin.accounts[claudeStreamUsageKey(launcher, configDir)]
+		a, ok := n.usageWin.accounts[usagequota.ClaudeStreamUsageKey(launcher, configDir)]
 		if !ok {
 			t.Fatalf("no source for %q / %q", launcher, configDir)
 		}
@@ -47,7 +50,7 @@ func TestClaudeStreamUsageKeepsTheNewestSamplePerLauncher(t *testing.T) {
 	if got, other := used("claude-work", ""), used("claude", "private"); got != 50 || other != 70 {
 		t.Errorf("other sources: %v%% and %v%%, want 50%% and 70%%", got, other)
 	}
-	if claudeStreamUsageKey("", "") != claudeStreamUsageKey("claude", "") {
+	if usagequota.ClaudeStreamUsageKey("", "") != usagequota.ClaudeStreamUsageKey("claude", "") {
 		t.Error("a conversation without a launcher name is not the built-in claude's source")
 	}
 	if snap := n.usageSnapshot(); !snap.Enabled || len(snap.Accounts) != 3 {
@@ -101,7 +104,7 @@ func TestReadAssistantFeedsClaudeStreamUsage(t *testing.T) {
 		`{"type":"result","subtype":"success"}`,
 	}, "\n")+"\n"))
 	n.usageWin.mu.Lock()
-	a, ok := n.usageWin.accounts[claudeStreamUsageKey("claude-work", "private")]
+	a, ok := n.usageWin.accounts[usagequota.ClaudeStreamUsageKey("claude-work", "private")]
 	n.usageWin.mu.Unlock()
 	if !ok || len(a.Windows) != 2 || a.Windows[0].UsedPercent != 42 || a.Windows[1].UsedPercent != 7 {
 		t.Fatalf("the stream's rate_limit_event did not reach the usage windows: %+v %v", a, ok)
@@ -146,7 +149,7 @@ func TestClaudeStreamUsagePopulatesLocalPlan(t *testing.T) {
 	defer n.usageWin.mu.Unlock()
 	check := func(launcher, cfg, wantPlan, wantName string) {
 		t.Helper()
-		a, ok := n.usageWin.accounts[claudeStreamUsageKey(launcher, cfg)]
+		a, ok := n.usageWin.accounts[usagequota.ClaudeStreamUsageKey(launcher, cfg)]
 		if !ok {
 			t.Fatalf("missing account for (%q, %q)", launcher, cfg)
 		}
@@ -180,8 +183,8 @@ func TestClaudeStreamUsageDoesNotLeakPlanAcrossDefaultAndPrivateProfiles(t *test
 	n.claudeStreamUsage("claude", "default", claudeRateLimitLine(now, 0.30, 0.15), now)
 
 	n.usageWin.mu.Lock()
-	privateAcct := n.usageWin.accounts[claudeStreamUsageKey("claude", "")]
-	defaultAcct := n.usageWin.accounts[claudeStreamUsageKey("claude", "default")]
+	privateAcct := n.usageWin.accounts[usagequota.ClaudeStreamUsageKey("claude", "")]
+	defaultAcct := n.usageWin.accounts[usagequota.ClaudeStreamUsageKey("claude", "default")]
 	n.usageWin.mu.Unlock()
 
 	if privateAcct.Plan != "" || privateAcct.Name != "Claude" {
@@ -201,8 +204,8 @@ func TestClaudeStreamUsageDoesNotLeakPlanAcrossDefaultAndPrivateProfiles(t *test
 	n.claudeStreamUsage("claude", "default", claudeRateLimitLine(later, 0.35, 0.18), later)
 
 	n.usageWin.mu.Lock()
-	privateAcct = n.usageWin.accounts[claudeStreamUsageKey("claude", "")]
-	defaultAcct = n.usageWin.accounts[claudeStreamUsageKey("claude", "default")]
+	privateAcct = n.usageWin.accounts[usagequota.ClaudeStreamUsageKey("claude", "")]
+	defaultAcct = n.usageWin.accounts[usagequota.ClaudeStreamUsageKey("claude", "default")]
 	n.usageWin.mu.Unlock()
 
 	if privateAcct.Plan != "pro" || privateAcct.Name != "Claude Pro" {
@@ -225,14 +228,14 @@ func TestClaudeStreamAndCLIShareHashedAccountKey(t *testing.T) {
 	n.claudeStreamUsage("claude", "default", claudeRateLimitLine(now, 0.25, 0.12), now)
 
 	n.usageWin.mu.Lock()
-	streamAcct := n.usageWin.accounts[claudeStreamUsageKey("claude", "default")]
+	streamAcct := n.usageWin.accounts[usagequota.ClaudeStreamUsageKey("claude", "default")]
 	n.usageWin.mu.Unlock()
 
-	local := readClaudeLocalPlan(claudeGlobalConfigPath(home, ""))
-	if streamAcct.AccountKey == "" || streamAcct.AccountKey != local.accountKey {
-		t.Fatalf("stream AccountKey = %q, want %q", streamAcct.AccountKey, local.accountKey)
+	local := orchestrator.ReadClaudeLocalPlan(usagequota.ClaudeGlobalConfigPath(home, ""))
+	if streamAcct.AccountKey == "" || streamAcct.AccountKey != local.AccountKey() {
+		t.Fatalf("stream AccountKey = %q, want %q", streamAcct.AccountKey, local.AccountKey())
 	}
-	if streamAcct.SourceKey != claudeStreamUsageKey("claude", "default") {
+	if streamAcct.SourceKey != usagequota.ClaudeStreamUsageKey("claude", "default") {
 		t.Fatalf("stream SourceKey = %q", streamAcct.SourceKey)
 	}
 	if strings.Contains(streamAcct.AccountKey, "acct-uuid-1") || strings.Contains(streamAcct.AccountKey, "alice") {

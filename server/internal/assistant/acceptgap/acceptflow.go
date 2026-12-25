@@ -1,6 +1,7 @@
 package acceptgap
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -212,15 +213,109 @@ func (d Disposition) strictCheckBridgeCovered(gap Gap) bool {
 }
 
 // AcceptedGapCheck holds the Closeout gaps read at pre-check so the write boundary can
-// re-validate them against refreshed follow-up text.
+// re-validate them against refreshed follow-up text, and the workers whose final report could not be read.
 type AcceptedGapCheck struct {
 	gaps    []Gap
+	unread  []UnreadReport
 	checked bool
 }
 
 // NewAcceptedGapCheck binds the read Closeout gaps for write-boundary revalidation.
-func NewAcceptedGapCheck(gaps []Gap) AcceptedGapCheck {
-	return AcceptedGapCheck{gaps: gaps, checked: true}
+func NewAcceptedGapCheck(gaps []Gap, unread ...UnreadReport) AcceptedGapCheck {
+	return AcceptedGapCheck{gaps: gaps, unread: unread, checked: true}
+}
+
+// UnreadReport is a linked worker whose latest turn could not be read for its final Closeout report: who it is (its
+// title and its computer's name, for people), and what the read and the computer say (UnreadKind).
+type UnreadReport struct {
+	worker, computer string
+	kind             UnreadKind
+}
+
+// UnreadKind says why a worker's final report could not be read. Only UnreadGone and UnreadNoTranscript let an
+// acceptance go on without it; the stopped-worker check has settled the worker's round by then. The zero UnreadKind is
+// UnreadMaybeLater.
+type UnreadKind struct{ name string }
+
+var (
+	// UnreadMaybeLater: the computer is away, its session list is not complete yet, the read timed out or failed some
+	// other way. The report might still be read.
+	UnreadMaybeLater = UnreadKind{}
+	// UnreadGone: the computer, connected with its session list complete, does not list the session, confirms it has no
+	// such session, and the read said not_found.
+	UnreadGone = UnreadKind{"gone"}
+	// UnreadNoTranscript: the computer, connected with its session list complete, lists the session, and either the
+	// session says it cannot be read or the read said not_found: its runtime keeps no transcript.
+	UnreadNoTranscript = UnreadKind{"no transcript"}
+	// UnreadTooLarge: the node says the transcript is too large to read (transcript_too_large). The report is there, so
+	// the acceptance is refused, but trying again will not read it.
+	UnreadTooLarge = UnreadKind{"too large"}
+)
+
+// ClassifyUnread is the kind of a failed read. fresh: the computer is connected with its session list complete;
+// listed: it lists the session; code: the node's error code for the read ("" for none); unreadable: the listed session
+// says it cannot be read; confirmMissing asks the computer itself whether the session exists (only when that can change
+// the answer). Only the node's codes are read, never an error's text: not_found and session_gone both say the node has
+// no such session or transcript.
+func ClassifyUnread(fresh, listed bool, code string, unreadable bool, confirmMissing func() bool) UnreadKind {
+	notFound := code == "not_found" || code == "session_gone"
+	switch {
+	case code == "transcript_too_large":
+		return UnreadTooLarge
+	case !fresh:
+		return UnreadMaybeLater
+	case listed && (unreadable || notFound):
+		return UnreadNoTranscript
+	case !listed && notFound && confirmMissing():
+		return UnreadGone
+	}
+	return UnreadMaybeLater
+}
+
+// NewUnreadReport records one worker whose final report could not be read.
+func NewUnreadReport(worker, computer string, kind UnreadKind) UnreadReport {
+	return UnreadReport{worker: worker, computer: computer, kind: kind}
+}
+
+func (u UnreadReport) name() string { return fmt.Sprintf("the agent %q on %s", u.worker, u.computer) }
+
+// UnreadError refuses the acceptance while a worker's final report could not be read and might still be, or is too
+// large to read; nothing was written. Workers whose session is gone or whose runtime keeps no transcript do not hold
+// it: SkippedNote says so.
+func (g AcceptedGapCheck) UnreadError(todoID string) error {
+	var later, large []string
+	for _, u := range g.unread {
+		switch u.kind {
+		case UnreadMaybeLater:
+			later = append(later, u.name())
+		case UnreadTooLarge:
+			large = append(large, u.name())
+		}
+	}
+	var why []string
+	if len(later) > 0 {
+		why = append(why, fmt.Sprintf("the final Closeout report of %s could not be read in full; retry task_review once that computer is connected and has listed its sessions (or record what is known with user_check or outcome cannot)", strings.Join(later, ", ")))
+	}
+	if len(large) > 0 {
+		why = append(why, fmt.Sprintf("the final Closeout report of %s is too large to read, and trying again will not read it: record the result with user_check or outcome cannot", strings.Join(large, ", ")))
+	}
+	if len(why) == 0 {
+		return nil
+	}
+	return fmt.Errorf("task %s: %s; nothing was written", todoID, strings.Join(why, "; "))
+}
+
+// SkippedNote is one sentence per worker whose final report an acceptance went on without, saying why it was not read
+// and what its round was settled on ("" when none), for the review's answer and its stored record.
+func (g AcceptedGapCheck) SkippedNote() string {
+	var b strings.Builder
+	for _, u := range g.unread {
+		why := map[UnreadKind]string{UnreadGone: "its session no longer exists", UnreadNoTranscript: "its runtime keeps no transcript"}[u.kind]
+		if why != "" {
+			fmt.Fprintf(&b, " The final report of %s was not read because %s; its round was settled from the session list and its earlier judgments.", u.name(), why)
+		}
+	}
+	return b.String()
 }
 
 // Recheck re-validates the captured Closeout gaps against refreshed disposition text.

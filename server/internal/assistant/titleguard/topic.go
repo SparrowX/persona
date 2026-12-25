@@ -6,7 +6,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
-// MaxTopic is the default topic length for task names and first-message fallbacks.
+// MaxTopic is the topic length in Chinese characters, also for task names and first-message fallbacks (TopicLimit).
 const MaxTopic = 14
 
 var (
@@ -32,12 +32,12 @@ func CleanNoise(s string) string {
 	return titleLineHead.ReplaceAllString(s, "")
 }
 
-// Topic is at most MaxTopic characters of s on one line: a task's name, or the fallback from the first
-// message (without the tags and markdown around what the user wrote).
+// Topic is s on one line within a Chinese topic's limit, whatever the language: a task's name, or the fallback from
+// the first message (without the tags and markdown around what the user wrote).
 func Topic(s string) string {
 	s = strings.Join(strings.Fields(CleanNoise(s)), " ")
 	s = strings.Trim(s, "，。,.：:；; ") // i18n-ignore: punctuation trimmed from stored titles, not shown as copy
-	return CutRunes(s, MaxTopic)
+	return TopicLimit("").Cut(s)
 }
 
 // CutRunes shortens a title to n runes without leaving trailing space at the cut.

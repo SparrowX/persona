@@ -325,10 +325,11 @@ func TestGeneratedCDChainIsolation(t *testing.T) {
 		t.Log("dispatch unexpectedly denied ordinary root listing; if this is a real gate change, update this oracle")
 	}
 
-	// Non-vacuity: provable literal cd chains are allowed and propagate cwd.
+	// Non-vacuity: provable literal cd chains joined by '&&' are allowed and
+	// propagate cwd. Semicolon/newline chains after cd fail closed so a
+	// post-classification cd failure cannot run a suffix in the original cwd.
 	allowChains := []string{
 		"cd ./sub && cat deep.txt",
-		"cd ./sub; cat deep.txt",
 		"cd ./sub && pwd",
 		"cd .",
 		"cd ./",
@@ -345,6 +346,12 @@ func TestGeneratedCDChainIsolation(t *testing.T) {
 		v := EvaluateForDispatch(raw, f.root, nil, f.state)
 		if !v.Allowed {
 			t.Fatalf("dispatch should allow provable cd chain %q but denied %s/%s", cmd, v.Code, v.Subject)
+		}
+	}
+	for _, cmd := range []string{"cd ./sub; cat deep.txt", "cd ./sub\ncat deep.txt"} {
+		raw := genRaw(t, cmd)
+		if v := EvaluateForDispatch(raw, f.root, nil, f.state); v.Allowed || v.Code != "deny_cd_chain" {
+			t.Fatalf("dispatch should deny semicolon/newline cd chain %q with deny_cd_chain, got %+v", cmd, v)
 		}
 	}
 }

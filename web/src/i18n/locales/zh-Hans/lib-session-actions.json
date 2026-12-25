@@ -1,5 +1,5 @@
 {
-  "mode_default": "默认权限",
+  "mode_default": "逐项确认",
   "mode_default_detail": "编辑文件或执行命令前均会先向你确认",
   "mode_accept_edits": "允许编辑",
   "mode_accept_edits_detail": "自动允许编辑文件，执行命令前仍会向你确认",

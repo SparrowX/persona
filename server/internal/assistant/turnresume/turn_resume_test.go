@@ -1,9 +1,12 @@
 package turnresume
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -94,6 +97,283 @@ func TestResumeStallManualWaitsForLiveProcess(t *testing.T) {
 	}
 }
 
+// A session-ending event is only a liveness signal. The transcript still has to
+// prove a final answer before the durable turn can become done.
+func TestSettleLedgerDoesNotSettleToolOnlyTurn(t *testing.T) {
+	h := newResumeHarness()
+	h.comp.SettleLedger(t.Context(), "m1", proto.Session{SessionID: "s1"})
+	if row := h.row(); row.State == db.TurnDone || h.sends() != 0 {
+		t.Fatalf("turn-end hint without answer: state=%s sends=%d", row.State, h.sends())
+	}
+	New(h.host).Sweep(t.Context(), time.Now())
+	New(h.host).Sweep(t.Context(), time.Now())
+
+	row := h.row()
+	if row.State != db.TurnResuming {
+		t.Fatalf("tool-only turn state = %q, want %q", row.State, db.TurnResuming)
+	}
+	if got := h.sends(); got != 1 {
+		t.Fatalf("tool-only turn continuation sends = %d, want one", got)
+	}
+}
+
+func TestFailedOwnerTurnDoesNotRecoverOnRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name, words, kind string
+	}{
+		{"usage limit", "You've hit your session limit", proto.TurnErrorUsageLimit},
+		{"API error", "API Error: upstream unavailable", proto.TurnErrorTransient},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newResumeHarness()
+			now := time.Now()
+			h.fs.rows[rapidOwnerID].CreatedAt = now.Add(-time.Minute)
+			h.fs.rows[rapidOwnerID].UpdatedAt = now.Add(-time.Minute)
+			h.fh.historyOK = true
+			h.fh.historyRow = proto.Session{SessionID: "s1", Status: proto.StatusIdle, TurnError: tc.words, TurnErrorKind: tc.kind}
+			h.fh.items = append(h.fh.items, proto.Item{ID: "failed#0", Seq: 13, Role: "assistant", Kind: proto.KindText, Text: tc.words})
+
+			h.comp.SettleLedger(t.Context(), "m1", h.fh.historyRow)
+			if row := h.row(); row.State != db.TurnNeedsManual {
+				t.Errorf("live manager did not settle the failure: state=%s", row.State)
+			}
+			New(h.host).Sweep(t.Context(), now)
+
+			if row := h.row(); row.State != db.TurnNeedsManual || h.sends() != 0 || len(h.fh.restartNotices) != 0 {
+				t.Fatalf("failed owner turn: state=%s sends=%d restart notices=%d", row.State, h.sends(), len(h.fh.restartNotices))
+			}
+		})
+	}
+}
+
+// A message that joined the turn is recorded behind the error that ended it. It failed with the turn: a restart sends
+// nothing for it, also when an older hub left it open (#41397).
+func TestJoinedMessageOfAFailedTurnDoesNotRecoverOnRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name, words, kind string
+		live, queued      bool
+		row               proto.Session
+		state             string
+		sends             int
+	}{
+		{name: "passing error, seen live", words: "stream error: stream ID 7; INTERNAL_ERROR; received from peer", live: true, queued: true, state: db.TurnNeedsManual},
+		{name: "used up quota, seen live", words: "You've hit your session limit", kind: proto.TurnErrorUsageLimit, live: true, queued: true, state: db.TurnNeedsManual},
+		{name: "left open by an older hub", words: "stream error: stream ID 7; INTERNAL_ERROR; received from peer", queued: true, state: db.TurnNeedsManual},
+		{name: "the runtime reports that it died with the restart", words: "stream error: stream ID 7; INTERNAL_ERROR; received from peer", live: true, queued: true,
+			row: proto.Session{TurnErrorKind: proto.TurnErrorStopped, TurnError: "the runtime exited (SIGTERM)"}, state: db.TurnResuming, sends: 1},
+		{name: "the restart stopped it", words: "stream error: stream ID 7; INTERNAL_ERROR; received from peer", live: true, queued: true,
+			row: proto.Session{Capabilities: &proto.SessionCapabilities{StopCause: proto.StopRestart}}, state: db.TurnResuming, sends: 1},
+		{name: "a turn of its own after the error", words: "stream error: stream ID 7; INTERNAL_ERROR; received from peer", state: db.TurnResuming, sends: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newResumeHarness()
+			now := time.Now()
+			h.fs.rows[rapidOwnerID].CreatedAt = now.Add(-2 * time.Minute)
+			h.fs.rows[rapidOwnerID].UpdatedAt = now.Add(-2 * time.Minute)
+			h.fh.historyOK = true
+			h.fh.historyRow = proto.Session{SessionID: "s1", Status: proto.StatusIdle, TurnError: tc.words, TurnErrorKind: tc.kind, Capabilities: tc.row.Capabilities}
+			if tc.row.TurnError != "" {
+				h.fh.historyRow.TurnError, h.fh.historyRow.TurnErrorKind = tc.row.TurnError, tc.row.TurnErrorKind
+			}
+			h.fh.items = []proto.Item{
+				{ID: "u0#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "check the build", ClientMsgID: "earlier", TS: now.Add(-10 * time.Minute)},
+				{ID: "a0#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "API Error: " + tc.words, IsError: true, TS: now.Add(-time.Minute)},
+				{ID: "u1#0", Seq: 3, Role: "user", Kind: proto.KindText, Text: "check logs", ClientMsgID: rapidOwnerID, Queued: tc.queued, TS: now.Add(-2 * time.Minute)},
+			}
+			if tc.live {
+				h.comp.SettleLedger(t.Context(), "m1", h.fh.historyRow)
+				if row := h.row(); (row.State == db.TurnNeedsManual) != (tc.state == db.TurnNeedsManual) {
+					t.Errorf("the turn's end left the message %s", row.State)
+				}
+			}
+			for range 2 {
+				New(h.host).Sweep(t.Context(), now)
+			}
+			if row := h.row(); row.State != tc.state || h.sends() != tc.sends || len(h.fh.restartNotices) != 0 {
+				t.Fatalf("state=%s sends=%d restart notices=%d", row.State, h.sends(), len(h.fh.restartNotices))
+			}
+		})
+	}
+}
+
+func TestRestartFailureEndStillAllowsRecovery(t *testing.T) {
+	for _, mode := range []string{"manager cancelled", "restart stop cause", "runtime process killed", "failure belongs to another turn"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newResumeHarness()
+			now := time.Now()
+			h.fs.rows[rapidOwnerID].CreatedAt = now.Add(-time.Minute)
+			h.fs.rows[rapidOwnerID].UpdatedAt = now.Add(-time.Minute)
+			h.fh.historyOK = true
+			h.fh.historyRow = proto.Session{
+				SessionID: "s1", Status: proto.StatusInterrupted, TurnError: "upstream unavailable", TurnErrorKind: proto.TurnErrorTransient,
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			switch mode {
+			case "manager cancelled":
+				cancel()
+			case "restart stop cause":
+				h.fh.historyRow.Capabilities = &proto.SessionCapabilities{StopCause: proto.StopRestart}
+			case "runtime process killed":
+				h.fh.historyRow.TurnError = "agy acp exited (SIGTERM)"
+				h.fh.historyRow.TurnErrorKind = proto.TurnErrorStopped
+			}
+			failure := proto.Item{ID: "failed#0", Seq: 13, Role: "system", Kind: proto.KindNotice, Text: "API Error: " + h.fh.historyRow.TurnError}
+			if mode == "failure belongs to another turn" {
+				failure.Seq = 9
+				h.fh.items = append([]proto.Item{failure}, h.fh.items...)
+			} else {
+				h.fh.items = append(h.fh.items, failure)
+			}
+
+			h.comp.SettleLedger(ctx, "m1", h.fh.historyRow)
+			if row := h.row(); row.State != db.TurnPending {
+				t.Fatalf("shutdown or unrelated end settled the owner turn: state=%s", row.State)
+			}
+			for range 2 {
+				New(h.host).Sweep(t.Context(), now)
+			}
+			if row := h.row(); row.State != db.TurnResuming || h.sends() != 1 || len(h.fh.restartNotices) != 0 {
+				t.Fatalf("interrupted owner turn: state=%s sends=%d restart notices=%d", row.State, h.sends(), len(h.fh.restartNotices))
+			}
+		})
+	}
+}
+
+func TestSettleLedgerAcceptsVerifiedFinalAnswer(t *testing.T) {
+	h := newResumeHarness()
+	h.fh.items = append(h.fh.items, proto.Item{ID: "a2#0", Seq: 13, Role: "assistant", Kind: proto.KindText, Text: "final answer"})
+	h.comp.SettleLedger(context.Background(), "m1", proto.Session{SessionID: "s1"})
+
+	if row := h.row(); row.State != db.TurnDone {
+		t.Fatalf("answered turn state = %q, want %q", row.State, db.TurnDone)
+	}
+	if got := h.sends(); got != 0 {
+		t.Fatalf("answered turn continuation sends = %d, want zero", got)
+	}
+}
+
+func TestSettleLedgerUnansweredContinuationLeavesOneRestartNotice(t *testing.T) {
+	h := newResumeHarness()
+	h.comp.RecoverOne(context.Background(), h.row())
+	if h.row().State != db.TurnResuming {
+		t.Fatalf("initial continuation state = %q, want %q", h.row().State, db.TurnResuming)
+	}
+	h.comp.SettleLedger(t.Context(), "m1", proto.Session{SessionID: "s1"})
+	if row := h.row(); row.State != db.TurnResuming || len(h.fh.restartNotices) != 0 {
+		t.Fatal("a delayed original end settled a continuation before delivery")
+	}
+	h.fh.items = append(h.fh.items,
+		proto.Item{ID: "resume#0", Seq: 13, Role: "user", Kind: proto.KindText, ClientMsgID: h.fh.sentParams[0]["client_msg_id"].(string), Text: h.fh.sentParams[0]["text"].(string)},
+		proto.Item{ID: "empty#0", Seq: 14, Role: "assistant", Kind: proto.KindThinking, Text: "No response requested."},
+		proto.Item{ID: "end#0", Seq: 15, Kind: "turn_duration"},
+	)
+	New(h.host).SettleLedger(t.Context(), "m1", proto.Session{SessionID: "s1"})
+
+	if row := h.row(); row.State != db.TurnNeedsManual {
+		t.Fatalf("failed continuation state = %q, want %q", row.State, db.TurnNeedsManual)
+	}
+	if got := len(h.fh.restartNotices); got != 1 {
+		t.Fatalf("restart notices = %d, want one", got)
+	}
+	h.comp.SettleLedger(context.Background(), "m1", proto.Session{SessionID: "s1"})
+	if got := len(h.fh.restartNotices); got != 1 {
+		t.Fatalf("repeated failed settlement notices = %d, want one", got)
+	}
+}
+
+func TestSettleLedgerDoesNotMisreportLateFinalAnswer(t *testing.T) {
+	h := newResumeHarness()
+	h.comp.RecoverOne(context.Background(), h.row())
+	continuationID, _ := h.fh.sentParams[0]["client_msg_id"].(string)
+	h.fh.items = append(h.fh.items,
+		proto.Item{ID: "resume#0", Seq: 13, Role: "user", Kind: proto.KindText,
+			ClientMsgID: continuationID, Text: prompts.RenderAssistantAnswerAgain(prompts.AssistantAnswerAgain{Language: "en"})},
+		proto.Item{ID: "answer#0", Seq: 14, Role: "assistant", Kind: proto.KindText, Text: "late final answer"},
+	)
+	h.comp.SettleLedger(context.Background(), "m1", proto.Session{SessionID: "s1"})
+
+	if row := h.row(); row.State != db.TurnDone {
+		t.Fatalf("late answered continuation state = %q, want %q", row.State, db.TurnDone)
+	}
+	if got := len(h.fh.restartNotices); got != 0 {
+		t.Fatalf("late answered continuation notices = %d, want zero", got)
+	}
+}
+
+func TestSettleLedgerCancelsStoppedOrSupersededTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*resumeHarness)
+	}{
+		{name: "new owner input", edit: func(h *resumeHarness) {
+			h.fs.ownerGen++
+			h.fs.latest = "owner-msg-2"
+		}},
+		{name: "user stop", edit: func(h *resumeHarness) {
+			h.fs.stopGen++
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newResumeHarness()
+			tc.edit(h)
+			h.comp.SettleLedger(context.Background(), "m1", proto.Session{SessionID: "s1"})
+			if row := h.row(); row.State != db.TurnCancelled {
+				t.Fatalf("cancelled turn state = %q, want %q", row.State, db.TurnCancelled)
+			}
+			if h.sends() != 0 || len(h.fh.restartNotices) != 0 {
+				t.Fatalf("cancelled turn sends=%d notices=%d, want zero", h.sends(), len(h.fh.restartNotices))
+			}
+		})
+	}
+}
+
+func TestRecoverOneManualPathRecordsPersistentRestartNotice(t *testing.T) {
+	h := newResumeHarness()
+	h.fh.items = []proto.Item{{ID: "other#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "different input"}}
+	h.comp.RecoverOne(context.Background(), h.row())
+	h.pass(turnResumeInputGrace + time.Second)
+	h.comp.RecoverOne(context.Background(), h.row())
+
+	if row := h.row(); row.State != db.TurnNeedsManual {
+		t.Fatalf("manual recovery state = %q, want %q", row.State, db.TurnNeedsManual)
+	}
+	if got := len(h.fh.restartNotices); got != 1 {
+		t.Fatalf("manual recovery notices = %d, want one", got)
+	}
+	h.comp.RecoverOne(context.Background(), h.row())
+	if got := len(h.fh.restartNotices); got != 1 {
+		t.Fatalf("repeated manual recovery notices = %d, want one", got)
+	}
+}
+
+func TestRecoverOneUnknownWriteNeedsManual(t *testing.T) {
+	h := newResumeHarness()
+	h.fh.items = append(h.fh.items, proto.Item{ID: "write#0", Seq: 13, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "write", ToolName: "Bash"})
+	h.comp.RecoverOne(t.Context(), h.row())
+	if row := h.row(); row.State != db.TurnNeedsManual || row.AutoResumeCount != 0 || h.sends() != 0 || len(h.fh.restartNotices) != 1 {
+		t.Fatalf("unknown write: state=%s attempt=%d sends=%d notices=%d", row.State, row.AutoResumeCount, h.sends(), len(h.fh.restartNotices))
+	}
+}
+
+func TestSecondRestartAfterUncertainContinuationLeavesOneNotice(t *testing.T) {
+	h := newResumeHarness()
+	h.fh.sendErr = errors.New("delivery result unknown")
+	h.comp.RecoverOne(t.Context(), h.row())
+	if row := h.row(); row.State != db.TurnResuming || row.AutoResumeCount != 1 || h.sends() != 1 {
+		t.Fatalf("first restart: state=%s budget=%d sends=%d", row.State, row.AutoResumeCount, h.sends())
+	}
+	expired := time.Now().Add(-time.Minute)
+	h.fs.rows[rapidOwnerID].ClaimExpiresAt = &expired
+	h.fs.rows[rapidOwnerID].CreatedAt = time.Now().Add(-3 * time.Hour)
+	for range 2 {
+		New(h.host).Sweep(t.Context(), time.Now())
+	}
+	if row := h.row(); row.State != db.TurnNeedsManual || row.AutoResumeCount != 1 || h.sends() != 1 || len(h.fh.restartNotices) != 1 {
+		t.Fatalf("second restart: state=%s budget=%d sends=%d notices=%d", row.State, row.AutoResumeCount, h.sends(), len(h.fh.restartNotices))
+	}
+}
+
 type fakeTurnStore struct {
 	platform.Store
 	conv         *db.LogicalConversation
@@ -105,6 +385,7 @@ type fakeTurnStore struct {
 	ownerCalls   int
 	claimCalls   int
 	finishStates map[string]string
+	blocked      []string // rows whose conversation cannot be read
 }
 
 func newFakeTurnStore(conv *db.LogicalConversation) *fakeTurnStore {
@@ -115,7 +396,10 @@ func newFakeTurnStore(conv *db.LogicalConversation) *fakeTurnStore {
 	}
 }
 
-func (s *fakeTurnStore) LogicalConversation(_ context.Context, _, _ string) (*db.LogicalConversation, error) {
+func (s *fakeTurnStore) LogicalConversation(_ context.Context, _, session string) (*db.LogicalConversation, error) {
+	if slices.Contains(s.blocked, session) {
+		return nil, errors.New("conversation unavailable")
+	}
 	return s.conv, nil
 }
 func (s *fakeTurnStore) LogicalConversations(_ context.Context) ([]db.LogicalConversation, error) {
@@ -137,7 +421,7 @@ func (s *fakeTurnStore) RecordOwnerTurnInput(_ context.Context, machine, session
 		Machine: machine, Session: session, ClientMsgID: id, Epoch: epoch,
 		SegmentID: seg.ID, SegmentMachine: seg.MachineID, SegmentSession: seg.SessionID,
 		OwnerGeneration: s.ownerGen, StopGeneration: s.stopGen, OwnerTextHash: hash,
-		ConfigFingerprint: fp, State: db.TurnPending,
+		ConfigFingerprint: fp, State: db.TurnPending, CreatedAt: time.Now(),
 	}
 	return nil
 }
@@ -155,7 +439,7 @@ func (s *fakeTurnStore) RecordSystemTurnInput(_ context.Context, machine, sessio
 		Machine: machine, Session: session, ClientMsgID: id, Epoch: epoch,
 		SegmentID: seg.ID, SegmentMachine: seg.MachineID, SegmentSession: seg.SessionID,
 		OwnerGeneration: s.ownerGen, StopGeneration: s.stopGen, OwnerTextHash: hash,
-		ConfigFingerprint: fp, State: db.TurnPending,
+		ConfigFingerprint: fp, State: db.TurnPending, CreatedAt: time.Now(),
 	}
 	return nil
 }
@@ -166,9 +450,31 @@ func (s *fakeTurnStore) RecordTurnStop(_ context.Context, _, _ string) error {
 func (s *fakeTurnStore) RecoverableTurns(_ context.Context, _, _ string, _ int) ([]db.TurnExecution, error) {
 	var out []db.TurnExecution
 	for _, r := range s.rows {
-		out = append(out, *r)
+		switch r.State {
+		case db.TurnPending, db.TurnRunning, db.TurnRecoverable, db.TurnResuming:
+			out = append(out, *r)
+		}
 	}
 	return out, nil
+}
+func (s *fakeTurnStore) InterruptedTurns(ctx context.Context, started time.Time, after db.TurnExecution, limit int) ([]db.TurnExecution, error) {
+	rows, err := s.RecoverableTurns(ctx, "", "", limit)
+	key := func(a, b db.TurnExecution) int {
+		return cmp.Or(a.UpdatedAt.Compare(b.UpdatedAt), cmp.Compare(a.ClientMsgID, b.ClientMsgID))
+	}
+	rows = slices.DeleteFunc(rows, func(t db.TurnExecution) bool {
+		return !t.CreatedAt.Before(started) || after.ClientMsgID != "" && key(t, after) <= 0
+	})
+	slices.SortFunc(rows, key)
+	return rows[:min(limit, len(rows))], err
+}
+func (s *fakeTurnStore) HoldTurn(_ context.Context, t db.TurnExecution, reason string) (bool, error) {
+	r := s.rows[t.ClientMsgID]
+	if r.Reason == reason {
+		return false, nil
+	}
+	r.Reason, r.UpdatedAt = reason, time.Now()
+	return true, nil
 }
 func (s *fakeTurnStore) ConversationTurnControls(_ context.Context, _, _ string) (int64, int64, string, error) {
 	return s.ownerGen, s.stopGen, s.latest, nil
@@ -184,11 +490,28 @@ func (s *fakeTurnStore) MarkTurnCheckpoint(_ context.Context, t db.TurnExecution
 func (s *fakeTurnStore) ClaimTurnResume(_ context.Context, f db.TurnResumeFence, token string, _ time.Duration) (*db.TurnResumeClaim, error) {
 	s.claimCalls++
 	r := s.rows[f.ClientMsgID]
-	if r == nil || r.AutoResumeCount >= 1 {
+	if r == nil || r.ResumeSpent() {
 		return &db.TurnResumeClaim{Reason: db.TurnClaimBudget, Permanent: true}, nil
 	}
-	r.State, r.AutoResumeCount, r.ClaimToken = db.TurnResuming, r.AutoResumeCount+1, token
+	claimRow(r, token)
 	return &db.TurnResumeClaim{Turn: r}, nil
+}
+
+// claimRow is what the ledger's claim leaves in the row.
+func claimRow(r *db.TurnExecution, token string) {
+	r.Reason = ""
+	if r.AutoResumeCount >= 1 {
+		r.Reason = db.TurnResumeLastTry
+	}
+	r.State, r.AutoResumeCount, r.ClaimToken = db.TurnResuming, 1, token
+}
+func (s *fakeTurnStore) ReopenRefusedTurn(_ context.Context, t db.TurnExecution) (bool, error) {
+	r := s.rows[t.ClientMsgID]
+	if r.State != db.TurnResuming || r.ClaimToken != t.ClaimToken || r.Reason == db.TurnResumeLastTry {
+		return false, nil
+	}
+	r.State, r.Reason, r.ClaimToken, r.UpdatedAt = db.TurnRecoverable, db.TurnResumeRefused, "", time.Now()
+	return true, nil
 }
 func (s *fakeTurnStore) TurnResumeDispatchCurrent(_ context.Context, f db.TurnResumeFence, token string) (bool, error) {
 	r := s.rows[f.ClientMsgID]
@@ -198,9 +521,9 @@ func (s *fakeTurnStore) TurnResumeCheckByToken(_ context.Context, _, _, id, toke
 	r := s.rows[id]
 	return r != nil && r.ClaimToken == token, nil
 }
-func (s *fakeTurnStore) FinishTurnExecution(_ context.Context, _, _, id, _, state, reason string) (bool, error) {
+func (s *fakeTurnStore) FinishTurnExecution(_ context.Context, _, _, id, token, state, reason string) (bool, error) {
 	r := s.rows[id]
-	if r == nil {
+	if r == nil || r.ClaimToken != token || r.State == db.TurnDone || r.State == db.TurnCancelled || r.State == db.TurnNeedsManual {
 		return false, nil
 	}
 	r.State, r.Reason = state, reason
@@ -211,16 +534,18 @@ func (s *fakeTurnStore) Setting(_ context.Context, _ string, _ any) (bool, error
 
 type fakeTurnHost struct {
 	platform.Base
-	store       *fakeTurnStore
-	execution   proto.AssistantExecution
-	items       []proto.Item
-	fullItems   map[string]proto.Item
-	historyRow  proto.Session
-	historyOK   bool
-	adopted     bool
-	sentMethods []string
-	sentParams  []map[string]any
-	appCalls    int
+	store          *fakeTurnStore
+	execution      proto.AssistantExecution
+	items          []proto.Item
+	fullItems      map[string]proto.Item
+	historyRow     proto.Session
+	historyOK      bool
+	adopted        bool
+	sentMethods    []string
+	sentParams     []map[string]any
+	sendErr        error
+	appCalls       int
+	restartNotices []db.TurnExecution
 }
 
 func (h *fakeTurnHost) Store() platform.Store               { return h.store }
@@ -273,11 +598,18 @@ func (h *fakeTurnHost) Call(_ context.Context, _, method string, params, _ any) 
 	if m, ok := params.(map[string]any); ok {
 		h.sentParams = append(h.sentParams, m)
 	}
-	return nil
+	return h.sendErr
 }
 func (h *fakeTurnHost) AppCall(_ context.Context, _, _ string, _, _ any) error {
 	h.appCalls++
 	return nil
+}
+func (h *fakeTurnHost) FinishRestart(ctx context.Context, t db.TurnExecution, reason, _ string) (bool, error) {
+	changed, err := h.store.FinishTurnExecution(ctx, t.Machine, t.Session, t.ClientMsgID, t.ClaimToken, db.TurnNeedsManual, reason)
+	if changed {
+		h.restartNotices = append(h.restartNotices, t)
+	}
+	return changed, err
 }
 
 // legacyTurnResumeSessionEngineAgent is the rule engine.go carried before it
@@ -607,8 +939,8 @@ func TestRecordManagerCallSystemTurnsAndExclusions(t *testing.T) {
 		{ID: "aR#0", Seq: 19, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "fin-r", ToolName: "mcp__persona__supervision_finish"},
 	}
 	comp.RecoverOne(context.Background(), *store.rows[roundKey])
-	if len(host.sentMethods) != 1 || host.sentMethods[0] != assistantwire.DeviceSessionSendOnce {
-		t.Fatalf("expected one continuation for dangling supervision round, got %v", host.sentMethods)
+	if len(host.sentMethods) != 0 || store.rows[roundKey].State != db.TurnNeedsManual {
+		t.Fatalf("dangling supervision write: sends=%v state=%s", host.sentMethods, store.rows[roundKey].State)
 	}
 
 	// Supervision relay IS recorded and recovered once; truncated long prompt hydrates cleanly.
@@ -624,7 +956,7 @@ func TestRecordManagerCallSystemTurnsAndExclusions(t *testing.T) {
 		{ID: "u1#0", Seq: 20, Role: "user", Kind: proto.KindText, Text: relayText},
 	}
 	comp.RecoverOne(context.Background(), *store.rows[key])
-	if len(host.sentMethods) != 2 || host.sentMethods[1] != assistantwire.DeviceSessionSendOnce {
+	if len(host.sentMethods) != 1 || host.sentMethods[0] != assistantwire.DeviceSessionSendOnce {
 		t.Fatalf("expected one continuation for interrupted supervision turn, got %v", host.sentMethods)
 	}
 
@@ -645,7 +977,7 @@ func TestRecordManagerCallSystemTurnsAndExclusions(t *testing.T) {
 	if store.rows[silentKey].State != db.TurnDone {
 		t.Fatalf("silent finished supervision round state=%q, want done", store.rows[silentKey].State)
 	}
-	if len(host.sentMethods) != 2 {
+	if len(host.sentMethods) != 1 {
 		t.Fatalf("silent supervision round must not be continued, sends=%d", len(host.sentMethods))
 	}
 
@@ -667,7 +999,7 @@ func TestRecordManagerCallSystemTurnsAndExclusions(t *testing.T) {
 		"u-long#0": {ID: "u-long#0", Seq: 30, Role: "user", Kind: proto.KindText, Text: longPrompt},
 	}
 	comp.RecoverOne(context.Background(), *store.rows[schedKey])
-	if len(host.sentMethods) != 3 {
+	if len(host.sentMethods) != 2 {
 		t.Fatalf("expected hydrated scheduled turn continuation, got %d sends", len(host.sentMethods))
 	}
 }
@@ -770,7 +1102,7 @@ func TestTurnResumeDoesNotContinueSafeguardsRefusal(t *testing.T) {
 		{"fallback model hit 503 before crash", []string{fallbackRow, claudeBusy}},
 		{"fallback model hit 503 naming fallback model", []string{fallbackRow, claudeBusyNamed}},
 		{"fallback model hit 429 naming fallback model", []string{fallbackRow, claude429Named}},
-		{"ordinary narration quoting refusal wording before tool call", []string{narrationWithQuote}},
+		{"ordinary narration quoting refusal wording before completed tool call", []string{narrationWithQuote, toolOK}},
 		{"failed tool quoting content_filter", []string{toolUse, toolErr("FAIL: want content_filter, got nil")}},
 		{"failed tool quoting safeguards flagged", []string{toolUse, toolErr("grep: safeguards flagged: No such file")}},
 		{"failed tool quoting safety refusal", []string{toolUse, toolErr("exit 1: provider safety refusal case failed")}},

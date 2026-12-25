@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -145,7 +146,7 @@ func (d *liveDaemon) start() error {
 		return err
 	}
 	for i := 0; i < 50; i++ {
-		if p, err := codexSocketPath(d.sock); err == nil {
+		if p, err := codexdaemon.SocketPath(d.sock); err == nil {
 			if st, err := os.Stat(p); err == nil && st.Mode()&os.ModeSocket != 0 {
 				return nil
 			}

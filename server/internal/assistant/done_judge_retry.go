@@ -35,7 +35,7 @@ func (s *Service) retryFailedTaskJudgment(ctx context.Context, t Todo, e taskTur
 		s.deferFailedJudgmentProbe(ctx, t.ID, e.Judged)
 		return
 	}
-	s.autoFinishTaskMode(t, e.Work, true, false, &e)
+	s.autoFinishTaskMode(ctx, t, e.Work, true, false, &e)
 }
 
 func (s *Service) failedJudgmentCurrent(ctx context.Context, t Todo, expected taskTurn) bool {

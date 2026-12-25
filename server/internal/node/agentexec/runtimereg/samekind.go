@@ -37,6 +37,11 @@ func CleanInstead(in *proto.StartInstead, effortValid func(string) bool, maxMode
 
 // PathWrapperOf reports whether shell is a wrapper script found on PATH for the
 // same agent as the runtime launcher of that name.
+// The runtime was told that name (a companion's --launcher), while the script was
+// only discovered: the hub lists a discovered launcher only once it is allowed in
+// Settings, so letting the script keep the name would leave neither in the list,
+// and a conversation on the runtime's launcher could no longer send (#25149). The
+// script still runs from a terminal as before.
 func PathWrapperOf(shell, runtime proto.Launcher) bool {
 	return shell.Source == "path" && shell.Agent != "" && shell.Agent == runtime.Agent
 }

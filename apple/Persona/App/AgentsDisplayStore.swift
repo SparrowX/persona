@@ -6,12 +6,13 @@ import PersonaWire
 /// (`GET`/`PUT /api/v1/agents/turn-changes/settings`, #23287).
 @Observable @MainActor
 final class AgentsDisplayStore {
-    nonisolated struct Cached: Codable, Equatable, Sendable { var useHerdrTabName: Bool?; var hideAgentIntroducedUnread: Bool? = nil; var sort: String? = nil; var turnChangesShown: Bool? = nil }
+    nonisolated struct Cached: Codable, Equatable, Sendable { var useHerdrTabName: Bool?; var hideAgentIntroducedUnread: Bool? = nil; var hideDispatchedAgents: Bool? = nil; var sort: String? = nil; var turnChangesShown: Bool? = nil }
     struct Deps { var api: () -> APIClient?; var loadCache: () -> Cached? = { nil }; var saveCache: (Cached?) -> Void = { _ in } }
     private struct FieldState { var saving = false; var error: String?; var pending: Bool? }
 
     private(set) var useHerdrTabName: Bool? { didSet { if useHerdrTabName != oldValue { onChange?() } } }
     private(set) var hideAgentIntroducedUnread: Bool? { didSet { if hideAgentIntroducedUnread != oldValue { onChange?() } } }
+    private(set) var hideDispatchedAgents: Bool? { didSet { if hideDispatchedAgents != oldValue { onChange?() } } }
     /// The hub's word for the Agents list's order (#18750, #21953): nil from an older hub (no `sort`), "" while nobody
     /// chose one there. Not `onChange`: the list reads it through `sort`.
     private(set) var sortWord: String?
@@ -20,11 +21,12 @@ final class AgentsDisplayStore {
     var sort: AgentSort? { AgentSort(hubWord: sortWord) }
     /// Whether choosing an order saves it on the hub (it has `sort`, chosen or not).
     var keepsSort: Bool { sortWord != nil }
-    private var herdr = FieldState(); private var quiet = FieldState()
+    private var herdr = FieldState(); private var quiet = FieldState(); private var dispatched = FieldState()
     private var sortSaving = false
     @ObservationIgnored private var sortRevision = 0
     var saving: Bool { herdr.saving }; var error: String? { herdr.error }; var pendingSave: Bool? { herdr.pending }
     var savingHideAgentIntroducedUnread: Bool { quiet.saving }; var hideAgentIntroducedUnreadError: String? { quiet.error }; var pendingHideAgentIntroducedUnreadSave: Bool? { quiet.pending }
+    var savingHideDispatchedAgents: Bool { dispatched.saving }; var hideDispatchedAgentsError: String? { dispatched.error }; var pendingHideDispatchedAgentsSave: Bool? { dispatched.pending }
     /// Settings › Agent › "Changed files after each reply" (#23287): whether a finished Agent reply ends with the card of
     /// the files it changed, the hub's switch every device follows. nil until the hub answered, and on a hub without the
     /// switch: the card stays off either way (`turnChangesOn`).
@@ -44,7 +46,7 @@ final class AgentsDisplayStore {
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var readingTask: Task<Void, Never>?
 
-    init(deps: Deps) { self.deps = deps; if let c = deps.loadCache() { useHerdrTabName = c.useHerdrTabName; hideAgentIntroducedUnread = c.hideAgentIntroducedUnread; sortWord = c.sort; turnChangesShown = c.turnChangesShown } }
+    init(deps: Deps) { self.deps = deps; if let c = deps.loadCache() { useHerdrTabName = c.useHerdrTabName; hideAgentIntroducedUnread = c.hideAgentIntroducedUnread; hideDispatchedAgents = c.hideDispatchedAgents; sortWord = c.sort; turnChangesShown = c.turnChangesShown } }
     static func cacheName(_ group: String) -> String { group.isEmpty ? "agents-display" : "agents-display." + group }
     static func forget(group: String, in folder: URL? = nil) { StateCache.remove(cacheName(group), in: folder) }
 
@@ -67,14 +69,15 @@ final class AgentsDisplayStore {
             guard mine == revision else { return }
             // a choice being saved, or saved since this read began, is newer than what it says
             if !sortSaving && mineSort == sortRevision { sortWord = s.sort }
-            applyAcknowledged(herdr.saving ? useHerdrTabName : s.useHerdrTabName, quiet.saving ? hideAgentIntroducedUnread : s.hideAgentIntroducedUnread)
+            applyAcknowledged(herdr.saving ? useHerdrTabName : s.useHerdrTabName, quiet.saving ? hideAgentIntroducedUnread : s.hideAgentIntroducedUnread, dispatched.saving ? hideDispatchedAgents : s.hideDispatchedAgents)
             if !herdr.saving && herdr.pending == nil { herdr.error = nil }
             if !quiet.saving && quiet.pending == nil { quiet.error = nil }
+            if !dispatched.saving && dispatched.pending == nil { dispatched.error = nil }
         } catch let e as APIError where e.status == 404 || e.status == 405 || e.status == 501 {
             guard mine == revision else { return }
             if !sortSaving { sortWord = nil }
-            applyAcknowledged(herdr.saving ? useHerdrTabName : nil, quiet.saving ? hideAgentIntroducedUnread : nil)
-            if !herdr.saving { herdr = FieldState() }; if !quiet.saving { quiet = FieldState() }
+            applyAcknowledged(herdr.saving ? useHerdrTabName : nil, quiet.saving ? hideAgentIntroducedUnread : nil, dispatched.saving ? hideDispatchedAgents : nil)
+            if !herdr.saving { herdr = FieldState() }; if !quiet.saving { quiet = FieldState() }; if !dispatched.saving { dispatched = FieldState() }
         } catch {}
     }
 
@@ -126,6 +129,8 @@ final class AgentsDisplayStore {
     func retry() async { if let v = herdr.pending { await setUseHerdrTabName(v) } else { await refresh() } }
     @discardableResult func setHideAgentIntroducedUnread(_ enabled: Bool) async -> Bool { await saveField(enabled, state: \.quiet) { try await $0.setAgentsHideAgentIntroducedUnread(enabled) } }
     func retryHideAgentIntroducedUnread() async { if let v = quiet.pending { await setHideAgentIntroducedUnread(v) } else { await refresh() } }
+    @discardableResult func setHideDispatchedAgents(_ enabled: Bool) async -> Bool { await saveField(enabled, state: \.dispatched) { try await $0.setAgentsHideDispatchedAgents(enabled) } }
+    func retryHideDispatchedAgents() async { if let v = dispatched.pending { await setHideDispatchedAgents(v) } else { await refresh() } }
 
     /// Saves `next` as the hub's order (#21953): shown at once, kept once the hub acknowledges it, put back when the hub
     /// refuses it (an answer-only device's 403) or cannot be reached. Nothing on a hub that keeps no order (an older
@@ -156,10 +161,10 @@ final class AgentsDisplayStore {
         defer { if mine == revision { self[keyPath: kp].saving = false } }
         do {
             let ack = try await send(api); guard mine == revision else { return false }
-            applyAcknowledged(ack.useHerdrTabName, ack.hideAgentIntroducedUnread); self[keyPath: kp] = FieldState(); return true
+            applyAcknowledged(ack.useHerdrTabName, ack.hideAgentIntroducedUnread, ack.hideDispatchedAgents); self[keyPath: kp] = FieldState(); return true
         } catch let e as APIError where e.status == 404 || e.status == 405 || e.status == 501 {
             guard mine == revision else { return false }
-            applyAcknowledged(kp == \.herdr ? nil : useHerdrTabName, kp == \.quiet ? nil : hideAgentIntroducedUnread); self[keyPath: kp] = FieldState(); return false
+            applyAcknowledged(kp == \.herdr ? nil : useHerdrTabName, kp == \.quiet ? nil : hideAgentIntroducedUnread, kp == \.dispatched ? nil : hideDispatchedAgents); self[keyPath: kp] = FieldState(); return false
         } catch {
             guard mine == revision else { return false }
             if !error.isCancellation { self[keyPath: kp].error = error.shown ?? error.localizedDescription }
@@ -167,15 +172,16 @@ final class AgentsDisplayStore {
         }
     }
 
-    private func applyAcknowledged(_ nextHerdr: Bool?, _ nextHide: Bool?) {
+    private func applyAcknowledged(_ nextHerdr: Bool?, _ nextHide: Bool?, _ nextDispatched: Bool?) {
         if useHerdrTabName != nextHerdr { useHerdrTabName = nextHerdr }
         if hideAgentIntroducedUnread != nextHide { hideAgentIntroducedUnread = nextHide }
+        if hideDispatchedAgents != nextDispatched { hideDispatchedAgents = nextDispatched }
         saveCache()
     }
 
     /// What the hub last acknowledged, for the next launch's first frame; nothing when it acknowledged none of them.
     private func saveCache() {
-        let c = Cached(useHerdrTabName: useHerdrTabName, hideAgentIntroducedUnread: hideAgentIntroducedUnread, sort: sortWord, turnChangesShown: turnChangesShown)
+        let c = Cached(useHerdrTabName: useHerdrTabName, hideAgentIntroducedUnread: hideAgentIntroducedUnread, hideDispatchedAgents: hideDispatchedAgents, sort: sortWord, turnChangesShown: turnChangesShown)
         deps.saveCache(c == Cached(useHerdrTabName: nil) ? nil : c)
     }
 }

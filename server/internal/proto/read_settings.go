@@ -1,5 +1,7 @@
 package proto
 
+import "github.com/nwverse/persona/server/internal/wireids"
+
 // Manual mark as read (#7356, docs/protocol/agent-states.md "Seen"): the hub's switch and its answers.
 
 // ReadSettingsEventType is the message every app gets when the switch is turned on or off.
@@ -29,4 +31,16 @@ type ReadSettingsResponse struct {
 type SeenResponse struct {
 	OK       bool `json:"ok"`
 	Recorded bool `json:"recorded"`
+}
+
+// RuntimeSeen identifies the observed result in a session.seen call. The runtime opts into turn-scoped
+// receipts by supplying RuntimeReadTurn on its session row. An older runtime receives only the session id.
+type RuntimeSeen struct {
+	SessionID wireids.SessionID `json:"session_id"`
+	Turn      string            `json:"runtime_read_turn,omitempty"`
+}
+
+// NewRuntimeSeen binds a receipt to the row the manager observed.
+func NewRuntimeSeen(session, turn string) RuntimeSeen {
+	return RuntimeSeen{SessionID: wireids.SessionID(session), Turn: turn}
 }

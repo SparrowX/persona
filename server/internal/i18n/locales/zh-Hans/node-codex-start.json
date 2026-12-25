@@ -6,5 +6,13 @@
   "no_box_here": "Codex 已经在你选的窗格里启动了，但 {seconds} 秒内没看到它的输入框。窗格保持原样。",
   "not_logged_in": "电脑上的 Codex 还没登录：它打开后停在登录界面，Agent 没有启动。在那台电脑的终端里运行 codex login 登录，再重新启动 Agent。",
   "paste_unconfirmed": "未能确认首条消息已进入 Codex 输入框（{view}），没有按回车。",
-  "session_cleanup_failed": "启动失败的窗格已关闭，但未能归档其会话：{reason}"
+  "session_cleanup_failed": "启动失败的窗格已关闭，但未能归档其会话：{reason}",
+  "wrapper_remote": "Codex 没有启动：{script} 带了 --remote，会话会跑到另一个 app-server 上，Persona 跟不过去。去掉脚本里的 --remote 再启动。",
+  "wrapper_arguments": "Codex 没有启动：{script} 要到运行时才拼出命令或参数，其中可能有 --remote。把命令直接写在脚本里，只保留 \"$@\" 和加了引号的选项值（如 --model \"$MODEL\"），再启动。",
+  "wrapper_lookup": "Codex 没有启动：{script} 通过相对路径、改过的 PATH 或变量去找 codex，Persona 无法确定实际运行的是哪一个。在那里写 codex 的完整路径再启动。",
+  "wrapper_unreadable": "Codex 没有启动：Persona 无法完整读取 {script}，不能排除其中有 --remote。它必须是 Persona 能打开的 shell 脚本，不超过 64 KiB，脚本之间的调用不超过四层。把它精简成 exec /完整路径/codex \"$@\" 再启动。",
+  "wrapper_permissions": "无法应用只读模式：{script} 自己设置了 Codex 的权限选项。去掉脚本里的这些选项，或用 npm install -g @openai/codex 安装 Codex 并改用它。",
+  "wrapper_unverified": "无法应用只读模式：{script} 在运行 Codex 之前做的事，Persona 无法全部核对。用 npm install -g @openai/codex 安装 Codex 并改用它，或把脚本精简成 exec /完整路径/codex \"$@\"。",
+  "wrapper_hook": "Codex 没有启动：设置了 PERSONA_LAUNCH_EXEC_HOOK 时，Persona 只通过能核对的命令运行 Codex，而 {script} 带了 --remote，或做了 Persona 无法核对的事。用 npm install -g @openai/codex 安装 Codex 并改用它，或把脚本精简成 exec /完整路径/codex \"$@\"。",
+  "wrapper_resume": "Codex 无法继续这个会话：{script} 无法全部核对，或用了别的 CODEX_HOME 或 --remote，可能找不到这个会话。用 npm install -g @openai/codex 安装 Codex 后再继续。"
 }

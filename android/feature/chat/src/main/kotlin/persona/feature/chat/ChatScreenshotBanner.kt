@@ -392,6 +392,7 @@ internal fun ChatScreenshotBannerHost(
                 repository = repository,
                 resources = resources,
                 personaName = personaName,
+                timeline = timeline,
             )
             if (messages.isEmpty()) {
                 if (pendingCapture?.runId == runId) pendingCapture = null

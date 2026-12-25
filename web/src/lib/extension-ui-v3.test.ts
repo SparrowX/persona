@@ -44,6 +44,8 @@ describe("UI 版本 3：新组件", () => {
     expect(rowIcon("rocket")).toBeUndefined();
     expect(initials("", "zhang san")).toBe("Z");
     expect(initials("张三丰")).toBe("张三");
+    expect(initials("", "🇯🇵 Tokyo")).toBe("🇯🇵");
+    expect(initials("👩‍💻dev")).toBe("👩‍💻d");
   });
 
   it("reads the search box, the filter and 加载更多", () => {

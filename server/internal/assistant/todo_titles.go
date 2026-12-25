@@ -9,83 +9,26 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/titleguard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 // A todo a task opens (task_plan, agent_start) used to be titled with its prompt's first line, which opens with what
 // the agent is told rather than what the work is: "ultrathink ultracode, the owner's feedback of 11-05 19:47, cleared to start: …" (in Chinese)
-// (#2775, docs/assistant/todos.md "To-do titles"). The todo now gets that line cleaned up at once (cleanTodoTitle), so nothing
+// (#2775, docs/assistant/todos.md "To-do titles"). The todo now gets that line cleaned up at once (titleguard.CleanTodo), so nothing
 // waits; the small-task model then names it from the prompt in the background, and its title replaces the cleaned
 // one only while the todo still has it: a title the user gave meanwhile stays.
 
-const maxTodoTitle = 20 // characters, in Chinese; todoTitleMax for the user's language
-
-// todoTitleMax is how many characters a todo title in the user's language may have.
-func todoTitleMax(locale string) int {
-	if l := i18n.Lang(locale); i18n.Valid(l) && l != i18n.ZhHans && l != i18n.Ja {
-		return 40
-	}
-	return maxTodoTitle
-}
-
 var (
-	// Words that tune the agent's thinking, at the start of a prompt (Claude Code's ultrathink and the like).
-	todoTitleKeyword = lazyre.New(`(?i)^/?(?:ultrathink|ultracode|ultraplan|megathink|think\s+(?:very\s+)?hard(?:er)?|think\s+deeply|think\s+harder)\b[\s,，、:：;；.。!！-]*`)
-	// Where the request comes from and when: "the owner's feedback of 11-05 19:47," / "the message of 11/05 19:47:" (in Chinese). A date needs a time
-	// or what came then after it, so a version number ("fix the crash in 3.2") is not taken for one.
-	todoTitleStamp = lazyre.New(`^[^\s，,:：]{0,8}\s*\d{1,4}[-/.月]\d{1,2}日?(?:\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:的)?(?:反馈|消息|要求|需求|留言)?|\s*(?:的)?(?:反馈|消息|要求|需求|留言))[\s,，、:：;；]*`)
-	// A note on who hands the work over, in brackets: "secretary hands out work (the owner allowed it…):" or "[hand out work]" (in Chinese, full-width brackets).
-	todoTitleBracket = lazyre.New(`^[^\s（(【\[]{0,8}\s*(?:（[^）]*）|\([^)]*\)|【[^】]*】|\[[^\]]*\])[\s,，、:：;；]*`)
-	// Permission the agent is given, which says nothing about the work.
-	todoTitleGrant = lazyre.New(`^(?:已(?:经)?(?:获)?授权|授权)(?:过)?(?:，|,)?(?:直接|可以|你)?(?:开工|动手|开始|执行|做)?[\s,，、:：;；!！。]*`)
-	// The bare go-ahead before a colon: "just do it:", "start now:" (in Chinese).
-	todoTitleGo = lazyre.New(`^(?:直接|就|马上|立刻)(?:做|开工|动手|开始|执行|改)\s*[:：]\s*`)
+	todoTitleMax   = titleguard.MaxTodo
+	cleanTodoTitle = titleguard.CleanTodo
+	cutTitle       = titleguard.Cut
 )
-
-// cleanTodoTitle is s (a task's prompt, or a title made from it) on one line without what it opens with for the
-// agent (keywords, where and when it was asked, who handed it over, the go-ahead), cut to max characters; "" when
-// nothing is left.
-func cleanTodoTitle(s string, max int) string {
-	s = strings.TrimSpace(contextBlock.ReplaceAllString(s, " "))
-	s = strings.Join(strings.Fields(cleanTitleNoise(s)), " ")
-	for {
-		before := s
-		for _, re := range []*lazyre.Regexp{todoTitleKeyword, todoTitleStamp, todoTitleBracket, todoTitleGrant, todoTitleGo} {
-			if loc := re.FindStringIndex(s); loc != nil && loc[1] > 0 {
-				s = strings.TrimSpace(s[loc[1]:])
-			}
-		}
-		if s == before {
-			break
-		}
-	}
-	s = strings.Trim(s, "，。,.：:；;、 ")
-	return strings.Trim(cutTitle(s, max), "，。,.：:；;、 ")
-}
-
-// cutTitle is s cut to max characters, never inside a joined emoji (👨‍👩‍👧‍👦 is kept whole or dropped) or before a
-// combining mark.
-func cutTitle(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	n := max
-	for n > 0 && (r[n] == '\u200d' || r[n-1] == '\u200d' || r[n] == '\ufe0f' || unicode.Is(unicode.Mn, r[n]) ||
-		(r[n] >= 0x1f3fb && r[n] <= 0x1f3ff)) {
-		n--
-	}
-	return strings.TrimSpace(string(r[:n]))
-}
 
 // taskTitle is the title a todo for a task with this prompt starts with: given, the assistant's own (task_plan),
 // stays when it is a real title; one that is the prompt's opening, too long or opens with what cleanTodoTitle takes
@@ -93,7 +36,7 @@ func cutTitle(s string, max int) string {
 func (s *Service) taskTitle(ctx context.Context, given, prompt string) (title string, retitle bool) {
 	max := todoTitleMax(s.hello(ctx).Locale)
 	given = strings.TrimSpace(given)
-	if given != "" && !promptLikeTitle(given, max) {
+	if given != "" && !titleguard.PromptLike(given, max) {
 		return given, false
 	}
 	if title = cleanTodoTitle(given, max); title == "" || given == "" {
@@ -103,24 +46,6 @@ func (s *Service) taskTitle(ctx context.Context, given, prompt string) (title st
 		title = cutRunes(oneLine(given+" "+prompt), max)
 	}
 	return title, true
-}
-
-// promptLikeTitle: title reads as a prompt rather than a name for the work: longer than max, or it opens with what
-// cleanTodoTitle takes off (a keyword, a time stamp, a bracketed note, the go-ahead).
-func promptLikeTitle(title string, max int) bool {
-	title = strings.TrimSpace(title)
-	return title != "" && (utf8.RuneCountInString(title) > max || hasPromptOpening(title))
-}
-
-// hasPromptOpening: title opens with something cleanTodoTitle takes off.
-func hasPromptOpening(title string) bool {
-	return cleanTodoTitle(title, 1<<20) != strings.Trim(oneLine(title), "，。,.：:；;、 ")
-}
-
-// openedFromPrompt: title is how notes starts (a todo titled with its prompt's first line, as before #2775).
-func openedFromPrompt(title, notes string) bool {
-	t := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(title), "…"))
-	return t != "" && strings.HasPrefix(oneLine(notes), oneLine(t))
 }
 
 // nameTodoLater has the model name a task's todo, off the caller's path; from is the title it was made with.
@@ -267,15 +192,8 @@ func (s *Service) retitleTodo(ctx context.Context, id, from, to string) (Todo, b
 	return t, ok, nil
 }
 
-// retitleable: a todo's title is still the one a task gave it before #2775, its prompt's first line cut: longer
-// than max characters and how its notes (the prompt) start. A todo keeps no record of who titled it, so a title that only
-// looks like a prompt ("[urgent] fix login", "11/05 feedback: fix login", in Chinese) is taken as the user's and left.
-func retitleable(title, notes string, max int) bool {
-	return utf8.RuneCountInString(strings.TrimSuffix(strings.TrimSpace(title), "…")) > max && openedFromPrompt(title, notes)
-}
-
 // todoRetitleRoute: POST /api/v1/todos/retitle (?dry_run=1 lists only) renames the todos tasks opened before #2775
-// with their prompt's first line: a todo from a conversation (origin set) whose title is retitleable. Any other
+// with their prompt's first line: a todo from a conversation (origin set) whose title is titleguard.Retitleable. Any other
 // title is taken as the assistant's or the user's and left.
 func (s *Service) todoRetitleRoute() {
 	s.handle("POST /api/v1/todos/retitle", func(w http.ResponseWriter, r *http.Request) {
@@ -306,7 +224,7 @@ func (s *Service) retitleTodos(ctx context.Context, dryRun bool) (assistantwire.
 	if err != nil {
 		return assistantwire.WorkspaceRetitleResult{}, err
 	}
-	todo = slices.DeleteFunc(todo, func(t Todo) bool { return !retitleable(t.Title, t.Notes, max) })
+	todo = slices.DeleteFunc(todo, func(t Todo) bool { return !titleguard.Retitleable(t.Title, t.Notes, max) })
 	sort.Slice(todo, func(i, j int) bool { return todo[i].CreatedAt.After(todo[j].CreatedAt) })
 
 	// The model, a few at a time, with the cleaned title as a fallback.

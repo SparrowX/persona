@@ -21,7 +21,7 @@ import (
 // answerQuestion answers as an assistant; self is the trusted conversation ("" for an automatic delegate).
 func (s *Service) answerQuestion(ctx context.Context, machine, session, id string, answers map[string]string, reason, self string) (bool, bool, error) {
 	if strings.HasPrefix(id, "orcaitem_") {
-		return false, false, fmt.Errorf("interaction %s is an Orca item only the owner can answer, in Orca", id)
+		return false, false, fmt.Errorf("interaction %s is an Orca bot's question, which only the owner can answer", id)
 	}
 	ix, ok := s.pendingIx(id)
 	if !ok {

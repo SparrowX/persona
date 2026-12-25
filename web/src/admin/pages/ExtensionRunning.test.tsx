@@ -18,6 +18,8 @@ vi.mock("../api", async (importOriginal) => ({
   followExtensionLogs: api.follow,
 }));
 
+import { t } from "../../i18n";
+import { plainHTTPClipboard } from "../../test/plain-http-clipboard";
 import { AdminError } from "../api";
 import { AdminExtensionAssistant } from "../extension-scope";
 import type { ExtensionMetrics, LogsPage, MetricsWindow } from "../types";
@@ -199,6 +201,21 @@ describe("ExtensionLogs", () => {
     expect(api.logs).toHaveBeenLastCalledWith("ext.a", "beta", undefined, undefined);
     expect(logs()).not.toContain("alpha old");
     expect(logs()).toContain("加载中");
+  });
+
+  it("copies the lines shown on a page opened over plain HTTP", async () => {
+    api.logs.mockResolvedValue(page(3, "alpha one", "alpha two"));
+    await start();
+    const plain = plainHTTPClipboard();
+    try {
+      const copy = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === t("admin-parts.copy"))!;
+      await act(async () => copy.click());
+      expect(plain.copied).toHaveLength(1);
+      expect(plain.copied[0]).toContain("alpha one");
+      expect(plain.copied[0]).toContain("alpha two");
+    } finally {
+      plain.restore();
+    }
   });
 
   it("shows a failed search instead of the last search's lines", async () => {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -425,7 +426,7 @@ func TestHealthChecksCountItsSubfolders(t *testing.T) {
 	if runtimeInSpace(h, proto.Interaction{SessionID: "r2", Cwd: "/tmp/x"}) {
 		t.Error("a folder named health elsewhere is not the space")
 	}
-	if healthReportRules(reports) != nil || healthReportRules(health) == nil {
+	if nodeassistant.HealthReportRules(reports) != nil || nodeassistant.HealthReportRules(health) == nil {
 		t.Error("the report rules take the health directory itself only")
 	}
 }

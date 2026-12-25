@@ -573,16 +573,28 @@ final class DirectionScreensUITests: XCTestCase {
         shot("lost")
     }
 
-    /// A pinned chat with nothing under it yet: Nothing Here Yet, and how something gets there.
+    /// A pinned chat with nothing under it yet: no sidebar disclosure chevron, and its page (opened from the title menu)
+    /// shows Nothing Here Yet.
     @MainActor func testNothingHereYet() {
         reset()
-        let chat = "b2e4d6f8-0000-4000-8000-000000000003"
-        post("/api/v1/assistant/directions/\(chat)/make", body: "{}")
-        launchHolding(chat)
+        let chatID = "b2e4d6f8-0000-4000-8000-000000000003"
+        post("/api/v1/assistant/directions/\(chatID)/make", body: "{}")
+        launchHolding(chatID)
         openSidebar()
-        let all = app.buttons.matching(NSPredicate(format: "identifier == 'sidebar-direction-all' AND value BEGINSWITH %@", "帮我约周五")).firstMatch
-        XCTAssertTrue(reveal(all), "no All › for the new one:\n\(app.debugDescription)")
-        all.tap()
+        let emptyRow = chat("帮我约周五")
+        XCTAssertTrue(emptyRow.waitForExistence(timeout: 10), "no new empty direction row:\n\(app.debugDescription)")
+        let emptyToggle = app.buttons.matching(identifier: "sidebar-direction-toggle")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "帮我约周五")).firstMatch
+        XCTAssertFalse(emptyToggle.exists, "empty direction should not show a disclosure chevron:\n\(app.debugDescription)")
+        let emptyAll = app.buttons.matching(NSPredicate(format: "identifier == 'sidebar-direction-all' AND value BEGINSWITH %@", "帮我约周五")).firstMatch
+        XCTAssertFalse(emptyAll.exists, "empty direction should not expand an empty All › row:\n\(app.debugDescription)")
+        emptyRow.tap()
+        sleep(2)
+        openTitleMenu()
+        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != 'sidebar-direction-all'",
+                                                    word("Tasks and Chats", "任务和会话", "タスクとチャット"))).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "no Tasks and Chats in the empty direction's title menu:\n\(app.debugDescription)")
+        item.tap()
         XCTAssertTrue(app.descendants(matching: .any)["direction-page-empty"].firstMatch.waitForExistence(timeout: 15),
                       "Nothing Here Yet:\n\(app.debugDescription)")
         shot("empty")
@@ -699,7 +711,7 @@ final class DirectionScreensUITests: XCTestCase {
         more.tap()
         sleep(1)
         app.openAgentMenuMore() // Copy Directory is More's (#13396)
-        XCTAssertTrue(app.buttons[word("Copy Path", "拷贝目录", "パスをコピー")].firstMatch.waitForExistence(timeout: 5),
+        XCTAssertTrue(app.buttons[word("Copy Path", "拷贝目录", "パスコピー")].firstMatch.waitForExistence(timeout: 5),
                       "the Agent's menu did not open:\n\(app.debugDescription)")
         shot("off-agent-menu-\(off)")
     }

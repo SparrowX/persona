@@ -223,6 +223,13 @@ func TestCodexUsageRefreshPrefersAccountBoundWindowsAndFallsBackBySource(t *test
 	if account := current(); account.ReadingSource != "" || account.AccountKey != "" || account.Plan != "team" || account.CreditsAvailable || account.Windows[0].UsedPercent != 10 {
 		t.Fatalf("workspace ID was used as a personal quota ID: %+v", account)
 	}
+
+	writeCodexUsageReply(t, n.codexHome(), `{"accountId":"workspace","rateLimitsByLimitId":{"codex":{
+		"planType":"ent26","primary":null,"secondary":null,"credits":{"hasCredits":true,"balance":"12.3400"}}}}`)
+	n.refreshUsageWindows(t.Context())
+	if account := current(); account.AccountKey != "" || account.Balance == nil || account.Balance.Amount != "12.3400" || len(account.Windows) != 0 {
+		t.Fatalf("missing workspace balance: %+v", account)
+	}
 }
 
 func TestCodexUsageRefreshWithNPMCodex(t *testing.T) {
@@ -371,7 +378,7 @@ func TestAgyUsageAnonymousReportDoesNotProbeUnrelatedProcesses(t *testing.T) {
 	var calls atomic.Int32
 	agyLocalUserStatus = func(context.Context, agyUsageOrigin) (agyUserIdentity, bool) {
 		calls.Add(1)
-		return agyUserIdentity{accountKey: "other"}, true
+		return agyUserIdentity{AccountKey: "other"}, true
 	}
 	now := time.Now().UTC()
 	n := &Node{}
@@ -392,7 +399,7 @@ func TestAgyUsageInferredIdentityNotTrustedAfterRestart(t *testing.T) {
 	now := time.Now().UTC()
 	n := &Node{dir: t.TempDir()}
 	h := &runtimeConn{hello: runtimeHello{Runtime: "agy"}}
-	n.usageWin.agyIdentity = &agyUsageIdentity{origin: agyUsageOrigin{31, 32}, at: now, value: agyUserIdentity{name: "Old", accountKey: "old"}}
+	n.usageWin.agyIdentity = &agyUsageIdentity{origin: agyUsageOrigin{31, 32}, at: now, value: agyUserIdentity{Name: "Old", AccountKey: "old"}}
 	h.builtinAgy, h.pid, h.agyACPPIDs = true, 31, map[string]int{"one": 32}
 	report := func(n *Node, at time.Time, used int) {
 		raw := fmt.Sprintf(`{"provider":"agy","name":"Antigravity","sampled_at":%q,"windows":[{"window_minutes":300,"used_percent":%d}]}`, at.Format(time.RFC3339Nano), used)
@@ -416,18 +423,18 @@ func TestRuntimeUsageWindowsPreservesAccountKeyAndEnrichesLegacyAgy(t *testing.T
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now().UTC()
 		conn := &runtimeConn{hello: runtimeHello{Runtime: "agy"}, builtinAgy: true, pid: 31, agyACPPIDs: map[string]int{"one": 32}}
-		alice := agyUserIdentity{"alice@example.com", "Google AI Ultra", "acct-digest-alice"}
+		alice := agyUserIdentity{Name: "alice@example.com", Plan: "Google AI Ultra", AccountKey: "acct-digest-alice"}
 		bob, ok := parseAgyUserStatusJSON([]byte(`{"userStatus":{"email":"bob@example.com","name":"Bob","userTier":{"name":"Google AI Ultra"}}}`))
-		if !ok || bob.name != "bob@example.com" || bob.plan != "Google AI Ultra" || len(bob.accountKey) != 64 {
+		if !ok || bob.Name != "bob@example.com" || bob.Plan != "Google AI Ultra" || len(bob.AccountKey) != 64 {
 			t.Fatalf("unexpected parsed user status: %+v ok=%v", bob, ok)
 		}
 		carol, ok := parseAgyUserStatusJSON([]byte(`{"userStatus":{"email":"carol@example.com","userTier":{"name":"Google AI Pro"}}}`))
 		if !ok {
 			t.Fatal("failed to parse Carol user status fixture")
 		}
-		dave := agyUserIdentity{"dave@example.com", "Google AI Ultra", "acct-digest-dave"}
-		display := agyUserIdentity{name: "Display Only", plan: "Pro"}
-		generic := agyUserIdentity{name: "Antigravity"}
+		dave := agyUserIdentity{Name: "dave@example.com", Plan: "Google AI Ultra", AccountKey: "acct-digest-dave"}
+		display := agyUserIdentity{Name: "Display Only", Plan: "Pro"}
+		generic := agyUserIdentity{Name: "Antigravity"}
 		local := bob
 		agyLocalUserStatus = func(_ context.Context, origin agyUsageOrigin) (agyUserIdentity, bool) {
 			if origin != (agyUsageOrigin{31, 32}) {
@@ -441,8 +448,8 @@ func TestRuntimeUsageWindowsPreservesAccountKeyAndEnrichesLegacyAgy(t *testing.T
 			if used >= 0 {
 				windows = append(windows, proto.UsageWindow{WindowMinutes: 300, UsedPercent: used})
 			}
-			raw, err := json.Marshal(proto.UsageNodeAccount{AccountKey: id.accountKey, UsageAccount: proto.UsageAccount{
-				Provider: "agy", Name: id.name, Plan: id.plan, SampledAt: at, Windows: windows,
+			raw, err := json.Marshal(proto.UsageNodeAccount{AccountKey: id.AccountKey, UsageAccount: proto.UsageAccount{
+				Provider: "agy", Name: id.Name, Plan: id.Plan, SampledAt: at, Windows: windows,
 			}})
 			if err != nil {
 				t.Fatal(err)
@@ -453,8 +460,8 @@ func TestRuntimeUsageWindowsPreservesAccountKeyAndEnrichesLegacyAgy(t *testing.T
 		check := func(n *Node, id agyUserIdentity, used float64) {
 			t.Helper()
 			got := n.usageSnapshot().Accounts
-			if len(got) != 1 || got[0].AccountKey != id.accountKey || got[0].AccountLabel != id.name ||
-				got[0].Plan != id.plan || got[0].Name != id.plan || len(got[0].Windows) != 1 || got[0].Windows[0].UsedPercent != used {
+			if len(got) != 1 || got[0].AccountKey != id.AccountKey || got[0].AccountLabel != id.Name ||
+				got[0].Plan != id.Plan || got[0].Name != id.Plan || len(got[0].Windows) != 1 || got[0].Windows[0].UsedPercent != used {
 				t.Fatalf("want %+v at %.1f%%, got %+v", id, used, got)
 			}
 		}
@@ -796,7 +803,7 @@ func checkAgySwitchAndDegradedReports(t *testing.T, name, key string) {
 	switched := now.Add(-3 * time.Minute)
 	n := &Node{}
 	conn := &runtimeConn{hello: runtimeHello{Runtime: agyRuntimeID}, builtinAgy: true, pid: 31, agyACPPIDs: map[string]int{"one": 32}}
-	alice := agyUserIdentity{name: "alice@example.com", plan: "Google AI Ultra", accountKey: "key-alice"}
+	alice := agyUserIdentity{Name: "alice@example.com", Plan: "Google AI Ultra", AccountKey: "key-alice"}
 	prev := agyLocalUserStatus
 	t.Cleanup(func() { agyLocalUserStatus = prev })
 	agyLocalUserStatus = func(context.Context, agyUsageOrigin) (agyUserIdentity, bool) {
@@ -817,7 +824,7 @@ func checkAgySwitchAndDegradedReports(t *testing.T, name, key string) {
 		}
 		n.runtimeUsageWindows(conn, raw, now)
 	}
-	push(alice.name, alice.plan, alice.accountKey, now.Add(-5*time.Minute), 20)
+	push(alice.Name, alice.Plan, alice.AccountKey, now.Add(-5*time.Minute), 20)
 	n.usageWin.agyIdentity = &agyUsageIdentity{origin: agyUsageOrigin{31, 32}, at: now.Add(-time.Minute), value: alice}
 	push(name, "Google AI Pro", key, switched, 25)
 	if n.usageWin.agyIdentity != nil {

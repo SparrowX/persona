@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/larkhost"
@@ -80,7 +81,7 @@ func (s *Service) reportConcern(ctx context.Context, id, report, machine, sessio
 	s.todoDecisionEvent(row)
 	if !closed && postable(row) {
 		// A close already posts the report as its done line (setTodoRow): only a report on a closed one is posted here.
-		s.postThreadEvent(ctx, id, machine, session, larkhost.ThreadEvent{Kind: larkhost.ThreadDecision, Text: decisionLine(row)})
+		s.postThreadEvent(ctx, id, machine, session, larkhost.ThreadEvent{Kind: larkhost.ThreadDecision, Text: decisionformat.Line(row.Question, row.Choice)})
 	}
 	s.logf("todo %s: concern reported (closed %v)", id, closed)
 	return out, closed, nil

@@ -146,7 +146,7 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 func newClient(key, dataDir string, logf func(string, ...any)) *client {
 	c := &client{base: apiBase, key: key,
 		// The default transport, so the proxy a sandboxed extension is given still applies.
-		http: &http.Client{Timeout: 8 * time.Second},
+		http: ext.NewSafeHTTPClient(8 * time.Second),
 		now:  time.Now, sleep: sleepCtx, gap: time.Second / 3, queueMost: 3 * time.Second, retryWait: time.Second,
 		logf: logf, cache: map[string]cached{}, flights: map[string]*flight{}}
 	if dataDir != "" {

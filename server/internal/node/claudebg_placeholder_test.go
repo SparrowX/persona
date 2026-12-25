@@ -18,7 +18,7 @@ func TestListSessionsClaudePlaceholder(t *testing.T) {
 	}{
 		{"cli", "interactive", "busy", proto.SourceClaudeTerminal, proto.StatusWorking, false},
 		{"claude-desktop", "interactive", "idle", proto.SourceClaudeDesktop, proto.StatusIdle, false},
-		{"cli", "bg", "waiting", sourceClaudeBg, proto.StatusBlocked, false},
+		{"cli", "bg", "waiting", proto.SourceClaudeBg, proto.StatusBlocked, false},
 		{"claude-desktop-3p", "interactive", "busy", proto.SourceClaudeDesktop, proto.StatusWorking, true},
 		{"cli", "interactive", "waiting", proto.SourceClaudeTerminal, proto.StatusBlocked, true},
 		{"claude-desktop", "interactive", "shell", proto.SourceClaudeDesktop, proto.StatusIdle, true},
@@ -75,36 +75,6 @@ func TestListSessionsClaudePlaceholder(t *testing.T) {
 				t.Fatalf("session listed %d times after transcript creation", count)
 			}
 		})
-	}
-}
-
-func TestClaudeBgPlaceholderStartedAtAndGuards(t *testing.T) {
-	n, _, home := herdrNode(t)
-	noPaneEnv(t)
-	started := time.Now().Add(-time.Minute).Truncate(time.Millisecond).UTC()
-	c := claudeProc{SessionID: sidA, Cwd: home, Kind: "bg", Status: "busy", Name: "Starting session", StartedAt: started.UnixMilli()}
-	rows := n.claudeSessions([]claudeProc{c, c}, nil, nil)
-	if len(rows) != 1 || !rows[0].UpdatedAt.Equal(started) || rows[0].Title != c.Name {
-		t.Fatalf("started placeholder: %+v", rows)
-	}
-	if rows := n.claudeSessions([]claudeProc{c}, map[string]bool{sidA: true}, nil); len(rows) != 0 {
-		t.Fatalf("pane-owned placeholder duplicated: %+v", rows)
-	}
-	for _, field := range []string{"sdk", "spare", "parked", "invalid"} {
-		other := c
-		switch field {
-		case "sdk":
-			other.Kind, other.Entrypoint = "interactive", "sdk-go"
-		case "spare":
-			other.Spare = true
-		case "parked":
-			other.ParkedJobID = "parked"
-		case "invalid":
-			other.SessionID = "../invalid"
-		}
-		if rows := n.claudeSessions([]claudeProc{other}, nil, nil); len(rows) != 0 {
-			t.Fatalf("%s process listed: %+v", field, rows)
-		}
 	}
 }
 

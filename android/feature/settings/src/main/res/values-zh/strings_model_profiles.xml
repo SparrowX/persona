@@ -15,7 +15,9 @@
     <string name="settings_model_profiles_conflict">其他设备已修改模型方案，请重新加载最新配置后再保存。</string>
     <string name="settings_model_profiles_reload_discard">重新加载并放弃修改</string>
     <string name="settings_model_profiles_reload">重新加载</string>
-    <string name="settings_model_profiles_changes">切换将更新 %1$d 项配置</string>
+    <plurals name="settings_model_profiles_changes">
+        <item quantity="other">切换将更新 %1$d 项配置</item>
+    </plurals>
     <string name="settings_model_profiles_no_changes">与当前配置一致</string>
     <string name="settings_model_profiles_active_drift">当前配置相对此启用方案有调整。可将当前配置保存到此方案以保留改动，或重新应用此方案以还原。</string>
     <string name="settings_model_profiles_capture_from_current">保存当前调整到此方案</string>

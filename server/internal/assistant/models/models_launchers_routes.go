@@ -38,6 +38,10 @@ func (c *Component) LauncherRoutes() {
 		}
 		extension := r.Header.Get(assistantwire.RoleHeader) == roleExtension
 		views := c.withKeyMachines(ctx, c.launcherViewsFrom(ctx, zshrc, c.StoredLaunchers(ctx), !extension))
+		if r.URL.Query().Get("same_name") != "1" {
+			stored := c.StoredLaunchers(ctx)
+			views = slices.DeleteFunc(views, func(v LauncherView) bool { return ownUnderRegisteredName(stored, v.Name, v.Source) })
+		}
 		if b, ok := c.builtinClaude(ctx, zshrc); ok {
 			views = append(views, b)
 		}
@@ -56,8 +60,12 @@ func (c *Component) LauncherRoutes() {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		name := r.PathValue("name")
-		if l, ok := c.ManagedNamed(ctx, name); ok {
-			c.writeGatewayLauncherView(w, ctx, l, false)
+		// ?machine=<id>: the launcher that computer runs by this name. A local one stored for other computers is not it.
+		machine := r.URL.Query().Get("machine")
+		stored, isStored := c.ManagedNamed(ctx, name)
+		own := isStored && !c.RegisteredOn(stored, machine)
+		if isStored && !own {
+			c.writeGatewayLauncherView(w, ctx, stored, false)
 			return
 		}
 		if b, ok := c.builtinClaude(ctx, c.ZshrcLaunchers(ctx, false)); ok && name == b.Name {
@@ -65,7 +73,7 @@ func (c *Component) LauncherRoutes() {
 			return
 		}
 		for _, v := range c.withKeyMachines(ctx, c.LauncherViews(ctx)) {
-			if v.Name != name {
+			if v.Name != name || own && (compat.Source(v.Source) == "persona" || !slices.Contains(v.Machines, machine)) {
 				continue
 			}
 			if MachineSource(v.Source) {
@@ -153,11 +161,12 @@ func (c *Component) LauncherRoutes() {
 			apierr.Write(w, http.StatusInternalServerError, err)
 			return
 		}
-		views := c.LauncherViewsFrom(ctx, c.ZshrcLaunchers(ctx, false), stored)
+		zshrc := c.ZshrcLaunchers(ctx, false)
+		views := c.LauncherViewsFrom(ctx, zshrc, stored)
 		taken := func(n string) bool {
 			return slices.ContainsFunc(views, func(v LauncherView) bool { return v.Name == n })
 		}
-		if in.Name == "" {
+		if in.Name == "" && !in.local() {
 			display := ""
 			if in.DisplayName != nil {
 				display = strings.TrimSpace(*in.DisplayName)
@@ -202,7 +211,12 @@ func (c *Component) LauncherRoutes() {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		if taken(in.Name) {
+		// The computer that is to run a local launcher is the owner's to name: a guess would run the program elsewhere.
+		if in.local() && in.Share == nil {
+			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-models_launchers.err_local_scope"))
+			return
+		}
+		if in.local() && localNameTaken(zshrc, stored, in.Name) || !in.local() && taken(in.Name) {
 			apierr.Write(w, http.StatusConflict, i18n.Err("assistant-models_launchers.err_name_taken", i18n.Args{"name": in.Name}))
 			return
 		}
@@ -245,6 +259,16 @@ func (c *Component) LauncherRoutes() {
 				old = &l
 				break
 			}
+		}
+		if old != nil && old.Local {
+			if in.Local != nil && !*in.Local {
+				apierr.Write(w, http.StatusBadRequest, errLocalChange)
+				return
+			}
+			in.Local = &old.Local // an app from before the field edits it as what it is
+		} else if old != nil && in.local() {
+			apierr.Write(w, http.StatusBadRequest, errLocalChange)
+			return
 		}
 		if old != nil && old.Kind == proto.KindFallback && in.Kind == "" {
 			in.Kind = proto.KindFallback
@@ -345,6 +369,7 @@ func (c *Component) LauncherRoutes() {
 			}
 			c.forgetLauncherSecrets(name) // what was kept of its keys (launcher_secrets.go)
 			c.invalidateGatewayModelRows(name)
+			c.pruneRemovedLauncherPicks(ctx, func(_, launcher string) bool { return launcher == name })
 			apierr.WriteJSON(w, map[string]any{"ok": true, "deleted": true})
 			return
 		}
@@ -377,7 +402,13 @@ func (c *Component) LauncherRoutes() {
 				break
 			}
 		}
-		machine, res, err := c.CheckModelProvider(ctx, provider, r.URL.Query().Get("machine"), r.URL.Query().Get("purpose"))
+		machine, res, err := r.URL.Query().Get("machine"), proto.LauncherCheck{}, error(nil)
+		if machine == "" {
+			machine, err = c.localCheckMachine(ctx, name)
+		}
+		if err == nil {
+			machine, res, err = c.CheckModelProvider(ctx, provider, machine, r.URL.Query().Get("purpose"))
+		}
 		if err != nil {
 			if errors.Is(err, errNoLauncherCheckMachine) {
 				apierr.Write(w, http.StatusBadRequest, err)
@@ -722,7 +753,7 @@ func (c *Component) MachineLauncherRoutes() {
 		out := map[string]any{"launchers": shown, "default": def}
 		if purpose == "assistant" {
 			// Match the separate assistant.main request, which resolves the default without a picker list.
-			out["main_default"] = c.assistantPickerDefaultFor(ctx, nil, PurposeMain)
+			out["main_default"] = c.assistantPickerDefaultFor(ctx, mid, nil, PurposeMain)
 		}
 		if unavailable != nil {
 			out["unavailable"] = unavailable

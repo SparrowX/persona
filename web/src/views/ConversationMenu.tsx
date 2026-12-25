@@ -110,6 +110,8 @@ export interface ConversationMenuOptions {
   onMoveToDirection?: () => void;
   /** Opens the unified 3-state Direction assignment dialog in orthogonal mode (#32533). */
   onManageDirection?: () => void;
+  /** Whether any active legacy directions exist for filing (orthogonal mode hides Direction… on ordinary chats when none exist, #40579). */
+  hasDirections?: boolean;
   canCompact?: boolean;
   canClearMain?: boolean;
   canNewMain?: boolean;

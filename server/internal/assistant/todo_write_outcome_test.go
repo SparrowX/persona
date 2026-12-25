@@ -10,8 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -24,50 +22,12 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit/decisionrelay"
 )
 
 // What a to-do's write that failed did with the owner's words (todo_write_outcome.go, #10465): the shared cases of
 // spec/fixtures/todo-writes replayed against the conversation route and the asks route, the accept route's answer in
 // doubt, and how each kind of error reads. All names and texts are made up.
-
-// writeOutcomeCase is a case of spec/fixtures/todo-writes.
-type writeOutcomeCase struct {
-	Name  string
-	Input struct {
-		Route  string
-		What   string
-		Answer json.RawMessage
-	}
-	Expected struct {
-		Status    int
-		Code      string
-		Delivered string
-		Recorded  bool // the answer kept though nothing reached the Agent (#25289)
-	}
-}
-
-func writeOutcomeCases(t *testing.T) []writeOutcomeCase {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "spec", "fixtures", "todo-writes", "outcomes.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		Version int
-		Cases   []writeOutcomeCase
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil || doc.Version != 1 || len(doc.Cases) == 0 {
-		t.Fatalf("spec/fixtures/todo-writes/outcomes.json: version %d, %d cases, %v", doc.Version, len(doc.Cases), err)
-	}
-	seen := map[string]bool{}
-	for _, c := range doc.Cases {
-		if c.Name == "" || seen[c.Name] {
-			t.Fatalf("case name %q is empty or not unique", c.Name)
-		}
-		seen[c.Name] = true
-	}
-	return doc.Cases
-}
 
 // writeFailStore is a database whose writes after a to-do's words went out can be made to fail: the conversation's
 // routed item, or the decision the words answer (InsertTodoDecision answers so for a to-do deleted meanwhile); and
@@ -202,7 +162,7 @@ func writeScene(t *testing.T, route, what string, answer json.RawMessage) *httpt
 // Every case of spec/fixtures/todo-writes: the status, the code and what delivered says, and for words that may be
 // with the Agent, that it is never retryable and its words say so in place of the refusal's (the refusal is the detail).
 func TestTodoWriteOutcomeFixtures(t *testing.T) {
-	for _, c := range writeOutcomeCases(t) {
+	for _, c := range decisionrelay.Outcomes(t) {
 		t.Run(c.Name, func(t *testing.T) {
 			rec := writeScene(t, c.Input.Route, c.Input.What, c.Input.Answer)
 			var reply map[string]any
@@ -477,10 +437,35 @@ func TestAcceptRecommendationSettlesBeforeDeliveryAndRetriesTheReceipt(t *testin
 	if got := listedAsk(t, s, todo.ID); got != nil {
 		t.Fatalf("answered ask still listed: %+v", got)
 	}
+	intent := askOf(s, todo.ID).Answer
+	if intent == nil || intent.ProbeID == "" {
+		t.Fatalf("in-doubt recommendation lost its original target: %+v", intent)
+	}
 	failSends(f, nil)
+	before := len(sentToAgent(f))
+	if pending := answerAsk(s, todo.ID, map[string]string{}); pending.Code != http.StatusAccepted || len(sentToAgent(f)) != before {
+		t.Fatalf("retry without receipt evidence: %d %s", pending.Code, pending.Body)
+	}
+	var methods []string
+	for _, method := range []string{proto.MethodSessionEchoStatus, proto.MethodSessionSendUnseen} {
+		f.answerNode(method, func(machine string, raw json.RawMessage) (any, error) {
+			var p proto.SessionEchoParams
+			if json.Unmarshal(raw, &p) != nil || machine != intent.ProbeMachine || string(p.SessionID) != intent.ProbeSession || string(p.ClientMsgID) != intent.ProbeID {
+				return nil, errors.New("different recommendation recipient or key")
+			}
+			methods = append(methods, method)
+			if method == proto.MethodSessionEchoStatus {
+				return proto.SessionEchoStatus{State: proto.EchoKnownUnseen}, nil
+			}
+			return proto.SessionSendReceipt{OK: true}, nil
+		})
+	}
 	retry := answerAsk(s, todo.ID, map[string]string{})
 	if retry.Code != http.StatusOK {
 		t.Fatalf("retry after cleared failure failed: %d %s", retry.Code, retry.Body)
+	}
+	if !slices.Equal(methods, []string{proto.MethodSessionEchoStatus, proto.MethodSessionSendUnseen}) {
+		t.Fatalf("unexpected recommendation retry: %v", methods)
 	}
 	if a := askOf(s, todo.ID); a == nil || a.Answer.Delivery != decisionAnswerSent {
 		t.Fatalf("delivery not confirmed: %+v", a)
@@ -488,228 +473,46 @@ func TestAcceptRecommendationSettlesBeforeDeliveryAndRetriesTheReceipt(t *testin
 	s.waitWorkEvents()
 }
 
-// Decision relays attach a deterministic client_msg_id per ask round and answer text, reconcile unknown delivery errors
-// when session.echo_status reports EchoSeen, and skip probing on clear delivered="none" refusals.
 func TestDecisionRelaySendsStableClientMsgIDAndReconcilesEchoSeen(t *testing.T) {
-	t.Run("stable_client_msg_id_across_retries", func(t *testing.T) {
-		for _, mode := range []string{"recommended_accept", "alternative_option"} {
-			t.Run(mode, func(t *testing.T) {
-				s, f, todo, _, _ := conclusionService(t, false)
-				askRyokanDecision(t, s, f, todo.ID)
-
-				var sentIDs []string
-				failNext := true
-				f.answerNode(DeviceSessionSend, func(_ string, raw json.RawMessage) (any, error) {
-					var p struct {
-						ClientMsgID string `json:"client_msg_id"`
-					}
-					_ = json.Unmarshal(raw, &p)
-					sentIDs = append(sentIDs, p.ClientMsgID)
-					if failNext {
-						failNext = false
-						return nil, context.DeadlineExceeded
-					}
-					return map[string]any{"ok": true}, nil
-				})
-
-				round := viewRound(t, s, todo.ID, askDecisionPrefix)
-				send := func() *httptest.ResponseRecorder {
-					if mode == "recommended_accept" {
-						return answerAsk(s, todo.ID, map[string]string{"asked_at": round})
-					}
-					rec := httptest.NewRecorder()
-					s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/todos/"+todo.ID+"/asks/"+askDecisionPrefix+round+"/answer",
-						strings.NewReader(`{"option":"Kaede"}`)))
-					return rec
+	decisionrelay.CheckDelivery(t, func(t *testing.T, scenario decisionrelay.Scenario) decisionrelay.Fixture {
+		var s *Service
+		var f *fakeHub
+		var todo Todo
+		if scenario == decisionrelay.Database {
+			s, f, todo = newDecisionAnswerServiceOn(t, todoTestDB(t))
+		} else {
+			s, f, todo, _, _ = conclusionService(t, false)
+		}
+		if scenario == decisionrelay.Deadline {
+			waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
+			reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "Which ryokan?", "recommend": "Ryokan Hanami",
+				"deadline": "2h", "reversible": true})
+		} else {
+			askRyokanDecision(t, s, f, todo.ID)
+		}
+		return decisionrelay.Fixture{
+			Handler: s, TodoID: todo.ID, SessionID: todo.Agents[0].SessionID,
+			DecisionPrefix: askDecisionPrefix, Pending: decisionAnswerPending,
+			AnswerNode: func(method string, reply func(string, json.RawMessage) (any, error)) {
+				f.answerNode(method, reply)
+			},
+			FailSends:   func(err error) { failSends(f, err) },
+			SetSessions: f.setSessions,
+			LinkBackup: func() error {
+				return s.linkTodoAgent(context.Background(), todo.ID, "box", "s2", "Backup", "/code/app", "claude")
+			},
+			Round:     func() string { return viewRound(t, s, todo.ID, askDecisionPrefix) },
+			Answer:    func(body map[string]string) *httptest.ResponseRecorder { return answerAsk(s, todo.ID, body) },
+			ListedAsk: func() map[string]any { return listedAsk(t, s, todo.ID) },
+			Ask: func() *decisionrelay.Ask {
+				a := askOf(s, todo.ID)
+				if a == nil {
+					return nil
 				}
-
-				if rec := send(); rec.Code != http.StatusAccepted && rec.Code != http.StatusOK {
-					t.Fatalf("first attempt should record pending: %d %s", rec.Code, rec.Body)
-				} else {
-					var body struct {
-						Delivered string `json:"delivered"`
-					}
-					_ = json.Unmarshal(rec.Body.Bytes(), &body)
-					if body.Delivered != "pending" {
-						t.Fatalf("first attempt did not report pending: %d %s", rec.Code, rec.Body)
-					}
-				}
-				if rec := send(); rec.Code != http.StatusOK {
-					t.Fatalf("retry attempt: %d %s", rec.Code, rec.Body)
-				}
-				if len(sentIDs) != 2 || !strings.HasPrefix(sentIDs[0], "task-decision:") ||
-					!strings.Contains(sentIDs[0], ":s1:") || sentIDs[0] != sentIDs[1] {
-					t.Fatalf("client_msg_ids = %q, want two identical session-scoped task-decision IDs", sentIDs)
-				}
-				s.waitWorkEvents()
-			})
+				return &decisionrelay.Ask{AcceptedAt: a.AcceptedAt, Answer: a.Answer}
+			},
+			NeedsUser:      func() bool { return todoNow(s, todo.ID).Supervision.State == reviewNeedsUser },
+			WaitWorkEvents: s.waitWorkEvents,
 		}
-	})
-
-	t.Run("echo_seen_reconciles_ambiguous_send", func(t *testing.T) {
-		s, f, todo, _, _ := conclusionService(t, false)
-		askRyokanDecision(t, s, f, todo.ID)
-		failSends(f, context.DeadlineExceeded)
-
-		var echoCalls atomic.Int32
-		f.answerNode(proto.MethodSessionEchoStatus, func(_ string, raw json.RawMessage) (any, error) {
-			var p proto.SessionEchoParams
-			if err := json.Unmarshal(raw, &p); err != nil {
-				return nil, err
-			}
-			if string(p.SessionID) != todo.Agents[0].SessionID || !strings.HasPrefix(string(p.ClientMsgID), "task-decision:") {
-				return nil, fmt.Errorf("unexpected echo params: %+v", p)
-			}
-			echoCalls.Add(1)
-			return proto.SessionEchoStatus{State: proto.EchoSeen}, nil
-		})
-
-		rec := answerAsk(s, todo.ID, map[string]string{})
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected EchoSeen reconciliation to succeed, got %d %s", rec.Code, rec.Body)
-		}
-		if echoCalls.Load() != 1 {
-			t.Fatalf("echoCalls = %d, want 1", echoCalls.Load())
-		}
-		if got := listedAsk(t, s, todo.ID); got != nil {
-			t.Fatalf("ask still open after EchoSeen reconciliation: %+v", got)
-		}
-		if a := askOf(s, todo.ID); a == nil || a.AcceptedAt.IsZero() {
-			t.Fatalf("ask not accepted after EchoSeen reconciliation: %+v", a)
-		}
-		if state := todoNow(s, todo.ID).Supervision.State; state == reviewNeedsUser {
-			t.Fatalf("supervision still needs_user after EchoSeen reconciliation")
-		}
-		s.waitWorkEvents()
-	})
-
-	t.Run("refusal_skips_echo_probe", func(t *testing.T) {
-		s, f, todo, _, _ := conclusionService(t, false)
-		askRyokanDecision(t, s, f, todo.ID)
-		failSends(f, &rpc.Error{Code: "dialog_open", Message: "a dialog is open"})
-
-		var echoCalls atomic.Int32
-		f.answerNode(proto.MethodSessionEchoStatus, func(string, json.RawMessage) (any, error) {
-			echoCalls.Add(1)
-			return proto.SessionEchoStatus{State: proto.EchoSeen}, nil
-		})
-
-		rec := answerAsk(s, todo.ID, map[string]string{})
-		if rec.Code != http.StatusLocked {
-			t.Fatalf("expected 423 dialog_open, got %d %s", rec.Code, rec.Body)
-		}
-		if echoCalls.Load() != 0 {
-			t.Fatalf("echoCalls = %d on delivered=none refusal, want 0", echoCalls.Load())
-		}
-		if a := askOf(s, todo.ID); a == nil || a.AcceptedAt.IsZero() || a.Answer == nil {
-			t.Fatalf("dialog_open refusal rolled back the recorded answer: %+v", a)
-		}
-		s.waitWorkEvents()
-	})
-
-	t.Run("echo_unknown_keeps_send_in_doubt_and_deadline_handled", func(t *testing.T) {
-		s, f, todo, _, _ := conclusionService(t, false)
-		waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-		reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "Which ryokan?", "recommend": "Ryokan Hanami",
-			"deadline": "2h", "reversible": true})
-		failSends(f, context.DeadlineExceeded)
-		f.answerNode(proto.MethodSessionEchoStatus, func(string, json.RawMessage) (any, error) {
-			return proto.SessionEchoStatus{State: proto.EchoUnknown}, nil
-		})
-
-		rec := answerAsk(s, todo.ID, map[string]string{})
-		if rec.Code != http.StatusAccepted {
-			t.Fatalf("expected a recorded pending receipt, got %d %s", rec.Code, rec.Body)
-		}
-		a := askOf(s, todo.ID)
-		if a == nil || a.AcceptedAt.IsZero() || a.Answer == nil || a.Answer.Delivery != decisionAnswerPending {
-			t.Fatalf("unexpected ask state after EchoUnknown: %+v", a)
-		}
-		s.waitWorkEvents()
-	})
-
-	t.Run("free_text_route_db_reconciles_echo_seen", func(t *testing.T) {
-		st := todoTestDB(t)
-		s, f, todo := newDecisionAnswerServiceOn(t, st)
-		askRyokanDecision(t, s, f, todo.ID)
-		failSends(f, context.DeadlineExceeded)
-		f.answerNode(proto.MethodSessionEchoStatus, func(_ string, raw json.RawMessage) (any, error) {
-			var p proto.SessionEchoParams
-			if err := json.Unmarshal(raw, &p); err != nil {
-				return nil, err
-			}
-			if !strings.HasPrefix(string(p.ClientMsgID), "task-decision:") {
-				return nil, fmt.Errorf("unexpected client_msg_id %q", p.ClientMsgID)
-			}
-			return proto.SessionEchoStatus{State: proto.EchoSeen}, nil
-		})
-
-		round := viewRound(t, s, todo.ID, askDecisionPrefix)
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations/conv1/route",
-			strings.NewReader(`{"todo_id":"`+todo.ID+`","text":"Book Ryokan Hanami cleanly","asked_at":"`+round+`"}`)))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("free-text route EchoSeen failed: %d %s", rec.Code, rec.Body)
-		}
-		if listedAsk(t, s, todo.ID) != nil {
-			t.Fatal("ask still listed after free-text EchoSeen reconciliation")
-		}
-		s.waitWorkEvents()
-	})
-
-	t.Run("switched_session_gets_distinct_client_msg_id", func(t *testing.T) {
-		s, f, todo, _, _ := conclusionService(t, false)
-		askRyokanDecision(t, s, f, todo.ID)
-		if err := s.linkTodoAgent(context.Background(), todo.ID, "box", "s2", "Backup", "/code/app", "claude"); err != nil {
-			t.Fatal(err)
-		}
-
-		type sendAttempt struct {
-			sessionID   string
-			clientMsgID string
-		}
-		var attempts []sendAttempt
-		failNext := true
-		f.answerNode(DeviceSessionSend, func(_ string, raw json.RawMessage) (any, error) {
-			var p struct {
-				SessionID   string `json:"session_id"`
-				ClientMsgID string `json:"client_msg_id"`
-			}
-			_ = json.Unmarshal(raw, &p)
-			attempts = append(attempts, sendAttempt{sessionID: p.SessionID, clientMsgID: p.ClientMsgID})
-			if failNext {
-				failNext = false
-				return nil, context.DeadlineExceeded
-			}
-			return map[string]any{"ok": true}, nil
-		})
-
-		round := viewRound(t, s, todo.ID, askDecisionPrefix)
-		if rec := answerAsk(s, todo.ID, map[string]string{"asked_at": round}); rec.Code != http.StatusAccepted {
-			t.Fatalf("first attempt to s1: %d %s", rec.Code, rec.Body)
-		}
-		f.setSessions("box", proto.Session{
-			SessionID: "s2", MachineID: "box", Cwd: "/code/app", Agent: "claude",
-			Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-			Capabilities: &proto.SessionCapabilities{Send: true, Read: true},
-		})
-		if rec := answerAsk(s, todo.ID, map[string]string{"asked_at": round}); rec.Code != http.StatusOK {
-			t.Fatalf("retry attempt to s2: %d %s", rec.Code, rec.Body)
-		}
-		if len(attempts) != 2 {
-			t.Fatalf("attempts = %+v, want 2", attempts)
-		}
-		if attempts[0].sessionID != "s1" || attempts[1].sessionID != "s2" {
-			t.Fatalf("target sessions = %+v, want s1 then s2", attempts)
-		}
-		if attempts[0].clientMsgID == attempts[1].clientMsgID ||
-			!strings.Contains(attempts[0].clientMsgID, ":s1:") ||
-			!strings.Contains(attempts[1].clientMsgID, ":s2:") {
-			t.Fatalf("client_msg_ids across session switch = %+v, want distinct session-scoped IDs", attempts)
-		}
-		if got := listedAsk(t, s, todo.ID); got != nil {
-			t.Fatalf("ask still open after s2 delivery: %+v", got)
-		}
-		s.waitWorkEvents()
 	})
 }

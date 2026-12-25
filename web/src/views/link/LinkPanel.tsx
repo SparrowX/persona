@@ -10,6 +10,7 @@ import { api, enc, getToken } from "../../lib/api";
 import { fileOpenRoutePath, isHubApiURL, onDownloadLinkClick } from "../../lib/url-sign";
 import { SignedImg } from "../../ui/SignedImg";
 import { BASE } from "../../lib/base";
+import { firstCharacter } from "../../lib/first-character";
 import { ago } from "../../lib/format";
 import { DOC_LABEL, docKind, linkRoute, newContext, type ContextRef } from "../../lib/links";
 import { itemHeaders, LinkManager, useLinkManager } from "../../lib/manager-choice";
@@ -581,7 +582,7 @@ function MomentsPanel({ id, url, onClose }: { id: string; url: string; onClose: 
           {post ? (
             <Pickable enabled onPick={pick}>
               <div className="flex items-center gap-2.5">
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-field text-meta font-semibold text-ink-2">{(post.userName ?? "?").slice(0, 1)}</span>
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-field text-meta font-semibold text-ink-2">{firstCharacter(post.userName ?? "") || "?"}</span>
                 <div className="min-w-0">
                   <div className="truncate text-[13.5px] font-semibold text-ink">{post.userName}</div>
                   <div className="text-submeta text-ink-3">{when(post.createTime)}</div>

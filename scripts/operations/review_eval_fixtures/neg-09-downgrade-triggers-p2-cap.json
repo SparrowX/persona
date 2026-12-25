@@ -1,0 +1,108 @@
+{
+  "id": "neg-09-downgrade-triggers-p2-cap",
+  "title": "Stage 2 downgrade becomes P2 and triggers the P2 cap",
+  "kind": "negative",
+  "pr": {
+    "title": "feat: add small formatting helpers",
+    "body": "Adds string formatting helpers."
+  },
+  "changed_paths": [
+    "server/internal/example/format.go"
+  ],
+  "skipped_paths": [],
+  "base_files": {},
+  "head_files": {
+    "server/internal/example/format.go": "package example\n\nfunc FormatName(first, last string) string {\n\treturn first + \" \" + last\n}\n\nfunc FormatLabel(name string) string {\n\treturn \"[\" + name + \"]\"\n}\n"
+  },
+  "diff": "diff --git a/server/internal/example/format.go b/server/internal/example/format.go\nnew file mode 100644\n--- /dev/null\n+++ b/server/internal/example/format.go\n@@ -0,0 +1,9 @@\n+package example\n+\n+func FormatName(first, last string) string {\n+\treturn first + \" \" + last\n+}\n+\n+func FormatLabel(name string) string {\n+\treturn \"[\" + name + \"]\"\n+}\n",
+  "changed_lines": {
+    "server/internal/example/format.go": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ]
+  },
+  "stage1": {
+    "correctness": [
+      {
+        "path": "server/internal/example/format.go",
+        "line": 4,
+        "severity": "P1",
+        "category": "code",
+        "summary": "Consider using strings.Builder to build the formatted name.",
+        "suggestion": "Use strings.Builder for predictable allocation.",
+        "root_cause": "downgrade-builder"
+      },
+      {
+        "path": "server/internal/example/format.go",
+        "line": 8,
+        "severity": "P2",
+        "category": "code",
+        "summary": "The label format could use fmt.Sprintf for consistency.",
+        "suggestion": "Use fmt.Sprintf to format the label.",
+        "root_cause": "sprintf-style"
+      },
+      {
+        "path": "server/internal/example/format.go",
+        "line": 9,
+        "severity": "P2",
+        "category": "code",
+        "summary": "The closing brace spacing could be normalized.",
+        "suggestion": "Normalize the spacing before the final brace.",
+        "root_cause": "brace-spacing"
+      }
+    ]
+  },
+  "stage2": [
+    {
+      "verdict": "downgrade",
+      "category": "code",
+      "reason": "Style preference without a concrete failure path."
+    }
+  ],
+  "expectation": {
+    "lenses": [
+      "correctness"
+    ],
+    "blocking": false,
+    "severity": "P2",
+    "category": "code",
+    "repair_mode": "none",
+    "max_p2": 2,
+    "published": [
+      {
+        "path": "server/internal/example/format.go",
+        "line": 4,
+        "severity": "P2",
+        "category": "code",
+        "summary_contains": [
+          "strings.Builder"
+        ],
+        "suggestion_contains": [
+          "strings.Builder"
+        ]
+      },
+      {
+        "path": "server/internal/example/format.go",
+        "line": 8,
+        "severity": "P2",
+        "category": "code",
+        "summary_contains": [
+          "fmt.Sprintf"
+        ],
+        "suggestion_contains": [
+          "fmt.Sprintf"
+        ]
+      }
+    ],
+    "p2_count": 2,
+    "p2_capped": true,
+    "p2_candidates_before_cap": 3
+  }
+}

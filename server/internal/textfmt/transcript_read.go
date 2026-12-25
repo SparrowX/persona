@@ -66,6 +66,7 @@ func FormatTranscriptRead(head string, items []proto.Item, includeTools bool, ma
 		normalizedMode = TranscriptModeFull
 	}
 
+	items = pagesNamed(items)
 	var body string
 	switch normalizedMode {
 	case TranscriptModeFinalOnly:
@@ -320,6 +321,7 @@ func renderTranscriptSummary(items []proto.Item, itemLinkFn func(id string) stri
 // RenderTranscript formats transcript items in order. A zero messageRunes leaves message text intact.
 // Each message links to its item when itemLinkFn returns a non-empty URL.
 func RenderTranscript(items []proto.Item, includeTools bool, messageRunes int, itemLinkFn func(id string) string) string {
+	items = pagesNamed(items)
 	var b strings.Builder
 	var toolCalls, toolErrors int
 	flushTools := func() {

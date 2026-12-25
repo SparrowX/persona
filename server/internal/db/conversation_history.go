@@ -461,7 +461,7 @@ func (d *DB) readConversationPage(ctx context.Context, machine, session, history
 			return ErrConversationHistoryChanged
 		}
 		*checkpoint = version
-		rows, err := tx.Query(ctx, query, args...)
+		rows, err := tx.Query(ctx, logread.HistoryPageSQL(ctx, query), args...)
 		if err != nil {
 			return err
 		}

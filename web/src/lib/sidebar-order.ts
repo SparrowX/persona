@@ -75,7 +75,8 @@ export function dropMark(el: Element) {
   marks.delete(el);
 }
 
-/** The ref callbacks of a block's rows (RegFn): each also notes the Agent its row shows (`s:<machine>/<session>`). */
+/** The ref callbacks of a block's rows (RegFn): each also notes the Agent its row shows (`sessionRowKey` without its
+ *  `s:` prefix, the same identity SidebarOrderMark holds). */
 export function orderedReg<F extends (k: string) => (el: HTMLElement | null) => void>(reg: F): F {
   return ((k: string) => {
     const inner = reg(k);

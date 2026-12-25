@@ -1,72 +1,56 @@
 package node
 
 import (
-	"cmp"
 	"context"
 	"maps"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/agyswarm"
 )
 
 // Antigravity data directories besides the default (#17097).
 const (
-	agyRootsRescan      = 30 * time.Second
-	agyRootsMaxProcs    = 64
-	agyRootsScanTimeout = 5 * time.Second
+	agyRootsRescan      = agy.RootsRescan
+	agyRootsMaxProcs    = agy.RootsMaxProcs
+	agyRootsScanTimeout = agy.RootsScanTimeout
 )
 
 type agyRootsState struct {
 	mu     sync.Mutex
 	extra  []string
-	scan   agyswarm.ScanGate
+	scan   agy.RootScanGate
 	swarms agyswarm.Working // the Swarm workers at work (agyswarm.go)
 }
 
-var (
-	agyRootOfPID = readAgyRootOfPID
-	agyRootsNow  = time.Now
-	agyPaneRoots = (*Node).readAgyPaneRoots
-)
+var agyPaneRoots = (*Node).readAgyPaneRoots
 
-func readAgyRootOfPID(pid int) string { return agyRootOfEnv(procEnvBytes(pid)) }
-
-func agyRootOfEnv(env []byte) string { return agyswarm.RootFromEnvBytes(env) }
+func readAgyRootOfPID(pid int) string { return agy.RootFromEnvBytes(procEnvBytes(pid)) }
 
 func agyHasConversation(root, conversation string) bool {
-	return agyswarm.HasConversation(root, conversation)
+	return agy.HasConversation(root, conversation)
 }
 
 func (n *Node) agyRootFor(conversation string) string {
-	def := n.agyDataRoot()
-	if !validID(conversation) || agyHasConversation(def, conversation) {
-		return def
-	}
-	root, knownLen := agyswarm.KnownConversationRoot(&n.agyRoots.mu, &n.agyRoots.extra, conversation, 0)
-	if root != "" {
-		return root
-	}
-	for _, dir := range n.agyCandidateDataRoots() {
-		if agyHasConversation(dir, conversation) {
-			n.rememberAgyRoot(dir)
-			return dir
-		}
-	}
-	n.agyScanRuntimeRoots()
-	n.agyScanRoots()
-	if root, _ := agyswarm.KnownConversationRoot(&n.agyRoots.mu, &n.agyRoots.extra, conversation, knownLen); root != "" {
-		return root
-	}
-	return def
+	return agy.ResolveRoot(
+		n.agyDataRoot(),
+		conversation,
+		validID,
+		&n.agyRoots.mu,
+		&n.agyRoots.extra,
+		n.agyCandidateDataRoots,
+		n.agyScanRuntimeRoots,
+		n.agyScanRoots,
+	)
 }
 
 func (n *Node) agyRootForRuntime(h *runtimeConn, conversation string) string {
 	if !validID(conversation) {
 		return n.agyDataRoot()
 	}
-	if dir := h.agyDataDir(); dir != "" && agyHasConversation(dir, conversation) {
+	if dir := h.agyDataDir(); dir != "" && agy.HasConversation(dir, conversation) {
 		n.rememberAgyRoot(dir)
 		return dir
 	}
@@ -74,7 +58,7 @@ func (n *Node) agyRootForRuntime(h *runtimeConn, conversation string) string {
 }
 
 func (n *Node) rememberAgyRoot(dir string) {
-	agyswarm.RememberRoot(&n.agyRoots.mu, &n.agyRoots.extra, n.agyDataRoot(), dir)
+	agy.RememberRoot(&n.agyRoots.mu, &n.agyRoots.extra, n.agyDataRoot(), dir)
 }
 
 func (n *Node) localAgyRuntimes() []*runtimeConn {
@@ -146,24 +130,17 @@ func (n *Node) agyScanRuntimeRoots() {
 		ok, pid := h.sameUser && h.pid > 0 && h.hello.DataDir == "", h.pid
 		h.mu.Unlock()
 		if ok {
-			n.agyRoots.scan.ScanPID(&n.agyRoots.mu, &n.agyRoots.extra, def, pid, agyRootsNow, agyRootsRescan, agyRootOfPID)
+			n.agyRoots.scan.ScanPID(&n.agyRoots.mu, &n.agyRoots.extra, def, pid, time.Now, agyRootsRescan, readAgyRootOfPID)
 		}
 	}
 }
 
 func (n *Node) agyRootKnownFor(conversation string) string {
-	def := n.agyDataRoot()
-	if !validID(conversation) || agyHasConversation(def, conversation) {
-		return def
-	}
-	root, _ := agyswarm.KnownConversationRoot(&n.agyRoots.mu, &n.agyRoots.extra, conversation, 0)
-	return cmp.Or(root, def)
+	return agy.ResolveKnownRoot(n.agyDataRoot(), conversation, validID, &n.agyRoots.mu, &n.agyRoots.extra)
 }
 
 func (n *Node) agyScanRoots() bool {
-	def := n.agyDataRoot()
-	type paneConversation struct{ pane, conversation string }
-	var reported []paneConversation
+	var reported []agy.ReportedPane
 	n.mu.Lock()
 	for _, agents := range n.hostAgents {
 		for _, a := range agents {
@@ -172,10 +149,10 @@ func (n *Node) agyScanRoots() bool {
 			}
 			herdr, hook := n.agyHerdrReportedLocked(a), n.agyHookReportedLocked(a.PaneID)
 			if validID(herdr) {
-				reported = append(reported, paneConversation{a.PaneID, herdr})
+				reported = append(reported, agy.NewReportedPane(a.PaneID, herdr))
 			}
 			if validID(hook) && hook != herdr {
-				reported = append(reported, paneConversation{a.PaneID, hook})
+				reported = append(reported, agy.NewReportedPane(a.PaneID, hook))
 			}
 		}
 	}
@@ -183,37 +160,9 @@ func (n *Node) agyScanRoots() bool {
 	if len(reported) == 0 {
 		return false
 	}
-	n.agyRoots.mu.Lock()
-	known := slices.Clone(n.agyRoots.extra)
-	n.agyRoots.mu.Unlock()
-	var panes []paneConversation
-	seenPane := make(map[string]bool, len(reported))
-	for _, r := range reported {
-		if seenPane[r.pane] || agyHasConversation(def, r.conversation) ||
-			slices.ContainsFunc(known, func(root string) bool { return agyHasConversation(root, r.conversation) }) {
-			continue
-		}
-		seenPane[r.pane] = true
-		panes = append(panes, r)
-	}
-	if len(panes) == 0 {
-		return false
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), agyRootsScanTimeout)
 	defer cancel()
-	scanned := false
-	for _, p := range panes {
-		if ctx.Err() != nil {
-			break
-		}
-		if r, _ := agyswarm.KnownConversationRoot(&n.agyRoots.mu, &n.agyRoots.extra, p.conversation, len(known)); r != "" {
-			continue
-		}
-		if n.agyScanPaneRootsCtx(ctx, p.pane) {
-			scanned = true
-		}
-	}
-	return scanned
+	return agy.ScanReportedPanes(ctx, n.agyDataRoot(), reported, &n.agyRoots.mu, &n.agyRoots.extra, n.agyScanPaneRootsCtx)
 }
 
 func (n *Node) agyScanPaneRoots(pane string) bool {
@@ -223,7 +172,7 @@ func (n *Node) agyScanPaneRoots(pane string) bool {
 }
 
 func (n *Node) agyScanPaneRootsCtx(ctx context.Context, pane string) bool {
-	return n.agyRoots.scan.ScanPane(ctx, &n.agyRoots.mu, &n.agyRoots.extra, n.agyDataRoot(), pane, agyRootsNow, agyRootsRescan, func(c context.Context, p string) []string {
+	return n.agyRoots.scan.ScanPane(ctx, &n.agyRoots.mu, &n.agyRoots.extra, n.agyDataRoot(), pane, time.Now, agyRootsRescan, func(c context.Context, p string) []string {
 		return agyPaneRoots(n, c, p)
 	})
 }
@@ -241,5 +190,5 @@ func (n *Node) readAgyPaneRoots(ctx context.Context, pane string) []string {
 	if err != nil {
 		return nil
 	}
-	return agyswarm.WalkProcRoots(ctx, roots, procChildren(procs), agyRootsMaxProcs, agyRootOfPID)
+	return agyswarm.WalkProcRoots(ctx, roots, procChildren(procs), agyRootsMaxProcs, readAgyRootOfPID)
 }

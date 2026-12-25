@@ -124,8 +124,8 @@
     <string name="assistant_open_settings">设置</string>
     <string name="assistant_pin_conversation">置顶</string>
     <string name="assistant_unpin_conversation">取消置顶</string>
-    <string name="assistant_pinned_notice">已置顶</string>
-    <string name="assistant_unpinned_notice">已取消置顶</string>
+    <string name="assistant_pinned_notice">已置顶：常驻顶部并受防误删保护</string>
+    <string name="assistant_unpinned_notice">已取消置顶：现可删除</string>
     <string name="assistant_make_leader">设为方向…</string>
     <string name="assistant_make_leader_confirm">设为方向</string>
     <string name="assistant_end_leader">结束方向…</string>
@@ -145,6 +145,7 @@
     <string name="assistant_direction_membership_menu">方向归属…</string>
     <string name="assistant_direction_membership_title">方向归属</string>
     <string name="assistant_direction_assign_standalone">独立对话</string>
+    <string name="assistant_direction_unified_hint">所有对话均已自带任务跟进、项目关联与专属说明能力。只需置顶即可常驻顶部并受防误删保护，取消置顶后可删除。</string>
     <string name="assistant_direction_assign_standalone_desc">保持普通独立对话，不作为方向，也不归入任何方向。</string>
     <string name="assistant_direction_assign_filed">归入已有方向</string>
     <string name="assistant_direction_assign_filed_desc">将对话归入已有方向下整理，并防止被自动归档。</string>
@@ -217,7 +218,7 @@
     <string name="assistant_settings_target">助手</string>
     <string name="assistant_settings_permission">新会话默认权限</string>
     <string name="assistant_settings_permission_hint">仅用于未明确选择权限的新会话，已有会话的权限保持不变。</string>
-    <string name="assistant_settings_permission_default">默认权限</string>
+    <string name="assistant_settings_permission_default">逐项确认</string>
     <string name="assistant_settings_permission_edits">允许编辑</string>
     <string name="assistant_settings_permission_plan">计划模式</string>
     <string name="assistant_settings_permission_auto">自动审批</string>
@@ -379,9 +380,9 @@
     <string name="assistant_deleted">已删除</string>
     <string name="assistant_delete_unavailable">此对话正在运行或等待回复，暂时无法删除。</string>
     <!-- Conversation knowledge-base project binding -->
-    <string name="assistant_conversation_project_title">项目</string>
-    <string name="assistant_conversation_project_menu">项目…</string>
-    <string name="assistant_conversation_project_explain">把这个对话放进一个知识库项目。之后它派出的任务和待办都会归到这个项目。</string>
+    <string name="assistant_conversation_project_title">项目与说明</string>
+    <string name="assistant_conversation_project_menu">项目与说明…</string>
+    <string name="assistant_conversation_project_explain">可选把这个对话放进一个知识库项目。之后它派出的任务和待办都会归到这个项目。</string>
     <string name="assistant_conversation_project_search">查找项目</string>
     <string name="assistant_conversation_project_loading">加载中…</string>
     <string name="assistant_conversation_project_none">没有找到项目</string>
@@ -391,5 +392,9 @@
     <string name="assistant_conversation_project_saved">已放入 %1$s</string>
     <string name="assistant_conversation_project_cleared">已移出项目</string>
     <string name="assistant_conversation_project_unsupported">当前 Persona 服务暂不支持对话绑定项目。</string>
+    <string name="assistant_conversation_notes_title">对话专属说明</string>
+    <string name="assistant_conversation_notes_explain">仅作为专属指令注入当前对话及其新派出的 Agent，可写目标、边界、验收标准或常用术语。</string>
+    <string name="assistant_conversation_notes_save">保存说明</string>
+    <string name="assistant_conversation_notes_saved">已保存对话说明</string>
     <string name="assistant_open_conversation_failed">新对话没建起来。</string>
 </resources>

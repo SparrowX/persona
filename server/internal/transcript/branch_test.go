@@ -39,6 +39,10 @@ func (l *tline) reply(uuid, parent, text string, n int) {
 	l.add(fmt.Sprintf(`{"type":"assistant","uuid":%q,"parentUuid":%s,"timestamp":%q,"message":{"role":"assistant","id":"m_%s","content":[{"type":"text","text":%q}]}}`, uuid, parentJSON(parent), ts(n), uuid, text))
 }
 
+func (l *tline) syntheticReply(uuid, parent, text string, n int) {
+	l.add(fmt.Sprintf(`{"type":"assistant","uuid":%q,"parentUuid":%s,"timestamp":%q,"message":{"role":"assistant","id":"m_%s","model":"<synthetic>","content":[{"type":"text","text":%q}]}}`, uuid, parentJSON(parent), ts(n), uuid, text))
+}
+
 func (l *tline) toolUse(uuid, parent, id string, n int) {
 	l.add(fmt.Sprintf(`{"type":"assistant","uuid":%q,"parentUuid":%s,"timestamp":%q,"message":{"role":"assistant","id":"m_%s","content":[{"type":"tool_use","id":%q,"name":"Read","input":{"file_path":"a.txt"}}]}}`, uuid, parentJSON(parent), ts(n), uuid, id))
 }

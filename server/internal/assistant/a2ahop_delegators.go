@@ -652,6 +652,7 @@ func newA2AHopPorts(s *Service) assembly.A2AHopPorts {
 		A2ACanSendMessage: func(ctx context.Context, from, to a2ahop.Ref, text string) error {
 			return s.a2aCanSendMessage(ctx, from, to, text)
 		},
+		RefusalStops: s.refusalStops,
 		OwnerTurnActive: func(sessionID string, now time.Time) bool {
 			if sessionID == "" {
 				return false
@@ -800,7 +801,7 @@ func newA2AHopPorts(s *Service) assembly.A2AHopPorts {
 		},
 		QueuedFor: func(id string) int { return s.queuedFor(id) },
 		RelayDelivered: func(ctx context.Context, to string, m a2ahop.Conv) {
-			s.relayDelivered(ctx, to, fromHopConv(m))
+			s.relayDeliveredWithLater(ctx, to, fromHopConv(m), false)
 		},
 		QueueFind: func(id string, pred func(a2ahop.Conv) bool) (a2ahop.Conv, bool) {
 			b := &s.relays

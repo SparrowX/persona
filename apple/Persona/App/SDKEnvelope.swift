@@ -30,11 +30,13 @@ nonisolated enum SDKEnvelope {
                                              "constrained"]
 
     /// What a request's, a file's and a database's span keeps of its data (the SDK's keys and `SDKRequests`'): its
-    /// method, status and sizes, its times, its connection, which thread and whether it blocked the main one; never a
-    /// URL but its template, a query, a fragment or a path.
+    /// method, status and sizes, its times, its connection, which thread, whether it blocked the main one and the frames
+    /// drawn while it ran (how many, how many slow or frozen, how late: #40918); never a URL but its template, a query,
+    /// a fragment or a path.
     static let keptSpanData: Set<String> = [
         "http.request.method", "http.response.status_code", "http.response_content_length", "http.request_content_length",
-        "file.size", "blocked_main_thread", "thread.id", "thread.name", "frames.delay", "db.system", "db.operation",
+        "file.size", "blocked_main_thread", "thread.id", "thread.name", "frames.delay", "frames.total", "frames.slow",
+        "frames.frozen", "db.system", "db.operation",
         "read_count", "url", "url.path", "http.error_code", "http.request.tries", "http.request.redirect_count",
         "http.request.fetch_start", "http.request.domain_lookup_start", "http.request.domain_lookup_end",
         "http.request.connect_start", "http.request.secure_connection_start", "http.request.connection_end",
@@ -47,6 +49,10 @@ nonisolated enum SDKEnvelope {
 
     /// The span operations whose description and data name a host, a path or a query: kept only as `span` makes them.
     static let scrubbedSpanOps = ["http", "file", "db"]
+
+    /// What the SDK adds to the app's own operations' data and they keep (#40918): the frames drawn while they ran and the
+    /// thread they started on.
+    static let sdkOperationData: Set<String> = ["frames.total", "frames.slow", "frames.frozen", "frames.delay", "thread.id"]
 
     /// The headers a session replay keeps of a request to the app's own API and of its answer (the web app's lists,
     /// `web/src/lib/sentry/scrub.ts`): what kind of body it was and how big, how to cache it, when to ask again and the
@@ -77,7 +83,7 @@ nonisolated enum SDKEnvelope {
 
     /// `data` (an envelope, plain) with only what may leave; nil when it is not an envelope. `bundleID` is the app's,
     /// replaced by `<app>` wherever text names it.
-    static func scrubbed(_ data: Data, bundleID: String?) -> Data? {
+    static func scrubbed(_ data: Data, bundleID: String?, ownFiles: OwnFiles = .app) -> Data? {
         guard var reader = Reader(data), let header = reader.line(), var top = object(header) else { return nil }
         top.removeValue(forKey: "dsn")
         if var trace = top["trace"] as? [String: Any] {
@@ -100,7 +106,7 @@ nonisolated enum SDKEnvelope {
             }
             guard let payload else { return nil }
             guard let type = item["type"] as? String, keptItems.contains(type),
-                  let kept = rewritten(type: type, payload: payload, bundleID: bundleID) else { continue }
+                  let kept = rewritten(type: type, payload: payload, bundleID: bundleID, ownFiles: ownFiles) else { continue }
             item["length"] = kept.count
             guard let line = json(item) else { return nil }
             out.append(line)
@@ -112,7 +118,7 @@ nonisolated enum SDKEnvelope {
     }
 
     /// One item's payload with what may leave.
-    static func rewritten(type: String, payload: Data, bundleID: String?) -> Data? {
+    static func rewritten(type: String, payload: Data, bundleID: String?, ownFiles: OwnFiles = .app) -> Data? {
         if type == "replay_video" { return replay(payload, bundleID: bundleID) }
         guard var body = object(payload) else { return type == "client_report" ? payload : nil }
         switch type {
@@ -123,7 +129,7 @@ nonisolated enum SDKEnvelope {
                 body["aggregates"] = aggregates.map { a in a.filter { $0.key != "did" } }
             }
         case "event", "transaction":
-            scrubEvent(&body, bundleID: bundleID)
+            scrubEvent(&body, bundleID: bundleID, ownFiles: ownFiles)
         case "profile_chunk", "profile":
             scrubProfile(&body, bundleID: bundleID)
         default:
@@ -133,7 +139,7 @@ nonisolated enum SDKEnvelope {
     }
 
     /// An event's or a transaction's fields that could tell the user or the device apart, or carry their text.
-    static func scrubEvent(_ e: inout [String: Any], bundleID: String?) {
+    static func scrubEvent(_ e: inout [String: Any], bundleID: String?, ownFiles: OwnFiles = .app) {
         for key in ["user", "server_name"] { e.removeValue(forKey: key) }
         // a failed request's event: its route template and method only, never its query, headers, cookies or body
         if let request = e["request"] as? [String: Any], let url = request["url"] as? String {
@@ -160,8 +166,23 @@ nonisolated enum SDKEnvelope {
             if let response = contexts["response"] as? [String: Any] {
                 contexts["response"] = response.filter { ["status_code", "body_size"].contains($0.key) && $0.value is NSNumber }
             }
+            // The app's own operations (#40918) leave with their listed keys only; the three the person does also with the
+            // SDK's frame data and the thread they started on when it is the main one (the others are made after the fact,
+            // where the SDK's frame data is not theirs).
+            if let name = e["transaction"] as? String, SDKOperations.allowed[name] != nil,
+               var trace = contexts["trace"] as? [String: Any], let data = trace["data"] as? [String: Any] {
+                var kept = SDKOperations.sanitized(name, data)
+                if SDKOperations.userOperations.contains(name) {
+                    for (k, v) in data where sdkOperationData.contains(k) && v is NSNumber { kept[k] = v }
+                    if let thread = data["thread.name"] as? String, thread == "main" { kept["thread.name"] = thread }
+                }
+                trace["data"] = kept
+                contexts["trace"] = trace
+            }
             e["contexts"] = contexts
         }
+        // the SDK may copy a transaction's data into `extra` too: the kept copy is the trace's (#40918)
+        if let name = e["transaction"] as? String, SDKOperations.allowed[name] != nil { e.removeValue(forKey: "extra") }
         if var exception = e["exception"] as? [String: Any], var values = exception["values"] as? [[String: Any]] {
             for i in values.indices {
                 if let value = values[i]["value"] as? String { values[i]["value"] = text(value, bundleID: bundleID) }
@@ -199,7 +220,68 @@ nonisolated enum SDKEnvelope {
             e["breadcrumbs"] = values.compactMap { crumb($0) }
         }
         if let spans = e["spans"] as? [[String: Any]] {
-            e["spans"] = spans.map(span)
+            e["spans"] = spans.filter { ownFiles.keeps($0) }.map(span)
+        }
+    }
+
+    /// Where the app's own files are: its container, its App Group's and its bundle. A file read or written anywhere else
+    /// is the system's (the keyboard's haptic patterns, text services' settings, input profiles: about two thirds of the
+    /// iPhone's spans, 2026-12-23), or a document the user picked in Files (iCloud Drive or another app's provider), and
+    /// its span is not sent; the app's own stay. Only path prefixes are compared, off the main thread (`EnvelopeProtocol`),
+    /// with `/private` dropped from both sides as the system may name either. An update can move the app's bundle to a
+    /// new UUID while envelopes written before it are still waiting to go, so the bundle matches any UUID in its place
+    /// followed by the app's own bundle name. The container and the App Group's are matched exactly: a document the user
+    /// picks from another app's folder is read where it is, in that app's container beside ours, and the system's own
+    /// groups sit beside the App Group's.
+    struct OwnFiles: Sendable {
+        /// A root: the text before its container's UUID and after it (`/`, or `/Persona.app/` for the bundle), or a
+        /// plain prefix (`tail` nil).
+        struct Root: Sendable, Equatable {
+            let head: String
+            let tail: String?
+
+            func holds(_ file: String) -> Bool {
+                guard file.hasPrefix(head) else { return false }
+                guard let tail else { return true }
+                let rest = file.dropFirst(head.count)
+                return UUID(uuidString: String(rest.prefix(36))) != nil && rest.dropFirst(36).hasPrefix(tail)
+            }
+        }
+
+        let roots: [Root]
+
+        /// `roots` are matched as they are; `anyUUID` with their last UUID standing for any UUID.
+        init(roots: [String], anyUUID: [String] = []) {
+            self.roots = roots.map { Root(head: Self.directory($0), tail: nil) } + anyUUID.map { path in
+                let parts = Self.directory(path).split(separator: "/", omittingEmptySubsequences: false)
+                guard let at = parts.lastIndex(where: { UUID(uuidString: String($0)) != nil }) else {
+                    return Root(head: Self.directory(path), tail: nil)
+                }
+                return Root(head: parts[..<at].joined(separator: "/") + "/", tail: "/" + parts[(at + 1)...].joined(separator: "/"))
+            }
+        }
+
+        /// The app's: worked out once, the first time an envelope goes (on `EnvelopeProtocol`'s task).
+        static let app: OwnFiles = {
+            var group: [String] = []
+            if let name = NativeStateMigration.infoString("PersonaAppGroup"),
+               let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: name) {
+                group.append(url.path)
+            }
+            return OwnFiles(roots: [NSHomeDirectory()] + group, anyUUID: [Bundle.main.bundlePath])
+        }()
+
+        static func plain(_ path: String) -> String { path.hasPrefix("/private/") ? String(path.dropFirst(8)) : path }
+
+        static func directory(_ path: String) -> String { plain(path).hasSuffix("/") ? plain(path) : plain(path) + "/" }
+
+        /// Whether `s` may leave: any span but a file read or write, and one of those when its file is the app's or its
+        /// path is not known.
+        func keeps(_ s: [String: Any]) -> Bool {
+            guard let op = s["op"] as? String, op == "file.read" || op == "file.write",
+                  let path = (s["data"] as? [String: Any])?["file.path"] as? String, !path.isEmpty else { return true }
+            let file = Self.plain(path)
+            return roots.contains { $0.holds(file) }
         }
     }
 
@@ -207,6 +289,15 @@ nonisolated enum SDKEnvelope {
     /// its operation, each with only `keptSpanData`; any other span as it is.
     static func span(_ s: [String: Any]) -> [String: Any] {
         let op = s["op"] as? String ?? ""
+        // A data landing (#40918): its listed keys only; it was made after the fact, so the SDK's frame data on it is not
+        // its own and goes too.
+        if op == "push.land" {
+            var out = s
+            out.removeValue(forKey: "tags")
+            out["data"] = SDKOperations.sanitized(op, s["data"] as? [String: Any] ?? [:])
+            out["description"] = SDKOperations.closed("land", s["description"] as? String ?? "") ?? "other"
+            return out
+        }
         guard let kind = scrubbedSpanOps.first(where: { op == $0 || op.hasPrefix($0 + ".") }) else { return s }
         var out = s
         out.removeValue(forKey: "tags")

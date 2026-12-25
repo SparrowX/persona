@@ -135,7 +135,6 @@ describe("the Web shell boundary", () => {
         'import "../../views/shell/chat/CollapsibleComposer";',
         'import("../../views/shell/chat/RefinedAgentStatusLine");',
         'import "../../views/shell/chat/RunningStatusBar";',
-        'export * from "../../views/shell/chat/StoppedAgentLine";',
         'import "../../views/shell/chat/QueueStrip";',
         'import("../../views/shell/chat/QueuePanel");',
         'import("/src/views/shell/navigation/SidebarRows.tsx?raw");',

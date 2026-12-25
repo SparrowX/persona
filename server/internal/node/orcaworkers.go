@@ -56,6 +56,9 @@ func (rh *RuntimeHost) setOrcaChats(chats map[string]string) {
 	if n := rh.current(); n != nil {
 		n.notifySessionsSoon()
 	}
+	if next == nil {
+		rh.tellOrcaBots() // the bridge is gone: no bot's row names a session until it lists them again
+	}
 }
 
 // orcaChatSessions are the Orca chats the bridge lists now, Orca session id → Persona session id; nil without an Orca

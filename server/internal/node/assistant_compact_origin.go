@@ -3,6 +3,7 @@ package node
 import (
 	"slices"
 
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -13,10 +14,6 @@ import (
 // The node-free record and projection rules live in sessionexec/assistant; this alias
 // keeps sessionState and the white-box tests on the root type.
 type automaticCompact = assistant.AutomaticCompact
-
-func newAutomaticCompact(afterSeq int, history string) automaticCompact {
-	return assistant.NewAutomaticCompact(afterSeq, history)
-}
 
 func (n *Node) beginAutomaticCompact(id string) {
 	if n.state == nil {
@@ -31,7 +28,7 @@ func (n *Node) beginAutomaticCompact(id string) {
 	}
 	end := f.End()
 	n.state.update(id, func(st *sessionState) bool {
-		st.AutomaticCompacts = append(slices.Clone(st.AutomaticCompacts), newAutomaticCompact(end.To, end.History))
+		st.AutomaticCompacts = append(slices.Clone(st.AutomaticCompacts), assistant.NewAutomaticCompact(end.To, end.History))
 		return true
 	})
 }
@@ -70,31 +67,19 @@ func (n *Node) automaticCompactItems(id string, f *transcript.File, items []prot
 		if r.Boundary != "" || r.History != history {
 			continue
 		}
-		after := r.AfterSeq
-		for {
-			page, more, _ := f.After(after, 2000)
-			boundary := ""
-			for _, it := range page {
-				after = max(after, it.Seq)
-				if it.Compact != nil || (it.Role == "system" && it.Kind == proto.KindNotice && it.Text == transcript.CompactedNotice) {
-					boundary = it.ID
-					break
+		fetchPage := func(after, limit int) ([]proto.Item, bool) {
+			page, more, _ := f.After(after, limit)
+			return page, more
+		}
+		if boundary := nodeassistant.FindCompactBoundary(r.AfterSeq, fetchPage); boundary != "" {
+			n.state.update(id, func(st *sessionState) bool {
+				next, changed := assistant.BindAutomaticCompactBoundary(st.AutomaticCompacts, r.AfterSeq, history, boundary)
+				if !changed {
+					return false
 				}
-			}
-			if boundary != "" {
-				n.state.update(id, func(st *sessionState) bool {
-					next, changed := assistant.BindAutomaticCompactBoundary(st.AutomaticCompacts, r.AfterSeq, history, boundary)
-					if !changed {
-						return false
-					}
-					st.AutomaticCompacts = next
-					return true
-				})
-				break
-			}
-			if !more || len(page) == 0 {
-				break
-			}
+				st.AutomaticCompacts = next
+				return true
+			})
 		}
 	}
 	st, _ = n.state.get(id)

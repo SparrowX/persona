@@ -22,12 +22,12 @@ vi.hoisted(() => {
   } as unknown as typeof IntersectionObserver;
 });
 
-const apiState = vi.hoisted(() => ({ html: "<!doctype html><p>hi</p>", fail: false, calls: 0 }));
+const apiState = vi.hoisted(() => ({ html: "<!doctype html><p>hi</p>", fail: false as boolean | Error, calls: 0 }));
 vi.mock("../../lib/api", async (orig) => ({
   ...(await orig<typeof import("../../lib/api")>()),
   visualizationHTML: vi.fn(async () => {
     apiState.calls += 1;
-    if (apiState.fail) throw new Error("hub unreachable");
+    if (apiState.fail) throw apiState.fail === true ? new Error("hub unreachable") : apiState.fail;
     return apiState.html;
   }),
 }));
@@ -56,7 +56,7 @@ vi.mock("../../lib/html-runtime/host", async (orig) => ({
   }),
 }));
 
-import { visualizationHTML } from "../../lib/api";
+import { ApiError, visualizationHTML } from "../../lib/api";
 import { FRAME_SANDBOX } from "../../lib/html-runtime/sanitize";
 import type { Item } from "../../lib/types";
 import VisualizationCard from "./VisualizationCard";
@@ -122,6 +122,66 @@ describe("VisualizationCard", () => {
     await act(() => host.options[0].onHeight?.(120));
     expect(card().dataset.visualizationState).toBe("running");
     expect((el.querySelector("[style*='height']") as HTMLElement)?.style.height).toBe("120px");
+  });
+
+  it("starts the page with the app's theme and chart colors, and again when they change", async () => {
+    const rootEl = document.documentElement;
+    const theme = (dark: boolean, ink: string, series: string) => {
+      rootEl.classList.toggle("dark", dark);
+      rootEl.style.setProperty("--ink", ink);
+      rootEl.style.setProperty("--series-1", series);
+      rootEl.style.setProperty("--hue-amber", "#b57a00");
+    };
+    try {
+      theme(false, "#111113", "#0285ff");
+      await renderCard(item());
+      await show();
+      await flush();
+      expect(host.options).toHaveLength(1);
+      expect(host.options[0].info).toMatchObject({ dark: false, vars: { "--p-ink": "#111113", "--p-chart-1": "#0285ff", "--p-chart-5": "#b57a00" } });
+      expect(host.options[0].themeVars).toEqual(host.options[0].info.vars);
+
+      // its script may have drawn with the old values: the page runs again with the new ones, without another fetch
+      await act(async () => theme(true, "#f5f5f7", "#3987e5"));
+      await flush();
+      expect(host.stopped).toBe(1);
+      expect(host.options).toHaveLength(2);
+      expect(host.options[1].info).toMatchObject({ dark: true, vars: { "--p-ink": "#f5f5f7", "--p-chart-1": "#3987e5" } });
+      expect(apiState.calls).toBe(1);
+    } finally {
+      await act(async () => {
+        rootEl.classList.remove("dark");
+        rootEl.removeAttribute("style");
+      });
+    }
+  });
+
+  it("names a page by its title when it can't be read, a bare file name (an Orca chat's) too", async () => {
+    apiState.fail = true;
+    await renderCard(item({ path: "latency-by-region.html", title: "Latency by region" }));
+    await show();
+    await flush();
+    expect(card().dataset.visualizationState).toBe("failed");
+    expect(el.textContent).toContain("Latency by region");
+    expect(el.textContent).toContain("latency-by-region.html");
+  });
+
+  it("says that Orca isn't running, when that is why the page can't be read", async () => {
+    const words = "Orca isn’t running on that computer. Open Orca there to see this page.";
+    apiState.fail = new ApiError(409, words, { code: "runtime_away", reason: "orca_away_page", error: words });
+    await renderCard(item({ path: "latency-by-region.html", title: "Latency by region" }));
+    await show();
+    await flush();
+    expect(el.textContent).toContain("Latency by region");
+    expect(el.textContent).toContain(words);
+    expect(el.textContent).not.toContain("couldn't be loaded");
+
+    // Orca is open again: Retry reads the page
+    apiState.fail = false;
+    await act(async () => el.querySelector<HTMLButtonElement>("button")!.click());
+    await flush();
+    expect(host.options).toHaveLength(1);
+    expect(el.textContent).not.toContain(words);
   });
 
   it("marks a wide fragment and falls back to the generic frame label", async () => {

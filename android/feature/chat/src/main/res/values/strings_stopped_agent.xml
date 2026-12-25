@@ -2,4 +2,10 @@
 <resources>
     <string name="chat_stopped_resume">Resume</string>
     <string name="chat_new_agent_started">New</string>
+    <string name="chat_stopped_auto_resume_hint">Resumes automatically on send</string>
+    <string name="chat_stopped_resuming">Resuming session…</string>
+    <string name="chat_stopped_resume_failed">Couldn’t resume this session. Your draft is still here—try sending again.</string>
+    <string name="chat_stopped_resume_unavailable">Resume isn’t available right now. Your draft is still here—try again later.</string>
+    <string name="chat_stopped_resume_pending">Still starting this session. Your draft is still here—try sending again in a moment.</string>
+    <string name="chat_stopped_resume_uncertain">Couldn’t confirm the session resumed. Your draft is still here—try sending again.</string>
 </resources>

@@ -30,7 +30,7 @@ func (n *Node) recordHeldWriteBoundary() {
 
 func (n *Node) recordWriteBoundary(b proto.AssistantWriteBoundary, seq int64) {
 	n.mu.Lock()
-	ended := n.recoveryClosed
+	ended := n.assistantState.recoveryClosed
 	n.mu.Unlock()
 	if !ended {
 		n.policyRecords().Record(n.assistantManagerID.Load(), b, seq)

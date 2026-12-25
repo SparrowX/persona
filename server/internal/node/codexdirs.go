@@ -22,28 +22,12 @@ func (n *Node) defaultCodexHomesLocked(pass *codexListPass) (def, legacy string)
 	return def, legacy
 }
 
-func isDefaultCodexHome(canon, def, legacy string) bool {
-	return codexhome.IsDefaultHome(canon, def, legacy)
-}
-
 func (n *Node) codexDirBlockedBy(raw, canon, def, legacy string, patterns []string, pass *codexListPass) bool {
-	if len(patterns) == 0 || (raw == "" && canon == "") {
-		return false
-	}
-	if canon == "" {
-		canon = canonicalCodexHomeIn(raw, n.home, pass)
-	}
-	if isDefaultCodexHome(canon, def, legacy) {
-		return false
-	}
-	if raw != "" && isDefaultCodexHome(canonicalCodexHomeIn(raw, n.home, pass), def, legacy) {
-		return false
-	}
-	homeReal := realHome(n.home)
-	if raw != "" && proto.DirPatternMatchedOn(raw, n.home, homeReal, patterns) != "" {
-		return true
-	}
-	return canon != "" && proto.DirPatternMatchedOn(canon, n.home, homeReal, patterns) != ""
+	return codexhome.NewHomeBlocker(n.home, func() string {
+		return realHome(n.home)
+	}, func(raw string) string {
+		return canonicalCodexHomeIn(raw, n.home, pass)
+	}).Blocked(raw, canon, def, legacy, patterns)
 }
 
 // codexDirBlockedLocked checks whether home matches the active blocklist. Caller holds n.codices.mu.
@@ -148,6 +132,7 @@ func (n *Node) removeCodexHomesLocked(shouldRemove func(string) bool) ([]string,
 		delete(r.unknownDesktopAsks, id)
 		delete(r.config.Joined, id)
 	}
+	codexhome.DropHomeKeys(r.listedHomes, shouldRemove)
 	codexhome.DropHomeKeys(r.appThreadsGen, shouldRemove)
 	codexhome.DropHomeKeys(r.rolloutSnaps, shouldRemove)
 	codexhome.DropHomeKeys(r.stdioHomes, shouldRemove)
@@ -248,7 +233,7 @@ func (n *Node) listCodexDirs() []proto.CodexDir {
 		if !blocked {
 			sessions = threadCounts[canon]
 			if sessions == 0 {
-				sessions = countCodexRolloutFiles(canon)
+				sessions = codexhome.CountRolloutFiles(canon)
 			}
 		}
 		out = append(out, proto.CodexDir{
@@ -264,15 +249,13 @@ func (n *Node) listCodexDirs() []proto.CodexDir {
 		add(defaultHome, "default", true)
 	}
 	for _, h := range homes {
-		add(h, "found", isDefaultCodexHome(canonicalCodexHome(h, n.home), def, legacy))
+		add(h, "found", codexhome.IsDefaultHome(canonicalCodexHome(h, n.home), def, legacy))
 	}
 	for _, h := range found {
-		add(h, "found", isDefaultCodexHome(canonicalCodexHome(h, n.home), def, legacy))
+		add(h, "found", codexhome.IsDefaultHome(canonicalCodexHome(h, n.home), def, legacy))
 	}
 	if out == nil {
 		return []proto.CodexDir{}
 	}
 	return out
 }
-
-func countCodexRolloutFiles(home string) int { return codexhome.CountRolloutFiles(home) }

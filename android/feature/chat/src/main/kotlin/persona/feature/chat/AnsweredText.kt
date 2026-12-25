@@ -21,7 +21,9 @@ internal object AnsweredText {
             "question" -> {
                 val answers = resolution.answers.orEmpty()
                 interaction.questions.orEmpty().map { question ->
-                    Line(question.question, answers[question.question]?.takeIf { it.isNotEmpty() } ?: res.getString(R.string.chat_answered_unanswered))
+                    // A Markdown question in its words, as the card drew it; any other as it was written (#41426).
+                    val asked = if (interaction.format == "markdown") plainQuestion(question.question) else question.question
+                    Line(asked, answers[question.question]?.takeIf { it.isNotEmpty() } ?: res.getString(R.string.chat_answered_unanswered))
                 }
             }
             "plan" -> when {

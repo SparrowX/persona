@@ -4,6 +4,7 @@
 // inbox_sources draws Inbox Sources (#5278), every source of the Inbox, and the page says so.
 import { Suspense, useMemo, useState } from "react";
 import { t } from "../../i18n";
+import { recordPlacementUse } from "../../lib/ui-placement-activation";
 import { useInboxSourcesShown } from "../../lib/subscriptions";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { cx, IconButton, Loading, Menu, useMenu } from "../../ui/atoms";
@@ -13,16 +14,21 @@ import { projectSchedulesAutomationToolbar, SCHEDULES_REFRESH_SUBSCRIPTIONS } fr
 import { LazySourcesUI } from "./lazy-sources";
 
 export function SubscriptionsPage({ onToggleSidebar }: { onToggleSidebar: () => void }) {
-  const [n, setN] = useState(0);
+  const [n, setRawN] = useState(0);
   const [graph, setGraph] = useState(false); // the relationship view takes a wider page (#5741)
   const state = useMemo(() => new URLSearchParams(location.search).get("state") ?? undefined, []);
   const sources = useInboxSourcesShown();
   const publicPlacements = usePublicUIPlacements();
   const narrow = useMedia(NARROW);
+  const formFactor = narrow ? "compact" : "regular";
   const refreshVis = useMemo(
-    () => projectSchedulesAutomationToolbar(publicPlacements, narrow ? "compact" : "regular").visibility[SCHEDULES_REFRESH_SUBSCRIPTIONS],
-    [publicPlacements, narrow],
+    () => projectSchedulesAutomationToolbar(publicPlacements, formFactor).visibility[SCHEDULES_REFRESH_SUBSCRIPTIONS],
+    [publicPlacements, formFactor],
   );
+  const setN = (next: (x: number) => number) => {
+    recordPlacementUse(formFactor, "core/schedules.automation-toolbar", SCHEDULES_REFRESH_SUBSCRIPTIONS, refreshVis === "more" ? "overflow" : "direct");
+    setRawN(next);
+  };
   const moreMenu = useMenu();
   // every page of them is Inbox Sources' with a manager that draws them (#5278), whichever one opens first
   const title = sources ? t("subscriptions.title_sources") : t("subscriptions.title");

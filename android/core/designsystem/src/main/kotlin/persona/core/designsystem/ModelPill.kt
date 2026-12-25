@@ -128,7 +128,7 @@ fun JProviderTile(name: String, modifier: Modifier = Modifier, size: Dp = Tokens
     val palette = PersonaTheme.palette
     val shape = RoundedCornerShape(Tokens.Space.xs)
     Box(modifier.size(size).clip(shape).border(Tokens.Size.line, palette.ink2, shape), contentAlignment = Alignment.Center) {
-        Text(name.trim().take(1).uppercase(), style = PersonaTheme.type.micro.copy(fontWeight = FontWeight.SemiBold,
+        Text(firstCharacter(name).uppercase(), style = PersonaTheme.type.micro.copy(fontWeight = FontWeight.SemiBold,
             fontSize = PersonaTheme.type.micro.fontSize * TILE_LETTER), color = palette.ink2, maxLines = 1)
     }
 }

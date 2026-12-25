@@ -37,7 +37,7 @@ func (c *Component) launcherIsAgy(ctx context.Context, machine, launcher, runtim
 			return isAgyRuntime(agent)
 		}
 	}
-	if m, ok := c.ManagedNamed(ctx, launcher); ok {
+	if m, ok := c.ManagedOn(ctx, machine, launcher); ok {
 		return isAgyRuntime(m.AgentType())
 	}
 	st := &c.models

@@ -100,6 +100,20 @@ describe("By repo says a repository's name once", () => {
     expect(headingOf("summary").querySelector("[data-row-menu]")).toBeNull();
   });
 
+  it("lists a chat moved to Agents once, under Other, and opens it as the chat it is", async () => {
+    inventory = [herdr("w-notes", "/code/notes")];
+    sessions = [agent("summary", "Write the summary", "w-notes", "/code/notes"),
+      { machine_id: machine.id, session_id: "lark", title: "Requests from the group", cwd: "/code/notes", assistant: true, origin: "lark_agent", listed_in_agents: true, status: "idle", state: "idle" } as Session];
+    await render({ onWorkspaceMenu: vi.fn() });
+    const links = host.querySelectorAll<HTMLAnchorElement>('a[href^="/persona/lark"]');
+    expect(links).toHaveLength(1);
+    expect(host.querySelector(`a[href="/s/${machine.id}/lark"]`)).toBeNull();
+    const heading = links[0]!.closest("[data-sidebar-group]")!.querySelector<HTMLElement>("[data-sidebar-group-heading]")!;
+    expect(heading.textContent).toContain(t("sidebar.other"));
+    expect(heading.querySelector("[data-row-menu]")).toBeNull();
+    expect(headingOf("summary").textContent).toContain("notes");
+  });
+
   it("leaves the repository's and the tree's names out of Agent rows", async () => {
     inventory = [herdr("w-notes", "/code/notes"), herdr("w-zeta", "/code/zeta"), herdr("w-alpha", "/code/zeta/.worktrees/alpha")];
     sessions = [agent("summary", "Write the summary", "w-notes", "/code/notes"),

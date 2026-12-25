@@ -287,9 +287,26 @@ type ChairDecisionRequest struct {
 	Summary               string
 	NextSpeakerOrder      []ParticipantID
 	RequiresOwnerDecision bool
-	LinkedTodoIDs         []wireids.TodoID
-	DecisionCardRef       string
+	ProposedTodoIDs       []wireids.TodoID // a suggestion: only the owner links (LinkResolutionRequest)
+	ProposedCardRef       wireids.InteractionID
 }
+
+// LinkResolutionRequest is the owner's decision on what a run's resolution links to. It replaces the links; an empty one
+// removes them.
+type LinkResolutionRequest struct {
+	GroupID         GroupID
+	RunID           GroupRunID
+	ActorID         ParticipantID
+	TodoIDs         []wireids.TodoID
+	DecisionCardRef wireids.InteractionID
+}
+
+// Most of what a resolution links to (schema/wire/collab.schema.json).
+const (
+	MaxLinkedTodos   = 64
+	MaxProposedTodos = 16
+	MaxCardRefRunes  = 200
+)
 
 // EditMessageRequest performs an in-place edit on a group message, advancing revision on substantive text changes.
 type EditMessageRequest struct {

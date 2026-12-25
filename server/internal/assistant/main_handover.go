@@ -9,20 +9,10 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-// Replacing the main conversation (#4866, docs/assistant/assistant.md "New main chat"): the open tasks of the main
-// conversation that was put away (POST /api/v1/assistant/main/new) or replaced in the settings go to the main one now.
-// Their supervisor and their origin move together, as a closed leader's workers are rehomed (task_leader.go): every
-// check that compares the supervisor with a conversation (agent_send's provenance, the done judge's, agent_supervise,
-// task_review) then counts the new main conversation as the one that handed the task out, and the task's receipts,
-// reviews and reports go to its feed instead of an archived one nobody opens. The ledger is kept as it is (criteria,
-// reviews, round, parking, waits on the owner); a task waiting for review is signalled again to the new main
-// conversation. Only a previously assigned legacy background notice may still finish in the old background conversation;
-// no new background route is created (#5732). The card of a task the new main supervises is put there (the old
-// conversation keeps its history). A task a leader supervises keeps its leader; closed tasks and the owner's own
-// to-dos are not touched.
+// Replacing the main conversation (#4866, docs/assistant/assistant.md "New main chat"): the put-away main's open tasks move with supervisor/origin (task_leader.go) to the new main, so provenance, review and receipts count the new main as hander; the ledger stays as-is and only a legacy background notice may finish in the old chat (#5732).
+// Leader-supervised tasks keep their leader; closed tasks and owner to-dos are untouched.
 
-// handOverMainTasks moves the open tasks of conversation from, a main conversation that was replaced, to conversation
-// to, the main one now; it answers how many moved. Nothing moves when from is a leader now (it supervises its tasks).
+// handOverMainTasks moves the open tasks of conversation from to conversation to; nothing moves when from is a leader now (it supervises its tasks).
 func (s *Service) handOverMainTasks(ctx context.Context, from, to string) int {
 	if from == "" || to == "" || from == to || s.isLeaderRef(from) || s.supervisionRoleOf(ctx, from).IsLeader() {
 		return 0
@@ -56,24 +46,22 @@ type alwaysCopyStore interface {
 	CopyAlways(ctx context.Context, fromSession, toSession string) (int, error)
 }
 
-// isInboxSession reports whether session is recorded as an Inbox-origin conversation on any machine
-// (fail closed when the origin book cannot be loaded).
+// isInboxSession reports whether session is Inbox-origin; fail closed when the origin book cannot be loaded.
 func (s *Service) isInboxSession(ctx context.Context, session string) bool {
 	o, known := s.originOf(ctx, session)
 	return !known || o != nil && o.Origin == OriginInbox
 }
 
-// handOverMainAlways copies "Always allow in this conversation" grants from a replaced main conversation to
-// the new main conversation once at replacement time (#16158). It never copies from a leader or Inbox-origin
-// conversation, and is intentionally not called from the periodic handOverFormerMainTasks sweep so revocations
-// made on the new main conversation always stick.
+func (s *Service) mainAlwaysCopyAllowed(ctx context.Context, from, to string) bool {
+	return from != "" && to != "" && from != to && !s.isLeaderRef(from) && !s.supervisionRoleOf(ctx, from).IsLeader() && !s.isInboxSession(ctx, from)
+}
+
+// handOverMainAlways copies "Always allow" grants and compact-window overrides from a replaced main once (#16158); never from a leader/Inbox conversation, and not from the periodic sweep so revocations stick.
 func (s *Service) handOverMainAlways(ctx context.Context, from, to string) int {
-	if from == "" || to == "" || from == to || s.isLeaderRef(from) || s.supervisionRoleOf(ctx, from).IsLeader() {
+	if !s.mainAlwaysCopyAllowed(ctx, from, to) {
 		return 0
 	}
-	if s.isInboxSession(ctx, from) {
-		return 0
-	}
+	_ = s.models().InheritCompactWindowOverrides(ctx, from, to)
 	st, ok := s.store().(alwaysCopyStore)
 	if !ok {
 		return 0

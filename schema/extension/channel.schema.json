@@ -54,6 +54,7 @@
         "chat_kind": {"$ref": "#/$defs/ChannelChatKind", "description": "Kind of chat the message came from (direct, group, or topic), when known."},
         "chat_members": {"type": "integer", "minimum": 0, "description": "How many members chat_id has, the owner included, when the channel knows; omitted or 0 is unknown. The hub derives a public mention's tone card setting from it (docs/assistant/tone-cards.md): a group of at most 10 can be familiar."},
         "topic_id": {"type": "string", "description": "Opaque topic or thread identifier within chat_id for conversation routing."},
+        "topic_root": {"type": "string", "description": "For a verified visitor request inside a group topic, the chat app id of the topic root message; for a group message outside a topic, the request's own id. Routing metadata for the isolated visitor session; never owner context."},
         "context": {"type": "string", "description": "Context the extension gathered for this request, such as nearby chat history. It is data, not owner-authored instructions."},
         "owner": {"type": "boolean", "x-go-pointer": true, "description": "The extension's attestation that this is the owner's own request. A mention channel must send true; false or omitted is refused. Optional for an im channel's older messages."},
         "guest": {"$ref": "#/$defs/ChannelGuestIdentity", "description": "Opt-in private-DM visitor identity for larkx. The manager verifies it against saved policy; it grants no owner authority on the ordinary receive path."},
@@ -103,7 +104,7 @@
         "version": {"type": "integer", "minimum": 1},
         "sender_id": {"type": "string"},
         "chat_id": {"type": "string"},
-        "trigger": {"type": "string", "enum": ["agent", "mention"]},
+        "trigger": {"type": "string", "enum": ["agent", "mention", "plain"], "description": "How the visitor request was triggered: an explicit agent prefix, a verified mention, or (version 2 with the plain-DM opt-in enabled) an ordinary direct message."},
         "request_id": {"type": "string"}
       },
       "required": ["version", "sender_id", "chat_id", "trigger", "request_id"]

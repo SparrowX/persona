@@ -885,7 +885,7 @@ private fun bucketSummaryMeta(bucket: ContextInspectorBucket, res: Resources): S
     val portion = bucketPortionText(bucket, res)
     val count = bucket.inspectableCount
     return if (count > 0) {
-        "$portion · ${res.getString(R.string.chat_context_inspector_item_count, count)}"
+        "$portion · ${res.getQuantityString(R.plurals.chat_context_inspector_item_count, count, count)}"
     } else {
         portion
     }

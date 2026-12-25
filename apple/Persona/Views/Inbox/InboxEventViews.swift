@@ -768,7 +768,7 @@ struct InboxMarkdownBody: View {
 
     var body: some View {
         LineFold(lines: Self.foldedLines, id: "inbox-body-" + id) {
-            Markdown(MarkdownMemo.content(text))
+            Markdown(MarkdownMemo.lines(text))
                 .markdownSoftBreakMode(.lineBreak)
                 .markdownTheme(.persona)
                 .readingContent()

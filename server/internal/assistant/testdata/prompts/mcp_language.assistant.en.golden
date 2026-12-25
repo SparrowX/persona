@@ -238,7 +238,7 @@
   },
   {
     "name": "schedule_followup",
-    "description": "`at` wakes once; prefer task_review on tasks. Wakes reset hops ≤1/10m. `at`: RFC3339/30m/2h/1d. Repeat via `every` (5m-7d) or 5-field `cron` (user zone, ≥5m; aliases, 0/7=Sun, day OR); never chain. `until`: no bare clock time.\n\nMain model/permissions; overrides need `new_conversation`. `fresh_each_run`: new chat/run + state note.\n\nLink with `todo_id` (omit=keep, \"\"=clear); recurring runs track its progress and ask on stalls. `stall_policy: keep_waiting` needs external `waiting_kind` (≤72h). Recurring changes need a phone card unless `user_requested` (verified) or `autonomous`; one-offs need none.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "`at` wakes once; prefer task_review on tasks. Wakes reset hops ≤1/10m. `at`: RFC3339/30m/2h/1d. Repeat via `every` (5m-7d) or 5-field `cron` (user zone, ≥5m; aliases, 0/7=Sun, day OR); never chain. `until`: no bare clock time.\n\nMain model/permissions; overrides need `new_conversation`. `fresh_each_run`: new chat/run + state note.\n\nLink with `todo_id` (omit=keep, \"\"=clear); recurring runs track its progress and ask on stalls. `stall_policy: keep_waiting` needs external `waiting_kind` (≤72h).\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -415,7 +415,7 @@
   },
   {
     "name": "schedule_routine",
-    "description": "Create/edit routine (`id`: list_followups). `time` (HH:MM 24h)+`weekdays` (1=Mon-7=Sun; omit=daily) or `cron` (5-field or @hourly/@daily/@weekly/@monthly/@yearly) in user TZ (≥5m; 0/7=Sun; Vixie OR; no seconds/@every/TZ=; check next runs). Main launcher/model/effort by default (empty resets); `tier` replaces all. `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (\"\"=clear). `page_id` (pg_): fixed dashboard. `report`: daily north-star lines. `until`: RFC3339 or 30m/2h/1d; null clears. `run_if`: owner-approved pre-run shell check (0 runs/1 skips; null removes). Recurring writes need approval unless `user_requested`, `autonomous`, pause or delete. Clear resolved radar alert: only `id`, `ack_alert` (row's alert_id), optional `ack_note`; responsible supervisor only; may recur.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Create/edit routine (`id`: list_followups). `time` (HH:MM 24h)+`weekdays` (1=Mon-7=Sun; omit=daily) or `cron` (5-field or @hourly/@daily/@weekly/@monthly/@yearly) in user TZ (≥5m; 0/7=Sun; Vixie OR; no seconds/@every/TZ=; check next runs). Main launcher/model/effort by default (empty resets); `tier` replaces all. `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (\"\"=clear). `page_id` (pg_): fixed dashboard. `report`: daily north-star lines. `until`: RFC3339 or 30m/2h/1d; null clears. `run_if`: owner-approved pre-run shell check (0 runs/1 skips; null removes). Clear resolved radar alert: only `id`, `ack_alert` (row's alert_id), optional `ack_note`; responsible supervisor only; may recur.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -599,7 +599,7 @@
   },
   {
     "name": "schedule_state_set",
-    "description": "Stage the recurring task's state note for this scheduled run. Call near the end of the run with the run key in the scheduled prompt and the full replacement state (up to 4096 UTF-8 bytes). Keep cursors, references, and what was already reported. The hub attempts to save the draft after confirming that the run succeeded. If it cannot track the run or write the note, later runs use the last saved note. An empty string clears the note when saved.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Stage this recurring run's replacement state note near its end. `run_key` is the 32-hex value after `call schedule_state_set with run_key` in the scheduled prompt, not the schedule run ID (`schedule_run_id`, `run_...`). `text` is the full state (up to 4096 UTF-8 bytes); keep cursors and reported results. The hub saves the draft after confirming success; otherwise later runs use the last saved note. An empty string clears it when saved.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -1763,7 +1763,7 @@
   },
   {
     "name": "inbox_suggest",
-    "description": "Submit recap \u0026 1 suggestion (replaces prior; verbatim on confirm). `kind`: `reply` user draft (no 【…】; unknowns in `note`; Feishu @ `mentions` `{id,name}`+`@name`; sheet `changes`); `agent` prompt `text` (new: `machine`,`cwd`,`tier`,`model`,`readonly`; reuse: `machine`,`session`); `handoff` (`machine`,`session`,`text`; processing chat; main/leader/linked task); `todo` verb `text`, `due` (`2006-01-02`/RFC3339+tz); `conclusion` (`text`,`outcome` `fyi`|`done`). `handback:true` returns here. Pass `recap` (≤600c), `title` (no chats/people; skip mail/docs/PRs/issues), `summary` (1 line, external ask), `note` (1-2 lines), `links` (≤5 `{title,url}` http(s)), `related`. No `kind`: `follow` (`target_kind`: `counterparty`|`task`|`external_entity`; `task_id` def 72h; `external_ref`,`who`,`next`,`check_at`/`check_in` 30m-14d, def 24h). `reported` `{text,by}`: done action (`agent`|`assistant`, ≤120c, open). `task_link`: `confirm`/`reject` (`task_id`), `rebind` (`to_task_id`, `task_id`). Handed-off: `item`. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Submit recap \u0026 1 suggestion (replaces prior; verbatim on confirm). `kind`: `reply` user draft (no 【…】; unknowns in `note`; Feishu @ `mentions` `{id,name}`+`@name`; sheet `changes`); `agent` prompt `text` (new: `machine`,`cwd`,`tier`,`model`,`readonly`; reuse: `machine`,`session`); `handoff` (`machine`,`session`,`text`; processing chat; main/leader/linked task); `todo` verb `text`, `due` (`2006-01-02`/RFC3339+tz); `conclusion` (`text`,`outcome` `fyi`|`done`). `handback:true` returns here. Pass `recap` (≤600c), `title` (no chats/people; skip mail/docs/PRs/issues), `summary` (1 line, external ask), `note` (1-2 lines), `links` (≤5 `{title,url}` http(s)), `related`. No `kind`: `follow` (`target_kind`: `counterparty`|`task`|`external_entity`; `task_id` def 72h; `external_ref`,`who`,`next`,`check_at`/`check_in` 30m-14d, def 24h). `reported` `{text,by}`: done action (`agent`|`assistant`, ≤120c, open). `task_link`: `confirm`/`reject` (`task_id`), `rebind` (`to_task_id`, `task_id`). Handed-off: `item`. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. Act on low-risk reversible defaults (no fake A/B, empty syncs, or unneeded meetings; else 1 focused text ask). Cold/cross-context: 1-line premise+direct link; name/link items (no bare ratios), clear not terse. Unpack doc/KB/PRD noun compounds to spoken verbs; reuse recent chat wording.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -1975,7 +1975,7 @@
   },
   {
     "name": "inbox_draft",
-    "description": "Legacy alias of inbox_suggest `reply` (prefer inbox_suggest). Queues a ready-to-send reply draft (no blanks); put findings/omissions in `note` and optional row status moves in `changes`. Call once. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Legacy alias of inbox_suggest `reply` (prefer inbox_suggest). Queues a ready-to-send reply draft (no blanks); put findings/omissions in `note` and optional row status moves in `changes`. Call once. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. Act on low-risk reversible defaults (no fake A/B, empty syncs, or unneeded meetings; else 1 focused text ask). Cold/cross-context: 1-line premise+direct link; name/link items (no bare ratios), clear not terse. Unpack doc/KB/PRD noun compounds to spoken verbs; reuse recent chat wording.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -2144,7 +2144,7 @@
   },
   {
     "name": "message_send",
-    "description": "IM (no CLI/ask_user); approval/oc_ grant; verify unsure. Titles/links (else role+ID), plain words. Optional `intent`: `disclosable_facts`=positive facts only (no negations/pitfalls; keep scope-cuts/triggers, distinct names/tables); `decision_evidence` optional, non-duplicative, no fake causality; omit `requested_action` for pure inform; drop unused shorthand \u0026 bare IDs not in `refs` (exec/doc); group `@mention` once; as-of dates (not \"local records\"); never upgrade in-progress to approved/done.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "IM (no CLI/ask_user); approval/oc_ grant; verify unsure. Act on low-risk reversible defaults: no fake A/B, empty syncs, or unneeded meetings; else 1 text ask. Cold/cross-context: 1-line premise+direct link, no bare ratios. Titles/links (else role+ID), plain words; no unused shorthand/unref IDs (exec/doc); group @mention 1x; as-of dates (no local records); in-progress!=approved/done.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -2226,7 +2226,7 @@
         },
         "intent": {
           "type": "object",
-          "description": "{purpose,requested_action,disclosable_facts,refs[{id,title,url,missing_url_reason}],decision_evidence,audience_hint}"
+          "description": "{purpose,requested_action(no if inform),disclosable_facts(positive only,no negations/pitfalls;keep scope-cuts/triggers/names/tables),refs[{id,title,url,missing_url_reason}],decision_evidence(opt/non-dup/no fake causality),audience_hint}"
         }
       },
       "required": [
@@ -3424,7 +3424,7 @@
         },
         "topic": {
           "type": "string",
-          "description": "ordinary topic, at most 14 characters"
+          "description": "ordinary topic, max 14 CJK/28 ASCII"
         },
         "user_asked": {
           "type": "boolean",
@@ -3635,7 +3635,7 @@
   },
   {
     "name": "task_plan",
-    "description": "Main/lead,readonly,user_requested,preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. persona-work task-plan.md.\n\nwait_seconds observes only one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit=usual receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Main/lead,readonly,user_requested,preapproved start now; others/owner_step need 开始. Queued≠started. Edits:readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. task-plan.md.\n\nwait_seconds observes only one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit=usual receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3963,7 +3963,6 @@
               },
               "model_aliases": {
                 "type": "object",
-                "description": "Claude Code ids",
                 "additionalProperties": {
                   "type": "string"
                 }
@@ -4008,8 +4007,7 @@
                   "execute",
                   "research",
                   "coordinate"
-                ],
-                "description": "Research only"
+                ]
               },
               "completion_mode": {
                 "type": "string",
@@ -4022,8 +4020,7 @@
                 ]
               },
               "user_requested": {
-                "type": "boolean",
-                "description": "last user msg asked"
+                "type": "boolean"
               },
               "owner_step": {
                 "type": "string",
@@ -4043,7 +4040,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "Checkable English; guided writes only"
+                "description": "Checkable English"
               },
               "goal": {
                 "type": "string",
@@ -4055,15 +4052,43 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "Forbidden English"
+                "description": "Advisory prompt-only English; enforce via boundary_constraints"
+              },
+              "boundary_constraints": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Enforced runtime bounds",
+                "properties": {
+                  "no_file_writes": {
+                    "type": "boolean"
+                  },
+                  "no_git_push_merge": {
+                    "type": "boolean"
+                  },
+                  "no_outward_send": {
+                    "type": "boolean"
+                  },
+                  "writable_roots": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "denied_tools": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
               },
               "due": {
-                "type": "string",
-                "description": "RFC3339/2h/3d"
+                "type": "string"
               },
               "continues": {
-                "type": "string",
-                "description": "Prior todo"
+                "type": "string"
               },
               "scope_revision": {
                 "type": "string"
@@ -4089,12 +4114,10 @@
                       "minLength": 1
                     }
                   }
-                },
-                "description": "per open todo: why"
+                }
               },
               "started_why": {
-                "type": "string",
-                "description": "why unrequested"
+                "type": "string"
               },
               "attachments": {
                 "type": "array",
@@ -4108,42 +4131,36 @@
                 "minimum": 0
               },
               "project": {
-                "type": "string",
-                "description": "existing kb"
+                "type": "string"
               },
               "audience": {
                 "type": "string",
                 "enum": [
                   "human",
                   "autonomous"
-                ],
-                "description": "Caller/owner"
+                ]
               },
               "direction_id": {
                 "type": "string"
               },
               "part_of": {
-                "type": "string",
-                "description": "Matter root"
+                "type": "string"
               },
               "after": {
                 "type": "array",
                 "items": {
                   "type": "string"
-                },
-                "description": "start prereqs only"
+                }
               },
               "todo_id": {
-                "type": "string",
-                "description": "Own todo"
+                "type": "string"
               },
               "inbox_item": {
-                "type": "string",
-                "description": "id/none"
+                "type": "string"
               },
               "tier": {
                 "type": "string",
-                "description": "preset; launcher/model/effort/speed win"
+                "description": "preset"
               },
               "speed": {
                 "type": "string",
@@ -4151,8 +4168,7 @@
                   "standard",
                   "fast",
                   "ultrafast"
-                ],
-                "description": "standard/fast/ultrafast speed"
+                ]
               },
               "effort": {
                 "type": "string"

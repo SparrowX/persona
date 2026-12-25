@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,7 +16,7 @@ import (
 type roundHost struct {
 	*deliveryFixture
 	start    func() (proto.Session, error)
-	next     int
+	next     atomic.Int64
 	failLoad bool
 }
 
@@ -30,6 +31,10 @@ func (h *roundHost) Load(context.Context) (*assistantwire.RolePipeline, error) {
 func TestRoundTimeoutAfterTemporaryFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := parallelPipeline(t, 2, "@qa", "@sec")
+		for i := range p.Stages[1].VerifySeats {
+			seat := &p.Stages[1].VerifySeats[i]
+			seat.MachineID, seat.StartedAt, seat.StartRPCKey = "box", time.Now(), proto.NewStartIdempotencyKey(time.Now())
+		}
 		h := &roundHost{deliveryFixture: &deliveryFixture{testCASStore: newTestCASStore(p)}, failLoad: true}
 		ScheduleSeatTimeout(t.Context(), h, 1, p)
 		<-time.After(SeatTimeout + time.Minute)
@@ -74,13 +79,17 @@ func (h *roundHost) Producer(context.Context, *assistantwire.RolePipeline) (assi
 func (h *roundHost) StartSeat(context.Context, *assistantwire.RolePipeline, assistantwire.RolePipelineStage, assistantwire.RolePipelineStageSession, string) (proto.Session, error) {
 	return h.start()
 }
-func (h *roundHost) LinkSeat(context.Context, assistantwire.RolePipelineStageSession) error {
-	h.links++
+func (h *roundHost) LinkSeat(context.Context, assistantwire.RolePipelineStageSession, func(*assistantwire.RolePipeline) bool) error {
+	h.links.Add(1)
+	return nil
+}
+func (h *roundHost) ReleaseSeat(ctx context.Context, seat assistantwire.RolePipelineVerifySeat) error {
+	h.Release(ctx, seat.MachineID, seat.SessionID)
 	return nil
 }
 func (h *roundHost) ReleaseProducers(context.Context) error { return nil }
 func (h *roundHost) NextStage(context.Context, *assistantwire.RolePipeline, assistantwire.RolePipelineDecision, time.Time) {
-	h.next++
+	h.next.Add(1)
 }
 
 func TestRoundStaggeredTimeout(t *testing.T) {
@@ -97,14 +106,14 @@ func TestRoundStaggeredTimeout(t *testing.T) {
 		}
 		<-time.After(SeatTimeout - time.Minute)
 		synctest.Wait()
-		if h.next != 0 || h.releases != 0 {
-			t.Errorf("advanced on an empty timeout: next=%d releases=%d", h.next, h.releases)
+		if h.next.Load() != 0 || h.releases.Load() != 0 {
+			t.Errorf("advanced on an empty timeout: next=%d releases=%d", h.next.Load(), h.releases.Load())
 		}
 		<-time.After(10 * time.Second)
 		synctest.Wait()
 		latest, _ := h.load()
-		if latest.State != assistantwire.RolePipelineNeedsUser || h.next != 1 {
-			t.Fatalf("last seat did not expire: %s, transitions=%d", latest.State, h.next)
+		if latest.State != assistantwire.RolePipelineNeedsUser || h.next.Load() != 1 {
+			t.Fatalf("last seat did not expire: %s, transitions=%d", latest.State, h.next.Load())
 		}
 	})
 }
@@ -187,23 +196,29 @@ func TestRoundReportRechecksSeat(t *testing.T) {
 }
 
 func TestRoundStaleSeatStart(t *testing.T) {
-	for _, change := range []string{"document", "round", "head", "replaced"} {
+	for _, change := range []string{"document", "round", "generation", "head", "replaced"} {
 		t.Run(change, func(t *testing.T) {
 			p := parallelPipeline(t, 2, "@qa", "@sec")
 			SeatStarted(p, 1, "@sec", "box", "other", time.Now())
 			h := &roundHost{deliveryFixture: &deliveryFixture{testCASStore: newTestCASStore(p)}}
 			h.start = func() (proto.Session, error) {
+				cur, _ := h.load()
+				if cur.Stages[1].VerifySeats[0].StartKey == "" {
+					t.Error("seat start was not claimed")
+				}
 				switch change {
 				case "document":
-					p.CreatedAt = p.CreatedAt.Add(time.Second)
+					cur.CreatedAt = cur.CreatedAt.Add(time.Second)
 				case "round":
-					p.ReworkRounds++
+					cur.ReworkRounds++
+				case "generation":
+					EnterParallelStage(cur, cur.Current)
 				case "head":
-					p.Stages[1].VerifySeats[0].Head = strings.Repeat("b", 40)
+					cur.Stages[1].VerifySeats[0].Head = strings.Repeat("b", 40)
 				case "replaced":
-					SeatStarted(p, 1, "@qa", "box", "replacement", time.Now())
+					SeatStarted(cur, 1, "@qa", "box", "replacement", time.Now())
 				}
-				if _, err := h.save(p, 0, time.Now()); err != nil {
+				if _, err := h.save(cur, cur.Revision, time.Now()); err != nil {
 					t.Error(err)
 				}
 				if change == "replaced" {
@@ -214,8 +229,8 @@ func TestRoundStaleSeatStart(t *testing.T) {
 			initial, _ := h.load()
 			DispatchParallel(t.Context(), h, initial)
 			got, _ := h.load()
-			if got.Revision != 1 || h.links != 0 || change != "replaced" && h.releases != 1 {
-				t.Fatalf("stale start changed current seat: rev=%d seat=%+v links=%d released=%d", got.Revision, got.Stages[1].VerifySeats[0], h.links, h.releases)
+			if got.Revision != 2 || h.links.Load() != 0 || change != "replaced" && h.releases.Load() != 1 {
+				t.Fatalf("stale start changed current seat: rev=%d seat=%+v links=%d released=%d", got.Revision, got.Stages[1].VerifySeats[0], h.links.Load(), h.releases.Load())
 			}
 		})
 	}

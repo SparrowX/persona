@@ -56,7 +56,8 @@ type Host interface {
 // Component is Tell Health on a Host, with the delivery loop's wake and the training chat's lock the Service held
 // before the move.
 type Component struct {
-	host Host
+	host  Host
+	claim ClaimHost
 
 	healthTells wake // wakes the delivery loop when a sentence comes in
 	// mainChatLock is a one-token semaphore serializing main-chat selection, delivery and adoption. A channel lets

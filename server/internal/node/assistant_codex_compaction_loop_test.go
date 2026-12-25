@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -126,14 +127,14 @@ func TestCodexCompactionLoopLeavesTheFallback(t *testing.T) {
 	n.state.put(testThread, sessionState{Launcher: "cx_test", IsMain: true}) // a conversation the recovery keeps
 	n.recordRecoverySwitch(testThread, "cx_test", "big-1m", "", "small-131k", proto.ModelRecoveryReasonRateLimit, nil,
 		[]string{"big-1m", "small-131k"})
-	if !modelRecoverySwitched(n.modelRecovery(testThread)) {
+	if !assistantrecovery.Switched(n.modelRecovery(testThread)) {
 		t.Fatal("no switch recorded")
 	}
 	compactThenRequest(t, c, 173247)
 	compactThenRequest(t, c, 170533)
 	waitInterrupt(t, f)
 	codexEvent(t, c, "turn/completed", map[string]any{"threadId": testThread, "turn": map[string]any{"id": "turn-1", "status": "interrupted"}})
-	if r := n.modelRecovery(testThread); modelRecoverySwitched(r) {
+	if r := n.modelRecovery(testThread); assistantrecovery.Switched(r) {
 		t.Fatalf("the looping fallback is kept: %+v", r)
 	}
 }

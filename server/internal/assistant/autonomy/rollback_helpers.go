@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // CheckTrustAfter verifies that the live tasks.trust set still equals expectedAfter.
@@ -235,23 +236,28 @@ func OrchestrationPolicyCard(before, policy string, retired bool) func(i18n.Lang
 }
 
 // OrchestrationPolicyChange validates an assistant.orchestration_policy write and returns its normalized target,
-// note, unchanged flag, and card renderer.
-func OrchestrationPolicyChange(raw json.RawMessage, before, key string, hasStore bool) (policy, note string, unchanged bool, cardFn func(i18n.Lang) string, err error) {
+// applied/unchanged summary, unchanged flag, owner-only decision class (DecisionInPerson when escalating to autonomous),
+// and card renderer.
+func OrchestrationPolicyChange(raw json.RawMessage, before, key string, hasStore bool) (policy, summary string, unchanged bool, class proto.DecisionClass, cardFn func(i18n.Lang) string, err error) {
 	policy, err = settings.ValidateOrchestrationPolicyToolWrite(raw)
 	if err != nil {
-		return "", "", false, nil, err
+		return "", "", false, "", nil, err
 	}
 	retired := settings.OrchestrationPolicyNotice(raw) != ""
+	var note string
 	if retired {
 		note = settings.ModelLedRetiredToolNote
 	}
 	if policy == before {
-		return policy, key + " is unchanged" + note, true, nil, nil
+		return policy, key + " is unchanged" + note, true, "", nil, nil
 	}
 	if !hasStore {
-		return "", "", false, nil, errors.New("no database on this manager")
+		return "", "", false, "", nil, errors.New("no database on this manager")
 	}
-	return policy, note, false, OrchestrationPolicyCard(before, policy, retired), nil
+	if policy == settings.OrchestrationAutonomous {
+		class = proto.DecisionInPerson
+	}
+	return policy, settings.OrchestrationPolicyAppliedSummary(policy) + note, false, class, OrchestrationPolicyCard(before, policy, retired), nil
 }
 
 // AllowWaitBacklogHint checks and updates per-task and per-direction wait-state backlog hint cooldown maps.

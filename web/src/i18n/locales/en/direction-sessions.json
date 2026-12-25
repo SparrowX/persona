@@ -29,6 +29,7 @@
   "show_all": "Show all {count}",
   "show_first": "Show first {count}",
   "assign_title": "Direction",
+  "assign_unified_hint": "Every chat already supports task follow-up, project links, and standing notes. Pin a chat to keep it at the top and protect it from accidental deletion; unpin to allow deletion.",
   "assign_role_group": "Conversation direction organization",
   "assign_standalone": "Standalone chat",
   "assign_standalone_desc": "Keep this chat on its own, neither a direction nor filed under one.",

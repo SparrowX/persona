@@ -478,3 +478,11 @@ the same cause. Recheck scrolling, folding and layout separately with synthetic 
   arguments and environment with spaces, so a value parsed out of its line runs into the environment when its option is the last argument
   (`psMCPConfigs`); argv from `kern.procargs2` has no such edge.
 
+## Swift command-line audio helpers: no input device, and the main queue off the main thread (`desktop/native/`)
+
+- **`AVAudioEngine.inputNode` can report a plausible format on a Mac with no input device** (2 channels, 44.1 kHz), so checking
+  `sampleRate` and `channelCount` is not enough: `installTap` then raises an Objective-C exception, Swift cannot catch it, and the helper
+  aborts before it reports an error. Ask CoreAudio for the default input device and its input channels before touching `inputNode`.
+- **After `dispatchMain()`, `Thread.isMainThread` is false inside main-queue blocks**: the main thread is parked and worker threads drain the
+  queue. An "if on the main thread run it, else `DispatchQueue.main.sync`" helper therefore syncs onto its own queue and libdispatch traps
+  (SIGTRAP, "dispatch_sync called on queue already owned by current thread"). Recognize the queue with `DispatchQueue.getSpecific`.

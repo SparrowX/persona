@@ -84,6 +84,16 @@ describe("a Persona conversation's sidebar menu (iOS AssistantSidebar)", () => {
     expect(ordinary.find((i) => i.key === "leader")).toBeUndefined();
     expect(ordinary.find((i) => i.key === "convert-to-pin")).toBeUndefined();
 
+    const ordinaryWithoutDirections = conversationMenuItems(conv(), {
+      main: false,
+      canPin: true,
+      orthogonalPins: true,
+      hasDirections: false,
+      onManageDirection: onManage,
+    });
+    expect(ordinaryWithoutDirections.find((i) => i.key === "pin")).toMatchObject({ accel: "p" });
+    expect(ordinaryWithoutDirections.find((i) => i.key === "move-to-direction")).toBeUndefined();
+
     const direction = conversationMenuItems(conv({ status: "offline" }), {
       main: false,
       leader: true,

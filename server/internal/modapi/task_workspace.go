@@ -16,6 +16,9 @@ import (
 // TaskWorkspacePath is the module's manager-local route prefix.
 const TaskWorkspacePath = assistantwire.TaskWorkspacePath
 
+// WorkspaceTenureID identifies one uninterrupted term of a direction.
+type WorkspaceTenureID string
+
 type WorkspaceDirectionID = wireids.ConversationID
 type WorkspaceRepositoryID = assistantwire.TodoRepositoryID
 
@@ -124,6 +127,27 @@ type WorkspaceConfigPort interface {
 
 var ErrWorkspaceConfigInvalid = errors.New("invalid workspace configuration")
 
+// ErrWorkspaceLeadUnauthorized means an assistant tool call did not come from the direction's
+// current live lead seat, or carried a tenure that is not authoritative for that seat. The module
+// maps it to a forbidden write; the manager never accepts a client-supplied tenure as proof of seat.
+var ErrWorkspaceLeadUnauthorized = errors.New("the calling session is not the current lead of the direction")
+
+// WorkspaceLeadAuthority verifies live lead-seat calls without changing the frozen WorkspaceConfigPort
+// method set. The manager implements it on its workspace port; modules discover it by interface.
+type WorkspaceLeadAuthority interface {
+	// AuthorizeDirectionLead returns the current tenure of direction after confirming call is the
+	// live lead seat. A direction unknown to this manager, an ended seat, a missing seat, a different
+	// session or an empty session fails with ErrWorkspaceLeadUnauthorized (or the lookup error).
+	AuthorizeDirectionLead(ctx context.Context, call ToolCall, direction WorkspaceDirectionID) (WorkspaceTenureID, error)
+}
+
+// WorkspaceWriteConfirmer is the owner-approval seam for a mutating assistant tool call. It has the
+// same contract as WorkspaceGovernancePort.ConfirmWrite and keeps the owner-approval class separate
+// from the lead-seat and machine-collection authorities.
+type WorkspaceWriteConfirmer interface {
+	ConfirmWrite(ctx context.Context, call ToolCall, tool string) error
+}
+
 type WorkspaceDirectionCreate struct {
 	Name      string             `json:"name"`
 	Project   string             `json:"project"`
@@ -141,6 +165,9 @@ type WorkspaceDirectionNotes struct {
 
 type WorkspaceDirection struct {
 	WorkspaceDirectionNotes
+	// TenureID is manager-scoped and changes when the same conversation returns to office.
+	// Empty means there is no authoritative seat. It is never accepted from client JSON.
+	TenureID  WorkspaceTenureID    `json:"-"`
 	ID        WorkspaceDirectionID `json:"id"`
 	Name      string               `json:"name"`
 	Title     string               `json:"title"`
@@ -150,6 +177,27 @@ type WorkspaceDirection struct {
 	External  bool                 `json:"external,omitempty"`
 	MachineID wireids.MachineID    `json:"machine_id,omitempty"`
 	SessionID WorkspaceSessionID   `json:"session_id,omitempty"`
+}
+
+// WorkspaceMergeProof is a persisted delivery observation. It never grants
+// permission to run a task or to assign credit.
+type WorkspaceMergeProof = repositorywire.WorkspaceMergeProof
+
+// WorkspaceMergeLineage is one authoritative direction/tenure candidate for a
+// confirmed delivery. The manager resolves it from authenticated work lineage;
+// the module requires exactly one candidate before touching the scheduler.
+type WorkspaceMergeLineage struct {
+	Direction WorkspaceDirectionID
+	Tenure    WorkspaceTenureID
+}
+
+// WorkspaceMergeDelivery is the manager-confirmed terminal merge fact with the
+// direction lineage it belongs to. It is typed evidence only: it grants no
+// execution permission and no personal contribution.
+type WorkspaceMergeDelivery struct {
+	TodoID  WorkspaceTaskID
+	Proof   WorkspaceMergeProof
+	Lineage []WorkspaceMergeLineage
 }
 
 type WorkspaceRules = repositorywire.WorkspaceRules

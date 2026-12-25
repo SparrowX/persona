@@ -107,6 +107,7 @@
     <string name="settings_layout_page_delivery">消息发送快捷操作</string>
     <string name="settings_layout_action_task_workspace">打开任务工作区</string>
     <string name="settings_layout_action_include_hidden">显示隐藏会话</string>
+    <string name="settings_layout_action_bots">机器人</string>
     <string name="settings_layout_action_device_events">显示手机日历日程</string>
     <string name="settings_layout_action_page_data">管理页面数据</string>
     <string name="settings_layout_action_page_delete">永久删除页面</string>

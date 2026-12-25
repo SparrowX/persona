@@ -22,6 +22,7 @@ package summarywriter
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"sync/atomic"
 	"time"
@@ -75,6 +76,7 @@ type minutesWrittenEvent struct {
 type minutesFailedEvent struct {
 	ID       kbdoc.DomainID
 	Revision int64
+	Asks     int // the requests so far: the same revision may fail again after another one
 	Reason   string
 }
 
@@ -170,7 +172,13 @@ type Service struct {
 	casAttempts  int
 	meetings     MeetingLister
 	pushChannels []string
+	ownerFrom    func() Owner
 	keySeq       atomic.Uint64
+	process      string // this process's part of every save key (commit)
+	later        laterTries
+	parts        keptParts
+	notesHeld    heldNotes
+	uploads      lastUploads
 }
 
 // New builds a Service over a store and model completer.
@@ -180,14 +188,11 @@ func New(store kbport.Store, model ModelCompleter, opts ...Option) *Service {
 		model:       model,
 		now:         time.Now,
 		zone:        time.UTC,
-		ownerName:   "档案主人",
 		casAttempts: DefaultCASAttempts,
+		process:     rand.Text(),
 	}
 	for _, opt := range opts {
 		opt(s)
-	}
-	if s.ownerName == "" {
-		s.ownerName = "档案主人"
 	}
 	return s
 }
@@ -200,10 +205,7 @@ func (s *Service) zoneFor(m *Meta) *time.Location {
 			return loc
 		}
 	}
-	if s.zone != nil {
-		return s.zone
-	}
-	return time.UTC
+	return s.owner().Zone
 }
 
 // Errors the callers can errors.Is.

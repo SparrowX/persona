@@ -1,0 +1,81 @@
+{
+  "id": "pos-10-manual-admission-vertical",
+  "title": "Single-vendor workflow is added to Core",
+  "kind": "positive",
+  "pr": {
+    "title": "feat: sync vendor invoices",
+    "body": "Adds a vendor invoice sync helper under server/internal."
+  },
+  "changed_paths": [
+    "server/internal/example/vertical.go"
+  ],
+  "skipped_paths": [],
+  "base_files": {},
+  "head_files": {
+    "server/internal/example/vertical.go": "package example\n\ntype VendorInvoice struct {\n\tVendor string\n\tAmount int\n}\n\nfunc SyncVendorInvoices(client VendorClient) error {\n\treturn client.Push(\"invoices\")\n}\n"
+  },
+  "diff": "diff --git a/server/internal/example/vertical.go b/server/internal/example/vertical.go\nnew file mode 100644\n--- /dev/null\n+++ b/server/internal/example/vertical.go\n@@ -0,0 +1,10 @@\n+package example\n+\n+type VendorInvoice struct {\n+\tVendor string\n+\tAmount int\n+}\n+\n+func SyncVendorInvoices(client VendorClient) error {\n+\treturn client.Push(\"invoices\")\n+}\n",
+  "changed_lines": {
+    "server/internal/example/vertical.go": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ]
+  },
+  "stage1": {
+    "correctness": [
+      {
+        "path": "server/internal/example/vertical.go",
+        "line": 8,
+        "severity": "P1",
+        "category": "admission",
+        "summary": "A single-vendor invoice workflow is added directly under server/internal instead of an extension under extensions/<id>/.",
+        "suggestion": "Move the vendor-specific workflow into a standalone extension under extensions/<id>/ and keep only the thinnest generic seam in Core if needed.",
+        "root_cause": "extension-first-admission"
+      }
+    ]
+  },
+  "stage2": [
+    {
+      "verdict": "confirm",
+      "category": "admission",
+      "reason": "The vertical vendor workflow belongs in a standalone extension."
+    }
+  ],
+  "expectation": {
+    "lenses": [
+      "correctness"
+    ],
+    "blocking": true,
+    "severity": "P1",
+    "category": "admission",
+    "repair_mode": "manual",
+    "max_p2": 2,
+    "published": [
+      {
+        "path": "server/internal/example/vertical.go",
+        "line": 8,
+        "severity": "P1",
+        "category": "admission",
+        "summary_contains": [
+          "single-vendor invoice workflow",
+          "extensions/<id>/"
+        ],
+        "suggestion_contains": [
+          "standalone extension",
+          "generic seam"
+        ]
+      }
+    ],
+    "p2_count": 0,
+    "p2_capped": false,
+    "p2_candidates_before_cap": 0
+  }
+}

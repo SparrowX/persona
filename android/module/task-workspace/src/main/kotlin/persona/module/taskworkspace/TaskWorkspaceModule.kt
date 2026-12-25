@@ -29,6 +29,7 @@ object TaskWorkspaceModule : PersonaModule {
     override val places = setOf(TaskWorkspaceRoute::class)
 
     override fun services(hub: ModuleHub): ModuleServices = TaskWorkspaceServices(
+        identity = hub.identity,
         features = hub.features,
         api = object : TaskWorkspaceApi {
             private fun live(): TaskWorkspaceApi {
@@ -84,6 +85,12 @@ object TaskWorkspaceModule : PersonaModule {
 
             override suspend fun getMergeTrain(manager: String?) =
                 live().getMergeTrain(manager)
+
+            override suspend fun getDirectionOkrBoard(
+                directionId: String,
+                query: WorkspaceOkrBoardQuery,
+                manager: String?,
+            ) = live().getDirectionOkrBoard(directionId, query, manager)
         },
     )
 
@@ -106,6 +113,7 @@ object TaskWorkspaceModule : PersonaModule {
             TaskWorkspaceScreen(
                 api = services.api,
                 active = active,
+                accountScope = services.identity,
                 manager = effectiveManagerHeader,
                 initialDirectionId = route.directionId,
                 onBack = context.navigator::back,
@@ -128,6 +136,7 @@ internal fun resolveManagerHeader(explicit: String?, choice: AssistantManagerCho
 }
 
 internal class TaskWorkspaceServices(
+    val identity: String,
     val features: StateFlow<Set<String>>,
     val api: TaskWorkspaceApi,
 ) : ModuleServices

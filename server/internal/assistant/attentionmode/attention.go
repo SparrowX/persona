@@ -130,6 +130,12 @@ func (c *Component) Now(ctx context.Context) assistantwire.Attention {
 	return a.Effective(c.attentionTime())
 }
 
+// HoldsDecisions: the hub holds a decision's push back while the mode in force lasts (immersive), and does not send it
+// later. Whoever has one to send waits until the mode is over.
+func (c *Component) HoldsDecisions(ctx context.Context) bool {
+	return assistantwire.DecideAttention(c.Now(ctx), assistantwire.AttentionPush{Level: assistantwire.LevelP0}).Hold
+}
+
 // Profile is the mode for the profile the hub reads: the stored one while it is in force, nil when normal.
 func (c *Component) Profile(ctx context.Context) *assistantwire.Attention {
 	a := c.Now(ctx)

@@ -5,6 +5,7 @@
   "off": "Group collaboration is off. Turn it on in Settings → Messages.",
   "unavailable": "Group collaboration is temporarily unavailable. Try again shortly.",
   "needs_device": "Changing a collaboration group needs one of your own signed-in devices.",
+  "link_missing": "This to-do or decision card can’t be found, so nothing was linked.",
   "revision_request": "@{author} please revise this message following the notes on it.",
   "lark_value": "Check the Feishu roundtable setting: on or off, and a template group.",
   "lark_template": "Pick a template group for Feishu roundtables first: it needs a chair and at least one other Agent (Settings → Messages).",

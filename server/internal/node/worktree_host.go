@@ -3,8 +3,6 @@ package node
 import (
 	"context"
 	"errors"
-	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/host"
@@ -37,7 +35,7 @@ func (n *Node) repoOfWorkspace(ctx context.Context, kind, workspace, cwd string)
 	if workspace == "" {
 		dir := proto.ExpandHome(cwd, n.home)
 		space, err := spaceHoldingDirectory(ctx, h, dir)
-		if err != nil && !errors.Is(err, errNoHoldingSpace) {
+		if err != nil && !errors.Is(err, localws.ErrNoHoldingSpace) {
 			return nil, "", repo, err
 		}
 		// The requested Git directory is authoritative, even when no terminal space holds it.
@@ -47,8 +45,8 @@ func (n *Node) repoOfWorkspace(ctx context.Context, kind, workspace, cwd string)
 			return nil, "", repo, err
 		}
 		repo, err = localws.RepoAt(ctx, dir)
-		if err == nil && space.Workspace != "" && within(space.Cwd, realPath(repo.Root())) {
-			workspace = space.Workspace
+		if err == nil && space.Workspace() != "" && within(space.Cwd(), realPath(repo.Root())) {
+			workspace = space.Workspace()
 		}
 		return h, workspace, repo, err
 	}
@@ -58,7 +56,7 @@ func (n *Node) repoOfWorkspace(ctx context.Context, kind, workspace, cwd string)
 	}
 	dir, err = n.gitDir(dir)
 	if err != nil {
-		return nil, "", repo, composerError(ctx, "workspace_dir_unknown")
+		return nil, "", repo, localws.ComposerError(ctx, "workspace_dir_unknown")
 	}
 	if repo, err = localws.RepoAt(ctx, dir); err != nil {
 		return nil, "", repo, err
@@ -66,64 +64,25 @@ func (n *Node) repoOfWorkspace(ctx context.Context, kind, workspace, cwd string)
 	return h, workspace, repo, nil
 }
 
-// spaceDirectory is the moved classic.SpaceDirectory projection; the alias
-// keeps the node worktree code and its field names working.
-type spaceDirectory = classic.SpaceDirectory
-
-var errNoHoldingSpace = errors.New("no workspace holds this directory")
-
 // spaceHoldingDirectory retains the directory that matched, including herdr's workspace source metadata.
-func spaceHoldingDirectory(ctx context.Context, h host.Host, dir string) (spaceDirectory, error) {
-	var dirs []spaceDirectory
+func spaceHoldingDirectory(ctx context.Context, h host.Host, dir string) (localws.SpaceCandidate, error) {
+	var directorySpaces func(context.Context) ([]localws.SpaceCandidate, bool, error)
 	if source, ok := h.(interface {
-		DirectorySpaces(context.Context) ([]spaceDirectory, error)
+		DirectorySpaces(context.Context) ([]classic.SpaceDirectory, error)
 	}); ok {
-		var err error
-		dirs, err = source.DirectorySpaces(ctx)
-		if err != nil {
-			return spaceDirectory{}, err
-		}
-	} else {
-		// A full layout fills workspace directories from agreeing panes; herdr's workspace.list can omit them.
-		// Keep Spaces as the fallback when the snapshot is unavailable or has no spaces.
-		var spaces []host.Space
-		layout, snapshotErr := h.Snapshot(ctx)
-		if snapshotErr == nil && layout != nil && len(layout.Spaces) > 0 {
-			spaces = layout.Spaces
-		} else if l, ok := h.(host.Launcher); ok {
-			var err error
-			spaces, err = l.Spaces(ctx)
+		directorySpaces = func(ctx context.Context) ([]localws.SpaceCandidate, bool, error) {
+			raw, err := source.DirectorySpaces(ctx)
 			if err != nil {
-				return spaceDirectory{}, err
+				return nil, true, err
 			}
-		} else {
-			return spaceDirectory{}, unsupported(h)
-		}
-		for _, s := range spaces {
-			dirs = append(dirs, spaceDirectory{Workspace: s.ID, Cwd: s.Cwd})
+			out := make([]localws.SpaceCandidate, 0, len(raw))
+			for _, s := range raw {
+				out = append(out, localws.NewSpaceCandidate(s.Workspace, s.Cwd, s.Fallback))
+			}
+			return out, true, nil
 		}
 	}
-	d := realPath(filepath.Clean(dir))
-	best, depth := spaceDirectory{}, -1
-	// A foreground process may cd elsewhere: use those directories only if no stable directory matches.
-	for _, fallback := range []bool{false, true} {
-		for _, s := range dirs {
-			if s.Fallback != fallback || s.Cwd == "" {
-				continue
-			}
-			if c := realPath(filepath.Clean(s.Cwd)); within(d, c) && len(c) > depth {
-				best, depth = s, len(c)
-				best.Cwd = c
-			}
-		}
-		if best.Workspace != "" {
-			break
-		}
-	}
-	if best.Workspace == "" {
-		return spaceDirectory{}, fmt.Errorf("%s 不在这台电脑的任何工作区里: %w", dir, errNoHoldingSpace)
-	}
-	return best, nil
+	return localws.HostHoldingSpace(ctx, h, dir, directorySpaces, unsupported)
 }
 
 // worktreePrepare is what the dialog starts from: the repository, the branch the workspace is on, and the directory
@@ -143,7 +102,7 @@ func (n *Node) worktreePrepare(ctx context.Context, kind, workspace, cwd string)
 		return proto.WorktreePrepare{}, err
 	}
 	return proto.WorktreePrepare{Root: repo.Root(), RepoName: repo.Name(), Branch: repo.Branch(), Path: n.localWorkspace().CheckoutsDir(h, repo.Name()),
-		ChooseParent: h.Kind() == host.Orca, AutomaticName: true}, nil
+		ChooseParent: h.Kind() == host.Orca, AutomaticName: true, WorkspaceReceipts: h.Kind() != host.Orca}, nil
 }
 
 func (n *Node) worktreePrepareBranch(ctx context.Context, in worktreePrepareParams) (proto.WorktreePrepare, error) {
@@ -153,24 +112,28 @@ func (n *Node) worktreePrepareBranch(ctx context.Context, in worktreePreparePara
 	}
 	return n.localWorkspace().PrepareBranch(ctx, prep, in.Branch, in.AllowUntracked)
 }
-func (n *Node) worktreeCreate(ctx context.Context, kind, workspace, cwd, branch, path, parentWorkspace string, openWorkspace *bool) (proto.WorktreeCreateResult, error) {
+
+func (n *Node) worktreeCreateFixed(ctx context.Context, in worktreeCreateParams) (proto.WorktreeCreateResult, error) {
 	var res proto.WorktreeCreateResult
-	branch = strings.TrimSpace(branch)
-	if rt, runtime, err := n.worktreeRuntime(ctx, kind); runtime { // an engine runtime makes them (runtimeworkspaces.go)
+	in.Branch = strings.TrimSpace(in.Branch)
+	if rt, runtime, err := n.worktreeRuntime(ctx, in.Kind); runtime {
 		if err != nil {
 			return res, err
 		}
-		if openWorkspace != nil && !*openWorkspace {
+		if in.OpenWorkspace != nil && !*in.OpenWorkspace {
 			return res, errors.New("open_workspace=false is supported only on classic herdr or Orca")
 		}
-		return n.runtimeWorktreeCreate(ctx, rt, workspace, cwd, branch, path, parentWorkspace)
+		return n.localWorkspace().CreateWorktreeOnce(ctx, in, false, func() (proto.WorktreeCreateResult, error) {
+			return n.runtimeWorktreeCreate(ctx, rt, in.WorkspaceID.String(), in.Cwd, in.Branch, in.Path, in.ParentWorkspaceID.String())
+		})
 	}
-	h, workspace, repo, err := n.repoOfWorkspace(ctx, kind, workspace, cwd)
+	h, workspace, repo, err := n.repoOfWorkspace(ctx, in.Kind, in.WorkspaceID.String(), in.Cwd)
 	if err != nil {
 		return res, err
 	}
-	return n.localWorkspace().WorktreeCreate(ctx, h, workspace, repo, branch, path, parentWorkspace, openWorkspace)
+	return n.localWorkspace().CreateFixedWorktree(ctx, h, workspace, repo, in)
 }
+
 func (n *Node) worktreeCreateAutomatic(ctx context.Context, kind, workspace, cwd, parent string) (proto.WorktreeCreateResult, error) {
 	var res proto.WorktreeCreateResult
 	if rt, runtime, err := n.worktreeRuntime(ctx, kind); runtime { // the runtime names them (runtimeworkspaces.go)

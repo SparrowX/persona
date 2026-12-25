@@ -8,6 +8,7 @@
 import { useEffect, useState } from "react";
 import { t } from "../../i18n";
 import { AGENT_TEXT } from "../../lib/agent-settings";
+import { agentDefaultView } from "../../lib/agent-default-view";
 import { agentOpenMode } from "../../lib/agent-open";
 import { ApiError, errorText } from "../../lib/api";
 import { setAgentDetails, useAgentDetails } from "../../lib/context-usage";
@@ -20,6 +21,7 @@ import { parsePreference, PREFERENCE_KEY as TERMINAL_MODE_KEY } from "../../lib/
 import { setWorkspaceBoardEnabled, useWorkspaceBoardSetting } from "../../lib/workspace-board-setting";
 import { Spinner, toast } from "../../ui/atoms";
 import { Tabs } from "../../ui/Tabs";
+import { AgentDefaultViewRow } from "../settings/AgentDefaultViewSetting";
 import { AgentOpenRow } from "../settings/AgentOpenSetting";
 import { AgentsDisplayRow } from "../settings/AgentsDisplayRow";
 import { AgentDetailsPreview } from "../settings/AgentSettingPreviews";
@@ -75,6 +77,7 @@ function AgentPreferencesCard() {
   // the group open, while an in-session change cannot make the reveal signal rise again after
   // the user manually folds the group.
   const [opensAsPage] = useState(() => agentOpenMode() === "page");
+  const [defaultViewNonDefault] = useState(() => agentDefaultView() !== "chat");
   const [terminalModeNonDefault] = useState(
     () => parsePreference(typeof window === "undefined" ? null : window.localStorage.getItem(TERMINAL_MODE_KEY)) !== "full",
   );
@@ -83,6 +86,7 @@ function AgentPreferencesCard() {
   // default (or a failure) stays visible: the same Rule 7 visibility the other expert folds use.
   const hasNonDefaultPreference =
     opensAsPage ||
+    defaultViewNonDefault ||
     terminalModeNonDefault ||
     (!workBrowserReady && sidebarTerminals) ||
     (homeShells && shellEntry === false) ||
@@ -99,6 +103,7 @@ function AgentPreferencesCard() {
       reveal={hasNonDefaultPreference}
     >
       <AgentOpenRow />
+      <AgentDefaultViewRow />
       <TerminalModeRow />
       <CompactRowHints.Provider value={false}>
         {!workBrowserReady && (

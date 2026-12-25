@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -553,4 +554,30 @@ func BenchmarkDeletionRowsDurable(b *testing.B) {
 	}
 	b.StopTimer()
 	b.ReportMetric(float64(st.settingReads.Load())/float64(ops), "db-reads/op")
+}
+func TestKeyedResumeBlocksConversationDeletionWhileInFlight(t *testing.T) {
+	shorten(t, &conversationDeleteDrain, 500*time.Millisecond, 2*time.Second)
+	s := newTestService(t, healthHub())
+	const id = "work-0000-0000"
+	leave, err := s.admitConversationWrite(context.Background(), map[string]any{"resume_session_id": id}, nil)
+	if err != nil || !conversationWrite(devicewire.MethodResumeSessionOnce) || !s.conversationGuard.busy(id) {
+		t.Fatalf("keyed resume admission: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.deleteConversation(context.Background(), "server", id) }()
+	waitFor(t, "deletion waiting on the keyed resume", func() bool {
+		s.conversationGuard.mu.Lock()
+		defer s.conversationGuard.mu.Unlock()
+		return s.conversationGuard.changed != nil
+	})
+	time.Sleep(10 * time.Millisecond) // sleep-ok: hold the deletion in its drain before the resume leaves
+	leave()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("deletion after keyed resume drained: %v", err)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("deletion was not woken by the keyed resume leaving")
+	}
 }

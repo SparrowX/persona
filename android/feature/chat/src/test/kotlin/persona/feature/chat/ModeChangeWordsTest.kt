@@ -70,12 +70,12 @@ class ModeChangeWordsTest {
 
     @Config(qualifiers = "en")
     @Test fun englishWordsAndEveryKnownReason() = check(Expected(
-        changed = "Phone changed the permission mode from “Default permissions” to “Auto accept edits”",
+        changed = "Phone changed the permission mode from “Ask per request” to “Auto accept edits”",
         changedTo = "Phone changed the permission mode to “Auto accept edits”",
         queued = "Phone picked “Full access”: the session restarts in it once this turn ends",
         resumeSaved = "Phone saved “Full access” for next start",
-        hub = "The Persona server changed the permission mode from “Default permissions” to “Auto accept edits”",
-        unknownDevice = "A device changed the permission mode from “Default permissions” to “Auto accept edits”",
+        hub = "The Persona server changed the permission mode from “Ask per request” to “Auto accept edits”",
+        unknownDevice = "A device changed the permission mode from “Ask per request” to “Auto accept edits”",
         restarted = "Restarted in “Full access”",
         already = "Already in “Full access”, no restart needed",
         failed = "Couldn't restart in “Full access”",
@@ -95,12 +95,12 @@ class ModeChangeWordsTest {
 
     @Config(qualifiers = "zh")
     @Test fun chineseWordsAndEveryKnownReason() = check(Expected(
-        changed = "Phone 将权限模式从「默认权限」更改为「允许编辑」",
+        changed = "Phone 将权限模式从「逐项确认」更改为「允许编辑」",
         changedTo = "Phone 将权限模式更改为「允许编辑」",
         queued = "Phone 选择了「完全访问」，本轮结束后将重启会话并切换至该模式",
         resumeSaved = "Phone 已将权限模式保存为「完全访问」，下次启动时生效",
-        hub = "Persona 服务器 将权限模式从「默认权限」更改为「允许编辑」",
-        unknownDevice = "某台设备 将权限模式从「默认权限」更改为「允许编辑」",
+        hub = "Persona 服务器 将权限模式从「逐项确认」更改为「允许编辑」",
+        unknownDevice = "某台设备 将权限模式从「逐项确认」更改为「允许编辑」",
         restarted = "已重启并切换至「完全访问」",
         already = "当前已是「完全访问」，无需重启",
         failed = "无法重启并切换至「完全访问」",
@@ -120,12 +120,12 @@ class ModeChangeWordsTest {
 
     @Config(qualifiers = "ja")
     @Test fun japaneseWordsAndEveryKnownReason() = check(Expected(
-        changed = "Phoneが権限モードを「デフォルト権限」から「編集を自動承認」に変更しました",
+        changed = "Phoneが権限モードを「リクエストごとに確認」から「編集を自動承認」に変更しました",
         changedTo = "Phoneが権限モードを「編集を自動承認」に変更しました",
         queued = "Phoneが「フルアクセス」を選びました。このターンが終わるとセッションを再起動して切り替えます",
         resumeSaved = "Phoneが「フルアクセス」を保存しました（次回起動時に反映）",
-        hub = "Persona サーバーが権限モードを「デフォルト権限」から「編集を自動承認」に変更しました",
-        unknownDevice = "デバイスが権限モードを「デフォルト権限」から「編集を自動承認」に変更しました",
+        hub = "Persona サーバーが権限モードを「リクエストごとに確認」から「編集を自動承認」に変更しました",
+        unknownDevice = "デバイスが権限モードを「リクエストごとに確認」から「編集を自動承認」に変更しました",
         restarted = "「フルアクセス」で再起動しました",
         already = "すでに「フルアクセス」です。再起動は不要です",
         failed = "「フルアクセス」で再起動できませんでした",

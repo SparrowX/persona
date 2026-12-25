@@ -8,6 +8,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/missingreply"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -263,6 +264,8 @@ func (s *Service) turnResumeHost() turnresume.Host {
 		turnresume.WithDefaultLauncher(s.assistantDefaultLauncher),
 		turnresume.WithLauncherAgent(func(ctx context.Context, m, l string) string { return s.models().LauncherAgent(ctx, m, l) }),
 		turnresume.WithConversationDisabled(s.healthWriteDisabled),
+		turnresume.WithFinishRestart(missingreply.RestartNotice(s, s.broadcastFeedItem)),
+		turnresume.WithReplyAttempted(missingreply.ReplyAttempted(s)),
 	)
 }
 
@@ -273,4 +276,8 @@ func (s *Service) mainRouteForResume(ctx context.Context) (string, string) {
 
 func (s *Service) turnResumeComponent() *turnresume.Component {
 	return turnresume.New(s.turnResumeHost())
+}
+
+func missingReplyOf(s *Service) *missingreply.Component {
+	return missingreply.NewWired(s, s, missingreply.WithManagerStart(s.born), missingreply.WithProcessLive(turnresume.ProcessRunning(s.turnResumeHost())), missingreply.WithNoticePublisher(s.broadcastFeedItem), missingreply.WithAfterSettle(s.afterSettle), missingreply.WithAppendFeedOnce(s.appendFeedOnce), missingreply.WithHeldBy(s.heldBy), missingreply.WithHistorySource(s.historySource), missingreply.WithQueuedFor(s.queuedFor), missingreply.WithSendParams(s.sendParams), missingreply.WithClaimReply(s.humanSent.claimReply))
 }

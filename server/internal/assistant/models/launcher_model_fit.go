@@ -51,7 +51,7 @@ func (c *Component) familyModelOn(ctx context.Context, machine, launcher, model,
 			return fit
 		}
 	}
-	l, managed := c.ManagedNamed(ctx, launcher)
+	l, managed := c.ManagedOn(ctx, machine, launcher)
 	if managed && l.Model != "" {
 		if of(l.Model) {
 			fit.id = l.Model

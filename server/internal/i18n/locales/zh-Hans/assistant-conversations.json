@@ -68,5 +68,7 @@
   "relay_wait_default": "正在等待目标对话接收排队消息",
   "a2a_wait_behind_task": "前面仍有更早的 A2A 任务正在目标会话中执行。",
   "a2a_wait_busy": "目标会话仍在忙碌，尚未进入空闲状态。",
-  "a2a_queue_timeout_alert": "排队超时提醒：发往 {target} 的 A2A 任务 {task} 已排队等待 {waited} 仍未送达。当前原因：{reason} 你可以继续等待、用 a2a_read 查看对方进展、用 a2a_cancel 取消，或若已开启紧急通道，改发带 priority=\"urgent\"/\"p0\" 的消息（仅此提醒一次）。"
+  "a2a_queue_timeout_alert": "排队超时提醒：发往 {target} 的 A2A 任务 {task} 已排队等待 {waited} 仍未送达。当前原因：{reason} 你可以继续等待、用 a2a_read 查看对方进展、用 a2a_cancel 取消，或若已开启紧急通道，改发带 priority=\"urgent\"/\"p0\" 的消息（仅此提醒一次）。",
+  "safety_refusal_hold_title": "已暂停自动推送",
+  "safety_refusal_hold_body": "「{name}」触发安全拒答后已暂停自动推送，避免反复拒答。可回退对话、发送新消息，或准备好后点击「继续接收」。"
 }

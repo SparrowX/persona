@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/usageledger"
 	"github.com/nwverse/persona/server/internal/tokenuse"
 	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
@@ -20,13 +21,13 @@ func claudeReply(ts time.Time, id, model string, in, write1h, read, out int) str
 
 // scanFile scans path the way a sweep does, with the stat usageFiles takes of it and its agent's adapter
 // (testUsagePath).
-func scanFile(t *testing.T, m *usageMeter, path string, cutoff time.Time) {
+func scanFile(t *testing.T, m *usageledger.Meter, path string, cutoff time.Time) {
 	t.Helper()
 	m.Scan(testUsagePath(t, path), cutoff)
 }
 
 // testUsagePath is path as usageFiles lists it: a rollout is Codex's, anything else a Claude Code transcript.
-func testUsagePath(t *testing.T, path string) usagePath {
+func testUsagePath(t *testing.T, path string) usageledger.Path {
 	t.Helper()
 	st, err := os.Stat(path)
 	mustErr(t, err)
@@ -34,7 +35,7 @@ func testUsagePath(t *testing.T, path string) usagePath {
 	if strings.HasPrefix(filepath.Base(path), "rollout-") {
 		source = usagemeterlocal.Codex{}
 	}
-	return usagePath{Path: path, Stat: st, Source: source}
+	return usageledger.Path{Path: path, Stat: st, Source: source}
 }
 
 // A workflow run's agents write <session>/subagents/workflows/<run>/agent-*.jsonl (#9255): the sweep lists them in
@@ -56,10 +57,10 @@ func TestUsageMeterCountsWorkflowAgents(t *testing.T) {
 		mkdir(t, filepath.Dir(p))
 		mustErr(t, os.WriteFile(p, []byte(body), 0o600))
 	}
-	m := newUsageMeter()
+	m := usageledger.NewLiveMeter()
 	sessions := map[string]bool{}
 	m.LauncherOf = func(s string) string { sessions[s] = true; return "claude" }
-	cutoff := now.Add(-usageWindow)
+	cutoff := now.Add(-usageledger.Window)
 	listed := 0
 	for _, f := range n.usageFiles(cutoff) {
 		listed++
@@ -69,10 +70,10 @@ func TestUsageMeterCountsWorkflowAgents(t *testing.T) {
 		t.Fatalf("listed %d transcripts, want the session's and its two workflow agents' (not the run's journal)", listed)
 	}
 	minute := now.Unix() / 60 * 60
-	if b := m.Buckets[usageKey{Minute: minute, Model: "claude-opus-5-5", Launcher: "claude", Agent: tokenuse.Claude, Dir: ""}]; b == nil || b.Requests != 2 || b.Output != 120 || b.CacheRead != 3000 {
+	if b := m.Buckets[usageledger.Key{Minute: minute, Model: "claude-opus-5-5", Launcher: "claude", Agent: tokenuse.Claude, Dir: ""}]; b == nil || b.Requests != 2 || b.Output != 120 || b.CacheRead != 3000 {
 		t.Fatalf("opus = %+v, want m1 once and w1", b)
 	}
-	if b := m.Buckets[usageKey{Minute: minute, Model: "claude-sonnet-5-5", Launcher: "claude", Agent: tokenuse.Claude, Dir: ""}]; b == nil || b.Requests != 1 || b.Output != 90 {
+	if b := m.Buckets[usageledger.Key{Minute: minute, Model: "claude-sonnet-5-5", Launcher: "claude", Agent: tokenuse.Claude, Dir: ""}]; b == nil || b.Requests != 1 || b.Output != 90 {
 		t.Fatalf("sonnet = %+v, want w2", b)
 	}
 	if len(sessions) != 1 || !sessions["s1"] {

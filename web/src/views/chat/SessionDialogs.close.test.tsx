@@ -56,6 +56,42 @@ it("closes a runtime with the close capability through the existing confirmation
   expect(completed).toHaveBeenCalledOnce();
 });
 
+it("explains process-only close and posts plain close for a blocked external claude_cli session (#40517)", async () => {
+  const external: Session = {
+    machine_id: "m", session_id: "ext-cli-1", title: "Frozen Mac", cwd: "", status: "blocked", state: "needs_you",
+    agent: "claude", source_kind: "claude_cli", pending_interactions: 0,
+    capabilities: { read: true, send: false, terminal: false, approve: false, close: true },
+  };
+  act(() => upsertSession(external));
+  await act(async () => root.render(<CloseAgentDialog session={external} machineName="Example computer" open onClose={closed} onClosed={completed} />));
+  const text = document.querySelector("[role=dialog]")?.textContent ?? "";
+  expect(text).toContain("external terminal");
+  expect(text).toContain("leaves the terminal shell open");
+  expect(text).toContain(t("close-agent.busy_waiting"));
+  const closeBtn = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find((element) => element.textContent === t("close-agent.close_anyway"));
+  expect(closeBtn).toBeDefined();
+  await act(async () => closeBtn!.click());
+  expect(fetcher).toHaveBeenCalledWith(expect.stringContaining("/sessions/m/ext-cli-1/close"), expect.objectContaining({ method: "POST" }));
+  expect(completed).toHaveBeenCalledOnce();
+});
+
+it("explains process-only close even when an external tmux claude_cli session has capabilities.terminal=true (#40639)", async () => {
+  const tmuxExternal: Session = {
+    machine_id: "m", session_id: "ext-tmux-1", title: "Tmux Claude", cwd: "", status: "idle", state: "idle",
+    agent: "claude", source_kind: "claude_cli", pending_interactions: 0,
+    capabilities: { read: true, send: true, terminal: true, approve: false, close: true },
+  };
+  act(() => upsertSession(tmuxExternal));
+  await act(async () => root.render(<CloseAgentDialog session={tmuxExternal} machineName="Example computer" open onClose={closed} onClosed={completed} />));
+  const text = document.querySelector("[role=dialog]")?.textContent ?? "";
+  expect(text).toContain("external terminal");
+  expect(text).toContain("leaves the terminal shell open");
+  expect(text).not.toContain("closes the tab");
+  await confirm();
+  expect(fetcher).toHaveBeenCalledWith(expect.stringContaining("/sessions/m/ext-tmux-1/close"), expect.objectContaining({ method: "POST" }));
+  expect(completed).toHaveBeenCalledOnce();
+});
+
 it("drops the Close button and says why if the runtime went offline meanwhile (#20731)", async () => {
   act(() => upsertSession({ ...session, status: "offline" }));
   const dialog = document.querySelector("[role=dialog]")!;

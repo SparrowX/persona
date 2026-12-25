@@ -95,7 +95,6 @@ func TestCDChainPropagationAllow(t *testing.T) {
 		{"C01-cd-and-sed-rel", "cd ./sub && sed -n '1,10p' deep.txt"},
 		{"C02-cd-and-sed-abs", "cd " + f.sub + " && sed -n '1,10p' deep.txt"},
 		{"C03-cd-and-cat", "cd ./sub && cat deep.txt"},
-		{"C04-cd-semicolon", "cd ./sub; sed -n '1,10p' deep.txt"},
 		{"C05-cd-node-modules", "cd ./node_modules/pkg && sed -n '1,5p' index.js"},
 		{"C06-cd-symlink-dir", "cd ./links/inside-dir && sed -n '1,5p' a.go"},
 		{"C09-cd-pwd", "cd ./sub && pwd"},
@@ -144,7 +143,11 @@ func TestCDChainPropagationDeny(t *testing.T) {
 		{"cd-unknown-flag", "cd -e sub", "deny_cd_chain"},
 		{"cd-variable", "cd $SUBDIR && cat deep.txt", ""},
 		{"cd-command-substitution", "cd $(pwd)/sub && cat deep.txt", ""},
-		// Scope that cannot be tracked: pipes and || get a dedicated cd-chain code.
+		// Scope that cannot be tracked: pipes, ||, and ';' / newline after cd
+		// get a dedicated cd-chain code so a runtime cd failure cannot run a
+		// suffix in the original cwd.
+		{"C04-cd-semicolon", "cd ./sub; sed -n '1,10p' deep.txt", "deny_cd_chain"},
+		{"cd-newline-suffix", "cd ./sub\nsed -n '1,10p' deep.txt", "deny_cd_chain"},
 		{"cd-pipe", "cd sub | cat", "deny_cd_chain"},
 		{"cd-pipe-then-semicolon-leak", "cd sub | cat; cat deep.txt", "deny_cd_chain"},
 		{"cd-or-list", "cd sub || cat deep.txt", "deny_cd_chain"},

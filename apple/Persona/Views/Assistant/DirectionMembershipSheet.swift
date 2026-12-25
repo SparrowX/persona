@@ -234,7 +234,7 @@ struct DirectionMembershipSheet: View {
                     .font(Theme.Font.bodyStrong)
                     .foregroundStyle(Color.primary)
             }
-            Text("Supervises its own tasks and filed sessions. Pinning or unpinning never affects this direction. [Direction Membership]")
+            Text("Supervises its own tasks and filed sessions. Every chat already supports task follow-up, project binding, and standing notes—pin a chat to keep it at the top with deletion protection. [Direction Membership]")
                 .font(Theme.Font.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -342,7 +342,7 @@ struct DirectionMembershipSheet: View {
             optionCard(
                 optionMode: .standalone,
                 title: String(localized: "Standalone chat [Direction Membership]"),
-                detail: String(localized: "Keep this chat on its own, neither a direction nor filed under one. [Direction Membership]"),
+                detail: String(localized: "Every chat already supports tasks, project binding, and standing notes. Pin it to keep it at the top and protected from accidental deletion. [Direction Membership]"),
                 id: "direction-mode-standalone"
             ) { EmptyView() }
 
@@ -441,12 +441,12 @@ struct DirectionMembershipSheet: View {
             optionCard(
                 optionMode: .direction,
                 title: String(localized: "Standalone direction [Direction Membership]"),
-                detail: String(localized: "Promote this chat to supervise its own tasks and filed sessions. [Direction Membership]"),
+                detail: String(localized: "Use a legacy direction when you also want to file other chats or Agents under this chat. [Direction Membership]"),
                 id: "direction-mode-direction"
             ) {
                 if mode == .direction {
                     Divider()
-                    Text("As a direction, this chat tracks its own tasks and defaults to pinned. You can unpin it anytime without ending the direction. [Direction Membership]")
+                    Text("Every chat already supports task follow-up, project binding, and standing notes. Pinning keeps a chat at the top with deletion protection; as a direction, this chat defaults to pinned and can be unpinned anytime without ending it. [Direction Membership]")
                         .font(Theme.Font.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

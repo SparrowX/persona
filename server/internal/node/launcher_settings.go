@@ -579,7 +579,7 @@ func (n *Node) claudeSettings(ctx context.Context, launcher, ours, cwd string, c
 }
 
 func (n *Node) mergeClaudeStartSettings(ctx context.Context, launcher, ours, cwd, worktreeCwd string, configDir ...string) string {
-	if m, ok := n.managedLauncher(launcher); ok {
+	if m, ok := n.managedLauncher(launcher); ok && !m.Local {
 		// A managed launcher has no settings file of its own, but its gateway and key must beat the user's global
 		// settings env (another gateway): put them in ours.
 		if path, err := n.mergeManagedStartSettings(launcher, m, ours, worktreeCwd, configDir...); err != nil {
@@ -591,7 +591,8 @@ func (n *Node) mergeClaudeStartSettings(ctx context.Context, launcher, ours, cwd
 	}
 	own := n.launcherOwnSettings(ctx, launcher)
 	if own == "" {
-		if worktreeCwd != "" && (launcher == "" || launcher == "claude") {
+		// A local launcher's settings are its program's: Persona's hooks and these exclusions only, as for plain claude.
+		if worktreeCwd != "" && (launcher == "" || launcher == "claude" || n.localLauncher(launcher)) {
 			if path, err := n.plainPluginWorktreeSettings(ours, worktreeCwd); err == nil {
 				return path
 			} else {
@@ -636,7 +637,10 @@ func (n *Node) launcherOwnSettings(ctx context.Context, launcher string) string 
 	if launcher == "" || launcher == "claude" {
 		return ""
 	}
-	if _, ok := n.managedLauncher(launcher); ok {
+	if l, ok := n.managedLauncher(launcher); ok {
+		if l.Local {
+			return settingsArg(l.Args) // registered: ours would replace it unless merged (its script's is not seen)
+		}
 		return "" // personad launch sets its environment and execs claude: no settings of its own
 	}
 	launcherCache.Lock()

@@ -421,7 +421,12 @@ interface AssistantManagement {
     /** Directions / leader conversations and their owner notes (GET /api/v1/assistant/leaders). */
     suspend fun leaders(): List<DirectionLeader> = throw UnsupportedOperationException("Leaders unavailable")
     /**
-     * Writes owner notes for direction [id] (PUT /api/v1/assistant/directions/{id}/notes).
+     * Reads one conversation or direction's standing notes (`GET /api/v1/assistant/directions/{id}`, #40579).
+     * Returns null when the hub returns 404/405 (older hub or uninitialized conversation).
+     */
+    suspend fun directionNotes(id: String): DirectionLeader? = null
+    /**
+     * Writes owner notes for direction or conversation [id] (PUT /api/v1/assistant/directions/{id}/notes).
      * Throws [DirectionNotesConflictException] on 409 `notes_changed` with the hub's current notes & timestamp.
      */
     suspend fun updateDirectionNotes(id: String, notes: String, notesAt: String?): DirectionNotesResult =

@@ -155,13 +155,17 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	default:
 		st.View = "today"
 	}
-	items, err := a.client.tasks(ctx, "", map[bool]string{true: st.Query}[st.View == "search"], st.Pages+1)
+	pages := maxTaskPages
+	if st.View == "all" {
+		pages = st.Pages + 1
+	}
+	items, incomplete, err := a.client.tasks(ctx, "", pages)
 	a.record(err)
 	if err != nil {
 		return nil, err
 	}
 	filtered := filterTasks(items, st.View, st.Query, now)
-	dedup := make([]task, 0, min(len(filtered), 50))
+	dedup := make([]task, 0, len(filtered))
 	seen := map[string]bool{}
 	for _, item := range filtered {
 		if seen[item.ID] {
@@ -169,10 +173,14 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		}
 		seen[item.ID] = true
 		dedup = append(dedup, item)
-		if len(dedup) == 50 {
-			break
-		}
 	}
+	// Filtered views page through matches, independently of the API cursor.
+	showMore := len(items) >= 50*(st.Pages+1) && st.Pages < 5
+	if st.View != "all" {
+		dedup = dedup[min(st.Pages*50, len(dedup)):]
+		showMore = len(dedup) > 50
+	}
+	dedup = dedup[:min(len(dedup), 50)]
 	data, err := a.contextRead(ctx)
 	if err != nil {
 		return nil, err
@@ -186,13 +194,16 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	section := wire.Section{Title: fmt.Sprintf(t.tasks, len(dedup)), Items: []wire.Component{{
 		Type: wire.ComponentButton, Title: t.create, Action: &wire.Action{ID: "create", Push: &wire.Push{State: ext.EncodeState(pageState{Mode: "create", CreateID: randomID()}), Title: t.create}},
 	}}}
+	if st.View != "all" && incomplete {
+		section.Items = append(section.Items, wire.Component{Type: wire.ComponentText, Text: t.incomplete})
+	}
 	for _, item := range dedup {
 		section.Items = append(section.Items, taskRow(item, data, now.Location()))
 	}
-	if len(dedup) == 0 {
+	if len(dedup) == 0 && (st.View == "all" || !incomplete) {
 		section.Items = append(section.Items, wire.Component{Type: wire.ComponentEmpty, Title: t.noTasks})
 	}
-	if len(items) >= 50*(st.Pages+1) && st.Pages < 5 {
+	if showMore {
 		section.More = &wire.More{Title: textsFor(r.Locale).more, Action: wire.Action{ID: "more"}}
 	}
 	v.Sections = []wire.Section{section}

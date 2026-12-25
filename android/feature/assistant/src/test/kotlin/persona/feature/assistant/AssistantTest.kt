@@ -316,6 +316,38 @@ class AssistantTest {
         assertTrue("only the main chat: no Recent", recentConversations(AssistantSnapshot(main.key, listOf(main))).isEmpty())
     }
 
+    /**
+     * #40584 (docs/protocol/protocol.md "Origin of assistant chats"; web and iOS #40503): a side chat is in no
+     * conversation list. Any other origin this app does not know keeps its row, marked Other.
+     */
+    @Test fun sideChatsAreInNoConversationList() {
+        fun chat(id: String, minutes: Long, origin: String? = null) = Session(machineId = "demo", sessionId = id,
+            updatedAt = Instant.parse("2026-11-11T12:00:00Z").minusSeconds(minutes * 60).toString(), origin = origin)
+        val main = chat("main", 0)
+        val side = chat("side", 1, "aside").copy(title = "Side question", lastText = "a quick look")
+        val chats = listOf(main, side, chat("mine", 2, "user"), chat("future", 3, "something_new"))
+        val pinned = listOf(persona.core.contracts.api.ConversationPin("side", "demo"), persona.core.contracts.api.ConversationPin("mine", "demo"))
+        for (orthogonal in listOf(false, true)) {
+            val snapshot = AssistantSnapshot(main.key, chats, conversationPinsSupported = true, conversationPinsOrthogonal = orthogonal)
+            val groups = orthogonalConversationGroups(snapshot, "", words)
+            assertEquals("Recent, orthogonal pins $orthogonal", listOf("mine", "future"), groups.recent.map { it.sessionId })
+            assertEquals("All chats, orthogonal pins $orthogonal", listOf("mine", "future"), groups.others.map { it.sessionId })
+            assertEquals(main, groups.main)
+            val found = orthogonalConversationGroups(snapshot, "quick look", words)
+            assertTrue("search, orthogonal pins $orthogonal", (found.others + found.pinned + found.recent).isEmpty())
+            val withPins = orthogonalConversationGroups(snapshot.copy(conversationPins = pinned), "", words)
+            assertEquals("Pinned, orthogonal pins $orthogonal", listOf("mine"), withPins.pinned.map { it.sessionId })
+            assertEquals(listOf("future"), withPins.recent.map { it.sessionId })
+        }
+        val snapshot = AssistantSnapshot(main.key, chats)
+        assertEquals(listOf("mine", "future"), recentConversations(snapshot).map { it.sessionId })
+        assertEquals(listOf("mine"), pinnedConversations(snapshot.copy(conversationPins = pinned)).map { it.sessionId })
+        // The snapshot keeps the row (an open side chat still resolves); only the lists leave it out.
+        assertEquals(listOf("main", "mine", "future"), snapshot.withoutSideChats().conversations.map { it.sessionId })
+        val none = AssistantSnapshot(main.key, chats - side)
+        assertSame("no side chat: nothing is copied", none, none.withoutSideChats())
+    }
+
     @Test fun savedOrderListsLoadedChatsFirstAndKeepsNewChatsInActivityOrder() {
         fun chat(id: String, minutes: Long) = Session(machineId = "demo", sessionId = id,
             updatedAt = Instant.parse("2026-11-11T12:00:00Z").minusSeconds(minutes * 60).toString())

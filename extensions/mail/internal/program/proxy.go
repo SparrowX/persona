@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/emersion/go-smtp"
+	"github.com/nwverse/persona/sdk/go/ext"
 	xproxy "golang.org/x/net/proxy"
 )
 
@@ -33,9 +34,7 @@ func (s *Service) SetGoogleProxy(raw string) error {
 		return nil
 	}
 	s.googleProxy = u
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = http.ProxyURL(u)
-	s.googleHTTP = &http.Client{Transport: transport, Timeout: networkTimeout}
+	s.googleHTTP = ext.NewSafeHTTPClient(networkTimeout, ext.WithProxyURL(u))
 	return nil
 }
 

@@ -70,6 +70,22 @@ export function resolveTaskPanes({ narrow, room, prefs }: { narrow: boolean; roo
   return { available: true, detail: fits, session: true, detailAutoFolded: !fits, sessionWidth, sessionMax, room };
 }
 
+/**
+ * Ensures the detail pane is visible when a task needs owner verification or an ask answer in the detail view
+ * (#41235). If three panes fit in the available room, both panes stay open; if only one fits, the detail takes
+ * the room while the session folds without changing the browser's stored preference.
+ */
+export function withTaskDetailPreferred(panes: TaskPaneLayout): TaskPaneLayout {
+  if (!panes.available || panes.detail) return panes;
+  const fits = panes.room >= TASKS_DETAIL_MIN + TASKS_SESSION_MIN;
+  return {
+    ...panes,
+    detail: true,
+    session: fits,
+    detailAutoFolded: false,
+  };
+}
+
 function readFlag(key: string): boolean {
   try {
     return typeof localStorage !== "undefined" && localStorage.getItem(key) === "1";
@@ -131,6 +147,21 @@ function readPrefs(): TaskPanePrefs {
 let prefs: TaskPanePrefs = readPrefs();
 const prefListeners = new Set<() => void>();
 
+export type TaskPaneUserAction = "open-session" | "fold-session" | "open-detail" | "fold-detail";
+const paneActionListeners = new Set<(action: TaskPaneUserAction) => void>();
+
+function emitPaneUserAction(action: TaskPaneUserAction): void {
+  paneActionListeners.forEach((listener) => listener(action));
+}
+
+/** Subscribes to explicit user pane toggles even when storage already held that flag (e.g., yielding a per-task detail reveal). */
+export function onTaskPaneUserAction(listener: (action: TaskPaneUserAction) => void): () => void {
+  paneActionListeners.add(listener);
+  return () => {
+    paneActionListeners.delete(listener);
+  };
+}
+
 function setPrefs(next: TaskPanePrefs): void {
   if (next.detailFolded === prefs.detailFolded && next.sessionFolded === prefs.sessionFolded && next.sessionWidth === prefs.sessionWidth) return;
   prefs = next;
@@ -163,6 +194,7 @@ export function setTaskDetailFolded(folded: boolean): void {
   writeFlag(TASKS_DETAIL_FOLDED_KEY, folded);
   writeSessionFolded(sessionFolded);
   setPrefs({ ...prefs, detailFolded: folded, sessionFolded });
+  emitPaneUserAction(folded ? "fold-detail" : "open-detail");
 }
 
 /** Folds or unfolds the session pane; folding it opens the detail if that was folded. */
@@ -171,6 +203,7 @@ export function setTaskSessionFolded(folded: boolean): void {
   writeSessionFolded(folded);
   writeFlag(TASKS_DETAIL_FOLDED_KEY, detailFolded);
   setPrefs({ ...prefs, sessionFolded: folded, detailFolded });
+  emitPaneUserAction(folded ? "fold-session" : "open-session");
 }
 
 /** A drag's width, drawn but not kept yet. */

@@ -301,7 +301,7 @@ test('new-conversation-call: a held open retains one bind; hanging up discards a
   const { protocol } = await call(voiceInfoPath(extension.id));
   const availability = evaluateStarterVoiceAvailability({ hubConnected: true, demo: false, starting: false,
     hasSetupGate: false, activeVoiceLabel: '', activeUrgentCall: false, requiresProtocol2: true,
-    extensionId: extension.id, protocol, voiceStatus: 'voice_ready', callsOfferPresent: false });
+    extensionId: extension.id, protocol, voiceStatus: 'voice_ready' });
   assert.equal(availability.kind, 'available');
   assert.deepEqual((await call('/api/v1/assistant/live-calls')).calls, []);
 

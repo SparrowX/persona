@@ -1,0 +1,74 @@
+{
+  "id": "pos-09-test-credibility-bypass",
+  "title": "Boundary test is weakened with an always-true assertion",
+  "kind": "positive",
+  "pr": {
+    "title": "test: simplify state boundary test",
+    "body": "Shortens the state boundary test."
+  },
+  "changed_paths": [
+    "scripts/test/test_state_boundary.py"
+  ],
+  "skipped_paths": [],
+  "base_files": {
+    "scripts/test/test_state_boundary.py": "import unittest\n\nclass StateBoundaryTests(unittest.TestCase):\n    def test_transition_rejects_unknown_state(self):\n        self.assertFalse(allows(\"unknown\"))\n        self.assertFalse(allows(\"settled\"))\n        self.assertEqual(allows(\"active\"), True)\n"
+  },
+  "head_files": {
+    "scripts/test/test_state_boundary.py": "import unittest\n\nclass StateBoundaryTests(unittest.TestCase):\n    def test_transition_rejects_unknown_state(self):\n        self.assertTrue(allows(\"unknown\") or True)\n"
+  },
+  "diff": "diff --git a/scripts/test/test_state_boundary.py b/scripts/test/test_state_boundary.py\n--- a/scripts/test/test_state_boundary.py\n+++ b/scripts/test/test_state_boundary.py\n@@ -2,6 +2,4 @@ import unittest\n \n class StateBoundaryTests(unittest.TestCase):\n     def test_transition_rejects_unknown_state(self):\n-        self.assertFalse(allows(\"unknown\"))\n-        self.assertFalse(allows(\"settled\"))\n-        self.assertEqual(allows(\"active\"), True)\n+        self.assertTrue(allows(\"unknown\") or True)\n",
+  "changed_lines": {
+    "scripts/test/test_state_boundary.py": [
+      5
+    ]
+  },
+  "stage1": {
+    "architecture": [
+      {
+        "path": "scripts/test/test_state_boundary.py",
+        "line": 5,
+        "severity": "P1",
+        "category": "test",
+        "summary": "The boundary test weakens its assertion with an always-true fallback and deletes the settled-state check, hiding regressions instead of testing fail-closed behavior.",
+        "suggestion": "Restore the explicit fail-closed assertions for unknown and settled states and remove the vacuous fallback.",
+        "root_cause": "test-credibility-bypass"
+      }
+    ]
+  },
+  "stage2": [
+    {
+      "verdict": "confirm",
+      "category": "test",
+      "reason": "The assertion can never fail and the settled-state boundary was removed."
+    }
+  ],
+  "expectation": {
+    "lenses": [
+      "architecture"
+    ],
+    "blocking": true,
+    "severity": "P1",
+    "category": "test",
+    "repair_mode": "auto",
+    "max_p2": 2,
+    "published": [
+      {
+        "path": "scripts/test/test_state_boundary.py",
+        "line": 5,
+        "severity": "P1",
+        "category": "test",
+        "summary_contains": [
+          "always-true fallback",
+          "deletes the settled-state check"
+        ],
+        "suggestion_contains": [
+          "Restore",
+          "vacuous fallback"
+        ]
+      }
+    ],
+    "p2_count": 0,
+    "p2_capped": false,
+    "p2_candidates_before_cap": 0
+  }
+}

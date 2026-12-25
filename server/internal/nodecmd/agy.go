@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/exec"
 
-	"github.com/nwverse/persona/server/internal/node"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/agyinput"
 	"github.com/nwverse/persona/server/internal/osproc"
 )
 
@@ -27,7 +27,7 @@ func runAgy(stop func(), args []string) error {
 		return err
 	}
 	stop()
-	return osproc.Exec(bin, append([]string{bin}, args...), node.AgyTerminalEnv(os.Environ(), hex.EncodeToString(b)))
+	return osproc.Exec(bin, append([]string{bin}, args...), agyinput.AgyTerminalEnv(os.Environ(), hex.EncodeToString(b)))
 }
 
 func sameFile(a, b string) bool {

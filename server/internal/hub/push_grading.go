@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"iter"
 	"net/http"
 	"slices"
 	"strings"
@@ -588,6 +589,20 @@ func (p *Pusher) recordSent(policy pushPolicy, level string, now time.Time) stri
 	return p.addSentLocked(pushSent{At: now.UTC(), Level: level, RelatedKey: strings.TrimSpace(policy.relatedKey), Manager: policy.manager})
 }
 
+// sentKeys are the related keys of the pushes remembered, with their times, oldest first.
+func (p *Pusher) sentKeys() iter.Seq2[string, time.Time] {
+	p.gradingMu.Lock()
+	sent := slices.Clone(p.sent)
+	p.gradingMu.Unlock()
+	return func(yield func(string, time.Time) bool) {
+		for _, e := range sent {
+			if !yield(e.RelatedKey, e.At) {
+				return
+			}
+		}
+	}
+}
+
 // recordPushOutcome records the aggregated asynchronous APNs/relay delivery result for out.PushID in memory and queues
 // the writeback to hub_push_sent through the serialized writer goroutine so it never overtakes the row's initial INSERT.
 func (p *Pusher) recordPushOutcome(out db.PushSentOutcome) {
@@ -1066,15 +1081,16 @@ func (h *Hub) setPushGrading(ctx context.Context, on bool) error {
 }
 
 // pushGradingRoutes mounts the complete grading API for the root's white-box tests. Production registration uses
-// pushGradingLegacyRoutes plus push.RegisterGradingRoutes at the same point in registerAPIRoutes. The two ln-mode
-// patterns stay here because upgrade-retirements.json anchors them to this file.
+// pushGradingLegacyRoutes plus push.RegisterGradingRoutes at the same point in registerAPIRoutes.
 func (h *Hub) pushGradingRoutes(api *http.ServeMux) {
 	h.pushGradingLegacyRoutes(api)
 	push.RegisterGradingRoutes(api, h.pushGradingDeps())
 }
 
-// pushGradingLegacyRoutes serves the retired ln-mode aliases. Their neutral /grading counterparts and the rest of
-// the grading API live in hub/push.
+// pushGradingLegacyRoutes serves the retired ln-mode aliases. Their live registrations stay in this file because
+// upgrade/testdata/retirements.json (hub.push-ln-mode-get/put) pins the provider spans to it; moving the literals
+// would leave the ledger tracking marker-only anchors. The handlers reuse the migrated GET/PUT implementation in
+// hub/push.
 func (h *Hub) pushGradingLegacyRoutes(api *http.ServeMux) {
 	deps := h.pushGradingDeps()
 	api.HandleFunc("GET /api/v1/push/ln-mode", func(w http.ResponseWriter, r *http.Request) {

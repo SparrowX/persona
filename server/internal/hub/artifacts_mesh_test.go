@@ -58,7 +58,7 @@ func startArtifactMeshPair(t *testing.T, centerStore *db.DB, centerArtifacts *Ar
 		cfg.Mesh.Discovery = &off
 		cfg.Mesh.PathSwitchSeconds = 1
 
-		h := &Hub{
+		h := withLive(&Hub{
 			cfg:     cfg,
 			version: "test",
 			logger:  log.New(io.Discard, "", 0),
@@ -67,8 +67,7 @@ func startArtifactMeshPair(t *testing.T, centerStore *db.DB, centerArtifacts *Ar
 			calls:   map[string]chan proto.ToolResult{},
 			push:    newPusher(dir, nil, func(string, ...any) {}),
 			store:   st,
-		}
-		h.live = newLiveActivities(h)
+		})
 		h.push.hubID = h.hubID
 		h.public.id = id
 		setAdmin(h, AdminConfig{Access: accessAny})

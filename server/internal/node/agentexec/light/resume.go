@@ -49,7 +49,7 @@ func BuildResumeParams(id, prompt string, extra ResumeSend) json.RawMessage {
 	if prompt == "" && len(extra.Images) == 0 {
 		return nil
 	}
-	b, _ := json.Marshal(ResumeParams{
+	b, _ := json.Marshal(resumeParams{
 		SessionID:   id,
 		Text:        prompt,
 		Images:      extra.Images,

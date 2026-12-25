@@ -16,7 +16,8 @@ import (
 
 // TurnTransport reaches a member: it hands the prompt over and waits for the member's one answer. It returns when the
 // member answered, failed, or ctx ended; a transport that still gets the answer after ctx ended (a reply that was
-// already on its way) returns it with a nil error, and the engine files it as a late reply.
+// already on its way) returns it with a nil error, and the engine files it as a late reply. The context's cause is
+// collabwire.ErrOwnerTookOver when the owner stopped the run; the transport may then listen a little longer.
 type TurnTransport interface {
 	DispatchTurn(ctx context.Context, req collabwire.TurnDispatchRequest) (collabwire.TurnDispatchOutput, error)
 }
@@ -97,7 +98,7 @@ type Executor struct {
 type inflightTurn struct {
 	permit     collabwire.TurnPermit
 	member     collabwire.GroupMember
-	cancel     context.CancelFunc
+	cancel     context.CancelCauseFunc
 	dispatched bool
 	revoked    bool
 }
@@ -141,15 +142,15 @@ func (x *Executor) onEvent(ev collabwire.CollabEvent) {
 			defer x.wg.Done()
 			x.runTurn(ev.GroupID, ev.RunID, ev.TurnID)
 		}()
-	case collabwire.CollabEventKindOwnerTakeover, collabwire.CollabEventKindRunStopped:
-		if ev.RunID != "" {
-			x.revoke(ev.RunID)
-		}
+	case collabwire.CollabEventKindOwnerTakeover:
+		x.revoke(ev.RunID, collabwire.ErrOwnerTookOver)
+	case collabwire.CollabEventKindRunStopped:
+		x.revoke(ev.RunID, context.Canceled)
 	}
 }
 
-// revoke cancels any turn in flight on runID, and tells any already-dispatched member to stop.
-func (x *Executor) revoke(runID collabwire.GroupRunID) {
+// revoke cancels any turn in flight on runID because of cause, and tells any already-dispatched member to stop.
+func (x *Executor) revoke(runID collabwire.GroupRunID, cause error) {
 	type target struct {
 		turn       *inflightTurn
 		cancelTurn bool
@@ -174,7 +175,7 @@ func (x *Executor) revoke(runID collabwire.GroupRunID) {
 				cancel()
 			}
 		}
-		tg.turn.cancel()
+		tg.turn.cancel(cause)
 	}
 }
 
@@ -219,24 +220,21 @@ func (x *Executor) runTurn(groupID collabwire.GroupID, runID collabwire.GroupRun
 	}
 	prompt := RenderTurnPrompt(g, member, members, pack)
 
-	turnCtx, cancel := context.WithDeadline(ctx, budget.Deadline)
-	defer cancel()
+	turnCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	t := &inflightTurn{permit: permit, member: member, cancel: cancel}
 	if !x.track(t) {
 		return
 	}
 	defer x.untrack(t)
 
-	out, err := x.transport.DispatchTurn(turnCtx, collabwire.TurnDispatchRequest{Permit: permit, Member: member, Context: pack, Prompt: prompt})
+	out, err := x.send(turnCtx, collabwire.TurnDispatchRequest{Permit: permit, Member: member, Context: pack, Prompt: prompt})
 	x.mu.Lock()
 	t.dispatched = false
 	revoked := t.revoked
 	x.mu.Unlock()
 
 	text := strings.TrimSpace(out.Text)
-	if !revoked && errors.Is(turnCtx.Err(), context.DeadlineExceeded) {
-		err = context.DeadlineExceeded
-	}
 	if err != nil {
 		if revoked || x.ctx.Err() != nil {
 			return // the owner stopped it: nothing to file

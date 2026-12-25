@@ -252,6 +252,9 @@ func addCfgMachines(h *Hub, machines ...MachineConfig) {
 }
 
 // newTestHub builds a Hub with no machines, no clients and push disabled, so interaction logic can be exercised offline.
+// withLive gives a hub built in a test the live activities runHub gives a running hub (hub.go).
+func withLive(h *Hub) *Hub { h.live = newLiveActivities(h); return h }
+
 func newTestHub(t *testing.T) *Hub {
 	t.Helper()
 	return newTestHubWithDeployCtx(t, context.Background())
@@ -262,15 +265,14 @@ func newTestHubWithDeployCtx(t *testing.T, deployCtx context.Context) *Hub {
 	cfg := defaultConfig()
 	cfg.Machines = nil
 	cfg.dir = shortTempDir(t)
-	h := &Hub{
+	h := withLive(&Hub{
 		deployCtx: deployCtx, cfg: cfg, version: "test", logger: log.New(io.Discard, "", 0),
 		byID: map[string]*Machine{}, clients: map[*client]struct{}{},
 		calls: map[string]chan proto.ToolResult{},
 		push:  newPusher(cfg.dir, nil, func(string, ...any) {}),
 		// fake nodes start sessions they never list: do not wait the full listedWaitMax on each start
 		listedWait: 50 * time.Millisecond,
-	}
-	h.live = newLiveActivities(h)
+	})
 	playManagerAsks(h) // its own cards wait for h.resolve (fleet_helpers_test.go)
 	h.push.quiesce = &h.quiesce
 	h.push.revoked = h.isDeviceRevoked

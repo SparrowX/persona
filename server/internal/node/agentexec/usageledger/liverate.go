@@ -55,14 +55,14 @@ type LiveRate struct {
 	lastActiveStart int64
 }
 
-// NewLiveRate returns an empty ring using the wall clock.
-func NewLiveRate() *LiveRate {
+// newLiveRate returns an empty ring using the wall clock.
+func newLiveRate() *LiveRate {
 	return &LiveRate{now: time.Now, buckets: map[int64]*liveBucket{}, dirty: map[int64]struct{}{}}
 }
 
 // newLiveRateAt returns a ring with an injected clock (tests).
 func newLiveRateAt(now func() time.Time) *LiveRate {
-	l := NewLiveRate()
+	l := newLiveRate()
 	l.now = now
 	return l
 }
@@ -79,11 +79,11 @@ func (l *LiveRate) bucket(start int64) *liveBucket {
 	return b
 }
 
-// Observe adds one deduplicated stream event. whenNanos is the record's
+// observe adds one deduplicated stream event. whenNanos is the record's
 // Unix-nanosecond time; model is the Meter's normalized name ("unknown" when
 // absent); launcher is "" when unknown; request is true for a counted request
 // (the non-More, non-fork record). out is this event's output-token delta.
-func (l *LiveRate) Observe(whenNanos int64, model, launcher, session string, out int64, request bool) {
+func (l *LiveRate) observe(whenNanos int64, model, launcher, session string, out int64, request bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	nowSec := l.now().Unix()
@@ -149,10 +149,10 @@ func protoBucket(b *liveBucket) proto.LiveRateBucket {
 	return out
 }
 
-// Drain returns the frame to emit now. The first non-empty drain is a full ring
+// drain returns the frame to emit now. The first non-empty drain is a full ring
 // (a reconnect/resync); later drains carry only changed buckets. It returns nil
 // when nothing changed, so an idle node stays silent.
-func (l *LiveRate) Drain(now time.Time) *proto.LiveRateFrame {
+func (l *LiveRate) drain(now time.Time) *proto.LiveRateFrame {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.pruneLocked(now.Unix())
@@ -191,10 +191,10 @@ func (l *LiveRate) Drain(now time.Time) *proto.LiveRateFrame {
 	return &proto.LiveRateFrame{At: now.Unix(), Buckets: buckets}
 }
 
-// LiveWindow normalizes a requested window seconds value into the allowed grid.
+// liveWindow normalizes a requested window seconds value into the allowed grid.
 // A non-positive value becomes the default; an out-of-range or off-grid value is
 // reported as invalid so the HTTP layer can answer 400.
-func LiveWindow(seconds int) (int, bool) {
+func liveWindow(seconds int) (int, bool) {
 	if seconds == 0 {
 		return proto.LiveRateWindowDefaultSeconds, true
 	}
@@ -235,7 +235,7 @@ func buildGrid(nowSec, windowSeconds int64) grid {
 func (l *LiveRate) Snapshot(now time.Time, windowSeconds int) proto.LiveRateReport {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	window, _ := LiveWindow(windowSeconds)
+	window, _ := liveWindow(windowSeconds)
 	nowSec := now.Unix()
 	g := buildGrid(nowSec, int64(window))
 	byStart := make(map[int64]*liveBucket, len(l.buckets))

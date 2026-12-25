@@ -14,13 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-// clientItemsCompat applies cardCompatItems and strips ToolViews for clients that do not advertise
-// proto.FeatureToolViews. The node's slice is shared and never modified.
-// ClientItems applies card compatibility and tool-view capabilities for one reading client.
-func ClientItems(l i18n.Lang, ring, markdownCloseout, toolViews bool, items []proto.Item) []proto.Item {
-	return ToolViewItems(toolViews, CardItems(l, ring, markdownCloseout, items))
-}
-
 // ToolViewItems removes tool views for clients that do not draw them without mutating the source slice.
 func ToolViewItems(allow bool, items []proto.Item) []proto.Item {
 	if allow {

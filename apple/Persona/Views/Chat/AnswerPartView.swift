@@ -151,6 +151,7 @@ private struct AnswerPartShown: View {
         } original: {
             AnswerPartWords(text: text, key: key, message: message)
         }
+        .environment(\.answerFiles, RowMemo.assistant(message) { _ in AssistantRowText(item.text ?? "") }.paths.nameable)
     }
 }
 

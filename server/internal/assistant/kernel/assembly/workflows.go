@@ -56,12 +56,21 @@ func (h workoutsHost) HealthClaimed(ctx context.Context) bool {
 func (h workoutsHost) HealthWorkoutsBlocked(ctx context.Context) bool {
 	return h.workoutsPorts.HealthWorkoutsBlocked != nil && h.workoutsPorts.HealthWorkoutsBlocked(ctx)
 }
-func (h workoutsHost) CommitClaimedWorkout(ctx context.Context, report []byte, taskID string) error {
-	commit, ok := h.workoutsPorts.HealthExtensions.(interface {
-		CommitClaimedWorkout(context.Context, []byte, string) error
+func (h workoutsHost) ClaimedWorkoutReceipt(ctx context.Context, workoutID string) (bool, error) {
+	receipts, ok := h.workoutsPorts.HealthExtensions.(interface {
+		ClaimedWorkoutReceipt(context.Context, string) (bool, error)
 	})
 	if !ok {
-		return errors.New("claimed Health workout receipt is unavailable")
+		return false, errors.New("claimed Health workout receipts are unavailable")
+	}
+	return receipts.ClaimedWorkoutReceipt(ctx, workoutID)
+}
+func (h workoutsHost) CommitClaimedWorkout(ctx context.Context, report []byte, taskID string) (bool, error) {
+	commit, ok := h.workoutsPorts.HealthExtensions.(interface {
+		CommitClaimedWorkout(context.Context, []byte, string) (bool, error)
+	})
+	if !ok {
+		return false, errors.New("claimed Health workout receipt is unavailable")
 	}
 	return commit.CommitClaimedWorkout(ctx, report, taskID)
 }

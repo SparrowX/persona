@@ -181,3 +181,99 @@ func TestQuoteAdmissionCountsRunesBeforeWriting(t *testing.T) {
 		t.Fatalf("comment: %d %s, wakes %d", response.Code, response.Body, gateway.wakes)
 	}
 }
+
+func TestRetriedCommentIsStoredOnce(t *testing.T) {
+	store := openStore(t)
+	id, path := publish(t, store, db.ReviewSnapshot{Title: "Review", Markdown: "Details"})
+	first := reviewerCookie(t, request(store, http.MethodGet, path))
+	second := reviewerCookie(t, request(store, http.MethodGet, path))
+	const clientID = "0123456789abcdef0123456789abcdef"
+	var access Access
+	gateway := new(writeGateway)
+	post := func(cookie *http.Cookie, clientID, body string) *httptest.ResponseRecorder {
+		payload, err := json.Marshal(map[string]string{"client_id": clientID, "section_key": "intro", "body": body, "display_name": "Reviewer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, path+"/comments", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		response := httptest.NewRecorder()
+		access.Serve(response, req, store, gateway)
+		return response
+	}
+	saved := func(response *httptest.ResponseRecorder, status int) string {
+		t.Helper()
+		var payload struct {
+			Comment db.ReviewComment `json:"comment"`
+		}
+		if response.Code != status || json.Unmarshal(response.Body.Bytes(), &payload) != nil || payload.Comment.ID == "" || !payload.Comment.IsMine {
+			t.Fatalf("want %d with a comment, got %d %s", status, response.Code, response.Body)
+		}
+		return payload.Comment.ID
+	}
+	original := saved(post(first, clientID, "note"), http.StatusCreated)
+	if retried := saved(post(first, clientID, "note"), http.StatusOK); retried != original || gateway.wakes != 1 {
+		t.Fatalf("retry stored %s, want %s; wakes %d", retried, original, gateway.wakes)
+	}
+	requireDenial(t, post(first, clientID, "other words"), http.StatusConflict, "client_id_reused")
+	requireDenial(t, post(first, "short", "note"), http.StatusBadRequest, "invalid_request")
+	if same := saved(post(first, "fedcba9876543210", "note"), http.StatusCreated); same == original {
+		t.Fatal("the same words under another client_id are another comment")
+	}
+	if other := saved(post(second, clientID, "note"), http.StatusCreated); other == original {
+		t.Fatal("a client_id belongs to its reviewer")
+	}
+
+	locked := true
+	if _, err := store.UpdateReviewSnapshot(t.Context(), id, db.ReviewSnapshotUpdate{Locked: &locked}); err != nil {
+		t.Fatal(err)
+	}
+	if retried := saved(post(first, clientID, "note"), http.StatusOK); retried != original {
+		t.Fatalf("retry after the lock answered %s, want %s", retried, original)
+	}
+	requireDenial(t, post(first, clientID, "other words"), http.StatusConflict, "client_id_reused")
+	requireDenial(t, post(first, "0000000000000000", "late"), http.StatusLocked, "locked")
+	requireDenial(t, post(first, "", "late"), http.StatusLocked, "locked")
+	comments, err := store.ReviewComments(t.Context(), id, "")
+	if err != nil || len(comments) != 3 {
+		t.Fatalf("stored %d comments (%v), want 3", len(comments), err)
+	}
+}
+
+func TestSimultaneousRetriesStoreOneComment(t *testing.T) {
+	store := openStore(t)
+	id, path := publish(t, store, db.ReviewSnapshot{Title: "Review", Markdown: "Details"})
+	cookie := reviewerCookie(t, request(store, http.MethodGet, path))
+	var access Access
+	gateway := new(writeGateway)
+	codes := make(chan int, 6)
+	for range cap(codes) {
+		go func() {
+			req := httptest.NewRequest(http.MethodPost, path+"/comments", strings.NewReader(`{"client_id":"0123456789abcdef","section_key":"intro","body":"note","display_name":"Reviewer"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.AddCookie(cookie)
+			response := httptest.NewRecorder()
+			access.Serve(response, req, store, silentGateway{gateway})
+			codes <- response.Code
+		}()
+	}
+	created := 0
+	for range cap(codes) {
+		switch code := <-codes; code {
+		case http.StatusCreated:
+			created++
+		case http.StatusOK:
+		default:
+			t.Errorf("status %d", code)
+		}
+	}
+	comments, err := store.ReviewComments(t.Context(), id, "")
+	if err != nil || len(comments) != 1 || created != 1 {
+		t.Fatalf("stored %d comments (%v), %d created; want one", len(comments), err, created)
+	}
+}
+
+type silentGateway struct{ Gateway }
+
+func (silentGateway) WakeDigest() {}

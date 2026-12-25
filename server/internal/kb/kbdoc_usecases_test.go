@@ -862,13 +862,13 @@ func storedMeetingConv(t *testing.T, e *Engine, rid string) Meeting {
 	return r.Conv.Clone()
 }
 
-// coreRevisionOf reads the persisted core meta revision.
+// coreRevisionOf reads the number callers of the record swap by.
 func coreRevisionOf(st *Store, rid string) int64 {
 	r, ok := st.Recording(rid)
 	if !ok {
 		return -1
 	}
-	return r.Revision
+	return kbdocToken(r)
 }
 
 func storedHandoffIDs(m Meeting) []string {

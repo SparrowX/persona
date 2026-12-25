@@ -68,3 +68,19 @@ func TestParseClaudeRateLimitEventIgnoresWhatIsNotAWindow(t *testing.T) {
 		t.Errorf("a window past its limit: %+v %v, want 100%%", a, ok)
 	}
 }
+
+func TestClaudeStreamUsageKeyNormalizesDefaultAndIsolatesPairs(t *testing.T) {
+	defaultBlank := ClaudeStreamUsageKey("", "")
+	defaultNamed := ClaudeStreamUsageKey("claude", "")
+	if defaultBlank != defaultNamed {
+		t.Fatalf("empty launcher key %q != built-in claude key %q", defaultBlank, defaultNamed)
+	}
+	if !isClaudeStreamKey(defaultBlank) {
+		t.Fatalf("expected claude-stream prefix, got %q", defaultBlank)
+	}
+	otherLauncher := ClaudeStreamUsageKey("claude-work", "")
+	otherDir := ClaudeStreamUsageKey("claude", "private")
+	if otherLauncher == defaultNamed || otherDir == defaultNamed || otherLauncher == otherDir {
+		t.Fatalf("distinct launcher/configDir pairs collided: default=%q work=%q private=%q", defaultNamed, otherLauncher, otherDir)
+	}
+}

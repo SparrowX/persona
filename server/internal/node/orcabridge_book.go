@@ -10,12 +10,7 @@ import (
 // wiring and the package's white-box tests stable; orcaBook is a thin adapter exposing the historical lowercase
 // methods over orca.Book.
 
-const (
-	orcaBookMax      = orca.BookMax
-	orcaClosedMax    = orca.ClosedMax
-	orcaClosedWindow = orca.ClosedWindow
-	orcaStartPrefix  = orca.StartPrefix
-)
+const orcaStartPrefix = orca.StartPrefix
 
 // orcaBookPath is the book's file; "" keeps it in memory only (tests swap it).
 var orcaBookPath = orca.BookPath
@@ -33,16 +28,9 @@ func loadOrcaBook(path string) *orcaBook {
 	return &orcaBook{Book: orca.OpenBook(path)}
 }
 
-// orcaPersonaID is the Persona session id of a chat the book has no entry for.
-func orcaPersonaID(orcaID, agent, provider string) string {
-	return orca.PersonaID(orcaID, agent, provider)
-}
-
 func (b *orcaBook) note(e orcaBookEntry, now time.Time) orcaBookEntry {
 	return b.Book.Note(e, now)
 }
-
-func entryChanged(a, b orcaBookEntry) bool { return orca.EntryChanged(a, b) }
 
 func (b *orcaBook) closed(open map[string]bool, taken map[string]string, now time.Time) []orcaBookEntry {
 	return b.Book.Closed(open, taken, now)

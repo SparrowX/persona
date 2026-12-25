@@ -374,7 +374,7 @@ function isDataWaiting(data: Record<string, Object>): boolean {
   const handling = Wire.object(data, 'handling');
   return Wire.text(handling, 'state').trim() === 'waiting';
 }
-function done(row: ResourceRow): boolean { return isDataDone(row.data()); }
+function done(row: ResourceRow): boolean { return isDataDone(row.readData()); }
 function mailTarget(row: ResourceRow): Record<string, Object> { return Wire.object(Wire.parse(row.raw), 'reply_target'); }
 function isTodoReference(row: ResourceRow): boolean { return row.kind === 'todo_source' || row.kind === 'todo_thread'; }
 function messagingSource(channel: string): string {
@@ -398,8 +398,8 @@ function genericConversation(detail: Record<string, Object>, row: ResourceRow): 
   return Object.keys(conversation).length ? conversation : Wire.object(row.data(), 'conversation');
 }
 
-function itemSource(row: ResourceRow, detail: Record<string, Object> = row.data()): string {
-  const source = Wire.text(detail, 'source', Wire.text(row.data(), 'source'));
+function itemSource(row: ResourceRow, detail: Record<string, Object> = row.readData()): string {
+  const source = Wire.text(detail, 'source', Wire.text(row.readData(), 'source'));
   if (source) return source==='feishu' ? 'lark' : source;
   if (Object.keys(Wire.object(detail, 'mail')).length) return 'mail';
   if (Object.keys(Wire.object(detail, 'lark')).length) return 'lark';
@@ -516,7 +516,7 @@ export function inboxTierLabel(key:string):string {
 }
 
 export function inboxLineKey(row:ResourceRow):string {
-  return row.kind === 'session' ? JSON.stringify([row.key(),Wire.text(row.data(),'inbox_interaction')]) : row.key();
+  return row.kind === 'session' ? JSON.stringify([row.key(),Wire.text(row.readData(),'inbox_interaction')]) : row.key();
 }
 
 function inboxQuestionPreview(request:Record<string,Object>):string {
@@ -541,7 +541,7 @@ function inboxQuestionPreview(request:Record<string,Object>):string {
 
 function inboxSourceGroup(row:ResourceRow):string {
   if (row.kind==='session') return 'agents';
-  const data=row.data(), source=itemSource(row,data), account=Wire.text(data,'account');
+  const data=row.readData(), source=itemSource(row,data), account=Wire.text(data,'account');
   if (Object.keys(Wire.object(data,'connector')).length) return 'c:'+account;
   return source==='mail' ? 'mail:'+account : source || 'inbox';
 }
@@ -549,7 +549,7 @@ function inboxSourceGroup(row:ResourceRow):string {
 // Calendar days keep local midnight boundaries across daylight-saving changes.
 function inboxTimeGroup(row: ResourceRow, now: Date): string {
   if (row.kind === 'session') return 'agents';
-  const data = row.data();
+  const data = row.readData();
   const date = new Date(Wire.text(data, 'updated_at') || Wire.text(data, 'at') || Wire.text(data, 'created_at'));
   const ms = date.getTime();
   if (!Number.isFinite(ms) || ms < INBOX_MEANINGFUL_SINCE_MS) return 'time:month';
@@ -752,6 +752,10 @@ export class InboxWorkspace {
   private visibleReadBadges: Record<string, number> = {};
   private readTimer: number = -1;
   private listRequest: number = 0;
+  private lastMetaRefreshAt: number = 0;
+  private lastMessagingRefreshAt: number = 0;
+  private lastWaitingAgentsAt: number = 0;
+  private lastMetaOwnerKey: string = '';
   private draftWrite: Promise<void> = Promise.resolve();
   private composeWrite: Promise<void> = Promise.resolve();
   private currentSource: string = '';
@@ -791,7 +795,7 @@ export class InboxWorkspace {
   }
 
   private matchesRowFilters(row: ResourceRow, query: string, mentionLabel: string, nowMs: number): boolean {
-    const data = row.data();
+    const data = row.readData();
     const source = itemSource(row, data);
     const account = Wire.text(data, 'account');
     if (!this.kindMatches(data, mentionLabel)) return false;
@@ -827,7 +831,7 @@ export class InboxWorkspace {
     const out: InboxItemTarget[] = [];
     for (const row of this.items) {
       if (row.kind !== 'inbox' || done(row)) continue;
-      if (inboxTier(row.data()) !== tier) continue;
+      if (inboxTier(row.readData()) !== tier) continue;
       if (!this.matchesRowFilters(row, query, mentionLabel, nowMs)) continue;
       out.push(this.itemTargetFor(row));
     }
@@ -865,7 +869,7 @@ export class InboxWorkspace {
       if (seen.has(identity)) continue;
       seen.add(identity);
       if (!this.matchesRowFilters(row, query, mentionLabel, nowMs)) continue;
-      buckets.get(inboxTier(row.data()))!.rows.push(row);
+      buckets.get(inboxTier(row.readData()))!.rows.push(row);
     }
     const result = new InboxListView();
     const chosen = this.statusFilter;
@@ -876,7 +880,7 @@ export class InboxWorkspace {
         result.choices.push(new InboxQuickFilter(key,section.rows.length));
       }
       if (chosen === 'all' || chosen === key || chosen === 'open' && key !== 'done') {
-        if (key === 'done') section.rows.sort((a:ResourceRow,b:ResourceRow) => Wire.text(b.data(),'done_at').localeCompare(Wire.text(a.data(),'done_at')));
+        if (key === 'done') section.rows.sort((a:ResourceRow,b:ResourceRow) => Wire.text(b.readData(),'done_at').localeCompare(Wire.text(a.readData(),'done_at')));
         if (section.rows.length) {
           if (key!=='working' && key!=='done') {
             const groups = new Map<string,InboxListSection>();
@@ -974,8 +978,9 @@ export class InboxWorkspace {
         found.push(target);
       }
       this.waitingAgents=found.sort((a:ResourceRow,b:ResourceRow) =>
-        (Date.parse(Wire.text(a.data(),'inbox_asked_at')) || 0)-(Date.parse(Wire.text(b.data(),'inbox_asked_at')) || 0));
-    } catch (_) { if (current()) this.waitingAgents=[]; }
+        (Date.parse(Wire.text(a.readData(),'inbox_asked_at')) || 0)-(Date.parse(Wire.text(b.readData(),'inbox_asked_at')) || 0));
+      if (current()) this.lastWaitingAgentsAt = Date.now();
+    } catch (_) { if (current()) { this.waitingAgents=[]; this.lastWaitingAgentsAt = 0; } }
   }
   private async readDoneDays(owner:OwnerSnapshot,current:() => boolean):Promise<void> {
     try {
@@ -1009,8 +1014,11 @@ export class InboxWorkspace {
       const result = await owner.repo.call('/api/v1/inbox/sources' + managerQuery(owner.managerId));
       if (!current()) return;
       this.sourceLabelOptions = parseInboxSourceOptions(result);
-    } catch (_) {
+    } catch (error) {
       // Older or offline managers still retain source_label choices from listed items.
+      if (current() && !(error instanceof HttpFailure && [404, 405, 501].includes(error.status))) {
+        this.lastMetaRefreshAt = 0;
+      }
     }
   }
   get sourceOptions(): string[] {
@@ -1018,18 +1026,18 @@ export class InboxWorkspace {
     return ['all'].concat(values).concat(this.labelFilterOptions);
   }
   get accountOptions(): string[] {
-    const values = this.items.map((row: ResourceRow) => Wire.text(row.data(), 'account')).filter((value: string, index: number, all: string[]) => value && all.indexOf(value) === index);
+    const values = this.items.map((row: ResourceRow) => Wire.text(row.readData(), 'account')).filter((value: string, index: number, all: string[]) => value && all.indexOf(value) === index);
     return ['all'].concat(values);
   }
   get sourceAccounts():string[] {
     return this.accountOptions.filter((key:string) => key!=='all' && this.items.some((row:ResourceRow) => {
-      const data=row.data();
+      const data=row.readData();
       return Wire.text(data,'account')===key && (itemSource(row,data)==='mail' || Object.keys(Wire.object(data,'connector')).length>0);
     }));
   }
   get channelOptions():string[] {
     return this.sourceOptions.filter((key:string) => key==='all' || key==='lark' || this.items.some((row:ResourceRow) => {
-      const data=row.data();
+      const data=row.readData();
       return itemSource(row,data)===key && (!Wire.text(data,'account') || key!=='mail' && !Object.keys(Wire.object(data,'connector')).length);
     }));
   }
@@ -1051,7 +1059,7 @@ export class InboxWorkspace {
         if (key) names[key]=address || Wire.text(value,'name') || key;
       }
       this.filterAddresses=names;
-    } catch (_) { if (current()) this.filterAddresses={}; }
+    } catch (_) { if (current()) { this.filterAddresses={}; this.lastMetaRefreshAt = 0; } }
   }
   canComposeMail():boolean { return this.mailAllowed() && this.active && !!this.client?.connected && Object.keys(this.filterAddresses).length>0 && this.canWrite(); }
   sourceName(value: string): string {
@@ -1066,8 +1074,8 @@ export class InboxWorkspace {
   }
   accountName(value: string): string {
     if (value === 'all') return 'all';
-    const row = this.items.find((item: ResourceRow) => Wire.text(item.data(), 'account') === value);
-    return row ? Wire.text(row.data(), 'account_name', value) : value;
+    const row = this.items.find((item: ResourceRow) => Wire.text(item.readData(), 'account') === value);
+    return row ? Wire.text(row.readData(), 'account_name', value) : value;
   }
   isHandled(row: ResourceRow = this.selected): boolean {
     if (row.key() === this.selectedKey && Object.keys(this.detail).length > 0) {
@@ -1448,6 +1456,7 @@ export class InboxWorkspace {
 
   async open(client: ClientModel, row?: ResourceRow): Promise<void> {
     this.revision++; this.active = true; this.client = client; this.boundRepo = undefined;
+    this.lastMetaRefreshAt = 0; this.lastMessagingRefreshAt = 0; this.lastWaitingAgentsAt = 0; this.lastMetaOwnerKey = '';
     this.sendersCache.clear(); this.sendersCacheScope = ''; this.clearAllUncertainClientIds();
     this.pendingRow = row ? this.cloneRow(row) : undefined;
     this.selected = new ResourceRow(); this.selectedKey = ''; this.detail = {}; this.items = [];
@@ -1467,6 +1476,7 @@ export class InboxWorkspace {
     try { await this.composeWrite; } catch (_) { }
     if (!this.active) return;
     this.active = false; this.revision++;
+    this.lastMetaRefreshAt = 0; this.lastMessagingRefreshAt = 0; this.lastWaitingAgentsAt = 0; this.lastMetaOwnerKey = '';
     if (this.readTimer !== -1) clearTimeout(this.readTimer); this.readTimer = -1;
     this.visibleReadTarget = ''; this.visibleReadOwner = undefined; this.visibleReadIds = []; this.visibleReadPositions = {}; this.visibleReadBadges = {};
     this.client = undefined; this.boundRepo = undefined; this.pendingRow = undefined; this.selected = new ResourceRow(); this.selectedKey = '';
@@ -1496,7 +1506,7 @@ export class InboxWorkspace {
 
   onDisconnected(): void {
     this.interruptWrite();
-    this.revision++; this.boundRepo = undefined; this.error = 'offline'; this.loading = false; this.detailLoading = false; this.feedLoading = false; this.draftLoading = true; this.attachmentBusy = false; this.handoffBusy = false;
+    this.revision++; this.lastMetaRefreshAt = 0; this.lastMessagingRefreshAt = 0; this.lastWaitingAgentsAt = 0; this.lastMetaOwnerKey = ''; this.boundRepo = undefined; this.error = 'offline'; this.loading = false; this.detailLoading = false; this.feedLoading = false; this.draftLoading = true; this.attachmentBusy = false; this.handoffBusy = false;
     this.connectorThreadSeq++; this.connectorThreadSendSeq++; this.connectorThreadActiveKey = '';
     this.connectorThreadLoading = false; this.connectorThreadLoadingOlder = false; this.connectorThreadSending = false;
     this.taskLinkActionBusy = false; this.taskLinkActionTaskId = ''; this.taskLinkActionKind = ''; this.taskLinkInFlight.clear(); this.taskLinkBusyRevision++;
@@ -1513,6 +1523,7 @@ export class InboxWorkspace {
     this.interruptWrite();
     this.boundRepo = repo;
     this.revision++;
+    this.lastMetaRefreshAt = 0; this.lastMessagingRefreshAt = 0; this.lastWaitingAgentsAt = 0; this.lastMetaOwnerKey = '';
     if (this.readTimer !== -1) clearTimeout(this.readTimer); this.readTimer = -1;
     this.visibleReadTarget = ''; this.visibleReadOwner = undefined; this.visibleReadIds = []; this.visibleReadPositions = {}; this.visibleReadBadges = {};
     this.loading = false; this.detailLoading = false; this.feedLoading = false; this.attachmentBusy = false; this.handoffBusy = false;
@@ -1692,7 +1703,7 @@ export class InboxWorkspace {
     return true;
   }
 
-  async refresh(): Promise<void> {
+  async refresh(forceMeta: boolean = true): Promise<void> {
     if (this.referenceMode) { await this.refreshConversation(); return; }
     let owner: OwnerSnapshot;
     try { owner = this.capture(undefined); } catch (error) { this.error = error instanceof Error ? error.message : 'offline'; return; }
@@ -1711,20 +1722,53 @@ export class InboxWorkspace {
         return row;
       });
       // List reads rebuild membership; detail acknowledgements patch their existing row.
-      this.items = rows;
-      const recentIds=new Set<string>(rows.map((row:ResourceRow) => row.key()));
-      this.doneItems=this.doneItems.filter((row:ResourceRow) => !recentIds.has(row.key()));
-      if (!this.selectedKey) {
-        this.readDoneDays(owner,current); this.readWaitingAgents(owner,current);
-        this.readFilterAccounts(owner,current);
-        this.readFolders(owner,current);
-        void this.readInboxSources(owner, current);
+      const reconciledItems = ResourceRow.reconcile(this.items, rows);
+      if (reconciledItems !== this.items) this.items = reconciledItems;
+      const recentIds=new Set<string>(reconciledItems.map((row:ResourceRow) => row.key()));
+      const nextDone = this.doneItems.filter((row:ResourceRow) => !recentIds.has(row.key()));
+      if (nextDone.length !== this.doneItems.length) this.doneItems = nextDone;
+      const nowMs = Date.now();
+      const metaOwnerKey = owner.scope + '/' + String(owner.generation) + '/' + owner.managerId;
+      const scopeChanged = metaOwnerKey !== this.lastMetaOwnerKey;
+      if (scopeChanged) {
+        this.lastMetaOwnerKey = metaOwnerKey;
+        this.lastMetaRefreshAt = 0;
+        this.lastMessagingRefreshAt = 0;
+        this.lastWaitingAgentsAt = 0;
       }
-      try {
-        const sources = await owner.repo.call('/api/v1/messaging' + managerQuery(owner.managerId));
-        if (!current()) return;
-        this.sourceDefinitions = Wire.rows(sources, 'sources');
-      } catch (_) { if (current()) this.sourceDefinitions = []; }
+      if (!this.selectedKey) {
+        const shouldRefreshMeta = forceMeta || this.lastMetaRefreshAt === 0 || (nowMs - this.lastMetaRefreshAt >= 30000);
+        const shouldRefreshWaiting = forceMeta || this.lastWaitingAgentsAt === 0 || (nowMs - this.lastWaitingAgentsAt >= 10000);
+        if (shouldRefreshMeta) {
+          this.lastMetaRefreshAt = nowMs;
+          void Promise.allSettled([
+            this.readDoneDays(owner, current),
+            this.readFilterAccounts(owner, current),
+            this.readFolders(owner, current),
+            this.readInboxSources(owner, current)
+          ]).then((): void => {
+            if (current() && this.lastMetaRefreshAt === nowMs) this.lastMetaRefreshAt = Date.now();
+          });
+        }
+        if (shouldRefreshWaiting) {
+          this.lastWaitingAgentsAt = nowMs;
+          void this.readWaitingAgents(owner, current);
+        }
+      }
+      const shouldRefreshMessaging = forceMeta || this.lastMessagingRefreshAt === 0 || (nowMs - this.lastMessagingRefreshAt >= 30000);
+      if (shouldRefreshMessaging) {
+        try {
+          const sources = await owner.repo.call('/api/v1/messaging' + managerQuery(owner.managerId));
+          if (!current()) return;
+          this.sourceDefinitions = Wire.rows(sources, 'sources');
+          this.lastMessagingRefreshAt = Date.now();
+        } catch (_) {
+          if (current()) {
+            this.lastMessagingRefreshAt = 0;
+            if (!this.sourceDefinitions.length) this.sourceDefinitions = [];
+          }
+        }
+      }
     } catch (error) { if (current()) this.error = this.errorCode(error as Error); }
     finally { if (current()) this.loading = false; }
   }
@@ -4084,6 +4128,8 @@ export class InboxWorkspace {
         this.foldersSupported = false;
         this.foldersEnabled = false;
         this.folders = [];
+      } else {
+        this.lastMetaRefreshAt = 0;
       }
     }
   }
@@ -4102,7 +4148,7 @@ export class InboxWorkspace {
   private itemFolderPaths(): string[] {
     const out: string[] = [];
     for (const row of this.items.concat(this.doneItems)) {
-      const p = itemFolderPath(row.data());
+      const p = itemFolderPath(row.readData());
       if (p) out.push(p);
     }
     return out;
@@ -4123,7 +4169,7 @@ export class InboxWorkspace {
       const key = row.key();
       if (seen.has(key)) continue;
       seen.add(key);
-      const data = row.data();
+      const data = row.readData();
       list.push({ folder: itemFolderPath(data), done: !!Wire.text(data, 'done_at') || row.isDone() });
     }
     return countUnfiledInboxItems(list);

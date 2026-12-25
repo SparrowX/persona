@@ -302,7 +302,7 @@ private struct SupervisionDetailMarkdown: View {
     var body: some View {
         Group {
             if ready == text {
-                Markdown(MarkdownMemo.content(text))
+                Markdown(MarkdownMemo.lines(text))
                     .markdownSoftBreakMode(.lineBreak)
                     .markdownTheme(.persona)
                     .readingContent()
@@ -318,6 +318,6 @@ private struct SupervisionDetailMarkdown: View {
     }
 
     @concurrent private static func warm(_ text: String) async {
-        _ = MarkdownMemo.content(text)
+        _ = MarkdownMemo.lines(text)
     }
 }

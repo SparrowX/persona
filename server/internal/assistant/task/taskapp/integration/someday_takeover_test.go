@@ -168,8 +168,8 @@ func TestWaitingPlanTakesAPutOffTodoOutOfSomedayOnce(t *testing.T) {
 		t.Fatalf("waiting for the paint = %+v, someday %v: %s", state, mark, body)
 	}
 
-	// The owner puts it off again while it waits. Neither a restarted manager nor the start itself takes that back
-	// (whether the start should still go ahead is #39660).
+	// The owner puts it off again while it waits: the queued start is cancelled with the mark (#39660), and neither
+	// a restarted manager nor the paint finishing starts its Agent.
 	putOff(t, s, "todo_fence", nil)
 	s.Close()
 	s = open()
@@ -177,15 +177,41 @@ func TestWaitingPlanTakesAPutOffTodoOutOfSomedayOnce(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); s.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	if state, mark, _ := fence(t, s, database); state.Lifecycle != "someday" || state.ExecutionState != "queued" || mark == nil {
+	if state, mark, _ := fence(t, s, database); state.Lifecycle != "someday" || state.ExecutionState != "idle" || mark == nil {
 		t.Fatalf("after a restart = %+v, someday %v", state, mark)
 	}
-	waits("after a restart")
+	if plans, err := database.TaskPlansQueuedForTodo(t.Context(), "todo_fence"); err != nil || len(plans) != 0 {
+		t.Fatalf("the queue survived the put-off: %d queued plans, %v", len(plans), err)
+	}
+	// Waiting a sweep tick's worth is not needed: finish the paint and let blocker reconciliation and the admission
+	// queue run; the put-off to-do must stay without an Agent.
 	if code, out := resumeHTTPJSON(t, s, http.MethodPatch, "/api/v1/todos/todo_paint", map[string]any{"done": true}); code != http.StatusOK {
 		t.Fatalf("finish the paint = %d: %s", code, out)
 	}
-	waitSettleUntil(t, "the queued start of the fence", 90*time.Second, func() bool { return fenceAgents(t, s) == 1 })
-	if state, mark, _ := fence(t, s, database); mark == nil || state.Lifecycle != "someday" {
-		t.Fatalf("the queued start took the owner's later mark: %+v, someday %v", state, mark)
+	waitSettleUntil(t, "blocker reconciliation after the paint finished", 10*time.Second, func() bool {
+		rows, err := database.ListTodoBlockersByTodo(t.Context(), "todo_fence")
+		if err != nil || len(rows) == 0 {
+			return false
+		}
+		for _, row := range rows {
+			if row.State == db.TodoBlockerStateActive {
+				return false
+			}
+		}
+		return true
+	})
+	waitSettleUntil(t, "the put-off to-do to stay unstarted", 2*time.Second, func() bool { return fenceAgents(t, s) == 0 })
+	if state, mark, _ := fence(t, s, database); mark == nil || state.Lifecycle != "someday" || state.ExecutionState != "idle" {
+		t.Fatalf("a put-off queued start launched: %+v, someday %v", state, mark)
+	}
+
+	// Taking it out of Someday lets a new plan start the to-do normally.
+	if code, out := resumeHTTPJSON(t, s, http.MethodDelete, "/api/v1/todos/todo_fence/someday", nil); code != http.StatusOK {
+		t.Fatalf("take the fence out of Someday = %d: %s", code, out)
+	}
+	planOn(t, s, map[string]any{"todo_id": "todo_fence"})
+	waitSettleUntil(t, "the Agent on the fence after leaving Someday", 90*time.Second, func() bool { return fenceAgents(t, s) == 1 })
+	if state, mark, _ := fence(t, s, database); state.Lifecycle != "open" || state.ExecutionState != "running" || mark != nil {
+		t.Fatalf("started after leaving Someday = %+v, someday %v", state, mark)
 	}
 }

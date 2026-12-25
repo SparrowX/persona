@@ -4,7 +4,7 @@
 import { formatNumber, t } from "../../i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ExtensionChart } from "../../views/extensions/ExtensionChart";
-import { Button, cx, toast } from "../../ui/atoms";
+import { Button, copyText, cx, toast } from "../../ui/atoms";
 import { useAdminExtensionAssistant } from "../extension-scope";
 import { AdminError, errorText, followExtensionLogs, getExtensionLogs, getExtensionMetrics } from "../api";
 import { AdminIcon } from "../icons";
@@ -260,14 +260,10 @@ function ExtensionLogs({ id }: { id: string }) {
     if (el && atEnd.current) el.scrollTop = el.scrollHeight;
   }, [lines]);
 
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(logText(lines ?? []));
-      toast(t("admin-pages-extensionrunning.copied_lines", { count: lines?.length ?? 0 }), "ok");
-    } catch {
-      toast(t("admin-pages-extensionrunning.copy_failed"), "error");
-    }
-  };
+  const copy = () => copyText(logText(lines ?? []), {
+    done: t("admin-pages-extensionrunning.copied_lines", { count: lines?.length ?? 0 }),
+    failed: t("admin-pages-extensionrunning.copy_failed"),
+  });
 
   return (
     <section className="grid min-w-0 gap-2">

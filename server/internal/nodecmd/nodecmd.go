@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/mcpserver"
 	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/node/machineops"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodecmd/commandport"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -111,6 +112,9 @@ func Run(ctx context.Context, stop func(), args []string, b Build) (handled bool
 	case ossandbox.Command:
 		stop()
 		return true, ossandbox.Run(rest)
+	case nodekit.VisitorRunCommand:
+		stop()
+		os.Exit(nodekit.RunVisitor(rest, os.Stderr))
 	case sandbox.AgentExecCommand:
 		stop()
 		return true, sandbox.RunAgentExec(rest)

@@ -9,11 +9,11 @@ import (
 )
 
 func (n *Node) cursorHooksFile() string {
-	return filepath.Join(cursor.ECursorRoot(n.home), "hooks.json")
+	return filepath.Join(cursor.Root(n.home), "hooks.json")
 }
 
 func (n *Node) cursorInstalled() bool {
-	if st, err := os.Stat(cursor.ECursorRoot(n.home)); err == nil && st.IsDir() {
+	if st, err := os.Stat(cursor.Root(n.home)); err == nil && st.IsDir() {
 		return true
 	}
 	_, err := exec.LookPath("cursor-agent")
@@ -71,7 +71,7 @@ func (n *Node) ensureCursorHooksForLaunch() {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return
 	}
-	switch changed, err := cursor.EEditCursorHooks(path, cursor.ECursorHooksWanted(n.bin, n.dir, n.home)); {
+	switch changed, err := cursor.EditHooks(path, cursor.HooksWanted(n.bin, n.dir, n.home)); {
 	case err != nil:
 		n.logf("cursor hooks (%s): %v", path, err)
 	case changed:

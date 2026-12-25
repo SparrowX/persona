@@ -68,6 +68,8 @@ func (s *okrStore) rollover(ctx context.Context, in okrwire.RolloverRequest) (ok
 	if err := s.commit(ctx, prepared.ops); err != nil {
 		return okrwire.RolloverResult{}, err
 	}
+	// Rollover can activate the next cycle; re-evaluate the owned schedule.
+	_ = s.reconcileCollections(ctx)
 	return prepared.result, nil
 }
 

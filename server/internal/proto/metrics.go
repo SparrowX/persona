@@ -32,6 +32,9 @@ type MetricSample struct {
 	// Antigravity companion's shared worker pool: the admission gate waits instead of starting a task on a launcher
 	// whose pool is full (#23413). Empty from older nodes and runtimes; the latest sample only, not kept.
 	RuntimePools []RuntimePool `json:"runtime_pools,omitempty"`
+	// FrameGateBackpressure contains process-local terminal gate totals. It is
+	// additive and omitted by older nodes; no content or identifiers leave the node.
+	FrameGateBackpressure *FrameGateBackpressure `json:"frame_gate_backpressure,omitempty"`
 	// Disks are the writable disks the health read looked at (sysmon.HealthDisks: the ones holding Persona's data, the
 	// latest starts' directories, the home and temporary directories and Linux's root), each with its free space: the
 	// admission gate's free-disk line reads them (min_free_disk_bytes). Empty from older nodes, which the line then
@@ -42,6 +45,21 @@ type MetricSample struct {
 	External *ExternalSignalSample `json:"external,omitempty"`
 	// ReceivedAt is when the manager received this sample (local monotonic-carrying clock; never sent on the wire).
 	ReceivedAt time.Time `json:"-"`
+}
+
+// BackpressureSnapshot is the hub's privacy-free internal health counter set.
+type BackpressureSnapshot struct {
+	DropSlowTotal              uint64 `json:"drop_slow_total"`
+	FullAbortTotal             uint64 `json:"full_abort_total"`
+	TerminalFramesDroppedTotal uint64 `json:"terminal_frames_dropped_total"`
+	TerminalViewAbortsTotal    uint64 `json:"terminal_view_aborts_total"`
+}
+
+// FrameGateBackpressure is the node-local cumulative terminal flow-control
+// activity carried by the existing metrics notification.
+type FrameGateBackpressure struct {
+	BacklogTotal uint64 `json:"backlog_total"`
+	RefreshTotal uint64 `json:"refresh_total"`
 }
 
 // ObservedAt returns the manager-local receipt time when present, falling back to the node's Unix timestamp T.

@@ -37,7 +37,7 @@ import { useLazyReviewsUnread } from "../sharing/review-unread-lazy";
 import { useWorkspaceBoardSetting } from "../lib/workspace-board-read";
 import type { Session } from "../lib/types";
 import { EASE, type MenuItem } from "../ui/atoms";
-import { agentsFoldAction, setAgentsFolded, sidebarScrollHeld, type SidebarLocateRequest } from "../lib/sidebar-api";
+import { agentsFoldAction, botRowKey, noteSidebarRow, openRowKey, setAgentsFolded, sidebarScrollHeld, type SidebarLocateRequest } from "../lib/sidebar-api";
 import { clipsOverflow, glideBox, glideStyle, sameBox, type GlideBox, type Span } from "../lib/glide";
 import { keyedRefs } from "../lib/keyed-refs";
 import { revealSidebarRow } from "../lib/sidebar-locate";
@@ -86,6 +86,7 @@ export function useGo(onNavigate?: () => void): GoFn {
     (to: Route, open?: () => boolean) => (e: React.MouseEvent) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
       e.preventDefault();
+      noteSidebarRow(e.currentTarget);
       // `open`: a row that may open more than its route (Main Chat: the page its conversation kept, #13164)
       if (!open?.()) {
         // Reselecting the open Agent makes it a root: replace its drill-down entry even though the URL is unchanged.
@@ -413,6 +414,8 @@ export function useSidebarGlide(
   const rows = useRef(new Map<string, HTMLElement>());
   const lastKey = useRef<string | null>(null);
   const following = useRef(false);
+  // the open page's row that is brought into view: its own, or the bot's for a bot's chat (openRowKey), until it is located
+  const shownKey = useRef(activeKey);
   const hovered = useRef<string | null>(null);
   const gapClear = useRef<ReturnType<typeof setTimeout> | null>(null);
   const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -427,6 +430,7 @@ export function useSidebarGlide(
   const onSettledRef = useRef(locate?.onSettled);
   onSettledRef.current = locate?.onSettled;
   const seenLocateId = useRef<number>(0);
+  const seenLocateKey = useRef<string | null>(null);
   const wasLocating = useRef(false);
   const sizes = useRef<ResizeObserver | null>(null);
 
@@ -457,13 +461,17 @@ export function useSidebarGlide(
     box.set((b) => (next ? (b.on && sameBox(b.at, next) ? b : { at: next, on: true, snap: !b.on }) : b.on ? { at: b.at, on: false } : b.at ? { at: null, on: false } : b));
   };
 
+  const openRow = (key: string) =>
+    rows.current.get(shownKey.current)
+    ?? rows.current.get(key)
+    ?? (!activeLocateRef.current ? rows.current.get(botRowKey(key)) : undefined);
   const tryReveal = useRef(() => {});
   tryReveal.current = () => {
     // The column clips horizontally while it opens, even if the row already has its full height.
     if (!following.current || locate?.opening) return;
     const key = active.current;
     const reqId = activeLocateRef.current?.id ?? null;
-    const open = rows.current.get(key);
+    const open = openRow(key);
     if (!open || !open.isConnected || !open.offsetHeight) return;
     const outcome = revealSidebarRow(open);
     if (outcome === "visible") {
@@ -486,7 +494,7 @@ export function useSidebarGlide(
           settleTimer.current = null;
           if (!following.current || active.current !== key) return;
           if (reqId !== null && activeLocateRef.current?.id !== reqId) return;
-          const el = rows.current.get(key);
+          const el = openRow(key);
           if (el?.isConnected && el.offsetHeight) revealSidebarRow(el);
           if (reqId !== null) onSettledRef.current?.(reqId);
         }, 380);
@@ -500,7 +508,7 @@ export function useSidebarGlide(
         settleTimer.current = null;
         if (!following.current || active.current !== key) return;
         if (reqId !== null && activeLocateRef.current?.id !== reqId) return;
-        const el = rows.current.get(key);
+        const el = openRow(key);
         if (el?.isConnected && el.offsetHeight) revealSidebarRow(el);
         if (reqId !== null) onSettledRef.current?.(reqId);
       }, 350);
@@ -558,17 +566,21 @@ export function useSidebarGlide(
     if (locate?.opening) clearPendingScroll();
     if (locateReq) {
       wasLocating.current = true;
-      if (seenLocateId.current !== locateReq.id) {
+      if (seenLocateId.current !== locateReq.id || seenLocateKey.current !== locateReq.key) {
         seenLocateId.current = locateReq.id;
+        seenLocateKey.current = locateReq.key;
+        shownKey.current = locateReq.key;
         clearPendingScroll();
         following.current = true;
       }
     } else {
       if (wasLocating.current) {
         wasLocating.current = false;
+        seenLocateKey.current = null;
         clearPendingScroll();
       }
       if (lastKey.current !== activeKey) {
+        shownKey.current = openRowKey(rows.current, activeKey, lastKey.current);
         lastKey.current = activeKey;
         clearPendingScroll();
         // a move from the pinned chip leaves the list's scroll alone (lib/sidebar-api.ts holdSidebarScroll)
@@ -604,7 +616,7 @@ export function useSidebarGlide(
         set(el);
         mine = el;
         if (el) sizes.current?.observe(el);
-        if (el && k === active.current && following.current && !later) later = requestAnimationFrame(revealLater);
+        if (el && (k === active.current || k === shownKey.current || (!activeLocateRef.current && k === botRowKey(active.current))) && following.current && !later) later = requestAnimationFrame(revealLater);
       };
     };
   });

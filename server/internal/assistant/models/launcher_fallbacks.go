@@ -567,6 +567,9 @@ func (c *Component) launcherCandidateEligible(
 			break
 		}
 	}
+	if managedEntry != nil && !c.RegisteredOn(*managedEntry, machine) {
+		managedEntry = nil // a local launcher not registered there: the computer's own by that name, if any
+	}
 	if managedEntry != nil {
 		if managedEntry.Kind == proto.KindFallback || (managedEntry.Kind == "api" && !MessagesAPI(managedEntry.API)) {
 			return "", false

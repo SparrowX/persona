@@ -45,6 +45,9 @@ interface ChatTransport {
     suspend fun replyOwnerApproval(interaction: Interaction, phrase: String): Unit =
         throw UnsupportedOperationException("Exact owner replies unavailable")
     suspend fun image(session: SessionKey, itemId: String): ByteArray
+    /** The HTML page of a `visualization` item (`GET …/items/{id}/visualization`), at most 1 MiB. */
+    suspend fun visualization(session: SessionKey, itemId: String): String =
+        throw UnsupportedOperationException("Visualization unavailable")
     suspend fun fullItem(session: SessionKey, itemId: String): Item
     /**
      * Lazy read-only fetch of a historical conversation branch

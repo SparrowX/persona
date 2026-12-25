@@ -216,6 +216,26 @@ func (s *Store) AcquireItems() (func(), error) {
 	}, nil
 }
 
+// LoadReadOnlyItems streams items-v3.json directly from dir without acquiring Store.mu.
+// Used as a read-only fallback when serving legacy item pages while Store.mu is busy.
+func LoadReadOnlyItems(dir string) (map[string]*Item, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	path := filepath.Join(dir, ItemsSidecarFile)
+	loaded := map[string]*Item{}
+	if err := streamItemsSidecar(path, func(id string, it *Item) error {
+		if it != nil {
+			internItem(it)
+			loaded[id] = it
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return loaded, nil
+}
+
 func (s *Store) loadItemsIntoState() error {
 	if s.S.Items == nil {
 		s.S.Items = map[string]*Item{}

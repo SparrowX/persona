@@ -10,9 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 )
 
-// codexProfileKey matches a line that selects a Codex profile (`profile = "…"`, quoted or not), in any table.
-var codexProfileKey = codexdiscovery.ProfileKey
-
 // codexOwnEffort is e without an effort the Codex that argv starts in cwd already runs (codexEffortInherited).
 func (n *Node) codexOwnEffort(ctx context.Context, argv, pane []string, cwd string, e modelExecution) modelExecution {
 	if e.Effort != "" && n.codexEffortInherited(ctx, argv, pane, cwd, e.Effort) {
@@ -47,7 +44,7 @@ func (n *Node) resolveEffortCLI(ctx context.Context, words, pane, assignments []
 func (n *Node) codexStartCLI(ctx context.Context, words, pane, assignments []string, cwd string) (string, string, string) {
 	return codexstart.ResolveCLI(ctx, words, pane, assignments, cwd, codexstart.CLIResolvePorts{
 		LookPath:       exec.LookPath,
-		StartProgram:   codexStartProgram,
+		StartProgram:   codexstart.StartProgram,
 		IsCLI:          codexCLIExecutable,
 		ShellProgram:   codexStartShellProgram,
 		ShellFlag:      shellFlag,
@@ -83,9 +80,4 @@ func nativeExecutable(path string) bool {
 // directory walk lives in codexdiscovery; the node supplies this home so the Codex home folder is excluded.
 func (n *Node) noProjectEffort(dir string) bool {
 	return codexdiscovery.NoProjectEffort(dir, n.codexHome())
-}
-
-// codexRootMarker: dir has Codex's default project marker, a .git directory holding HEAD or a .git file.
-func codexRootMarker(dir string) bool {
-	return codexdiscovery.RootMarker(dir)
 }

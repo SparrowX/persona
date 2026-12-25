@@ -57,6 +57,8 @@ type Fake struct {
 	customTitles map[string]string
 	// unknown: params each method's schema does not have and refuses (Unknown), as an older, strict Orca's would.
 	unknown map[string][]string
+	// held is what the next answer to a method waits for (Hold).
+	held map[string]heldAnswer
 	// fits are terminal.resizeForClient's fits by handle; sizes the terminals' sizes (fakeSize until one is set,
 	// fitted or given back); modes and phones terminal.getDisplayMode's answers; autoRestore
 	// terminal.getAutoRestoreFit's ms (nil: off).
@@ -65,6 +67,9 @@ type Fake struct {
 	modes       map[string]string
 	phones      map[string]bool
 	autoRestore any
+	journals    map[string]*Journal // the chats' journals by Orca session id (SetJournal)
+	// visuals are the files in the chats' own folders, by chat and name (SetVisual, SetVisualImage).
+	visuals map[string]map[string]fakeVisual
 }
 
 // fakeFit is a fit on a terminal: the client that made it and the size the terminal had before the first one.
@@ -109,6 +114,50 @@ func Refuse(code, message string) any { return refusal{code: code, message: mess
 
 // refusal is Refuse's answer.
 type refusal struct{ code, message string }
+
+// Lose makes a handler's answer get lost: what it did stands, and the connection closes without a word of it.
+func Lose() any { return lost{} }
+
+// lost is Lose's answer.
+type lost struct{}
+
+// heldAnswer is an answer that is on its way: ready says that it was made, sent lets it go.
+type heldAnswer struct{ ready, sent chan struct{} }
+
+// Hold keeps the next answer to method, once it was made, on its way until release is called: what it says may be old by
+// then. ready is closed as it was made.
+func (f *Fake) Hold(method string) (ready <-chan struct{}, release func()) {
+	h := heldAnswer{ready: make(chan struct{}), sent: make(chan struct{})}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.held == nil {
+		f.held = map[string]heldAnswer{}
+	}
+	f.held[method] = h
+	return h.ready, func() {
+		f.mu.Lock()
+		if f.held[method] == h {
+			delete(f.held, method) // nobody asked
+		}
+		f.mu.Unlock()
+		close(h.sent)
+	}
+}
+
+// onItsWay keeps an answer that was made back while Hold says so.
+func (f *Fake) onItsWay(method string) {
+	f.mu.Lock()
+	h, held := f.held[method]
+	delete(f.held, method)
+	f.mu.Unlock()
+	if held {
+		close(h.ready)
+		<-h.sent
+	}
+}
+
+// Drop makes a handler answer nothing: the connection ends, as when Orca goes away with a call in its hands.
+type Drop struct{}
 
 // New starts a fake runtime in a fresh directory (TempDir).
 func New(t testing.TB) *Fake {
@@ -236,6 +285,13 @@ func (f *Fake) serve(c net.Conn) {
 		if h != nil {
 			result = h(req.Params)
 		}
+		if _, ok := result.(Drop); ok {
+			return
+		}
+		if _, gone := result.(lost); gone {
+			return
+		}
+		f.onItsWay(req.Method)
 		for range keepalive {
 			f.write(c, map[string]any{"_keepalive": true})
 		}
@@ -260,6 +316,20 @@ func (f *Fake) answerLocked(method string, p map[string]any) any {
 		return f.status
 	case "agentSession.agents":
 		return Fail{"method_not_found"} // an Orca before 1.4.277 (Handle answers as a newer one)
+	case "bots.list":
+		return Fail{"method_not_found"} // an Orca whose bots are read one by one (Handle answers as a current one)
+	case "agentSession.history", "agentSession.item":
+		session, _ := p["sessionId"].(string)
+		j := f.journals[session]
+		switch {
+		case j == nil:
+			return Fail{"agent_session_identity_required"}
+		case method == "agentSession.item":
+			return j.Item(p)
+		}
+		return j.History(p)
+	case "agentSession.readVisual", "agentSession.readVisualImage":
+		return f.visualLocked(method, p)
 	case "terminal.getAutoRestoreFit":
 		return map[string]any{"ms": f.autoRestore}
 	case "terminal.resizeForClient", "terminal.restoreFit":
@@ -641,7 +711,8 @@ func fnv32(b []byte) uint32 {
 }
 
 // validate checks a request's params the way Orca's zod schemas do (src/shared/rpc-contract), for the methods Persona
-// calls: "" when valid, else the reason (answered as invalid_argument). Unknown keys pass, as zod strips them.
+// calls: "" when valid, else the reason (answered as invalid_argument). Unknown keys pass, as zod strips them, except
+// where the schema is strict (only).
 func validate(method string, p map[string]any) string {
 	str := func(k string, required bool) string {
 		v, ok := p[k]
@@ -780,6 +851,13 @@ func validate(method string, p map[string]any) string {
 			}
 		}
 		return ""
+	case "agentSession.item": // strict: Orca refuses a key it does not know here
+		for k := range p {
+			if k != "sessionId" && k != "itemId" {
+				return "Unrecognized key: " + k
+			}
+		}
+		return first(str("sessionId", true), str("itemId", true))
 	case "session.tabs.listAll":
 		return ""
 	case "agentSession.reveal":
@@ -806,8 +884,50 @@ func validate(method string, p map[string]any) string {
 			return "name must be at most 4096 characters"
 		}
 		return first(str("sessionId", true), str("name", true))
-	case "agentSession.rewind":
+	case "agentSession.rewind": // its schema refuses unknown keys
+		for k, v := range p {
+			_, flag := v.(bool)
+			if !slices.Contains([]string{"envelope", "itemId", "expectedEpoch", "restoreFiles"}, k) || k == "restoreFiles" && !flag {
+				return "Unrecognized key or value: " + k
+			}
+		}
 		return first(envelopeOf(p), str("itemId", true), str("expectedEpoch", true))
+	case "agentSession.rewindCheckpoint":
+		if len(p) != 2 {
+			return "Unrecognized key"
+		}
+		return first(str("sessionId", true), str("itemId", true))
+	case "agentActivity.marks":
+		if epoch, ok := p["epoch"]; ok {
+			if s, ok := epoch.(string); !ok || len(s) > 64 {
+				return "invalid epoch"
+			}
+		}
+		if v, ok := p["sinceRevision"]; ok {
+			if n, ok := v.(float64); !ok || n < 0 || n != float64(int64(n)) {
+				return "invalid sinceRevision"
+			}
+		}
+		return ""
+	case "agentActivity.setRead":
+		keys, _ := p["paneKeys"].([]any)
+		if len(keys) < 1 || len(keys) > 500 {
+			return "invalid paneKeys"
+		}
+		for _, k := range keys {
+			if s, ok := k.(string); !ok || s == "" || len(s) > 512 {
+				return "invalid pane key"
+			}
+		}
+		if _, ok := p["read"].(bool); !ok {
+			return "missing read flag"
+		}
+		if v, ok := p["upToTimestamp"]; ok {
+			if n, ok := v.(float64); !ok || n <= 0 {
+				return "invalid upToTimestamp"
+			}
+		}
+		return ""
 	case "agentSession.acknowledgeAttention":
 		cursor, isObject := p["observedCursor"].(map[string]any)
 		epoch, _ := cursor["epoch"].(string)
@@ -818,6 +938,21 @@ func validate(method string, p map[string]any) string {
 		return str("sessionId", true)
 	case "agentSession.cancel":
 		return envelopeOf(p)
+	case "agentSession.queuedMessageDelete", "agentSession.queuedMessageSend":
+		return first(only(p, "envelope", "messageId"), envelopeOf(p), str("messageId", true))
+	case "agentSession.queuedMessageMove": // before another message (null: at the end), or after one
+		before, hasBefore := p["beforeMessageId"]
+		_, hasAfter := p["afterMessageId"]
+		if hasBefore == hasAfter {
+			return "Name one of beforeMessageId and afterMessageId"
+		}
+		if hasBefore && before == nil {
+			return first(only(p, "envelope", "messageId", "beforeMessageId"), envelopeOf(p), str("messageId", true))
+		}
+		return first(only(p, "envelope", "messageId", "beforeMessageId", "afterMessageId"), envelopeOf(p), str("messageId", true),
+			str("beforeMessageId", hasBefore), str("afterMessageId", hasAfter))
+	case "agentSession.readVisual", "agentSession.readVisualImage":
+		return visualInvalid(method, p)
 	case "preflight.installedAgents":
 		return ""
 	case "agentSession.createSupport":
@@ -827,21 +962,11 @@ func validate(method string, p map[string]any) string {
 	case "agentSession.create":
 		return createInvalid(p)
 	case "agentSession.send":
-		if r := envelopeOf(p); r != "" {
-			return r
-		}
-		body, ok := p["body"].(map[string]any)
-		if !ok || body["kind"] != "message" || body["role"] != "user" {
-			return "body must be a user message"
-		}
-		blocks, ok := body["blocks"].([]any)
-		if !ok || len(blocks) == 0 || len(blocks) > 64 {
-			return "body.blocks must contain 1–64 blocks"
-		}
 		if delivery, ok := p["delivery"]; ok && delivery != "queue-if-active" {
 			return "delivery must be queue-if-active"
 		}
-		return ""
+		return first(only(p, "envelope", "body", "delivery", "options", "selection", "optionsAgent", "targetSelection", "retryUnknown",
+			"usageLimitContinuationOfTurnItemId", "usageLimitContinuation"), envelopeOf(p), userMessage(p["body"]))
 	case "terminal.create":
 		if v, ok := p["env"]; ok {
 			env, isObj := v.(map[string]any)
@@ -963,14 +1088,38 @@ func stringMap(v any, name string) string {
 	return ""
 }
 
-// userMessage checks a user message body as agentSession.send and agentSession.create take it.
+// userMessage checks a user message body as agentSession.send and agentSession.create take it: text and pictures, each a
+// file or an address.
 func userMessage(v any) string {
 	body, ok := v.(map[string]any)
 	if !ok || body["kind"] != "message" || body["role"] != "user" {
 		return "body must be a user message"
 	}
-	if blocks, ok := body["blocks"].([]any); !ok || len(blocks) == 0 || len(blocks) > 64 {
+	blocks, ok := body["blocks"].([]any)
+	if !ok || len(blocks) == 0 || len(blocks) > 64 {
 		return "body.blocks must contain 1–64 blocks"
+	}
+	for _, v := range blocks {
+		block, _ := v.(map[string]any)
+		_, isText := block["text"].(string)
+		path, _ := block["path"].(string)
+		url, _ := block["url"].(string)
+		switch {
+		case block["type"] == "text" && isText && only(block, "type", "text") == "":
+		case block["type"] == "image-ref" && (path != "") != (url != "") && only(block, "type", "path", "url", "alt") == "":
+		default:
+			return "body.blocks must be text or image-ref blocks"
+		}
+	}
+	return only(body, "kind", "role", "blocks", "skills")
+}
+
+// only checks that p has no key but these, for a method whose schema refuses unknown ones ("" when it has none).
+func only(p map[string]any, keys ...string) string {
+	for k := range p {
+		if !slices.Contains(keys, k) {
+			return "Unrecognized key: \"" + k + "\""
+		}
 	}
 	return ""
 }

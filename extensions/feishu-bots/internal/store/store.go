@@ -392,17 +392,36 @@ type PendingPermit struct {
 
 // MeetingRecord tracks one bot meeting attendance attempt / session.
 type MeetingRecord struct {
-	ID         string    `json:"id"`
-	BotID      string    `json:"bot_id"`
-	MeetingID  string    `json:"meeting_id,omitempty"`
-	MeetingNo  string    `json:"meeting_no,omitempty"`
-	Topic      string    `json:"topic,omitempty"`
-	Status     string    `json:"status"` // joining | active | ended | failed
-	JoinedAt   time.Time `json:"joined_at,omitzero"`
-	EndedAt    time.Time `json:"ended_at,omitzero"`
-	LinesCount int       `json:"lines_count,omitempty"`
-	Summary    string    `json:"summary,omitempty"`
-	Error      string    `json:"error,omitempty"`
+	ID             string    `json:"id"`
+	BotID          string    `json:"bot_id"`
+	MeetingID      string    `json:"meeting_id,omitempty"`
+	MeetingNo      string    `json:"meeting_no,omitempty"`
+	Topic          string    `json:"topic,omitempty"`
+	Status         string    `json:"status"` // joining | active | ended | failed
+	JoinedAt       time.Time `json:"joined_at,omitzero"`
+	EndedAt        time.Time `json:"ended_at,omitzero"`
+	LastActivityAt time.Time `json:"last_activity_at,omitzero"`
+	LinesCount     int       `json:"lines_count,omitempty"`
+	PollPageToken  string    `json:"poll_page_token,omitempty"`
+	Summary        string    `json:"summary,omitempty"`
+	Error          string    `json:"error,omitempty"`
+}
+
+var pageTokenParamRe = regexp.MustCompile(`(?i)([?&]page_token=)[^&\s"'<>]+`)
+
+// Public returns a copy of MeetingRecord safe for external MCP/HTTP/UI listing
+// (omitting internal poll cursors and stripping any page_token embedded in error URLs).
+func (m MeetingRecord) Public() MeetingRecord {
+	cp := m
+	rawCursor := strings.TrimSpace(cp.PollPageToken)
+	cp.PollPageToken = ""
+	if cp.Error != "" {
+		cp.Error = pageTokenParamRe.ReplaceAllString(cp.Error, "${1}[REDACTED]")
+		if rawCursor != "" {
+			cp.Error = strings.ReplaceAll(cp.Error, rawCursor, "[REDACTED]")
+		}
+	}
+	return cp
 }
 
 // PendingRegistration tracks an in-progress or recently finished Feishu device-code
@@ -585,19 +604,24 @@ type stateFile struct {
 	PendingPermits       map[string]PendingPermit       `json:"pending_permits,omitempty"`
 	SeenChats            map[string]map[string]bool     `json:"seen_chats,omitempty"`
 	Meetings             []MeetingRecord                `json:"meetings,omitempty"`
+	ExternalEvents       map[string]time.Time           `json:"external_meeting_events,omitempty"`
 	PendingRegistrations map[string]PendingRegistration `json:"pending_registrations,omitempty"`
 	PendingCalendarAuths map[string]PendingCalendarAuth `json:"pending_calendar_auths,omitempty"`
 }
 
 // Store provides thread-safe atomic persistence in the extension's private data directory (0600).
 type Store struct {
-	mu                sync.RWMutex
-	path              string
-	keyring           *KeyRing
-	secretErrs        map[string]string
-	regSecretErrs     map[string]string
-	calAuthSecretErrs map[string]string
-	data              stateFile
+	mu                 sync.RWMutex
+	transcriptMu       sync.Mutex
+	transcriptStats    map[string]transcriptFileStats
+	path               string
+	keyring            *KeyRing
+	secretErrs         map[string]string
+	regSecretErrs      map[string]string
+	calAuthSecretErrs  map[string]string
+	maxTranscriptLines int
+	maxTranscriptBytes int
+	data               stateFile
 }
 
 // Open loads or initializes the state file under dir.
@@ -636,6 +660,7 @@ func emptyState() stateFile {
 		Permits:              map[string]PermitGrant{},
 		PendingPermits:       map[string]PendingPermit{},
 		SeenChats:            map[string]map[string]bool{},
+		ExternalEvents:       map[string]time.Time{},
 		PendingRegistrations: map[string]PendingRegistration{},
 		PendingCalendarAuths: map[string]PendingCalendarAuth{},
 	}
@@ -659,6 +684,9 @@ func ensureMaps(st *stateFile) {
 	}
 	if st.SeenChats == nil {
 		st.SeenChats = map[string]map[string]bool{}
+	}
+	if st.ExternalEvents == nil {
+		st.ExternalEvents = map[string]time.Time{}
 	}
 	if st.PendingRegistrations == nil {
 		st.PendingRegistrations = map[string]PendingRegistration{}
@@ -1069,10 +1097,13 @@ func (s *Store) MarkChatsSeen(botID string, chatIDs []string) ([]string, bool, e
 	return newly, initial, s.saveLocked()
 }
 
-// SaveMeeting appends or updates a meeting record (keeping the latest 100).
+// SaveMeeting appends or updates a meeting record (keeping the latest 100) and
+// removes persisted transcript JSONL files for any evicted finished meetings.
+// Still-active/joining meetings are never evicted so live transcript files stay intact.
 func (s *Store) SaveMeeting(rec MeetingRecord) error {
+	var evictedIDs []string
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if rec.ID == "" {
 		rec.ID = NewID("mt")
 	}
@@ -1087,10 +1118,92 @@ func (s *Store) SaveMeeting(rec MeetingRecord) error {
 	if !replaced {
 		s.data.Meetings = append(s.data.Meetings, rec)
 		if len(s.data.Meetings) > 100 {
-			s.data.Meetings = s.data.Meetings[len(s.data.Meetings)-100:]
+			toEvict := len(s.data.Meetings) - 100
+			kept := make([]MeetingRecord, 0, len(s.data.Meetings))
+			for _, existing := range s.data.Meetings {
+				if toEvict > 0 && existing.Status != "active" && existing.Status != "joining" {
+					if existing.ID != "" {
+						evictedIDs = append(evictedIDs, existing.ID)
+					}
+					toEvict--
+					continue
+				}
+				kept = append(kept, existing)
+			}
+			s.data.Meetings = kept
 		}
 	}
-	return s.saveLocked()
+	err := s.saveLocked()
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	for _, id := range evictedIDs {
+		_ = s.DeleteMeetingTranscript(id)
+	}
+	return nil
+}
+
+// FindMeeting resolves a meeting record by record ID ("mt_..."), Feishu meeting_id,
+// or 9-digit meeting_no (optionally filtered by botID). When query is empty, it returns
+// the newest meeting matching botID.
+func (s *Store) FindMeeting(botID, query string) (MeetingRecord, bool) {
+	botID = strings.TrimSpace(botID)
+	q := strings.TrimSpace(query)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if q == "" {
+		for i := len(s.data.Meetings) - 1; i >= 0; i-- {
+			m := s.data.Meetings[i]
+			if botID != "" && m.BotID != botID {
+				continue
+			}
+			return m, true
+		}
+		return MeetingRecord{}, false
+	}
+
+	// Priority: exact record ID -> Feishu meeting_id -> meeting_no (newest first).
+	for i := len(s.data.Meetings) - 1; i >= 0; i-- {
+		m := s.data.Meetings[i]
+		if botID != "" && m.BotID != botID {
+			continue
+		}
+		if m.ID == q {
+			return m, true
+		}
+	}
+	for i := len(s.data.Meetings) - 1; i >= 0; i-- {
+		m := s.data.Meetings[i]
+		if botID != "" && m.BotID != botID {
+			continue
+		}
+		if m.MeetingID != "" && m.MeetingID == q {
+			return m, true
+		}
+	}
+	digits := digitsOnly(q)
+	for i := len(s.data.Meetings) - 1; i >= 0; i-- {
+		m := s.data.Meetings[i]
+		if botID != "" && m.BotID != botID {
+			continue
+		}
+		if m.MeetingNo != "" && (m.MeetingNo == q || (digits != "" && digitsOnly(m.MeetingNo) == digits)) {
+			return m, true
+		}
+	}
+	return MeetingRecord{}, false
+}
+
+func digitsOnly(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // ListMeetings returns recent meeting records (optionally filtered by botID), newest first.
@@ -1106,6 +1219,74 @@ func (s *Store) ListMeetings(botID string) []MeetingRecord {
 		out = append(out, m)
 	}
 	return out
+}
+
+// HasExternalMeetingEvent reports whether an external auto-join event key is
+// recorded within the given retention window relative to now.
+func (s *Store) HasExternalMeetingEvent(key string, now time.Time, retention time.Duration) bool {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	at, ok := s.data.ExternalEvents[key]
+	if !ok {
+		return false
+	}
+	if retention > 0 && now.Sub(at) >= retention {
+		return false
+	}
+	return true
+}
+
+// RecordExternalMeetingEvent persists an external auto-join event key for
+// restart-resilient idempotency, pruning entries older than retention and
+// capping the stored set to maxEntries newest keys.
+func (s *Store) RecordExternalMeetingEvent(key string, now time.Time, retention time.Duration, maxEntries int) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.ExternalEvents == nil {
+		s.data.ExternalEvents = map[string]time.Time{}
+	}
+	if retention > 0 {
+		cutoff := now.Add(-retention)
+		for k, at := range s.data.ExternalEvents {
+			if !at.After(cutoff) {
+				delete(s.data.ExternalEvents, k)
+			}
+		}
+	}
+	s.data.ExternalEvents[key] = now
+	if maxEntries > 0 && len(s.data.ExternalEvents) > maxEntries {
+		type kv struct {
+			k string
+			t time.Time
+		}
+		all := make([]kv, 0, len(s.data.ExternalEvents))
+		for k, t := range s.data.ExternalEvents {
+			all = append(all, kv{k: k, t: t})
+		}
+		sort.Slice(all, func(i, j int) bool {
+			if all[i].t.Equal(all[j].t) {
+				return all[i].k < all[j].k
+			}
+			return all[i].t.Before(all[j].t)
+		})
+		for _, item := range all[:len(all)-maxEntries] {
+			delete(s.data.ExternalEvents, item.k)
+		}
+	}
+	return s.saveLocked()
 }
 
 // SaveRegistration persists a PendingRegistration keyed by bot_id.

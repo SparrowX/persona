@@ -173,6 +173,7 @@ nonisolated extension SDKTelemetry {
         lastScreen.withLock { $0 = nil }
         SDKLink.started()
         SDKRequests.started()
+        SDKOperations.started()
         recordLaunch()
         let pid = getpid()
         Task.detached(priority: .utility) {
@@ -212,6 +213,7 @@ nonisolated extension SDKTelemetry {
     @MainActor private static func stop() {
         SDKLink.stopped()
         SDKRequests.stopped()
+        SDKOperations.stopped()
         ErrorReports.handOff.take = nil
         RequestClientMetadata.traceparent = nil
         SentrySDK.close()
@@ -232,13 +234,16 @@ nonisolated extension SDKTelemetry {
         // the newer handler), app hangs (2 s, the SDK's default, fully blocking or not) and watchdog terminations, every
         // thread's stack on an event, Swift async stacks, sessions, every screen load (to its first frame: not to its
         // full display, which no screen reports, so the SDK held every load open to its 30 s deadline, #36930),
-        // taps on UIKit controls, every request (`http.client`: its method, route template and status; SDKEnvelope
+        // every request (`http.client`: its method, route template and status; SDKEnvelope
         // keeps nothing else of it) with a breadcrumb (its sizes) and, for a 5xx, an event, file and Core Data access,
         // profiles of each trace, and MetricKit's hang, CPU, disk-write, memory and slow-launch diagnostics (its hang
         // reports also cover a hang before the SDK started, which its own tracker cannot; one it caught may show up
         // twice). SDKLink adds the network path and the socket's drops, SDKRequests a span for every request to the hub.
+        // Not the SDK's gesture transactions (#40918): each was named after the first gesture and stayed open for about
+        // 26 s, so the scrolling, typing and switching after it were all counted under it; SDKOperations records those
+        // operations itself, as the web app does, and the hub data landing on the main thread.
         o.tracesSampleRate = NSNumber(value: tracesSampleRate)
-        o.enableUserInteractionTracing = true
+        o.enableUserInteractionTracing = false
         o.enableNetworkTracking = true
         o.enableNetworkBreadcrumbs = true
         o.enableCaptureFailedRequests = true
@@ -431,6 +436,7 @@ nonisolated extension SDKTelemetry {
     /// The screen in front changed (`DevMode`, a code-chosen name): a navigation breadcrumb, and the `screen` tag every
     /// later event carries.
     static func screen(_ name: String) {
+        SDKOperations.screen(name)
         guard SentrySDK.isEnabled, lastScreen.withLock({ last in
             defer { last = name }
             return last != name

@@ -515,15 +515,24 @@ func TestActionLedgerHalfOpenProbeHardeningAndClaimCLIObserveAtomicSingleUse(t *
 			}
 		}
 
-		// 4. Doc receipt already PlatformSent (from 2-step readback) allowed ONCE, 2nd replay rejected;
-		//    PlatformRefused / PlatformUnavailable / PlatformAlreadyDelivered rejected.
-		docSentID := ledger.BeginAction("", "doc", "main", AudienceExternalHuman, true, EligibilityEligible)
-		ledger.RecordPlatformOutcome(docSentID, PlatformSent, "h2", "h2")
-		if !ledger.ClaimCLIObserve(docSentID, true, matchDoc) {
+		// 4. Doc receipt allows idempotent multi-block reuse within DefaultDocClaimWindow on the same
+		//    target, rejects different targets and expired IDs, and rejects non-sent terminal outcomes.
+		clock := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+		docLedger := NewActionLedger(WithLedgerClock(func() time.Time { return clock }))
+		docSentID := docLedger.BeginAction("", "doc", "main", AudienceExternalHuman, true, EligibilityEligible)
+		docLedger.RecordPlatformOutcome(docSentID, PlatformSent, "h2", "h2")
+		if !docLedger.ClaimCLIObserveTarget(docSentID, true, "hash_doc_a", matchDoc) {
 			t.Fatal("doc receipt with PlatformSent must allow first CLI observe claim")
 		}
-		if ledger.ClaimCLIObserve(docSentID, true, matchDoc) {
-			t.Fatal("doc receipt must reject second replayed CLI observe claim")
+		if !docLedger.ClaimCLIObserveTarget(docSentID, true, "hash_doc_a", matchDoc) {
+			t.Fatal("doc receipt must allow idempotent multi-block reuse within claim window on same target")
+		}
+		if docLedger.ClaimCLIObserveTarget(docSentID, true, "hash_doc_b", matchDoc) {
+			t.Fatal("doc receipt must reject cross-document target reuse")
+		}
+		clock = clock.Add(DefaultDocClaimWindow + time.Second)
+		if docLedger.ClaimCLIObserveTarget(docSentID, true, "hash_doc_a", matchDoc) {
+			t.Fatal("doc receipt must reject claim after DefaultDocClaimWindow expires")
 		}
 		for _, badPlat := range []PlatformOutcome{PlatformRefused, PlatformUnavailable, PlatformAlreadyDelivered, PlatformUncoveredBypass} {
 			id := ledger.BeginAction("", "doc", "main", AudienceExternalHuman, true, EligibilityEligible)

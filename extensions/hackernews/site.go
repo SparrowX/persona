@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // The site: the public Firebase API, which has no published rate limit but answers one item per request, so a list
@@ -65,7 +66,7 @@ type reading struct {
 
 func newSite(base string) *site {
 	// The default transport, so the proxy a sandboxed extension is given still applies.
-	return &site{base: base, http: &http.Client{Timeout: 15 * time.Second}, gate: make(chan struct{}, parallel), cache: map[string]cached{}}
+	return &site{base: base, http: ext.NewSafeHTTPClient(15 * time.Second), gate: make(chan struct{}, parallel), cache: map[string]cached{}}
 }
 
 func listPath(endpoint string) string { return "/" + endpoint + ".json" }
@@ -112,8 +113,11 @@ func (s *site) fetch(ctx context.Context, path string) ([]byte, error) {
 		return nil, requestError(err)
 	}
 	defer res.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(res.Body, answerMost+1))
+	body, err := ext.ReadBounded(res.Body, answerMost)
 	if err != nil {
+		if errors.Is(err, ext.ErrResponseTooLarge) {
+			return nil, errBadAnswer
+		}
 		return nil, requestError(err)
 	}
 	switch {
@@ -121,7 +125,7 @@ func (s *site) fetch(ctx context.Context, path string) ([]byte, error) {
 		return nil, errNotFound
 	case res.StatusCode != http.StatusOK:
 		return nil, fmt.Errorf("Hacker News answered HTTP %d", res.StatusCode)
-	case int64(len(body)) > answerMost || !json.Valid(body):
+	case !json.Valid(body):
 		return nil, errBadAnswer
 	case bytes.Equal(bytes.TrimSpace(body), []byte("null")): // the API's answer for an id it does not have
 		return nil, errNotFound

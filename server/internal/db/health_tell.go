@@ -120,3 +120,21 @@ func (d *DB) SetHealthTellResult(ctx context.Context, id, status, machine, sessi
 	})
 	return changed, err
 }
+
+// HealthTellByID returns one delivery ledger row, including the reserved destination after a restart.
+func (d *DB) HealthTellByID(ctx context.Context, id string) (HealthTell, bool, error) {
+	row, err := scanHealthTell(d.pool.QueryRow(ctx, `SELECT `+healthTellColumns+` FROM health_tells WHERE id = $1`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return HealthTell{}, false, nil
+	}
+	return row, err == nil, err
+}
+
+// HealthTellByClientID looks up the host delivery ledger by idempotency key (health-tell:<plugin tell id>).
+func (d *DB) HealthTellByClientID(ctx context.Context, clientID string) (HealthTell, bool, error) {
+	row, err := scanHealthTell(d.pool.QueryRow(ctx, `SELECT `+healthTellColumns+` FROM health_tells WHERE client_id = $1`, clientID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return HealthTell{}, false, nil
+	}
+	return row, err == nil, err
+}

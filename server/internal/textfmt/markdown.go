@@ -82,8 +82,8 @@ func SearchMarkdown(md string) string {
 
 // PushText is PlainMarkdown for a finished turn's push, whose text node already flattened to one line (snippet): a
 // table run into one line says its cells ("item · status · build · passed"), and an answer folded in an HTML block
-// (<details>) says its words, not nothing (#4462). Only the push reads text this way: a plan's title (PlanTitle) and
-// other one-line views keep PlainMarkdown's.
+// (<details>) says its words, not nothing (#4462). Only the push and an Orca bot's row, whose words Orca flattened,
+// read text this way: a plan's title (PlanTitle) and other one-line views keep PlainMarkdown's.
 func PushText(md string) string {
 	lines := strings.Split(SearchMarkdown(oneLineTables(md)), "\n")
 	for i, l := range lines {

@@ -81,6 +81,7 @@ type SessionTitleInput struct {
 	SessionTitle
 	Exchanges     []SessionTitleExchange
 	Retry, Source string
+	TooLong       int // the length of Retry's topic when that was all that was wrong with it, else 0
 }
 
 func RenderSessionTitleInput(in SessionTitleInput) string {

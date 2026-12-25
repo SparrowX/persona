@@ -99,13 +99,13 @@ func TestStartHerdrInstallsItFirst(t *testing.T) {
 		t.Fatalf("answer %v", out)
 	}
 	path := filepath.Join(fr.dir, "herdr")
-	got, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(got, body) {
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("installed %q, %v", got, err)
 	}
 	if st, _ := os.Stat(path); st.Mode().Perm() != 0o755 {
 		t.Fatalf("mode %v", st.Mode())
 	}
+	n.hinstall.WaitBackground() // The post-install start may have launched the server.
 	if fl.starts.Load() != 1 || fl.bins[0] != path {
 		t.Fatalf("%d starts of %v", fl.starts.Load(), fl.bins)
 	}

@@ -24,6 +24,8 @@ func TestHardOwnerOnlyDirectMatrix(t *testing.T) {
 		{"elicitation", proto.Interaction{Kind: proto.IxElicitation}, "", true},
 		{"auth_link_question", proto.Interaction{Kind: proto.IxQuestion, Questions: []proto.Question{{Question: "Open https://auth.example.com/oauth/authorize?state=1"}}}, "", true},
 		{"orca_owner_item", proto.Interaction{ID: "orcaitem_1", Kind: proto.IxQuestion}, "", true},
+		{"answered_in_orca", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", TerminalOnly: true, AnswerIn: proto.AnswerAppOrca}, "", true},
+		{"answered_in_a_codex_window", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", TerminalOnly: true}, "", false},
 		{"owner_proposal", proto.Interaction{Kind: proto.IxPermission, ToolName: "agent_send", OwnerProposal: true}, "", true},
 		{"approval_batch", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ApprovalBatchID: "batch_1"}, "", true},
 		{"outward_write", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", OutwardWrite: true}, "", true},
@@ -73,6 +75,7 @@ func TestInputCardSourceHardOwnerClassification(t *testing.T) {
 		{"irreversible_flag", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Reversible: &no}, "owner_irreversible"},
 		{"owner_proposal", proto.Interaction{Kind: proto.IxPermission, ToolName: "agent_send", OwnerProposal: true}, "owner_in_person"},
 		{"approval_batch", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ApprovalBatchID: "b1"}, "owner_in_person"},
+		{"answered_in_orca", proto.Interaction{Kind: proto.IxPlan, TerminalOnly: true, AnswerIn: proto.AnswerAppOrca}, "owner_in_person"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := InputCardSourceWithWhy(tc.ix, false, false, "")

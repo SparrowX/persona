@@ -14,6 +14,7 @@
   "completed_steps_other": "{count} completed steps",
   "attention_items_one": "{count} item needs attention",
   "attention_items_other": "{count} items need attention",
-  "toggle_workers": "Show or hide {count} workers",
+  "toggle_workers_one": "Show or hide {count} worker",
+  "toggle_workers_other": "Show or hide {count} workers",
   "workers": "Workers"
 }

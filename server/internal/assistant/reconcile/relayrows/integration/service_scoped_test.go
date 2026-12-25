@@ -328,7 +328,7 @@ func TestServiceQueueRetirementUsesSingleRowWhenEnabled(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(cutover, rowWrites)
-			st := newMemRelayStore()
+			st := newMemLaterRelayStore() // as in Postgres, what a message carried has its own table
 			now := time.Now().UTC()
 			st.putRaw(relayKey, map[string]any{
 				"queue": map[string]any{

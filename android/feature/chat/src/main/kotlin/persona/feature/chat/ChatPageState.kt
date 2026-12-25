@@ -761,6 +761,7 @@ internal fun rememberChatPageSession(key: SessionKey, chrome: ChatChromeBindings
     val readOnly = historyOnly || child != null || workflowAgent != null || key.sessionId.contains('@')
     var lastSession by remember(key) { mutableStateOf<Session?>(null) }
     var detailInfo by remember(key) { mutableStateOf<SessionInfo?>(null) }
+    var reconciledResume by remember(key) { mutableStateOf<ReconciledResume?>(null) }
     val adopted = remember(adoptedSessions, key) { adoptedSessions.lastOrNull { it.key == key } }
     val row = remember(sessionRow, adopted) {
         sessionRow?.let {
@@ -780,7 +781,7 @@ internal fun rememberChatPageSession(key: SessionKey, chrome: ChatChromeBindings
     val trackSwitch = !readOnly && renderStyle == ChatRenderStyle.Agent &&
         (AgentModelPanel.LAUNCHER_SWITCH in features || AgentModelPanel.ENGINE_SWITCH in features)
     val exact = "sessions_lookup" in features
-    val listed = remember(listedSessions, key) { listedSessions.firstOrNull { it.key == key && it.waiting == null } }
+    val listed = remember(listedSessions, key) { listedSessions.firstOrNull { it.key == key && it.waiting == null && !it.unlisted } }
     val needsSummaryDetail = !readOnly && row?.waiting != null
     val needsOptimisticReconcile = !readOnly && exact && optimisticUndelivered.isNotEmpty() && listed == null
     val needsArchivedDetail = row?.isArchivedAgent == true || details.completeRow?.isArchivedAgent == true
@@ -853,9 +854,9 @@ internal fun rememberChatPageSession(key: SessionKey, chrome: ChatChromeBindings
         }
     }
     val switch = details.switch.takeIf { trackSwitch }
-    val restoredComplete = details.completeRow?.takeIf { it.key == key && !it.isArchivedAgent }
+    val restoredComplete = details.completeRow?.takeIf { it.key == key && !it.isArchivedAgent && !it.unlisted }
     val liveSession = row?.let { listedRow ->
-        val authoritative = if (listed == null && listedRow.isArchivedAgent && restoredComplete != null) restoredComplete else listedRow
+        val authoritative = if (listed == null && (listedRow.isArchivedAgent || listedRow.unlisted) && restoredComplete != null) restoredComplete else listedRow
         val merged = sessionWithDetail(authoritative, lastSession, detailInfo, details.completeRow)
         switch?.over(merged) ?: merged
     } ?: details.completeRow?.takeIf { it.key == key } ?: child?.let {
@@ -875,8 +876,14 @@ internal fun rememberChatPageSession(key: SessionKey, chrome: ChatChromeBindings
         ?: optimisticUndelivered.takeIf { it.isNotEmpty() && !readOnly }?.let {
             Session(key.machineId, key.sessionId, assistant = renderStyle == ChatRenderStyle.Assistant, undelivered = it)
         }
-    val session = rawSession?.let { reconciledModes?.over(it) ?: it }
-    return ChatPageSession(child, workflowAgent, historyOnly, footer, readOnly, row, session, switch?.version ?: 0L, refreshDetail, ownerOffline != null, rawSession = rawSession)
+    val history = rawSession?.unlisted == true
+    LaunchedEffect(rawSession) {
+        val active = reconciledResume ?: return@LaunchedEffect
+        if (history || rawSession == null || !active.matchesBase(rawSession)) reconciledResume = null
+    }
+    val resumedSession = rawSession?.let { reconciledResume?.over(it) ?: it }
+    val session = if (history) rawSession else resumedSession?.let { reconciledModes?.over(it) ?: it }
+    return ChatPageSession(child, workflowAgent, historyOnly || history, footer, readOnly || history, row, session, switch?.version ?: 0L, refreshDetail, ownerOffline != null, rawSession = rawSession, onReconcileResumed = { base, resumed -> reconciledResume = ReconciledResume(key, base, resumed) })
 }
 
 private data class SessionLookup(
@@ -900,6 +907,7 @@ internal class ChatPageSession(
     val refreshDetail: suspend () -> Unit,
     val managerOffline: Boolean = false,
     val rawSession: Session? = session,
+    val onReconcileResumed: (base: Session, resumed: Session) -> Unit = { _, _ -> },
 )
 
 /** ChatPage's launcher switch and closeout: the switch drawn here, the closeout card's detail (moved as is). */
@@ -1212,9 +1220,10 @@ internal fun rememberChatPageModelActions(chrome: ChatChromeBindings, session: S
     glass: Boolean, assistantChat: Boolean, readOnly: Boolean, canSend: Boolean, turnFix: TurnErrorFix?, flags: ChatPageFlags,
     notice: MutableState<String?>, res: android.content.res.Resources, scope: kotlinx.coroutines.CoroutineScope,
     sessions: SessionsRepository): ChatPageModelActions {
+    if (readOnly || session?.unlisted == true) return ChatPageModelActions(null, null)
     val fixModel = chrome.onFixModel?.let { open -> { action: persona.core.designsystem.ReadinessActionId -> open(action, session?.launcher, session?.manager) } }
     val ownModelPicker = switches && chrome.assistantManagement != null &&
-        !readOnly && (canSend || turnFix == TurnErrorFix.ModelRoute)
+        (canSend || turnFix == TurnErrorFix.ModelRoute)
     val clearModelAction: (() -> Unit)? = session?.takeIf {
         it.modelPick != null && persona.core.domain.models.PersonaModelPanel.MODEL_PICK in persona.core.designsystem.LocalHubFeatures.current &&
             chrome.assistantManagement != null

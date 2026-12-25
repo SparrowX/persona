@@ -20,6 +20,7 @@ type fakeHost struct {
 	*platformtest.FakeBase
 	hiddenSpaces  map[string]bool   // the spaces extensions may not see
 	hiddenTodos   map[string]bool   // the to-dos judged, true for hidden
+	hiddenCalls   [][]string        // ids asked through TodosHidden
 	titles        map[string]string // to-do → its title
 	todosErr      error             // the to-dos cannot be read
 	openTodos     map[string]bool   // the to-dos in memory and not done
@@ -138,6 +139,7 @@ func (h *fakeHost) Shown(_ context.Context, conversation string, items []assista
 func (h *fakeHost) Todo(id string) (kept, open bool) { return h.openTodos[id], h.openTodos[id] }
 
 func (h *fakeHost) TodosHidden(_ context.Context, ids []string) map[string]bool {
+	h.hiddenCalls = append(h.hiddenCalls, slices.Clone(ids))
 	out := map[string]bool{}
 	for _, id := range ids {
 		if hidden, judged := h.hiddenTodos[id]; judged {

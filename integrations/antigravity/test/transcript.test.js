@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { startFakeNode } from '../../runtime-sdk/testing/fake-node.js'
 import { extractBackground } from '../lib/background.js'
 import { readTranscript, readTranscriptSteps, rememberObservedWake, stepsToItems, transcriptVersion } from '../lib/map.js'
-import { createAgyRuntime } from '../lib/runtime.js'
+import { createAgyRuntime } from './fast-timing.mjs'
 
 function logs(t) {
   const brain = mkdtempSync(join(tmpdir(), 'agy-transcript-'))

@@ -37,7 +37,7 @@ const source = readFileSync(new URL('../entry/src/main/ets/components/AgentListP
 const rowBindingSource = readFileSync(new URL('../entry/src/main/ets/models/RowBinding.ets', import.meta.url), 'utf8');
 const rowBindingCode = stripTypeScriptTypes(rowBindingSource.replace(/@ObservedV2\s*/g, '').replace(/@Trace\s*/g, '').replace(/\bexport\s+/g, ''));
 const { reconcileBoundRows } = new Function(rowBindingCode + '\nreturn { reconcileBoundRows };')();
-const { agentFamilySummary, agentRowPreview, agentRowTone, runningSubagents } = await import('../entry/src/main/ets/core/AgentRowPreview.ts');
+const { agentFamilySummary, agentRowPreview, agentRowTone, plainPreview, runningSubagents } = await import('../entry/src/main/ets/core/AgentRowPreview.ts');
 const { resolveAgentRowBrand, resolveDriverDisplayTitle } = await import('../entry/src/main/ets/core/DriverDescriptor.ts');
 
 function block(start, name) {
@@ -78,13 +78,13 @@ function pageClass(wire, translate) {
   const familyClass = stripTypeScriptTypes(block(source.indexOf('class BoundAgentFamily {'), 'BoundAgentFamily'));
   const BoundAgentFamily = new Function('return ' + familyClass)();
   return new Function('BoundAgentRow', 'AgentRowPresentation', 'BoundAgentGroup', 'BoundAgentFamily', 'Wire', 'tr', 'Colors', 'reconcileBoundRows', 'sessionNeedsYouTime',
-    'agentRowPreview', 'agentRowTone', 'runningSubagents', 'herdrTabName', 'agentFamilySummary', 'viewPhase', 'viewReason', 'viewStatusKey',
+    'agentRowPreview', 'agentRowTone', 'plainPreview', 'runningSubagents', 'herdrTabName', 'agentFamilySummary', 'viewPhase', 'viewReason', 'viewStatusKey',
     'resolveAgentRowBrand', 'resolveDriverDisplayTitle',
     stripTypeScriptTypes('class Page {\n' + ['isRowSelected','syncRowBindings','syncFamilyBindings', 'bindAgentRows', 'updateAgentRowPresentation', 'rowTime', 'rowStatus', 'rowStatusColor', 'needsStatusLabel', 'rowPlace','rowSpoken','subagentLine','rowTitle']
       .map(methodCode).join('\n') + '\n}\n') + '\nreturn Page;')(
         BoundAgentRow, AgentRowPresentation, BoundAgentGroup, BoundAgentFamily, wire, translate,
         { needs: 'needs', working: 'working', unread: 'unread', danger: 'danger', secondary: 'secondary' }, reconcileBoundRows, sessionNeedsYouTime,
-        agentRowPreview, agentRowTone, runningSubagents, herdrTabName, agentFamilySummary, viewPhase, viewReason, viewStatusKey,
+        agentRowPreview, agentRowTone, plainPreview, runningSubagents, herdrTabName, agentFamilySummary, viewPhase, viewReason, viewStatusKey,
         resolveAgentRowBrand, resolveDriverDisplayTitle);
 }
 

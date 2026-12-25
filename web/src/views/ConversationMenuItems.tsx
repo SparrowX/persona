@@ -130,14 +130,15 @@ export function leaderItem(
   );
 }
 
-/** The independent pin and direction role actions for a non-main, non-built-in conversation (#31269, #32533). */
+/** The independent pin and direction role actions for a non-main, non-built-in conversation (#31269, #32533, #40579). */
 export function conversationRoleItems(
   s: Session,
-  o: Pick<ConversationMenuOptions, "leader" | "pinned" | "canPin" | "canConvertToPin" | "orthogonalPins" | "onManageDirection" | "onMoveToDirection">,
+  o: Pick<ConversationMenuOptions, "leader" | "pinned" | "canPin" | "canConvertToPin" | "orthogonalPins" | "hasDirections" | "onManageDirection" | "onMoveToDirection">,
   deps: ConversationMenuDeps = conversationMenuDeps,
 ): MenuItem[] {
   if (o.orthogonalPins) {
-    const manageDirection = o.onManageDirection ?? o.onMoveToDirection;
+    const rawManage = o.onManageDirection ?? o.onMoveToDirection;
+    const manageDirection = (o.leader || o.hasDirections !== false) ? rawManage : undefined;
     return [
       ...(o.canPin ? [pinItem(s, !!o.pinned, deps, { leader: o.leader })] : []),
       ...(manageDirection

@@ -331,7 +331,7 @@ extension AppModel {
         let cardRow = cardSessionResolver()
         let byKey = Dictionary(sessions.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         let names = Dictionary(machines.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        let tasks = TasksStore.shared
+        let taskAgents = TasksStore.shared.taskAgents()
         func place(_ key: SessionKey) -> TabBadges.Place {
             TabBadges.place(key, session: byKey[key], quiet: isQuiet(key), mutes: pinsStore(key.group)?.mutes)
         }
@@ -339,7 +339,7 @@ extension AppModel {
             // waiting sessions through the cards' projection, as the Agents badge counts them (`countBadges`)
             needsYou: AgentsNeedsYou.rows(cards: scopedInteractions, waiting: AgentsNeedsYou.waiting(waitingRows(sessions, reading: cardRow))),
             sessions: sessions, place: place, session: { byKey[$0] }, machineName: { names[$0] },
-            isTask: { tasks.task(of: $0) != nil })
+            isTask: { taskAgents.contains($0) })
         // Persona answering in one of its own conversations: the face thinks (`FleetPersona`'s `assistant`).
         s.agents.assistantAnswering = sessions.contains { $0.assistant && $0.agentView.phase == .working }
         let loads = Dictionary(mergedFleet().stats?.loads.map { ($0.id, $0.percent) } ?? [], uniquingKeysWith: { a, _ in a })
@@ -352,7 +352,8 @@ extension AppModel {
         let data = HomeWidgetData.shared
         let now = Date()
         s.today = HomeToday.build(calendar: data.events, days: data.days, hub: HomeToday.hubMeetings(TasksStore.shared, now: now), now: now)
-        s.todos = HomeTodos.build(TodoStore.shared.todos, ticks: HomeWidgetActions.ticks, now: now, views: TodoStore.shared.views)
+        s.todos = HomeTodos.build(TodoStore.shared.todos, ticks: HomeWidgetActions.ticks, now: now, views: TodoStore.shared.views,
+                                  superseded: { TodoStore.shared.supersededFailedStarts(now: now) })
         let stats = mergedFleet().stats
         s.usage = HomeUsage.build(UsageWindows.live(UsageWindowsStore.shared.accounts, now: now), tokens: stats?.tokens ?? 0,
                                   tpm: stats?.tpm ?? 0, hourly: data.hourly, spent: data.spentToday(now))
@@ -471,10 +472,12 @@ enum HomeToday {
 enum HomeTodos {
     static let shown = 8
 
+    /// `superseded` gives `TodoTriageLogic.supersededFailedStarts` of `todos`, `views` and `now` when the caller keeps it
+    /// (`TodoStore.supersededFailedStarts(now:)`); asked only when a to-do failed to start.
     static func build(_ todos: [TodoItem], ticks: [String: HomeSnapshot.Tick], now: Date, calendar: Calendar = .current,
-                      views: [String: TodoSummary] = [:]) -> HomeSnapshot.Todos {
+                      views: [String: TodoSummary] = [:], superseded kept: (() -> Set<String>)? = nil) -> HomeSnapshot.Todos {
         let superseded = todos.contains(where: \.failedToStart)
-            ? TodoTriageLogic.supersededFailedStarts(todos, now: now, views: views)
+            ? kept?() ?? TodoTriageLogic.supersededFailedStarts(todos, now: now, views: views)
             : Set<String>()
         let open = todos.filter {
             !$0.isDone && !superseded.contains($0.id) && views[$0.id]?.isSuperseded != true

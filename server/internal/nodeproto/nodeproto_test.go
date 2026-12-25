@@ -110,6 +110,15 @@ func TestSpaceWorkspaceCapabilityAnnounced(t *testing.T) {
 	}
 }
 
+func TestBoundaryConstraintsCapabilityAnnounced(t *testing.T) {
+	if !slices.Contains(Announced, BoundaryConstraints) {
+		t.Fatalf("Announced lacks %q", BoundaryConstraints)
+	}
+	if slices.Contains(Required, BoundaryConstraints) {
+		t.Fatalf("%q must be optional, not in Required", BoundaryConstraints)
+	}
+}
+
 func TestRepoAdaptersCapabilityRequiresLocalRegistration(t *testing.T) {
 	if slices.Contains(Announced, RepoAdapters) || slices.Contains(Required, RepoAdapters) {
 		t.Fatalf("%q must depend on a node's local adapter registration", RepoAdapters)

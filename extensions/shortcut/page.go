@@ -169,7 +169,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 			if len(section.Items) >= maxViewItems {
 				break
 			}
-			section.Items = append(section.Items, wire.Component{Type: wire.ComponentRow, Key: "story-" + fmt.Sprint(item.ID), Title: clipText(item.Name, 1800), Subtitle: clipText(fmt.Sprintf("#%d · %s · %s", item.ID, item.StoryType, item.Deadline), 1800), Action: &wire.Action{ID: "detail", Values: map[string]string{"id": fmt.Sprint(item.ID)}}})
+			section.Items = append(section.Items, wire.Component{Type: wire.ComponentRow, Key: "story-" + fmt.Sprint(item.ID), Title: clipText(item.Name, 1800), Subtitle: clipText(joinNonEmpty(fmt.Sprintf("#%d", item.ID), item.StoryType, item.Deadline), 1800), Action: &wire.Action{ID: "detail", Values: map[string]string{"id": fmt.Sprint(item.ID)}}})
 		}
 		if len(section.Items) == 0 {
 			section.Items = append(section.Items, wire.Component{Type: wire.ComponentEmpty, Title: t.noStories})
@@ -215,7 +215,7 @@ func (a *app) createView(ctx context.Context, r *ext.UIRequest, st pageState) (*
 		if st.Description != "" {
 			items = append(items, capComponents(textComponents(st.Description), maxViewItems-4)...)
 		}
-		items = append(items, wire.Component{Type: wire.ComponentText, Text: clipText(fmt.Sprintf("%s: %d · %s: %s", t.state, st.WorkflowStateID, t.deadline, st.Deadline), 1800)}, wire.Component{Type: wire.ComponentButton, Title: t.create, Action: &wire.Action{ID: "confirm-create", Confirm: clipText(t.create+"\n"+st.Name, wire.StringMost)}}, wire.Component{Type: wire.ComponentButton, Title: t.back, Action: &wire.Action{ID: "create"}})
+		items = append(items, wire.Component{Type: wire.ComponentText, Text: clipText(joinNonEmpty(fmt.Sprintf("%s: %d", t.state, st.WorkflowStateID), metaField(t.deadline, st.Deadline)), 1800)}, wire.Component{Type: wire.ComponentButton, Title: t.create, Action: &wire.Action{ID: "confirm-create", Confirm: clipText(t.create+"\n"+st.Name, wire.StringMost)}}, wire.Component{Type: wire.ComponentButton, Title: t.back, Action: &wire.Action{ID: "create"}})
 		return &wire.View{Title: t.review, State: ext.EncodeState(st), Sections: []wire.Section{{Title: t.create, Items: items}}}, nil
 	}
 	workflows, err := a.client.workflows(ctx)
@@ -276,7 +276,11 @@ func detailView(r *ext.UIRequest, st pageState, item story, workflows []workflow
 			}
 		}
 	}
-	items := []wire.Component{{Type: wire.ComponentText, Text: clipText(t.state+": "+stateName+" · "+t.typeLabel+": "+item.StoryType+" · "+t.deadline+": "+item.Deadline, 1800)}}
+	metaLine := joinNonEmpty(metaField(t.state, stateName), metaField(t.typeLabel, item.StoryType), metaField(t.deadline, item.Deadline))
+	items := []wire.Component{}
+	if metaLine != "" {
+		items = append(items, wire.Component{Type: wire.ComponentText, Text: clipText(metaLine, 1800)})
+	}
 	if link := safeStoryLink(item.AppURL); link != "" {
 		items = append(items, wire.Component{Type: wire.ComponentLink, Title: t.open, URL: link})
 	}
@@ -337,7 +341,7 @@ func stateChoices(workflows []workflow, workflowID int64) []wire.Choice {
 		for _, state := range workflow.States {
 			if state.ID > 0 && state.Name != "" && !seen[state.ID] && len(out) < 50 {
 				seen[state.ID] = true
-				out = append(out, wire.Choice{Value: fmt.Sprint(state.ID), Title: clipText(workflow.Name+" · "+state.Name, 100)})
+				out = append(out, wire.Choice{Value: fmt.Sprint(state.ID), Title: clipText(joinNonEmpty(workflow.Name, state.Name), 100)})
 			}
 		}
 	}
@@ -382,4 +386,26 @@ func randomID() string {
 		panic(err)
 	}
 	return hex.EncodeToString(b[:])
+}
+
+// joinNonEmpty joins the non-blank fragments with " · ". Blank fragments are
+// dropped so an unset field never leaves a dangling separator. Non-blank
+// fragments are kept byte-for-byte.
+func joinNonEmpty(parts ...string) string {
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if strings.TrimSpace(part) != "" {
+			kept = append(kept, part)
+		}
+	}
+	return strings.Join(kept, " · ")
+}
+
+// metaField renders a "label: value" fragment, or an empty fragment when value
+// is blank, so joinNonEmpty omits the whole labeled field.
+func metaField(label, value string) string {
+	if strings.TrimSpace(value) == "" {
+		return ""
+	}
+	return label + ": " + value
 }

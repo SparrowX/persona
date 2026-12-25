@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -151,7 +152,9 @@ func testNodeBeforePrepareHome(t testing.TB) (*Node, string) {
 		agents: map[string]host.Agent{}, watches: map[string]*watch{}, state: &stateFile{Sessions: map[string]sessionState{}},
 		// The scripted shell is ready as soon as the fake creates it. Tests of shell readiness opt back into
 		// observation with watchShell (shellsettle_test.go).
-		shellSettled: true, readyPoll: 20 * time.Millisecond}
+		shellSettled: true, readyPoll: 20 * time.Millisecond,
+		// Work a turn leaves behind can log after its test ended (checkTurnUsage, once home is gone).
+		logger: log.New(io.Discard, "", 0)}
 	t.Cleanup(n.resumeWait.Wait)
 	t.Cleanup(n.cursor.hooksWait.Wait)
 	t.Cleanup(n.starts.close)

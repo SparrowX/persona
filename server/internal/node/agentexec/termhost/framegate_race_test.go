@@ -269,9 +269,3 @@ func TestFrameGateInFlightCloseAndDiscard(t *testing.T) {
 		}
 	})
 }
-
-type fakeTermControl struct {
-	done    chan struct{}
-	once    sync.Once
-	onClose func()
-}

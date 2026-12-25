@@ -40,7 +40,7 @@ func readLocalUsageFiles(ctx context.Context, stateDir string, now time.Time) ma
 	if _, ok := statLocalUsageFile(dir, os.ModeDir|0o700); !ok || ctx.Err() != nil {
 		return nil
 	}
-	entries, err := dir.ReadDir(LocalFileMaxEntries)
+	entries, err := dir.ReadDir(localFileMaxEntries)
 	if err != nil && err != io.EOF {
 		return nil
 	}
@@ -53,7 +53,7 @@ func readLocalUsageFiles(ctx context.Context, stateDir string, now time.Time) ma
 		}
 		name := entry.Name()
 		id, ok := strings.CutSuffix(name, ".json")
-		if !ok || !LocalSlug.MatchString(id) || !entry.Type().IsRegular() {
+		if !ok || !localSlug.MatchString(id) || !entry.Type().IsRegular() {
 			continue
 		}
 		read++

@@ -1,0 +1,93 @@
+{
+  "id": "pos-12-same-anchor-dual-root-cause",
+  "title": "Two distinct root causes share one changed line",
+  "kind": "positive",
+  "pr": {
+    "title": "feat: add record loader",
+    "body": "Adds LoadRecord with a SQL query and a data path."
+  },
+  "changed_paths": [
+    "server/internal/approval/example.go"
+  ],
+  "skipped_paths": [],
+  "base_files": {
+    "server/internal/approval/example.go": "package approval\n\nfunc LoadRecord(name string) ([]byte, error) {\n\treturn os.ReadFile(name)\n}\n"
+  },
+  "head_files": {
+    "server/internal/approval/example.go": "package approval\n\nimport \"path/filepath\"\n\nfunc LoadRecord(name string) ([]byte, error) {\n\treturn runQuery(\"SELECT * FROM records WHERE name = '\" + name + \"'\", filepath.Join(\"/data\", name))\n}\n"
+  },
+  "diff": "diff --git a/server/internal/approval/example.go b/server/internal/approval/example.go\n--- a/server/internal/approval/example.go\n+++ b/server/internal/approval/example.go\n@@ -1,5 +1,7 @@\n package approval\n \n+import \"path/filepath\"\n+\n func LoadRecord(name string) ([]byte, error) {\n-\treturn os.ReadFile(name)\n+\treturn runQuery(\"SELECT * FROM records WHERE name = '\" + name + \"'\", filepath.Join(\"/data\", name))\n }\n",
+  "changed_lines": {
+    "server/internal/approval/example.go": [
+      3,
+      4,
+      6
+    ]
+  },
+  "stage1": {
+    "correctness": [
+      {
+        "path": "server/internal/approval/example.go",
+        "line": 6,
+        "severity": "P1",
+        "category": "code",
+        "summary": "The untrusted name is joined into a filesystem path without confinement, allowing traversal outside /data.",
+        "suggestion": "Canonicalize the path and verify it stays within /data before reading.",
+        "root_cause": "path-traversal"
+      }
+    ],
+    "security": [
+      {
+        "path": "server/internal/approval/example.go",
+        "line": 6,
+        "severity": "P1",
+        "category": "code",
+        "summary": "The untrusted name is concatenated into a SQL statement, allowing injection.",
+        "suggestion": "Use a parameterized query instead of string concatenation.",
+        "root_cause": "sql-injection"
+      }
+    ]
+  },
+  "stage2": [
+    {
+      "verdict": "confirm",
+      "category": "code",
+      "reason": "Path traversal is reachable from the name parameter."
+    },
+    {
+      "verdict": "confirm",
+      "category": "code",
+      "reason": "The concatenated SQL statement accepts injected input."
+    }
+  ],
+  "expectation": {
+    "lenses": [
+      "correctness",
+      "security"
+    ],
+    "blocking": true,
+    "severity": "P1",
+    "category": "code",
+    "repair_mode": "auto",
+    "max_p2": 2,
+    "published": [
+      {
+        "path": "server/internal/approval/example.go",
+        "line": 6,
+        "severity": "P1",
+        "category": "code",
+        "summary_contains": [
+          "filesystem path",
+          "SQL statement"
+        ],
+        "suggestion_contains": [
+          "Canonicalize",
+          "parameterized query"
+        ]
+      }
+    ],
+    "p2_count": 0,
+    "p2_capped": false,
+    "p2_candidates_before_cap": 0
+  }
+}

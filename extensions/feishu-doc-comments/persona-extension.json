@@ -1,0 +1,159 @@
+{
+  "manifest_version": 1,
+  "id": "feishu-doc-comments",
+  "name": "飞书文档评论",
+  "version": "0.1.3",
+  "icon": "assets/icon.png",
+  "description": "监听指定飞书文档的白名单评论，按文档独立对话，支持观察、确认或自动回复。",
+  "publisher": "nwverse",
+  "tags": [
+    "飞书",
+    "文档"
+  ],
+  "engines": {
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": "bin/feishu-doc-comments"
+  },
+  "permissions": {
+    "network": [
+      "*.feishu.cn",
+      "*.larksuite.com"
+    ]
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "documents": {
+        "type": "array",
+        "title": "白名单文档",
+        "description": "每项填一个飞书或 Lark 的 wiki、docx 链接或令牌。",
+        "items": {
+          "type": "string"
+        },
+        "uniqueItems": true
+      },
+      "authors": {
+        "type": "array",
+        "title": "白名单评论人",
+        "description": "每项填一个 open_id。仅添加可触发助手的可信任人员，始终排除本人。",
+        "items": {
+          "type": "string"
+        },
+        "uniqueItems": true
+      },
+      "trigger": {
+        "type": "string",
+        "title": "触发模式",
+        "description": "只检查每个未解决评论楼的最新回复。",
+        "default": "mention",
+        "oneOf": [
+          {
+            "const": "mention",
+            "title": "仅 @ 本人"
+          },
+          {
+            "const": "all",
+            "title": "全部白名单评论"
+          }
+        ]
+      },
+      "mode": {
+        "type": "string",
+        "title": "回复模式",
+        "description": "观察仅在本地记录匹配。自动回复将以本人身份发布。",
+        "default": "observe",
+        "oneOf": [
+          {
+            "const": "observe",
+            "title": "只读观察"
+          },
+          {
+            "const": "confirm",
+            "title": "先确认"
+          },
+          {
+            "const": "auto",
+            "title": "自动回复"
+          }
+        ]
+      },
+      "approval": {
+        "type": "string",
+        "title": "确认单条草稿",
+        "description": "核对扩展数据目录 drafts.json 中的草稿，15 分钟内粘贴对应的一次性确认码。",
+        "default": ""
+      },
+      "interval": {
+        "type": "integer",
+        "title": "轮询间隔（秒）",
+        "description": "两轮扫描之间的等待时间。",
+        "minimum": 10,
+        "maximum": 86400,
+        "default": 60
+      },
+      "skip_history": {
+        "type": "boolean",
+        "title": "首次跳过历史存量",
+        "description": "按账号和文档分别在首次完整扫描时生效。",
+        "default": true
+      },
+      "background": {
+        "type": "string",
+        "title": "背景说明文件",
+        "description": "可选，填写中枢上的 UTF-8 文本绝对路径，文件内容会传给助手。",
+        "default": ""
+      },
+      "profile": {
+        "type": "string",
+        "title": "飞书 CLI 配置",
+        "description": "留空使用当前登录的用户配置。",
+        "default": ""
+      },
+      "launcher": {
+        "type": "string",
+        "title": "启动器",
+        "description": "留空沿用主助手默认值。",
+        "format": "launcher",
+        "maxLength": 64
+      },
+      "model": {
+        "type": "string",
+        "title": "模型",
+        "description": "可选，每轮向通道传递。",
+        "maxLength": 128
+      },
+      "effort": {
+        "title": "推理强度",
+        "description": "可选，选择模型支持的推理强度。",
+        "type": "string",
+        "maxLength": 32
+      },
+      "tier": {
+        "title": "模型档位",
+        "description": "可选，仅用于新会话。明确指定的启动器和模型优先。",
+        "type": "string",
+        "maxLength": 64
+      }
+    }
+  },
+  "contributes": {
+    "channel": [
+      {
+        "id": "feishu_doc_comments",
+        "name": "Feishu document comments",
+        "kind": "im",
+        "capabilities": {
+          "format": "plain",
+          "asks": "none",
+          "reply_only": true,
+          "threads": true
+        }
+      }
+    ]
+  }
+}

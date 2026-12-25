@@ -1842,6 +1842,54 @@ class ConnectorTest(unittest.TestCase):
         self.c.catch_up()
         self.assertEqual([m["id"] for m in self.c.store.messages("c1", 0, 10)], ["m1", "m2", "m3"])
 
+    def feed(self, **chats):
+        """What Feishu's feed says of each chat, and its newest message with it, as the real one answers."""
+        items = [dict({"kind": "dm", "mute": "normal", "unread": 0, "last_at": time.time()}, id=cid, **chat)
+                 for cid, chat in chats.items()]
+        newest = [self.said[i["id"]][-1] for i in items if self.said.get(i["id"])]
+        self.backend.feed_cards = lambda **_: {"chats": items, "messages": newest}
+        self.backend.history = lambda chat, positions: [m for m in self.said[chat] if m["position"] in positions]
+
+    def test_the_newest_message_of_the_feed_does_not_hide_the_ones_before_it(self):
+        self.sign_in()
+        self.said = {"d1": [message("d1-%d" % i, "d1", i) for i in range(1, 5)],
+                     "g1": [message("g1-%d" % i, "g1", i, kind="group", at_me=i == 2) for i in range(1, 5)],
+                     "new": [message("new-%d" % i, "new", i) for i in range(1, 4)],
+                     "read": [message("read-%d" % i, "read", i) for i in range(1, 4)]}
+        self.c.on_message(self.said["d1"][0])
+        self.c.on_message(self.said["g1"][0])
+        self.feed(d1={"last_position": 4, "unread": 3}, new={"last_position": 3, "unread": 3},
+                  g1={"last_position": 4, "unread": 3, "kind": "group", "mute": "muted"},
+                  read={"last_position": 3, "read_position": 3})
+        self.c.catch_up()
+        kept = {chat: [m["position"] for m in self.c.store.messages(chat, 0, 10)] for chat in self.said}
+        # Chats heard from before (muted or not) and unread direct chats are complete. One already read is not fetched.
+        self.assertEqual(kept, {"d1": [1, 2, 3, 4], "g1": [1, 2, 3, 4], "new": [1, 2, 3], "read": [3]})
+        things = {t["thread"]: t["kind"] for t in self.c.inbox_collect({})["things"] if not t.get("done")}
+        self.assertEqual(things, {"d1": "dm", "new": "dm", "g1": "mention"})
+
+    def test_a_gap_that_could_not_be_fetched_is_closed_on_the_next_connection(self):
+        self.sign_in()
+        self.said = {"d1": [message("d1-%d" % i, "d1", i) for i in range(1, 4)]}
+        self.c.on_message(self.said["d1"][0])
+        self.feed(d1={"last_position": 3, "unread": 2})
+        with mock.patch.object(self.backend, "history", side_effect=RuntimeError("offline")):
+            self.c.catch_up()
+        self.assertEqual([m["position"] for m in self.c.store.messages("d1", 0, 10)], [1])
+        self.c.catch_up()
+        self.assertEqual([m["position"] for m in self.c.store.messages("d1", 0, 10)], [1, 2, 3])
+
+    def test_catching_up_is_not_limited_to_the_chats_that_moved_last(self):
+        self.sign_in()
+        ids = ["d%d" % i for i in range(connector_mod.CATCH_UP_CHATS + 10)]
+        self.said = {cid: [message("%s-%d" % (cid, i), cid, i) for i in (1, 2, 3)] for cid in ids}
+        for cid in ids:
+            self.c.on_message(self.said[cid][0])
+        self.feed(**{cid: {"last_position": 3, "unread": 2} for cid in ids})
+        self.c.catch_up()
+        behind = [cid for cid in ids if [m["position"] for m in self.c.store.messages(cid, 0, 10)] != [1, 2, 3]]
+        self.assertEqual(behind, [])
+
     def test_the_mute_refresh_fetches_a_group_message_the_connection_never_pushed(self):
         self.sign_in()
         self.backend.chats["g1"] = {"name": "项目群", "last_position": 1, "mute": "normal"}

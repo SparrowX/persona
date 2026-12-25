@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -456,4 +457,44 @@ func TestDelayedQueuedReceiptProtectsNewerOwnerTurn(t *testing.T) {
 	c.Status = proto.StatusIdle
 	f.setSessions("server", c)
 	check("server", now.Add(time.Second), false)
+}
+
+// A node's rows do not say which are assistant conversations: one started in its own folder is one, an Agent is not.
+func TestRefusalClosesAssistantConversationsOnly(t *testing.T) {
+	d := newFleetDevs()
+	d.add("server", "Computer")
+	d.setSessions("server", []proto.Session{{SessionID: "own-folder", Cwd: "/home/u/trip", TurnError: "The model's safeguards flagged this request."},
+		{SessionID: "agent", Cwd: "/home/u/trip", TurnError: "The model's safeguards flagged this request."}})
+	s, _ := newQuietServiceWithOpts(t, nil, shortSuperviseTimings, Options{Devices: d})
+	stopHolds(t, s)
+	s.originSet(t.Context(), "server", "own-folder", OriginUser, "", "")
+	if own, agent := s.refusalCloses(t.Context(), "server", "own-folder"), s.refusalCloses(t.Context(), "server", "agent"); !own || agent {
+		t.Fatalf("closed: the conversation in its own folder %v, the ordinary Agent %v", own, agent)
+	}
+}
+
+// "Resume updates" wakes a run that waits, and stays until one is sent: a daily run too late to run and a busy node leave it.
+func TestResumeWaitsForARunThatIsSent(t *testing.T) {
+	s, f := newQuietServiceOn(t, &memStore{})
+	stopHolds(t, s)
+	f.setSessions("server", proto.Session{SessionID: "side", MachineID: "server", Assistant: true, Status: proto.StatusDone, TurnError: "The model's safeguards flagged this request."})
+	var tries atomic.Int32
+	f.answerNode(DeviceAssistantSend, func(string, json.RawMessage) (any, error) {
+		tries.Add(1)
+		return nil, &rpc.Error{Code: assistantwire.CodeConversationBusy, Message: "busy", Data: json.RawMessage(`{"delivered":"none"}`)}
+	})
+	now, late, armed := time.Now().UTC(), time.Now().Add(-45*time.Minute), time.Now().Add(-2*time.Hour)
+	setTasks(s, schedule.Task{ID: "late", Prompt: "p", Repeat: schedule.RepeatDaily, Time: late.In(s.location(t.Context())).Format("15:04"), MachineID: "server", SessionID: "side", Enabled: true, ArmedAt: armed},
+		schedule.Task{ID: "hourly", Prompt: "p", Repeat: schedule.RepeatInterval, EveryMinutes: 60, At: now.Add(-time.Minute), MachineID: "server", SessionID: "side", Enabled: true, ArmedAt: armed})
+	go s.schedule().ScheduleLoop(t.Context())
+	waitFor(t, "the owner's notice", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.pushes) > 0 })
+	at := time.Now()
+	if _, err := s.resumeUpdates(t.Context(), "side"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "a run to be tried", func() bool { return tries.Load() > 0 })
+	if took := time.Since(at); took > 8*time.Second { // the schedule looks again by itself after ten seconds
+		t.Errorf("tried %s after Resume updates", took)
+	}
+	waitFor(t, "Resume updates to be left for the next try", func() bool { return !s.refusalCloses(t.Context(), "server", "side") })
 }

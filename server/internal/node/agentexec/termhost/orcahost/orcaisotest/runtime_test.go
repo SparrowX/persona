@@ -9,7 +9,47 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/orcart"
 )
+
+// Exercise the actual unary methods without an account, provider or real conversation.
+func TestOrcaIsolatedConversationReadMarks(t *testing.T) {
+	o := Start(t)
+	ctx := Context(t)
+	st, err := o.Client.Probe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Has(orcart.CapActivityMarks) {
+		t.Skip("no conversation marks")
+	}
+	row := orcart.AgentRow{PaneKey: "structured-agent-session-" + ChatID + ":leaf", StateStartedAt: time.Now().UnixMilli() - 1000}
+	var marks orcart.ActivityMarks
+	check := func(want bool) {
+		t.Helper()
+		if err := marks.Refresh(ctx, o.Client); err != nil {
+			t.Fatal(err)
+		}
+		if marks.Read(row) != want {
+			t.Fatalf("read = %t, want %t", marks.Read(row), want)
+		}
+	}
+	check(false)
+	if st.Has(orcart.CapAttentionAck) {
+		if err := o.Client.Seen(ctx, ChatID, "test", 1); err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+	}
+	if err := o.Client.MarkActivityRead(ctx, row.PaneKey, row.StateStartedAt); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	row.StateStartedAt++
+	check(false)
+}
 
 // The tests refuse to write to any Orca but the temporary one: metadata outside the temporary root (a user's profile),
 // a socket outside it, none at all, or a process that is not of the temporary HOME. No server is needed for this one.

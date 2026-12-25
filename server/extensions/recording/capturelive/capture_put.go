@@ -149,7 +149,7 @@ func (s *Service) handlePut(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	if out != nil {
 		resp.Status = string(out.Status)
-		resp.Revision = out.Revision
+		resp.Revision = out.MetaRevision // the content's: a refused writer goes on from it
 		resp.Base = out.Base
 		resp.Next = out.Next
 		resp.Stopped = out.Stopped

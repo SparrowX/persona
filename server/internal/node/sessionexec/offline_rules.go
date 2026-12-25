@@ -53,14 +53,14 @@ func OfflineRefreshTTL(lastScan time.Duration) time.Duration {
 
 var offlineNonAlnum = lazyre.New(`[^A-Za-z0-9]`)
 
-// ProjectName encodes a directory the way Claude Code names its projects
+// projectName encodes a directory the way Claude Code names its projects
 // folders (every non-alphanumeric run becomes "-").
-func ProjectName(dir string) string { return offlineNonAlnum.ReplaceAllString(dir, "-") }
+func projectName(dir string) string { return offlineNonAlnum.ReplaceAllString(dir, "-") }
 
 // AssistantProjectName is the encoded projects directory for the node's own
 // assistant directory under home.
 func AssistantProjectName(home string) string {
-	return ProjectName(identity.AssistantDir(home))
+	return projectName(identity.AssistantDir(home))
 }
 
 // AssistantProjectOf maps an encoded projects base back to this node's own
@@ -114,7 +114,7 @@ func SpaceProjectPossible(base string) bool {
 		return true
 	}
 	for dir := range identity.TrackDirs() {
-		encoded := ProjectName(dir)
+		encoded := projectName(dir)
 		if base == encoded || strings.HasPrefix(base, encoded+"-") {
 			return true
 		}
@@ -161,9 +161,9 @@ func LauncherCheckProject(base string) bool {
 	return false
 }
 
-// LauncherCheckDir reports whether dir is a launcher health check's temp
+// launcherCheckDir reports whether dir is a launcher health check's temp
 // directory path.
-func LauncherCheckDir(dir string) bool {
+func launcherCheckDir(dir string) bool {
 	for _, prefix := range []string{"persona-check-", compat.LauncherCheckDir} {
 		i := strings.LastIndex(dir, "/"+prefix)
 		if i < 0 {
@@ -189,5 +189,5 @@ func LauncherCheckRun(base, start string, startDirExists bool) bool {
 	if startDirExists {
 		return false // the directory exists: not one of the check's
 	}
-	return start == "" || LauncherCheckDir(start)
+	return start == "" || launcherCheckDir(start)
 }

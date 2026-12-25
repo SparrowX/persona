@@ -22,7 +22,8 @@ export class BoundRow<T> {
  */
 export function reconcileBoundRows<T>(current: BoundRow<T>[], rows: readonly T[], keyOf: (row: T) => string,
   currentOwner: Object | undefined, nextOwner: Object, currentScope: string, nextScope: string): BoundRow<T>[] {
-  const previous: BoundRow<T>[] = currentOwner === nextOwner && currentScope === nextScope ? current : [];
+  const sameOwnerScope = currentOwner === nextOwner && currentScope === nextScope;
+  const previous: BoundRow<T>[] = sameOwnerScope ? current : [];
   const available = new Map<string, BoundRow<T>[]>();
   previous.forEach((binding: BoundRow<T>) => {
     const bindings = available.get(binding.identity) || [];
@@ -31,7 +32,9 @@ export function reconcileBoundRows<T>(current: BoundRow<T>[], rows: readonly T[]
   });
   const occurrences = new Map<string, number>();
   const result: BoundRow<T>[] = [];
-  rows.forEach((row: T) => {
+  let sameArray = sameOwnerScope && previous.length === rows.length;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
     const stableKey = keyOf(row);
     const occurrence = occurrences.get(stableKey) || 0;
     occurrences.set(stableKey, occurrence + 1);
@@ -39,11 +42,13 @@ export function reconcileBoundRows<T>(current: BoundRow<T>[], rows: readonly T[]
     const matches = available.get(identity);
     const binding = matches && matches.length ? matches.shift() : undefined;
     if (binding) {
-      binding.value = row;
+      if (binding.value !== row) binding.value = row;
       result.push(binding);
+      if (sameArray && previous[i] !== binding) sameArray = false;
     } else {
       result.push(new BoundRow<T>(identity, row));
+      sameArray = false;
     }
-  });
-  return result;
+  }
+  return sameArray ? current : result;
 }

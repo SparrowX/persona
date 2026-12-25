@@ -27,10 +27,10 @@ import (
 )
 
 const (
-	WorktreePortFirst     = 20000
-	WorktreePortBlockSize = 10
+	worktreePortFirst     = 20000
+	worktreePortBlockSize = 10
 	worktreePortBlocks    = 1000 // blocks in the range: 20000-29999
-	WorktreePortLast      = WorktreePortFirst + worktreePortBlocks*WorktreePortBlockSize - 1
+	worktreePortLast      = worktreePortFirst + worktreePortBlocks*worktreePortBlockSize - 1
 	worktreePortTimeout   = 2 * time.Second // the git calls behind one answer, so a start is never held up long
 )
 
@@ -41,10 +41,10 @@ func worktreePortSlot(key string) int {
 	return int(h.Sum64() % worktreePortBlocks)
 }
 
-// AssignWorktreePortSlots gives each key a block number no other key has: in key order, the key's own block
+// assignWorktreePortSlots gives each key a block number no other key has: in key order, the key's own block
 // (worktreePortSlot) or, when an earlier key has it, the next free one (wrapping). The answer depends only on the set
 // of keys, never on their order. At most worktreePortBlocks keys get one.
-func AssignWorktreePortSlots(keys []string) map[string]int {
+func assignWorktreePortSlots(keys []string) map[string]int {
 	sorted := slices.Clone(keys)
 	slices.Sort(sorted)
 	sorted = slices.Compact(sorted)
@@ -64,14 +64,14 @@ func AssignWorktreePortSlots(keys []string) map[string]int {
 	return out
 }
 
-// WorktreePortBase is the first port of block slot.
-func WorktreePortBase(slot int) int {
-	return WorktreePortFirst + slot*WorktreePortBlockSize
+// worktreePortBase is the first port of block slot.
+func worktreePortBase(slot int) int {
+	return worktreePortFirst + slot*worktreePortBlockSize
 }
 
 // WorktreePortRange is "first-last" of the block starting at base.
 func WorktreePortRange(base int) string {
-	return strconv.Itoa(base) + "-" + strconv.Itoa(base+WorktreePortBlockSize-1)
+	return strconv.Itoa(base) + "-" + strconv.Itoa(base+worktreePortBlockSize-1)
 }
 
 // listedWorktree is one entry of `git worktree list --porcelain`: its folder and its key (the branch's short name,
@@ -81,8 +81,8 @@ type listedWorktree struct {
 	bare      bool
 }
 
-// ParseWorktreeList reads `git worktree list --porcelain`; the main checkout (or the bare repository) comes first.
-func ParseWorktreeList(out string) []listedWorktree {
+// parseWorktreeList reads `git worktree list --porcelain`; the main checkout (or the bare repository) comes first.
+func parseWorktreeList(out string) []listedWorktree {
 	var list []listedWorktree
 	for _, block := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n\n") {
 		var w listedWorktree
@@ -107,9 +107,9 @@ func ParseWorktreeList(out string) []listedWorktree {
 	return list
 }
 
-// WorktreePortFor is the first port of the block of the linked worktree whose folder is top, among the worktrees
+// worktreePortFor is the first port of the block of the linked worktree whose folder is top, among the worktrees
 // list names; false for the main checkout, a bare repository or a folder the list does not name.
-func WorktreePortFor(list []listedWorktree, top string) (int, bool) {
+func worktreePortFor(list []listedWorktree, top string) (int, bool) {
 	if len(list) < 2 || top == "" {
 		return 0, false
 	}
@@ -131,11 +131,11 @@ func WorktreePortFor(list []listedWorktree, top string) (int, bool) {
 	if own == "" {
 		return 0, false
 	}
-	slot, ok := AssignWorktreePortSlots(keys)[own]
+	slot, ok := assignWorktreePortSlots(keys)[own]
 	if !ok {
 		return 0, false
 	}
-	return WorktreePortBase(slot), true
+	return worktreePortBase(slot), true
 }
 
 // WorktreePort is the first port of the block of the linked worktree dir is in; false when dir is in none (see the
@@ -155,7 +155,7 @@ func WorktreePort(ctx context.Context, dir string) (int, bool) {
 	if err != nil {
 		return 0, false
 	}
-	return WorktreePortFor(ParseWorktreeList(out), top)
+	return worktreePortFor(parseWorktreeList(out), top)
 }
 
 // WorktreePortEnv is what a start tab's shell in dir is given for its dev servers ("KEY=VALUE"): PERSONA_PORT and

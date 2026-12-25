@@ -41,10 +41,24 @@ func ReadSystem(ctx context.Context) proto.System {
 	if limit, _, ok := cgroupMemory(cgroupRoot); ok && limit < s.Memory {
 		s.Memory = limit
 	}
-	if b, err := os.ReadFile("/proc/stat"); err == nil {
-		_, _, s.BootTime = parseProcStat(b)
-	}
+	s.BootTime = bootTimeUnix()
 	return s
+}
+
+// BootTime returns the operating system boot time in UTC, or the zero Time when unavailable.
+func BootTime() time.Time {
+	if sec := bootTimeUnix(); sec > 0 {
+		return time.Unix(sec, 0).UTC()
+	}
+	return time.Time{}
+}
+
+func bootTimeUnix() int64 {
+	if b, err := os.ReadFile("/proc/stat"); err == nil {
+		_, _, boot := parseProcStat(b)
+		return boot
+	}
+	return 0
 }
 
 type linuxCollector struct {

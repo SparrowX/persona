@@ -1,11 +1,16 @@
 package local
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
 // includeRepo is a repository with one commit (app.txt, .gitignore and .worktreeinclude as given) and git configured
@@ -293,5 +298,40 @@ func TestIncludePathspecs(t *testing.T) {
 	}
 }
 
-// Every way the node makes a worktree brings the local files along: an Agent's own (git), "New worktree…" through
-// herdr, and a reviewer's copy.
+type includeTaskHost struct{ testHost }
+
+func (includeTaskHost) Refresh(context.Context) error                     { return nil }
+func (includeTaskHost) RuntimeSessions() []proto.Session                  { return nil }
+func (includeTaskHost) ProcessBusy(context.Context, string) (bool, error) { return false, nil }
+
+// A task workspace made from a computer's own checkout gets the local files too, and still cleans up as before (#20492).
+func TestLocalTaskWorkspaceGetsLocalFiles(t *testing.T) {
+	home := workspaceTemp(t)
+	s := testService(&Service{home: home, dir: filepath.Join(home, ".persona")})
+	s.host = includeTaskHost{}
+	repo := initLocalTestRepo(t, "trunk")
+	includeWrite(t, repo, ".gitignore", ".env\n")
+	includeWrite(t, repo, WorktreeIncludeFile, ".env\n")
+	workspaceGit(t, repo, "add", ".")
+	workspaceGit(t, repo, "commit", "-m", "Local files")
+	includeWrite(t, repo, ".env", "TOKEN=1\n")
+
+	ready, req := executeLocalPrepare(t, t.Context(), s, repo)
+	if ready.State != "ready" || len(ready.Repositories) != 1 || ready.Repositories[0].Dirty {
+		t.Fatal(ready)
+	}
+	if got := includeRead(req.Plan.RootPath, ".env"); got != "TOKEN=1\n" {
+		t.Fatalf(".env in the task workspace = %q", got)
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.Execute(t.Context(), "cleanup", raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.(taskworkspace.Record); got.State != "removed" || got.Error != nil {
+		t.Fatal(got)
+	}
+}

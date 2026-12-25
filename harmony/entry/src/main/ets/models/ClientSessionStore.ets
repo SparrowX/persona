@@ -296,6 +296,20 @@ export class ClientSessionStore {
   heldRefresh: boolean = false;
   private syncedGeneration: number = -1;
   private savedSnapshotStamp: string = '';
+  private lastSnapshotSaveAt: number = 0;
+  private lastArchiveIndexAt: number = 0;
+  private lastBackgroundRefreshAt: number = 0;
+  private backgroundBurstCount: number = 0;
+  private lastRosterRefreshAt: number = 0;
+  private lastTodoRefreshAt: number = 0;
+  private lastInboxRefreshAt: number = 0;
+  private lastSettingsRefreshAt: number = 0;
+  private lastInteractionsRefreshAt: number = 0;
+  private rosterRefreshDirty: boolean = true;
+  private todoRefreshDirty: boolean = true;
+  private inboxRefreshDirty: boolean = true;
+  private settingsRefreshDirty: boolean = true;
+  private interactionsRefreshDirty: boolean = true;
   private directoryRefreshOnly: boolean = false;
   private pendingSeenTimers: Map<string, number> = new Map();
   private rosterSlots: WeakMap<ResourceRow[], number> = new WeakMap<ResourceRow[], number>();
@@ -338,6 +352,29 @@ export class ClientSessionStore {
     this.deletedConversationTombstones.clear();
     this.computerStatusPending.clear();
   }
+
+  resetRefreshThrottles(): void {
+    this.lastBackgroundRefreshAt = 0;
+    this.backgroundBurstCount = 0;
+    this.lastRosterRefreshAt = 0;
+    this.lastTodoRefreshAt = 0;
+    this.lastInboxRefreshAt = 0;
+    this.lastSettingsRefreshAt = 0;
+    this.lastInteractionsRefreshAt = 0;
+    this.lastSnapshotSaveAt = 0;
+    this.lastArchiveIndexAt = 0;
+    this.rosterRefreshDirty = true;
+    this.todoRefreshDirty = true;
+    this.inboxRefreshDirty = true;
+    this.settingsRefreshDirty = true;
+    this.interactionsRefreshDirty = true;
+  }
+
+  markTodoRefreshDirty(): void { this.todoRefreshDirty = true; }
+  markInboxRefreshDirty(): void { this.inboxRefreshDirty = true; }
+  markRosterRefreshDirty(): void { this.rosterRefreshDirty = true; }
+  markSettingsRefreshDirty(): void { this.settingsRefreshDirty = true; }
+  markInteractionsRefreshDirty(): void { this.interactionsRefreshDirty = true; }
 
   invalidateTodayTokens(): void {
     this.todayTokensRefreshing = false;
@@ -415,7 +452,7 @@ export class ClientSessionStore {
   }
   countsRosterEntries(): CountsManagerRosterEntry[] {
     return this.model.managers.map((row: ResourceRow): CountsManagerRosterEntry =>
-      countsRosterEntryFromData(row.id, row.data(), row.isInstallingManager())
+      countsRosterEntryFromData(row.id, row.readData(), row.isInstallingManager())
     );
   }
   persistCountsViews(hub: string): void {
@@ -839,7 +876,7 @@ export class ClientSessionStore {
     const prior = this.directoryCopies.get(row);
     if (prior && prior.row.matches(row, group, state)) return prior;
     const copy = row.copy(group, state);
-    const entry: DirectoryCopy = { row: copy, key: copy.key(), assistant: row.kind === 'session' && Wire.bool(row.data(), 'assistant') };
+    const entry: DirectoryCopy = { row: copy, key: copy.key(), assistant: row.kind === 'session' && Wire.bool(row.readData(), 'assistant') };
     this.directoryCopies.set(row, entry);
     return entry;
   }
@@ -852,7 +889,7 @@ export class ClientSessionStore {
     const views: ClientModel[] = [this.model]; for (const view of this.host.views().values()) views.push(view);
     for (const view of views) {
       if (this.host.retired(view) || !profiles.has(view.profile.id) || this.host.forgettingProfiles().has(view.profile.id)) continue;
-      for (const row of view.sessions) { if (Wire.bool(row.data(), 'deleted')) continue; const entry = this.directoryRow(row, view); if (!entry.assistant) sessions.set(entry.key, entry.row); }
+      for (const row of view.sessions) { if (Wire.bool(row.readData(), 'deleted')) continue; const entry = this.directoryRow(row, view); if (!entry.assistant) sessions.set(entry.key, entry.row); }
       for (const row of view.machines) { const entry = this.directoryRow(row, view); machines.set(entry.key, entry.row); }
     }
     this.model.directorySessions = ResourceRow.reconcile(this.model.directorySessions, Array.from(sessions.values()));
@@ -893,14 +930,14 @@ export class ClientSessionStore {
     if (this.host.attentionOwner() !== JSON.stringify([this.model.connectionGeneration(), this.model.scope()])) return 0;
     const conversationKeys = new Set<string>();
     for (const conv of this.model.conversations) {
-      if (Wire.bool(conv.data(), 'archived')) continue;
+      if (Wire.bool(conv.readData(), 'archived')) continue;
       if (conv.group && conv.group !== this.model.profile.id) continue;
       if (conv.manager && conv.manager !== this.model.profile.manager) continue;
       conversationKeys.add((conv.machine || '') + '/' + (conv.session || conv.id));
     }
     for (const todo of this.model.todos) {
       if (todo.group && todo.group !== this.model.profile.id || todo.manager && todo.manager !== this.model.profile.manager) continue;
-      const data = todo.data();
+      const data = todo.readData();
       if (!Wire.bool(data, 'quiet')) continue;
       for (const agent of Wire.rows(data, 'agents')) {
         conversationKeys.add(Wire.text(agent, 'machine_id') + '/' + Wire.text(agent, 'session_id'));
@@ -1013,19 +1050,41 @@ export class ClientSessionStore {
     }
   }
   queueRefresh(background: boolean = false): void {
+    // Never let background streaming events push back an already-scheduled urgent (non-background) refresh.
+    if (this.feedTimer !== -1 && !this.queuedRefreshCanWait && background) return;
     const canWait = background && (this.feedTimer === -1 || this.queuedRefreshCanWait);
     this.queuedRefreshCanWait = canWait;
     if (this.feedTimer !== -1) clearTimeout(this.feedTimer);
     const generation = this.model.connectionGeneration(), scope = this.model.scope();
+    let delayMs = 100;
+    if (canWait && this.lastBackgroundRefreshAt > 0) {
+      const elapsed = Date.now() - this.lastBackgroundRefreshAt;
+      if (elapsed > 10000) {
+        this.backgroundBurstCount = 0;
+      }
+      const minIntervalMs = this.backgroundBurstCount >= 6 ? 5000 : this.backgroundBurstCount >= 3 ? 2500 : 800;
+      if (elapsed < minIntervalMs) {
+        delayMs = Math.max(100, minIntervalMs - elapsed);
+      }
+    }
     this.feedTimer = setTimeout((): void => {
       this.feedTimer = -1;
       // A push may arrive after an in-flight GET already read the previous row.
       Promise.resolve(this.refreshTask).then(async (): Promise<void> => {
         if (!this.model.owns(generation, scope)) return;
         if (canWait && this.transcript?.readingHistory) { this.heldRefresh = true; return; }
+        if (canWait) {
+          const now = Date.now();
+          if (this.lastBackgroundRefreshAt > 0 && now - this.lastBackgroundRefreshAt <= 10000) {
+            this.backgroundBurstCount = Math.min(10, this.backgroundBurstCount + 1);
+          } else {
+            this.backgroundBurstCount = 1;
+          }
+          this.lastBackgroundRefreshAt = now;
+        }
         this.heldRefresh = false; await this.model.refresh(canWait);
       }).catch((error: Error): void => { if (this.model.owns(generation, scope)) this.host.failure(error); });
-    }, 100);
+    }, delayMs);
   }
   async refresh(directoryEvent: boolean = false): Promise<void> {
     const owner = JSON.stringify([this.model.connectionGeneration(), this.model.scope()]);
@@ -1069,15 +1128,19 @@ export class ClientSessionStore {
       }).finally((): void => { assistantDone = true; retireRead(); });
       const fetched = await Promise.all([sessionsPromise, assistantPromise]);
       const sessions = fetched[0], assistant = fetched[1];
-      const machines = await repo.machines();
-      let managers: ResourceRow[] = [];
+      const nowMs = Date.now();
+      const shouldFetchRoster = !directoryEvent || this.rosterRefreshDirty || !this.model.machines.length || (nowMs - this.lastRosterRefreshAt >= 30000);
+      if (shouldFetchRoster) this.rosterRefreshDirty = false;
+      const machines = shouldFetchRoster ? await repo.machines() : this.model.machines;
+      let managers: ResourceRow[] = this.model.managers;
       let managersReadOk = false;
       let rosterDefault = this.model.rosterDefaultId;
-      if (this.model.managers.length || this.model.features.includes('sessions_manager') || this.model.features.includes('managers')) {
+      if (shouldFetchRoster && (this.model.managers.length || this.model.features.includes('sessions_manager') || this.model.features.includes('managers'))) {
         try { managers = await repo.list('/api/v1/managers', 'managers', 'manager', false, (roster: Record<string,Object>): void => { rosterDefault = Wire.text(roster,'default'); }); managersReadOk = true; }
         catch (error) { if (!(error instanceof HttpFailure) || ![404,501].includes(error.status)) throw error as Error; }
       }
       if (!ownsRead() || this.model.rosterMembershipRead !== membership) return;
+      if (shouldFetchRoster) this.lastRosterRefreshAt = nowMs;
       if (heldRevision !== this.host.heldRevision(scope, owner)) { this.host.queueRefresh(); return; }
       const rawSessions = sessions.filter((row: ResourceRow): boolean => !Wire.bool(row.readData(), 'deleted'));
       const deleted = this.deletedConversationIds(assistant);
@@ -1135,7 +1198,11 @@ export class ClientSessionStore {
         this.reconcileDeletedConversations(startDeletionEpoch, rawSessions, rawConversations);
       }
       this.host.reconcileHeldReceipts(owner, scope, 'conversation');
-      this.indexDirectoryArchive();
+      const archiveNow = Date.now();
+      if (!directoryEvent || this.lastArchiveIndexAt === 0 || (archiveNow - this.lastArchiveIndexAt >= 30000)) {
+        this.lastArchiveIndexAt = archiveNow;
+        this.indexDirectoryArchive();
+      }
       if (this.model.selected.kind === 'conversation') {
         const current = this.conversationById(this.model.selected.id, this.model.selected.machine);
         if (current) this.model.selected = current;
@@ -1144,31 +1211,94 @@ export class ClientSessionStore {
         .map((receipt: HeldActionReceipt): Record<string, Object> => this.cachedHeldAction(receipt));
       const revision = repo.sessionListRevision;
       const stamp = revision ? JSON.stringify([generation, revision, heldRevision, heldActions.length, this.model.sidebarConfig]) : '';
-      if (!stamp || stamp !== this.savedSnapshotStamp || previousSessions !== this.model.sessions || previousChats !== this.model.conversations) {
+      const rowsChanged = previousSessions !== this.model.sessions || previousChats !== this.model.conversations;
+      const snapshotChanged = !stamp || stamp !== this.savedSnapshotStamp || rowsChanged;
+      const snapshotNow = Date.now();
+      const allowSnapshotWrite = snapshotChanged && (!directoryEvent || this.lastSnapshotSaveAt === 0 || (snapshotNow - this.lastSnapshotSaveAt >= 15000));
+      if (allowSnapshotWrite) {
         this.savedSnapshotStamp = '';
         const snapshotEpoch = this.deletionEpoch;
         const current = (): boolean => ownsRead() && this.host.heldRevision(scope, owner) === heldRevision && this.deletionEpoch === snapshotEpoch;
         try {
           await new ChatDraftStore(this.host.local()).saveSessionSnapshot(scope, this.model.sessions, this.model.conversations, heldActions, current, this.model.sidebarConfig);
-          if (current()) this.savedSnapshotStamp = stamp;
+          if (current()) {
+            this.savedSnapshotStamp = stamp;
+            this.lastSnapshotSaveAt = Date.now();
+          }
         } catch (_) { if (ownsRead()) this.model.error = 'cache_unavailable'; }
       }
       if (!ownsRead()) return;
-      const sameSession = this.model.selected.kind === 'session' && this.model.selected === beforeSelection &&
+      const sameChat = (this.model.selected.kind === 'session' || this.model.selected.kind === 'conversation') &&
+        this.model.selected === beforeSelection &&
         this.model.selected.raw === beforeRaw && this.model.selected.state === beforeState;
-      const subscribed = directoryEvent && sameSession && this.host.transcriptKey() === this.model.target() && this.transcript?.canDeferDirectoryRead();
+      const subscribed = directoryEvent && sameChat && this.host.transcriptKey() === this.model.target() && this.transcript?.canDeferDirectoryRead();
       if (this.model.isChat() && this.host.chatVisible() && !subscribed) await this.model.loadChat(this.model.selected);
-      else if (this.model.isChat() && (this.host.decisionsVisible() || this.host.chatVisible())) await this.model.refreshDecisions();
-      else this.host.readInteractionSnapshot().catch((): void => {});
+      else if (this.model.isChat() && (this.host.decisionsVisible() || this.host.chatVisible())) {
+        const ixNow = Date.now();
+        if (!directoryEvent || this.interactionsRefreshDirty || this.lastInteractionsRefreshAt === 0 || (ixNow - this.lastInteractionsRefreshAt >= 30000)) {
+          this.interactionsRefreshDirty = false;
+          try {
+            await this.model.refreshDecisions();
+            if (ownsRead()) this.lastInteractionsRefreshAt = Date.now();
+          } catch (err) {
+            if (ownsRead()) this.interactionsRefreshDirty = true;
+            throw err as Error;
+          }
+        }
+      } else {
+        const ixNow = Date.now();
+        if (!directoryEvent || this.interactionsRefreshDirty || this.lastInteractionsRefreshAt === 0 || (ixNow - this.lastInteractionsRefreshAt >= 30000)) {
+          this.interactionsRefreshDirty = false;
+          this.host.readInteractionSnapshot().then((): void => {
+            if (ownsRead()) this.lastInteractionsRefreshAt = Date.now();
+          }).catch((): void => {
+            if (ownsRead()) this.interactionsRefreshDirty = true;
+          });
+        }
+      }
       if (!ownsRead()) return;
-      this.host.refreshPhoneList('todo', repo, generation, scope, false).catch((): void => {});
-      if (this.model.section === 2) await this.host.refreshPhoneList('inbox', repo, generation, scope, true);
-      else if (!this.model.isDetached()) this.host.refreshPhoneList('inbox', repo, generation, scope, false).catch((): void => {});
+      const listNow = Date.now();
+      const todoIntervalMs = this.model.section === 5 ? 30000 : 60000;
+      const shouldRefreshTodo = !directoryEvent || this.todoRefreshDirty || this.lastTodoRefreshAt === 0 || (listNow - this.lastTodoRefreshAt >= todoIntervalMs);
+      if (shouldRefreshTodo) {
+        this.todoRefreshDirty = false;
+        this.host.refreshPhoneList('todo', repo, generation, scope, false).then((): void => {
+          if (ownsRead()) this.lastTodoRefreshAt = Date.now();
+        }).catch((): void => {
+          if (ownsRead()) this.todoRefreshDirty = true;
+        });
+      }
+      const inboxWasDirty = this.inboxRefreshDirty;
+      const inboxIntervalMs = this.model.section === 2 ? 30000 : 60000;
+      const shouldRefreshInbox = !directoryEvent || inboxWasDirty || this.lastInboxRefreshAt === 0 || (listNow - this.lastInboxRefreshAt >= inboxIntervalMs);
+      if (shouldRefreshInbox) {
+        this.inboxRefreshDirty = false;
+        if (this.model.section === 2) {
+          try {
+            await this.host.refreshPhoneList('inbox', repo, generation, scope, !directoryEvent || inboxWasDirty);
+            if (ownsRead()) this.lastInboxRefreshAt = Date.now();
+          } catch (err) {
+            if (ownsRead()) this.inboxRefreshDirty = true;
+            throw err as Error;
+          }
+        } else if (!this.model.isDetached()) {
+          this.host.refreshPhoneList('inbox', repo, generation, scope, false).then((): void => {
+            if (ownsRead()) this.lastInboxRefreshAt = Date.now();
+          }).catch((): void => {
+            if (ownsRead()) this.inboxRefreshDirty = true;
+          });
+        }
+      }
       if (!ownsRead()) return;
-      this.model.refreshAgentsDisplay(repo, generation, scope).catch((): void => {});
-      this.model.refreshTurnChangesSettings(repo, generation, scope).catch((): void => {});
-      this.model.refreshNavigation(repo, generation, scope).catch((): void => {});
-      this.model.refreshTodayTokens(repo, generation, scope).catch((): void => {});
+      const shouldRefreshSettings = !directoryEvent || this.settingsRefreshDirty || (listNow - this.lastSettingsRefreshAt >= 60000);
+      if (shouldRefreshSettings) {
+        this.settingsRefreshDirty = false;
+        this.lastSettingsRefreshAt = listNow;
+        this.model.refreshAgentsDisplay(repo, generation, scope).catch((): void => {});
+        this.model.refreshTurnChangesSettings(repo, generation, scope).catch((): void => {});
+        this.model.refreshNavigation(repo, generation, scope).catch((): void => {});
+        this.model.refreshTodayTokens(repo, generation, scope).catch((): void => {});
+      }
     } catch (error) { if (ownsRead()) this.host.failure(error as Error); }
     finally {
       directoryDone = true; retireRead();
@@ -1936,13 +2066,13 @@ export class ClientSessionStore {
     const main = this.model.mainId, mainMachine = this.model.mainMachineId, group = this.model.profile.id, manager = this.model.profile.manager;
     const open = this.model.conversations.filter((row: ResourceRow): boolean => {
       const id = row.session || row.id;
-      const data = row.data();
+      const data = row.readData();
       return id.length > 0 && (!row.group || row.group === group) && (!row.manager || row.manager === manager) &&
         !(id === main && (!mainMachine || row.machine === mainMachine)) && !Wire.bool(data, 'archived') &&
         Wire.text(data, 'origin').trim() !== 'aside';
     });
     const timestamp = (row: ResourceRow): number => {
-      const data = row.data();
+      const data = row.readData();
       const raw = Wire.text(data, 'updated_at', Wire.text(data, 'created_at'));
       const stamp = Date.parse(raw);
       if (!Number.isFinite(stamp)) return Number.NEGATIVE_INFINITY;

@@ -254,4 +254,25 @@ func TestAutonomousFullPreservation(t *testing.T) {
 			}
 		})
 	}
+	fullRaw, _ := json.Marshal(assistantwire.ResolvedLaunchWire{Capability: "full", LegacyMode: proto.ModeBypass})
+	readonlyRaw, _ := json.Marshal(assistantwire.ResolvedLaunchWire{Capability: "readonly", LegacyMode: proto.ModeBypass})
+	for _, tc := range []struct {
+		name, mode     string
+		ix             proto.Interaction
+		raw            []byte
+		wantMode       string
+		wantRO, wantOK bool
+	}{
+		{"self entered plan exits at full", proto.ModePlan, proto.Interaction{Kind: proto.IxPlan, PlanSelfEntered: true}, fullRaw, proto.ModeBypass, false, true},
+		{"owner set plan defers", proto.ModePlan, proto.Interaction{Kind: proto.IxPlan}, fullRaw, "", false, false},
+		{"non-plan keeps full", proto.ModePlan, proto.Interaction{Kind: proto.IxPermission}, fullRaw, proto.ModeBypass, false, true},
+		{"readonly always promotes", proto.ModeBypass, proto.Interaction{Kind: proto.IxPlan, PlanSelfEntered: true}, readonlyRaw, "", true, true},
+	} {
+		t.Run("override_"+tc.name, func(t *testing.T) {
+			mode, ro, ok := SessionOverride(tc.ix, tc.mode, "todo", tc.raw, nil, levelOf)
+			if mode != tc.wantMode || ro != tc.wantRO || ok != tc.wantOK {
+				t.Fatalf("SessionOverride = (%q, %v, %v), want (%q, %v, %v)", mode, ro, ok, tc.wantMode, tc.wantRO, tc.wantOK)
+			}
+		})
+	}
 }

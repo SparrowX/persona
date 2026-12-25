@@ -14,12 +14,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
@@ -214,35 +214,6 @@ func TestAssistantCacheProxyScopeAndLauncherPrecedence(t *testing.T) {
 		})
 	}
 }
-func TestAssistantCacheProxyExcludesUnsupportedAndSpare(t *testing.T) {
-	f := cliTestBash(t)
-	c := assistantCompaction{endpoint: "https://api.example.com", endpointKnown: true}
-	on := &assistantwire.CacheKeepalive{Enabled: true, IntervalMinutes: 55, MaxRequests: 24}
-	f.n.setManaged([]proto.ManagedLauncher{{Name: "codex-provider", Agent: "codex"}, {Name: "other-provider", Agent: "agy"}})
-	for _, launcher := range []string{"codex-provider", "other-provider"} {
-		t.Run(launcher, func(t *testing.T) {
-			if p := f.n.startCacheWarm("example", launcher, c, modelExecution{CacheKeepalive: on}, false); p != nil {
-				p.Close()
-				t.Fatal("non-Claude launcher mounted a proxy")
-			}
-		})
-	}
-	for _, e := range []modelExecution{{IsMain: true}, {FollowsSetting: true}, {CacheKeepalive: on, Strict: true}} {
-		if p := f.n.startCacheWarm("example", "claude", c, e, false); p != nil {
-			p.Close()
-			t.Fatal("excluded execution mounted proxy")
-		}
-	}
-	if p := f.n.startCacheWarm("example", "claude", c, modelExecution{CacheKeepalive: on}, true); p != nil {
-		p.Close()
-		t.Fatal("spare/guest mounted proxy")
-	}
-	if p := f.n.startCacheWarm("example", proto.ExternalLauncherPrefix+strings.Repeat("a", 32), c, modelExecution{CacheKeepalive: on}, false); p != nil {
-		p.Close()
-		t.Fatal("external runtime mounted proxy")
-	}
-}
-
 func waitCacheCheck(t *testing.T, n *Node, id string) {
 	t.Helper()
 	b := n.cacheWarmPool()
@@ -301,8 +272,8 @@ func TestAssistantCacheProxyMountsForHTTPSManagedLauncher(t *testing.T) {
 				if base != p.cacheProxy.BaseURL() || !strings.HasPrefix(base, "http://127.0.0.1:") {
 					t.Fatalf("settings base %q, want the proxy", base)
 				}
-				if s.Env[promptCaching1hEnv] != "1" {
-					t.Fatalf("settings %s = %v: Claude Code would declare only a five-minute cache, which Replay refuses", promptCaching1hEnv, s.Env[promptCaching1hEnv])
+				if s.Env[nodeassistant.PromptCaching1hEnv] != "1" {
+					t.Fatalf("settings %s = %v: Claude Code would declare only a five-minute cache, which Replay refuses", nodeassistant.PromptCaching1hEnv, s.Env[nodeassistant.PromptCaching1hEnv])
 				}
 				b := f.n.cacheWarmPool()
 				b.mu.Lock()
@@ -313,7 +284,7 @@ func TestAssistantCacheProxyMountsForHTTPSManagedLauncher(t *testing.T) {
 				}
 			} else if strings.HasPrefix(base, "http://127.0.0.1:") {
 				t.Fatalf("unattested start points at a proxy: %q", base)
-			} else if _, set := s.Env[promptCaching1hEnv]; set {
+			} else if _, set := s.Env[nodeassistant.PromptCaching1hEnv]; set {
 				t.Fatalf("unattested start asks for one-hour cache writes")
 			}
 		})
@@ -327,7 +298,7 @@ func TestAssistantCacheProxyMergesLoopbackNoProxy(t *testing.T) {
 
 	clearProxyEnv := func(t *testing.T) {
 		t.Helper()
-		for _, k := range proxyEnvKeys {
+		for _, k := range nodeassistant.ProxyEnvKeys() {
 			t.Setenv(k, "")
 			_ = os.Unsetenv(k)
 		}
@@ -520,92 +491,6 @@ func TestAssistantCacheProxyMergesLoopbackNoProxy(t *testing.T) {
 	})
 }
 
-func TestApplyCacheProxyNoProxyForManagedLaunch(t *testing.T) {
-	nodeDir := t.TempDir()
-	write := func(t *testing.T, name string, env map[string]any) string {
-		t.Helper()
-		b, err := json.Marshal(map[string]any{"env": env})
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, err := writeSettings(nodeDir, name, b)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-
-	t.Run("own proxy with empty NO_PROXY adds loopback to process env and ignores shell wildcard", func(t *testing.T) {
-		settingsPath := write(t, "assistant-compact-own.json", map[string]any{
-			"ANTHROPIC_BASE_URL": "http://127.0.0.1:43210/abc",
-			"NO_PROXY":           "127.0.0.1,localhost",
-			"no_proxy":           "127.0.0.1,localhost",
-		})
-		argv := []string{"claude", "--settings", settingsPath}
-		env := []string{"HTTP_PROXY=http://proxy.example:3128", "NO_PROXY=", "no_proxy="}
-		clear := append(slices.Clone(providerEnvClear), proxyEnvClear...)
-		gotArgv, gotEnv, err := applyCacheProxyNoProxy(argv, env, clear, nil, nodeDir, func(k string) string { return "*" })
-		if err != nil {
-			t.Fatal(err)
-		}
-		if envValue(gotEnv, "NO_PROXY") != "127.0.0.1,localhost" || envValue(gotEnv, "no_proxy") != "127.0.0.1,localhost" {
-			t.Fatalf("process env NO_PROXY=%q no_proxy=%q", envValue(gotEnv, "NO_PROXY"), envValue(gotEnv, "no_proxy"))
-		}
-		if settingsArg(gotArgv) != settingsPath {
-			t.Fatalf("settings rewritten unexpectedly: %q", settingsArg(gotArgv))
-		}
-	})
-
-	t.Run("following proxy preserves shell-only NO_PROXY in process env and settings", func(t *testing.T) {
-		settingsPath := write(t, "assistant-compact-follow.json", map[string]any{
-			"ANTHROPIC_BASE_URL": "http://127.0.0.1:43210/abc",
-			"NO_PROXY":           "127.0.0.1,localhost,gw.example.com",
-			"no_proxy":           "127.0.0.1,localhost,gw.example.com",
-		})
-		argv := []string{"claude", "--settings", settingsPath}
-		env := []string{"NO_PROXY=gw.example.com,.zshrc.example", "no_proxy=gw.example.com,.zshrc.example"}
-		clear := append(slices.Clone(providerEnvClear), "NO_PROXY", "no_proxy")
-		gotArgv, gotEnv, err := applyCacheProxyNoProxy(argv, env, clear, map[string]string{}, nodeDir, func(k string) string {
-			if k == "NO_PROXY" {
-				return ".zshrc.example"
-			}
-			return ""
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "127.0.0.1,localhost,gw.example.com,.zshrc.example"
-		if envValue(gotEnv, "NO_PROXY") != want || envValue(gotEnv, "no_proxy") != want {
-			t.Fatalf("process env NO_PROXY=%q no_proxy=%q, want %q", envValue(gotEnv, "NO_PROXY"), envValue(gotEnv, "no_proxy"), want)
-		}
-		updated, err := readLauncherSettings(settingsArg(gotArgv), "", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		uenv := updated["env"].(map[string]any)
-		if uenv["NO_PROXY"] != want || uenv["no_proxy"] != want {
-			t.Fatalf("updated settings NO_PROXY=%q no_proxy=%q, want %q", uenv["NO_PROXY"], uenv["no_proxy"], want)
-		}
-	})
-
-	t.Run("inherit without own NoProxy does not overwrite user settings with shell wildcard", func(t *testing.T) {
-		settingsPath := write(t, "assistant-compact-user.json", map[string]any{
-			"ANTHROPIC_BASE_URL": "http://127.0.0.1:43210/abc",
-			"NO_PROXY":           "127.0.0.1,localhost,.user.example",
-			"no_proxy":           "127.0.0.1,localhost,.user.example",
-		})
-		argv := []string{"claude", "--settings", settingsPath}
-		env := []string{"NO_PROXY=*"}
-		gotArgv, _, err := applyCacheProxyNoProxy(argv, env, providerEnvClear, nil, nodeDir, func(string) string { return "*" })
-		if err != nil {
-			t.Fatal(err)
-		}
-		if settingsArg(gotArgv) != settingsPath {
-			t.Fatalf("user settings NO_PROXY overwritten by shell wildcard: %q", settingsArg(gotArgv))
-		}
-	})
-}
-
 // End-to-end verification of both issue A (loopback proxy bypass in NO_PROXY/no_proxy
 // prevents 503 when HTTP_PROXY is set) and issue B (cachewarm.Proxy forwards normal
 // requests and background keepalive ticks through the launcher's effective proxy).
@@ -638,7 +523,7 @@ func TestAssistantCacheProxyEndToEndLoopbackBypassAndUpstreamProxy(t *testing.T)
 		{"unmanaged_shell_proxy", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, k := range proxyEnvKeys {
+			for _, k := range nodeassistant.ProxyEnvKeys() {
 				t.Setenv(k, "")
 				_ = os.Unsetenv(k)
 			}
@@ -733,7 +618,7 @@ func TestCacheWarmEffectiveProxyRouting(t *testing.T) {
 	clearProxyEnv := func(t *testing.T) {
 		t.Helper()
 		fakeClaudeHomeBash(t, "exit 0\n")
-		for _, k := range proxyEnvKeys {
+		for _, k := range nodeassistant.ProxyEnvKeys() {
 			t.Setenv(k, "")
 			_ = os.Unsetenv(k)
 		}
@@ -744,7 +629,7 @@ func TestCacheWarmEffectiveProxyRouting(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		u, err := cacheWarmProxyFunc(env)(req)
+		u, err := nodeassistant.CacheWarmProxyFunc(env)(req)
 		if err != nil {
 			t.Fatalf("proxy func error for %s: %v", target, err)
 		}
@@ -844,30 +729,6 @@ func TestCacheWarmEffectiveProxyRouting(t *testing.T) {
 			t.Fatalf("shell HTTPS_PROXY = %q, want %q", u, alive)
 		}
 	})
-
-	t.Run("unmanaged launcher honors probe Env, settings.json and unset", func(t *testing.T) {
-		clearProxyEnv(t)
-		home := t.TempDir()
-		profile := filepath.Join(home, ".claude")
-		writeFile(t, filepath.Join(profile, "settings.json"), `{"env":{"http_proxy":"http://settings-proxy.example:8080"}}`)
-		n := &Node{home: home, dir: filepath.Join(home, ".persona")}
-
-		// settings.json wins over p.Env for http_proxy; p.Unset drops shell HTTPS_PROXY.
-		p := Probe{
-			Agent: "claude",
-			Env:   map[string]string{"http_proxy": "http://probe-proxy.example:8080"},
-			Shell: map[string]string{"HTTPS_PROXY": "http://shell-proxy.example:8080"},
-			Unset: []string{"HTTPS_PROXY"},
-		}
-		c := assistantCompaction{endpoint: "https://gateway.example", endpointKnown: true, profile: profile, probe: &p}
-		got := n.claudeEffectiveProxyEnv("custom", t.TempDir(), "", profile, c)
-		if u := resolveURL(t, got, "http://gateway.example/v1/messages"); u != "http://settings-proxy.example:8080" {
-			t.Fatalf("settings http_proxy = %q", u)
-		}
-		if u := resolveURL(t, got, "https://gateway.example/v1/messages"); u != "" {
-			t.Fatalf("unset HTTPS_PROXY = %q, want direct", u)
-		}
-	})
 }
 
 func TestCacheWarmBreakerCooldownAndPolicyReset(t *testing.T) {
@@ -878,28 +739,13 @@ func TestCacheWarmBreakerCooldownAndPolicyReset(t *testing.T) {
 	const upstream = "https://upstream.example/private-provider-path"
 	l := proto.ManagedLauncher{Name: launcher, Kind: "api", BaseURL: upstream}
 	n.setManaged([]proto.ManagedLauncher{l})
-	route := cacheWarmRoute{launcher, upstream}
+	route := nodeassistant.NewWarmRoute(launcher, upstream)
 	stamp := n.cacheWarmLauncherStamp(launcher)
 	b := n.cacheWarmPool()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	b.breakerNow = func() time.Time { return now }
-	var opened atomic.Int32
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			if b.tripCacheWarm(route, stamp) {
-				opened.Add(1)
-			}
-		})
-	}
-	wg.Wait()
-	if opened.Load() != 1 || !b.cacheWarmBypassed(route, stamp) {
-		t.Fatalf("concurrent trips opened %d cooldowns", opened.Load())
-	}
-	for _, other := range []cacheWarmRoute{{"other", upstream}, {launcher, "https://other.example"}} {
-		if b.cacheWarmBypassed(other, stamp) {
-			t.Fatal("cooldown affected another launcher or upstream")
-		}
+	b.breaker.SetNow(func() time.Time { return now })
+	if !b.breaker.Trip(route, stamp) {
+		t.Fatal("initial trip did not open cooldown")
 	}
 	c := assistantCompaction{endpointKnown: true, endpoint: upstream}
 	e := modelExecution{CacheKeepalive: &assistantwire.CacheKeepalive{Enabled: true, IntervalMinutes: 55, MaxRequests: 24}}
@@ -909,40 +755,29 @@ func TestCacheWarmBreakerCooldownAndPolicyReset(t *testing.T) {
 	if got := logs.String(); !strings.Contains(got, "launcher=gateway circuit=bypassed") || strings.Contains(got, "upstream.example") || strings.Contains(got, "private-provider-path") {
 		t.Fatalf("unexpected bypass log %q", got)
 	}
-	now = now.Add(cacheWarmCooldown - time.Nanosecond)
-	if b.tripCacheWarm(route, stamp) || !b.cacheWarmBypassed(route, stamp) {
-		t.Fatal("active cooldown was extended or expired early")
-	}
-	now = now.Add(time.Nanosecond)
-	if b.cacheWarmBypassed(route, stamp) || !b.tripCacheWarm(route, stamp) {
-		t.Fatal("cooldown did not expire and allow a new trip")
-	}
 	l.NoProxy = "upstream.example"
 	n.setManaged([]proto.ManagedLauncher{l})
 	newStamp := n.cacheWarmLauncherStamp(launcher)
-	if b.cacheWarmBypassed(route, newStamp) || !b.tripCacheWarm(route, newStamp) {
+	if b.breaker.Bypassed(route, newStamp) || !b.breaker.Trip(route, newStamp) {
 		t.Fatal("updated launcher settings inherited a stale cooldown")
-	}
-	if !b.tripCacheWarm(route, "older launcher revision") || !b.cacheWarmBypassed(route, newStamp) {
-		t.Fatal("a late trip from another launcher revision displaced the current cooldown")
 	}
 	if _, err := nodeCall(t, n, "assistant.cache_clear", map[string]any{"session_id": newUUID()}); err != nil {
 		t.Fatal(err)
 	}
-	if !b.cacheWarmBypassed(route, newStamp) {
+	if !b.breaker.Bypassed(route, newStamp) {
 		t.Fatal("clearing a single conversation's snapshot reset a shared cooldown")
 	}
 	for _, enabled := range []bool{false, true} {
 		if _, err := nodeCall(t, n, "assistant.cache_clear", map[string]any{"session_id": newUUID(), "cache_keepalive_enabled": enabled}); err != nil {
 			t.Fatal(err)
 		}
-		if b.cacheWarmBypassed(route, newStamp) || b.tripCacheWarm(route, newStamp) != enabled {
+		if b.breaker.Bypassed(route, newStamp) || b.breaker.Trip(route, newStamp) != enabled {
 			t.Fatalf("stale cooldown after changing cache keepalive to %t", enabled)
 		}
 	}
 	// An older manager still sends enabled:false with its decision.
 	e.CacheKeepalive.Enabled = false
-	if p := n.startCacheWarm(newUUID(), launcher, c, e, false); p != nil || b.cacheWarmBypassed(route, newStamp) || b.tripCacheWarm(route, newStamp) {
+	if p := n.startCacheWarm(newUUID(), launcher, c, e, false); p != nil || b.breaker.Bypassed(route, newStamp) || b.breaker.Trip(route, newStamp) {
 		t.Fatal("disabled cache keepalive mounted a proxy or retained a cooldown")
 	}
 }
@@ -1088,7 +923,7 @@ func TestAssistantCacheWarmTripRecyclesClaude(t *testing.T) {
 				t.Fatal(err)
 			}
 			env, _ := settings["env"].(map[string]any)
-			if env["ANTHROPIC_BASE_URL"] != upstream || env[promptCaching1hEnv] != nil {
+			if env["ANTHROPIC_BASE_URL"] != upstream || env[nodeassistant.PromptCaching1hEnv] != nil {
 				t.Fatal("replacement CLI settings did not use the original upstream with the ordinary cache TTL")
 			}
 			if logs := f.log.String(); strings.Contains(logs, "private-provider-path") {
@@ -1101,7 +936,7 @@ func TestAssistantCacheWarmTripRecyclesClaude(t *testing.T) {
 func TestManagedCacheWarmUsesKeptLoginShellEnv(t *testing.T) {
 	fakeClaudeHomeBash(t, "exit 0\n")
 	home := os.Getenv("HOME")
-	for _, key := range proxyEnvKeys {
+	for _, key := range nodeassistant.ProxyEnvKeys() {
 		t.Setenv(key, "")
 	}
 	t.Setenv("HTTPS_PROXY", "http://daemon-proxy.example:8080")

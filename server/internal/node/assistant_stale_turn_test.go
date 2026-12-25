@@ -3,7 +3,6 @@
 package node
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -21,30 +21,51 @@ import (
 
 const staleTurnID = "14351000-aaaa-4bbb-8ccc-000000014351"
 
-// staleTurnNode is a node with conversation staleTurnID running in p, said busy and quiet for longer than
-// assistantStaleTurn, its transcript ending on the lines given, and Claude Code's record saying status since then.
-func staleTurnNode(t *testing.T, status string, lines ...string) (*Node, *assistantProc) {
+func writeStaleSessionRecord(t *testing.T, claudeDir, status string, since time.Time) {
+	t.Helper()
+	if status == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(claudeDir, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"pid":%d,"sessionId":%q,"kind":"interactive","entrypoint":"sdk-cli","status":%q,"statusUpdatedAt":%d}`,
+		os.Getpid(), staleTurnID, status, since.Truncate(time.Millisecond).UnixMilli())
+	if err := os.WriteFile(filepath.Join(claudeDir, "sessions", fmt.Sprintf("%d.json", os.Getpid())), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// staleTurnNodeWithSince is a node with conversation staleTurnID running in p, said busy and quiet for longer than
+// DefaultStaleTurnQuiet, its transcript ending on the lines given, and Claude Code's sessions/<pid>.json saying status
+// since the supplied timestamp.
+func staleTurnNodeWithSince(t *testing.T, status string, since time.Time, lines ...string) (*Node, *assistantProc) {
 	t.Helper()
 	n := assistantNode(t)
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(n.home, ".claude"))
+	claudeDir := filepath.Join(n.home, ".claude")
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
 	path := writeAssistantTranscript(t, n.home, staleTurnID)
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := &assistantProc{id: staleTurnID, agent: "claude", cmd: &exec.Cmd{}, exited: make(chan struct{}), busy: true,
+	self, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &assistantProc{id: staleTurnID, agent: "claude", cmd: &exec.Cmd{Process: self}, exited: make(chan struct{}), busy: true,
 		born: time.Now().Add(-time.Hour)}
 	p.lastOut.Store(int64(10 * time.Minute)) // its last line 50 minutes ago
 	n.processes.Register(staleTurnID, "", p)
-	since := p.born.Add(time.Duration(p.lastOut.Load()))
-	runtime := claudeRuntimeTurn
-	claudeRuntimeTurn = func(_ *Node, q *assistantProc) (string, time.Time, bool) {
-		if q != p {
-			return "", time.Time{}, false
-		}
-		return status, since, status != ""
+	if since.IsZero() {
+		since = p.born.Add(time.Duration(p.lastOut.Load()))
 	}
-	t.Cleanup(func() { claudeRuntimeTurn = runtime })
+	writeStaleSessionRecord(t, claudeDir, status, since)
 	return n, p
+}
+
+func staleTurnNode(t *testing.T, status string, lines ...string) (*Node, *assistantProc) {
+	t.Helper()
+	return staleTurnNodeWithSince(t, status, time.Time{}, lines...)
 }
 
 const (
@@ -81,10 +102,6 @@ func TestAStaleTurnIsOverWhenClaudeCodeSaysIdle(t *testing.T) {
 }
 
 func TestANewClaudeTurnGetsItsOwnStaleWindow(t *testing.T) {
-	previous := assistantStaleTurn
-	assistantStaleTurn = time.Minute
-	t.Cleanup(func() { assistantStaleTurn = previous })
-
 	cwd := t.TempDir()
 	n, p := staleTurnNode(t, "idle", fmt.Sprintf(`{"type":"system","cwd":%q}`, cwd), staleUser, staleEnded)
 	// Keep profile selection inside the fixture so the send can reuse the process without probing a launcher.
@@ -109,7 +126,7 @@ func TestANewClaudeTurnGetsItsOwnStaleWindow(t *testing.T) {
 	}
 
 	// Advance the silence interval without producing output or waiting on the wall clock.
-	p.lastOut.Add(-int64(assistantStaleTurn))
+	p.lastOut.Add(-int64(nodeassistant.DefaultStaleTurnQuiet))
 	if got := rowStatus(t, n, p.id); got != proto.StatusDone || len(p.written) != 0 {
 		t.Fatalf("after the stale window: status %q, %d messages held, want done with no messages held", got, len(p.written))
 	}
@@ -185,23 +202,22 @@ func TestAQuietTurnStaysWorkingUnlessItEnded(t *testing.T) {
 
 // Claude Code's idle has to have lasted: one written a moment ago may be a turn's end whose result is still in the pipe.
 func TestARecentIdleKeepsTheTurn(t *testing.T) {
-	n, p := staleTurnNode(t, "idle", staleUser, staleEnded)
-	claudeRuntimeTurn = func(*Node, *assistantProc) (string, time.Time, bool) { return "idle", time.Now(), true }
+	n, p := staleTurnNodeWithSince(t, "idle", time.Now(), staleUser, staleEnded)
 	if n.reconcileStaleTurn(p) {
 		t.Fatal("a fresh idle ended the turn")
 	}
 }
 
-// A process is looked at once per assistantStaleRecheck, not on every list (the list is built every second).
+// A process is looked at once per DefaultStaleTurnRecheck, not on every list (the list is built every second).
 func TestAStaleTurnIsLookedAtOncePerRecheck(t *testing.T) {
 	n, p := staleTurnNode(t, "busy", staleUser, staleEnded)
 	looks := 0
-	claudeRuntimeTurn = func(*Node, *assistantProc) (string, time.Time, bool) {
+	check := func(*Node, *assistantProc) (string, time.Time, bool) {
 		looks++
 		return "busy", time.Now().Add(-time.Hour), true
 	}
 	for range 5 {
-		n.reconcileStaleTurn(p)
+		n.reconcileStaleTurnWith(p, nodeassistant.DefaultStaleTurnTiming(), check)
 	}
 	if looks != 1 {
 		t.Fatalf("looked %d times, want once", looks)
@@ -225,73 +241,12 @@ func TestClaudeSessionFileTurnReadsTheProcessRecord(t *testing.T) {
 		t.Fatal("a record with no file")
 	}
 	at := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
-	body := fmt.Sprintf(`{"pid":%d,"sessionId":%q,"kind":"interactive","entrypoint":"sdk-cli","status":"idle","statusUpdatedAt":%d}`,
-		os.Getpid(), staleTurnID, at.UnixMilli())
-	if err := os.WriteFile(filepath.Join(dir, "sessions", fmt.Sprintf("%d.json", os.Getpid())), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeStaleSessionRecord(t, dir, "idle", at)
 	status, since, ok := n.claudeSessionFileTurn(p)
 	if !ok || status != "idle" || !since.Equal(at) {
 		t.Fatalf("got %q %v %v, want idle since %v", status, since, ok, at)
 	}
 	if _, _, ok := n.claudeSessionFileTurn(&assistantProc{cmd: &exec.Cmd{}}); ok {
 		t.Fatal("a process with no pid has a record")
-	}
-}
-
-// The transcript's end: its last message line decides, Claude Code's bookkeeping lines after it and subagents' lines do
-// not, and a tail cut in the middle of a line skips that line.
-func TestTranscriptTurnOver(t *testing.T) {
-	dir := t.TempDir()
-	write := func(body string) string {
-		p := filepath.Join(dir, fmt.Sprintf("%d.jsonl", time.Now().UnixNano()))
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	sidechain := `{"type":"user","isSidechain":true,"message":{"role":"user","content":"sub"}}`
-	cases := []struct {
-		name        string
-		body        string
-		over, known bool
-	}{
-		{"answer", staleUser + "\n" + staleEnded + "\n", true, true},
-		{"answer then bookkeeping", staleUser + "\n" + staleEnded + "\n" + staleTrailer + "\n", true, true},
-		{"answer then a subagent", staleEnded + "\n" + sidechain + "\n", true, true},
-		{"tool call", staleUser + "\n" + staleToolCall + "\n", false, true},
-		{"tool result", staleToolCall + "\n" + `{"type":"user","message":{"role":"user","content":[{"type":"tool_result"}]}}` + "\n", false, true},
-		{"no newline at the end", staleUser + "\n" + staleEnded, true, true},
-		{"nothing", staleTrailer + "\n", false, false},
-	}
-	for _, c := range cases {
-		over, known := transcriptTurnOver(write(c.body))
-		if over != c.over || known != c.known {
-			t.Errorf("%s: over %v known %v, want %v %v", c.name, over, known, c.over, c.known)
-		}
-	}
-	if _, known := transcriptTurnOver(filepath.Join(dir, "none.jsonl")); known {
-		t.Error("a missing file is known")
-	}
-	// A tail that starts inside a huge line: that line is not read, the ones after it are.
-	huge := `{"type":"user","message":{"role":"user","content":"` + strings.Repeat("x", assistantStaleTail) + `"}}`
-	if over, known := transcriptTurnOver(write(huge + "\n" + staleEnded + "\n")); !over || !known {
-		t.Errorf("after a cut line: over %v known %v", over, known)
-	}
-}
-
-func TestTranscriptTurnOverShortReadAt(t *testing.T) {
-	// Simulate a file that shrank between Stat and ReadAt, leaving the last line without a trailing newline.
-	// Without slicing buf[:n], trailing NUL bytes break json.Unmarshal on staleUser and fall back to staleEnded.
-	body := []byte(staleEnded + "\n" + staleUser)
-	over, known := transcriptTurnOverAt(bytes.NewReader(body), int64(len(body)+32))
-	if over || !known {
-		t.Fatalf("short ReadAt with trailing user prompt: over=%v known=%v, want false true", over, known)
-	}
-
-	endedOnly := []byte(staleEnded)
-	over, known = transcriptTurnOverAt(bytes.NewReader(endedOnly), int64(len(endedOnly)+32))
-	if !over || !known {
-		t.Fatalf("short ReadAt with trailing ended answer: over=%v known=%v, want true true", over, known)
 	}
 }

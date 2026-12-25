@@ -157,7 +157,8 @@ object PersonaViewBlocks {
     }, block = { key, raw, complete -> AssistantBlock(key, raw, complete) }, live = { id -> AssistantLiveCard(id) },
         picture = { language, raw, complete, index -> AssistantPictureBlock(language, raw, complete, index) },
         toolView = { view -> PersonaViewBlock(remember(view) { quiet(view) }) },
-        contextView = { view, fallback, modifier -> ReadOnlyExtensionEvidence(view, fallback, modifier) })
+        contextView = { view, fallback, modifier -> ReadOnlyExtensionEvidence(view, fallback, modifier) },
+        page = { title, html, fullScreen, onFullScreen -> ReplyHtmlPage(title, html, fullScreen, onFullScreen) })
 
     private data class Block(val language: String, val code: String)
 }

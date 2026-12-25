@@ -126,7 +126,10 @@ data class OptimisticMessage(
     val status: OptimisticStatus,
     val error: String? = null,
     val photoPaths: List<String> = emptyList(),
-)
+) {
+    override fun toString(): String =
+        "OptimisticMessage(status=$status, hasError=${error != null}, photoCount=${photoPaths.size}, clientMessageId=<redacted>, text=<redacted>)"
+}
 
 data class RemoteScreenTarget(
     val machineId: String,
@@ -471,6 +474,7 @@ enum class SpatialTerminalControlState {
     Unknown,
     Starting,
     Active,
+    Fitted,
     Busy,
     TakenOver,
     Unsupported,
@@ -488,6 +492,8 @@ data class TerminalSnapshot(
     val cursorCol: Int? = null,
     val controlState: SpatialTerminalControlState = SpatialTerminalControlState.Unknown,
     val controlError: String? = null,
+    // P2-03(R25): Unwrapped logical lines for clipboard export so visual wrapping never splits URL credentials.
+    val copyLines: List<String>? = null,
 )
 
 sealed interface PairingStatus {
@@ -1282,6 +1288,10 @@ data class SpatialUiState(
     val primaryDestination: PrimaryDestination = PrimaryDestination.Assistant,
     val settingsOpen: Boolean = false,
     val settingsSection: SettingsSection = SettingsSection.Connection,
+    /** Monotonic counter placed BEFORE large rosters so `StateFlow` `equals()` short-circuits in O(1) (`P2-07(R24)`). */
+    val machinesMutationSeq: Long = 0L,
+    /** Monotonic counter placed BEFORE [sessions] so `StateFlow` `equals()` short-circuits in O(1) (`P2-07(R24)`). */
+    val sessionsMutationSeq: Long = 0L,
     val machines: List<Machine> = emptyList(),
     val sessions: List<Session> = emptyList(),
     val mainAssistantSessionId: String? = null,
@@ -1372,6 +1382,8 @@ data class SpatialUiState(
     val swarmBoard: SpatialSwarmBoardState = SpatialSwarmBoardState(),
     val machineTelemetry: SpatialMachineTelemetryState = SpatialMachineTelemetryState(),
     val machineManagement: SpatialMachineManagementState = SpatialMachineManagementState(),
+    val computerPairing: SpatialComputerPairingState = SpatialComputerPairingState(),
+    val portPreview: SpatialPortPreviewState = SpatialPortPreviewState(),
     val serverSettings: SpatialServerSettingsState = SpatialServerSettingsState(),
     val assistantThreads: SpatialAssistantThreadsState = SpatialAssistantThreadsState(),
     val assistantMemory: SpatialAssistantMemoryState = SpatialAssistantMemoryState(),
@@ -1381,6 +1393,16 @@ data class SpatialUiState(
     val observedDefaultManagerGen: Long = -1L,
     val observedDefaultManagerId: String? = null,
     val observedDefaultManagerEpoch: Long = 0L,
+    /**
+     * Immutable machine-roster index owned by this specific [machines] snapshot (`P1-03(R17)`, `R4`):
+     * built off-main-thread before publishing new rosters so overlapping A/B snapshots never evict each other.
+     */
+    val machineIndexHolder: SpatialMachineIndexHolder = SpatialMachineIndexHolder.Empty,
+    /**
+     * Immutable discovered-ports index owned by this specific [sessions] snapshot (`P1-03(R17)`, `R4`):
+     * built off-main-thread before publishing new session lists so overlapping snapshots never evict each other.
+     */
+    val discoveredPortsHolder: SpatialDiscoveredPortsHolder = SpatialDiscoveredPortsHolder.Empty,
     /**
      * Value-transparent cross-copy memo preserving derived session/machine/interaction projections
      * across high-frequency `copy(...)` mutations (`terminalSnapshots`, `drafts`, `voiceState`, notices).
@@ -1405,33 +1427,97 @@ data class SpatialUiState(
     val sessionByKey: Map<SessionKey, Session>
         get() = projectionMemo.sessionIndex(sessions).byKey
 
-    /** O(1) first-occurrence machine lookup index (reused across high-frequency copies). */
+    // P1-10(R18): Per-instance snapshot-owned lazy slots (excluded from data-class copy/equals/hashCode)
+    // so even locally generated copies (e.g. Demo session/removal mutations) that do not attach a fresh
+    // holder NEVER evict another overlapping snapshot's warmed or resolved index!
+    @Volatile
+    private var localMachineIndex: SpatialUiProjectionMemo.MachineIndex? = null
+
+    @Volatile
+    private var localDiscoveredPortsIndex: SpatialUiProjectionMemo.DiscoveredPortsIndex? = null
+
+    private fun resolvedMachineIndex(): SpatialUiProjectionMemo.MachineIndex {
+        machineIndexHolder.matchOrNull(machines)?.let { return it }
+        localMachineIndex?.let { return it }
+        val built = projectionMemo.machineIndex(machines)
+        localMachineIndex = built
+        return built
+    }
+
+    /** O(1) first-occurrence machine lookup index (owned by immutable snapshot; zero A/B cache thrashing). */
     val machineById: Map<String, Machine>
-        get() = projectionMemo.machineIndex(machines).byId
+        get() = resolvedMachineIndex().byId
 
-    /** First-occurrence deduplicated machine roster (cached across high-frequency copies). */
+    /** First-occurrence deduplicated machine roster (owned by immutable snapshot). */
     val deduplicatedMachines: List<Machine>
-        get() = projectionMemo.machineIndex(machines).deduplicated
+        get() = resolvedMachineIndex().deduplicated
 
-    /** First-occurrence deduplicated online machine roster (cached across high-frequency copies). */
+    /** First-occurrence deduplicated online machine roster (owned by immutable snapshot). */
     val onlineMachines: List<Machine>
-        get() = projectionMemo.machineIndex(machines).onlineMachines
+        get() = resolvedMachineIndex().onlineMachines
+
+    /** First-occurrence deduplicated pending computer roster (O(1) cached lookup, `P1-05(R15)`). */
+    val pendingMachines: List<Machine>
+        get() = resolvedMachineIndex().pendingMachines
+
+    /** IDs of pending computers in the first-occurrence deduplicated roster (O(1) cached lookup, `P1-03(R16)`). */
+    val pendingMachineIds: Set<String>
+        get() = resolvedMachineIndex().pendingMachineIds
+
+    /** O(1) lookup of pending computer IDs whose name or displayName matches [name] case-insensitively (`P1-04(R17)`). */
+    internal fun pendingIdsForEquivalentName(name: String): Set<String> {
+        val key = SpatialComputerPairingModel.canonicalNameKey(name)
+        if (key.isEmpty()) return emptySet()
+        return resolvedMachineIndex().pendingIdsByCanonicalName[key].orEmpty()
+    }
+
+    /** First online pending computer, else first pending computer, matching `pendingToConfirm` (O(1) cached lookup, `P1-03(R16)`). */
+    val firstPendingConfirmMachine: Machine?
+        get() = resolvedMachineIndex().firstPendingConfirm
+
+    /** Pre-warms the immutable machine index off the main thread before publishing a roster snapshot (`P1-03(R16/R17)`, `P1-10(R18)`). */
+    fun warmMachineIndex() {
+        if (machineIndexHolder.matchOrNull(machines) != null || localMachineIndex != null) return
+        val built = SpatialUiProjectionMemo.buildMachineIndex(machines)
+        localMachineIndex = built
+        projectionMemo.putMachineIndex(built)
+    }
+
+    /** Returns a copy of this state owning a prebuilt immutable [SpatialMachineIndexHolder] for [nextMachines] (`P1-03(R17)`). */
+    fun withMachinesIndexed(
+        nextMachines: List<Machine>,
+        prebuiltIndex: SpatialMachineIndexHolder = SpatialMachineIndexHolder.of(nextMachines),
+    ): SpatialUiState = copy(
+        machines = nextMachines,
+        machineIndexHolder = prebuiltIndex,
+    )
 
     /** IDs of online machines in the first-occurrence deduplicated roster (O(1) cached lookup). */
     val onlineMachineIds: Set<String>
-        get() = projectionMemo.machineIndex(machines).onlineIds
+        get() = resolvedMachineIndex().onlineIds
 
     /** First online machine in first-occurrence deduplicated order (O(1) cached lookup). */
     val firstOnlineMachine: Machine?
-        get() = projectionMemo.machineIndex(machines).firstOnline
+        get() = resolvedMachineIndex().firstOnline
 
     /** First online machine with Screen Sharing enabled in first-occurrence deduplicated order (O(1) cached lookup). */
     val firstOnlineScreenSharingMachine: Machine?
-        get() = projectionMemo.machineIndex(machines).firstOnlineScreenSharing
+        get() = resolvedMachineIndex().firstOnlineScreenSharing
+
+    /** First confirmed (!pending) machine in first-occurrence deduplicated order (O(1) cached lookup, `P2-06(R21)`). */
+    val firstConfirmedMachine: Machine?
+        get() = resolvedMachineIndex().firstConfirmed
+
+    /** Summary-only diagnostic representation redacting sessions, port titles, drafts, photos, management, and pairing secrets (`P2-07(R21)`, `P2-12(R24)`). */
+    override fun toString(): String =
+        "SpatialUiState(mode=${workspaceMode::class.simpleName}, primaryDestination=$primaryDestination, " +
+            "machines=${machines.size}, sessions=${sessions.size}, drafts=${drafts.size}, " +
+            "pendingPhotos=${pendingPhotos.size}, sendingPhotos=${sendingPhotos.size}, " +
+            "machineManagement=$machineManagement, computerPairing=$computerPairing, portPreview=$portPreview)"
 
     /** Count of online machines in the first-occurrence deduplicated roster (O(1) cached lookup). */
     val onlineMachineCount: Int
-        get() = projectionMemo.machineIndex(machines).onlineCount
+        get() = resolvedMachineIndex().onlineCount
 
     /** Authoritative pending interactions sorted oldest-first (reused across high-frequency copies). */
     val actionableInteractions: List<Interaction>
@@ -1481,6 +1567,67 @@ data class SpatialUiState(
     fun isSessionMuted(session: Session): Boolean =
         projectionMemo.lifecyclePreferences(agentLifecycle).isMuted(session)
 
+    private fun resolvedDiscoveredPortsIndex(): SpatialUiProjectionMemo.DiscoveredPortsIndex {
+        discoveredPortsHolder.matchOrNull(sessions, agentLifecycle.pendingRemovals)?.let { return it }
+        localDiscoveredPortsIndex?.let { return it }
+        val built = projectionMemo.discoveredPorts(sessions, agentLifecycle.pendingRemovals)
+        localDiscoveredPortsIndex = built
+        return built
+    }
+
+    /** O(1) cached listening dev-server ports indexed per machine (`P1-03`, `P1-05`, `R4`). */
+    val discoveredPortsByMachine: Map<String, List<persona.core.contracts.ListeningPort>>
+        get() = resolvedDiscoveredPortsIndex().byMachine
+
+    /** O(1) cached `port -> title` lookup map indexed per machine (`P1-03`, `P1-05`, `R4`). */
+    val listedPortMapByMachine: Map<String, Map<Int, String?>>
+        get() = resolvedDiscoveredPortsIndex().listedPortMapByMachine
+
+    /** Non-blocking O(1) exact-hit peek into this snapshot's owned or worker-built discovered-ports index (`P1-10(R18)`). */
+    internal fun peekDiscoveredPortsIndex(): SpatialUiProjectionMemo.DiscoveredPortsIndex? =
+        discoveredPortsHolder.matchOrNull(sessions, agentLifecycle.pendingRemovals)
+            ?: localDiscoveredPortsIndex
+            ?: projectionMemo.peekDiscoveredPorts(sessions, agentLifecycle.pendingRemovals)
+
+    /** Non-blocking O(1) exact-hit peek for a single machine's listed port map (returns null on miss). */
+    internal fun peekListedPortMapForMachine(machineId: String): Map<Int, String?>? =
+        peekDiscoveredPortsIndex()?.let { idx ->
+            idx.listedPortMapByMachine[machineId].orEmpty()
+        }
+
+    /** Most recent worker-built discovered-ports snapshot (used as O(1) placeholder while an unseeded large list warms asynchronously). */
+    internal fun lastKnownDiscoveredPortsIndex(): SpatialPortPreviewModel.DiscoveredPortsProjection =
+        (discoveredPortsHolder.index ?: localDiscoveredPortsIndex)?.let { idx ->
+            SpatialPortPreviewModel.DiscoveredPortsProjection(
+                byMachine = idx.byMachine,
+                listedPortMapByMachine = idx.listedPortMapByMachine,
+            )
+        } ?: projectionMemo.lastKnownDiscoveredPorts()
+
+    /** Pre-warms the discovered-ports index off the main thread and pins it directly to this snapshot (`P1-03`, `P1-05`, `P1-10(R18)`). */
+    fun warmDiscoveredPortsIndex() {
+        if (discoveredPortsHolder.matchOrNull(sessions, agentLifecycle.pendingRemovals) != null ||
+            localDiscoveredPortsIndex != null
+        ) {
+            return
+        }
+        val built = SpatialUiProjectionMemo.buildDiscoveredPortsIndex(sessions, agentLifecycle.pendingRemovals)
+        localDiscoveredPortsIndex = built
+        projectionMemo.putDiscoveredPorts(built)
+    }
+
+    /**
+     * Attaches an off-lock prebuilt [SpatialDiscoveredPortsHolder] directly onto this immutable snapshot
+     * when `(sessions, pendingRemovals)` identity still matches (`P2-08(R22)`), bypassing `StateFlow`
+     * value-transparent equality elision on [SpatialDiscoveredPortsHolder].
+     */
+    internal fun attachDiscoveredPortsIndex(holder: SpatialDiscoveredPortsHolder): Boolean {
+        val matched = holder.matchOrNull(sessions, agentLifecycle.pendingRemovals) ?: return false
+        localDiscoveredPortsIndex = matched
+        projectionMemo.putDiscoveredPorts(matched)
+        return true
+    }
+
     val agentSessions: List<Session>
         get() = projectionMemo.agentSessions(
             sessions = sessions,
@@ -1522,6 +1669,69 @@ data class SpatialUiState(
 }
 
 /**
+ * Value-transparent immutable holder attaching a prebuilt [SpatialUiProjectionMemo.MachineIndex]
+ * directly to the owning [SpatialUiState] snapshot (`P1-03(R17)`, `R4`) so overlapping roster
+ * snapshots A and B never evict each other from a shared single-slot cache.
+ */
+class SpatialMachineIndexHolder internal constructor(
+    internal val index: SpatialUiProjectionMemo.MachineIndex?,
+) {
+    internal fun matchOrNull(machines: List<Machine>): SpatialUiProjectionMemo.MachineIndex? {
+        val idx = index ?: return null
+        return if (idx.machinesRef === machines && idx.machinesSize == machines.size) idx else null
+    }
+
+    override fun equals(other: Any?): Boolean = other is SpatialMachineIndexHolder
+    override fun hashCode(): Int = 0
+    override fun toString(): String = "SpatialMachineIndexHolder"
+
+    companion object {
+        val Empty = SpatialMachineIndexHolder(null)
+
+        fun of(machines: List<Machine>): SpatialMachineIndexHolder =
+            SpatialMachineIndexHolder(SpatialUiProjectionMemo.buildMachineIndex(machines))
+    }
+}
+
+/**
+ * Value-transparent immutable holder attaching a prebuilt [SpatialUiProjectionMemo.DiscoveredPortsIndex]
+ * directly to the owning [SpatialUiState] snapshot (`P1-03(R17)`, `R4`).
+ */
+class SpatialDiscoveredPortsHolder internal constructor(
+    internal val index: SpatialUiProjectionMemo.DiscoveredPortsIndex?,
+) {
+    internal fun matchOrNull(
+        sessions: List<Session>,
+        removals: Set<SessionKey>,
+    ): SpatialUiProjectionMemo.DiscoveredPortsIndex? {
+        val idx = index ?: return null
+        return if (idx.sessionsRef === sessions &&
+            idx.sessionsSize == sessions.size &&
+            idx.removalsRef === removals &&
+            idx.removalsSize == removals.size
+        ) {
+            idx
+        } else {
+            null
+        }
+    }
+
+    override fun equals(other: Any?): Boolean = other is SpatialDiscoveredPortsHolder
+    override fun hashCode(): Int = 0
+    override fun toString(): String = "SpatialDiscoveredPortsHolder"
+
+    companion object {
+        val Empty = SpatialDiscoveredPortsHolder(null)
+
+        fun of(
+            sessions: List<Session>,
+            removals: Set<SessionKey>,
+        ): SpatialDiscoveredPortsHolder =
+            SpatialDiscoveredPortsHolder(SpatialUiProjectionMemo.buildDiscoveredPortsIndex(sessions, removals))
+    }
+}
+
+/**
  * Lock-free, value-transparent projection cache carried across immutable [SpatialUiState.copy] chains.
  * High-frequency updates (`terminalSnapshots` at 15–30 Hz, composer `drafts`, voice meter) keep identical
  * `sessions`, `machines`, and `pendingInteractions` references, hitting `@Volatile` entries in O(1)
@@ -1542,10 +1752,15 @@ class SpatialUiProjectionMemo {
         val machinesSize: Int,
         val byId: Map<String, Machine>,
         val deduplicated: List<Machine>,
+        val pendingMachines: List<Machine>,
+        val pendingMachineIds: Set<String>,
+        val pendingIdsByCanonicalName: Map<String, Set<String>>,
+        val firstPendingConfirm: Machine?,
         val onlineMachines: List<Machine>,
         val onlineIds: Set<String>,
         val firstOnline: Machine?,
         val firstOnlineScreenSharing: Machine?,
+        val firstConfirmed: Machine?,
         val onlineCount: Int,
     )
 
@@ -1592,6 +1807,15 @@ class SpatialUiProjectionMemo {
         val todosRef: List<Todo>,
         val todosSize: Int,
         val followUpIndices: Set<Int>,
+    )
+
+    internal class DiscoveredPortsIndex(
+        val sessionsRef: List<Session>,
+        val sessionsSize: Int,
+        val removalsRef: Set<SessionKey>,
+        val removalsSize: Int,
+        val byMachine: Map<String, List<persona.core.contracts.ListeningPort>>,
+        val listedPortMapByMachine: Map<String, Map<Int, String?>>,
     )
 
     private class AssistantListEntry(
@@ -1648,6 +1872,52 @@ class SpatialUiProjectionMemo {
     @Volatile private var agentTreeCache: AgentTreeEntry? = null
     @Volatile private var activeAssistantCache: ActiveAssistantEntry? = null
     @Volatile private var todoFollowUpCache: TodoFollowUpEntry? = null
+    @Volatile private var discoveredPortsCache: DiscoveredPortsIndex? = null
+
+    internal fun peekDiscoveredPorts(
+        sessions: List<Session>,
+        removals: Set<SessionKey>,
+    ): DiscoveredPortsIndex? {
+        val cached = discoveredPortsCache ?: return null
+        return if (cached.sessionsRef === sessions &&
+            cached.sessionsSize == sessions.size &&
+            cached.removalsRef === removals &&
+            cached.removalsSize == removals.size
+        ) {
+            cached
+        } else {
+            null
+        }
+    }
+
+    internal fun lastKnownDiscoveredPorts(): SpatialPortPreviewModel.DiscoveredPortsProjection {
+        val cached = discoveredPortsCache ?: return SpatialPortPreviewModel.DiscoveredPortsProjection.EMPTY
+        return SpatialPortPreviewModel.DiscoveredPortsProjection(
+            byMachine = cached.byMachine,
+            listedPortMapByMachine = cached.listedPortMapByMachine,
+        )
+    }
+
+    internal fun warmDiscoveredPorts(
+        sessions: List<Session>,
+        removals: Set<SessionKey>,
+    ): DiscoveredPortsIndex = discoveredPorts(sessions, removals)
+
+    internal fun putDiscoveredPorts(index: DiscoveredPortsIndex) {
+        discoveredPortsCache = index
+    }
+
+    internal fun putMachineIndex(index: MachineIndex) {
+        machineIndexCache = index
+    }
+
+    internal fun discoveredPorts(
+        sessions: List<Session>,
+        removals: Set<SessionKey>,
+    ): DiscoveredPortsIndex {
+        peekDiscoveredPorts(sessions, removals)?.let { return it }
+        return buildDiscoveredPortsIndex(sessions, removals).also { discoveredPortsCache = it }
+    }
 
     internal fun sessionIndex(sessions: List<Session>): SessionIndex {
         val cached = sessionIndexCache
@@ -1668,42 +1938,114 @@ class SpatialUiProjectionMemo {
         return SessionIndex(sessions, size, byKey, lastByKey, assistantKeys, stubKeys).also { sessionIndexCache = it }
     }
 
+    internal fun warmMachineIndex(machines: List<Machine>): MachineIndex = machineIndex(machines)
+
     internal fun machineIndex(machines: List<Machine>): MachineIndex {
         val cached = machineIndexCache
         val size = machines.size
         if (cached != null && cached.machinesRef === machines && cached.machinesSize == size) {
             return cached
         }
-        val byId = LinkedHashMap<String, Machine>(size)
-        val deduplicated = ArrayList<Machine>(size)
-        val online = ArrayList<Machine>(size)
-        val onlineIds = HashSet<String>(size)
-        var firstOnline: Machine? = null
-        var firstOnlineScreenSharing: Machine? = null
-        for (machine in machines) {
-            if (byId.putIfAbsent(machine.id, machine) == null) {
-                deduplicated.add(machine)
-                if (machine.online) {
-                    online.add(machine)
-                    onlineIds.add(machine.id)
-                    if (firstOnline == null) firstOnline = machine
-                    if (firstOnlineScreenSharing == null && machine.computer?.screenSharing == true) {
-                        firstOnlineScreenSharing = machine
+        return buildMachineIndex(machines).also { machineIndexCache = it }
+    }
+
+    companion object {
+        internal fun buildAssistantSessions(sessions: List<Session>): List<Session> =
+            sessions
+                .filter { it.assistant }
+                .map { it to (parseTime(it.updatedAt)?.toEpochMilli() ?: 0L) }
+                .sortedByDescending { it.second }
+                .map { it.first }
+
+        internal fun buildDiscoveredPortsIndex(
+            sessions: List<Session>,
+            removals: Set<SessionKey>,
+        ): DiscoveredPortsIndex {
+            val built = SpatialPortPreviewModel.buildDiscoveredPortsIndex(
+                sessions = sessions,
+                excludedSessionKeys = removals,
+            )
+            return DiscoveredPortsIndex(
+                sessionsRef = sessions,
+                sessionsSize = sessions.size,
+                removalsRef = removals,
+                removalsSize = removals.size,
+                byMachine = built.byMachine,
+                listedPortMapByMachine = built.listedPortMapByMachine,
+            )
+        }
+
+        internal fun buildMachineIndex(machines: List<Machine>): MachineIndex {
+            val size = machines.size
+            val byId = LinkedHashMap<String, Machine>(size)
+            val deduplicated = ArrayList<Machine>(size)
+            val pending = ArrayList<Machine>()
+            val pendingIds = HashSet<String>()
+            val pendingByName = HashMap<String, MutableSet<String>>()
+            var firstOnlinePending: Machine? = null
+            var firstAnyPending: Machine? = null
+            val online = ArrayList<Machine>(size)
+            val onlineIds = HashSet<String>(size)
+            var firstOnline: Machine? = null
+            var firstOnlineScreenSharing: Machine? = null
+            var firstConfirmed: Machine? = null
+            for (machine in machines) {
+                if (byId.putIfAbsent(machine.id, machine) == null) {
+                    deduplicated.add(machine)
+                    if (machine.pending) {
+                        pending.add(machine)
+                        pendingIds.add(machine.id)
+                        val nameKey = SpatialComputerPairingModel.canonicalNameKey(machine.name)
+                        if (nameKey.isNotEmpty()) {
+                            pendingByName.getOrPut(nameKey) { HashSet() }.add(machine.id)
+                        }
+                        val displayKey = SpatialComputerPairingModel.canonicalNameKey(machine.displayName)
+                        if (displayKey.isNotEmpty() && displayKey != nameKey) {
+                            pendingByName.getOrPut(displayKey) { HashSet() }.add(machine.id)
+                        }
+                        if (firstAnyPending == null) firstAnyPending = machine
+                        if (firstOnlinePending == null && machine.online) firstOnlinePending = machine
+                    } else if (firstConfirmed == null) {
+                        firstConfirmed = machine
+                    }
+                    // P2-12: Exclude unconfirmed pending computers from ready-online indices
+                    // (Remote Screen, Quick Switcher, Agents picker, Desk Presets).
+                    if (machine.online && !machine.pending) {
+                        online.add(machine)
+                        onlineIds.add(machine.id)
+                        if (firstOnline == null) firstOnline = machine
+                        if (firstOnlineScreenSharing == null && machine.computer?.screenSharing == true) {
+                            firstOnlineScreenSharing = machine
+                        }
                     }
                 }
             }
+            val frozenByName = if (pendingByName.isEmpty()) {
+                emptyMap()
+            } else {
+                val out = HashMap<String, Set<String>>(pendingByName.size)
+                for ((k, v) in pendingByName) {
+                    out[k] = java.util.Collections.unmodifiableSet(v)
+                }
+                java.util.Collections.unmodifiableMap(out)
+            }
+            return MachineIndex(
+                machinesRef = machines,
+                machinesSize = size,
+                byId = if (byId.isEmpty()) emptyMap() else java.util.Collections.unmodifiableMap(byId),
+                deduplicated = java.util.Collections.unmodifiableList(deduplicated),
+                pendingMachines = if (pending.isEmpty()) emptyList() else java.util.Collections.unmodifiableList(pending),
+                pendingMachineIds = if (pendingIds.isEmpty()) emptySet() else java.util.Collections.unmodifiableSet(pendingIds),
+                pendingIdsByCanonicalName = frozenByName,
+                firstPendingConfirm = firstOnlinePending ?: firstAnyPending,
+                onlineMachines = java.util.Collections.unmodifiableList(online),
+                onlineIds = if (onlineIds.isEmpty()) emptySet() else java.util.Collections.unmodifiableSet(onlineIds),
+                firstOnline = firstOnline,
+                firstOnlineScreenSharing = firstOnlineScreenSharing,
+                firstConfirmed = firstConfirmed,
+                onlineCount = online.size,
+            )
         }
-        return MachineIndex(
-            machinesRef = machines,
-            machinesSize = size,
-            byId = byId,
-            deduplicated = java.util.Collections.unmodifiableList(deduplicated),
-            onlineMachines = java.util.Collections.unmodifiableList(online),
-            onlineIds = if (onlineIds.isEmpty()) emptySet() else java.util.Collections.unmodifiableSet(onlineIds),
-            firstOnline = firstOnline,
-            firstOnlineScreenSharing = firstOnlineScreenSharing,
-            onlineCount = online.size,
-        ).also { machineIndexCache = it }
     }
 
     internal fun lifecyclePreferences(agentLifecycle: SpatialAgentLifecycleState): LifecyclePreferenceIndex {
@@ -1828,13 +2170,13 @@ class SpatialUiProjectionMemo {
         if (cached != null && cached.sessionsRef === sessions && cached.sessionsSize == size) {
             return cached.list
         }
-        val computed = sessions
-            .filter { it.assistant }
-            .map { it to (parseTime(it.updatedAt)?.toEpochMilli() ?: 0L) }
-            .sortedByDescending { it.second }
-            .map { it.first }
+        val computed = buildAssistantSessions(sessions)
         assistantListCache = AssistantListEntry(sessions, size, computed)
         return computed
+    }
+
+    internal fun putAssistantSessions(sessions: List<Session>, list: List<Session>) {
+        assistantListCache = AssistantListEntry(sessions, sessions.size, list)
     }
 
     internal fun agentSessions(

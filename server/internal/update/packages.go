@@ -17,7 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
-var managedPackageName = lazyre.New("^((?:personad|persona-node|persona-manager|persona-link)|" +
+var managedPackageName = lazyre.New("^((?:personad|persona-node|persona-manager|persona-link|persona-sandbox-init)|" +
 	legacyDaemon + ")-([a-z0-9]+)-([a-z0-9]+)(\\.exe)?$")
 
 // PackageName is the installed name for a program and platform.
@@ -228,6 +228,8 @@ func indexPackage(m *Manifest, stage *os.Root, name, source string) error {
 		putPackage(&m.Nodes, parts[1], platform, artifact)
 	case "persona-manager":
 		putPackage(&m.Programs, parts[1], platform, artifact)
+	case "persona-sandbox-init":
+		putPackage(&m.Helpers, parts[1], platform, artifact)
 	case "persona-link":
 		if m.Links == nil {
 			m.Links = make(map[string]File)

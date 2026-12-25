@@ -60,7 +60,7 @@ func main() {
 
 func build(init serve.Init, secrets connector.Secrets) (connector.Connector, error) {
 	cfg := wa.ParseConfig(init.Config)
-	return wa.New(context.Background(), secrets, init.DataDir, userZone(init.Timezone), cfg)
+	return wa.NewWithHub(context.Background(), secrets, init.DataDir, userZone(init.Timezone), cfg, init.HubURL, init.HubToken, init.Hub)
 }
 
 func userZone(name string) *time.Location {

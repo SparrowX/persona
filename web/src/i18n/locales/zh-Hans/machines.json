@@ -75,7 +75,7 @@
   "res_details": "用量明细",
   "res_computers": "电脑",
   "res_online": "{online} / {total} 在线",
-  "res_cores": "{count} 核",
+  "res_cores_other": "{count} 核",
   "res_busy": "繁忙",
   "res_high": "偏高",
   "res_offline": "离线",

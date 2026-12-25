@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,9 +17,10 @@ import (
 
 type deliveryFixture struct {
 	*testCASStore
-	onLink          func()
-	call            func(string, any, any) error
-	links, releases int
+	onLink func()
+	call   func(string, any, any) error
+	// Counters are atomic: seat timeouts call the host from timer goroutines while the test reads them.
+	links, releases atomic.Int64
 	linkErr         error
 	recoveryErr     error
 	off             bool
@@ -36,14 +38,14 @@ func (h *deliveryFixture) CheckRecovered(context.Context, assistantwire.RolePipe
 	return h.recoveryErr
 }
 func (h *deliveryFixture) Link(context.Context, assistantwire.RolePipelineStageSession) error {
-	h.links++
+	h.links.Add(1)
 	if h.onLink != nil {
 		h.onLink()
 	}
 	return h.linkErr
 }
 func (h *deliveryFixture) Release(context.Context, assistantwire.RolePipelineMachineID, assistantwire.RolePipelineSessionID) {
-	h.releases++
+	h.releases.Add(1)
 }
 func (h *deliveryFixture) Logf(string, ...any) {}
 
@@ -73,12 +75,12 @@ func TestStageStartReconcilesWithoutResending(t *testing.T) {
 		*out.(*proto.StartStatus) = status
 		return nil
 	}
-	if err := ReconcileDelivery(ctx, h, restarted, now); err != nil || h.links != 0 || restarted.HotSwaps[0].HandoffSent {
+	if err := ReconcileDelivery(ctx, h, restarted, now); err != nil || h.links.Load() != 0 || restarted.HotSwaps[0].HandoffSent {
 		t.Fatalf("pending: %v", err)
 	}
 	status = proto.StartStatus{State: proto.StartStatusStarted, SessionID: "next"}
 	h.linkErr = errors.New("temporarily unavailable")
-	if err := ReconcileDelivery(ctx, h, restarted, now); !errors.Is(err, h.linkErr) || h.releases != 0 {
+	if err := ReconcileDelivery(ctx, h, restarted, now); !errors.Is(err, h.linkErr) || h.releases.Load() != 0 {
 		t.Fatalf("link failure: %v", err)
 	}
 	h.linkErr = nil
@@ -86,10 +88,10 @@ func TestStageStartReconcilesWithoutResending(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := h.load()
-	if !got.HotSwaps[0].HandoffSent || got.Delivery != nil || !StageBoundToAgent(got, "box", "next") || h.releases != 1 {
+	if !got.HotSwaps[0].HandoffSent || got.Delivery != nil || !StageBoundToAgent(got, "box", "next") || h.releases.Load() != 1 {
 		t.Fatalf("confirmed: %+v", got)
 	}
-	if err := ReconcileDelivery(ctx, h, restarted, now); !errors.Is(err, ErrConflict) || h.links != 2 || h.releases != 1 {
+	if err := ReconcileDelivery(ctx, h, restarted, now); !errors.Is(err, ErrConflict) || h.links.Load() != 2 || h.releases.Load() != 1 {
 		t.Fatalf("late receipt: %v", err)
 	}
 }
@@ -136,7 +138,7 @@ func TestStageMessageWaitsForEchoAndRespectsCancellation(t *testing.T) {
 		}
 		err := ReconcileDelivery(ctx, h, stored, now)
 		got, _ := h.load()
-		if cancel != errors.Is(err, ErrConflict) || StageBoundToAgent(got, "box", "existing") == cancel || h.links != 0 {
+		if cancel != errors.Is(err, ErrConflict) || StageBoundToAgent(got, "box", "existing") == cancel || h.links.Load() != 0 {
 			t.Fatalf("cancel=%v err=%v doc=%+v", cancel, err, got)
 		}
 	}
@@ -215,7 +217,7 @@ func TestStageStartCancelledWhileLinking(t *testing.T) {
 		if restart {
 			want = assistantwire.RolePipelineRunning
 		}
-		if h.releases != 1 || got.State != want || len(got.StageSessions) != 0 {
+		if h.releases.Load() != 1 || got.State != want || len(got.StageSessions) != 0 {
 			t.Fatalf("late session leaked: %+v", got)
 		}
 	}
@@ -318,7 +320,7 @@ func TestStageWithdrawalSettlesBlockedTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := h.load()
-	if got.State != assistantwire.RolePipelineCancelled || got.ClosedReason != assistantwire.RolePipelineClosedTaskAccepted || FinalPassed(got) || got.Delivery != nil || h.links != 0 || h.releases != 1 {
+	if got.State != assistantwire.RolePipelineCancelled || got.ClosedReason != assistantwire.RolePipelineClosedTaskAccepted || FinalPassed(got) || got.Delivery != nil || h.links.Load() != 0 || h.releases.Load() != 1 {
 		t.Fatalf("late receipt reopened accepted task: %+v", got)
 	}
 }
@@ -339,7 +341,7 @@ func TestStageRecoveryRejectsMismatchedReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := h.load()
-	if err != nil || got.Delivery != nil || got.State != assistantwire.RolePipelineNeedsUser || h.links != 0 || h.releases != 0 {
+	if err != nil || got.Delivery != nil || got.State != assistantwire.RolePipelineNeedsUser || h.links.Load() != 0 || h.releases.Load() != 0 {
 		t.Fatalf("contradictory receipt: %+v, %v", got, err)
 	}
 }

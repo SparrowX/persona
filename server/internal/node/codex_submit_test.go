@@ -3,7 +3,6 @@
 package node
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -13,18 +12,14 @@ import (
 
 func TestCodexSendSubmission(t *testing.T) {
 	const text = "Check the synthetic example."
+	// Full 8-outcome ConfirmSubmitted screen matrix lives in agentexec/codex/codexstart/submit_test.go.
+	// Keep the *Node session.send routing, fallback paste/enter counts, and client_msg_id retry idempotency here.
 	for _, route := range []string{"host prompt", "blocked fallback"} {
 		t.Run(route, func(t *testing.T) {
-			for _, outcome := range []string{
-				"unchanged composer", "consumed", "consumed later", "changed draft",
-				"dialog", "unknown screen", "read failure", "canceled",
-			} {
+			for _, outcome := range []string{"unchanged composer", "consumed"} {
 				t.Run(outcome, func(t *testing.T) {
 					n, f, _ := codexNode(t, proto.StatusBlocked)
-					// Unconfirmed outcomes wait the whole window out, so theirs is short. The two confirmed ones return
-					// as soon as the box clears; "consumed later" needs several screen reads first, and a busy machine
-					// must not end its window before they are done (#16008).
-					success := outcome == "consumed" || outcome == "consumed later"
+					success := outcome == "consumed"
 					codexConfirm = 50 * time.Millisecond
 					if success {
 						codexConfirm = 10 * time.Second
@@ -34,35 +29,16 @@ func TestCodexSendSubmission(t *testing.T) {
 					if fallback {
 						f.reply("agent.prompt", herdrFail{Code: "agent_blocked", Message: "interactive input required"})
 					}
-					ctx, cancel := context.WithCancel(t.Context())
-					defer cancel()
-					submitted, reads := false, 0
+					ctx := t.Context()
 					f.after(func(c herdrCall) {
 						if fallback && c.Method == "pane.send_text" {
 							f.setScreen(cxPane, cxBox(unpaste(str(c.Params["text"]))))
 						}
 						if (!fallback && c.Method == "agent.prompt") || (fallback && isKeys("enter")(c)) {
-							submitted = true
-							f.setScreen(cxPane, cxBox(text))
-							switch outcome {
-							case "consumed":
+							if success {
 								f.setScreen(cxPane, cxEmpty)
-							case "changed draft":
-								f.setScreen(cxPane, cxBox("Keep this new draft."))
-							case "dialog":
-								f.setScreen(cxPane, screenFixture(t, "codex-0.163.0-exec-approval-120.txt"))
-							case "unknown screen":
-								f.setScreen(cxPane, "")
-							case "read failure":
-								f.reply("pane.read", herdrFail{Code: "unavailable", Message: "synthetic read failure"})
-							case "canceled":
-								cancel()
-							}
-						}
-						if submitted && c.Method == "pane.read" {
-							reads++
-							if outcome == "consumed later" && reads == 2 {
-								f.setScreen(cxPane, cxEmpty)
+							} else {
+								f.setScreen(cxPane, cxBox(text))
 							}
 						}
 					})
@@ -73,9 +49,6 @@ func TestCodexSendSubmission(t *testing.T) {
 					if success {
 						if err != nil {
 							t.Fatalf("consumed message failed: %v", err)
-						}
-						if outcome == "consumed later" && reads < 3 {
-							t.Fatalf("send returned before consumption was observed: %d reads", reads)
 						}
 					} else if !maybeDelivered(err) {
 						t.Fatalf("unconfirmed submission must be uncertain, got %v", err)
@@ -90,13 +63,9 @@ func TestCodexSendSubmission(t *testing.T) {
 					if got := len(f.trace("pane.send_keys")); got != enters {
 						t.Errorf("key count = %d, want %d; must not retry Enter or clear input", got, enters)
 					}
-					if outcome == "unchanged composer" || outcome == "changed draft" {
+					if !success {
 						s, readErr := n.codexScreen(t.Context(), cxPane)
-						want := text
-						if outcome == "changed draft" {
-							want = "Keep this new draft."
-						}
-						if readErr != nil || s.View != screen.CodexComposer || s.Draft != want {
+						if readErr != nil || s.View != screen.CodexComposer || s.Draft != text {
 							t.Fatalf("draft changed: screen %+v, err %v", s, readErr)
 						}
 					}

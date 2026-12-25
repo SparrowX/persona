@@ -270,4 +270,32 @@ describe("ContextMeter visual variants (bar / ring / percent)", () => {
     expect(stripped).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(stripped).not.toMatch(/font-size\s*:\s*\d/);
   });
+
+  it("degrades in-composer bar/percent and token-only displays to a compact ring at narrow composer widths while keeping tooltip", async () => {
+    await mount({ variant: "bar", inComposer: true });
+    let btn = trigger()!;
+    expect(btn.querySelector("[data-context-compact-ring]")).not.toBeNull();
+    expect(btn.querySelector("[data-context-compact-ring]")!.className).toContain("@max-[600px]/composer:inline-flex");
+    expect(btn.querySelectorAll('[role="progressbar"]')).toHaveLength(1);
+    expect(btn.getAttribute("title")).toContain(t("context.summary", { used: 37, left: 63 }));
+    // round once the ring is alone: the share goes later than the bar, and a warning stays beside the ring
+    expect(btn.className).toContain("@max-[420px]/composer:aspect-square");
+    await mount({ variant: "percent", inComposer: true });
+    expect(trigger()!.className).toContain("@max-[600px]/composer:aspect-square");
+    await mount({ variant: "bar", inComposer: true, session: { ...baseSession, context_tokens: 190_000 } });
+    expect(trigger()!.querySelector("[data-context-alert]")).not.toBeNull();
+    expect(trigger()!.className).not.toContain("aspect-square");
+
+    await mount({
+      variant: "bar",
+      inComposer: true,
+      session: { ...baseSession, context_tokens: 45_100, context_window: undefined },
+    });
+    btn = trigger()!;
+    expect(btn.querySelector("[data-context-tokens]")?.className).toContain("@max-[600px]/composer:hidden");
+    expect(btn.querySelector("[data-context-compact-ring]")).not.toBeNull();
+    expect(btn.querySelector('[role="progressbar"]')).toBeNull();
+    expect(btn.getAttribute("aria-label")).toContain("45.1K");
+    expect(btn.getAttribute("title")).toContain("45.1K");
+  });
 });

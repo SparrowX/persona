@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -54,42 +55,41 @@ func (h *Hub) setAccountLanguage(ctx context.Context, locale i18n.Lang) (state a
 	return accountLanguageState{Locale: locale, Configured: true}, true, nil
 }
 
+// accountLanguageRoutes mounts the two account-language routes in httpauth at the same point in
+// registerAPIRoutes as before. The root keeps the locked language state, the store write, the
+// timeout and the assistant regeneration signal.
 func (h *Hub) accountLanguageRoutes(api *http.ServeMux) {
-	api.HandleFunc("GET /api/v1/settings/account-language", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), helloStoreTimeout)
-		defer cancel()
-		state, err := h.accountLanguage(ctx)
-		if err != nil {
-			h.logf("load %s: %v", userLocaleSetting, err)
-			writeErr(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
-			return
-		}
-		writeJSON(w, state)
-	})
+	httpauth.RegisterAccountLanguageRoutes(api, h.accountLanguageDeps())
+}
 
-	api.HandleFunc("PUT /api/v1/settings/account-language", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Locale i18n.Lang `json:"locale"`
-		}
-		if err := decodeJSONBody(w, r, &in, 4<<10); err != nil {
-			writeBodyErr(w, err, i18n.Err("http-status.bad_request"))
-			return
-		}
-		if !i18n.Valid(in.Locale) {
-			writeErrCode(w, http.StatusBadRequest, "invalid_locale", i18n.Err("hub-locale.invalid_locale"))
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), helloStoreTimeout)
-		defer cancel()
-		state, changed, err := h.setAccountLanguage(ctx, in.Locale)
-		if err != nil {
-			h.logf("set %s: %v", userLocaleSetting, err)
-			writeErr(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
-			return
-		}
-		if changed {
-			h.assistantUpdated() // regenerate instructions and notify managers in the new language
-		}
-		writeJSON(w, state)
-	})
+func (h *Hub) accountLanguageDeps() httpauth.AccountLanguageDeps {
+	return httpauth.AccountLanguageDeps{
+		Read: h.readAccountLanguage,
+		Set:  h.setAccountLanguageForHTTP,
+	}
+}
+
+func (h *Hub) readAccountLanguage(ctx context.Context) (i18n.Lang, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, helloStoreTimeout)
+	defer cancel()
+	state, err := h.accountLanguage(ctx)
+	if err != nil {
+		h.logf("load %s: %v", userLocaleSetting, err)
+		return "", false, err
+	}
+	return state.Locale, state.Configured, nil
+}
+
+func (h *Hub) setAccountLanguageForHTTP(ctx context.Context, locale i18n.Lang) (i18n.Lang, bool, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, helloStoreTimeout)
+	defer cancel()
+	state, changed, err := h.setAccountLanguage(ctx, locale)
+	if err != nil {
+		h.logf("set %s: %v", userLocaleSetting, err)
+		return "", false, false, err
+	}
+	if changed {
+		h.assistantUpdated() // regenerate instructions and notify managers in the new language
+	}
+	return state.Locale, state.Configured, changed, nil
 }

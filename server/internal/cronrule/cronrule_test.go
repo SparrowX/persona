@@ -249,10 +249,228 @@ func TestCronGap(t *testing.T) {
 		"58 */1 * * *":    60,      // */1 is every hour: hh:58, then (hh+1):58
 		"55 23,0 * * *":   60,      // 23:55, then 00:55
 		"0,30 23,0 * * *": 30,
+		// Non-adjacent enabled hours and midnight wraparound.
+		"0 1,4 * * *":     180, // 01:00, then 04:00
+		"0 0,2 * * *":     120, // 00:00, then 02:00
+		"0 */2 * * *":     120, // every second hour, 12 runs a day
+		"0,50 0,2 * * *":  50,  // within-hour step wins over the 70-minute hour gap
+		"55 22,0 * * *":   120, // 22:55, then 00:55 across midnight
+		"5,55 0,22 * * *": 50,  // 00:05, 00:55, ... and 22:05, 22:55
+		"0 22,0 * * *":    120, // 22:00, then 00:00 across midnight
 	} {
 		if g := mustCron(t, expr).Gap(); g != want {
 			t.Fatalf("%s: gap %d, want %d", expr, g, want)
 		}
+	}
+}
+
+// TestCronSpringForwardKeepsGap covers 30-minute, 1-hour and 2-hour spring-forward jumps: shifted skipped wall
+// times and real wall times no longer interleave below Gap(), and Next is memoryless from any after instant.
+func TestCronSpringForwardKeepsGap(t *testing.T) {
+	ny := mustZone(t, "America/New_York")
+	lordHowe := mustZone(t, "Australia/Lord_Howe")
+	troll := mustZone(t, "Antarctica/Troll")
+	cases := []struct {
+		name       string
+		expr       string
+		gap        int
+		loc        *time.Location
+		start      time.Time
+		transition time.Time
+		want       []string // first runs in UTC, style "01-02 15:04Z"
+	}{
+		{
+			name:       "30m skipped and real interleave",
+			expr:       "0,20,40 2 * * *",
+			gap:        20,
+			loc:        lordHowe,
+			start:      time.Date(2026, 10, 4, 0, 0, 0, 0, lordHowe),
+			transition: time.Date(2026, 10, 3, 15, 30, 0, 0, time.UTC),
+			want:       []string{"10-03 15:30Z", "10-03 15:50Z", "10-04 15:00Z", "10-04 15:20Z"},
+		},
+		{
+			name:       "30m dense minutes compress below minEvery before fix",
+			expr:       "0,7,14,21,28,35,42,49,56 2 * * *",
+			gap:        7,
+			loc:        lordHowe,
+			start:      time.Date(2026, 10, 4, 0, 0, 0, 0, lordHowe),
+			transition: time.Date(2026, 10, 3, 15, 30, 0, 0, time.UTC),
+			want:       []string{"10-03 15:30Z", "10-03 15:37Z", "10-03 15:44Z", "10-03 15:51Z", "10-03 15:58Z", "10-04 15:00Z"},
+		},
+		{
+			name:       "30m hourly skipped versus later real hour",
+			expr:       "0 1,2,3 * * *",
+			gap:        60,
+			loc:        lordHowe,
+			start:      time.Date(2026, 10, 4, 0, 0, 0, 0, lordHowe),
+			transition: time.Date(2026, 10, 3, 15, 30, 0, 0, time.UTC),
+			want:       []string{"10-03 14:30Z", "10-03 15:30Z", "10-04 14:00Z", "10-04 15:00Z"},
+		},
+		{
+			name:       "30m real runs compress across the jump",
+			expr:       "40 1,3 * * *",
+			gap:        120,
+			loc:        lordHowe,
+			start:      time.Date(2026, 10, 4, 0, 0, 0, 0, lordHowe),
+			transition: time.Date(2026, 10, 3, 15, 30, 0, 0, time.UTC),
+			want:       []string{"10-03 15:10Z", "10-04 14:40Z", "10-04 16:40Z", "10-05 14:40Z"},
+		},
+		{
+			name:       "1h skipped and real interleave",
+			expr:       "0,50 1,3 * * *",
+			gap:        50,
+			loc:        ny,
+			start:      time.Date(2026, 3, 8, 0, 0, 0, 0, ny),
+			transition: time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),
+			want:       []string{"03-08 06:00Z", "03-08 06:50Z", "03-08 07:50Z", "03-09 05:00Z"},
+		},
+		{
+			name:       "1h real runs compress across the jump",
+			expr:       "40 1,3 * * *",
+			gap:        120,
+			loc:        ny,
+			start:      time.Date(2026, 3, 8, 0, 0, 0, 0, ny),
+			transition: time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),
+			want:       []string{"03-08 06:40Z", "03-09 05:40Z", "03-09 07:40Z", "03-10 05:40Z"},
+		},
+		{
+			name:       "1h non-adjacent hours",
+			expr:       "0 1,4 * * *",
+			gap:        180,
+			loc:        ny,
+			start:      time.Date(2026, 3, 8, 0, 0, 0, 0, ny),
+			transition: time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),
+			want:       []string{"03-08 06:00Z", "03-09 05:00Z", "03-09 08:00Z", "03-10 05:00Z"},
+		},
+		{
+			name:       "2h skipped and real interleave",
+			expr:       "0 1,2,3 * * *",
+			gap:        60,
+			loc:        troll,
+			start:      time.Date(2026, 3, 29, 0, 0, 0, 0, troll),
+			transition: time.Date(2026, 3, 29, 1, 0, 0, 0, time.UTC),
+			want:       []string{"03-29 01:00Z", "03-29 02:00Z", "03-29 23:00Z", "03-30 00:00Z"},
+		},
+	}
+	afterOffsets := []time.Duration{
+		-20 * time.Minute, -7 * time.Minute, 0, 3 * time.Minute, 11 * time.Minute, 19 * time.Minute,
+		29 * time.Minute, 31 * time.Minute, 47 * time.Minute, 59 * time.Minute, 61 * time.Minute,
+		73 * time.Minute, 97 * time.Minute, 119 * time.Minute, 125 * time.Minute, 179 * time.Minute,
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rule := mustCron(t, tc.expr)
+			if rule.Gap() != tc.gap {
+				t.Fatalf("Gap() = %d, want %d", rule.Gap(), tc.gap)
+			}
+			wantGap := time.Duration(tc.gap) * time.Minute
+			runs := rule.NextRuns(tc.start, tc.loc, len(tc.want))
+			var got []string
+			for _, at := range runs {
+				got = append(got, at.UTC().Format("01-02 15:04Z"))
+			}
+			sameRuns(t, tc.expr, got, tc.want)
+			full := rule.NextRuns(tc.start, tc.loc, 32)
+			if len(full) != 32 {
+				t.Fatalf("len(NextRuns) = %d, want 32", len(full))
+			}
+			for i := 1; i < len(full); i++ {
+				if gap := full[i].Sub(full[i-1]); gap < wantGap {
+					t.Fatalf("gap between %v and %v is %v, below %v", full[i-1], full[i], gap, wantGap)
+				}
+				if wall, prev := WallClock(full[i], tc.loc), WallClock(full[i-1], tc.loc); !wall.After(prev) {
+					t.Fatalf("wall clock %v did not advance past %v", wall, prev)
+				}
+			}
+			// Next depends only on after and loc: any starting instant gives the same successor as the full sequence.
+			for i, off := range afterOffsets {
+				after := tc.transition.Add(off).Add(time.Duration(i%4) * 17 * time.Second)
+				var want time.Time
+				var idx int
+				for j, run := range full {
+					if run.After(after) {
+						want, idx = run, j
+						break
+					}
+				}
+				if want.IsZero() {
+					t.Fatalf("NextRuns too short for after %v", after)
+				}
+				if got := rule.Next(after, tc.loc); !got.Equal(want) {
+					t.Fatalf("Next(%v) = %v, want %v", after, got, want)
+				}
+				again := rule.Next(after, tc.loc)
+				if !again.Equal(want) {
+					t.Fatalf("second Next(%v) = %v, want %v (not memoryless)", after, again, want)
+				}
+				if idx+3 > len(full) {
+					t.Fatalf("NextRuns too short after %v", after)
+				}
+				cursor := after
+				for j := range 3 {
+					cursor = rule.Next(cursor, tc.loc)
+					if !cursor.Equal(full[idx+j]) {
+						t.Fatalf("repeated Next from %v run %d = %v, want %v", after, j, cursor, full[idx+j])
+					}
+				}
+			}
+		})
+	}
+}
+
+// Daily rules (Gap() == 24h) still run once per matched civil day across a spring-forward jump: they are not dropped
+// just because the shortened civil day makes consecutive actual runs 22, 23 or 23h30m apart.
+func TestCronDailySpringForwardRunsEveryMatchedDay(t *testing.T) {
+	ny := mustZone(t, "America/New_York")
+	lordHowe := mustZone(t, "Australia/Lord_Howe")
+	troll := mustZone(t, "Antarctica/Troll")
+	for _, tc := range []struct {
+		name  string
+		expr  string
+		loc   *time.Location
+		start time.Time
+		want  []string
+	}{
+		{
+			name:  "New York 23h day",
+			expr:  "30 2 * * *",
+			loc:   ny,
+			start: time.Date(2026, 3, 8, 0, 0, 0, 0, ny),
+			want:  []string{"03-08 07:30Z", "03-09 06:30Z", "03-10 06:30Z"},
+		},
+		{
+			name:  "Lord Howe 23h30m day",
+			expr:  "30 1 * * *",
+			loc:   lordHowe,
+			start: time.Date(2026, 10, 4, 0, 0, 0, 0, lordHowe),
+			want:  []string{"10-03 15:00Z", "10-04 14:30Z", "10-05 14:30Z"},
+		},
+		{
+			name:  "Troll 22h day",
+			expr:  "30 1 * * *",
+			loc:   troll,
+			start: time.Date(2026, 3, 29, 0, 0, 0, 0, troll),
+			want:  []string{"03-29 01:30Z", "03-29 23:30Z", "03-30 23:30Z"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule := mustCron(t, tc.expr)
+			if rule.Gap() != 24*60 {
+				t.Fatalf("Gap() = %d, want 1440", rule.Gap())
+			}
+			runs := rule.NextRuns(tc.start, tc.loc, len(tc.want))
+			var got, dates []string
+			for _, at := range runs {
+				got = append(got, at.UTC().Format("01-02 15:04Z"))
+				dates = append(dates, WallClock(at, tc.loc).Format("2006-01-02"))
+			}
+			sameRuns(t, tc.expr, got, tc.want)
+			for i := 1; i < len(dates); i++ {
+				if dates[i] == dates[i-1] {
+					t.Fatalf("daily rule ran twice on %s", dates[i])
+				}
+			}
+		})
 	}
 }
 

@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -1239,7 +1240,7 @@ private fun ManagedMcpServerRow(
         if (stats != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                 Text(
-                    text = stringResource(R.string.assistant_cap_metric_calls_short, stats.counts.callsTotal),
+                    text = pluralStringResource(R.plurals.assistant_cap_metric_calls_short, stats.counts.callsTotal.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), stats.counts.callsTotal),
                     style = PersonaTheme.type.caption,
                     color = palette.ink3,
                 )

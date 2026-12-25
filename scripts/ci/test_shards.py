@@ -13,6 +13,8 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))  # for host_bash
+import host_bash  # noqa: E402
 
 
 def load(name):
@@ -920,12 +922,12 @@ class ShardTests(unittest.TestCase):
             gone = [entry("cd/old-result-a", 125, text=result.replace(same, "ff" + same[2:])), entry(f"ff/ff{same[2:]}-d", 125),
                     entry("00/last-round-a", 125), entry("ff/old-d", 9000), entry("ab/old-program-d", 125, folder=True)]
             script = ROOT / "scripts/ci/trim-go-cache.sh"
-            subprocess.run(["bash", str(script), str(cache)], check=True, capture_output=True, timeout=30)
+            subprocess.run([host_bash.bash(), str(script), str(cache)], check=True, capture_output=True, timeout=30)
             self.assertEqual([path.name for path in kept if not path.exists()], [])
             self.assertTrue((kept[2] / "program").exists())
             self.assertEqual([path.name for path in gone if path.exists()], [])
             # No cache yet is no error.
-            subprocess.run(["bash", str(script), str(cache / "missing")], check=True, capture_output=True, timeout=30)
+            subprocess.run([host_bash.bash(), str(script), str(cache / "missing")], check=True, capture_output=True, timeout=30)
 
 
 # Synthetic go -> compile process tree for the group-reaping tests. The driver stands in for the `go test` wrapper

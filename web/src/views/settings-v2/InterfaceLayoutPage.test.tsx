@@ -397,7 +397,7 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
     );
     const validCategories = new Set(Object.values(SETTINGS_CATEGORY_GROUPS).flat());
 
-    expect(WORKBENCH_REGIONS.length).toBe(54);
+    expect(WORKBENCH_REGIONS.length).toBe(56);
     for (const id of [
       "core/agents.launch-bar",
       "core/composer.trailing-actions",
@@ -405,6 +405,8 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
       "core/composer.attachments-menu",
       "core/conversation.checkpoint-fork",
       "core/conversation.background-drawer",
+      "core/conversation.rewind",
+      "core/conversation.compact-window",
       "core/model.agy-accounts",
       "core/shell.side-workspace",
       "core/schedules.attention",
@@ -2440,7 +2442,11 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     // graduating core/agents.launch-bar (#40162) lowers its 3 secondary options to hidden by default,
     // and core/navigation.conversation-create-direction adds 1 opt-in hidden sidebar entry.
     // Fourteen opt-in Task Story evidence/history controls add fourteen more.
-    expect(hiddenToggle.querySelector('[data-testid="uil-hud-hidden-count"]')?.textContent).toBe("38");
+    // The rewind list and Rewind to here on messages nobody typed (#40310) each add one.
+    // The two opt-in roundtable actions and the result links in Messages (#18605) add three.
+    // The per-chat context window presets and apply-global button (#41052) add two.
+    // The question outline pinned above conversations (core/conversation.question-outline, #38708) adds one.
+    expect(hiddenToggle.querySelector('[data-testid="uil-hud-hidden-count"]')?.textContent).toBe("46");
     expect(host.querySelector('[data-vis-btn="core/conversation.new-segment:more"]')?.getAttribute("aria-pressed")).toBe("true");
     // Auto Rename, the row direction badge, the direction view switcher, inbox hand-off images, Keep in Unread, and Select are all opt-in.
     expect(host.querySelector('[data-vis-btn="core/agents.row-promote-unread:hidden"]')?.getAttribute("aria-pressed")).toBe("true");

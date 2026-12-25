@@ -134,3 +134,31 @@ func TestItemMentionReadbackFallbacks(t *testing.T) {
 		})
 	}
 }
+
+func TestMessageCardContentRequestsUserCardContent(t *testing.T) {
+	var queries []string
+	cardJSON := `{"schema":"2.0","body":{"elements":[{"tag":"markdown","content":"hello"}]}}`
+	c, _, _, _ := retryAPIClient(t, func(w http.ResponseWriter, r *http.Request, _ *atomic.Int32) {
+		queries = append(queries, r.URL.RawQuery)
+		_, _ = fmt.Fprintf(w, `{"code":0,"data":{"items":[{"message_id":"om_card","msg_type":"interactive","body":{"content":%q}}]}}`, cardJSON)
+	})
+	if _, err := c.Message(context.Background(), "om_card"); err != nil {
+		t.Fatalf("Message: %v", err)
+	}
+	items, err := c.MessageCardContent(context.Background(), "om_card")
+	if err != nil {
+		t.Fatalf("MessageCardContent: %v", err)
+	}
+	if len(queries) != 2 {
+		t.Fatalf("queries = %v, want 2", queries)
+	}
+	if queries[0] != "user_id_type=open_id" {
+		t.Fatalf("Message query = %q, want user_id_type=open_id only", queries[0])
+	}
+	if queries[1] != "user_id_type=open_id&card_msg_content_type=user_card_content" {
+		t.Fatalf("MessageCardContent query = %q, want card_msg_content_type=user_card_content", queries[1])
+	}
+	if len(items) != 1 || items[0].Body.Content != cardJSON {
+		t.Fatalf("items = %+v, want Card 2.0 JSON", items)
+	}
+}

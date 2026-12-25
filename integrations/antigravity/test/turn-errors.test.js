@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { nativeErrorStep, streamedErrorInfo } from '../lib/errors.js'
 import { stepsToItems, transcriptState, releaseColdTranscriptCaches } from '../lib/map.js'
-import { createAgyRuntime } from '../lib/runtime.js'
+import { createAgyRuntime } from './fast-timing.mjs'
 import { readPromptRetries } from '../lib/prompt-notice.js'
 
 const RAW = '11111111-2222-4333-8444-555555555555'

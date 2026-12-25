@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -239,21 +240,18 @@ func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireS
 	return t, "", nil
 }
 
-// transferRefused explains why a direction lead may not move a task supervised by cur, naming cur and who can move it.
+// transferRefused explains why a supervisor may not move a task supervised by cur, naming cur and who can move it.
 func (s *Service) transferRefused(ctx context.Context, c proto.Session, t Todo, cur string) error {
-	who := "only the main conversation or the owner can move it"
-	if !s.isMain(ctx, cur) && s.supervisionRoleOf(ctx, cur).IsLeader() {
-		who = "only that supervisor, the main conversation, or the owner can move it"
-	}
+	who := convpins.TransferRefusalWho(s.isMain(ctx, cur), s.supervisionRoleOf(ctx, cur).IsLeader(), s.ordinarySideEligible(ctx, cur))
 	return fmt.Errorf("%s works for task %q (%s), supervised by %s: %s", agentLabel(c), t.Title, t.ID, s.conversationPhrase(ctx, cur), who)
 }
 
 // toolAgentTransfer exposes Move to without sending or interrupting the running Agent.
-// Main may move any open supervised task. A supervisor may hand off its own tasks.
+// Main may move any open supervised task. A supervisor or eligible assistant conversation may hand off its own tasks.
 func (s *Service) toolAgentTransfer(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	main := s.isMain(ctx, self)
-	if !main && !s.supervisionRoleOf(ctx, self).IsLeader() {
-		return "", errors.New("only the main conversation or a supervisor transfers tasks between supervisors")
+	if !convpins.CanTransferTasks(main, s.supervisionRoleOf(ctx, self).IsLeader(), s.ordinarySideEligible(ctx, self)) {
+		return "", convpins.ErrTransferUnauthorized
 	}
 	var a struct {
 		Machine    string `json:"machine"`

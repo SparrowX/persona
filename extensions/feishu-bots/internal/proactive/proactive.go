@@ -205,6 +205,7 @@ var (
 		regexp.MustCompile(`(?i)\b(sk-[a-z0-9_-]{16,}|ghp_[a-z0-9]{20,}|gho_[a-z0-9]{20,}|xox[baprs]-[a-z0-9-]{16,}|cli_[a-z0-9]{16,})\b`),
 		regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+)[a-z0-9._-]{12,}`),
 		regexp.MustCompile(`(?i)((?:app_secret|api_key|access_token|secret_key|password)\s*[:=]\s*["']?)[^\s"',;]{8,}`),
+		regexp.MustCompile(`(?i)([?&]page_token=)[^&\s"'<>]+`),
 	}
 	localPathPattern = regexp.MustCompile(`(/(?:home|Users|data00|root|tmp|var)/[^\s"'` + "`" + `<>]+)`)
 )

@@ -5,10 +5,42 @@ import { BASE } from "./base";
 import { browserStorage, storedCredentials } from "./compatibility";
 
 export const passwordSuite = "opaque-ristretto255-sha512-argon2id-v1";
+export const MAX_PASSWORD_FLOW_REBUILDS = 1;
 export interface PasswordState { enabled: boolean; hub_id: string; hub_name: string; suite: string; replaces?: boolean }
 interface PakeResponse { session: string; message: string; identity: string; suite: string }
 export interface PasswordCredential { token: string; id: string; hub_id: string }
 export interface NativeLogin { state: string; challenge: string; kind: "phone" | "desktop"; name: string }
+
+function errorStatus(err: unknown): number | undefined {
+  if (err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number") {
+    return (err as { status: number }).status;
+  }
+  return undefined;
+}
+
+function errorCode(err: unknown): string {
+  if (err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string") {
+    return (err as { code: string }).code;
+  }
+  return "";
+}
+
+// OPAQUE rejects an incorrect password locally during `login-finish` before `/finish` is ever called.
+// Therefore a flow-loss refusal at `/finish` indicates the 5-minute in-memory handshake disappeared
+// (e.g., across a hub restart or rolling switchover) and is safe to rebuild at most once.
+function isPasswordLoginFlowInvalidated(err: unknown): boolean {
+  const status = errorStatus(err);
+  if (status === 404 || status === 410) return true;
+  const code = errorCode(err);
+  return status === 401 && (code === "bad_password" || code === "expired" || code === "flow_expired" || code === "session_expired");
+}
+
+function isPasswordRegisterFlowInvalidated(err: unknown): boolean {
+  const status = errorStatus(err);
+  if (status === 404 || status === 410) return true;
+  const code = errorCode(err);
+  return status === 400 && (code === "invalid_registration" || code === "expired" || code === "flow_expired");
+}
 
 export async function passwordApi<T>(path: string, json?: unknown): Promise<T> {
   const response = await fetch(`${BASE}/api/v1/auth/password${path}`, {
@@ -16,9 +48,12 @@ export async function passwordApi<T>(path: string, json?: unknown): Promise<T> {
     headers: json === undefined ? {} : { "Content-Type": "application/json" },
     body: json === undefined ? undefined : JSON.stringify(json),
   });
-  const data = await response.json();
-  if (!response.ok) throw new ApiError(response.status, data.error || t("password.login_failed"), data);
-  return data as T;
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({})) as Record<string, unknown>;
+    const msg = typeof data.error === "string" && data.error ? data.error : t("password.login_failed");
+    throw new ApiError(response.status, msg, data);
+  }
+  return await response.json() as T;
 }
 
 export class PakeClient {
@@ -61,25 +96,33 @@ export async function loginWithPassword(
   native: NativeLogin | null,
   options: { replaces?: boolean } = {},
 ): Promise<PasswordCredential | { code: string }> {
-  const client = new PakeClient();
-  try {
-    const message = await client.call("login-start", { password });
-    const hasStorage = browserStorage() !== null;
-    const replaces = native || !hasStorage || options.replaces === false ? "" : (storedCredentials().tokenId || unrevokedTokenId());
-    const startBody = {
-      message,
-      name: native?.name || (typeof navigator !== "undefined" ? deviceName() : t("password.browser")),
-      kind: native?.kind || "web",
-      challenge: native?.challenge || "",
-      ...(replaces ? { replaces } : {}),
-    };
-    const response = await passwordApi<PakeResponse>("/start", startBody);
-    if (response.suite !== passwordSuite) throw new Error(t("password.incompatible_update"));
-    const proof = await client.call("login-finish", { message: response.message, identity: response.identity });
-    const result = await passwordApi<PasswordCredential | { code: string }>("/finish", { session: response.session, message: proof });
-    if (!native && hasStorage) forgetUnrevoked();
-    return result;
-  } finally { client.close(); }
+  const hasStorage = browserStorage() !== null;
+  for (let attempt = 0; ; attempt += 1) {
+    const client = new PakeClient();
+    try {
+      const message = await client.call("login-start", { password });
+      const replaces = native || !hasStorage || options.replaces === false ? "" : (storedCredentials().tokenId || unrevokedTokenId());
+      const startBody = {
+        message,
+        name: native?.name || (typeof navigator !== "undefined" ? deviceName() : t("password.browser")),
+        kind: native?.kind || "web",
+        challenge: native?.challenge || "",
+        ...(replaces ? { replaces } : {}),
+      };
+      const response = await passwordApi<PakeResponse>("/start", startBody);
+      if (response.suite !== passwordSuite) throw new Error(t("password.incompatible_update"));
+      const proof = await client.call("login-finish", { message: response.message, identity: response.identity });
+      let result: PasswordCredential | { code: string };
+      try {
+        result = await passwordApi<PasswordCredential | { code: string }>("/finish", { session: response.session, message: proof });
+      } catch (err) {
+        if (attempt < MAX_PASSWORD_FLOW_REBUILDS && isPasswordLoginFlowInvalidated(err)) continue;
+        throw err;
+      }
+      if (!native && hasStorage) forgetUnrevoked();
+      return result;
+    } finally { client.close(); }
+  }
 }
 
 export async function registerPassword(
@@ -89,14 +132,22 @@ export async function registerPassword(
   if ([...password].length < 8 || new TextEncoder().encode(password).length > 256 || !password.trim()) {
     throw new Error(t("password.length"));
   }
-  const client = new PakeClient();
-  try {
-    const message = await client.call("register-start", { password });
-    const response = await request<PakeResponse>("/password-login/register/start", "POST", { message, revision });
-    if (response.suite !== passwordSuite) throw new Error(t("password.incompatible"));
-    const record = await client.call("register-finish", { message: response.message, identity: response.identity });
-    await request("/password-login/register/finish", "POST", { session: response.session, message: record, revoke_devices: revokeDevices });
-  } finally { client.close(); }
+  for (let attempt = 0; ; attempt += 1) {
+    const client = new PakeClient();
+    try {
+      const message = await client.call("register-start", { password });
+      const response = await request<PakeResponse>("/password-login/register/start", "POST", { message, revision });
+      if (response.suite !== passwordSuite) throw new Error(t("password.incompatible"));
+      const record = await client.call("register-finish", { message: response.message, identity: response.identity });
+      try {
+        await request("/password-login/register/finish", "POST", { session: response.session, message: record, revoke_devices: revokeDevices });
+        return;
+      } catch (err) {
+        if (attempt < MAX_PASSWORD_FLOW_REBUILDS && isPasswordRegisterFlowInvalidated(err)) continue;
+        throw err;
+      }
+    } finally { client.close(); }
+  }
 }
 
 // The verifier stays in the native app. Only a single-use code and random state return through the app scheme.

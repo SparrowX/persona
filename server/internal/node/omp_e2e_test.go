@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	light "github.com/nwverse/persona/server/internal/node/agentexec/light"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -131,7 +132,7 @@ func TestOmpEndToEndRefusesSendWithoutExtension(t *testing.T) {
 	seedAgents(t, n, f, ompPaneAgent("w1:p10", cwd, ""))
 	id := otherSession(host.Agent{Agent: "omp", PaneID: "w1:p10"})
 	s := onlyRow(t, listSessions(t, n), id)
-	if s.ReadOnlyReason != piFamilyNoExtension(ompAgent) || s.PaneID != "w1:p10" {
+	if s.ReadOnlyReason != light.NoExtensionNotice(ompAgent) || s.PaneID != "w1:p10" {
 		t.Fatalf("terminal-only omp is not read-only: %+v", s)
 	}
 	f.reset()
@@ -176,9 +177,9 @@ func TestOmpEndToEndRefusesResumeOutsideAgentSessions(t *testing.T) {
 	outside := writeOmpSession(t, t.TempDir(), "-w-outside", id, "outside the trusted root", cwd, time.Now())
 	d := n.omps()
 	d.Lock()
-	d.Dir = filepath.Join(ompAgentDir(home), "sessions")
+	d.Dir = filepath.Join(light.AgentDir(home), "sessions")
 	d.At = time.Now()
-	d.Order = []ompDiskSession{{ID: id, Path: outside, Cwd: cwd, Title: "outside the trusted root", Modified: time.Now()}}
+	d.Order = []light.DiskSession{{ID: id, Path: outside, Cwd: cwd, Title: "outside the trusted root", Modified: time.Now()}}
 	d.Unlock()
 
 	// If the path guard were bypassed, the fixture could open this tab; the bounded context keeps that mutant finite.

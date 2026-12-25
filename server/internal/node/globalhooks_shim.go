@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
@@ -94,7 +95,7 @@ func (n *Node) applyGlobalHooks(on bool) {
 		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 			continue
 		}
-		path := settingsFile(dir)
+		path := claude.ResolveSettingsFile(dir)
 		var changed bool
 		var err error
 		if on {

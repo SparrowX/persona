@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,8 +15,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/streams"
 )
 
@@ -79,70 +78,20 @@ func (s *streamIDs) next(kind string) string {
 
 var hubStreamIDs = newStreamIDs()
 
+// portRoutes mounts the port and live-screen routes in httpauth at the same register point in
+// registerAPIRoutes as before; the root keeps the machine registry, allowance and stream bridge.
 func (h *Hub) portRoutes(api *http.ServeMux) {
-	api.HandleFunc("GET /api/v1/machines/{mid}/ports/{port}", h.withMachine(h.probePort))
-	api.HandleFunc("POST /api/v1/machines/{mid}/ports/{port}/open", h.withMachine(h.openPort))
-	api.HandleFunc("GET /api/v1/machines/{mid}/ports/{port}/connect", h.withMachine(h.connectPort))
-	api.HandleFunc("GET /api/v1/machines/{mid}/screen/video/connect", h.withMachine(h.screenVideoConnect)) // #3954
+	httpauth.RegisterMachinePortRoutes(api, h.machinePortDeps())
 }
 
-func pathPort(r *http.Request) (int, error) {
-	p, err := strconv.Atoi(r.PathValue("port"))
-	if err != nil || p <= 0 || p > 65535 {
-		return 0, errors.New("bad port")
-	}
-	return p, nil
-}
-
-type portProbe struct {
-	Port      int    `json:"port"`
-	Listening bool   `json:"listening"`
-	HTTP      bool   `json:"http"`
-	Title     string `json:"title,omitempty"`
-}
-
-func (m *Machine) probe(ctx context.Context, port int) (portProbe, error) {
+// probe asks the node whether port listens and its page's title. Nothing is opened. The HTTP
+// validation and error mapping live in httpauth; this is the node call.
+func (m *Machine) probe(ctx context.Context, port int) (httpauth.PortProbe, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	var res portProbe
-	err := m.call(ctx, "port.probe", map[string]any{"port": port}, &res)
+	var res httpauth.PortProbe
+	err := m.call(ctx, "port.probe", httpauth.PortProbeParams{Port: port}, &res)
 	return res, err
-}
-
-// probePort is GET …/ports/{port}: whether something listens there, and its page's title. Nothing is opened.
-func (h *Hub) probePort(w http.ResponseWriter, r *http.Request, m *Machine) {
-	port, err := pathPort(r)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	res, err := m.probe(r.Context(), port)
-	if err != nil {
-		callErr(w, r, err)
-		return
-	}
-	writeJSON(w, res)
-}
-
-// openPort is POST …/ports/{port}/open: the user tapped a link to a port no agent is known to listen on (a server
-// they started themselves). If something answers there, it may be connected to from now on.
-func (h *Hub) openPort(w http.ResponseWriter, r *http.Request, m *Machine) {
-	port, err := pathPort(r)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	res, err := m.probe(r.Context(), port)
-	if err != nil {
-		callErr(w, r, err)
-		return
-	}
-	if !res.Listening {
-		writeErr(w, http.StatusNotFound, fmt.Errorf("nothing is listening on port %d", port))
-		return
-	}
-	h.ports.note(m.cfg.ID, port)
-	writeJSON(w, res)
 }
 
 // screenPort is macOS's Screen Sharing (VNC): the live screen of a Mac the plugin cua is on for
@@ -181,74 +130,9 @@ func listensOn(list []proto.Session, port int) bool {
 	return false
 }
 
-// connectPort is GET …/ports/{port}/connect: a WebSocket whose binary messages are one TCP connection's bytes to
-// the port on the machine. It is refused before the upgrade (403 not allowed, 404 nothing listening).
+// connectPort is the white-box seam ports_test.go calls through withMachine.
 func (h *Hub) connectPort(w http.ResponseWriter, r *http.Request, m *Machine) {
-	port, err := pathPort(r)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if principalOf(r.Context()).Role != roleFull {
-		writeErr(w, http.StatusForbidden, errors.New("this device cannot open ports"))
-		return
-	}
-	if !h.portAllowed(m, port) {
-		writeErr(w, http.StatusForbidden, fmt.Errorf("port %d is not an agent's and was not opened", port))
-		return
-	}
-	mux := m.portStreams()
-	if mux == nil {
-		writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("%s: %w", m.name(), errOffline))
-		return
-	}
-	if mux.Len() >= maxPortStreams {
-		writeErr(w, http.StatusTooManyRequests, errors.New("too many connections to this machine's ports"))
-		return
-	}
-	// clientReq is the caller's original request context, before trackRelayed swaps in a child context that
-	// credential revocation can cancel. The 499 client-close decision must use the original context so a revoked
-	// relay is reported as a server-side 502, not a client disconnect (#19729 review r4).
-	clientReq := r
-	r, untrack := h.trackRelayed(r)
-	defer untrack()
-	if err := r.Context().Err(); err != nil {
-		callErr(w, clientReq, err)
-		return
-	}
-	id := hubStreamIDs.next("p")
-	if err := mux.Open(id); err != nil {
-		writeErr(w, http.StatusServiceUnavailable, err)
-		return
-	}
-	dctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	dial := devicewire.PortDial{ID: id, Port: port}
-	if port == screenPort && h.extReport().ScreenKeepAwake {
-		dial.KeepAwake = true
-	}
-	if port == screenPort {
-		if pair := r.URL.Query().Get("pair"); pair != "" {
-			dial.Pair = pair
-			dial.Link = h.offersScreenLink(r)
-			dial.Attach = dial.Link && r.URL.Query().Get("attach") == "1"
-		}
-	}
-	res, err := m.dialPortStream(dctx, mux, dial, nil)
-	cancel()
-	if err != nil {
-		var re *rpc.Error
-		if errors.As(err, &re) && re.Code == "port_gone" {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		if errors.As(err, &re) && re.Code == "session_gone" {
-			writeErr(w, http.StatusGone, err) // the phone starts the screen over
-			return
-		}
-		callErr(w, clientReq, err)
-		return
-	}
-	h.bridgeStream(w, r, mux, id, dial.Link && res.Link == 1)
+	httpauth.MachinePortConnect(w, r, h.machinePortDeps(), h.machinePort(m))
 }
 
 type portDialCaller func(context.Context, string, any, any) error
@@ -287,21 +171,9 @@ func (m *Machine) dialPortStream(ctx context.Context, mux *streams.Mux, dial dev
 // session's framing.
 const screenLinkSubprotocol = "persona-screen-link.1"
 
-// askScreenLink passes the phone's request for a screen session on to the node (link, and attach for a relay
-// rejoining a live one) when the phone offered the subprotocol; it reports whether it did. Any other client (the
-// web's noVNC, an app before it) asks for nothing and gets the raw stream, as before, and so does every client while
-// hub.json's screen_link_off is set.
-func (h *Hub) askScreenLink(r *http.Request, dial map[string]any) bool {
-	if !h.offersScreenLink(r) {
-		return false
-	}
-	dial["link"] = true
-	if r.URL.Query().Get("attach") == "1" {
-		dial["attach"] = true
-	}
-	return true
-}
-
+// offersScreenLink reports whether the request offered the screen-link subprotocol, and the hub is not configured
+// (hub.json screen_link_off) to pass it on. Any other client (the web's noVNC, an app before it) asks for nothing and
+// gets the raw stream, as before.
 func (h *Hub) offersScreenLink(r *http.Request) bool {
 	if h.cfg.ScreenLinkOff {
 		return false
@@ -367,4 +239,57 @@ func (m *Machine) portStreams() *streams.Mux {
 		return nil
 	}
 	return m.streams
+}
+
+// machinePortDeps adapts the port and live-screen routes in httpauth to the root's machine registry,
+// relay tracking, stream ids and node/stream bridges.
+func (h *Hub) machinePortDeps() httpauth.MachinePortDeps {
+	return httpauth.MachinePortDeps{
+		WithMachine: func(fn func(http.ResponseWriter, *http.Request, httpauth.MachinePort)) http.HandlerFunc {
+			return h.withMachine(func(w http.ResponseWriter, r *http.Request, m *Machine) {
+				fn(w, r, h.machinePort(m))
+			})
+		},
+		FullDevice: func(r *http.Request) bool {
+			return principalOf(r.Context()).Role == roleFull
+		},
+		CallErr:          callErr,
+		TrackRelayed:     h.trackRelayed,
+		StreamID:         hubStreamIDs.next,
+		MaxStreams:       maxPortStreams,
+		ScreenPort:       screenPort,
+		ScreenKeepAwake:  func() bool { return h.extReport().ScreenKeepAwake },
+		OffersScreenLink: h.offersScreenLink,
+		Bridge:           h.bridgeStream,
+	}
+}
+
+// machinePort boxes one resolved machine for the route handlers in httpauth.
+func (h *Hub) machinePort(m *Machine) httpauth.MachinePort {
+	return httpauth.MachinePort{
+		Streams: func() (*streams.Mux, error) {
+			if mux := m.portStreams(); mux != nil {
+				return mux, nil
+			}
+			return nil, fmt.Errorf("%s: %w", m.name(), errOffline)
+		},
+		Probe:         m.probe,
+		NoteOpened:    func(port int) { h.ports.note(m.cfg.ID, port) },
+		Allowed:       func(port int) bool { return h.portAllowed(m, port) },
+		ScreenAllowed: func() bool { return h.screenAllowed(m) },
+		ScreenX264: func() bool {
+			c, _, _ := h.extrasOf(m)
+			return c != nil && c.ScreenX264
+		},
+		DialPort: func(ctx context.Context, mux *streams.Mux, dial devicewire.PortDial) (devicewire.PortDialReply, error) {
+			return m.dialPortStream(ctx, mux, dial, nil)
+		},
+		DialScreen: func(ctx context.Context, params httpauth.ScreenDialParams) (int, error) {
+			var res struct {
+				Link int `json:"link"`
+			}
+			err := m.call(ctx, "screen.dial", params, &res)
+			return res.Link, err
+		},
+	}
 }

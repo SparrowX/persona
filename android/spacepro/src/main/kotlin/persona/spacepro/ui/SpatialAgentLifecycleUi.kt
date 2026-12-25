@@ -481,8 +481,12 @@ internal fun SpatialAgentLifecycleTray(
                         )
                         Text(
                             text = stringResource(
-                                if (isDelete) R.string.spacepro_agent_delete_confirm_body
-                                else R.string.spacepro_agent_close_confirm_body,
+                                when {
+                                    isDelete -> R.string.spacepro_agent_delete_confirm_body
+                                    SpatialAgentLifecycleModel.isProcessOnlyExternalClose(currentSession) ->
+                                        R.string.spacepro_agent_close_external_claude_confirm_body
+                                    else -> R.string.spacepro_agent_close_confirm_body
+                                },
                             ),
                             style = spatialMetaStyle(),
                             color = PicoTheme.colorScheme.labelPrimary,

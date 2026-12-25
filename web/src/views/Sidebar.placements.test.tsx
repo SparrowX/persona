@@ -1739,13 +1739,22 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     expect(host.querySelector("[data-usage-bars]")).toBeNull();
   });
 
-  it("preserves existing classic layouts, activates fresh three-column defaults, and wires compact density", async () => {
+  it("defaults to single-column, preserves legacy three-column opt-ins, and always honors explicit ui_placements variants", async () => {
     const baseAssistant = placementsState.assistant!;
-    // 1. Existing uncustomized layout (no variant in stored baseline, sidebar_derived_nav false/unset) stays classic single-column.
-    const existingUncustomized = makeSnapshot();
-    expect(projectSidebarConversations(existingUncustomized, "regular").variant).toBe("default");
+    // 1. Default branch: fresh baseline ("default" or unset) with no legacy opt-in renders single-column ("default").
+    const freshBaseline = makeSnapshot();
+    freshBaseline.layout.baseline = [
+      ...freshBaseline.layout.baseline,
+      {
+        scope: uIPlacementScope("web:regular"),
+        region_id: uIPlacementRegionID(SIDEBAR_CONVERSATIONS_REGION),
+        variant: "default" as never,
+      },
+    ];
+    expect(projectSidebarConversations(freshBaseline, "regular").variant).toBe("default");
     placementsState.assistant = { ...baseAssistant, sidebar_derived_nav: false };
-    placementsState.value = existingUncustomized;
+    placementsState.value = freshBaseline;
+    localStorage.removeItem("persona.labs.sidebar_derived_nav");
     await act(async () => {
       root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
       await vi.dynamicImportSettled();
@@ -1753,7 +1762,7 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
     expect(host.querySelector('[data-conv-variant="default"]')).not.toBeNull();
 
-    // Local-only browser with absent key (never opted in or cleared previous "1") also stays classic.
+    // Local-only browser with absent key also defaults to single-column.
     placementsState.assistant = undefined;
     await act(async () => {
       root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
@@ -1761,22 +1770,8 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     });
     expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
 
-    // 2. Fresh/adopted Workbench baseline with variant: "three-column" defaults to 3-tab even on stable channel (source: "channel", effective: false).
-    const freshBaseline = makeSnapshot();
-    freshBaseline.layout.baseline = [
-      ...freshBaseline.layout.baseline,
-      {
-        scope: uIPlacementScope("web:regular"),
-        region_id: uIPlacementRegionID(SIDEBAR_CONVERSATIONS_REGION),
-        variant: "three-column" as never,
-      },
-    ];
-    expect(projectSidebarConversations(freshBaseline, "regular").variant).toBe("three-column");
-    placementsState.assistant = {
-      ...baseAssistant,
-      sidebar_derived_nav: false,
-      features: [{ id: "sidebar_derived_nav", stage: "beta", effective: false, source: "channel" }],
-    } as never;
+    // 2a. Legacy opt-in branch (server sidebar_derived_nav === true, no explicit ui_placements override) stays three-column.
+    placementsState.assistant = { ...baseAssistant, sidebar_derived_nav: true };
     placementsState.value = freshBaseline;
     await act(async () => {
       root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
@@ -1789,31 +1784,18 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
       "chats", "dispatched", "local",
     ]);
 
-    // 3. Explicit Labs rollback (source: "override", effective: false) reverts fresh baseline back to classic single-column.
-    placementsState.assistant = {
-      ...baseAssistant,
-      sidebar_derived_nav: false,
-      features: [{ id: "sidebar_derived_nav", stage: "beta", effective: false, source: "override" }],
-    } as never;
+    // 2b. Legacy opt-in branch (browser localStorage "1", no explicit override, server false/absent) stays three-column.
+    placementsState.assistant = { ...baseAssistant, sidebar_derived_nav: false };
+    localStorage.setItem("persona.labs.sidebar_derived_nav", "1");
     await act(async () => {
       root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
       await vi.dynamicImportSettled();
     });
-    expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
+    expect([...host.querySelectorAll<HTMLElement>("[data-primary-tab]")].map((el) => el.getAttribute("data-primary-tab"))).toEqual([
+      "chats", "dispatched", "local",
+    ]);
 
-    // 3b. Older hub omitting sidebar_derived_nav from features while returning sidebar_derived_nav: false also stays classic single-column.
-    placementsState.assistant = {
-      ...baseAssistant,
-      sidebar_derived_nav: false,
-      features: [],
-    } as never;
-    await act(async () => {
-      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
-      await vi.dynamicImportSettled();
-    });
-    expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
-
-    // 4. Saved non-three-column Workbench variant ("default" / "compact") is preserved and compact wires data-conv-variant="compact" on the live sidebar.
+    // 3a. Explicit ui_placements override ("default" / "compact") always wins over legacy opt-in (server true + localStorage "1").
     placementsState.assistant = { ...baseAssistant, sidebar_derived_nav: true };
     for (const savedVariant of ["default", "compact"] as const) {
       const customSnapshot = makeSnapshot([
@@ -1833,8 +1815,9 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
       expect(host.querySelector(`[data-conv-variant="${savedVariant}"]`)).not.toBeNull();
     }
 
-    // 5. Switching back to "three-column" in Workbench re-enables the 3-tab sidebar even if Labs rollback is on.
-    placementsState.assistant = { sidebar_derived_nav: false };
+    // 3b. Explicit ui_placements override ("three-column") always wins even when server is false and localStorage is "0".
+    localStorage.setItem("persona.labs.sidebar_derived_nav", "0");
+    placementsState.assistant = { ...baseAssistant, sidebar_derived_nav: false };
     const threeColSnapshot = makeSnapshot([
       {
         scope: uIPlacementScope("web:regular"),
@@ -1851,6 +1834,7 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     expect([...host.querySelectorAll<HTMLElement>("[data-primary-tab]")].map((el) => el.getAttribute("data-primary-tab"))).toEqual([
       "chats", "dispatched", "local",
     ]);
+    localStorage.removeItem("persona.labs.sidebar_derived_nav");
   });
 
   it("gates the sidebar create-direction button behind NAV_CONVERSATION_CREATE_DIRECTION across Sidebar and SidebarDerived in both Pinned and Directions modes, including 0 directions", async () => {

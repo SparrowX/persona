@@ -47,15 +47,15 @@ import (
 // startedOnAgentSDK uses). The start never grows, and the usual first key is in the first chunk, so the deeper bound
 // costs nothing on the common path; a run whose first entrypoint is past it is listed, as before.
 const (
-	OneShotTail      = 8 << 10
+	oneShotTail      = 8 << 10
 	OneShotLastReach = 64 << 10
 	// FirstEntrypointReach bounds the first-entrypoint reads that share ReadFirstEntrypoint.
 	FirstEntrypointReach = 8 << 20
 )
 
-// ReadEntrypoints returns the first and last entrypoints of transcript p ("" where none is within reach; the first is
-// read only when the last is a one-shot run's). It is the pure file reader behind the node's size/mtime cache.
-func ReadEntrypoints(p string, size int64) (first, last string) {
+// readEntrypoints returns the first and last entrypoints of transcript p ("" where none is within reach; the first is
+// read only when the last is a one-shot run's). It is the pure file reader behind EntrypointCache.
+func readEntrypoints(p string, size int64) (first, last string) {
 	f, err := os.Open(p)
 	if err != nil {
 		return "", ""
@@ -79,8 +79,8 @@ func ReadEntrypoints(p string, size int64) (first, last string) {
 	}
 	var tail []byte
 	i := -1
-	for back := int64(0); i < 0 && back < min(size, OneShotLastReach); back += OneShotTail {
-		off := max(size-back-OneShotTail, 0)
+	for back := int64(0); i < 0 && back < min(size, OneShotLastReach); back += oneShotTail {
+		off := max(size-back-oneShotTail, 0)
 		tail = append(read(off, size-back-off), tail...) // a key cut at the chunk's start is whole once the next is read
 		i = bytes.LastIndex(tail, key)
 	}
@@ -92,15 +92,15 @@ func ReadEntrypoints(p string, size int64) (first, last string) {
 	return first, last
 }
 
-// ReadFirstEntrypoint returns the first entrypoint value in the first reach bytes of r. Reads are OneShotTail sized;
+// ReadFirstEntrypoint returns the first entrypoint value in the first reach bytes of r. Reads are oneShotTail sized;
 // head keeps the bytes read so a key cut by a chunk boundary is found whole and a value cut by one can finish.
 func ReadFirstEntrypoint(r io.Reader, reach int64) string {
 	key := []byte(`"entrypoint":"`)
 	var head []byte
-	buf := make([]byte, OneShotTail)
+	buf := make([]byte, oneShotTail)
 	at := -1 // where the first entrypoint's value starts, once its key was found
 	for int64(len(head)) < reach {
-		want := min(int64(OneShotTail), reach-int64(len(head)))
+		want := min(int64(oneShotTail), reach-int64(len(head)))
 		n, err := r.Read(buf[:want])
 		if n > 0 {
 			from := 0
@@ -145,9 +145,9 @@ func HasPersonaProjectPrefix(base string, personaPrefixes []string) bool {
 // nonAlnum is the project-directory normalization Claude Code uses: every character but letters and digits becomes "-".
 var nonAlnum = lazyre.New(`[^A-Za-z0-9]`)
 
-// NormalizeProjectPrefix turns a state directory path into its Claude Code project prefix: its normalized form with a
+// normalizeProjectPrefix turns a state directory path into its Claude Code project prefix: its normalized form with a
 // trailing "-" so it prefixes every project directory under it.
-func NormalizeProjectPrefix(dir string) string {
+func normalizeProjectPrefix(dir string) string {
 	return nonAlnum.ReplaceAllString(dir, "-") + "-"
 }
 
@@ -156,7 +156,7 @@ func NormalizeProjectPrefix(dir string) string {
 func PersonaProjectPrefixes(dirs []string) []string {
 	var out []string
 	for _, dir := range dirs {
-		name := NormalizeProjectPrefix(dir)
+		name := normalizeProjectPrefix(dir)
 		if !containsString(out, name) {
 			out = append(out, name)
 		}
@@ -247,7 +247,7 @@ func ParseAuthStatus(out string) (proto.ClaudeAuthStatus, bool) {
 		dec := json.NewDecoder(strings.NewReader(out[i:]))
 		if dec.Decode(&r) == nil && r.LoggedIn != nil {
 			st := proto.ClaudeAuthStatus{State: proto.ClaudeNotLoggedIn, AuthMethod: r.AuthMethod, APIProvider: r.APIProvider,
-				KeySource: KeySourceName(r.APIKeySource)}
+				KeySource: keySourceName(r.APIKeySource)}
 			if *r.LoggedIn {
 				st.State = proto.ClaudeLoggedIn
 			}
@@ -268,9 +268,9 @@ func ParseAuthStatus(out string) (proto.ClaudeAuthStatus, bool) {
 	return *found, true
 }
 
-// KeySourceName keeps a key's source only when it is a name (ANTHROPIC_API_KEY, apiKeyHelper, "/login managed key"),
+// keySourceName keeps a key's source only when it is a name (ANTHROPIC_API_KEY, apiKeyHelper, "/login managed key"),
 // never something that could be a key itself.
-func KeySourceName(s string) string {
+func keySourceName(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" || len(s) > 40 || tokenLike.MatchString(s) {
 		return ""
@@ -320,8 +320,8 @@ type SettingSpec struct {
 	def     any
 }
 
-// NewSettingSpec builds a catalog entry.
-func NewSettingSpec(key, title, detail, typ string, options []string, def any) SettingSpec {
+// newSettingSpec builds a catalog entry.
+func newSettingSpec(key, title, detail, typ string, options []string, def any) SettingSpec {
 	return SettingSpec{key: key, title: title, detail: detail, typ: typ, options: options, def: def}
 }
 
@@ -347,26 +347,26 @@ func (s SettingSpec) Default() any { return s.def }
 // product copy that must remain byte-identical to the node catalog.
 func SettingsCatalog() []SettingSpec {
 	return []SettingSpec{
-		NewSettingSpec("awaySummaryEnabled", "回来时先说进展", "离开 5 分钟以上再回来时，Claude 先简单说说这段时间做了什么", "bool", nil, true),
-		NewSettingSpec("alwaysThinkingEnabled", "每次都先想清楚", "每次回答前都先仔细想一想，更准，但更慢、更费额度", "bool", nil, false),
-		NewSettingSpec("enableWorkflows", "动态工作流", "允许 Claude 一次安排好几个 Agent 一起干活，开 ultracode 要先打开它。不设时由账号方案决定，组织策略也可能不让用", "bool", nil, nil),
+		newSettingSpec("awaySummaryEnabled", "回来时先说进展", "离开 5 分钟以上再回来时，Claude 先简单说说这段时间做了什么", "bool", nil, true),
+		newSettingSpec("alwaysThinkingEnabled", "每次都先想清楚", "每次回答前都先仔细想一想，更准，但更慢、更费额度", "bool", nil, false),
+		newSettingSpec("enableWorkflows", "动态工作流", "允许 Claude 一次安排好几个 Agent 一起干活，开 ultracode 要先打开它。不设时由账号方案决定，组织策略也可能不让用", "bool", nil, nil),
 		// settings.json accepts only low through xhigh; max belongs to session controls.
 		// "auto" removes the key so Claude Code uses the model's default.
-		NewSettingSpec("effortLevel", "", "", "enum", []string{EffortAuto, "low", "medium", "high", "xhigh"}, EffortAuto),
+		newSettingSpec("effortLevel", "", "", "enum", []string{EffortAuto, "low", "medium", "high", "xhigh"}, EffortAuto),
 		// The mode a session starts in when nothing picks one: the Agents page's "Follow" and a planned task the assistant
 		// left unset (the hub reads it for the plan card, assistant/tasks_permission.go, #3026).
-		NewSettingSpec(proto.ClaudeDefaultModeSetting, "", "", "enum", proto.PermissionModes, "default"),
-		NewSettingSpec("language", "回复语言", "Claude 回答用哪种语言，比如「中文」", "string", nil, ""),
-		NewSettingSpec("promptSuggestionEnabled", "猜你下一句", "在输入框里先替你写出可能要说的下一句", "bool", nil, true),
-		NewSettingSpec("spinnerTipsEnabled", "等待时的小提示", "Claude 干活时，在终端底部显示使用小技巧", "bool", nil, true),
-		NewSettingSpec("prefersReducedMotion", "减少动画", "终端里少放动画", "bool", nil, false),
-		NewSettingSpec("autoUpdatesChannel", "更新渠道", "Claude Code 自己更新时，装最新版还是稳定版", "enum", []string{"latest", "stable"}, "latest"),
+		newSettingSpec(proto.ClaudeDefaultModeSetting, "", "", "enum", proto.PermissionModes, "default"),
+		newSettingSpec("language", "回复语言", "Claude 回答用哪种语言，比如「中文」", "string", nil, ""),
+		newSettingSpec("promptSuggestionEnabled", "猜你下一句", "在输入框里先替你写出可能要说的下一句", "bool", nil, true),
+		newSettingSpec("spinnerTipsEnabled", "等待时的小提示", "Claude 干活时，在终端底部显示使用小技巧", "bool", nil, true),
+		newSettingSpec("prefersReducedMotion", "减少动画", "终端里少放动画", "bool", nil, false),
+		newSettingSpec("autoUpdatesChannel", "更新渠道", "Claude Code 自己更新时，装最新版还是稳定版", "enum", []string{"latest", "stable"}, "latest"),
 	}
 }
 
-// ValidateSettingValue checks a proposed value against the catalog type/options. It returns the exact node error for an
+// validateSettingValue checks a proposed value against the catalog type/options. It returns the exact node error for an
 // invalid value; nil means accepted. A nil value (removal) is always accepted.
-func ValidateSettingValue(key, typ string, options []string, value any) error {
+func validateSettingValue(key, typ string, options []string, value any) error {
 	if value == nil {
 		return nil
 	}
@@ -392,18 +392,24 @@ func ValidateSettingValue(key, typ string, options []string, value any) error {
 	return nil
 }
 
-// EffortMaxIgnored reports whether a read effort value is the legacy "max" that settings.json rejects: it is shown as
+// effortMaxIgnored reports whether a read effort value is the legacy "max" that settings.json rejects: it is shown as
 // an ignored value rather than the applied one.
-func EffortMaxIgnored(value any) (string, bool) {
+func effortMaxIgnored(value any) (string, bool) {
 	if s, ok := value.(string); ok && s == "max" {
 		return s, true
 	}
 	return "", false
 }
 
-// SettingsFilePath is the pure path join for a config directory's settings.json. The node applies EvalSymlinks to the
-// result so a symlinked file target is edited.
-func SettingsFilePath(dir string) string { return filepath.Join(dir, "settings.json") }
+// ResolveSettingsFile returns settings.json for dir, following symlinks when the file exists so
+// a symlinked file into a dotfiles repository edits its target rather than replacing the link.
+func ResolveSettingsFile(dir string) string {
+	p := filepath.Join(dir, "settings.json")
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	return p
+}
 
 // EditSettingJSON is the pure read-modify-write decision for one settings.json edit: parse b (empty means a missing
 // file), set or remove key (a dotted key names a leaf inside an object), and return the indented JSON to write. It never

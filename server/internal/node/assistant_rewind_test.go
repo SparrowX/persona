@@ -8,14 +8,17 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -361,21 +364,14 @@ func TestClaudeAssistantRewindBusyQueuedMismatchSupervisionAndVersion(t *testing
 	n, _, _ := claudeRewindTestNode(t, l, false)
 	n.claudeV.set("2.1.322")
 
-	// Supervision round target is rejected as unsupported.
-	_, err := n.rewind(context.Background(), roundConversation, rewindOpts{
-		TargetItemID: "sup1#0",
-		Restore:      RestoreConversation,
-	})
+	// A supervision round can be rewound to, but not edited: only the owner's own messages are.
+	_, err := n.rewind(context.Background(), roundConversation, rewindOpts{TargetItemID: "sup1#0", Restore: RestoreConversation, Reason: proto.RewindReasonEdit})
 	if code := rewindRPCErrorCode(t, err); code != rewindUnsupported || !strings.Contains(err.Error(), "Only your own messages") {
 		t.Fatalf("expected %s for supervision round, got %q (%v)", rewindUnsupported, code, err)
 	}
 
 	// Expected history mismatch is rejected with rewind_mismatch.
-	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{
-		TargetItemID:    "u2#0",
-		ExpectedHistory: "stale.history.token",
-		Restore:         RestoreConversation,
-	})
+	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{TargetItemID: "u2#0", ExpectedHistory: "stale.history.token", Restore: RestoreConversation})
 	if code := rewindRPCErrorCode(t, err); code != rewindMismatch {
 		t.Fatalf("expected %s for stale history, got %q (%v)", rewindMismatch, code, err)
 	}
@@ -385,10 +381,7 @@ func TestClaudeAssistantRewindBusyQueuedMismatchSupervisionAndVersion(t *testing
 	n.mu.Lock()
 	n.processes.Register(roundConversation, "", busyProc)
 	n.mu.Unlock()
-	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{
-		TargetItemID: "u2#0",
-		Restore:      RestoreConversation,
-	})
+	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{TargetItemID: "u2#0", Restore: RestoreConversation})
 	if code := rewindRPCErrorCode(t, err); code != rewindBusy {
 		t.Fatalf("expected %s for busy process, got %q (%v)", rewindBusy, code, err)
 	}
@@ -398,10 +391,7 @@ func TestClaudeAssistantRewindBusyQueuedMismatchSupervisionAndVersion(t *testing
 	busyProc.busy = false
 	busyProc.written = []assistantInput{{text: "queued follow-up", queued: true, at: time.Now()}}
 	busyProc.mu.Unlock()
-	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{
-		TargetItemID: "u2#0",
-		Restore:      RestoreConversation,
-	})
+	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{TargetItemID: "u2#0", Restore: RestoreConversation})
 	if code := rewindRPCErrorCode(t, err); code != rewindBusy {
 		t.Fatalf("expected %s for queued input, got %q (%v)", rewindBusy, code, err)
 	}
@@ -410,10 +400,7 @@ func TestClaudeAssistantRewindBusyQueuedMismatchSupervisionAndVersion(t *testing
 	n.mu.Unlock()
 
 	// code_and_conversation is rejected for assistant conversations.
-	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{
-		TargetItemID: "u2#0",
-		Restore:      RestoreCodeAndConv,
-	})
+	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{TargetItemID: "u2#0", Restore: RestoreCodeAndConv})
 	if code := rewindRPCErrorCode(t, err); code != rewindUnsupported || !strings.Contains(err.Error(), "conversation-only rewind") {
 		t.Fatalf("expected %s for code_and_conversation, got %q (%v)", rewindUnsupported, code, err)
 	}
@@ -423,10 +410,7 @@ func TestClaudeAssistantRewindBusyQueuedMismatchSupervisionAndVersion(t *testing
 		st.SegmentRetired = true
 		return true
 	})
-	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{
-		TargetItemID: "u2#0",
-		Restore:      RestoreConversation,
-	})
+	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{TargetItemID: "u2#0", Restore: RestoreConversation})
 	if code := rewindRPCErrorCode(t, err); code != proto.CodeRewindRetiredSegment {
 		t.Fatalf("expected %s for retired segment, got %q (%v)", proto.CodeRewindRetiredSegment, code, err)
 	}
@@ -439,25 +423,26 @@ func TestClaudeAssistantRewindBusyQueuedMismatchSupervisionAndVersion(t *testing
 	st, _ := n.state.get(roundConversation)
 	st.Guest = []string{"kb_search"}
 	n.state.put(roundConversation, st)
-	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{
-		TargetItemID: "u2#0",
-		Restore:      RestoreConversation,
-	})
+	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{TargetItemID: "u2#0", Restore: RestoreConversation})
 	if code := rewindRPCErrorCode(t, err); code != rewindUnsupported || !strings.Contains(err.Error(), "Guest conversations") {
 		t.Fatalf("expected %s for guest conversation, got %q (%v)", rewindUnsupported, code, err)
 	}
 	st.Guest = nil
 	n.state.put(roundConversation, st)
 
-	// Older Claude Code (< 2.1.322) is rejected with rewind_unsupported.
-	nOld, _, _ := claudeRewindTestNode(t, rewindAssistantTranscript("2.1.300"), false)
-	nOld.claudeV.set("2.1.300")
-	_, err = nOld.rewind(context.Background(), roundConversation, rewindOpts{
-		TargetItemID: "u2#0",
-		Restore:      RestoreConversation,
-	})
-	if code := rewindRPCErrorCode(t, err); code != rewindUnsupported || !strings.Contains(err.Error(), "2.1.322") {
-		t.Fatalf("expected %s for old Claude version, got %q (%v)", rewindUnsupported, code, err)
+	// Older Claude Code (< 2.1.322) is rejected with rewind_unsupported, by the transcript's version or, without one, by
+	// the installed one: 2.1.322 was read long ago, so a current version is waited for before anything is saved.
+	withClaudeVersion(t, "2.1.300")
+	for _, inTranscript := range []string{"2.1.300", ""} {
+		nOld, _, _ := claudeRewindTestNode(t, rewindAssistantTranscript(inTranscript), false)
+		synctest.Test(t, func(*testing.T) { nOld.claudeV.set("2.1.322") }) // in the year 2000
+		_, err = nOld.rewind(context.Background(), roundConversation, rewindOpts{TargetItemID: "u2#0", Restore: RestoreConversation})
+		if code := rewindRPCErrorCode(t, err); code != rewindUnsupported || !strings.Contains(err.Error(), "2.1.322") {
+			t.Fatalf("expected %s for old Claude version, got %q (%v)", rewindUnsupported, code, err)
+		}
+		if st, _ := nOld.state.get(roundConversation); st.PendingRewindAnchor != "" || st.PendingRewindCutUUID != "" {
+			t.Fatalf("a refused rewind was saved: %+v", st)
+		}
 	}
 }
 
@@ -765,4 +750,68 @@ func TestAssistantRewindCapabilitiesHideNonRewindableInboxAndRuntimeRows(t *test
 		assertCaps(normalWorkID, true, true, true)
 		assertCaps(guestWorkID, false, false, false)
 	})
+}
+
+func TestRewindAnyPointIsClaudeOnly(t *testing.T) {
+	n, _, _ := claudeRewindTestNode(t, rewindAssistantTranscript("2.1.353"), false)
+	n.claudeV.set("2.1.353")
+	st, _ := n.state.get(roundConversation)
+	for _, tc := range []struct {
+		agent    string
+		archived bool
+		want     bool
+	}{{"claude", false, true}, {"codex", false, false}, {"claude", true, false}} {
+		s := proto.Session{SessionID: roundConversation, Agent: tc.agent, Archived: tc.archived, Cwd: st.Cwd, Assistant: true}
+		n.assistantRewindCaps(&s, st, nil)
+		if s.Capabilities == nil || s.Capabilities.RewindAnyPoint != tc.want {
+			t.Fatalf("%+v: %+v", tc, s.Capabilities)
+		}
+	}
+}
+
+// cancelsEverything is the input of a Claude Code that answers every cancel with yes, and never exits.
+type cancelsEverything struct{ p *assistantProc }
+
+func (c cancelsEverything) Close() error { return nil }
+func (c cancelsEverything) Write(b []byte) (int, error) {
+	var r assistantControlResponse
+	if json.Unmarshal(b, &r) == nil && r.RequestID != "" {
+		c.p.mu.Lock()
+		answer := c.p.controls[r.RequestID]
+		c.p.mu.Unlock()
+		go func() {
+			answer <- assistantControlResponse{RequestID: r.RequestID, Subtype: "success", Response: json.RawMessage(`{"cancelled":true}`)}
+		}()
+	}
+	return len(b), nil
+}
+
+// A process that does not exit in time could still write and answer: nothing is rewound, it stays the conversation's process, and
+// the messages already taken back from it are kept.
+func TestRewindRefusesWhenTheTurnDoesNotStop(t *testing.T) {
+	grace, kill := keeperStopGrace, keeperKillWait
+	keeperStopGrace, keeperKillWait = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { keeperStopGrace, keeperKillWait = grace, kill })
+	n, _, input := claudeRewindTestNode(t, rewindAssistantTranscript("2.1.353"), false)
+	cmd := exec.Command("sleep", "60")
+	cmd.SysProcAttr = osproc.GroupAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := n.state.get(roundConversation)
+	p := &assistantProc{id: roundConversation, agent: "claude", launcher: "claude", cwd: st.Cwd, claudeVersion: "2.1.353", busy: true, lifecycle: true, cmd: cmd,
+		exited: make(chan struct{}), controls: map[string]chan assistantControlResponse{}, written: []assistantInput{{id: "q1", text: "KEPT", queued: true, at: time.Now()}}}
+	p.stdin = cancelsEverything{p}
+	n.publishSession(p)
+	_, err := n.rewind(context.Background(), roundConversation, rewindOpts{TargetItemID: "u2#0", Restore: RestoreConversation, Reason: proto.RewindReasonRewind, Stop: true})
+	if re, ok := errors.AsType[*rpc.Error](err); !ok || re.Code != rewindBusy || !strings.Contains(string(re.Data), `"reason":"not_stopped"`) {
+		t.Fatalf("refused with %+v", err)
+	}
+	st, _ = n.state.get(roundConversation)
+	if n.processes.Session(roundConversation) != p || st.hasRewound() || st.PendingRewindAnchor != "" || len(st.RewindHeld) != 1 {
+		t.Fatalf("something was rewound or lost: %+v", st)
+	}
+	_ = cmd.Wait()
+	close(p.exited)
+	waitFor(t, "the message taken back to go in", func() bool { b, _ := os.ReadFile(input); return strings.Contains(string(b), "KEPT") })
 }

@@ -6,7 +6,7 @@ import worker from "./worker.mjs";
 import { RELEASES_API, FRESH_MS, classifyAsset, compareTags, slimReleases, summarizeNotes } from "./releases.mjs";
 import {
   COMPONENTS, DEVICES, WEB_GUIDE, archLabel, areaLabel, componentsFor, countsLine, detectPlatform, deviceFor, devicesFor,
-  downloadFor, formatAge, formatDate, formatSize, isDirectDownload, latestRelease, webGuideFor,
+  downloadFor, downloadsForDevice, formatAge, formatDate, formatSize, isDirectDownload, latestRelease, webGuideFor,
 } from "./public/releases/model.js";
 import { EN_COMPONENTS, EN_DEVICES, EN_WEB_GUIDE, PAGE_TEXT, pageText } from "./public/releases/text.js";
 
@@ -451,6 +451,152 @@ test("when a release has both the Windows installer and the older archive, the i
   assert.equal(downloadFor(old, "windows", "arm64").asset.name, "Persona-0.5.3-windows-arm64.zip");
 });
 
+// The macOS desktop installer as the release workflow uploads it (desktop/electron-builder.yml artifactName):
+// electron-builder's "mac" / "universal" (or "arm64" / "x64") words, with its blockmaps, auto-updater zip and metadata.
+const macosDesktop = (tag, v, arches = ["universal"]) => arches.flatMap((x) => [
+  asset(tag, `Persona-${v}-mac-${x}.dmg`, 227304821),
+  asset(tag, `Persona-${v}-mac-${x}.dmg.blockmap`, 238422),
+  asset(tag, `Persona-${v}-mac-${x}.zip`, 218975159),
+  asset(tag, `Persona-${v}-mac-${x}.zip.blockmap`, 229453),
+]).concat([
+  asset(tag, tag.includes("-") ? "beta-mac.yml" : "latest-mac.yml", 525),
+  asset(tag, "macos-desktop-release.json", 379),
+  asset(tag, "mac-sha256.txt", 230),
+]);
+
+test("the macOS desktop DMG is a Mac computer download, for stable and beta tags alike", () => {
+  for (const v of ["0.26.0", "0.27.0-beta.1", "1.2.3-rc.1+build.7"]) {
+    assert.deepEqual(classifyAsset(`Persona-${v}-mac-universal.dmg`, v), { kind: "computer", platform: "macos", arch: "universal" }, v);
+    assert.deepEqual(classifyAsset(`Persona-${v}-mac-arm64.dmg`, v), { kind: "computer", platform: "macos", arch: "arm64" }, v);
+    assert.deepEqual(classifyAsset(`Persona-${v}-mac-x64.dmg`, v), { kind: "computer", platform: "macos", arch: "amd64" }, v);
+    // Never a main download: blockmaps and electron-updater archives.
+    for (const arch of ["universal", "arm64", "x64"]) {
+      assert.equal(classifyAsset(`Persona-${v}-mac-${arch}.dmg.blockmap`, v).kind, "other", `${v} ${arch} dmg.blockmap`);
+      assert.equal(classifyAsset(`Persona-${v}-mac-${arch}.zip`, v).kind, "other", `${v} ${arch} zip`);
+      assert.equal(classifyAsset(`Persona-${v}-mac-${arch}.zip.blockmap`, v).kind, "other", `${v} ${arch} zip.blockmap`);
+    }
+  }
+  for (const name of [
+    "latest-mac.yml", "beta-mac.yml", "macos-desktop-release.json", "mac-sha256.txt",
+    "Persona-0.26.0-mac-universal.pkg", "Persona-0.26.0-mac-ia32.dmg", "Persona-0.26.0-mac-amd64.dmg",
+    "Persona-0.26.0-darwin-universal.dmg", "Persona-0.26.0-macos-universal.dmg",
+    "persona-0.26.0-mac-universal.dmg", "Persona-0.26.0-mac-universal.DMG", "Persona-0.26.0-Mac-universal.dmg",
+    "Persona-0.25.0-mac-universal.dmg", // another version's installer is not this one's
+    "Persona-0.26.0-beta.1-mac-universal.dmg", // a beta's installer is not the stable 0.26.0's
+    "Persona-0a26b0-mac-universal.dmg", // dots in the version are escaped, not regex wildcards
+  ]) assert.equal(classifyAsset(name, "0.26.0").kind, "other", name);
+  assert.equal(classifyAsset("Persona-0.26.0-mac-universal.dmg", "0.27.0-beta.1").kind, "other");
+  assert.equal(classifyAsset("Persona-1.2.3-rc.1abuild.7-mac-universal.dmg", "1.2.3-rc.1+build.7").kind, "other");
+  // Earlier macOS packages and components stay unchanged.
+  assert.deepEqual(classifyAsset("Persona-0.7.0-darwin-arm64.tar.gz", "0.7.0"), { kind: "computer", platform: "macos", arch: "arm64" });
+  assert.deepEqual(classifyAsset("Persona-0.7.0-darwin-amd64.tar.gz", "0.7.0"), { kind: "computer", platform: "macos", arch: "amd64" });
+  assert.deepEqual(classifyAsset("personad-darwin-arm64.gz", "0.26.0"),
+    { kind: "component", component: "personad", platform: "macos", arch: "arm64" });
+});
+
+test("the Mac card and /releases/ page offer the latest stable universal DMG instead of falling back to v0.7.0", () => {
+  const data = slimReleases([
+    release("v0.27.0-beta.1", { published_at: "2026-12-24T06:00:00Z", prerelease: true,
+      assets: macosDesktop("v0.27.0-beta.1", "0.27.0-beta.1") }),
+    release("v0.26.0", { published_at: "2026-12-23T06:08:03Z", assets: [
+      asset("v0.26.0", "Persona-0.26.0-android.apk"),
+      ...macosDesktop("v0.26.0", "0.26.0"),
+      asset("v0.26.0", "personad-darwin-arm64.gz"),
+      asset("v0.26.0", "SHA256SUMS"),
+    ] }),
+    release("v0.7.0", { published_at: "2026-11-24T05:00:00Z", assets: [
+      asset("v0.7.0", "Persona-0.7.0-darwin-arm64.tar.gz", 117300513),
+      asset("v0.7.0", "Persona-0.7.0-darwin-amd64.tar.gz", 117300513),
+    ] }),
+  ]);
+  const stable = data.releases.find((r) => r.tag === "v0.26.0");
+  const beta = data.releases.find((r) => r.tag === "v0.27.0-beta.1");
+  for (const r of [stable, beta]) {
+    for (const a of r.assets) assert.ok(isDirectDownload(a), a.name);
+    const main = r.assets.filter((a) => a.kind === "app" || a.kind === "computer").map((a) => a.name);
+    assert.ok(main.every((n) => n.endsWith(".dmg") || n.endsWith(".apk")), main.join());
+    assert.ok(!main.some((n) => n.endsWith(".blockmap") || n.endsWith(".zip") || n.endsWith(".yml") || n.endsWith(".json") || n.endsWith(".txt")), main.join());
+  }
+
+  for (const arch of ["arm64", "amd64"]) {
+    const picked = downloadFor(data, "macos", arch);
+    assert.deepEqual([picked.asset.name, picked.asset.arch, picked.tag, picked.current],
+      ["Persona-0.26.0-mac-universal.dmg", "universal", "v0.26.0", true], arch);
+    assert.equal(picked.asset.url, `${DL}v0.26.0/Persona-0.26.0-mac-universal.dmg`, arch);
+  }
+
+  // Split architecture DMGs match their respective architectures.
+  const split = slimReleases([release("v0.26.0", { assets: macosDesktop("v0.26.0", "0.26.0", ["arm64", "x64"]) })]);
+  assert.equal(downloadFor(split, "macos", "arm64").asset.name, "Persona-0.26.0-mac-arm64.dmg");
+  assert.equal(downloadFor(split, "macos", "amd64").asset.name, "Persona-0.26.0-mac-x64.dmg");
+});
+
+test("within one release macOS prefers DMG over older archives and exact-arch DMG over universal DMG", () => {
+  for (const order of [["tar", "dmg"], ["dmg", "tar"]]) {
+    const files = {
+      tar: asset("v0.26.0", "Persona-0.26.0-darwin-arm64.tar.gz"),
+      dmg: asset("v0.26.0", "Persona-0.26.0-mac-universal.dmg"),
+    };
+    const data = slimReleases([release("v0.26.0", { assets: order.map((k) => files[k]) })]);
+    assert.equal(downloadFor(data, "macos", "arm64").asset.name, "Persona-0.26.0-mac-universal.dmg", order.join());
+  }
+  for (const order of [["universal", "arm64"], ["arm64", "universal"]]) {
+    const files = {
+      universal: asset("v0.26.0", "Persona-0.26.0-mac-universal.dmg"),
+      arm64: asset("v0.26.0", "Persona-0.26.0-mac-arm64.dmg"),
+    };
+    const data = slimReleases([release("v0.26.0", { assets: order.map((k) => files[k]) })]);
+    assert.equal(downloadFor(data, "macos", "arm64").asset.name, "Persona-0.26.0-mac-arm64.dmg", order.join());
+    assert.equal(downloadFor(data, "macos", "amd64").asset.name, "Persona-0.26.0-mac-universal.dmg", order.join());
+  }
+  // A release with only the legacy .tar.gz archives stays backward-compatible.
+  const legacy = slimReleases([release("v0.7.0", { assets: [
+    asset("v0.7.0", "Persona-0.7.0-darwin-arm64.tar.gz"),
+    asset("v0.7.0", "Persona-0.7.0-darwin-amd64.tar.gz"),
+  ] })]);
+  assert.equal(downloadFor(legacy, "macos", "arm64").asset.name, "Persona-0.7.0-darwin-arm64.tar.gz");
+  assert.equal(downloadFor(legacy, "macos", "amd64").asset.name, "Persona-0.7.0-darwin-amd64.tar.gz");
+});
+
+test("downloadsForDevice collapses a universal Mac DMG into one button and keeps split architectures separate", () => {
+  const mac = deviceFor("macos");
+  const universalData = slimReleases([
+    release("v0.26.0", { published_at: "2026-12-23T06:08:03Z", assets: macosDesktop("v0.26.0", "0.26.0") }),
+    release("v0.7.0", { published_at: "2026-11-24T05:00:00Z", assets: [
+      asset("v0.7.0", "Persona-0.7.0-darwin-arm64.tar.gz"),
+      asset("v0.7.0", "Persona-0.7.0-darwin-amd64.tar.gz"),
+    ] }),
+  ]);
+  for (const preferred of ["", "arm64", "amd64"]) {
+    const entries = downloadsForDevice(universalData, mac, preferred);
+    assert.equal(entries.length, 1, preferred || "default");
+    assert.equal(entries[0].arch, "universal");
+    assert.equal(entries[0].d.asset.name, "Persona-0.26.0-mac-universal.dmg");
+    assert.equal(entries[0].d.tag, "v0.26.0");
+    assert.equal(entries[0].d.current, true);
+  }
+
+  const legacyData = slimReleases([release("v0.7.0", { assets: [
+    asset("v0.7.0", "Persona-0.7.0-darwin-arm64.tar.gz"),
+    asset("v0.7.0", "Persona-0.7.0-darwin-amd64.tar.gz"),
+  ] })]);
+  assert.deepEqual(downloadsForDevice(legacyData, mac, "arm64").map((x) => [x.arch, x.d.asset.name]), [
+    ["arm64", "Persona-0.7.0-darwin-arm64.tar.gz"],
+    ["amd64", "Persona-0.7.0-darwin-amd64.tar.gz"],
+  ]);
+  assert.deepEqual(downloadsForDevice(legacyData, mac, "amd64").map((x) => [x.arch, x.d.asset.name]), [
+    ["amd64", "Persona-0.7.0-darwin-amd64.tar.gz"],
+    ["arm64", "Persona-0.7.0-darwin-arm64.tar.gz"],
+  ]);
+
+  // Unavailable architectures stay represented with d: null so device cards keep their placeholder slots.
+  const winOnlyX64 = slimReleases([release("v0.26.0", { assets: windowsDesktop("v0.26.0", "0.26.0", ["x64"]) })]);
+  assert.deepEqual(downloadsForDevice(winOnlyX64, deviceFor("windows"), "amd64").map((x) => [x.arch, x.d ? x.d.asset.name : null]), [
+    ["amd64", "Persona-0.26.0-win-x64.exe"],
+    ["arm64", null],
+  ]);
+});
+
 test("the page links only to GitHub's own download addresses", () => {
   assert.ok(isDirectDownload({ name: "a b.zip", url: `${DL}v0.3.0/a%20b.zip` }));
   assert.ok(isDirectDownload({ name: "Persona-0.5.0-rc.1-darwin-arm64.tar.gz", url: `${DL}v0.5.0-rc.1/Persona-0.5.0-rc.1-darwin-arm64.tar.gz` }));
@@ -543,8 +689,10 @@ test("device, guide, component, architecture and area copy is language-aware", (
   assert.equal(componentsFor("en"), EN_COMPONENTS);
   assert.equal(componentsFor("en").find((component) => component.id === "personad").what, "All in one: the hub, assistant services and computer runtime");
 
+  assert.equal(archLabel("macos", "universal"), "通用版");
   assert.equal(archLabel("macos", "arm64"), "Apple 芯片");
   assert.equal(archLabel("macos", "amd64"), "Intel 芯片");
+  assert.equal(archLabel("macos", "universal", "en"), "Universal");
   assert.equal(archLabel("macos", "arm64", "en"), "Apple silicon");
   assert.equal(archLabel("macos", "amd64", "en"), "Intel");
   assert.equal(archLabel("linux", "arm64", "en"), "ARM64");
@@ -603,7 +751,7 @@ test("the home page offers every device's download, through the same model and n
   for (const id of ["ios", "android", "harmony", "macos", "windows", "linux", "web"]) assert.match(section, new RegExp(`data-id="${id}"`));
   for (const id of ["android", "harmony", "macos", "windows", "linux", "web"]) assert.match(section, new RegExp(`href="/releases/#dev-${id}"`), id);
   assert.doesNotMatch(section, /\/dl\//);
-  assert.match(home, /import \{[^}]*downloadFor[^}]*\} from "\/releases\/model\.js"/);
+  assert.match(home, /import \{[^}]*downloadsForDevice[^}]*\} from "\/releases\/model\.js"/);
   assert.match(home, /<a href="#download">下载<\/a>/);
   // the top bar's version is the release the download page shows, not the hub update channel's build
   assert.doesNotMatch(home, /\/dl\/VERSION/);
@@ -619,4 +767,5 @@ test("the home page offers every device's download, through the same model and n
   const enSection = /<section class="block" id="download"[\s\S]*?<\/section>/.exec(enHome)[0];
   for (const id of ["ios", "android", "harmony", "macos", "windows", "linux", "web"]) assert.match(enSection, new RegExp(`data-id="${id}"`));
   assert.match(enSection, /data-id="harmony"[\s\S]*HarmonyOS 7 \/ API 26[\s\S]*\.hap[\s\S]*AppGallery/);
+  assert.match(enHome, /import \{[^}]*downloadsForDevice[^}]*\} from "\/releases\/model\.js"/);
 });

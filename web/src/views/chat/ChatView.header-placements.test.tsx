@@ -49,6 +49,7 @@ import {
   CONVERSATION_PIN,
   CONVERSATION_RENAME,
   CONVERSATION_REVIEW_CHANGES,
+  CONVERSATION_REWIND_LIST,
   CONVERSATION_SESSION_OVERVIEW,
   CONVERSATION_SHARE,
   CONVERSATION_TASKS,
@@ -105,6 +106,7 @@ const { applyCompleteSessions, reset, upsertSession } = await import("../../lib/
 const { closePanel, getPanel, openPanel } = await import("../../lib/panel");
 const { clearSidebarLocate, getPendingSidebarLocate } = await import("../../lib/sidebar-api");
 const { initI18n, t } = await import("../../i18n");
+const { installPlacementCounter } = await import("../../lib/ui-placement-activation");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const REGION = uIPlacementRegionID(CONVERSATION_HEADER_REGION);
@@ -1031,6 +1033,30 @@ describe("core/conversation.header full runtime projection (#28869 Phase 3-a1)",
     expect(resolved.toolbar.map((a) => a.key)).toEqual(["core/conversation.move-direction"]);
     expect(resolved.overflow).toHaveLength(0);
     expect(resolved.hiddenIds.has("core/conversation.background-activity")).toBe(true);
+  });
+
+  it.each([["pinned", "direct"], ["more", "overflow"]] as const)("counts one use of the rewind list placed as %s", async (visibility, surface) => {
+    const counter = vi.fn();
+    installPlacementCounter(counter);
+    try {
+      const id = uIPlacementID(CONVERSATION_REWIND_LIST);
+      const [shared, ...scoped] = makeServerRecommendationBaseline();
+      const baseline = [{ ...shared, limit: 6, entries: [...(shared.entries ?? []), { id, visibility: "hidden" as const, binding: { hosts: ["web" as const] } }] }, ...scoped];
+      const snapshot = makeSnapshot([{ scope: uIPlacementScope("web:regular"), region_id: REGION, entries: [{ id, visibility }] }], baseline);
+      managed.value = { ...snapshot, recommendation: { ...snapshot.recommendation, baseline } };
+      const onRewind = vi.fn();
+      act(() => root.render(<Header session={assistantSession} title="Project planning" machineName="Hub" assistant siblings={[]} onInterrupt={() => {}} onRewind={onRewind} />));
+      await flush();
+      const label = t("chat-rewind-list.menu");
+      if (visibility === "more") await openMoreMenu();
+      const target = visibility === "pinned" ? toolbarButtonByLabel(label) : menuRows().find((row) => row.textContent?.includes(label));
+      expect(target, label).toBeTruthy();
+      act(() => target!.click());
+      expect(onRewind).toHaveBeenCalledTimes(1);
+      expect(counter.mock.calls.map(([, , id, where]) => [id, where])).toEqual([[CONVERSATION_REWIND_LIST, surface]]);
+    } finally {
+      installPlacementCounter(undefined);
+    }
   });
 
   it("keeps Auto Rename out of the header until it is chosen in Interface Layout (#32843)", () => {

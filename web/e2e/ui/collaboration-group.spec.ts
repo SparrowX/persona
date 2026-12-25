@@ -18,6 +18,15 @@ const codingKey = `coding:${MACHINE.id}/${AGENT_SESSION.session_id}`;
 const personalKey = `ensemble:${personal.id}`;
 const collabSettings = "/settings?tab=messaging#messages-collab";
 const roomPath = "/messages/source/collab/room";
+const layoutOwner = { kind: "hub_public", hub_scope: "demo-hub", manager_id: "demo" };
+const layoutHub = { features: ["ui_placements_v1"], hello: { ui_placements_owner: layoutOwner } };
+/** The owner's Interface layout, with these hidden-by-default message actions turned on. */
+const layoutWith = (...ids: string[]) => {
+  const bucket = { scope: "global", region_id: "core/messages.workspace-toolbar",
+    entries: ids.map((id) => ({ id, visibility: "pinned", binding: { hosts: ["web"] } })) };
+  return { layout: { owner: layoutOwner, revision: "1", baseline: [bucket], overrides: [] },
+    recommendation: { digest: "d", baseline: [bucket] } };
+};
 const card = {
   machine_id: "", session_id: "", tool_name: "collab_send", kind: "permission",
   private: true, always_honored: false, no_hand_back: true, decision_class: "in_person", outward_write: true,
@@ -437,5 +446,94 @@ for (const [theme, language, width] of screens) {
     await expect(dialog).toHaveCount(0);
     await expect(page.getByText(target.root_id, { exact: false })).toHaveCount(0);
     expect(changes.slice(3)).toEqual([{ share_summary: summary.id }, { revoke_binding: binding.id }]);
+  });
+}
+
+for (const [theme, language, width] of screens) {
+  test(`A roundtable waits for the owner between rounds (${language}, ${theme})`, async ({ openApp, page }, info) => {
+    const posts: string[] = [];
+    let next: { available: boolean; limit?: string } = { available: true };
+    const run: CollabRun = { id: "run-1", group_id: group.id, status: "running", epoch: 1, current_round: 1, causal_hops: 0,
+      policy: { mode: "roundtable", chair_id: "chair", max_no_evidence_rounds: 2 }, roundtable_phase: "feedback_window", started_at: AT, updated_at: AT };
+    const member = (id: string, name: string, role: string) => ({ group_id: group.id, participant_id: id, display_name: name,
+      kind: "persona_agent", role, binding: { endpoint_kind: "persona_conversation", conversation_id: `c-${id}` }, joined_at: AT });
+    const message = (position: number, id: string, name: string, text: string) => ({ id: `m${position}`, group_id: group.id, run_id: run.id,
+      round: 1, epoch: 1, position, revision: 1, sender_id: id, sender_name: name, sender_kind: "persona_agent", kind: "statement", text, created_at: AT });
+    await openApp({
+      path: roomPath, theme, viewport: { width, height: 844 }, storage: { "persona.language": language, "messages.home": "1" },
+      ...layoutHub,
+      apiOverride(path, req) {
+        if (path === "/navigation/placements") return layoutWith("core/messages.collaboration-next-round", "core/messages.collaboration-chair-advice");
+        if (path === "/settings/collab") return { enabled: true, writable: true };
+        if (path === "/messaging") return { sources: [source] };
+        if (path === "/messaging/collab/status") return { configured: true, signed_in: true, connected: true };
+        if (path === "/messaging/collab/conversations") return { conversations: [group] };
+        if (path === "/collab/groups") return { groups: [group] };
+        if (path === "/collab/groups/room") {
+          return { group, active_run: run, runs: [run], next_round: next,
+            members: [member("chair", "Host", "chair"), member("ann", "Ann", "member"), member("bob", "Bob", "member")],
+            messages: [message(1, "ann", "Ann", "Ship every two weeks."), message(2, "bob", "Bob", "Monthly: the QA pass takes a week.")] };
+        }
+        if (path.startsWith("/collab/groups/room/runs/run-1/") && req.method() === "POST") {
+          posts.push(path.split("/").at(-1)!);
+          if (path.endsWith("/next-round")) next = { available: false, limit: "no_new_evidence" };
+          return { accepted: true, run };
+        }
+      },
+    });
+    const controls = page.getByTestId("collab-round-controls");
+    const button = (name: RegExp) => controls.getByRole("button", { name });
+    await expect(button(/^(Another round|再来一轮)$/)).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    for (const each of await controls.getByRole("button").all()) await expectInsideViewport(each);
+    await page.screenshot({ path: info.outputPath("round-choice.png"), scale: "css" });
+    await button(/^(Ask chair what to do|听听主持人建议)$/).click();
+    await button(/^(Another round|再来一轮)$/).click();
+    await expect(controls.getByRole("button")).toHaveCount(1);
+    await expect(button(/^(Ask chair to summarize|请主持人总结)$/)).toBeEnabled();
+    await page.screenshot({ path: info.outputPath("round-limit.png"), scale: "css" });
+    expect(posts).toEqual(["advice", "next-round"]);
+  });
+}
+
+for (const [theme, language, width] of screens) {
+  test(`The owner links a roundtable result (${language}, ${theme})`, async ({ openApp, page }, info) => {
+    const saved: { todo_ids: string[]; decision_card_ref: string }[] = [];
+    const run = { id: "run-1", group_id: group.id, status: "converged", stop_reason: "converged", epoch: 1, current_round: 1, causal_hops: 0,
+      policy: { mode: "roundtable", chair_id: "chair" }, roundtable_phase: "closed", started_at: AT, updated_at: AT,
+      resolution: { kind: "recommendation", summary: "Two weeks.", created_at: AT, linked_todo_ids: [] as string[], decision_card_ref: "",
+        proposed_todo_ids: ["todo_release"] } };
+    await openApp({
+      path: roomPath, theme, viewport: { width, height: 844 }, storage: { "persona.language": language, "messages.home": "1" },
+      ...layoutHub,
+      apiOverride(path, req) {
+        if (path === "/navigation/placements") return layoutWith("core/messages.collaboration-result-links");
+        if (path === "/settings/collab") return { enabled: true, writable: true };
+        if (path === "/messaging") return { sources: [source] };
+        if (path === "/messaging/collab/status") return { configured: true, signed_in: true, connected: true };
+        if (path === "/messaging/collab/conversations") return { conversations: [group] };
+        if (path === "/collab/groups") return { groups: [group] };
+        if (path === "/collab/groups/room") {
+          return { group, runs: [run], members: [{ group_id: group.id, participant_id: "chair", display_name: "Host", kind: "persona_agent",
+            role: "chair", binding: { endpoint_kind: "persona_conversation", conversation_id: "c-chair" }, joined_at: AT }],
+            messages: [{ id: "m1", group_id: group.id, run_id: run.id, round: 1, epoch: 1, position: 1, revision: 1, sender_id: "chair",
+              sender_name: "Host", sender_kind: "persona_agent", kind: "chair_summary", text: "Two weeks.", created_at: AT }] };
+        }
+        if (path === "/collab/groups/room/runs/run-1/links" && req.method() === "PUT") {
+          saved.push(req.postDataJSON());
+          Object.assign(run.resolution, { linked_todo_ids: saved.at(-1)!.todo_ids, decision_card_ref: saved.at(-1)!.decision_card_ref });
+          return { run };
+        }
+      },
+    });
+    const links = page.getByTestId("collab-links");
+    const select = links.getByRole("combobox");
+    await expect(links).toContainText(/none|无/);
+    await page.screenshot({ path: info.outputPath("links-suggested.png"), scale: "css" });
+    await select.selectOption("todo:todo_release");
+    await expect(links).toContainText("todo_release");
+    await expectNoHorizontalOverflow(page);
+    await page.screenshot({ path: info.outputPath("links-linked.png"), scale: "css" });
+    expect(saved).toEqual([{ todo_ids: ["todo_release"], decision_card_ref: "" }]);
   });
 }

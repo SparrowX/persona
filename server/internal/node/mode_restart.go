@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr/classic"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -92,7 +93,7 @@ func (p liveClaudeProc) canBypass() bool {
 	if p.pid > 0 && claudeCanBypass(p.pid) {
 		return true
 	}
-	return argsCanBypass(p.argv)
+	return modelpool.ArgsCanBypass(p.argv)
 }
 
 // modeRestart is a restart of a session in mode that waits for its turn to end, for the claude process pid (started
@@ -705,7 +706,7 @@ func (p modePort) ReadPane(ctx context.Context, pane, source string, lines int) 
 
 func (p modePort) AllShells(names []string) bool { return allShells(names) }
 
-func (p modePort) TUIComposerVisible(text string) bool { return tuiComposerVisible(text) }
+func (p modePort) TUIComposerVisible(text string) bool { return modelpool.TuiComposerVisible(text) }
 
 func (p modePort) Logf(format string, args ...any) { p.n.logf(format, args...) }
 

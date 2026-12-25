@@ -83,6 +83,9 @@ func (t *Task) ConsumeOwnerSkip(l i18n.Lang) ScheduleRun {
 	if t.LastRun.Before(at) {
 		t.Started(at)
 		t.ended(RunSkipped, reason, at)
+	} else if t.Calendar() && t.calendarThrough().Before(at) {
+		// A later manual result still owns the displayed time and status.
+		t.CalendarCursor = &at
 	}
 	return ScheduleRun{
 		ID: "run_" + randomHex(4), Kind: t.Kind(), RefID: t.ID, Title: t.Label(), SpaceAtRun: new(t.Space),
@@ -102,6 +105,9 @@ func (c *Component) ChangeNextSkip(ctx context.Context, id string, at time.Time,
 	defer sc.Mu.Unlock()
 	i := sc.IndexLocked(id)
 	if i < 0 {
+		return false, errSkipNextGone
+	}
+	if sc.Tasks[i].owned() {
 		return false, errSkipNextGone
 	}
 	now := time.Now()

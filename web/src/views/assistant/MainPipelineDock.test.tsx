@@ -19,8 +19,10 @@ import { HandoffCard } from "./Handoff";
 import PipelineLaunchReceipt from "./PipelineLaunchReceipt";
 import { PlanCardView } from "./AssistantPlanCard";
 import { AssistantTrayContents } from "../shell/overlays/AssistantTrayContents";
-import type { TaskPlan } from "../../lib/feed";
+import { getFeedState, type TaskPlan } from "../../lib/feed";
 import type { AssistantEntries } from "../../lib/assistant-entries";
+import { taskSummaryToTodo } from "../../lib/todo-domain-wire";
+import { taskID, taskManagerID, type TaskSummary } from "../../lib/task-core-wire";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -596,7 +598,7 @@ describe("Blind-spot fixes", () => {
       );
     });
     await act(async () => { await Promise.resolve(); });
-    expect(host.querySelector("[data-pipeline-pulse]")?.textContent).toBe("2 条流水线");
+    expect(host.querySelector("[data-pipeline-pulse]")?.textContent).toBe("2 条流水线 · 1 项需你处理");
     expect(host.querySelector('[data-task-slot="c-normal"]')).not.toBeNull();
     expect(host.querySelector('[data-task-slot="c-pipe"]')).not.toBeNull();
   });
@@ -666,10 +668,10 @@ describe("Blind-spot fixes", () => {
 
 
 describe("Blocked pipeline projection", () => {
-  it("renders blocked pipelines as orange attention with last_finding, never Needs you", () => {
+  it("renders blocked pipelines as orange attention with a localized reason", () => {
     Object.assign(getState(), {
       todos: [makeTodo("t-blocked", "Blocked pipeline", makeSummary({
-        state: "needs_user", effective_state: "blocked", current: 1, last_finding: "This workspace isn't in a Git repository",
+        state: "needs_user", effective_state: "blocked", current: 1, last_finding: "main.go:12", human_reason: "This stage needs attention.",
         stages: [
           { id: rolePipelineStageID("investigate"), kind: "investigate", role: collaborationRoleSlug("@codeinsight"), done: true },
           { id: rolePipelineStageID("implement"), kind: "implement", role: collaborationRoleSlug("@dev"), current: true },
@@ -683,7 +685,8 @@ describe("Blocked pipeline projection", () => {
     expect(label).not.toContain("需要你决定");
     expect(host.querySelector("[data-pipeline-dock-capsule]")?.className).toContain("bg-orange-tint");
     renderDock({ mode: "panel", open: true });
-    expect(host.querySelector("[data-pipeline-dock-pulse]")?.textContent).toContain("This workspace isn't in a Git repository");
+    expect(host.querySelector("[data-pipeline-dock-pulse]")?.textContent).toContain("This stage needs attention.");
+    expect(host.textContent).not.toContain("main.go:12");
     expect(host.textContent).not.toContain("需要你决定");
     expect(host.querySelector('[data-dock-stage="1"]')?.textContent).toContain("!");
     expect(host.querySelector("[data-pipeline-dock-panel='single']")?.textContent).toContain("编排受阻");
@@ -719,7 +722,7 @@ describe("Blocked pipeline projection", () => {
     expect(api).toHaveBeenCalledWith("/tasks/t-exhausted/pipeline/cancel", expect.objectContaining({ method: "POST" }));
   });
 
-  it("does not count blocked pipelines as needs-you in the multi-pipeline capsule", () => {
+  it("counts blocked pipelines as needing the owner in the multi-pipeline capsule", () => {
     Object.assign(getState(), {
       todos: [
         makeTodo("t-run", "Running task", makeSummary({ state: "running", current: 1 })),
@@ -729,8 +732,8 @@ describe("Blocked pipeline projection", () => {
     renderDock();
     const label = host.querySelector("[data-pipeline-dock-label]")?.textContent ?? "";
     expect(label).toContain("2 条流水线");
-    expect(label).toContain("1 项编排受阻");
-    expect(label).not.toContain("待处理");
+    expect(label).toContain("1 项待处理");
+    expect(host.querySelector("[data-pipeline-dock-capsule]")?.getAttribute("data-pipeline-dock-needs")).toBe("1");
   });
 
   it("shows a passing check for a terminal passed stage instead of the running dot", () => {
@@ -748,5 +751,160 @@ describe("Blocked pipeline projection", () => {
     const stage = host.querySelector('[data-dock-stage="2"]')?.textContent ?? "";
     expect(stage).toContain("✓");
     expect(stage).not.toContain("●");
+  });
+});
+
+
+describe("Unified attention, visibility and ordinary-conversation pipeline capsule", () => {
+  const narrowSummary = (over: Partial<TaskSummary> = {}): TaskSummary => ({
+    id: taskID("t_narrow"),
+    manager: taskManagerID("assistant"),
+    title: "Fix the export button",
+    phase: "working",
+    updated_at: "2026-12-23T08:00:00Z",
+    working: { reason: "running" },
+    origin: "conv-explore" as TaskSummary["origin"],
+    role_pipeline: makeSummary({
+      state: "running", effective_state: "running", revision: 5,
+      visible_in_dock: true, attention_state: "auto_processing", owner_action_required: false,
+      handler: { kind: "stage_agent", role: collaborationRoleSlug("@dev") },
+      human_reason: "Stage 1 (@dev) is working on the task.",
+      suggested_actions: [],
+      updated_at: "2026-12-23T08:00:00Z",
+    }),
+    ...over,
+  });
+
+  afterEach(() => {
+    Object.assign(getFeedState(), { feeds: {}, plans: {}, taskCards: {} });
+  });
+
+  it("shows the collaboration pipeline capsule for a narrow Core Task row in an ordinary exploration conversation", () => {
+    const todo = taskSummaryToTodo(narrowSummary());
+    expect(todo.effective_direction_id).toBeUndefined();
+    expect(todo.origin).toBe("conv-explore");
+    expect(todo.phase).toBe("working");
+    Object.assign(getState(), { todos: [todo] });
+    renderDock({ mode: "capsule", conversation: "conv-explore", isMain: false, manager: "assistant" });
+    const capsule = host.querySelector("[data-pipeline-dock-capsule]");
+    expect(capsule).not.toBeNull();
+    expect(capsule?.getAttribute("data-pipeline-dock-attention")).toBe("auto_processing");
+    expect(capsule?.getAttribute("data-pipeline-dock-handler")).toBe("stage_agent");
+    const label = host.querySelector("[data-pipeline-dock-label]")?.textContent ?? "";
+    expect(label).toContain("自动处理中");
+    expect(label).toContain("调查 1/3");
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the conversation's own plans, task cards and feed for an older Hub summary without attribution", () => {
+    const oldHub = taskSummaryToTodo(narrowSummary({ origin: undefined }));
+    expect(oldHub.origin).toBeUndefined();
+    Object.assign(getState(), { todos: [oldHub] });
+    // No attribution fields and no own plan/card/feed record: nothing in this conversation yet.
+    renderDock({ mode: "capsule", conversation: "conv-explore", isMain: false, manager: "assistant" });
+    expect(host.querySelector("[data-pipeline-dock-capsule]")).toBeNull();
+    Object.assign(getFeedState(), {
+      feeds: { "conv-explore": [{ id: "f1", conversation: "conv-explore", at: "2026-12-23T08:00:00Z", kind: "task", ref: "t_narrow" }] },
+      plans: { plan_1: { id: "plan_1", conversation: "conv-explore", state: "open", tasks: [{ todo_id: "t_narrow" }], created_at: "2026-12-23T08:00:00Z" } as TaskPlan },
+      taskCards: { "conv-explore": [{ id: "card_1", todo_id: "t_narrow", at: "2026-12-23T08:00:00Z", updated_at: "2026-12-23T08:00:00Z", state: "running" }] },
+    });
+    renderDock({ mode: "capsule", conversation: "conv-explore", isMain: false, manager: "assistant" });
+    expect(host.querySelector("[data-pipeline-dock-capsule]")).not.toBeNull();
+    expect(host.querySelector("[data-pipeline-dock-label]")?.textContent).toContain("自动处理中");
+  });
+
+  it("never keeps a closed, cancelled, superseded or completed pipeline in the dock", () => {
+    const cases: [Partial<RolePipelineSummary>, Partial<Todo>][] = [
+      [{ state: "running", effective_state: "running" }, { done_at: "2026-12-23T08:05:00Z" }],
+      [{ state: "running", effective_state: "failed" }, { cancelled_at: "2026-12-23T08:05:00Z" }],
+      [{ state: "running", effective_state: "failed" }, { failed_start_superseded: true }],
+      [{ state: "running", effective_state: "completed" }, { phase: "done" }],
+      [{ state: "running", effective_state: "cancelled" }, { phase: "cancelled" }],
+      [{ state: "completed", effective_state: "completed" }, { done_at: "2026-12-23T08:05:00Z" }],
+    ];
+    for (const [summaryOver, extra] of cases) {
+      Object.assign(getState(), {
+        todos: [makeTodo("t_hidden", "Done pipeline", makeSummary({
+          visible_in_dock: true, attention_state: "owner_action_required", owner_action_required: true,
+          ...summaryOver,
+        }), extra)],
+      });
+      renderDock({ mode: "capsule" });
+      expect(host.querySelector("[data-pipeline-dock-capsule]")).toBeNull();
+    }
+    Object.assign(getState(), {
+      todos: [makeTodo("t_closed", "Server-hidden pipeline", makeSummary({
+        state: "running", effective_state: "closed", visible_in_dock: false,
+        attention_state: "terminal", owner_action_required: false,
+      }))],
+    });
+    renderDock({ mode: "capsule" });
+    expect(host.querySelector("[data-pipeline-dock-capsule]")).toBeNull();
+  });
+
+  it("distinguishes auto-processing with its handler and progress from owner action required, and exposes suggested recovery actions", () => {
+    Object.assign(getState(), {
+      todos: [
+        makeTodo("t_auto", "Auto pipeline", makeSummary({
+          state: "running", effective_state: "receipt_missing", revision: 7, visible_in_dock: true,
+          attention_state: "auto_processing", owner_action_required: false,
+          handler: { kind: "stage_agent", role: collaborationRoleSlug("@dev"), retry_count: 1, max_retries: 2 },
+          human_reason: "Stage 1 stopped without sending its result.",
+          suggested_actions: ["nudge_receipt", "retry_stage"],
+        }), { origin: "conv-main" }),
+        makeTodo("t_owner", "Owner pipeline", makeSummary({
+          state: "needs_user", effective_state: "blocked", revision: 8, visible_in_dock: true,
+          attention_state: "owner_action_required", owner_action_required: true,
+          handler: { kind: "owner" },
+          human_reason: "Stage 1 is blocked and needs your decision.",
+          suggested_actions: ["retry_stage", "unblock", "skip_review", "archive"],
+          technical_detail: "state=blocked stage=1/2 internal /usr/local/bin/check",
+        }), { origin: "conv-main" }),
+      ],
+    });
+    renderDock({ mode: "capsule" });
+    const capsule = host.querySelector("[data-pipeline-dock-capsule]");
+    expect(capsule?.getAttribute("data-pipeline-dock-count")).toBe("2");
+    expect(capsule?.getAttribute("data-pipeline-dock-needs")).toBe("1");
+    expect(host.querySelector("[data-pipeline-dock-label]")?.textContent).toContain("1 项待处理");
+
+    renderDock({ mode: "panel", open: true });
+    const items = [...host.querySelectorAll<HTMLElement>("[data-pipeline-dock-item]")];
+    expect(items.map((el) => el.dataset.pipelineDockItem)).toEqual(["t_owner", "t_auto"]);
+    const owner = host.querySelector<HTMLElement>('[data-pipeline-dock-item="t_owner"]')!;
+    expect(owner.querySelector("[data-pipeline-attention]")?.getAttribute("data-pipeline-attention")).toBe("owner_action_required");
+    expect(owner.textContent).toContain("需你手动处理");
+    expect(owner.textContent).toContain("Stage 1 is blocked and needs your decision.");
+    expect(owner.querySelector('[data-recovery-action="retry_stage"]')).not.toBeNull();
+    expect(owner.querySelector('[data-recovery-action="skip_review"]')).not.toBeNull();
+    expect(owner.textContent).not.toContain("/usr/local/bin/check");
+    const auto = host.querySelector<HTMLElement>('[data-pipeline-dock-item="t_auto"]')!;
+    expect(auto.querySelector("[data-pipeline-attention]")?.getAttribute("data-pipeline-attention")).toBe("auto_processing");
+    expect(auto.textContent).toContain("自动处理中");
+    expect(auto.querySelector("[data-pipeline-handler-label]")?.textContent).toContain("@dev");
+    expect(auto.querySelector("[data-pipeline-handler-label]")?.textContent).toContain("1/2");
+    expect(auto.querySelector("[data-pipeline-progress]")?.textContent).toBe("1/3");
+    expect(auto.querySelector('[data-recovery-action="nudge_receipt"]')).not.toBeNull();
+  });
+
+  it("renders the human reason and folded technical details on a single dock card", () => {
+    Object.assign(getState(), {
+      todos: [makeTodo("t_owner", "Owner pipeline", makeSummary({
+        state: "needs_user", effective_state: "blocked", revision: 8, visible_in_dock: true,
+        attention_state: "owner_action_required", owner_action_required: true,
+        handler: { kind: "owner" }, human_reason: "Stage 1 is blocked and needs your decision.",
+        suggested_actions: ["retry_stage", "unblock"], technical_detail: "state=blocked internal /usr/local/bin/check",
+      }), { origin: "conv-main" })],
+    });
+    renderDock({ mode: "panel", open: true });
+    const card = host.querySelector('[data-pipeline-dock-panel="single"]')!;
+    expect(card.textContent).toContain("Stage 1 is blocked and needs your decision.");
+    expect(card.querySelector("[data-pipeline-technical-detail]")).toBeNull();
+    expect(card.textContent).not.toContain("/usr/local/bin/check");
+    const toggle = [...card.querySelectorAll<HTMLButtonElement>("[data-pipeline-technical-details] button")]
+      .find((button) => button.textContent?.includes("技术详情"));
+    expect(toggle).not.toBeNull();
+    act(() => toggle!.click());
+    expect(card.querySelector("[data-pipeline-technical-detail]")?.textContent).toContain("/usr/local/bin/check");
   });
 });

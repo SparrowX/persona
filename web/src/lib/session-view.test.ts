@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { canShowTerminal, composerSlot, otherView, readView, rememberView, resolveView, terminalTarget, viewOnlyRow } from "./session-view";
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import { setAgentDefaultView } from "./agent-default-view-write";
+import { navigate, type SessionView } from "./router";
+import { canResumeOnSend, canShowTerminal, otherView, readView, rememberView, resolveView, resumeMessageBody, terminalTarget, useSessionView, viewOnlyRow } from "./session-view";
 import type { Session } from "./types";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function memory() {
   const m = new Map<string, string>();
@@ -12,14 +19,18 @@ function agent(o: Partial<Session> = {}): Session {
 }
 
 describe("which view an agent's page draws", () => {
-  it("takes the address's, then the one remembered, then the conversation", () => {
+  it("takes the address's, then the one remembered, then the configured default (default chat)", () => {
     expect(resolveView("term", "chat", true)).toBe("term");
-    expect(resolveView(undefined, "term", true)).toBe("term");
+    expect(resolveView("chat", "term", true, "term")).toBe("chat");
+    expect(resolveView(undefined, "term", true, "chat")).toBe("term");
+    expect(resolveView(undefined, "chat", true, "term")).toBe("chat");
     expect(resolveView(undefined, undefined, true)).toBe("chat");
+    expect(resolveView(undefined, undefined, true, "term")).toBe("term");
   });
-  it("keeps an explicit terminal address while unavailable, without restoring a remembered terminal", () => {
-    expect(resolveView("term", "term", false)).toBe("term");
-    expect(resolveView(undefined, "term", false)).toBe("chat");
+  it("keeps an explicit terminal address while unavailable, without restoring a remembered or default terminal", () => {
+    expect(resolveView("term", "term", false, "term")).toBe("term");
+    expect(resolveView(undefined, "term", false, "term")).toBe("chat");
+    expect(resolveView(undefined, undefined, false, "term")).toBe("chat");
   });
   it("flips", () => {
     expect(otherView("term")).toBe("chat");
@@ -57,6 +68,69 @@ describe("the view remembered per agent", () => {
   });
 });
 
+describe("useSessionView memory and default semantics (#40706)", () => {
+  let host: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  afterEach(() => {
+    if (root) act(() => root!.unmount());
+    host?.remove();
+    host = null;
+    root = null;
+    localStorage.clear();
+    setAgentDefaultView("chat");
+    history.replaceState(null, "", "/");
+  });
+
+  function mount(mid: string, sid: string, canTerminal: boolean) {
+    let current!: SessionView;
+    let setCurrent!: (v: SessionView) => void;
+    function Probe({ m, s, can }: { m: string; s: string; can: boolean }) {
+      const [view, setView] = useSessionView(m, s, can);
+      current = view;
+      setCurrent = setView;
+      return createElement("div", { "data-view": view });
+    }
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    const render = (m = mid, s = sid, can = canTerminal) => act(() => root!.render(createElement(Probe, { m, s, can })));
+    render();
+    return { view: () => current, setView: (v: SessionView) => act(() => setCurrent(v)), render };
+  }
+
+  it("does not pollute per-agent memory on passive ?view=term entry, and remembers only explicit setView switches", () => {
+    act(() => navigate({ name: "session", mid: "m1", sid: "a1", view: "term" }, true));
+    const probe = mount("m1", "a1", true);
+    expect(probe.view()).toBe("term");
+    expect(readView("m1", "a1")).toBeUndefined();
+
+    // Navigating back without ?view= returns to the default "chat" because passive ?view=term was not persisted.
+    act(() => navigate({ name: "session", mid: "m1", sid: "a1" }, true));
+    expect(probe.view()).toBe("chat");
+    expect(readView("m1", "a1")).toBeUndefined();
+
+    // Explicit switch persists per-agent memory and survives returning without ?view=.
+    probe.setView("term");
+    expect(probe.view()).toBe("term");
+    expect(readView("m1", "a1")).toBe("term");
+    act(() => navigate({ name: "session", mid: "m1", sid: "a1" }, true));
+    expect(probe.view()).toBe("term");
+  });
+
+  it("follows the browser Default Agent view setting when no URL or explicit per-agent choice exists", () => {
+    setAgentDefaultView("term");
+    act(() => navigate({ name: "session", mid: "m1", sid: "a2" }, true));
+    const probe = mount("m1", "a2", true);
+    expect(probe.view()).toBe("term");
+    expect(readView("m1", "a2")).toBeUndefined();
+
+    // Changing the default back to chat updates an unremembered session immediately.
+    act(() => setAgentDefaultView("chat"));
+    expect(probe.view()).toBe("chat");
+  });
+});
+
 describe("where a terminal from a list of panes opens", () => {
   it("an agent's pane: its own page, in the terminal view", () => {
     expect(terminalTarget("m1", "a1", [agent()])).toEqual({ name: "session", mid: "m1", sid: "a1", view: "term" });
@@ -80,8 +154,16 @@ describe("whether a terminal can be shown", () => {
   });
 });
 
-describe("a stopped Agent's page (#4754)", () => {
+describe("a stopped Agent's transparent resume-on-send (#40706)", () => {
   const stopped = agent({ status: "offline", state: "offline", capabilities: { read: true, terminal: true } });
+  const stoppedCodex = agent({
+    agent: "codex",
+    source_kind: "codex_history",
+    status: "offline",
+    state: "offline",
+    capabilities: { read: true, terminal: true, takeover: { running: false, can_resume: true } },
+  });
+  const onlineMachine = { online: true, engine_hosts: ["herdr"] };
 
   it("shows its terminal: the shell it left, or Resume", () => {
     expect(canShowTerminal(stopped)).toBe(true);
@@ -90,16 +172,56 @@ describe("a stopped Agent's page (#4754)", () => {
     expect(canShowTerminal(agent({ status: "offline", state: "offline" }))).toBe(false);
   });
 
-  it("puts the read-only line with Terminal and Resume where the composer goes", () => {
-    expect(composerSlot(stopped)).toBe("stopped");
-    expect(composerSlot(agent())).toBe("composer");
-    expect(composerSlot(agent({ status: "offline", state: "offline" }))).toBe("composer"); // older node: a message resumes it
-    expect(composerSlot(undefined)).toBe("composer");
+  it("allows transparent resume-on-send for stopped Claude and Codex sessions on online trusted computers", () => {
+    expect(canResumeOnSend(stopped, { machine: onlineMachine })).toBe(true);
+    expect(canResumeOnSend(stoppedCodex, { machine: onlineMachine })).toBe(true);
+    expect(canResumeOnSend(agent(), { machine: onlineMachine })).toBe(false);
+    expect(canResumeOnSend(agent({ status: "offline", state: "offline" }), { machine: onlineMachine })).toBe(false);
+    expect(canResumeOnSend(undefined, { machine: onlineMachine })).toBe(false);
   });
 
-  it("keeps the composer for the assistant's chats and an offline computer", () => {
-    expect(composerSlot(stopped, { assistant: true })).toBe("composer");
-    expect(composerSlot(stopped, { offline: true })).toBe("composer");
+  it("refuses resume-on-send when offline, untrusted, lacking engines, read-only, assistant, archived, guest, or subagent", () => {
+    expect(canResumeOnSend(stopped, { machine: { online: false, engine_hosts: ["herdr"] } })).toBe(false);
+    expect(canResumeOnSend(stopped, { machine: { online: true, trust: "pending", engine_hosts: ["herdr"] } })).toBe(false);
+    expect(canResumeOnSend(stopped, { machine: { online: true, engine_hosts: [] } })).toBe(false);
+    expect(canResumeOnSend(stopped, { assistant: true, machine: onlineMachine })).toBe(false);
+    expect(canResumeOnSend(stopped, { offline: true, machine: onlineMachine })).toBe(false);
+    expect(canResumeOnSend(stopped, { readOnlySession: true, machine: onlineMachine })).toBe(false);
+    expect(canResumeOnSend(stopped, { archived: true, machine: onlineMachine })).toBe(false);
+    expect(canResumeOnSend(stopped, { subagent: true, machine: onlineMachine })).toBe(false);
+    expect(canResumeOnSend({ ...stopped, is_subagent: true }, { machine: onlineMachine })).toBe(false);
+    expect(canResumeOnSend({ ...stopped, guest: true }, { machine: onlineMachine })).toBe(false);
+    expect(canResumeOnSend({ ...stopped, unlisted: true }, { machine: onlineMachine })).toBe(false);
+    expect(canResumeOnSend({ ...stoppedCodex, unlisted: true }, { machine: onlineMachine })).toBe(false);
+  });
+
+  it("builds the POST /api/v1/sessions resume payload with prompt, images, client_msg_id, and pending modes", () => {
+    const body = resumeMessageBody(
+      "m1",
+      "a1",
+      { pending_permission_mode: "auto", pending_model: { model: "claude-opus-4-6", effort: "high" } },
+      { text: "continue", images: [{ mime: "image/png", data: "abc" }], id: "msg-1" },
+    );
+    expect(body).toEqual({
+      machine_id: "m1",
+      resume_session_id: "a1",
+      prompt: "continue",
+      client_msg_id: "msg-1",
+      images: [{ mime: "image/png", data: "abc" }],
+      permission_mode: "auto",
+      model: "claude-opus-4-6",
+      effort: "high",
+    });
+    expect(resumeMessageBody("m1", "a1", { bypass_pending: true }, { text: "go", images: [], id: "msg-2" })).toEqual({
+      machine_id: "m1",
+      resume_session_id: "a1",
+      prompt: "go",
+      client_msg_id: "msg-2",
+      images: undefined,
+      permission_mode: "bypassPermissions",
+      model: undefined,
+      effort: undefined,
+    });
   });
 
   it("calls a row view-only when its capabilities refuse sending, a native one included, never an older node's", () => {

@@ -65,6 +65,9 @@
     <string name="settings_home_labs">ラボ</string>
     <string name="settings_home_labs_detail">試用機能</string>
     <string name="settings_search_labs_aliases">ラボ 試用 実験的 プレビュー ネイティブチャット 受信箱 Todo タイムライン ハイライト おすすめ Labs</string>
+    <string name="settings_hide_dispatched_agents">会話から派遣した Agent は会話配下のみに表示</string>
+    <string name="settings_hide_dispatched_agents_hint">オンにすると、会話から派遣された Agent は元の会話とタスクの下にのみ表示され、Agent 一覧には表示されなくなります。対象の会話やタスクからは引き続き確認・開くことができます。デバイス間で同期されます。</string>
+    <string name="settings_hide_dispatched_agents_saving">派遣 Agent の表示設定を保存中…</string>
     <string name="settings_hide_agent_introduced_unread">エージェント開始セッションの未読通知を抑える</string>
     <string name="settings_hide_agent_introduced_unread_hint">エージェント（Codex、Antigravity、Claude、Persona）が開始したセッションの完了通知を省略し、既定で「未読」から非表示にします。承認や質問、エラーはそのまま通知されます。デバイス間で同期されます。</string>
     <string name="settings_hide_agent_introduced_unread_saving">未読フィルター設定を保存中…</string>

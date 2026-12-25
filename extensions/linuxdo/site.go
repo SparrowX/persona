@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // The site, read gently: one request at a time and at least requestGap apart (a burst gets a 429 from its
@@ -58,7 +60,7 @@ type cached struct {
 }
 
 func newSite(base string) *site {
-	return &site{base: base, http: &http.Client{Timeout: 20 * time.Second}, cache: map[string]cached{}}
+	return &site{base: base, http: ext.NewSafeHTTPClient(20 * time.Second), cache: map[string]cached{}}
 }
 
 // get reads path, from the cache when it is younger than fresh (fresh 0 reads it again). When the read fails

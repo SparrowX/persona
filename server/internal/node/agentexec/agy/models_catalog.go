@@ -20,17 +20,11 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
-
-// ParseModelList reads the same tab-separated catalog as the Antigravity companion, retaining the first row per ID.
-// Effort suffixes identify variants of the same model and advertise the levels present in the catalog.
-func ParseModelList(r io.Reader) ([]proto.AgentModel, error) {
-	models, _, err := ParseModelListWithWindows(r, nil)
-	return models, err
-}
 
 // ParseModelListWithWindows parses `agy models` rows and also extracts any explicit context window token counts
 // declared in extra tab-separated columns without guessing when omitted.
@@ -193,11 +187,13 @@ var modelsSignOutRe = lazyre.New(
 		`(?:log|sign)[ -]?in\s+(?:expired|revoked|failed|again|first|before|needed|to\s+(?:continue|authenticate|access|use))|` +
 		`auth(?:entication)?[ _-](?:required|failed|expired|revoked|invalid|error)|` +
 		`unauthenticated|invalid_grant|re-?authenticat\w*|agy_not_logged_in|` +
-		`(?:http|status|code|error)\s*["']?\s*[:=]?\s*401\b|\b401\s*:?\s+(?:unauthorized|unauthenticated)|` +
 		`(?:refresh[ _-]?token|access[ _-]?token|oauth[ _-]?token|id[ _-]?token|token|credentials?|session|oauth|auth(?:entication)?|account|sign[ -]?in|log[ -]?in)\b[^;\n]{0,80}\b(?:expired|revoked|invalid)|` +
 		`(?:expired|revoked|invalid)\b[^;\n]{0,80}\b(?:refresh[ _-]?token|access[ _-]?token|oauth[ _-]?token|id[ _-]?token|token|credentials?|session|oauth|auth(?:entication)?|account|sign[ -]?in|log[ -]?in))\b|` +
-		`^\s*401\s*$|flowName=GlifWebSignIn|/auth_success_gemini\b)`,
+		`flowName=GlifWebSignIn|/auth_success_gemini\b)`,
 )
+
+var modelsAuthPrefix = lazyre.New(`(?i)\b(?:http|status|code|error)\s*["']?\s*[:=]?\s*$`)
+var modelsAuthSuffix = lazyre.New(`(?i)^\s*:?\s+(?:unauthorized|unauthenticated)\b`)
 
 var modelsSignInTimeoutRe = lazyre.New(`(?i)\b(?:agy_)?signin_timeout\b`)
 
@@ -248,8 +244,8 @@ func WrapModelsNonNativeError(err error) error {
 	return modelsNonNativeError{err: err}
 }
 
-// WrapModelsSignOutError tags err as a genuine sign-out/auth failure while keeping Error() and Unwrap() intact.
-func WrapModelsSignOutError(err error) error {
+// wrapModelsSignOutError tags err as a genuine sign-out/auth failure while keeping Error() and Unwrap() intact.
+func wrapModelsSignOutError(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -260,8 +256,8 @@ func WrapModelsSignOutError(err error) error {
 	return modelsSignOutError{err: err}
 }
 
-// WrapModelsTimeoutError tags err as a sign-in timeout failure (blocks fallback without latching sign-out).
-func WrapModelsTimeoutError(err error) error {
+// wrapModelsTimeoutError tags err as a sign-in timeout failure (blocks fallback without latching sign-out).
+func wrapModelsTimeoutError(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -276,11 +272,16 @@ func normalizeModelsDiag(s string) string {
 	return strings.Join(strings.Fields(textfmt.StripTerminalEscapes(s)), " ")
 }
 
-// TextIndicatesModelsSignOut reports whether a sanitized or raw CLI diagnostic indicates genuine sign-out or auth failure.
-func TextIndicatesModelsSignOut(text string) bool {
+// textIndicatesModelsSignOut reports whether a sanitized or raw CLI diagnostic indicates genuine sign-out or auth failure.
+func textIndicatesModelsSignOut(text string) bool {
 	norm := normalizeModelsDiag(text)
 	if norm == "" {
 		return false
+	}
+	for i, code := range httpstatus.Codes(norm) {
+		if code == "401" && (norm == code || modelsAuthPrefix.MatchString(norm[:i]) || modelsAuthSuffix.MatchString(norm[i+3:])) {
+			return true
+		}
 	}
 	if modelsSignOutRe.MatchString(norm) {
 		return true
@@ -289,8 +290,8 @@ func TextIndicatesModelsSignOut(text string) bool {
 	return kind == proto.CLIErrorSignedOut
 }
 
-// TextIndicatesModelsSignInTimeout reports whether text indicates an agy sign-in timeout diagnostic.
-func TextIndicatesModelsSignInTimeout(text string) bool {
+// textIndicatesModelsSignInTimeout reports whether text indicates an agy sign-in timeout diagnostic.
+func textIndicatesModelsSignInTimeout(text string) bool {
 	norm := normalizeModelsDiag(text)
 	return norm != "" && modelsSignInTimeoutRe.MatchString(norm)
 }
@@ -315,7 +316,7 @@ func IsModelsSignOutError(err error) bool {
 	if errors.As(err, &timeout) {
 		return false
 	}
-	return TextIndicatesModelsSignOut(err.Error())
+	return textIndicatesModelsSignOut(err.Error())
 }
 
 // IsModelsNoFallbackError reports whether err must block companion fallback (genuine sign-out, auth failure, pre-frame shell abort, or timeout/cancel).
@@ -342,7 +343,7 @@ func IsModelsNoFallbackError(err error) bool {
 	if errors.As(err, &timeout) {
 		return true
 	}
-	return TextIndicatesModelsSignOut(err.Error()) || TextIndicatesModelsSignInTimeout(err.Error())
+	return textIndicatesModelsSignOut(err.Error()) || textIndicatesModelsSignInTimeout(err.Error())
 }
 
 // ModelsAuthScanner inspects streaming CLI output independently of tail-buffer truncation so early
@@ -350,7 +351,7 @@ func IsModelsNoFallbackError(err error) bool {
 // with ASCII 0x1e (Record Separator), all bytes prior to 0x1e are ignored so unrelated login-shell
 // startup output cannot trigger false AGY sign-out classification. Overlong lines split across read
 // boundaries substitute a fixed safe diagnostic rather than copying incomplete JSON/token fragments.
-type ModelsAuthScanner struct {
+type modelsAuthScanner struct {
 	mu           sync.Mutex
 	filter       func(string) string
 	sanitize     func(...string) string
@@ -365,14 +366,14 @@ type ModelsAuthScanner struct {
 	summary      string
 }
 
-// NewModelsAuthScanner builds a streaming scanner with optional startup-noise filter and secret-redacting sanitizer.
-func NewModelsAuthScanner(filter func(string) string, sanitize func(...string) string) *ModelsAuthScanner {
-	return &ModelsAuthScanner{filter: filter, sanitize: sanitize, sawFrame: true}
+// newModelsAuthScanner builds a streaming scanner with optional startup-noise filter and secret-redacting sanitizer.
+func newModelsAuthScanner(filter func(string) string, sanitize func(...string) string) *modelsAuthScanner {
+	return &modelsAuthScanner{filter: filter, sanitize: sanitize, sawFrame: true}
 }
 
-// NewFramedModelsAuthScanner builds a streaming scanner that ignores all bytes until an ASCII 0x1e frame marker arrives.
-func NewFramedModelsAuthScanner(filter func(string) string, sanitize func(...string) string) *ModelsAuthScanner {
-	return &ModelsAuthScanner{filter: filter, sanitize: sanitize, requireFrame: true}
+// newFramedModelsAuthScanner builds a streaming scanner that ignores all bytes until an ASCII 0x1e frame marker arrives.
+func newFramedModelsAuthScanner(filter func(string) string, sanitize func(...string) string) *modelsAuthScanner {
+	return &modelsAuthScanner{filter: filter, sanitize: sanitize, requireFrame: true}
 }
 
 const (
@@ -381,7 +382,7 @@ const (
 	maxScannerSummaryRunes = 200
 )
 
-func (s *ModelsAuthScanner) Write(p []byte) (int, error) {
+func (s *modelsAuthScanner) Write(p []byte) (int, error) {
 	total := len(p)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -451,7 +452,7 @@ func (s *ModelsAuthScanner) Write(p []byte) (int, error) {
 }
 
 // Flush scans any trailing partial line without a newline terminator.
-func (s *ModelsAuthScanner) Flush() {
+func (s *modelsAuthScanner) Flush() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.requireFrame && !s.sawFrame {
@@ -466,27 +467,27 @@ func (s *ModelsAuthScanner) Flush() {
 }
 
 // SawFrame reports whether a 0x1e frame marker was observed (always true for unframed scanners).
-func (s *ModelsAuthScanner) SawFrame() bool {
+func (s *modelsAuthScanner) SawFrame() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.sawFrame
 }
 
 // HasOverflow reports whether any scanned line hit or exceeded maxScannerLineBytes after the frame marker.
-func (s *ModelsAuthScanner) HasOverflow() bool {
+func (s *modelsAuthScanner) HasOverflow() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.overflow
 }
 
-func (s *ModelsAuthScanner) formatSummaryLocked(norm string) string {
+func (s *modelsAuthScanner) formatSummaryLocked(norm string) string {
 	if s.sanitize != nil {
 		return s.sanitize(norm)
 	}
 	return clipRunes(norm, maxScannerSummaryRunes)
 }
 
-func (s *ModelsAuthScanner) scanLineLocked(line string, partial bool) {
+func (s *modelsAuthScanner) scanLineLocked(line string, partial bool) {
 	if s.signOut {
 		return
 	}
@@ -497,7 +498,7 @@ func (s *ModelsAuthScanner) scanLineLocked(line string, partial bool) {
 	if norm == "" {
 		return
 	}
-	if TextIndicatesModelsSignOut(norm) {
+	if textIndicatesModelsSignOut(norm) {
 		s.signOut = true
 		if partial {
 			s.summary = "authentication required"
@@ -506,7 +507,7 @@ func (s *ModelsAuthScanner) scanLineLocked(line string, partial bool) {
 		}
 		return
 	}
-	if !s.timeout && TextIndicatesModelsSignInTimeout(norm) {
+	if !s.timeout && textIndicatesModelsSignInTimeout(norm) {
 		s.timeout = true
 		if s.summary == "" {
 			if partial {
@@ -519,21 +520,21 @@ func (s *ModelsAuthScanner) scanLineLocked(line string, partial bool) {
 }
 
 // DetectedSignOut reports whether any scanned line matched genuine sign-out/auth failure evidence.
-func (s *ModelsAuthScanner) DetectedSignOut() bool {
+func (s *modelsAuthScanner) DetectedSignOut() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.signOut
 }
 
 // DetectedTimeout reports whether any scanned line matched a sign-in timeout diagnostic.
-func (s *ModelsAuthScanner) DetectedTimeout() bool {
+func (s *modelsAuthScanner) DetectedTimeout() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.timeout
 }
 
 // Summary returns the first matched normalized diagnostic line (bounded to 200 runes).
-func (s *ModelsAuthScanner) Summary() string {
+func (s *modelsAuthScanner) Summary() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.summary
@@ -547,10 +548,10 @@ func clipRunes(s string, max int) string {
 	return string(r[:max])
 }
 
-// NativeSignOutLatch tracks genuine sign-out observations per native Antigravity data root and
+// nativeSignOutLatch tracks genuine sign-out observations per native Antigravity data root and
 // credential stamp so a subsequent non-auth CLI failure (e.g. EOF) cannot unmask companion fallback
 // until authoritative CLI discovery succeeds or the account credentials change.
-type NativeSignOutLatch struct {
+type nativeSignOutLatch struct {
 	mu     sync.Mutex
 	byRoot map[string]string
 }
@@ -562,7 +563,7 @@ func latchKey(dataRoot string) string {
 // MarkSignedOut latches sign-out for dataRoot at the observed credential stamp.
 // An unauthenticated observation (e.g. "none" or malformed token) never overwrites a previously latched
 // account stamp, and latches as "<unknown>" if unlatched so restoring the prior account cannot clear it.
-func (l *NativeSignOutLatch) MarkSignedOut(dataRoot, stamp string, authenticated bool) {
+func (l *nativeSignOutLatch) MarkSignedOut(dataRoot, stamp string, authenticated bool) {
 	key := latchKey(dataRoot)
 	if key == "" || key == "." {
 		return
@@ -583,7 +584,7 @@ func (l *NativeSignOutLatch) MarkSignedOut(dataRoot, stamp string, authenticated
 }
 
 // Clear clears any latched sign-out for dataRoot after authoritative CLI discovery succeeds.
-func (l *NativeSignOutLatch) Clear(dataRoot string) {
+func (l *nativeSignOutLatch) Clear(dataRoot string) {
 	key := latchKey(dataRoot)
 	if key == "" || key == "." {
 		return
@@ -624,7 +625,7 @@ func NativeSignInState(dataRoot string, env []string) (stamp string, authenticat
 // IsSignedOut reports whether sign-out is still latched for dataRoot at currentStamp.
 // Only a transition to a genuinely authenticated different credential stamp clears the latch;
 // credential disappearance ("none"), malformed/empty files, or unreadable files keep sign-out latched.
-func (l *NativeSignOutLatch) IsSignedOut(dataRoot, currentStamp string, authenticated bool) bool {
+func (l *nativeSignOutLatch) IsSignedOut(dataRoot, currentStamp string, authenticated bool) bool {
 	key := latchKey(dataRoot)
 	if key == "" || key == "." {
 		return false
@@ -668,11 +669,11 @@ func isCompiledExecutableHeader(f *os.File, info os.FileInfo, head []byte) bool 
 	return false
 }
 
-// PathScriptOverridesAccount inspects an executable at path and reports true when it is unreadable
+// pathScriptOverridesAccount inspects an executable at path and reports true when it is unreadable
 // or is any non-compiled script (including shebang-free shell scripts) that overrides account,
 // profile, credential, storage, home, data-dir, or provider settings. Compiled native binaries and
 // transparent transport-only shims return false.
-func PathScriptOverridesAccount(path string) bool {
+func pathScriptOverridesAccount(path string) bool {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return true
@@ -832,11 +833,11 @@ func DiscoverModels(
 	parseWindow func(string) int,
 ) ([]proto.AgentModel, map[string]int, error) {
 	var stderr, stdoutTail osproc.TailBuffer
-	var stderrAuth, stdoutAuth *ModelsAuthScanner
+	var stderrAuth, stdoutAuth *modelsAuthScanner
 	if framed {
-		stderrAuth, stdoutAuth = NewFramedModelsAuthScanner(dropNoise, errorDetail), NewFramedModelsAuthScanner(dropNoise, errorDetail)
+		stderrAuth, stdoutAuth = newFramedModelsAuthScanner(dropNoise, errorDetail), newFramedModelsAuthScanner(dropNoise, errorDetail)
 	} else {
-		stderrAuth, stdoutAuth = NewModelsAuthScanner(dropNoise, errorDetail), NewModelsAuthScanner(dropNoise, errorDetail)
+		stderrAuth, stdoutAuth = newModelsAuthScanner(dropNoise, errorDetail), newModelsAuthScanner(dropNoise, errorDetail)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -864,7 +865,7 @@ func DiscoverModels(
 			if safeAuthSummary != "" {
 				outErr = fmt.Errorf("%s models: %w (%s)", name, ctx.Err(), safeAuthSummary)
 			}
-			return nil, nil, WrapModelsSignOutError(outErr)
+			return nil, nil, wrapModelsSignOutError(outErr)
 		}
 		return nil, nil, fmt.Errorf("%s models: %w", name, ctx.Err())
 	}
@@ -881,9 +882,9 @@ func DiscoverModels(
 			stdoutPost = afterFrameMarker(stdoutTail.String())
 		}
 		detail := errorDetail(stderrPost, stdoutPost)
-		if signOut && (stderrAuth.HasOverflow() || stdoutAuth.HasOverflow() || !TextIndicatesModelsSignOut(detail)) {
+		if signOut && (stderrAuth.HasOverflow() || stdoutAuth.HasOverflow() || !textIndicatesModelsSignOut(detail)) {
 			detail = cmp.Or(safeAuthSummary, "authentication required")
-		} else if signInTimeout && (stderrAuth.HasOverflow() || stdoutAuth.HasOverflow() || !TextIndicatesModelsSignInTimeout(detail)) {
+		} else if signInTimeout && (stderrAuth.HasOverflow() || stdoutAuth.HasOverflow() || !textIndicatesModelsSignInTimeout(detail)) {
 			detail = cmp.Or(safeAuthSummary, "sign-in timed out")
 		}
 		var outErr error
@@ -893,10 +894,10 @@ func DiscoverModels(
 			outErr = fmt.Errorf("%s models failed: %w", name, err)
 		}
 		if signOut {
-			return nil, nil, WrapModelsSignOutError(outErr)
+			return nil, nil, wrapModelsSignOutError(outErr)
 		}
 		if signInTimeout {
-			return nil, nil, WrapModelsTimeoutError(outErr)
+			return nil, nil, wrapModelsTimeoutError(outErr)
 		}
 		return nil, nil, outErr
 	}
@@ -905,15 +906,15 @@ func DiscoverModels(
 	}
 	if signOut {
 		if safeAuthSummary != "" {
-			return nil, nil, WrapModelsSignOutError(fmt.Errorf("%s models failed: sign-in required (%s)", name, safeAuthSummary))
+			return nil, nil, wrapModelsSignOutError(fmt.Errorf("%s models failed: sign-in required (%s)", name, safeAuthSummary))
 		}
-		return nil, nil, WrapModelsSignOutError(fmt.Errorf("%s models failed: sign-in required", name))
+		return nil, nil, wrapModelsSignOutError(fmt.Errorf("%s models failed: sign-in required", name))
 	}
 	if signInTimeout {
 		if safeAuthSummary != "" {
-			return nil, nil, WrapModelsTimeoutError(fmt.Errorf("%s models failed: sign-in timed out (%s)", name, safeAuthSummary))
+			return nil, nil, wrapModelsTimeoutError(fmt.Errorf("%s models failed: sign-in timed out (%s)", name, safeAuthSummary))
 		}
-		return nil, nil, WrapModelsTimeoutError(fmt.Errorf("%s models failed: sign-in timed out", name))
+		return nil, nil, wrapModelsTimeoutError(fmt.Errorf("%s models failed: sign-in timed out", name))
 	}
 	if len(models) == 0 {
 		return nil, nil, fmt.Errorf("%s models returned no models", name)
@@ -950,10 +951,10 @@ func NativeLauncherSnapshotVerified(list []proto.Launcher, scripts map[string]st
 // NativeLauncherBinaryVerified reports whether the resolved `agy` PATH executables do not override
 // account, profile, credential, home, or provider configuration.
 func NativeLauncherBinaryVerified(agyBin, lookPathBin string) bool {
-	if PathScriptOverridesAccount(agyBin) {
+	if pathScriptOverridesAccount(agyBin) {
 		return false
 	}
-	if lookPathBin != "" && lookPathBin != agyBin && PathScriptOverridesAccount(lookPathBin) {
+	if lookPathBin != "" && lookPathBin != agyBin && pathScriptOverridesAccount(lookPathBin) {
 		return false
 	}
 	return true
@@ -964,7 +965,7 @@ func NativeLauncherBinaryVerified(agyBin, lookPathBin string) bool {
 // against newer authoritative CLI discoveries. All fields are unexported to respect domain-layer rules.
 type NativeFallbackCoordinator struct {
 	flight   singleflight.Group
-	signOut  NativeSignOutLatch
+	signOut  nativeSignOutLatch
 	commitMu sync.Mutex
 	cliGen   map[string]uint64
 }

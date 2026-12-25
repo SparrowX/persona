@@ -9,16 +9,19 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/peer"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// BgHost is the node capability surface the outside/bg Claude orchestration
-// flows need. The node side implements it with a thin adapter over *Node; every
-// method is a one-line delegation so the orchestration stays here. The
-// interface is the inversion seam: this package never imports node.
+// BgHost is the minimal node capability surface the outside/bg Claude
+// orchestration flows need. Every method backs onto live *Node runtime state,
+// host/process tables, delivery channels or test-overridable seams; all pure
+// classification, settings/TUI parsing and subpackage logic lives inside
+// agentexec/claude.
 type BgHost interface {
-	// Predicates and the live process registry.
+	// Live process registry.
 	LiveClaudes() []BgProc
 	FindLiveClaudeBySessionID(id string) BgProc
 	LiveClaudeForPID(pid int) (BgProc, bool)
@@ -26,7 +29,6 @@ type BgHost interface {
 	// Engine pane resolution.
 	PaneEnvOfPID(pid int) map[string]string
 	EnginePaneRefs(env map[string]string) []string
-	PanesOfPID(pid int) []string
 	HostKindEnabled(kind string) bool
 	HostPaneReadable(pane string) bool
 	AgentPane(id string) (pane string, isClaude bool, ok bool)
@@ -36,87 +38,88 @@ type BgHost interface {
 	GraceObserve(pid int, start string, now time.Time, grace, forget time.Duration) bool
 	LastPane(id string) string
 	PaneAgentMaps(id string) (current, otherSession, otherRuntime map[string]bool)
-	ClaudeFileStart(start string) string
 
 	// Permission-mode evidence.
 	ReadVisiblePane(ctx context.Context, pane string) (string, error)
 	MetaNow(path string, st os.FileInfo) BgMetaView
-	LastTranscriptPermissionMode(path string, size int64) (string, time.Time)
 	ProcessArgv(pid int) ([]string, error)
-	ManagedSettingsFiles() []string
-	ManagedSettingsDirs() [][]string
-	ReadSettingsMode(f, cwd, home string) (defaultMode, bypassDisabled string, err error)
 	Home() string
-	CanBypass(pid int) bool
-	PermissionClass(mode string) string
-	TuiMode(text string) string
-	TuiPromptingScreen(text string) bool
 	SourceDeliveryMode(ctx context.Context) string
 
 	// Delivery and interrupt.
 	SaveImages(images []proto.Image) ([]string, error)
-	AttachImages(text string, paths []string) string
 	TranscriptPath(id string) string
 	PendingOutsideAsk(c BgProc) bool
 	HasOwnerDelivery(ctx context.Context) bool
-	OwnerSetUserInput(ctx context.Context)
-	OwnerSetRelayed(ctx context.Context, reason string)
+	SetOwnerDelivery(ctx context.Context, userInput bool, reason string)
 	CcPluginSend(ctx context.Context, c BgProc, id, text string) (bool, string)
 	CcPluginInterrupt(ctx context.Context, c BgProc, id string) bool
 	MarkSendQueued(ctx context.Context)
-	SendVoice(ctx context.Context) peer.Voice
-	StopVoice(ctx context.Context) peer.Voice
+	RelayExecutable() string
 	PeerSendAt(ctx context.Context, p peer.Peer, id, text, priority string) error
-	PeerTaken(ctx context.Context, find func() string, offset int64, text string, wait time.Duration) bool
 	AddHeldSend(ctx context.Context, id, text string, offset int64, at time.Time)
-	PeerStopMessage() string
-	PeerRelayStopMessage() string
 
 	// Session projection.
 	SetOutsideListed(listed map[string]bool)
-	ClaudeProcHerdrSession(c BgProc) string
-	HerdrSessionBlocked(name string) bool
-	IsAssistantSessionIn(id string) bool
-	KeptSessions() map[string]bool
-	NoteHerdrSessionID(id, sess string)
+	SkipBlockedHerdrSession(id, sess string) bool
 	TranscriptPathIn(id string) string
 	PassStat(path string) (os.FileInfo, error)
 	Meta(path string, st os.FileInfo) BgMetaView
-	ZeroMeta() BgMetaView
-	LastUsed(m BgMetaView, st os.FileInfo) time.Time
-	MapStatus(raw string) string
-	ReadDesktopIndex() BgDesktopIndex
-	DesktopTurnUnread(id string, idx BgDesktopIndex) bool
+	ReadDesktopIndex() desktop.ClaudeDesktopIndex
+	DesktopTurnUnread(id string, idx desktop.ClaudeDesktopIndex) bool
 	ShownModel(id, model string) string
-	CcPluginInput(id string, pid int) bool
-	CcPluginSettingsCapable(id string, pid int) bool
-	CcPluginPermissionsCapable(id string, pid int) bool
-	CcPluginClassicPassedOver(id string, pid int) bool
-	CcPluginsInterruptCapable(id string, pid int) bool
+	CcPluginCaps(id string, pid int) BgPluginCaps
+	CanStopOutsideClaude(c BgProc) bool
 	ObservedEffort(id string) (level string, atMS int64, pid int)
 	DialogOn(id, pane string) string
-	ActiveAsk(id string) bool
-	HasActivePermission(id string) bool
+	HasActiveCard(id string) bool
 	HasOutsideAsk(id string) bool
-	HeldHasRecords(id string) bool
-	HeldHasConfirmed(id string, at time.Time) bool
-	ReconcileHeld(id string, c BgProc)
+	ReconcileHeldConfirmed(id string, c BgProc, at time.Time) bool
 	SetSessionContext(s *proto.Session, m BgMetaView)
 	OrcaNote(id, first, path string)
-	AgentIntroducedByEnv(env map[string]string, agent, id string) bool
-	SetClaudeProcessWindow(s *proto.Session, env map[string]string)
 	CurrentModesWithEffort(id string, m BgMetaView, level string, at time.Time) (mode, effort string)
-	MetaPutActivity(s *proto.Session, m BgMetaView)
-	MetaTurnErrSet(s *proto.Session, m BgMetaView)
 	SetBackground(s *proto.Session, m BgMetaView)
 	SetBackgroundWait(s *proto.Session)
 	SubagentsInPass(id string) []proto.Subagent
-	DecorateClaudeDesktop(s *proto.Session, idx BgDesktopIndex, projects map[string]string)
+	DecorateClaudeDesktop(s *proto.Session, idx desktop.ClaudeDesktopIndex, projects map[string]string)
 	DecorateIn(s *proto.Session)
-	SettleDownstreamArchived(s *proto.Session)
-	Untitled(s *proto.Session, m BgMetaView)
-	Snippet(s string) string
 }
+
+// BgPluginCaps is the snapshot of ccplugin capabilities for one outside Claude
+// process. Fields stay unexported to keep this package free of exported records.
+type BgPluginCaps struct {
+	input             bool
+	settings          bool
+	permissions       bool
+	classicPassedOver bool
+	interrupt         bool
+}
+
+// NewBgPluginCaps builds a plugin capability snapshot.
+func NewBgPluginCaps(input, settings, permissions, classicPassedOver, interrupt bool) BgPluginCaps {
+	return BgPluginCaps{
+		input:             input,
+		settings:          settings,
+		permissions:       permissions,
+		classicPassedOver: classicPassedOver,
+		interrupt:         interrupt,
+	}
+}
+
+// Input reports whether the plugin accepts user input for the session.
+func (c BgPluginCaps) Input() bool { return c.input }
+
+// Settings reports whether the plugin supports model/effort switching.
+func (c BgPluginCaps) Settings() bool { return c.settings }
+
+// Permissions reports whether the plugin is authorized for permission bridging.
+func (c BgPluginCaps) Permissions() bool { return c.permissions }
+
+// ClassicPassedOver reports whether classic hooks were passed over for the plugin.
+func (c BgPluginCaps) ClassicPassedOver() bool { return c.classicPassedOver }
+
+// Interrupt reports whether the plugin can interrupt a busy turn.
+func (c BgPluginCaps) Interrupt() bool { return c.interrupt }
 
 // BgFlow is the moved outside/bg Claude orchestration: source classification,
 // pane ownership, permission-mode reading, delivery/interrupt confirmation and
@@ -150,6 +153,11 @@ type BgFlow struct {
 	// appSpare: the session is one the desktop app owns, so the app's own warm claude for it counts as its claude
 	// (ForDesktopSession).
 	appSpare bool
+	// managedOverride carries caller-injected managed settings paths (e.g. test-isolated node vars); when unset,
+	// SettingsDefaultMode uses DefaultManagedSettingsFiles/DefaultManagedSettingsDirs.
+	managedOverride bool
+	managedFiles    []string
+	managedDirs     [][]string
 }
 
 // NewBgFlow builds the orchestrator over a node host adapter.
@@ -159,7 +167,21 @@ func NewBgFlow(h BgHost) *BgFlow { return &BgFlow{h: h} }
 // warms the claude of a session nothing has been typed in yet and keeps it marked spare until its first turn (#37657):
 // for such a session OutsideClaude also finds that claude, so the app's send path can reach its inbox. Listing
 // (OutsideSource) is unchanged, so unrelated warm spares stay off the list.
-func (f *BgFlow) ForDesktopSession() *BgFlow { return &BgFlow{h: f.h, appSpare: true} }
+func (f *BgFlow) ForDesktopSession() *BgFlow {
+	cp := *f
+	cp.appSpare = true
+	return &cp
+}
+
+// WithManagedSettings returns a copy of f configured with explicit managed
+// settings paths instead of the platform defaults.
+func (f *BgFlow) WithManagedSettings(files []string, dirs [][]string) *BgFlow {
+	cp := *f
+	cp.managedOverride = true
+	cp.managedFiles = files
+	cp.managedDirs = dirs
+	return &cp
+}
 
 // BgProc is the execution-package view of a live Claude process that runs
 // outside Persona's panes. It is built by the node adapter from its process
@@ -444,10 +466,15 @@ func (o BgSendOutcome) Err() error { return o.cause }
 // names the node type.
 type BgMetaView interface {
 	Title() string
+	PromptTitle() (title string, set bool)
+	TitleSource() string
 	Model() string
 	Surface() string
 	Cwd() string
 	First() string
+	Activity() time.Time
+	Doing() (activity string, at time.Time, words string)
+	TurnError() (text, kind, code string, resetsAt time.Time, resumes, afterWork bool)
 	Queue() []string
 	Wake() bool
 	Loop() *proto.LoopInfo
@@ -461,10 +488,12 @@ type BgMetaView interface {
 	ModeAt() time.Time
 }
 
-// BgDesktopIndex is the desktop index surface the projection reads.
-type BgDesktopIndex interface {
-	Archived(id string) bool
-	Scheduled(id string) bool
+func (f *BgFlow) peerVoice(ctx context.Context, executable string) peer.Voice {
+	if f.h.HasOwnerDelivery(ctx) {
+		return peer.NewVoice(true, "", "", "", "")
+	}
+	held := peer.RelayFromOf(ctx)
+	return peer.NewVoice(false, held.From, peer.RelayMachineOf(ctx), held.FromSession, executable)
 }
 
 // SendOutside sends text to a session a Claude outside Persona's panes has open,
@@ -496,7 +525,7 @@ func (f *BgFlow) SendOutsidePriority(ctx context.Context, id, text string, image
 		if err != nil {
 			return NewBgSendOutcome(true, BgOutcomeUncertain, "", "", 0, err)
 		}
-		text = f.h.AttachImages(text, paths)
+		text = AttachImages(text, paths)
 	}
 	// A session waiting on a question it asked takes the message as its answer: at priority now it ends that wait and
 	// runs the message; queued, it waits behind the question. A permission/dialog wait queues as before.
@@ -520,15 +549,15 @@ func (f *BgFlow) SendOutsidePriority(ctx context.Context, id, text string, image
 			if c.status == "busy" || c.status == "waiting" {
 				f.h.MarkSendQueued(ctx) // it runs when the turn ends
 			}
-			if now, ok := f.OutsideClaude(id, grace, forget); ok && f.h.MapStatus(now.status) == proto.StatusBlocked {
+			if now, ok := f.OutsideClaude(id, grace, forget); ok && MapBgStatus(now.status) == proto.StatusBlocked {
 				if w, ok := ctx.Value(ComputerWaitKey{}).(*bool); ok {
 					*w = true
 				}
 			}
-			f.h.OwnerSetUserInput(ctx)
+			f.h.SetOwnerDelivery(ctx, true, "")
 			return NewBgSendOutcome(true, BgOutcomeOK, "", "", 0, nil)
 		} else {
-			f.h.OwnerSetRelayed(ctx, why)
+			f.h.SetOwnerDelivery(ctx, false, why)
 		}
 	}
 	if slash {
@@ -543,16 +572,16 @@ func (f *BgFlow) SendOutsidePriority(ctx context.Context, id, text string, image
 		return BgSendOutcome{}
 	}
 	p = p.WithFromMode(f.PeerAttest(ctx, c, id))
-	p = p.WithVoice(f.h.SendVoice(ctx)) // only the owner's own words read as the user's
+	p = p.WithVoice(f.peerVoice(ctx, f.h.RelayExecutable())) // only the owner's own words read as the user's
 	err := f.h.PeerSendAt(ctx, p, id, text, priority)
 	var pe *peer.SendError
 	if errors.As(err, &pe) {
 		log.Printf("send %s: claude %d's inbox refused: %v", id, c.pid, err)
 		return NewBgSendOutcome(true, BgOutcomeRefusal, pe.Code(), pe.Message(), c.pid, err).withPidPayload()
 	}
-	if f.h.PeerTaken(ctx, func() string { return f.h.TranscriptPath(id) }, offset, text, wait) {
+	if peer.Taken(ctx, func() string { return f.h.TranscriptPath(id) }, offset, text, wait) {
 		log.Printf("send %s: claude %d (%s) took it through its inbox (%s)", id, c.pid, c.entrypoint, priority)
-		if now, ok := f.OutsideClaude(id, grace, forget); ok && priority == peer.Next && f.h.MapStatus(now.status) == proto.StatusBlocked {
+		if now, ok := f.OutsideClaude(id, grace, forget); ok && priority == peer.Next && MapBgStatus(now.status) == proto.StatusBlocked {
 			if w, ok := ctx.Value(ComputerWaitKey{}).(*bool); ok {
 				*w = true
 			}
@@ -598,10 +627,10 @@ func (f *BgFlow) InterruptOutside(ctx context.Context, id string, wait, grace, f
 		offset = st.Size()
 	}
 	// The owner's Stop says the user pressed it; any other says Persona asked.
-	p = p.WithVoice(f.h.StopVoice(ctx))
-	stop := f.h.PeerStopMessage()
+	p = p.WithVoice(f.peerVoice(ctx, ""))
+	stop := prompts.PeerStop()
 	if !p.Voice().Owner() {
-		stop = f.h.PeerRelayStopMessage()
+		stop = prompts.PeerRelayStop()
 	}
 	p = p.WithFromMode(f.PeerAttest(ctx, c, id))
 	err := f.h.PeerSendAt(ctx, p, id, stop, peer.Now)
@@ -609,7 +638,7 @@ func (f *BgFlow) InterruptOutside(ctx context.Context, id string, wait, grace, f
 	if errors.As(err, &pe) {
 		return NewBgSendOutcome(true, BgOutcomeRefusal, pe.Code(), pe.Message(), c.pid, err).withPidPayload()
 	}
-	if f.h.PeerTaken(ctx, func() string { return f.h.TranscriptPath(id) }, offset, stop, wait) {
+	if peer.Taken(ctx, func() string { return f.h.TranscriptPath(id) }, offset, stop, wait) {
 		log.Printf("interrupt %s: claude %d took the stop through its inbox", id, c.pid)
 		return NewBgSendOutcome(true, BgOutcomeOK, "", "", 0, nil)
 	}

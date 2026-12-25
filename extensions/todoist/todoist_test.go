@@ -128,7 +128,7 @@ func TestManifest(t *testing.T) {
 
 func TestCursorPaginationUsesOneRequestPerPage(t *testing.T) {
 	f := newFakeTodoist(t)
-	items, err := f.app().client.tasks(t.Context(), "", "", 6)
+	items, _, err := f.app().client.tasks(t.Context(), "", 6)
 	if err != nil || len(items) != 2 {
 		t.Fatalf("%v %+v", err, items)
 	}
@@ -238,7 +238,7 @@ func TestCreateUsesTypedFieldsAndReceipt(t *testing.T) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.bodies) != 1 || f.bodies[0]["priority"] != float64(1) || f.bodies[0]["due_date"] != "2026-11-15" {
+	if len(f.bodies) != 1 || f.bodies[0]["priority"] != float64(4) || f.bodies[0]["due_date"] != "2026-11-15" {
 		t.Fatal(f.bodies)
 	}
 	if _, ok := f.bodies[0]["due_datetime"]; ok {

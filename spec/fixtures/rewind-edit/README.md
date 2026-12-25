@@ -37,6 +37,24 @@ Each case defines:
     which notice the in-place edit / rewind confirmation shows (`assistant_baseline` states that already-issued tasks,
     messages, and settings are not automatically undone).
 
+### `rewind_points.json`
+
+`{ "version": 1, "cases": [...] }`
+
+Which points of an Assistant conversation can be rewound to, apart from whether a message can be edited. `eligibility.json`
+stays the rule for editing, and for clients that do not read `capabilities.rewind_any_point`; its cases did not change. The
+Web client replays this file. Apple, Android and HarmonyOS adopt it when they read the capability.
+
+- `input`: as in `eligibility.json`, plus `session.can_fork` and `session.capabilities.rewind_any_point`. `item` may be any item: a
+  message whoever sent it, a reply, a tool step or a background task's notice.
+- `expected`:
+  - `can_rewind` (`bool`): the point can be chosen.
+  - `needs_stop` (`bool`): a turn is running, so the client offers "Stop and rewind" and sends `stop: true`.
+  - `block_reason` (`string | null`): `archived`, `read_only`, `guest`, `unsupported`, `retired_segment`, `before_compact`, `switching`;
+    without the capability also `not_yours` (someone else's message) and the transient reasons of `eligibility.json`.
+  - `alternative` (`"branch" | null`): what the row offers when a rewind is not possible.
+  - `restores_text` (`bool`): the owner's words go back into the composer. Never for a message they did not write.
+
 ### `assistant-offline/eligibility.json`
 
 Overlay for #22457 (allow Edit and Rewind to here on idle/offline Assistant conversations while keeping regular Agent

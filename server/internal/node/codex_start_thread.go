@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
@@ -39,7 +40,7 @@ func codexStartPorts() codexstart.Ports {
 // The parsing core lives in codexstart; this wrapper rebuilds the wire params
 // map the live app-server call and the tests consume.
 func codexStartParams(argv []string, cwd string, e modelExecution) (params map[string]any, endpoint string) {
-	argv = withoutCodexDefaultModel(argv)
+	argv = codexstart.WithoutDefaultModel(argv)
 	plan := codexstart.PlanArgs(argv, cwd, codexstart.NewExecution(e.Model, e.Effort, e.ServiceTier), codexStartPorts())
 	if !plan.OK() {
 		return nil, ""
@@ -64,7 +65,7 @@ func codexStartParams(argv []string, cwd string, e modelExecution) (params map[s
 }
 
 func shouldPrepareCodexThread(argv []string, cwd string, runs modelExecution, dedicatedInstructions bool) bool {
-	return codexstart.ShouldPrepare(withoutCodexDefaultModel(argv), cwd,
+	return codexstart.ShouldPrepare(codexstart.WithoutDefaultModel(argv), cwd,
 		codexstart.NewExecution(runs.Model, runs.Effort, runs.ServiceTier), dedicatedInstructions, codexStartPorts())
 }
 
@@ -103,7 +104,7 @@ func (n *Node) readyStartRemote(home, endpoint string) *codexRemote {
 
 func codexDaemonNeedsStart(ctx context.Context, socket string) bool {
 	return codexstart.DaemonNeedsStart(ctx, socket, codexstart.SocketProbePorts{
-		ResolveSocket: codexSocketPath,
+		ResolveSocket: codexdaemon.SocketPath,
 		Lstat:         os.Lstat,
 		Private:       privateSocket,
 		Refused:       codexSocketRefused,

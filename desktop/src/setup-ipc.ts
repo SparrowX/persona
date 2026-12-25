@@ -52,7 +52,8 @@ export function installSetupIPC(window: BrowserWindow, deps: {
   readonly onVerifiedLinkPin?: (pin: HubPin) => void;
 }): () => void {
   const fromSetup = (sender: Electron.WebContents, frame: Electron.WebFrameMain | null): boolean =>
-    !window.isDestroyed() && sender === window.webContents && !sender.isDestroyed() && frame === sender.mainFrame && sender.getURL() === SETUP_URL;
+    !window.isDestroyed() && sender === window.webContents && !sender.isDestroyed() &&
+    !!frame && !frame.detached && frame === sender.mainFrame && sender.getURL() === SETUP_URL;
   // Setup owns separate channels: closing it must not remove the hub window's login-item handlers.
   const names = ["desktop:hub-get", "desktop:hub-set", "desktop:open-external", "desktop:link-status", "desktop:link-command", "desktop:setup-login-get", "desktop:setup-login-set", "desktop:setup-shortcut-set"];
   const releaseOwnership = setupIPCOwner.install();

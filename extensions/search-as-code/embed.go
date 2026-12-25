@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // Embedders for the hub's central vector index (vectors.go).
@@ -55,8 +57,12 @@ func newEmbedder(mode, url, model string) embedder {
 		if url == "" || model == "" {
 			return nil
 		}
-		return &httpEmbedder{url: url, model: model, key: os.Getenv("PERSONA_SEARCH_AS_CODE_EMBED_KEY"),
-			client: &http.Client{Timeout: 60 * time.Second}}
+		return &httpEmbedder{
+			url:    url,
+			model:  model,
+			key:    os.Getenv("PERSONA_SEARCH_AS_CODE_EMBED_KEY"),
+			client: ext.NewSafeHTTPClient(60 * time.Second),
+		}
 	}
 	return nil
 }

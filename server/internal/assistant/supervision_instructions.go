@@ -109,19 +109,21 @@ func (h *supervisionPolicyHost) IsBackgroundSession(ctx context.Context, id stri
 }
 
 // OwnsOpenSupervision reads the to-do book under its read lock, so todos.go is not edited.
+// A non-leader conversation with saved active conversation notes also carries its side role policy so notes take effect.
 func (h *supervisionPolicyHost) OwnsOpenSupervision(ctx context.Context, id string) (bool, error) {
 	s := h.s
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return false, err
 	}
 	s.todos.mu.RLock()
-	defer s.todos.mu.RUnlock()
 	for _, todo := range s.todos.todos {
 		if todo.DoneAt == nil && todo.Supervision != nil && todo.Supervision.Supervisor == id {
+			s.todos.mu.RUnlock()
 			return true, nil
 		}
 	}
-	return false, nil
+	s.todos.mu.RUnlock()
+	return s.hasActiveConversationNotes(ctx, id), nil
 }
 
 func (h *supervisionPolicyHost) GuestOf(ctx context.Context, machine, session string) (bool, error) {

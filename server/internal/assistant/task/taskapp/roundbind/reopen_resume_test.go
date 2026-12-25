@@ -2,6 +2,7 @@ package roundbind
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
+	"pgregory.net/rapid"
 )
 
 func TestEffectiveReopenedWork(t *testing.T) {
@@ -256,27 +258,27 @@ func TestCanReconcileStoppedResumedAndLastSendAfterReview(t *testing.T) {
 	turnEndedAfterSend := sendAfter.Add(10 * time.Second)
 
 	// Send before resumed_at + done report after resumed_at: allowed (production RV9 shape).
-	if !CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendBefore, t0, false) {
+	if !CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendBefore, t0, false, false) {
 		t.Fatal("send before resumed_at must not block reconciliation")
 	}
 	// Delivered send AFTER resumed_at with no subsequent turn end: refused (M1c / RV5d), even if checkCoversResumed.
-	if CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendAfter, t0, true) {
+	if CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendAfter, t0, true, false) {
 		t.Fatal("delivered send after resumed_at must keep refusal until next turn ends")
 	}
 	// Once a turn ends after that send: allowed again.
-	if !CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendAfter, turnEndedAfterSend, false) {
+	if !CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendAfter, turnEndedAfterSend, false, false) {
 		t.Fatal("turn end after delivered send must lift send hold")
 	}
 	// No done report and start was heard without covering check: refused.
-	if CanReconcileStoppedResumed(&resumed, true, "", time.Time{}, time.Time{}, t0, false) {
+	if CanReconcileStoppedResumed(&resumed, true, "", time.Time{}, time.Time{}, t0, false, false) {
 		t.Fatal("heard start without done report or covering check must stay refused")
 	}
 	// Heard start with persisted check.verdict=done covering resumed_at: allowed.
-	if !CanReconcileStoppedResumed(&resumed, true, "done", t0, sendBefore, t0, true) {
+	if !CanReconcileStoppedResumed(&resumed, true, "done", t0, sendBefore, t0, true, false) {
 		t.Fatal("covering done check must allow reconciliation even with heard start and older done report")
 	}
 	// Unheard start with no post-resumed send: allowed.
-	if !CanReconcileStoppedResumed(&resumed, false, "", time.Time{}, sendBefore, t0, false) {
+	if !CanReconcileStoppedResumed(&resumed, false, "", time.Time{}, sendBefore, t0, false, false) {
 		t.Fatal("unheard start without post-resumed send should allow reconciliation")
 	}
 	// CheckCoversResumed verifies verdict=="done" (or verdict=="not_done" once delivery merged) and both checkAt & workSince >= resumedAt.
@@ -633,7 +635,7 @@ func TestDispatchRecoveredTurnAndReconcileStoppedResumed(t *testing.T) {
 	reachedCalled := false
 	sendAfter := resumed.Add(5 * time.Second)
 	ReconcileStoppedResumed(resumed, "done", resumed.Add(2*time.Second), true, true, false, t0, true, false, false, false, false, true, resumed.Add(3*time.Second), &sendAfter, t0, nil,
-		func() (bool, bool) { reachedCalled = true; return false, true },
+		func() (bool, bool, bool) { reachedCalled = true; return false, true, false },
 		func() { t.Fatal("must not finish when send after checkAt/resumed_at is unresolved") },
 		func() { t.Fatal("must not recover when send after checkAt/resumed_at is unresolved") })
 	if reachedCalled {
@@ -642,7 +644,7 @@ func TestDispatchRecoveredTurnAndReconcileStoppedResumed(t *testing.T) {
 	// When checkAt is strictly after followedUpAt (follow-up sent before check), reconciliation proceeds.
 	finishedAfterMergedCheck := false
 	ReconcileStoppedResumed(resumed, "", time.Time{}, false, false, false, time.Time{}, false, false, false, false, false, true, sendAfter.Add(time.Minute), &sendAfter, t0, nil,
-		func() (bool, bool) { return false, true },
+		func() (bool, bool, bool) { return false, true, false },
 		func() { finishedAfterMergedCheck = true },
 		func() { t.Fatal("expected finish when no live agents remain") })
 	if !finishedAfterMergedCheck {
@@ -987,4 +989,70 @@ func TestReviewNoNewWorkStaleProof(t *testing.T) {
 	if !checked || check != nil || !blocked {
 		t.Fatalf("task rechecked=%v, recheck returned=%v, blocked=%v", checked, check != nil, blocked)
 	}
+}
+
+func TestCanReconcileStoppedResumedProperty(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		base := time.Unix(100, 0)
+		var resumed *time.Time
+		if rapid.Bool().Draw(t, "resumed") {
+			resumed = &base
+		}
+		heard := rapid.Bool().Draw(t, "heard")
+		absent := rapid.Bool().Draw(t, "confirmedAbsent")
+		covered := rapid.Bool().Draw(t, "check")
+		kind := rapid.SampledFrom([]string{"", "progress", "done"}).Draw(t, "kind")
+		progress := rapid.IntRange(-1, 1).Draw(t, "progress")
+		send := rapid.IntRange(-1, 1).Draw(t, "send")
+		end := rapid.IntRange(-1, 2).Draw(t, "end")
+		at := func(offset int) time.Time { return base.Add(time.Duration(offset)) }
+		got := CanReconcileStoppedResumed(resumed, heard, kind, at(progress), at(send), at(end), covered, absent)
+		want := resumed != nil && (send <= 0 || end > send) && (!heard || absent || covered || kind == "done" && progress >= 0)
+		if got != want {
+			t.Fatalf("reconcile = %v, want %v", got, want)
+		}
+	})
+}
+
+func TestUnconfirmedStartAtAcceptWrite(t *testing.T) {
+	var markers map[string]string
+	pending := func() bool {
+		_, ok := AccessStringFlag(true, false, &markers, "task", "", false, nil)
+		return ok
+	}
+	stopped, err := CheckStaleAcceptWithFallback(false, pending(), true, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The list-only start persisted an empty turn key between precheck and write.
+	SetStringFlag(&markers, "task", "", true)
+	if AcceptWriteRefusal("task", true, pending(), nil, stopped, nil) == nil {
+		t.Fatal("accepted a list-only start that arrived after precheck")
+	}
+}
+
+func TestAcceptWriteRefusalProperty(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		open := rapid.Bool().Draw(t, "open")
+		pending := rapid.Bool().Draw(t, "pending")
+		var resumed *time.Time
+		if rapid.Bool().Draw(t, "resumed") {
+			at := time.Unix(1, 0)
+			resumed = &at
+		}
+		proof := rapid.SampledFrom([]string{"none", "expired", "current"}).Draw(t, "proof")
+		var stopped func() bool
+		if proof != "none" {
+			stopped = func() bool { return proof == "current" }
+		}
+		var ledgerErr error
+		if rapid.Bool().Draw(t, "unjudged") {
+			ledgerErr = errors.New("unjudged")
+		}
+		err := AcceptWriteRefusal("task", open, pending, resumed, stopped, func() error { return ledgerErr })
+		want := open && (pending || resumed != nil && proof != "current" && ledgerErr != nil)
+		if (err != nil) != want {
+			t.Fatalf("write refusal = %v, want blocked=%v", err, want)
+		}
+	})
 }

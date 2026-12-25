@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -523,5 +525,61 @@ func TestV1PinValidation(t *testing.T) {
 	}
 	if _, err := NewV1(V1Config{BaseURL: "https://panel.example.com", Credentials: v1KeyWeb + ":" + v1HashWeb, PinSHA256: "abcd", HTTP: http.DefaultClient}); err != nil {
 		t.Errorf("a pin with a client of one's own: %v", err)
+	}
+}
+
+type spyRoundTripper struct {
+	base     http.RoundTripper
+	lastErr  error
+	lastCtx  context.Context
+	observed atomic.Int32
+}
+
+func (s *spyRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.observed.Add(1)
+	s.lastCtx = r.Context()
+	resp, err := s.base.RoundTrip(r)
+	s.lastErr = err
+	return resp, err
+}
+
+func TestV1CanceledContextAbortsWithoutWaiting(t *testing.T) {
+	var hits atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	spy := &spyRoundTripper{base: srv.Client().Transport}
+	a, err := NewV1(V1Config{
+		BaseURL:     srv.URL,
+		Credentials: "web=" + v1KeyWeb + ":" + v1HashWeb,
+		HTTP:        &http.Client{Transport: spy},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = a.Instance(ctx, wire.CloudInstanceRef{Account: V1Account, ID: "web"})
+	if err == nil {
+		t.Fatal("expected error for canceled context")
+	}
+	if !errors.Is(spy.lastErr, context.Canceled) {
+		t.Fatalf("transport err = %v, want context.Canceled", spy.lastErr)
+	}
+	if spy.lastCtx == nil || !errors.Is(spy.lastCtx.Err(), context.Canceled) {
+		t.Fatalf("request context err = %v, want context.Canceled", spy.lastCtx)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("blocking server received %d request(s), want 0", hits.Load())
 	}
 }

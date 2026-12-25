@@ -1,29 +1,26 @@
 package hub
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"maps"
 	"net/http"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/hub/extterminal/extsocket"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/pushburst"
-	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -55,7 +52,12 @@ type fleetCache struct {
 	clients      assistantwire.Clients               // what fleet.clients said last
 	clientsSent  map[string]*busConn                 // the connections that received the current clients snapshot
 	// spaces: machine → its Agents list's spaces, as its manager ordered them (sessions_space_order.go).
-	spaces map[string][]assistantwire.FleetSpace
+	spaces         map[string][]assistantwire.FleetSpace
+	retainedSpaces sessioncache.RetainedSpaces
+	// places: the workspaces the listed sessions are in, whose pins, mutes and to-do links go by their names (pins.go);
+	// has a lock of its own. choosing: one change of the pins or the mutes at a time.
+	places   sessioncache.SpaceBook
+	choosing sync.Mutex
 	// clientsSend holds one fleet.clients from working out what is true to telling it (fleetClientsChanged).
 	clientsSend sync.Mutex
 }
@@ -91,7 +93,7 @@ func init() {
 			return
 		}
 		if m := h.localMachine(string(p.MachineID)); m != nil {
-			m.setArchived(c.managerID(), p.Sessions)
+			m.setArchivedList(c.managerID(), p.Sessions, p.Incomplete)
 			h.listCache.RecentStarts().ReconcileListed(m.cfg.ID, p.Sessions)
 		}
 	})
@@ -260,6 +262,7 @@ func (h *Hub) takeFleetSessionsFrom(m *Machine, p assistantwire.FleetSessions, r
 	if list == nil {
 		list = []proto.Session{}
 	}
+	renamed := h.reported.places.Take(m.cfg.ID, list, time.Now())
 	var newlyDeleted []string
 	var wasDeleted map[string]bool
 	for _, row := range list {
@@ -278,24 +281,18 @@ func (h *Hub) takeFleetSessionsFrom(m *Machine, p assistantwire.FleetSessions, r
 			newlyDeleted = append(newlyDeleted, row.SessionID)
 		}
 	}
-	m.setSessionListRaws(list, raws)
+	kept := m.setSessionListState(list, raws, p.Incomplete)
 	h.listCache.RecentStarts().ReconcileListed(m.cfg.ID, list)
-	f := &h.reported
-	f.mu.Lock()
-	if f.muted == nil {
-		f.muted = map[string][]string{}
-	}
-	f.muted[m.cfg.ID] = p.Muted
-	f.mu.Unlock()
-	reordered := h.keepSpaces(m.cfg.ID, p.Spaces) // sessions_space_order.go
+	reordered := h.keepFleetMetadata(m.cfg.ID, list, kept, p.Muted, p.Spaces, p.Incomplete)
 	for _, id := range newlyDeleted {
 		h.conversationDeletedPush(m, id)
 	}
 	before := h.listRevision()
-	h.broadcastSessions(m, m.keptSessions())
+	h.broadcastSessions(m, kept)
 	if reordered && h.listRevision() == before {
 		h.spaceOrderHint() // the order moved with no row (a pin): a hint of the revision alone would read nothing
 	}
+	h.reported.places.CarryOver(renamed, h.spaceRenamedThere, mutesRetryEvery, mutesRetries) // pins.go
 }
 
 // takeFleetInteractions is takeFleetInteractionsFrom the assistant the hub starts.
@@ -893,6 +890,7 @@ func (h *Hub) pinsChanged() {
 	if !ok {
 		return
 	}
+	h.reconcilePinnedSpaces(p.Pins.Sessions)
 	for _, peer := range h.busRoster() {
 		if peer.Role == bus.RoleManager {
 			_ = h.notifyBus(peer.ID, assistantwire.EventPins, h.pinsFor(peer.ID, p))
@@ -1052,130 +1050,85 @@ func (h *Hub) deletedSessionsSettle(c *busConn) {
 
 // fleetRoutesRelayed relays the apps' requests on the manager's routes on the interactions and the sessions' states
 // (it answers them as the hub did); while it is not connected they are answered 503 assistant_offline. A device
-// that may only answer is held to a card's own choices first, here.
+// that may only answer is held to a card's own choices first, here. Registration, decoding and option mapping live
+// in hub/httpauth behind InteractionRoutesDeps; the root keeps the gates, the owner-submission proof and forwarding.
 func (h *Hub) fleetRoutesRelayed(api *http.ServeMux) {
-	api.HandleFunc("POST /api/v1/interactions/{id}/resolve", h.withoutTerminalControls(h.withNormalizedDisplayMirror(h.withClientOp("resolve", func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-		if err != nil {
-			writeBodyErr(w, err, err)
-			return
-		}
-		var res proto.Resolution
-		if err := json.Unmarshal(body, &res); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		r, ok := h.handoffGate(w, r, r.PathValue("id"), res) // who may approve a hand-off card (secret_handoff.go)
-		if !ok {
-			return
-		}
-		if h.artifactInteractionGate(w, r, r.PathValue("id"), res) {
-			return
-		}
-		if answerOnly(r) && (!answerMayResolve(res) || h.picksFreeText(r.PathValue("id"), res)) {
-			writeErr(w, http.StatusForbidden, errors.New("this device can only answer with a card's own choices"))
-			return
-		}
-		pr := principalOf(r.Context())
-		if pr.Role == roleScoped {
-			ix, pending := h.pendingInteraction(r.PathValue("id"))
-			if !pending || !h.scopedQuestion(ix) || res.Approve != nil || res.Allow != nil || res.Mode != "" || res.Always || res.AlwaysAllow != nil || len(res.Keys) > 0 || len(res.PreKeys) > 0 {
-				scopedPermissionDenied(w, "")
-				return
+	httpauth.RegisterInteractionRoutes(api, httpauth.InteractionRoutesDeps{
+		WithoutTerminalControls:     h.withoutTerminalControls,
+		WithNormalizedDisplayMirror: h.withNormalizedDisplayMirror,
+		WithClientOp:                h.withClientOp,
+		WithReplyReceipt:            h.withReplyReceipt,
+		PostSeen:                    h.extensionControllable(h.withMachine(h.postSeen)),
+		Principal: func(r *http.Request) httpauth.Principal {
+			p := principalOf(r.Context())
+			return httpauth.Principal{ID: p.ID, Role: p.Role}
+		},
+		HandoffGate:                     h.handoffGate,
+		ArtifactInteractionGate:         h.artifactInteractionGate,
+		AnswerOnly:                      answerOnly,
+		AnswerMayResolve:                answerMayResolve,
+		PicksFreeText:                   h.picksFreeText,
+		PendingInteraction:              h.pendingInteraction,
+		ScopedQuestion:                  h.scopedQuestion,
+		ScopedPermissionDenied:          scopedPermissionDenied,
+		PendingCardHiddenFromExtensions: h.pendingCardHiddenFromExtensions,
+		ActionCardHiddenFromExtensions:  h.actionCardHiddenFromExtensions,
+		ExtensionResolveRefused: func(r *http.Request, id string, res proto.Resolution) (why, mode, mid, sid string) {
+			return h.extensionResolveRefused(principalOf(r.Context()), id, res)
+		},
+		RefuseExtensionMode: func(w http.ResponseWriter, r *http.Request, mid, sid, mode, why string) {
+			h.refuseExtensionMode(w, r, principalOf(r.Context()), mid, sid, mode, why)
+		},
+		CaptureOwnerAnswer: func(r *http.Request) *http.Request {
+			return h.sharing().CaptureOwnerAnswer(r)
+		},
+		CaptureClarificationProof: func(r *http.Request, text string, question assistantwire.ClarificationProof, manager string, body []byte) (*http.Request, []byte) {
+			admitted := h.sharing().CaptureHumanSubmission(r, text)
+			if _, verified := admitted.Context().Value(trustedSubmissionKey{}).(devicewire.Submission); !verified {
+				return r, body
 			}
-		}
-		if pr.Role == roleExtension {
-			// A pending card the token is never shown (health space, private) is answered as if it did not exist, the
-			// same 404 its read routes give, before any answer is forwarded (#12216).
-			if _, hidden := h.pendingCardHiddenFromExtensions(r.PathValue("id")); hidden {
-				writeErr(w, http.StatusNotFound, errDeleteUnknown)
-				return
-			}
-			if why, mode, mid, sid := h.extensionResolveRefused(pr, r.PathValue("id"), res); why != "" { // extension_modes.go
-				h.refuseExtensionMode(w, r, pr, mid, sid, mode, why)
-				return
-			}
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		h.forwardOwned(w, h.sharing().CaptureOwnerAnswer(r), h.byInteraction)
-	}))))
-	// A clarification is an owner's free-text message to the originating
-	// conversation, not a card answer. Restricted answer-only devices and
-	// extension principals cannot speak as the owner here. The operation receipt
-	// and the manager's client_msg_id together make an unchanged retry one message.
-	api.HandleFunc("POST /api/v1/interactions/{id}/clarify", h.withoutTerminalControls(h.withNormalizedDisplayMirror(h.withClientOp("clarify", func(w http.ResponseWriter, r *http.Request) {
-		if answerOnly(r) || principalOf(r.Context()).Role == roleExtension {
-			writeErr(w, http.StatusForbidden, errors.New("only the owner can ask an approval question"))
-			return
-		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<16))
-		if err != nil {
-			writeBodyErr(w, err, err)
-			return
-		}
-		var in struct {
-			Text        string `json:"text"`
-			ClientMsgID string `json:"client_msg_id"`
-		}
-		if json.Unmarshal(body, &in) == nil {
-			clientID := strings.TrimSpace(in.ClientMsgID)
-			ix, pending := h.pendingInteraction(r.PathValue("id"))
-			question := assistantwire.ClarificationProof{InteractionID: r.PathValue("id"), MachineID: ix.MachineID,
-				SessionID: ix.SessionID, Text: in.Text, ClientMsgID: clientID}
-			if pending && ix.CanClarify && utf8.RuneCountInString(strings.TrimSpace(in.Text)) <= 1000 {
-				admitted := h.sharing().CaptureHumanSubmission(r, in.Text)
-				if _, verified := admitted.Context().Value(trustedSubmissionKey{}).(devicewire.Submission); verified {
-					if clientID == "" {
-						clientID = "approval-question-" + ix.ID + "-" + randomHex(6)
-						question.ClientMsgID = clientID
-						var fields map[string]json.RawMessage
-						if json.Unmarshal(body, &fields) == nil {
-							fields["client_msg_id"], _ = json.Marshal(clientID)
-							body, _ = json.Marshal(fields)
-						}
-					}
-					if validHubClarification(question) {
-						manager := cmp.Or(ix.Manager, assistantwire.AssistantID)
-						token := h.clarificationProofs.issue(manager, question)
-						r = withClarificationRequestProof(admitted, token)
-					}
+			if question.ClientMsgID == "" {
+				question.ClientMsgID = "approval-question-" + question.InteractionID + "-" + randomHex(6)
+				var fields map[string]json.RawMessage
+				if json.Unmarshal(body, &fields) == nil {
+					fields["client_msg_id"], _ = json.Marshal(question.ClientMsgID)
+					body, _ = json.Marshal(fields)
 				}
 			}
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		h.forwardOwned(w, r, h.byInteraction)
-	}))))
-	// Body client_id uses the same durable operation receipts as resolve.
-	api.HandleFunc("POST /api/v1/interactions/{id}/choose", h.withReplyReceipt("choose", h.serveChoose))
-	// "Change answer": a question the assistant answered gets the user's answer (assistant/fleet_delegate.go); a device that may
-	// only answer cards does not send agents messages.
-	api.HandleFunc("POST /api/v1/interactions/{id}/reanswer", h.withoutTerminalControls(func(w http.ResponseWriter, r *http.Request) {
-		if answerOnly(r) {
-			writeErr(w, http.StatusForbidden, errors.New("this device can only answer with a card's own choices"))
-			return
-		}
-		h.forwardOwned(w, r, h.byRequest) // answered already: no longer pending, the request names its manager
-	}))
-	// Card view receipt: starts the short countdown on an unseen owner-only timed card (e.g. secret_run / secret_handoff).
-	// Restricted devices and extension tokens cannot claim the owner saw the card.
-	api.HandleFunc("POST /api/v1/interactions/{id}/seen", h.withoutTerminalControls(func(w http.ResponseWriter, r *http.Request) {
-		if answerOnly(r) || principalOf(r.Context()).Role != roleFull {
-			writeErr(w, http.StatusForbidden, errors.New("only a full user device can mark a card seen"))
-			return
-		}
-		h.forwardOwned(w, r, h.byInteraction)
-	}))
-	api.HandleFunc("GET /api/v1/interactions/history", func(w http.ResponseWriter, r *http.Request) {
-		if h.requestHasElicitation(r) {
-			r.Header.Set(assistantwire.ElicitationHeader, "1")
-		} else {
-			r.Header.Del(assistantwire.ElicitationHeader)
-		}
-		h.forwardOwned(w, r, h.byRequest)
+			if validHubClarification(question) {
+				token := h.clarificationProofs.issue(manager, question)
+				return withClarificationRequestProof(admitted, token), body
+			}
+			return r, body
+		},
+		ForwardByInteraction: func(w http.ResponseWriter, r *http.Request) {
+			h.forwardOwned(w, r, h.byInteraction)
+		},
+		ForwardByRequest: func(w http.ResponseWriter, r *http.Request) {
+			h.forwardOwned(w, r, h.byRequest)
+		},
+		Owner: func(w http.ResponseWriter, r *http.Request, by func(*http.Request) (string, error)) (string, bool) {
+			return h.owner(w, r, ownerOf(by))
+		},
+		ExtensionsOwn: h.extensionsOwn,
+		ForwardSendRecorded: func(fwd *http.Request, manager string) (int, http.Header, []byte) {
+			got := &clientOpWriter{header: make(http.Header)}
+			h.forwardSend(routeLanguageWriter{ResponseWriter: got, language: h.requestLang(fwd)}, fwd, manager)
+			got.WriteHeader(http.StatusOK)
+			return got.status, got.header, got.body.Bytes()
+		},
+		RequestHasElicitation: h.requestHasElicitation,
+		RequestLang:           h.requestLang,
+		AskQuestion:           askQuestion,
+		AskRev:                askRev,
 	})
-	// Manual mark as read (#7356): the hub drops an automatic seen before it reaches the session's owner (read_settings.go)
-	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/seen", h.extensionControllable(h.withMachine(h.postSeen)))
 }
+
+// White-box test seams for choose_test.go; the values are owned by httpauth.
+const (
+	codeNotPending = httpauth.ChooseNotPendingCode
+	codeAskChanged = httpauth.ChooseAskChangedCode
+)
 
 // ---- what the manager asks of the hub for the nodes ----
 
@@ -1212,6 +1165,12 @@ func (h *Hub) fleetAppCall(ctx context.Context, from string, p assistantwire.App
 			out = proto.TextResult("unknown tool "+a.Name, true)
 		} else {
 			out = h.callPhoneWithWaitAutonomous(ctx, a.Name, a.Args, h.mcpWaitReporter(from, a.MachineID, callID), a.Autonomous)
+		}
+	case assistantwire.AppPhone + " " + assistantwire.PhoneCallV2:
+		if a.Name == runtimeCLITool || !strings.HasPrefix(a.Name, "phone_") {
+			out = assistantwire.PhoneCallResponse{Result: proto.TextResult("unknown tool "+a.Name, true)}
+		} else {
+			out = h.callPhoneWithWaitAutonomousV2(ctx, a.Name, a.Args, h.mcpWaitReporter(from, a.MachineID, callID), a.Autonomous)
 		}
 	default:
 		return nil, false, nil
@@ -1360,111 +1319,4 @@ func (h *Hub) deliverPushFrom(from string, n assistantwire.Notification) (out *p
 		return nil, fmt.Errorf("unknown notification kind %q", n.Kind)
 	}
 	return out, nil
-}
-
-const (
-	codeNotPending = "not_pending"
-	codeAskChanged = "ask_changed"
-)
-
-// serveChoose maps a notification's option indexes to full labels and forwards the
-// same Resolution.Answers as the app to the card's manager.
-func (h *Hub) serveChoose(w http.ResponseWriter, r *http.Request) {
-	refuse := func(status int, code string) {
-		writeErrCode(w, status, code, errors.New(i18n.T(h.requestLang(r), "hub-choose."+code)))
-	}
-	var in struct {
-		Option   *int   `json:"option"`
-		Options  []*int `json:"options"`
-		Rev      string `json:"rev"`
-		ClientID string `json:"client_id"`
-	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
-	if bodyTooLarge(err) {
-		refuse(http.StatusRequestEntityTooLarge, proto.CodeTooLarge)
-		return
-	}
-	if err != nil || json.Unmarshal(raw, &in) != nil {
-		refuse(http.StatusBadRequest, "bad_request")
-		return
-	}
-	id := r.PathValue("id")
-	ix, pending := h.pendingInteraction(id)
-	if !pending {
-		// The hub retains pending cards only: unknown, answered and withdrawn IDs
-		// all mean that a notification can no longer answer this card.
-		refuse(http.StatusConflict, codeNotPending)
-		return
-	}
-	if principalOf(r.Context()).Role == roleScoped && !h.scopedQuestion(ix) {
-		scopedPermissionDenied(w, "")
-		return
-	}
-	// A pending card the token may not act on (health space, private) is answered as if it did not exist, the same 404
-	// its read routes give, before the option is forwarded (#12216).
-	if principalOf(r.Context()).Role == roleExtension && h.actionCardHiddenFromExtensions(ix) {
-		writeErr(w, http.StatusNotFound, errDeleteUnknown)
-		return
-	}
-	q, ok := askQuestion(ix)
-	if !ok || ix.ToolName == proto.SecretHandoffTool { // a hand-off card is approved on the card only (secret_handoff.go)
-		refuse(http.StatusBadRequest, "not_choosable")
-		return
-	}
-	picks := in.Options
-	if in.Option != nil {
-		picks = []*int{in.Option}
-	}
-	if in.Rev == "" || len(picks) == 0 || in.Option != nil && in.Options != nil {
-		refuse(http.StatusBadRequest, "bad_request")
-		return
-	}
-	if in.Rev != askRev(q) {
-		refuse(http.StatusConflict, codeAskChanged)
-		return
-	}
-	if !q.MultiSelect && len(picks) > 1 {
-		refuse(http.StatusBadRequest, "single_select")
-		return
-	}
-	chosen := make([]bool, len(q.Options))
-	for _, pick := range picks {
-		if pick == nil || *pick < 0 || *pick >= len(q.Options) || chosen[*pick] {
-			refuse(http.StatusBadRequest, "invalid_choice")
-			return
-		}
-		chosen[*pick] = true
-	}
-	var labels []string
-	for i, option := range q.Options {
-		if chosen[i] {
-			labels = append(labels, option.Label)
-		}
-	}
-	// Bind to the validated snapshot even if a resolved event removes it now.
-	manager, ok := h.owner(w, r, func(r *http.Request) (string, error) {
-		return h.extensionsOwn(r, ix.Manager)
-	})
-	if !ok {
-		return
-	}
-	body, _ := json.Marshal(proto.Resolution{Answers: map[string]string{q.Question: strings.Join(labels, ", ")}})
-	fwd := r.Clone(r.Context())
-	fwd.URL.Path, fwd.URL.RawPath = "/api/v1/interactions/"+id+"/resolve", ""
-	fwd.Body, fwd.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-	got := &clientOpWriter{header: make(http.Header)}
-	// A dropped connection after sending is uncertain, not safe to retry.
-	h.forwardSend(routeLanguageWriter{ResponseWriter: got, language: h.requestLang(r)}, fwd, manager)
-	got.WriteHeader(http.StatusOK)
-	var result struct {
-		Already bool `json:"already"`
-	}
-	_ = json.Unmarshal(got.body.Bytes(), &result)
-	if got.status == http.StatusGone || got.status == http.StatusOK && result.Already {
-		refuse(http.StatusConflict, codeNotPending)
-		return
-	}
-	maps.Copy(w.Header(), got.header)
-	w.WriteHeader(got.status)
-	_, _ = w.Write(got.body.Bytes())
 }

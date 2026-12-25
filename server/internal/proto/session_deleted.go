@@ -5,7 +5,18 @@ import "time"
 // IsUnanswerableClaudeBg reports a blocked Claude background session with no pending interaction,
 // no way to answer, and no active background work, subagents, or workflows.
 func (s Session) IsUnanswerableClaudeBg() bool {
-	if s.SourceKind != SourceClaudeBg || s.Status != StatusBlocked || s.PendingInteractions != 0 ||
+	return s.SourceKind == SourceClaudeBg && s.isUnanswerableOutsideClaude()
+}
+
+// IsUnanswerableExternalClaude reports a blocked external Claude session (background daemon or
+// standalone terminal outside Persona's managed panes) with no pending interaction, no way to
+// answer in Persona, and no active background work, subagents, or workflows.
+func (s Session) IsUnanswerableExternalClaude() bool {
+	return (s.SourceKind == SourceClaudeBg || s.SourceKind == SourceClaudeTerminal) && s.isUnanswerableOutsideClaude()
+}
+
+func (s Session) isUnanswerableOutsideClaude() bool {
+	if s.Status != StatusBlocked || s.PendingInteractions != 0 ||
 		(s.Capabilities != nil && (s.Capabilities.Terminal || s.Capabilities.Approve)) {
 		return false
 	}
@@ -27,12 +38,12 @@ func (s Session) IsUnanswerableClaudeBg() bool {
 
 // stillDeleted reports whether s stays out of session lists given when it was deleted on the hub: it has not run or
 // been used since. Finished, seen (idle), unknown and interrupted sessions count like offline: the user asked for it
-// to go, and only new work brings it back (#6433 follow-up). An unanswerable Claude background session stays hidden too.
+// to go, and only new work brings it back (#6433 follow-up). An unanswerable blocked external Claude session stays hidden too.
 // What counts is a turn running (working, answerable blocked), starting, an assistant conversation, a pending
 // interaction, or a newer updated_at, the session's last real exchange.
 func stillDeleted(s Session, at time.Time) bool {
 	finished := s.Status == StatusOffline || s.Status == StatusDone || s.Status == StatusIdle ||
-		s.Status == StatusUnknown || s.Status == StatusInterrupted || s.IsUnanswerableClaudeBg()
+		s.Status == StatusUnknown || s.Status == StatusInterrupted || s.IsUnanswerableExternalClaude()
 	return finished && !s.Starting && !s.Assistant && s.PendingInteractions == 0 && !s.UpdatedAt.After(at)
 }
 

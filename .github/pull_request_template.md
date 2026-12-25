@@ -7,14 +7,14 @@
 ## Why this must change the core
 
 <!-- Only when the PR changes a path in schema/core-paths.txt (tests-only changes excepted): add the label `core-change` and answer all three questions below with falsifiable evidence, not "n/a". Triage in this order, first fit wins:
-  1. Standalone extension under top-level extensions/<id>/ — the default for every new vertical feature;
+  1. Standalone extension under top-level extensions/<id>/ — first check existing extensions/ to extend a matching extension, otherwise create a new extensions/<id>/ (the default for every new vertical feature);
   2. Thinnest generic or explicitly experimental Core seam, with the business still shipped in extensions/<id>/;
   3. Bundled server/extensions/<id> — only for a hard offline-first / startup-before-install / existing-install migration constraint, with Core approval and a builtin_standard entry;
   4. Persona Core change — this section, the last resort.
 Answer:
-  Q1. Why can this not be a standalone extension under top-level extensions/<id>/ using the existing extension points and scopes? Name the missing capability or hard requirement.
-  Q2. Why can it not be split into a minimal generic Core seam (an experimental single-domain seam is allowed) plus the business logic in an extension?
-  Q3. Confirm the change does not hardcode one channel, one vendor or one vertical workflow into Core; name the domain-neutral capability it adds.
+  Q1. Why can this neither extend an existing extensions/<id>/ nor ship as a new standalone extensions/<id>/ using the existing extension points and scopes? Name the missing capability or hard requirement.
+  Q2. Why can it not be split into a minimal generic Core seam (an experimental single-domain seam is allowed) plus the business logic in an existing or new extensions/<id>/?
+  Q3. Confirm the change does not hardcode one channel, one vendor or one vertical workflow into Core; name the domain-neutral capability it adds (domain-noun strip test).
 Otherwise (panel, module, docs or tests only) delete this section. -->
 
 

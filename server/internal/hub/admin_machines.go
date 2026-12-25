@@ -74,42 +74,8 @@ func (h *Hub) memberRefuses(w http.ResponseWriter) bool {
 	return h.adminCore().MemberRefuses(w)
 }
 
-type adminManagerView struct {
-	ID       string     `json:"id"`
-	Name     string     `json:"name"`
-	Online   bool       `json:"online"`
-	Default  bool       `json:"default,omitempty"`
-	Builtin  bool       `json:"builtin,omitempty"`
-	Host     string     `json:"host,omitempty"`
-	Version  string     `json:"version,omitempty"`
-	LastSeen *time.Time `json:"last_seen,omitempty"`
-}
-
-type adminManagersView struct {
-	Managers []adminManagerView `json:"managers"`
-	Default  string             `json:"default"`
-}
-
-func (h *Hub) getAdminManagers(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	def := h.defaultOwner(ctx)
-	list, err := h.adminManagerList(ctx, def)
-	if writeClientClosedRequest(w, r) {
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, err)
-		return
-	}
-	managers := make([]adminManagerView, len(list))
-	for i, m := range list {
-		managers[i] = adminManagerView{
-			ID: m.ID, Name: m.Name, Online: m.Online, Default: m.ID == def, Builtin: m.Builtin,
-			Host: m.Host, Version: m.Version, LastSeen: m.LastSeen,
-		}
-	}
-	writeJSON(w, adminManagersView{Managers: managers, Default: def})
-}
+// The GET /api/v1/admin/managers response record and handler live in hub/httpauth/admin_hub_routes.go; the roster
+// core below is what the hub still owns.
 
 func (h *Hub) adminManagerList(ctx context.Context, def string) ([]managerInfo, error) {
 	if h.managerStore() != nil {

@@ -120,6 +120,7 @@ func SummarizeTurn(steps []AgyStep) AgyTurnEvidence {
 			explicit := step.source == "" || step.source == "USER_EXPLICIT"
 			if explicit && step.steered && !agytext.IsCompactCommand(text) {
 				inCompactTurn, final = false, nil
+				silentFinish.noteSteeredInput()
 				if step.promptNotice != nil && step.promptNotice.Err() != nil && strings.TrimSpace(step.promptNotice.Err().TurnError()) != "" {
 					promptErrStep = step
 				}
@@ -233,7 +234,7 @@ func SummarizeTurn(steps []AgyStep) AgyTurnEvidence {
 		}
 	}
 	if turnErrStep != nil {
-		out.NoteTurnError(turnErrStep, turnErrAfterWork)
+		out.noteTurnError(turnErrStep, turnErrAfterWork)
 	}
 	if input != nil && input.index != nil {
 		out.inputAt, _ = time.Parse(time.RFC3339Nano, input.createdAt)
@@ -248,8 +249,8 @@ func SummarizeTurn(steps []AgyStep) AgyTurnEvidence {
 	return out
 }
 
-// NoteTurnError records the error step that ended the turn.
-func (out *AgyTurnEvidence) NoteTurnError(step *AgyStep, afterWork bool) {
+// noteTurnError records the error step that ended the turn.
+func (out *AgyTurnEvidence) noteTurnError(step *AgyStep, afterWork bool) {
 	text := strings.TrimSpace(step.error)
 	if text == "" {
 		text = strings.TrimSpace(step.content)
@@ -291,6 +292,66 @@ func (out AgyTurnEvidence) WithScreenError(step AgyStep) AgyTurnEvidence {
 		return out
 	}
 	out.lastSeq = step.seq
-	out.NoteTurnError(&step, false)
+	out.noteTurnError(&step, false)
 	return out
+}
+
+// TurnReport is the hook-reported invocation state needed to verify a native turn.
+type TurnReport = turnReport
+
+type turnReport struct {
+	Conversation    string
+	Event           string
+	PromptDigest    string
+	InvocationSteps int
+	Settled         bool
+	At              time.Time
+}
+
+// ApplyActivity puts the newest landed tool call on s as its activity, or clears it when live replies are disabled.
+func ApplyActivity(s *proto.Session, turn AgyTurnEvidence, disabled bool) {
+	if disabled {
+		s.Activity, s.ActivityAt = "", nil
+		s.SetActivityParts("", "")
+		return
+	}
+	s.Activity, s.ActivityAt = turn.Activity(), nil
+	if s.Activity == "" {
+		s.SetActivityParts("", "")
+		return
+	}
+	if !turn.ActivityAt().IsZero() {
+		at := turn.ActivityAt().UTC()
+		s.ActivityAt = &at
+	}
+	s.SetActivityParts(transcript.ActivityParts(turn.Activity(), turn.ActivityWords()))
+}
+
+// ApplyTurnEvidence annotates s with turn evidence and verifies NativeTurnVerified against report.
+func ApplyTurnEvidence(s *proto.Session, conversation string, turn AgyTurnEvidence, liveDisabled bool, report TurnReport) {
+	s.LastText = turn.LastText()
+	ApplyActivity(s, turn, liveDisabled)
+	if s.Status != proto.StatusWorking && (turn.TurnError() != "" || turn.TurnErrorKind() != "") {
+		s.TurnError = firstNonEmpty(s.TurnError, turn.TurnError())
+		s.TurnErrorKind = firstNonEmpty(s.TurnErrorKind, turn.TurnErrorKind())
+		s.TurnErrorCode = firstNonEmpty(s.TurnErrorCode, turn.TurnErrorCode())
+		if s.TurnErrorResetsAt == nil && turn.TurnErrorResetsAt() != nil {
+			t := *turn.TurnErrorResetsAt()
+			s.TurnErrorResetsAt = &t
+		}
+		s.TurnErrorAfterWork = s.TurnErrorAfterWork || turn.TurnErrorAfterWork()
+		s.TurnErrorResumes = s.TurnErrorResumes || turn.TurnErrorResumes()
+	}
+	if report.Conversation != conversation || turn.InputDigest() == "" || report.PromptDigest != turn.InputDigest() ||
+		turn.InputSeq() == 0 || turn.InputAt().IsZero() || turn.InputAt().After(report.At) ||
+		report.InvocationSteps < turn.InputSeq() || report.InvocationSteps > turn.LastSeq() {
+		return
+	}
+	switch s.Status {
+	case proto.StatusWorking:
+		s.NativeTurnVerified = report.Event == "PreInvocation" && turn.FinalSeq() <= report.InvocationSteps && turn.CancelledSeq() <= report.InvocationSteps
+	case proto.StatusDone:
+		s.NativeTurnVerified = report.Event == "Stop" && report.Settled && turn.FinalSeq() > report.InvocationSteps &&
+			!turn.ReplyAt().IsZero() && !turn.ReplyAt().After(report.At)
+	}
 }

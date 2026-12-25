@@ -22,7 +22,7 @@ import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import persona.core.domain.sort.resumeCommand
-import persona.core.domain.sort.canSend
+import persona.core.domain.sort.canComposeSession
 
 @Composable
 internal fun ChatStatusSheet(
@@ -124,7 +124,8 @@ internal fun ChatStatusSheet(
                     Column(Modifier.fillMaxWidth().padding(Tokens.Space.m), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                         Text(composerMessagePreview(message.text), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink)
                         OutboxStatus(message, message.clientMessageId in busyIds,
-                            onAction = onAction?.let { action -> { choice -> action(message, choice) } }, canSend = session?.canSend != false)
+                            onAction = onAction?.let { action -> { choice -> action(message, choice) } },
+                            canSend = canComposeSession(session, machine, readOnly = readOnly))
                         if (message.state.resultUnknown) {
                             Text(stringResource(when (message.state) {
                                 DeliveryState.Verifying -> R.string.chat_status_verifying

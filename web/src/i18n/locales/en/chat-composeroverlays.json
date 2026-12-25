@@ -32,9 +32,17 @@
   "too_many_files": "Up to {max} files in one message",
   "drop_here": "Drop images or files here",
   "file_waiting": "Waiting",
+  "file_compressing": "Compressing {percent}%",
   "file_failed": "Failed · click to retry",
   "file_cancel": "Cancel upload of {name}",
+  "file_cancel_compress": "Cancel compression of {name}",
   "file_retry": "Retry {name}",
   "file_reselect": "File data released · choose it again",
+  "video_compress_unsupported_browser": "This browser can't compress videos over 200 MB.",
+  "video_compress_unsupported_format": "Couldn't read {name} to compress it. Try a standard MP4 or WebM video.",
+  "video_compress_audio_unsupported": "Couldn't preserve audio while compressing {name}, so it wasn't uploaded.",
+  "video_compress_too_long": "{name} is too long to compress under 200 MB. Trim it first.",
+  "video_compress_too_large": "Couldn't compress {name} under 200 MB.",
+  "video_compress_failed": "Couldn't compress {name}.",
   "long_image_partial": "This image is too long for one message: only the first {count} of {total} parts will be sent."
 }

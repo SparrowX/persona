@@ -50,7 +50,16 @@ class PhoneToolsRuntime(
 ) : AutoCloseable {
     private val job = SupervisorJob(parentScope.coroutineContext[Job])
     private val scope = CoroutineScope(parentScope.coroutineContext + job + Dispatchers.Main.immediate)
-    val settings = PhoneToolSettings(context.applicationContext, hubScope, scope)
+
+    /** Unique identity of this runtime instance for recovery ownership; a reopened group gets a new one. */
+    private val recoveryRuntimeToken = Any()
+
+    val settings = PhoneToolSettings(
+        context.applicationContext,
+        hubScope,
+        scope,
+        recoveryRuntimeToken = recoveryRuntimeToken,
+    )
     val permissions = PhonePermissions(context.applicationContext)
     val confirmations = PhoneConfirmations(context.applicationContext)
     /** Remote screen control (Settings › Connectors › This phone › Remote control); off by default. */

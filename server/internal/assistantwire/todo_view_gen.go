@@ -333,6 +333,34 @@ const (
 // OwnerAskLockscreens are the values of OwnerAskLockscreen, in order.
 var OwnerAskLockscreens = []string{"answer", "open_only"}
 
+// OfferUnverifiedCause: why a decision card's offer whose reason is unverified could not be verified, so the card can
+// say what to do: agent_unknown, computer_offline and target_unresolved as on a plan's row (PlanUnverifiedCause);
+// agent_settings, the agent's own settings decide its permission, so there is no mode Persona could grant;
+// card_outdated, the task's conversation or folder is no longer the one the card was raised for. Closed: a client
+// decodes a value a newer hub sends as unknown and shows its generic sentence.
+// A value this side does not know keeps its raw string and is not Valid.
+type OfferUnverifiedCause string
+
+const (
+	OfferUnverifiedCauseAgentUnknown     OfferUnverifiedCause = "agent_unknown"
+	OfferUnverifiedCauseAgentSettings    OfferUnverifiedCause = "agent_settings"
+	OfferUnverifiedCauseComputerOffline  OfferUnverifiedCause = "computer_offline"
+	OfferUnverifiedCauseTargetUnresolved OfferUnverifiedCause = "target_unresolved"
+	OfferUnverifiedCauseCardOutdated     OfferUnverifiedCause = "card_outdated"
+)
+
+// OfferUnverifiedCauses are the values of OfferUnverifiedCause, in order.
+var OfferUnverifiedCauses = []OfferUnverifiedCause{OfferUnverifiedCauseAgentUnknown, OfferUnverifiedCauseAgentSettings, OfferUnverifiedCauseComputerOffline, OfferUnverifiedCauseTargetUnresolved, OfferUnverifiedCauseCardOutdated}
+
+// Valid reports whether v is one of OfferUnverifiedCauses.
+func (v OfferUnverifiedCause) Valid() bool {
+	switch v {
+	case OfferUnverifiedCauseAgentUnknown, OfferUnverifiedCauseAgentSettings, OfferUnverifiedCauseComputerOffline, OfferUnverifiedCauseTargetUnresolved, OfferUnverifiedCauseCardOutdated:
+		return true
+	}
+	return false
+}
+
 // TodoExecutionPermission: the manager's permission offer for a writable continuation of this specific read-only
 // assignment. An empty allowed_modes blocks execution. Only the owner's explicit selection can authorize a new mode.
 type TodoExecutionPermission struct {
@@ -346,8 +374,10 @@ type TodoExecutionPermission struct {
 	Source       string   `json:"source"`
 	AllowedModes []string `json:"allowed_modes"`
 	Reason       string   `json:"reason,omitempty"`
-	Workspace    string   `json:"workspace,omitempty"`
-	RoleLabel    string   `json:"role_label,omitempty"`
+	// Why an offer whose reason is unverified could not be verified; omitted for any other reason.
+	UnverifiedCause OfferUnverifiedCause `json:"unverified_cause,omitempty"`
+	Workspace       string               `json:"workspace,omitempty"`
+	RoleLabel       string               `json:"role_label,omitempty"`
 }
 
 // OwnerAskOption: one option of a decision, as its card lists it.

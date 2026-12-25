@@ -107,7 +107,7 @@ func workOf(l i18n.Lang, sess proto.Session, reported *proto.WorkState, asking m
 	if sess.Status == proto.StatusUnknown && sess.Capabilities != nil && !sess.Capabilities.Read {
 		return nil
 	}
-	if reported == nil || !workShown(reported) || !sameTurn(sess, reported.TurnAt) {
+	if reported == nil || !workShown(reported) || !sameTurn(sess, reported.TurnAt) && !fleetstate.WorkStands(&sess, reported) {
 		return nil
 	}
 	w := *reported

@@ -36,3 +36,16 @@ func LockWaitViews(rows []db.LockWait) []assistantwire.LockWaitView {
 	}
 	return out
 }
+
+// PoolStatViews converts the pools' statistics for the deep-health response.
+func PoolStatViews(pools []db.PoolStat) []assistantwire.PoolStatView {
+	var out []assistantwire.PoolStatView
+	for _, p := range pools {
+		out = append(out, assistantwire.PoolStatView{
+			Role: assistantwire.PoolRole(p.Role), Application: p.Application,
+			MaxConns: p.MaxConns, Total: p.Total, Acquired: p.Acquired, Idle: p.Idle, Waiting: p.Waiting,
+			Saturated: p.MaxConns > 0 && p.Acquired >= p.MaxConns && p.Waiting > 0,
+		})
+	}
+	return out
+}

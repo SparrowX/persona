@@ -60,6 +60,8 @@ type runtimeApp struct {
 	phoneLocks     map[string]*phoneIDLock
 	api            http.Handler
 
+	owner ownerSettings
+
 	gate admissionGate
 	c5d  c5dRuntimeState
 
@@ -81,7 +83,6 @@ type runtimeApp struct {
 	photoRescan  bool
 
 	// Tunables (zero uses the production defaults; tests may shorten them).
-	ownerName         string
 	zone              *time.Location
 	stopGrace         time.Duration
 	askHold           time.Duration
@@ -157,10 +158,9 @@ func newRuntimeApp(hub *ext.Hub, token string) (*runtimeApp, error) {
 	}
 
 	store := &recordingKBStore{Client: kb}
-	docs := docwriter.New(store)
 	app := &runtimeApp{
 		kb: kb, store: store, sessions: sessions, roomData: sessions, audio: audio, transcribe: transcribe,
-		docs: docs, hub: hub, zone: time.UTC,
+		hub: hub,
 		apiBroadcast: func(ctx context.Context, event string, payload any) error {
 			return hub.APIBroadcast(ctx, event, payload)
 		},
@@ -168,16 +168,16 @@ func newRuntimeApp(hub *ext.Hub, token string) (*runtimeApp, error) {
 	}
 	store.onLiveLines = app.onLiveLines
 	notifier := summaryNotifier{app: app}
-	summaries := summarywriter.New(store, &hostModel{sessions: sessions},
+	docs, summaries := summarywriter.NewWithDocs(store, &hostModel{sessions: sessions}, nil,
 		summarywriter.WithNotifier(summarywriter.Notifier{
 			OnMinutesWritten:  notifier.OnMinutesWritten,
 			OnMinutesFailed:   notifier.OnMinutesFailed,
 			OnDayRecapWritten: notifier.OnDayRecapWritten,
 		}),
-		summarywriter.WithZone(time.UTC),
+		summarywriter.WithOwnerFrom(app.owner.get),
 		summarywriter.WithPushChannels("app", "feishu", "channels"),
 	)
-	app.summaries = summaries
+	app.docs, app.summaries = docs, summaries
 	agent := &sessionAgentPort{app: app}
 	settings := &sessionSettings{app: app}
 	finder := &sessionFollowupFinder{app: app}
@@ -197,7 +197,7 @@ func newRuntimeApp(hub *ext.Hub, token string) (*runtimeApp, error) {
 		capturelive.WithToken(token),
 		capturelive.WithAudioClient(audio),
 		capturelive.WithTranscriptionClient(transcribe),
-		capturelive.WithDocWriter(docs),
+		capturelive.WithDocWriter(captureDocs{docs, app}),
 		capturelive.WithOwnerAskedHandler(docs.MarkCaptureOwnerAsked),
 		capturelive.WithCaptionAskHandler(app.captionAsk),
 		capturelive.WithLiveEventSink(publishFeedEvent(hub)),
@@ -222,6 +222,7 @@ func newRuntimeApp(hub *ext.Hub, token string) (*runtimeApp, error) {
 	app.capture = capture
 	ticker := time.NewTicker(backgroundPoll)
 	app.background = newBackgroundRunner(summaries, ticker.C)
+	app.background.before = app.readOwner
 	finalTicker := time.NewTicker(finalEveryDefault)
 	app.final = newFinalCoordinator(app, finalTicker.C)
 	app.finalKick = func(context.Context, string) { app.final.kick() }

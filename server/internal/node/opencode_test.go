@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/host"
+	light "github.com/nwverse/persona/server/internal/node/agentexec/light"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -167,7 +167,7 @@ func TestUnknownAgentIsListedTerminalOnly(t *testing.T) {
 		t.Fatalf("rows: %+v", rows)
 	}
 	s := rows[0]
-	if s.Agent != "gemini" || s.Status != proto.StatusWorking || s.Title != "Gemini CLI" || s.SessionID != "gemini-w1-p5" || s.ReadOnlyReason != otherNoReader("gemini") {
+	if s.Agent != "gemini" || s.Status != proto.StatusWorking || s.Title != "Gemini CLI" || s.SessionID != "gemini-w1-p5" || s.ReadOnlyReason != light.OtherNoReader("gemini") {
 		t.Fatalf("%+v", s)
 	}
 	_, err := request(t, n, "session.send", map[string]any{"session_id": s.SessionID, "text": "hi", "client_msg_id": "m-3"})
@@ -187,18 +187,6 @@ func TestUnknownAgentIsListedTerminalOnly(t *testing.T) {
 	}
 	if _, err := request(t, n, "session.retire", map[string]any{"session_id": s.SessionID}); err == nil {
 		t.Fatal("a pane of an agent nobody resumes was closed")
-	}
-}
-
-func TestOtherSessionID(t *testing.T) {
-	for _, c := range []struct{ agent, pane, want string }{
-		{"gemini", "w1:p5", "gemini-w1-p5"},
-		{"Amp", "wC:p1", "amp-wc-p1"},
-		{"x/y", "w1:p2", "x-y-w1-p2"},
-	} {
-		if got := otherSession(host.Agent{Agent: c.agent, PaneID: c.pane}); got != c.want {
-			t.Errorf("otherSession(%s, %s) = %q, want %q", c.agent, c.pane, got, c.want)
-		}
 	}
 }
 

@@ -16,6 +16,7 @@
   "close_agent_title": "このエージェントを閉じますか？",
   "close_agent": "エージェントを閉じる",
   "close_agent_detail": "{machine}の「{where}」で動いているClaudeを終了し、このタブを閉じます。会話はここに残り、あとでターミナルページから再開できます。",
+  "close_external_claude_detail": "{machine}の外部ターミナルで動いている「{title}」のClaudeプロセスのみを終了し、元のターミナルシェルはそのまま残します。会話履歴はコンピューターに残ります。",
   "close_runtime_detail": "{machine}の「{title}」を終了します。会話履歴は引き続き参照できます。",
   "archive_close_detail": "Personaは「{title}」をアーカイブし、{machine}のタブとプロセスを閉じます。会話は残ります。「アーカイブ済みセッション」から復元し、ターミナル画面から再開できます。",
   "archive_close_agy_detail": "Personaは{machine}の「{title}」を閉じ、会話を「アーカイブ済みセッション」に移します。メッセージを送ると元に戻ります。",

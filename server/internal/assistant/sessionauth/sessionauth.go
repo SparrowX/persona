@@ -312,6 +312,17 @@ func IsAssistantSession(sess *proto.Session, dir, manager string) bool {
 	return sess.Cwd == dir || identity.IsAssistantDirOf(sess.Cwd, manager)
 }
 
+// OpenInAssistantDir: sess is one of manager's conversations running in the assistant's own directory (dir, or the same
+// one through a symlinked home), neither deleted nor archived by its node or in archived, the manager's by id. One in
+// the health space's directory, a track's, a guest's or a directory of its own is not.
+func OpenInAssistantDir(sess *proto.Session, dir, manager string, archived map[string]string) bool {
+	if !IsAssistantSession(sess, dir, manager) || sess.Archived || sess.IsDeleted() {
+		return false
+	}
+	_, put := archived[sess.SessionID]
+	return !put && (sess.Cwd == dir || identity.IsMainAssistantDir(sess.Cwd))
+}
+
 // IsStartedAssistantSession reports whether sess is a headless, non-guest conversation explicitly started
 // by manager (originByStart on the same machine) in an allowed working directory (including custom cwds).
 func IsStartedAssistantSession(sess *proto.Session, manager, machineHome, machineDataDir string, startedHere, isGuest bool) bool {

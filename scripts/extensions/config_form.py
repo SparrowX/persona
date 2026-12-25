@@ -21,14 +21,15 @@ ROOT_KEYS = LEGACY_ROOT_KEYS + ("x-speech-provider",)
 LEGACY_DESCRIBING = ("title", "description", "default", "x-confirm")
 DESCRIBING = LEGACY_DESCRIBING + ("section",)
 KEYS_FOR = {
-    "string": ("enum", "oneOf", "format", "x-os", "pattern", "minLength", "maxLength"),
+    "string": ("enum", "oneOf", "format", "x-os", "x-launcher-field", "x-machine-field", "x-model-field", "pattern", "minLength", "maxLength"),
     "integer": ("enum", "oneOf", "minimum", "maximum"),
     "number": ("enum", "oneOf", "minimum", "maximum"),
     "boolean": (),
     "array": ("items", "minItems", "maxItems", "uniqueItems"),
     "object": ("properties", "required"),
 }
-FORMATS = ("uri", "email", "hostname", "machine", "launcher")
+LEGACY_FORMATS = ("uri", "email", "hostname", "machine", "launcher")
+FORMATS = LEGACY_FORMATS + ("model", "effort")
 SECTIONS = ("connection", "channel", "inbox", "advanced")
 SYSTEMS = ("darwin", "linux", "windows")
 # Mirrors the Hub's plain object-list bounds (nwverse/persona server/internal/extension/kv_migration.go).
@@ -81,6 +82,20 @@ def _properties(obj, at, depth, allow_section=True):
         f = _field(name, raw, at + name + ".", depth, allow_section=allow_section)
         f["required"] = name in required
         out.append(f)
+    by_name = {f["name"]: f for f in out}
+    for f in out:
+        fmt = f.get("format", "")
+        if fmt == "model":
+            lf = f.get("launcher_field", "")
+            if not lf or lf not in by_name or by_name[lf].get("format") != "launcher":
+                raise _fail(at + f["name"] + ".", "format model requires x-launcher-field referencing a sibling launcher field")
+            mf = f.get("machine_field", "")
+            if mf and (mf not in by_name or by_name[mf].get("format") != "machine"):
+                raise _fail(at + f["name"] + ".", "x-machine-field must reference a sibling machine field")
+        elif fmt == "effort":
+            modf = f.get("model_field", "")
+            if not modf or modf not in by_name or by_name[modf].get("format") != "model":
+                raise _fail(at + f["name"] + ".", "format effort requires x-model-field referencing a sibling model field")
     return out
 
 
@@ -137,7 +152,7 @@ def _field(name, raw, at, depth, allow_section=True, entry_item=False):
         if k != "type" and k not in describing and k not in KEYS_FOR[t]:
             raise _fail(at, "%r is not in the subset the forms draw for a %s" % (k, t))
     f = {"name": name, "type": t}
-    for k in ("title", "description", "format", "pattern", "x-confirm", "section"):
+    for k in ("title", "description", "format", "pattern", "x-confirm", "section", "x-launcher-field", "x-machine-field", "x-model-field"):
         if k in raw and not isinstance(raw[k], str):
             raise _fail(at, "%s: a string" % k)
     for k in ("minLength", "maxLength", "minItems", "maxItems"):
@@ -148,8 +163,18 @@ def _field(name, raw, at, depth, allow_section=True, entry_item=False):
         raise _fail(at, "uniqueItems: true or false")
     f["uniqueItems"] = raw.get("uniqueItems", False)
     f["format"] = raw.get("format", "")
-    if f["format"] and f["format"] not in FORMATS:
-        raise _fail(at, "format %r: uri, email, hostname, machine or launcher" % f["format"])
+    allowed_formats = FORMATS if allow_section else LEGACY_FORMATS
+    if f["format"] and f["format"] not in allowed_formats:
+        raise _fail(at, "format %r: %s" % (f["format"], ", ".join(allowed_formats)))
+    for link_key, req_fmt, dest in (
+        ("x-launcher-field", "model", "launcher_field"),
+        ("x-machine-field", "model", "machine_field"),
+        ("x-model-field", "effort", "model_field"),
+    ):
+        if link_key in raw:
+            if not allow_section or f["format"] != req_fmt:
+                raise _fail(at, "%s: only with format %s" % (link_key, req_fmt))
+            f[dest] = raw[link_key]
     f["section"] = raw.get("section", "")
     if f["section"] and f["section"] not in SECTIONS:
         raise _fail(at, "section %r: connection, channel, inbox or advanced" % f["section"])

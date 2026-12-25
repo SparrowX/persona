@@ -16,7 +16,7 @@ import (
 )
 
 // Change describes a persisted entity change, without exposing its contents.
-// What is metadata, summary, messages, or log.
+// What is metadata, summary, messages, log, memory, or link_backfill.
 type Change struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
@@ -73,13 +73,25 @@ func taggingFieldLocked(t *Tagging, field string) bool { return kbwire.TaggingFi
 // putEntity rereads protected fields while holding the metadata lock. A stale pipeline object cannot
 // restore locked links or overwrite a hand edit made while a model or connector was running.
 func (s *Store) putEntity(kind, id string, v any, t *Tagging, manual bool, replay ...replayMetadataEdit) error {
-	return s.putEntityOverlay(kind, id, v, t, manual, nil, replay...)
+	return s.putEntityOverlayWithWhat(kind, id, v, t, manual, "metadata", nil, replay...)
+}
+
+// putEntityWithWhat is putEntity with a specific change-feed kind (empty defaults to "metadata").
+func (s *Store) putEntityWithWhat(kind, id string, v any, t *Tagging, manual bool, what string, replay ...replayMetadataEdit) error {
+	return s.putEntityOverlayWithWhat(kind, id, v, t, manual, what, nil, replay...)
 }
 
 // putEntityOverlay is putEntity with a final chance to preserve a dedupe merge's protected-field union after
 // the ordinary pipeline protection has restored the current values. The overlay receives the encoded incoming
 // fields and the current on-disk object and must not remove current user data.
 func (s *Store) putEntityOverlay(kind, id string, v any, t *Tagging, manual bool, overlay func(incoming, current map[string]json.RawMessage), replay ...replayMetadataEdit) (err error) {
+	return s.putEntityOverlayWithWhat(kind, id, v, t, manual, "metadata", overlay, replay...)
+}
+
+func (s *Store) putEntityOverlayWithWhat(kind, id string, v any, t *Tagging, manual bool, what string, overlay func(incoming, current map[string]json.RawMessage), replay ...replayMetadataEdit) (err error) {
+	if what == "" {
+		what = "metadata"
+	}
 	if s.readOnly {
 		return ErrReadOnly
 	}
@@ -110,7 +122,7 @@ func (s *Store) putEntityOverlay(kind, id string, v any, t *Tagging, manual bool
 			s.noteCommunicationStyle(kind, id, entityHasStyle)
 		}
 		if err == nil && changed {
-			s.notify(kind, id, "metadata")
+			s.notify(kind, id, what)
 		}
 		if err == nil && summaryChanged {
 			s.notify(kind, id, "summary")

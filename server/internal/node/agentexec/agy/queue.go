@@ -13,14 +13,14 @@ import (
 // (#14871). This file holds the pure queue-text normalization and preview
 // matching rules shared by the node queue book and its tests.
 
-// AttachedImagesBlockRE strips Persona's attached_images block when comparing
+// attachedImagesBlockRE strips Persona's attached_images block when comparing
 // a TUI preview to the full prompt text.
-var AttachedImagesBlockRE = lazyre.New(`(?s)<attached_images>.*?</attached_images>`)
+var attachedImagesBlockRE = lazyre.New(`(?s)<attached_images>.*?</attached_images>`)
 
-// NormalizeQueueText removes the attached-images block and collapses whitespace
+// normalizeQueueText removes the attached-images block and collapses whitespace
 // for comparison.
-func NormalizeQueueText(s string) string {
-	s = AttachedImagesBlockRE.ReplaceAllString(s, " ")
+func normalizeQueueText(s string) string {
+	s = attachedImagesBlockRE.ReplaceAllString(s, " ")
 	s = compat.CleanAgyUserText(s)
 	return strings.Join(strings.Fields(s), " ")
 }
@@ -35,7 +35,7 @@ func PreviewMatchesText(preview, fullText string) bool {
 	if p == "" {
 		return false
 	}
-	full := NormalizeQueueText(fullText)
+	full := normalizeQueueText(fullText)
 	if full == "" {
 		return false
 	}
@@ -57,8 +57,8 @@ func ScreenShowsQueued(lines []string, text string, beforeCount int) bool {
 	return beforeCount >= 0 && len(lines) > beforeCount
 }
 
-// CombineItems extracts each tracked item's text and merges it with screen previews.
-func CombineItems[T any](items []T, screenQueued []string, textOf func(T) string) []string {
+// combineItems extracts each tracked item's text and merges it with screen previews.
+func combineItems[T any](items []T, screenQueued []string, textOf func(T) string) []string {
 	texts := make([]string, len(items))
 	for i, item := range items {
 		texts[i] = textOf(item)

@@ -247,15 +247,15 @@ func (s *State) PrefetchEvidenceTransient(ids []string) {
 	}
 	tc.mu.RLock()
 	active := tc.refs > 0 || tc.evRefs > 0
-	if !active || len(tc.ev) >= serveTransientEvCap {
-		tc.mu.RUnlock()
+	tc.mu.RUnlock()
+	if !active {
 		return
 	}
-	room := serveTransientEvCap - len(tc.ev)
+	gen := s.evSidecar.currentGen()
 	var missing []string
-	seen := make(map[string]struct{}, min(len(ids), room))
+	seen := make(map[string]struct{}, min(len(ids), serveTransientEvCap))
 	for _, id := range ids {
-		if len(missing) >= room {
+		if len(missing) >= serveTransientEvCap {
 			break
 		}
 		if id == "" {
@@ -268,48 +268,29 @@ func (s *State) PrefetchEvidenceTransient(ids []string) {
 		if meta, lazy := entryIsLazy(e, s.evLazy); !lazy || meta.count <= len(e.Evidence) {
 			continue
 		}
-		if tc.ev != nil {
-			if _, ok := tc.ev[id]; ok {
-				continue
-			}
+		if cached, ok := s.readCacheGet(ReadCacheEvidence, gen, id); ok {
+			_ = cached
+			continue
 		}
 		seen[id] = struct{}{}
 		missing = append(missing, id)
 	}
-	tc.mu.RUnlock()
 	if len(missing) == 0 {
 		return
 	}
-	batch, err := s.evSidecar.lookupBatch(missing)
-	if err != nil {
+	if _, err := s.evSidecar.lookupBatchCached(missing); err != nil {
 		log.Printf("enkeep-memory: evidence sidecar prefetch batch (%d ids) failed: %v", len(missing), err)
 	}
-	if len(batch) == 0 {
-		return
-	}
-	tc.storeEvBatch(batch)
 }
 
-// AcquireServeTransient temporarily streams unloaded MemberSummary and cold-field projections and
-// activates scoped lazy-evidence memoization for batch read passes (such as Publish pool/index
-// building) without mutating s or its *entry.Entry pointers. Call the returned release function
-// when the batch pass completes so GC can reclaim the cache.
+// AcquireServeTransient marks an active batch read pass. Sidecar values are
+// resolved on demand through the shared byte-bounded read-through cache; this
+// lease no longer streams whole sidecar files into private maps, so acquiring
+// it never produces a file-sized read burst and releasing it never drops the
+// shared cache. The returned function is idempotent and only releases the
+// reference count.
 func (s *State) AcquireServeTransient() func() {
 	if s == nil {
-		return func() {}
-	}
-	needMS := len(s.msLazy) > 0 && s.msSidecar != nil
-	needCold := false
-	if len(s.coldLazy) > 0 && s.hotSidecar != nil {
-		for _, meta := range s.coldLazy {
-			if meta.activeDaysLen > 0 || meta.hasObserved || meta.hasImpactAction || meta.hasPitfallFix || meta.hasLeverageHint {
-				needCold = true
-				break
-			}
-		}
-	}
-	needEv := len(s.evLazy) > 0 && s.evSidecar != nil
-	if !needMS && !needCold && !needEv {
 		return func() {}
 	}
 	tc := s.transient
@@ -318,30 +299,6 @@ func (s *State) AcquireServeTransient() func() {
 	}
 	tc.mu.Lock()
 	tc.refs++
-	if !tc.loaded {
-		if needMS {
-			msMap := make(map[string]*entry.MemberSummary, len(s.msLazy))
-			if err := s.msSidecar.streamAll(func(id string, m *entry.MemberSummary) {
-				if _, want := s.msLazy[id]; want && m != nil {
-					msMap[id] = m
-				}
-			}); err == nil {
-				tc.ms = msMap
-			}
-		}
-		if needCold {
-			coldMap := make(map[string]coldEntryFields, len(s.coldLazy)/4+16)
-			if err := s.hotSidecar.streamAll(func(id string, e *entry.Entry) {
-				if meta, want := s.coldLazy[id]; want && e != nil &&
-					(meta.activeDaysLen > 0 || meta.hasObserved || meta.hasImpactAction || meta.hasPitfallFix || meta.hasLeverageHint) {
-					coldMap[id] = projectColdEntryFields(e)
-				}
-			}); err == nil {
-				tc.cold = coldMap
-			}
-		}
-		tc.loaded = true
-	}
 	tc.mu.Unlock()
 
 	var once sync.Once
@@ -350,14 +307,6 @@ func (s *State) AcquireServeTransient() func() {
 			tc.mu.Lock()
 			if tc.refs > 0 {
 				tc.refs--
-			}
-			if tc.refs == 0 {
-				tc.ms = nil
-				tc.cold = nil
-				tc.loaded = false
-				if tc.evRefs == 0 {
-					tc.ev = nil
-				}
 			}
 			tc.mu.Unlock()
 		})
@@ -379,10 +328,12 @@ func (s *State) MemberSummaryOf(e *entry.Entry) *entry.MemberSummary {
 	if _, lazy := entryIsMSLazy(e, s.msLazy); !lazy {
 		return nil
 	}
-	if ms, ok := s.transient.lookupMS(e.ID); ok {
-		return ms
+	if cached, ok := s.readCacheGet(ReadCacheMemberSummary, s.msSidecar.currentGen(), e.ID); ok {
+		if ms, ok := cached.(*entry.MemberSummary); ok {
+			return ms
+		}
 	}
-	ms, ok, err := s.msSidecar.lookup(e.ID)
+	ms, ok, err := s.msSidecar.lookupCached(e.ID)
 	if err != nil || !ok {
 		return nil
 	}
@@ -470,14 +421,16 @@ func (s *State) lookupColdFields(e *entry.Entry) (coldEntryFields, bool) {
 	if s == nil || e == nil || s.hotSidecar == nil {
 		return coldEntryFields{}, false
 	}
-	if cached, ok := s.transient.lookupCold(e.ID); ok {
-		return cached, true
+	if cached, ok := s.readCacheGet(ReadCacheColdFields, s.hotSidecar.currentGen(), e.ID); ok {
+		if f, ok := cached.(coldEntryFields); ok {
+			return f, true
+		}
 	}
-	diskE, ok, err := s.hotSidecar.lookup(e.ID)
-	if err != nil || !ok || diskE == nil {
+	f, ok, err := s.hotSidecar.lookupColdFieldsCached(e.ID)
+	if err != nil || !ok {
 		return coldEntryFields{}, false
 	}
-	return projectColdEntryFields(diskE), true
+	return f, true
 }
 
 func (s *State) lookupFullDiskEntry(e *entry.Entry) *entry.Entry {
@@ -637,10 +590,12 @@ func (s *State) HydrateEntryView(e *entry.Entry) *entry.Entry {
 		}
 	}
 	if msLazy {
-		cp.MemberSummary = s.MemberSummaryOf(e)
+		if ms := s.MemberSummaryOf(e); ms != nil {
+			cp.MemberSummary = ms.Clone()
+		}
 	}
 	if evLazy {
-		cp.Evidence = s.EntryEvidence(e)
+		cp.Evidence = slices.Clone(s.EntryEvidence(e))
 	}
 	return cp
 }

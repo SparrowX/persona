@@ -147,12 +147,13 @@ func (d *Driver) Stop(ctx context.Context, b agentexec.Binding) error {
 	return d.call(ctx, CapStop, methodStop, sessionIDWire{SessionID: string(b.SessionID)}, &struct{}{})
 }
 
-// Invoke implements agentexec.ModelInvoker. The node-side ModelRunHost and
-// timeout are local execution concerns and are not sent: the remote runtime
-// performs the isolated invocation under its own deadline.
+// Invoke implements agentexec.ModelInvoker. The node-side ModelRunHost stays
+// local; the selected launcher and remaining deadline cross the wire so the
+// runtime preserves that launcher and stops within the node's model.run limit.
 func (d *Driver) Invoke(ctx context.Context, req agentexec.ModelInvokeRequest) (proto.ModelRunAnswer, error) {
 	var out invokeResultWire
 	wire := invokeWire{
+		Launcher:  req.Params.Launcher,
 		Model:     req.Params.Model,
 		Prompt:    req.Params.Prompt,
 		System:    req.Params.System,

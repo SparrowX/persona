@@ -2,6 +2,31 @@
 // Task plan permission preview: Server-resolved execution permission preview returned by POST /api/v1/task-plans/{id}/permission-preview and submitted back to permission-start (#35900).
 
 /**
+ * Why a row of the preview whose reason is unverified could not be verified, so its card can say what to do:
+ * agent_unknown, its computer, launcher and workspace resolved but nothing proves which agent the launcher runs;
+ * computer_offline, its computer is not connected; target_unresolved, its computer, folder, launcher or role steps
+ * could not be settled before the start. Closed: a client decodes a value a newer hub sends as unknown and shows its
+ * generic sentence.
+ */
+export type PlanUnverifiedCause = "agent_unknown" | "computer_offline" | "target_unresolved";
+export const PLAN_UNVERIFIED_CAUSES: readonly PlanUnverifiedCause[] = ["agent_unknown", "computer_offline", "target_unresolved"];
+
+/** A PlanUnverifiedCause this app does not know, kept as it came. */
+export interface UnknownPlanUnverifiedCause {
+  unknown: string;
+}
+
+/** A raw PlanUnverifiedCause: one this app knows, or UnknownPlanUnverifiedCause with the raw value. */
+export function parsePlanUnverifiedCause(raw: string): PlanUnverifiedCause | UnknownPlanUnverifiedCause {
+  const known = PLAN_UNVERIFIED_CAUSES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownPlanUnverifiedCause = { unknown: raw };
+  return unknown;
+}
+
+/**
  * The server's proposed start permissions for one task in a plan, before any task, worktree, or session is created. A
  * non-empty reason means this item cannot launch as requested.
  */
@@ -16,14 +41,8 @@ export interface TaskPermissionPreview {
   source: string;
   /** Blocking or advisory reason code when the task cannot start as requested; omitted when ready. */
   reason?: string;
-  /**
-   * Why a row whose reason is unverified could not be verified, so the card can say what to do: agent_unknown (its
-   * computer, launcher and workspace resolved but nothing proves which agent the launcher runs), computer_offline
-   * (its computer is not connected), target_unresolved (its computer, folder, launcher or role steps could not be
-   * settled before the start). Omitted for any other reason; a client shows its generic sentence for a value it does
-   * not know.
-   */
-  unverified_cause?: string;
+  /** Why a row whose reason is unverified could not be verified; omitted for any other reason. */
+  unverified_cause?: PlanUnverifiedCause;
   /**
    * True when reason is unverified only because nothing proves what agent the resolved launcher runs (a shell wrapper
    * of Claude Code, say) while its computer, launcher, agent, host and workspace resolved: the owner may then start

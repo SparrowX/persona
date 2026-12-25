@@ -169,6 +169,43 @@ func DevelopmentPhaseError(operation, step string) error {
 	})
 }
 
+// DevelopmentRunError formats a development helper error, surfacing recognized backup reasons when available.
+func DevelopmentRunError(operation, step string, err error) error {
+	if reason, code := update.DevelopmentBackupReason(err); reason != "" && step != "" {
+		key := "hub-selfupdate.backup_reason_" + reason
+		if i18n.Has(key) {
+			return i18n.Err("hub-selfupdate.err_development_detail", i18n.Args{
+				"step": i18n.Err("hub-selfupdate.development_step_" + step), "phase": operation,
+				"reason": i18n.Err(key, i18n.Args{"code": code}),
+			})
+		}
+	}
+	return DevelopmentPhaseError(operation, step)
+}
+
+// RetainDevelopmentAttempt keeps a repeated resolve's attempt identity (including a rolled-back build
+// number) instead of minting a fresh build identity for the same commit.
+func RetainDevelopmentAttempt(r, prev *update.Published, history []HistoryRecord) *update.Published {
+	if r == nil || r.Development == nil {
+		return r
+	}
+	if prev != nil && prev.Development != nil && prev.Development.BackupID == "" && prev.Development.Commit == r.Development.Commit {
+		cp := *prev
+		manifest := *cp.Manifest
+		manifest.Edition = r.Manifest.Edition
+		cp.Manifest = &manifest
+		cp.Development = r.Development
+		r = update.RefreshDevelopmentResolveFloors(&cp, r)
+	}
+	for _, record := range history {
+		if record.Source == "web-dev" && record.Commit == r.Development.Commit && record.Result == "rolled_back" {
+			r.Manifest.Build = record.ToBuild
+			r.Manifest.Version = record.ToVersion
+		}
+	}
+	return r
+}
+
 // WhyNotKey explains why this hub cannot update itself.
 func WhyNotKey(build update.Build, version string, sourceErr func() error, privateOnly bool) (string, i18n.Args) {
 	switch build.Channel {

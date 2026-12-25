@@ -2,7 +2,7 @@
 // Regression suite covering ChatView's single-owner scroll FSM, jump-to-latest under streaming,
 // deferred window mount suppression, scrollbar hit-testing & blur guards, suppressAutoEarlier,
 // and one-shot ?at= lifecycle across locales.
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentLanguage, initI18n, type Lang } from "../../i18n";
@@ -19,6 +19,7 @@ const state = vi.hoisted(() => {
     fine: true,
     reducedMotion: false,
     resizeCallbacks,
+    resizeTargets: [] as Set<Element>[],
     ioInstances,
   };
 });
@@ -36,12 +37,14 @@ vi.hoisted(() => {
     removeEventListener() {},
   });
   g.ResizeObserver = class {
+    observed = new Set<Element>();
     constructor(cb: (entries: ResizeObserverEntry[]) => void) {
+      state.resizeTargets.push(this.observed);
       state.resizeCallbacks.push(cb);
     }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
+    observe(el: Element) { this.observed.add(el); }
+    unobserve(el: Element) { this.observed.delete(el); }
+    disconnect() { this.observed.clear(); }
   };
   g.IntersectionObserver = class {
     observed = new Set<Element>();
@@ -139,6 +142,7 @@ beforeEach(() => {
   state.fine = true;
   state.reducedMotion = false;
   state.resizeCallbacks.length = 0;
+  state.resizeTargets.length = 0;
   state.ioInstances.length = 0;
   scrollWrites = [];
   top = 0;
@@ -223,6 +227,52 @@ describe("ChatView scroll FSM regression guards", () => {
     return sc;
   };
 
+  const watchedSections = () =>
+    state.resizeTargets.flatMap((targets) => [...targets].filter((el) => el.matches("section[data-segment]")));
+
+  const expectCurrentSectionsWatched = () => {
+    const sections = [...host.querySelectorAll("section[data-segment]")];
+    expect(sections.length).toBeGreaterThan(0);
+    // The height preview also observes flow rows. Check the observer shared with the scroller.
+    const sc = host.querySelector("[data-chat-scroll]")!;
+    const targets = state.resizeTargets.find((set) => set.has(sc) && set.has(sc.firstElementChild!))!;
+    for (const section of sections) expect(targets.has(section)).toBe(true);
+    expect(new Set(watchedSections()).size).toBe(sections.length);
+  };
+
+  it("releases short transcript sections on repeated exits before the first resize delivery", () => {
+    for (let trip = 0; trip < 3; trip++) {
+      setupOpened();
+      expectCurrentSectionsWatched();
+      act(() => root.render(null));
+      expect(watchedSections()).toHaveLength(0);
+    }
+  });
+
+  it("watches only the current exchanges across session switches and releases them on exit", () => {
+    setupOpened();
+    act(() => applyCompleteSessions([row, { ...row, session_id: "s2" }]));
+    for (const sid of ["s2", "s1"]) {
+      transcript.items = baseItems.map((item) => ({ ...item, id: sid + item.id }));
+      act(() => root.render(<ChatView mid="mac" sid={sid} inPage />));
+      expectCurrentSectionsWatched();
+    }
+    act(() => root.render(null));
+    expect(watchedSections()).toHaveLength(0);
+  });
+
+  it("restores section and scroller observations after Strict Mode replays mount effects", () => {
+    setupOpened();
+    act(() => root.render(<StrictMode><ChatView mid="mac" sid="s1" inPage /></StrictMode>));
+    expectCurrentSectionsWatched();
+    const sc = host.querySelector("[data-chat-scroll]")!;
+    const content = sc.firstElementChild!;
+    expect(state.resizeTargets.some((targets) => targets.has(sc) && targets.has(content))).toBe(true);
+    act(() => root.render(null));
+    expect(state.resizeTargets.some((targets) => targets.has(sc) || targets.has(content))).toBe(false);
+    expect(watchedSections()).toHaveLength(0);
+  });
+
   it("completes toEnd() monotonically without pinEnd vs glide thrashing or loadEarlier calls while streaming", async () => {
     const loadEarlier = vi.fn(async () => undefined);
     const sc = setupOpened({ hasMore: true, loadEarlier });
@@ -271,7 +321,10 @@ describe("ChatView scroll FSM regression guards", () => {
     ]).flat();
     size = { scrollHeight: 24_000, clientHeight: 800, clientWidth: 1424, offsetWidth: 1440 };
     const sc = setupOpened({ items: longItems });
+    expectCurrentSectionsWatched();
     await act(async () => { await vi.dynamicImportSettled(); });
+    expect(watchedSections()).toHaveLength(0);
+    expect(state.resizeTargets.some((targets) => targets.has(sc) && targets.has(sc.firstElementChild!))).toBe(true);
 
     const mountedRows = () => [...sc.querySelectorAll<HTMLElement>("[data-virtual-row]")].map((el) => el.dataset.line);
     expect(sc.querySelectorAll("[data-segment-placeholder]")).toHaveLength(0);

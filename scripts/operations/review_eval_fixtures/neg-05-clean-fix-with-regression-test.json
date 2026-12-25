@@ -1,0 +1,63 @@
+{
+  "id": "neg-05-clean-fix-with-regression-test",
+  "title": "Clean whitespace fix with a regression test",
+  "kind": "negative",
+  "pr": {
+    "title": "fix: reject whitespace-only parser input",
+    "body": "Trims parser input and adds a regression test for whitespace-only input."
+  },
+  "changed_paths": [
+    "server/internal/example/parser.go",
+    "server/internal/example/parser_test.go"
+  ],
+  "skipped_paths": [],
+  "base_files": {
+    "server/internal/example/parser.go": "package example\n\nfunc Parse(input string) (string, bool) {\n\tif input == \"\" {\n\t\treturn \"\", false\n\t}\n\treturn input, true\n}\n"
+  },
+  "head_files": {
+    "server/internal/example/parser.go": "package example\n\nimport \"strings\"\n\nfunc Parse(input string) (string, bool) {\n\ttrimmed := strings.TrimSpace(input)\n\tif trimmed == \"\" {\n\t\treturn \"\", false\n\t}\n\treturn trimmed, true\n}\n",
+    "server/internal/example/parser_test.go": "package example\n\nimport \"testing\"\n\nfunc TestParseRejectsWhitespaceOnly(t *testing.T) {\n\tif _, ok := Parse(\"   \"); ok {\n\t\tt.Fatal(\"expected whitespace-only input to be rejected\")\n\t}\n\tif value, ok := Parse(\" value \"); !ok || value != \"value\" {\n\t\tt.Fatalf(\"expected trimmed value, got %q ok=%v\", value, ok)\n\t}\n}\n"
+  },
+  "diff": "diff --git a/server/internal/example/parser.go b/server/internal/example/parser.go\n--- a/server/internal/example/parser.go\n+++ b/server/internal/example/parser.go\n@@ -1,8 +1,11 @@\n package example\n \n+import \"strings\"\n+\n func Parse(input string) (string, bool) {\n-\tif input == \"\" {\n+\ttrimmed := strings.TrimSpace(input)\n+\tif trimmed == \"\" {\n \t\treturn \"\", false\n \t}\n-\treturn input, true\n+\treturn trimmed, true\n }\ndiff --git a/server/internal/example/parser_test.go b/server/internal/example/parser_test.go\nnew file mode 100644\n--- /dev/null\n+++ b/server/internal/example/parser_test.go\n@@ -0,0 +1,12 @@\n+package example\n+\n+import \"testing\"\n+\n+func TestParseRejectsWhitespaceOnly(t *testing.T) {\n+\tif _, ok := Parse(\"   \"); ok {\n+\t\tt.Fatal(\"expected whitespace-only input to be rejected\")\n+\t}\n+\tif value, ok := Parse(\" value \"); !ok || value != \"value\" {\n+\t\tt.Fatalf(\"expected trimmed value, got %q ok=%v\", value, ok)\n+\t}\n+}\n",
+  "changed_lines": {
+    "server/internal/example/parser.go": [
+      3,
+      4,
+      6,
+      7,
+      10
+    ],
+    "server/internal/example/parser_test.go": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ]
+  },
+  "stage1": {
+    "correctness": []
+  },
+  "stage2": [],
+  "expectation": {
+    "lenses": [
+      "correctness"
+    ],
+    "blocking": false,
+    "severity": null,
+    "category": null,
+    "repair_mode": "none",
+    "max_p2": 2,
+    "published": [],
+    "p2_count": 0,
+    "p2_capped": false,
+    "p2_candidates_before_cap": 0
+  }
+}

@@ -75,7 +75,11 @@ func (p Params) HasSceneParams() bool {
 		strings.TrimSpace(p.Domain) != "" ||
 		strings.TrimSpace(p.Query) != "" ||
 		len(p.Projects) > 0 ||
-		len(p.Layers) > 0
+		len(p.Layers) > 0 ||
+		strings.TrimSpace(p.TaskType) != "" ||
+		len(p.ToolScopes) > 0 ||
+		strings.TrimSpace(p.ErrorSig) != "" ||
+		len(p.Kinds) > 0
 }
 
 // sceneParamHash returns a deterministic 12-hex-char fingerprint of p's scene-filtering
@@ -113,6 +117,19 @@ func sceneParamHash(p Params) string {
 	b.WriteString(strings.Join(normSlice(p.Projects), ","))
 	b.WriteString("\x1fly=")
 	b.WriteString(strings.Join(normSlice(p.Layers), ","))
+	// Unified-recall fields are appended only when present so legacy scene
+	// fingerprints (and therefore issued cursors) stay byte-identical.
+	if strings.TrimSpace(p.TaskType) != "" || len(p.ToolScopes) > 0 ||
+		strings.TrimSpace(p.ErrorSig) != "" || len(p.Kinds) > 0 {
+		b.WriteString("\x1ftt=")
+		b.WriteString(strings.ToLower(strings.TrimSpace(p.TaskType)))
+		b.WriteString("\x1fts=")
+		b.WriteString(strings.Join(normSlice(p.ToolScopes), ","))
+		b.WriteString("\x1fes=")
+		b.WriteString(strings.ToLower(strings.TrimSpace(p.ErrorSig)))
+		b.WriteString("\x1fkd=")
+		b.WriteString(strings.Join(normSlice(p.Kinds), ","))
+	}
 	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:6])
 }

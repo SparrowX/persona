@@ -54,6 +54,7 @@ type HealthMigrationPreflightReport struct {
 	GrantsDigest         string                        `json:"grants_digest"`
 	SourceDigest         string                        `json:"source_digest"`
 	SourceRows           int64                         `json:"source_rows"`
+	EmptySource          bool                          `json:"empty_source"`
 	SourceRelationBytes  int64                         `json:"source_relation_bytes"`
 	DatabaseBytes        int64                         `json:"database_bytes"`
 	AvailableBytes       int64                         `json:"available_bytes"`

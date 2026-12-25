@@ -88,6 +88,13 @@ func (p Policy) WithTag(tag string) Policy {
 	return p
 }
 
+// WithMainCompactWindow returns a copy whose auto-compact window cap is replaced with w
+// (0 follows the model's reported context window).
+func (p Policy) WithMainCompactWindow(w int) Policy {
+	p.mainCompactWindow = w
+	return p
+}
+
 // LogTag returns the role label used in log lines, defaulting to "main".
 func (p Policy) LogTag() string {
 	if p.tag == "" {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -429,5 +430,16 @@ func TestRelayOriginRefusalOverRPC(t *testing.T) {
 		if classifyRelayTestError(err) != FailureInDoubt {
 			t.Fatal("origin refusal overrode uncertain delivery evidence")
 		}
+	}
+}
+
+// A setup that works again says nothing about a refusal: the owner is not told of it a second time.
+func TestClearSetupNoticeKeepsTheRefusal(t *testing.T) {
+	notified, _ := safetyrefusal.MarkTold(map[string][]string{"conv": {"launcher_missing"}}, "conv")
+	for key := range notified {
+		notified, _ = ClearSetupNotice(notified, key)
+	}
+	if _, newly := safetyrefusal.MarkTold(notified, "conv"); newly || len(notified) != 1 {
+		t.Fatalf("left %v", notified)
 	}
 }

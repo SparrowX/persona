@@ -429,18 +429,17 @@ func TestMeshMemberMatchesCenterSignInIdentity(t *testing.T) {
 	center := startTestHub(t, hubA, "Primary Hub", nil, nil)
 	member := startTestHub(t, hubB, "Entry Hub", nil, nil)
 
-	// Give center and member distinct stores for bus identities AND distinct local looks so we prove
-	// the member always reflects the center hub, never its own local look or local assistant name.
-	centerIdents := newSignInTestStore()
-	memberIdents := newSignInTestStore()
-	center.h.bus.idents = centerIdents
-	member.h.bus.idents = memberIdents
-	if err := centerIdents.SaveBusIdentity(t.Context(), db.BusIdentity{ID: assistantwire.AssistantID, Role: bus.RoleManager, Name: "Astra"}, "h-center"); err != nil {
-		t.Fatal(err)
+	// Keep each connected manager's store and token, changing only its local name.
+	setName := func(mh *testHub, name string) {
+		t.Helper()
+		ident := db.BusIdentity{ID: assistantwire.AssistantID, Role: bus.RoleManager, Name: name}
+		if err := mh.h.busStore().SaveBusIdentity(t.Context(), ident, hashToken(mh.mgr.a.token)); err != nil {
+			t.Fatal(err)
+		}
+		mh.h.managersChanged()
 	}
-	if err := memberIdents.SaveBusIdentity(t.Context(), db.BusIdentity{ID: assistantwire.AssistantID, Role: bus.RoleManager, Name: "WrongLocalName"}, "h-member"); err != nil {
-		t.Fatal(err)
-	}
+	setName(center, "Astra")
+	setName(member, "WrongLocalName")
 
 	const sampleIndex = `<!doctype html><html><head><base href="/" /><link rel="icon" href="app-icon-64.png" type="image/png" media="(prefers-color-scheme: light)" /><link rel="icon" href="app-icon-dark-64.png" type="image/png" media="(prefers-color-scheme: dark)" /><link rel="manifest" href="manifest.webmanifest" /><meta name="apple-mobile-web-app-title" content="Persona" /><title>Persona</title></head><body><div id="root"></div></body></html>`
 	for _, mh := range []*testHub{center, member} {
@@ -526,10 +525,7 @@ func TestMeshMemberMatchesCenterSignInIdentity(t *testing.T) {
 	if code, body := center.do(t, http.MethodPut, "/api/v1/looks/current", center.h.cfg.Token, `{"id":"persona"}`); code != http.StatusOK {
 		t.Fatalf("center reset look: %d %s", code, body)
 	}
-	if _, err := centerIdents.RenameBusIdentity(t.Context(), assistantwire.AssistantID, defaultBuiltinMgrName); err != nil {
-		t.Fatal(err)
-	}
-	center.h.managersChanged()
+	setName(center, defaultBuiltinMgrName)
 
 	eventually(t, 10*time.Second, "member index.html reverts to default Persona branding", func() bool {
 		code, _, body := fetchNoAuth(member, "/")

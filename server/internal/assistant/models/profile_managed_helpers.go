@@ -236,8 +236,22 @@ func ModelGroupProviderValue(v json.RawMessage) (string, error) {
 // modelGroupProviders is the provider view persona_settings uses for model_config groups. ModelProviders keeps
 // Models as the durable checked selection (the pre-catalog contract #25509); a managed gateway's ready sync catalog
 // is the full compatible universe, so it is merged into the advertised rows here without changing the checked-set
-// semantics of the Model Settings UI.
+// semantics of the Model Settings UI. The GET view always merges the catalog, including for a gateway whose durable
+// selection is empty (passthrough): there the catalog is shown as recommendations and metadata.
 func (c *Component) modelGroupProviders(ctx context.Context) []ModelProvider {
+	return c.modelGroupProvidersWithCatalog(ctx, true)
+}
+
+// modelGroupEditProviders is the provider universe for strict group edits. It matches modelGroupProviders except for
+// a managed gateway whose durable selection is empty: that empty selection means passthrough, so its synced catalog
+// stays a recommendation and is not turned into a hard allow-list. Leaving Models empty makes the background-group
+// model validator defer to generic validation, which still admits a custom or undiscovered id the gateway serves.
+// A gateway with a non-empty durable selection keeps the checked-plus-catalog strict union.
+func (c *Component) modelGroupEditProviders(ctx context.Context) []ModelProvider {
+	return c.modelGroupProvidersWithCatalog(ctx, false)
+}
+
+func (c *Component) modelGroupProvidersWithCatalog(ctx context.Context, mergeEmptySelection bool) []ModelProvider {
 	providers := c.ModelProviders(ctx)
 	stored, _ := c.StoredLaunchersKnown(ctx)
 	catalogRows := make(map[string][]proto.ProviderModel, len(stored))
@@ -257,6 +271,10 @@ func (c *Component) modelGroupProviders(ctx context.Context) []ModelProvider {
 			continue
 		}
 		if rows, ok := catalogRows[name]; ok {
+			// Empty durable selection is passthrough. In the strict edit view do not fill it with the catalog.
+			if len(providers[i].Models) == 0 && !mergeEmptySelection {
+				continue
+			}
 			providers[i].Models = mergeProviderModelUniverse(providers[i].Models, rows)
 		}
 	}

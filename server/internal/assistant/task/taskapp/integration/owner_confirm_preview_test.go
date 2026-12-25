@@ -72,6 +72,55 @@ func TestUnverifiedWrapperRowIsOwnerConfirmableAtThePlansPermission(t *testing.T
 	}
 }
 
+// A scratch task on a Claude-type provider Persona stores is ready in Full access on a computer whose launcher list can
+// be read: the list names the provider's agent only by the Claude default, and the provider itself proves it (#36308).
+// Without that proof the card read "0 can start" with no confirmation to give.
+func TestScratchTaskOnAManagedClaudeProviderIsReady(t *testing.T) {
+	hub := newPermTestHub(proto.Launcher{Name: "claude", Agent: "claude"})
+	hub.devices[1].Engine = proto.EngineHerdr
+	svc, database := setupPermService(t, hub)
+	if err := database.PutSetting(t.Context(), models.LaunchersManagedKey, []models.StoredLauncher{{
+		ManagedLauncher: proto.ManagedLauncher{Name: "gate", BaseURL: "https://gateway.example", Model: "default"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	planID := createPlanID(t, svc, []map[string]any{{
+		"title": "Check", "prompt": "Check logs", "machine": "box", "launcher": "gate", "permission": proto.ModeBypass, "workspace": "scratch",
+	}})
+	review, p := previewRow(t, svc, planID, map[string]any{})
+	if review.ReadyCount != 1 || review.BlockedCount != 0 || p.Reason != "" || p.Effective != proto.ModeBypass ||
+		p.Agent != "claude" || p.Host != proto.EngineHerdr || p.Launcher != "gate" || !proto.NodeAbs(p.Workspace) {
+		t.Fatalf("the managed provider's scratch row = %+v, want ready in Full access", p)
+	}
+	permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-start", map[string]any{"permissions": review.Permissions}, "", http.StatusOK)
+	waitWorkspaceCond(t, "start", func() bool { return len(hub.startedList()) == 1 })
+	if got := hub.startedList()[0]; got["permission_mode"] != proto.ModeBypass || got["launcher"] != "gate" {
+		t.Fatalf("the start = %+v", got)
+	}
+}
+
+// A scratch task whose launcher's agent nothing proves never starts by itself: neither a plain start nor "start the
+// ready ones" takes it, and only the owner's own confirmation does.
+func TestUnverifiedScratchTaskStartsOnlyOnTheOwnersConfirmation(t *testing.T) {
+	hub, svc, planID := wrapperPlan(t, map[string]any{"cwd": "", "workspace": "scratch"}, "")
+	review, p := previewRow(t, svc, planID, map[string]any{})
+	if review.ReadyCount != 0 || review.BlockedCount != 1 || p.Reason != "unverified" || !p.OwnerConfirmable || p.Requested != proto.ModeBypass {
+		t.Fatalf("the wrapper's scratch row = %+v, want unverified and confirmable", p)
+	}
+	path := "/api/v1/task-plans/" + planID + "/permission-start"
+	for _, readyOnly := range []bool{false, true} {
+		code, raw := permStatus(svc, path, map[string]any{"permissions": review.Permissions, "start_ready_only": readyOnly})
+		if code != http.StatusConflict || len(hub.startedList()) > 0 {
+			t.Fatalf("an unconfirmed start (ready only: %v) = %d %s, starts %+v", readyOnly, code, raw, hub.startedList())
+		}
+	}
+	permHTTP(t, svc, http.MethodPost, path, map[string]any{"permissions": review.Permissions, "confirm_unverified": []int{0}}, "", http.StatusOK)
+	waitWorkspaceCond(t, "confirmed start", func() bool { return len(hub.startedList()) == 1 })
+	if got := hub.startedList()[0]; got["permission_mode"] != proto.ModeBypass || got["launcher"] != "cc-wrap" {
+		t.Fatalf("the confirmed start = %+v", got)
+	}
+}
+
 // A task capped at workspace never reaches Full access through the owner's confirmation, whether the plan or an edit
 // on the card asks for it: its unverified row reads unsupported, as a verified row over the ceiling does, offers no
 // confirmation, and a confirmation sent anyway starts nothing.

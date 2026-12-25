@@ -346,6 +346,11 @@ func (m *Memory) CreateReviewComment(_ context.Context, c db.ReviewComment) (db.
 			return db.ReviewComment{}, db.ErrReviewCommentParent
 		}
 	}
+	for _, existing := range m.comments[c.SnapshotID] {
+		if existing.ID == c.ID && existing.ReviewerID == c.ReviewerID {
+			return existing, db.ErrReviewCommentExists
+		}
+	}
 	if c.AuthorRole == "" {
 		c.AuthorRole = "reviewer"
 	}

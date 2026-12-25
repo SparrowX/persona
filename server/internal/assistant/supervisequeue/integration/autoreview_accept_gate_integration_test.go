@@ -78,7 +78,7 @@ func (s *autoReviewStore) ReviewTodo(ctx context.Context, id, reason string, acc
 	}
 	if expected.PriorSupervisionAt != nil {
 		cur, ok, _ := s.TodoSupervisionForReview(ctx, id)
-		if !ok || !cur.UpdatedAt.Equal(expected.PriorSupervisionAt.Truncate(time.Microsecond)) {
+		if !ok || !cur.UpdatedAt.Truncate(time.Microsecond).Equal(expected.PriorSupervisionAt.Truncate(time.Microsecond)) { // Postgres keeps microseconds
 			return nil, false, db.ErrTodoSupervisionChanged
 		}
 	}

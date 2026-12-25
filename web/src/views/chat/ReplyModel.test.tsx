@@ -93,6 +93,19 @@ describe("the reply's model label", () => {
     expect(models).toEqual([{ answered: "claude-opus-5-5" }]);
   });
 
+  it("retired-segment replies are not compared with the zero-turn segment's asked model (#41644)", () => {
+    const retired = (seq: number) => ({ ...said(seq, ROUTED, `old ${seq}`), retired_segment: true });
+    const items = [user(1, "q1"), retired(2), user(3, "q2"), retired(4)];
+    const html = draw(items, "seed-lite");
+    expect(html).not.toContain('data-reply-model="off"');
+    expect(html).not.toContain(t("chat-lines.reply_off", { answered: "Seed Serving Dev Test", picked: "Seed Lite" }));
+
+    // Once the new segment answers itself, only that reply keeps the mismatch warning.
+    const withAnswer = [...items, user(5, "q3"), said(6, ROUTED, "new")];
+    const mixed = draw(withAnswer, "seed-lite");
+    expect(mixed.match(/data-reply-model="off"/g)).toHaveLength(1);
+  });
+
   // An older conversation recorded the switch as Claude Code confirmed it ("Set model to `seed Lite`"): the same model
   // as "seed-lite", in another case and with Markdown around it. No warning, and never a name with backticks.
   it("a switch recorded as Claude Code confirmed it is the model that answered, not a mismatch", () => {

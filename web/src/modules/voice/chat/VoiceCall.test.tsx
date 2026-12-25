@@ -3,25 +3,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../../i18n";
-import type { SpeechSetupOffer } from "../../../lib/speech-setup";
 import { VoiceUnavailableDialog } from "./VoiceCall";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-const CALLS_OFFER: SpeechSetupOffer = {
-  extension: "volc" as SpeechSetupOffer["extension"],
-  name: "Volcengine Speech",
-  title: "Call Persona with Volcengine",
-  summary: "Add one key to enable calls.",
-  steps: [
-    { title: "Open console", description: "Turn on speech.", url: "https://console.example.com/speech", link_label: "Open" },
-    { title: "Paste key", description: "Paste and save." },
-  ],
-  action: "Add API Key",
-  asks_key: true,
-  key_title: "API Key",
-  note: "Call audio goes to the service.",
-};
 
 let host: HTMLDivElement;
 let root: Root;
@@ -39,15 +23,15 @@ afterEach(() => {
   host.remove();
 });
 
-describe("VoiceUnavailableDialog speech setup offer escape hatch", () => {
-  it("keeps the recommended offer primary and offers a secondary button to open Integrations settings", async () => {
+describe("VoiceUnavailableDialog", () => {
+  it("explains a voice extension that needs setup and opens its settings, without any vendor offer", async () => {
     const onClose = vi.fn();
     await act(async () => {
       root.render(
         <VoiceUnavailableDialog
           open
           why={{
-            availability: { kind: "needsSetup", extensionID: "volc", reasons: [], offer: CALLS_OFFER },
+            availability: { kind: "needsSetup", extensionID: "voice", reasons: ["No key"] },
             https: null,
           }}
           onClose={onClose}
@@ -55,18 +39,21 @@ describe("VoiceUnavailableDialog speech setup offer escape hatch", () => {
       );
     });
 
-    expect(document.querySelector('[data-testid="speech-setup-offer"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="speech-setup-action"]')?.textContent).toContain("Add API Key");
+    const note = document.querySelector('[data-testid="voice-unavailable"]');
+    expect(note?.textContent).toContain("No key");
+    // Core no longer carries a vendor recommendation or its setup offer (#41174).
+    expect(document.querySelector('[data-testid="speech-setup-offer"]')).toBeNull();
+    expect(document.querySelector('[data-testid="speech-setup-other-service"]')).toBeNull();
 
-    const otherBtn = document.querySelector('[data-testid="speech-setup-other-service"]') as HTMLButtonElement | null;
-    expect(otherBtn).not.toBeNull();
-    expect(otherBtn!.textContent).toContain("Configure another service");
-
+    const settings = [...document.querySelectorAll("button")].find((b) =>
+      /settings/i.test(b.textContent ?? ""),
+    ) as HTMLButtonElement | undefined;
+    expect(settings).toBeTruthy();
     await act(async () => {
-      otherBtn!.click();
+      settings!.click();
     });
 
     expect(onClose).toHaveBeenCalledOnce();
-    expect(window.location.pathname + window.location.search).toBe("/settings?tab=integrations");
+    expect(window.location.pathname + window.location.search).toContain("/settings?tab=integrations");
   });
 });

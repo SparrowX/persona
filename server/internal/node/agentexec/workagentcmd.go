@@ -79,3 +79,16 @@ func isWorkAgentFamilyName(name string) bool {
 	_, ok := WorkAgentForFamily(Family(name))
 	return ok
 }
+
+// CursorEffortModel is the variant of model row m that runs at effort level ("" none).
+func CursorEffortModel(m proto.AgentModel, level string) string {
+	if level == "" {
+		return ""
+	}
+	for _, opt := range m.EffortOptions {
+		if string(opt.ID) == level && opt.Model != "" {
+			return opt.Model
+		}
+	}
+	return m.EffortModels[level]
+}

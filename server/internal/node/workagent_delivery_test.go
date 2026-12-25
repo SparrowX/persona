@@ -292,6 +292,9 @@ func TestAgyPaneSendTagsClientMsgIDOnItemsAndWatch(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("companion-routed agy send: %v", err)
 	}
+	if got, err := requestCtx(t, ctx, n, proto.MethodSessionEchoStatus, map[string]any{"session_id": agyAgent + "-" + agyTestID, "client_msg_id": "msg-companion-4"}); err != nil || got["state"] != string(proto.EchoSeen) {
+		t.Fatalf("companion address lost the receipt of the pane send: %v, %v", got, err)
+	}
 	items, _ = agyTestItems(t, n, agyTestRow, nil)
 	if len(items) != 4 || items[3].ClientMsgID != "msg-companion-4" || items[3].Source == nil || items[3].Source.Kind != proto.InjectedTaskNotice {
 		t.Fatalf("companion-routed session.items = %+v, want msg-companion-4 with task_notice source", items)

@@ -1123,7 +1123,7 @@ def prepare_backup(request, progress=None):
                 raise ValueError("staged native program checksum mismatch")
             progress.update(item_done=i)
         progress.emit(force=True)
-        result = {"artifacts": str(artifacts)}
+        result = {"artifacts": str(artifacts), "backup_policy_version": m.get("backup_policy_version", 0)}
         if "hub_preflight" in m:
             result["hub_preflight"] = m["hub_preflight"]
         return result
@@ -2039,6 +2039,10 @@ def snapshot(request, progress=None):
                 else:
                     print("development backup: pausing writers", flush=True)
                     run(backup["quiesce"], timeout=60)
+                    if "quiesced_fd" in request:
+                        os.write(request["quiesced_fd"], b"Q")
+                        if os.read(request["quiesced_ack_fd"], 1) != b"Q":
+                            raise ValueError("hub did not acknowledge external writer quiesce")
                     # A writer could have changed a configured root since preflight.
                     # Decide exclusions against the configuration we actually archive.
                     paused_scope, paused_databases = inventory(request)

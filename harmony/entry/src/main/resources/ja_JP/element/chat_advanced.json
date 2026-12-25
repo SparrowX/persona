@@ -89,10 +89,6 @@
       "value": "キャッシュヒット {rate}%"
     },
     {
-      "name": "context_cache_expired",
-      "value": "プロンプトキャッシュの有効期限が切れました"
-    },
-    {
       "name": "edit_images_kept",
       "value": "このメッセージの画像はそのまま残ります。"
     },

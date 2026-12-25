@@ -6,11 +6,16 @@ import { t } from "../../i18n";
 import { MAX_FILE, MAX_IMAGE } from "../../lib/attachments";
 import { getComposerFiles, removeFile } from "../../lib/composer-files";
 import { uploadAttachment } from "../../lib/file-ops";
+import { compressVideoFile } from "../../lib/video-compress";
 import { DEFAULT_IMAGE_LIMITS, MAX_PICTURE_SOURCE } from "../../lib/image-limits";
 import { toast } from "../../ui/atoms";
 import { Composer } from "../shell/chat/Composer";
 
 vi.mock("../../lib/file-ops", () => ({ uploadAttachment: vi.fn() }));
+vi.mock("../../lib/video-compress", async (original) => ({
+  ...(await original<typeof import("../../lib/video-compress")>()),
+  compressVideoFile: vi.fn(),
+}));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -86,4 +91,35 @@ it("explains that an oversized GIF cannot be attached without a file upload dest
 
   expect(toast).toHaveBeenCalledWith(t("chat-composeroverlays.gif_needs_file", { name: file.name }), "error");
   expect(uploadAttachment).not.toHaveBeenCalled();
+});
+
+it.each(["picker", "drop"] as const)("compresses and uploads an oversized video from %s using the existing cancel and busy flow", async (entry) => {
+  const original = new File([new Uint8Array(16)], "vacation.mov", { type: "video/quicktime" });
+  Object.defineProperty(original, "size", { value: MAX_FILE + 20 * 1024 * 1024 });
+  const compressed = new File([new Uint8Array(2048)], "vacation.mp4", { type: "video/mp4" });
+  const cleanup = vi.fn(async () => {});
+  let finishCompress!: () => void;
+  vi.mocked(compressVideoFile).mockImplementation(async (_f, opts) => {
+    opts?.onProgress?.(0.35);
+    await new Promise<void>((resolve) => { finishCompress = resolve; });
+    return { file: compressed, duration: 8.5, compressed: true, cleanup };
+  });
+
+  act(() => root.render(<Composer draftKey={draftKey} machineId="computer" placeholder="" onSend={async () => true} />));
+  await attach(entry, original);
+
+  expect(compressVideoFile).toHaveBeenCalledTimes(1);
+  expect(getComposerFiles(draftKey)).toMatchObject([{ name: "vacation.mov", state: "compressing", progress: 0.35 }]);
+  const sendBtn = host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]');
+  if (sendBtn) expect(sendBtn.disabled).toBe(true);
+
+  await act(async () => {
+    finishCompress();
+    await new Promise((r) => setTimeout(r, 20));
+  });
+
+  expect(uploadAttachment).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(uploadAttachment).mock.calls[0][1]).toBe(compressed);
+  expect(cleanup).toHaveBeenCalledTimes(1);
+  expect(getComposerFiles(draftKey)).toMatchObject([{ name: "vacation.mp4", state: "ready" }]);
 });

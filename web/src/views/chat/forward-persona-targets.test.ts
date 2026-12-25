@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { groupPreview } from "../../lib/conversation-groups";
 import type { AssistantInfo, Session } from "../../lib/types";
-import { personaChatOrder } from "../sidebar-persona-order";
+import { personaChatOrder, type PersonaChatOrder } from "../sidebar-persona-order";
 import {
   DEFAULT_SIDEBAR_CONVERSATIONS,
   NAV_CONVERSATION_PINNED_SECTION,
@@ -130,6 +130,27 @@ describe("personaTargetGroups (#31269)", () => {
     expect(recentIds).toEqual(expect.arrayContaining(["pin-1", "pin-2", "r1", "r2", "r3"]));
     expect(rest.map((s) => s.session_id)).toEqual(["dir-1"]);
     expect(groups.some((g) => g.id === NAV_CONVERSATION_PINNED_SECTION || g.id === "pinned" || g.id === "directions")).toBe(false);
+  });
+
+  it("keeps colliding slash-containing chats distinct when collecting rest", () => {
+    const first = chat("worker", 10, { machine_id: "hub/a" });
+    const second = chat("a/worker", 20, { machine_id: "hub" });
+    const order = {
+      orthogonal: false,
+      directions: [],
+      pinned: [first],
+      displayedPins: [first],
+      own: [second],
+      chats: [second],
+      groupableChats: [first, second],
+      groupList: [],
+      tagGroups: [],
+      ungrouped: [second],
+      plan: { waiting: [], recent: [] },
+    } as unknown as PersonaChatOrder;
+    const { groups, rest } = personaTargetGroups(order, DEFAULT_SIDEBAR_CONVERSATIONS);
+    expect(groups.find((g) => g.id === "pinned")?.sessions.map((s) => s.session_id)).toEqual(["worker"]);
+    expect(rest.map((s) => s.session_id)).toEqual(["a/worker"]);
   });
 
   it("merges Directions and Pinned into a single Pinned group in orthogonal mode and places unpinned directions in Recent (#32533)", () => {

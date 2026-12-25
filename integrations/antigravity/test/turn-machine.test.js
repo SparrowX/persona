@@ -1,16 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { BG_WAIT_GRACE_MS, decideSendNowEscape, isReleased, steerSent } from "../lib/turn-machine.js";
 import {
+  applyForegroundSettled,
   createTurnMachineState,
-  steerSent,
+  decideQueueDrive,
   evaluateForegroundSettle,
   settleEvidence,
-  applyForegroundSettled,
-  decideQueueDrive,
-  decideSendNowEscape,
-  isReleased,
-  BG_WAIT_GRACE_MS,
-} from "../lib/turn-machine.js";
+} from "./turn-machine-model.js";
 
 // Deterministic regression for the production #35511 interleaving:
 //   background task pending -> Turn 1 5s bg settle -> Turn 2 steer injection

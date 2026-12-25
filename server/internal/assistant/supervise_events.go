@@ -424,6 +424,7 @@ func checkStaleAccept(ctx context.Context, s *Service, tp *Todo, verdict string,
 	if verdict != reviewAccepted || tp.Supervision == nil || tp.DoneAt != nil {
 		return nil, nil
 	}
+	ctx = roundbind.WithAcceptJudge(ctx)
 	uKey, suppressed := unconfirmedStart(ctx, s, tp.ID, "", false, false)
 	active, activeDetail := false, ""
 	detailErr := func() error {
@@ -452,9 +453,12 @@ func checkStaleAccept(ctx context.Context, s *Service, tp *Todo, verdict string,
 		func() (func() bool, bool) { return s.resumedReview(ctx, *tp) })
 }
 
-// staleAcceptRefusalAtWork revalidates the round ledger and work edge while the
-// caller holds completionMu (the same lock taskWorks takes before publishing a
-// new working edge), closing the snapshot-to-write TOCTOU (#33827 P1 review).
+func (s *Service) acceptWriteRefusal(t Todo, open bool, at *time.Time, stillStopped func() bool) error {
+	_, pending := unconfirmedStart(context.Background(), s, t.ID, "", false, false)
+	return roundbind.AcceptWriteRefusal(t.ID, t.DoneAt == nil || open, pending, at, stillStopped, func() error { return s.staleAcceptRefusalAtWork(t.ID, reviewAccepted, t.DoneAt == nil, open, at) })
+}
+
+// Revalidate the ledger and working edge at precheck and again under completionMu (#33827).
 func (s *Service) staleAcceptRefusalAtWork(id, verdict string, snap, now bool, at *time.Time) error {
 	e, ok := s.turnOf(context.Background(), id)
 	closed := ok && (e.State == turnDone || e.State == turnInterrupted)

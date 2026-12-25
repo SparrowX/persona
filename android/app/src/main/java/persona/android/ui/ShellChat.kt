@@ -78,6 +78,7 @@ internal fun ShellChat(route: ChatRoute, session: ShellSession, navigator: Navig
     }
     val key = home.key
     val metadata = (sessions + home.rows).firstOrNull { it.key == key }
+    val historyOnly = metadata?.unlisted == true
     val managerChoice by AssistantManagerChoice.current.collectAsStateWithLifecycle()
     val managerId = metadata?.manager ?: managerChoice.shown
     val assistantManagement = remember(wiring?.assistantManagement, managerId) {
@@ -121,7 +122,7 @@ internal fun ShellChat(route: ChatRoute, session: ShellSession, navigator: Navig
         }
     }
     val preferHerdrTabName = !assistant && persona.core.contracts.GroupKeys.namespaceOf(route.machineId) in agentPreferences.herdrTabNameHubs
-    val editor = rememberChatDraftEditor(wiring, key)
+    val editor = rememberChatDraftEditor(wiring.takeUnless { historyOnly }, key)
     val storedComposer by (editor?.composer ?: remember { MutableStateFlow<ChatComposerState?>(null) }).collectAsStateWithLifecycle()
     val draftError by (editor?.error ?: remember { MutableStateFlow<Int?>(null) }).collectAsStateWithLifecycle()
     val composer = storedComposer ?: rememberChatComposerState()
@@ -147,7 +148,20 @@ internal fun ShellChat(route: ChatRoute, session: ShellSession, navigator: Navig
     var terminalOpen by rememberSaveable(route.machineId, route.sessionId) { mutableStateOf(false) }
     // Resume in Terminal (#5565): the cover resumes the stopped Agent as it comes up.
     var resumeOnOpen by rememberSaveable(route.machineId, route.sessionId) { mutableStateOf(false) }
-    val resumer = remember(session) { SessionTerminalResumer({ session.sessions.sessions.value }, { session.agentsWiring.state.value.creation }, { session.sessions.machines.value }) }
+    val latestWorktrees by rememberUpdatedState(wiring?.worktrees)
+    val stoppedResumeCoordinator = remember(session) {
+        persona.core.domain.sort.StoppedAgentResumeCoordinator(
+            creation = { latestWorktrees?.invoke() ?: session.agentsWiring.state.value.creation },
+        )
+    }
+    val resumer = remember(session, stoppedResumeCoordinator) {
+        SessionTerminalResumer(
+            { session.sessions.sessions.value },
+            { latestWorktrees?.invoke() ?: session.agentsWiring.state.value.creation },
+            { session.sessions.machines.value },
+            coordinator = stoppedResumeCoordinator,
+        )
+    }
     var insertionFocused by remember { mutableStateOf(false) }
     var git by remember { mutableStateOf<persona.core.contracts.api.SessionGitStatus?>(null) }
     val cwd = metadata?.cwd.orEmpty()
@@ -208,16 +222,17 @@ internal fun ShellChat(route: ChatRoute, session: ShellSession, navigator: Navig
         Box(Modifier.fillMaxSize()) {
             // Keep the composer and conversation mounted while browsing the session directory.
             ChatScreen(key, session.chats, session.sender, session.interactions, session.sessions, { if (!closed) navigator.back() },
-                onTerminal = if (terminal != null && !assistant) ({ focus.clearFocus(); resumeOnOpen = false; terminalOpen = true }) else null,
-                onResumeInTerminal = if (terminal != null && !assistant) ({ focus.clearFocus(); resumeOnOpen = true; terminalOpen = true }) else null,
+                onTerminal = if (terminal != null && !assistant && !historyOnly) ({ focus.clearFocus(); resumeOnOpen = false; terminalOpen = true }) else null,
+                onResumeInTerminal = if (terminal != null && !assistant && !historyOnly) ({ focus.clearFocus(); resumeOnOpen = true; terminalOpen = true }) else null,
                 chrome = ChatChromeBindings(
                     onFiles = if (filesAvailable) ({ open(FilesPane.Files) }) else null,
                     onGit = if (filesAvailable && git?.isRepo == true) ({ open(FilesPane.Git) }) else null,
                     gitLabel = "Git${git?.files?.size?.takeIf { it > 0 }?.let { " · $it" }.orEmpty()}",
-                    actions = actions, connection = wiring?.connection ?: session.connection, requestId = requestId, covered = pane != null || terminalOpen,
+                    actions = actions.takeUnless { historyOnly }, connection = wiring?.connection ?: session.connection, requestId = requestId, covered = pane != null || terminalOpen,
                     childSessionId = home.childSessionId.takeIf { landedSide == null },
                     lookupRows = home.rows,
                     worktrees = wiring?.worktrees,
+                    stoppedResume = stoppedResumeCoordinator.takeIf { session.demo == null },
                     assistantManagement = assistantManagement,
                     collaborationRolesEnabled = collaborationRoles,
                     execution = executionConfig,
@@ -278,7 +293,7 @@ internal fun ShellChat(route: ChatRoute, session: ShellSession, navigator: Navig
                         { mode -> settings.update { it.copy(replyMode = mode) } }
                     },
                     archives = archives,
-                    terminalPanes = session.panes.takeIf { session.demo == null },
+                    terminalPanes = session.panes.takeIf { !historyOnly && session.demo == null },
                     onOpenHomeTerminal = if (session.demo == null) ({ mid, tid ->
                         navigator.navigate(HomeTerminalRoute(machineId = mid, terminal = tid))
                     }) else null,
@@ -299,9 +314,10 @@ internal fun ShellChat(route: ChatRoute, session: ShellSession, navigator: Navig
                         navigator.navigate(conversationRoute(target, assistant = true))
                     }),
                 renderStyle = if (assistant) ChatRenderStyle.Assistant else ChatRenderStyle.Agent,
-                composerState = composer, composerService = wiring?.composer,
+                historyReadOnly = historyOnly,
+                composerState = composer, composerService = wiring?.composer.takeUnless { historyOnly },
                 onDraftChanged = editor?.let { it::changed },
-                statusBindings = ChatStatusBindings(recovery = wiring?.recovery, draftSaveError = draftError?.let { androidx.compose.ui.res.stringResource(it) }),
+                statusBindings = ChatStatusBindings(recovery = wiring?.recovery.takeUnless { historyOnly }, draftSaveError = draftError?.let { androidx.compose.ui.res.stringResource(it) }),
                 onContextCleared = { navigator.navigate(ChatRoute(it.machineId, it.sessionId)) })
             if (pane != null && (filesAvailable || ((canOpenFilePath || (openedFileMachine != null && canOpenMachineFile)) && openedPath != null))) {
                 BackHandler { closeFiles() }
@@ -343,7 +359,7 @@ internal fun ShellChat(route: ChatRoute, session: ShellSession, navigator: Navig
                     )
                 }
             }
-            if (terminal != null && !assistant) CompositionLocalProvider(persona.core.designsystem.LocalSplitDetail provides null) {
+            if (terminal != null && !assistant && !historyOnly) CompositionLocalProvider(persona.core.designsystem.LocalSplitDetail provides null) {
                 persona.feature.terminal.TerminalCover(
                     key, terminalOpen, { terminalOpen = false; resumeOnOpen = false }, terminal, resumer, resumeOnOpen = resumeOnOpen)
             }

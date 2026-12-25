@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -248,5 +249,73 @@ func TestHardeningHubClientMachinesRejectsOversizedBody(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("expected explicit too large error, got: %v", err)
+	}
+}
+
+func TestHardeningOutboundHTTPClientsRefuseRedirects(t *testing.T) {
+	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			var targetHits atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				targetHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[1,0]}],"machines":[]}`))
+			}))
+			defer target.Close()
+
+			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.URL+r.URL.Path, code)
+			}))
+			defer source.Close()
+
+			t.Run("httpEmbedder", func(t *testing.T) {
+				t.Setenv("PERSONA_SEARCH_AS_CODE_EMBED_KEY", "embed-secret-token")
+				emb := newEmbedder(semanticEndpoint, source.URL, "bge-m3")
+				he, ok := emb.(*httpEmbedder)
+				if !ok {
+					t.Fatalf("newEmbedder returned %T, want *httpEmbedder", emb)
+				}
+				if he.client.Timeout != 60*time.Second || he.client.CheckRedirect == nil {
+					t.Fatalf("httpEmbedder client missing timeout or CheckRedirect: %+v", he.client)
+				}
+				_, err := he.Embed(context.Background(), []string{"hello"})
+				if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("HTTP %d", code)) {
+					t.Fatalf("Embed err = %v, want HTTP %d", err, code)
+				}
+			})
+
+			t.Run("app init hubClient", func(t *testing.T) {
+				a := newApp(t.TempDir())
+				in := &ext.Init{InitializeParams: wire.InitializeParams{
+					Hub: wire.HubInfo{URL: source.URL, Token: "hub-secret-token"},
+				}}
+				if _, err := a.init(context.Background(), in, &ext.Hub{}); err != nil {
+					t.Fatalf("init: %v", err)
+				}
+				t.Cleanup(func() {
+					a.mu.Lock()
+					if a.stop != nil {
+						close(a.stop)
+						a.stop = nil
+					}
+					a.mu.Unlock()
+				})
+				hc, ok := a.fleet.lister.(*hubClient)
+				if !ok {
+					t.Fatalf("fleet.lister = %T, want *hubClient", a.fleet.lister)
+				}
+				if hc.client.Timeout != 10*time.Second || hc.client.CheckRedirect == nil {
+					t.Fatalf("hubClient missing timeout or CheckRedirect: %+v", hc.client)
+				}
+				_, err := hc.Machines(context.Background())
+				if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("http %d", code)) {
+					t.Fatalf("Machines err = %v, want http %d", err, code)
+				}
+			})
+
+			if got := targetHits.Load(); got != 0 {
+				t.Fatalf("redirect target contacted %d time(s), want 0", got)
+			}
+		})
 	}
 }

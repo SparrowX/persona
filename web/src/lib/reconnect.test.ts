@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { afterEvent, afterHello, GRACE_MS, graceUntil, isResumed, NO_CURSOR, REFUSED_FIRST_MS, REFUSED_MAX_MS, refusedDelay, RESTART_GRACE_MS, retryDelay, shownConn, wsQuery } from "./reconnect";
+import { afterEvent, afterHello, GRACE_MS, graceUntil, helloResumes, isResumed, NO_CURSOR, REFUSED_FIRST_MS, REFUSED_MAX_MS, refusedDelay, RESTART_GRACE_MS, retryDelay, shownConn, wsQuery, type EventCursor } from "./reconnect";
 
 describe("grace window", () => {
   it("keeps an ordinary drop invisible for 8 s, then shows it as before", () => {
@@ -90,5 +92,151 @@ describe("event cursor", () => {
     expect(isResumed({ resumed: true })).toBe(true);
     expect(isResumed({ resumed: false })).toBe(false);
     expect(isResumed({})).toBe(false);
+  });
+});
+
+describe("resumed hello requires the same non-empty stream (I8_ResumedNeedsCursor)", () => {
+  const cursors: EventCursor[] = [NO_CURSOR, { stream: "a", seq: 11 }];
+  const streams: Array<string | undefined> = [undefined, "", " ", "a", "b"];
+  const resumedFlags = [false, true];
+  const eventSeq = 20;
+
+  it("helloResumes covers the full cursor x stream x resumed matrix", () => {
+    for (const prev of cursors) {
+      for (const stream of streams) {
+        for (const resumed of resumedFlags) {
+          const hello: Record<string, unknown> = { type: "hello", resumed };
+          if (stream !== undefined) hello.event_stream = stream;
+          const expected = prev.stream === "a" && stream === "a" && resumed;
+          expect(helloResumes(prev, hello), `${prev.stream || "NO_CURSOR"} ${JSON.stringify(stream)} ${resumed}`).toBe(expected);
+        }
+      }
+    }
+  });
+
+  it("afterHello covers the full cursor x stream x resumed matrix and matches normalized dispatch", () => {
+    for (const prev of cursors) {
+      for (const stream of streams) {
+        for (const resumed of resumedFlags) {
+          const hello: Record<string, unknown> = { type: "hello", resumed, event_seq: eventSeq };
+          if (stream !== undefined) hello.event_stream = stream;
+          const effectiveResumed = helloResumes(prev, hello);
+          const dispatched = resumed && !effectiveResumed ? { ...hello, resumed: false } : hello;
+          const expected: EventCursor = stream === undefined || stream === ""
+            ? NO_CURSOR
+            : stream !== prev.stream
+              ? { stream, seq: eventSeq }
+              : effectiveResumed
+                ? prev
+                : { stream, seq: Math.max(prev.seq, eventSeq) };
+          const label = `${prev.stream || "NO_CURSOR"} ${JSON.stringify(stream)} ${resumed}`;
+          expect(afterHello(prev, hello), label).toEqual(expected);
+          expect(afterHello(prev, dispatched), label).toEqual(expected);
+        }
+      }
+    }
+  });
+
+  it("isResumed rejects explicit empty or non-string event_stream values", () => {
+    expect(isResumed({ resumed: true })).toBe(true);
+    expect(isResumed({ resumed: true, event_stream: "s1" })).toBe(true);
+    expect(isResumed({ resumed: true, event_stream: " " })).toBe(true);
+    expect(isResumed({ resumed: true, event_stream: "" })).toBe(false);
+    expect(isResumed({ resumed: true, event_stream: null })).toBe(false);
+    expect(isResumed({ resumed: true, event_stream: 7 })).toBe(false);
+    expect(isResumed({ resumed: false, event_stream: "s1" })).toBe(false);
+    expect(isResumed({})).toBe(false);
+  });
+
+  type FixtureEvent = {
+    kind: string;
+    generation?: number;
+    config?: { hub?: unknown; credential?: unknown } | null;
+    old?: unknown;
+    new?: unknown;
+    meta?: { kind?: string; stream?: string; seq?: number; resumed?: boolean };
+  };
+  type FixtureState = {
+    config?: { hub?: unknown; credential?: unknown } | null;
+    socket?: string;
+    generation?: number;
+    cursor?: EventCursor | null;
+    resumed?: boolean;
+    background?: boolean;
+  };
+  type FixtureCase = {
+    name: string;
+    input: { events: FixtureEvent[] };
+    expected: Array<{ state: FixtureState }>;
+  };
+
+  it("replays spec/fixtures/sync-driver/event_cursor.json with the same cursor and resumed states as Rust and Apple", () => {
+    const path = fileURLToPath(new URL("../../../spec/fixtures/sync-driver/event_cursor.json", import.meta.url));
+    const fixture = JSON.parse(readFileSync(path, "utf8")) as { cases: FixtureCase[] };
+    expect(fixture.cases.map((c) => c.name)).toContain("empty_stream_hello_never_resumes");
+    for (const testCase of fixture.cases) {
+      let cursor: EventCursor = NO_CURSOR;
+      let resumed = false;
+      let generation = 0;
+      let config: { hub?: unknown; credential?: unknown } | null = null;
+      let background = false;
+      let socket = "idle";
+      testCase.input.events.forEach((event, index) => {
+        if (event.kind === "connect") {
+          const nextConfig = event.config ?? null;
+          const same = config !== null && nextConfig !== null && config.hub === nextConfig.hub && config.credential === nextConfig.credential;
+          if (!same) cursor = NO_CURSOR;
+          config = nextConfig;
+          resumed = false;
+          if (!background) {
+            generation++;
+            socket = "connecting";
+          } else {
+            socket = "idle";
+          }
+        } else if (event.kind === "renew_credential") {
+          if (config && event.old === config.credential && event.new !== config.credential) {
+            config = { ...config, credential: event.new };
+            if (!background && socket !== "idle") {
+              generation++;
+              socket = "connecting";
+            }
+          }
+        } else if (event.kind === "background") {
+          background = true;
+          resumed = false;
+          if (socket !== "idle") {
+            generation++;
+            socket = "idle";
+          }
+        } else if (event.kind === "foreground") {
+          background = false;
+          if (socket === "idle") {
+            generation++;
+            socket = "connecting";
+          }
+        } else if (event.kind === "frame" && event.generation === generation && event.meta) {
+          const meta = event.meta;
+          if (meta.kind === "hello") {
+            const hello: Record<string, unknown> = { event_stream: meta.stream, event_seq: meta.seq, resumed: meta.resumed === true };
+            const effectiveResumed = helloResumes(cursor, hello);
+            if (hello.resumed === true && !effectiveResumed) hello.resumed = false;
+            cursor = afterHello(cursor, hello);
+            resumed = effectiveResumed;
+            socket = "connected";
+          } else if (meta.kind === "broadcast") {
+            cursor = afterEvent(cursor, { event_seq: meta.seq });
+          }
+        }
+        const expected = testCase.expected[index].state;
+        const label = `${testCase.name} event ${index}`;
+        expect(cursor, `${label} cursor`).toEqual(expected.cursor ?? NO_CURSOR);
+        expect(resumed, `${label} resumed`).toBe(expected.resumed);
+        expect(generation, `${label} generation`).toBe(expected.generation);
+        expect(config, `${label} config`).toEqual(expected.config);
+        expect(background, `${label} background`).toBe(expected.background);
+        expect(socket, `${label} socket`).toBe(expected.socket);
+      });
+    }
   });
 });

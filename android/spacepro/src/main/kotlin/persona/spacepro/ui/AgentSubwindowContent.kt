@@ -40,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,6 +91,7 @@ import persona.spacepro.state.ScrollTailFingerprint
 import persona.spacepro.state.SpatialFollowBottomPolicy
 import persona.spacepro.state.SpatialTerminalControlState
 import persona.spacepro.state.SpatialTerminalFormatter
+import persona.spacepro.state.SpatialTerminalV2Model
 import persona.spacepro.state.SpatialUiState
 import persona.spacepro.state.TerminalStyledLine
 import persona.spacepro.state.SubwindowMode
@@ -234,7 +236,7 @@ fun CompanionSubwindowContent(
                             }
                         }
                         val inspectedMachine = inspectedSession?.let { s ->
-                            state.machineById[s.machineId]?.takeIf { it.online && AgentToolbar.Inspector.remoteScreen }
+                            state.machineById[s.machineId]?.takeIf { !it.pending && it.online && AgentToolbar.Inspector.remoteScreen }
                         }
                         if (inspectedMachine != null && onOpenRemoteScreen != null) {
                             SpatialSecondaryIconButton(
@@ -301,12 +303,16 @@ fun CompanionSubwindowContent(
                 swarmBoardActions = swarmBoardActions,
             )
             is SubwindowMode.TerminalPane -> {
+                // P2-04(R12) / P2-02(R14): Cap ONLY expanded height so collapsed toolbar wraps tightly
+                // and LiveTerminalPanel receives 100% of remaining height.
                 if (terminalPaneCallbacks != null) {
-                    SpatialStandaloneTerminalToolbar(
-                        mode = mode,
-                        state = state,
-                        callbacks = terminalPaneCallbacks,
-                    )
+                    Box(modifier = Modifier.heightIn(max = SpatialTokens.TerminalToolbarMaxHeight).fillMaxWidth()) {
+                        SpatialStandaloneTerminalToolbar(
+                            mode = mode,
+                            state = state,
+                            callbacks = terminalPaneCallbacks,
+                        )
+                    }
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     LiveTerminalPanel(
@@ -525,7 +531,6 @@ fun LiveTerminalPanel(
     val confirmHaptic = rememberSpatialConfirmHaptic()
     val playSound = rememberSpatialAudioFeedback()
     val metaStyle = spatialMetaStyle()
-    val monoStyle = remember(metaStyle) { metaStyle.copy(fontFamily = FontFamily.Monospace) }
     val snapshot = if (terminalSnapshotFlow != null) {
         terminalSnapshotFlow.collectAsState(initial = initialTerminalSnapshot ?: state.terminalSnapshots[sessionKey]).value
     } else {
@@ -536,6 +541,7 @@ fun LiveTerminalPanel(
     val canType = !persona.spacepro.state.SpatialSwarmBoardModel.isReadOnlySwarmStub(sessionRow) &&
         when {
             state.workspaceMode == WorkspaceMode.Demo -> true
+            // P1-02(R3): Standalone `pane:` addresses only accept input while Active (Fitted is read-only view).
             sessionKey.isPaneAddress -> snapshot?.isLive == true && controlState == SpatialTerminalControlState.Active
             else -> snapshot?.isLive == true &&
                 controlState != SpatialTerminalControlState.Busy &&
@@ -545,7 +551,19 @@ fun LiveTerminalPanel(
     var copied by remember(sessionKey) { mutableStateOf(false) }
     val density = LocalDensity.current
     val typographyScale = LocalSpatialTypographyScale.current
-    val terminalFontSp = SpatialTypographyMetrics.metaFontSp(typographyScale)
+    // P1-05(R2) & P1-06(R2): Consume shared Wave 47 display prefs and precomputed search matches in O(1).
+    val viewPrefs = if (sessionKey.isPaneAddress) state.terminalPanes.viewPrefsFor(sessionKey) else null
+    val effectiveZoom = SpatialTerminalV2Model.clampFontZoom(viewPrefs?.fontZoom ?: SpatialTerminalV2Model.DEFAULT_FONT_ZOOM)
+    val searchOpen = viewPrefs?.searchOpen == true
+    val terminalFontSp = SpatialTypographyMetrics.metaFontSp(typographyScale) * effectiveZoom
+    // P2-10(R1): Match TerminalGeometry.estimateCell(heightDp = em * 1.2f + lineSpacingDp) exactly!
+    val zoomedMonoStyle = remember(metaStyle, terminalFontSp) {
+        metaStyle.copy(
+            fontFamily = FontFamily.Monospace,
+            fontSize = terminalFontSp.sp,
+            lineHeight = (terminalFontSp * 1.2f).sp,
+        )
+    }
     val focusRequester = remember(sessionKey) { FocusRequester() }
     var containerSizePx by remember(sessionKey) { mutableStateOf(IntSize.Zero) }
     val fitted = remember(containerSizePx, terminalFontSp, density.density, density.fontScale) {
@@ -569,6 +587,47 @@ fun LiveTerminalPanel(
     val styledLines = remember(snapshot) {
         snapshot?.styledLines?.takeIf { it.isNotEmpty() }
             ?: snapshot?.lines.orEmpty().map { TerminalStyledLine(it) }
+    }
+    // P2-02(R3/R4): Only highlight search offsets when they match this snapshot's lines (O(1) fast path + identical-poll fallback)!
+    val freshSearchPrefs = viewPrefs?.takeIf {
+        val snapLines = snapshot?.lines
+        val matched = it.matchedSnapshotLinesRef
+        matched != null && snapLines != null && (matched === snapLines || matched == snapLines)
+    }
+    val matchesByLine = freshSearchPrefs?.matchesByLine.orEmpty()
+    val clampedMatchIdx = freshSearchPrefs?.activeMatchIndex ?: -1
+    val activeMatch = freshSearchPrefs?.activeMatch
+    // P2-11(R1) / P2-01(R16) / P2-04(R17): Measure wrapped-line match offset against the active line and
+    // actual layout inputs, and only scroll on explicit user navigation (never yank on live output polls).
+    val navSeq = freshSearchPrefs?.searchNavigationSeq ?: 0L
+    val activeMatchLineText = activeMatch?.let { styledLines.getOrNull(it.lineIndex)?.text }
+    var activeMatchTopPx by remember(activeMatch, activeMatchLineText, clampedMatchIdx, effectiveZoom, containerSizePx.width) {
+        mutableStateOf<Int?>(null)
+    }
+    var scrolledNavSeq by remember(sessionKey) { mutableStateOf(0L) }
+    var awaitingMeasuredOffsetForSeq by remember(sessionKey) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(navSeq, searchOpen, activeMatch != null) {
+        if (searchOpen && navSeq > 0L && navSeq != scrolledNavSeq && activeMatch != null && activeMatch.lineIndex in styledLines.indices) {
+            scrolledNavSeq = navSeq
+            val measured = activeMatchTopPx
+            if (measured != null) {
+                awaitingMeasuredOffsetForSeq = null
+                listState.scrollToItem(activeMatch.lineIndex, scrollOffset = measured.coerceAtLeast(0))
+            } else {
+                awaitingMeasuredOffsetForSeq = navSeq
+                listState.scrollToItem(activeMatch.lineIndex, scrollOffset = 0)
+            }
+        }
+    }
+    LaunchedEffect(activeMatchTopPx, awaitingMeasuredOffsetForSeq, searchOpen) {
+        val targetSeq = awaitingMeasuredOffsetForSeq
+        val measured = activeMatchTopPx
+        if (searchOpen && targetSeq != null && targetSeq == scrolledNavSeq && measured != null &&
+            activeMatch != null && activeMatch.lineIndex in styledLines.indices
+        ) {
+            awaitingMeasuredOffsetForSeq = null
+            listState.scrollToItem(activeMatch.lineIndex, scrollOffset = measured.coerceAtLeast(0))
+        }
     }
     val firstLineSeq = snapshot?.droppedScrollbackCount ?: 0
     val pinnedToBottom by remember(listState, styledLines.size) {
@@ -600,11 +659,44 @@ fun LiveTerminalPanel(
             copied = false
         }
     }
-    LaunchedEffect(currentTail) {
-        if (SpatialFollowBottomPolicy.shouldAutoScroll(pinnedToBottom, previousTail, currentTail)) {
-            listState.scrollToItem((styledLines.size - 1).coerceAtLeast(0))
+    LaunchedEffect(currentTail, searchOpen) {
+        // P2-01(R13): Never let tail-following override active scrollback search navigation (including on remount).
+        if (!searchOpen && SpatialFollowBottomPolicy.shouldAutoScroll(pinnedToBottom, previousTail, currentTail)) {
+            // P2-03(R10): Keep the active cursor row visible even when editing above the viewport tail.
+            val curRow = snapshot?.cursorRow
+            val targetIndex = if (curRow != null && curRow in styledLines.indices && curRow < styledLines.lastIndex) {
+                curRow
+            } else {
+                (styledLines.size - 1).coerceAtLeast(0)
+            }
+            listState.scrollToItem(targetIndex)
         }
         previousTail = currentTail
+    }
+    // P2-01(R11) / P2-03(R12) / P2-02(R22) / P2-04(R23): Follow editing cursor row only when the Demo cursor
+    // actually moves with search staying closed and viewport dimensions unchanged (never yanking on Find close or resize).
+    var lastDemoCursor by remember(sessionKey) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var lastDemoViewport by remember(sessionKey) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var lastSearchOpen by remember(sessionKey) { mutableStateOf(searchOpen) }
+    LaunchedEffect(snapshot?.cursorRow, snapshot?.cursorCol, snapshot?.cols, snapshot?.rows, searchOpen, state.workspaceMode) {
+        val curRow = snapshot?.cursorRow
+        val curCol = snapshot?.cursorCol
+        val cursorPair = if (curRow != null && curCol != null) curRow to curCol else null
+        val viewportPair = snapshot?.let { it.cols to it.rows }
+        val viewportChanged = viewportPair != null && viewportPair != lastDemoViewport
+        val searchJustClosed = lastSearchOpen && !searchOpen
+        val cursorMoved = cursorPair != null && cursorPair != lastDemoCursor
+        if (cursorPair != null) lastDemoCursor = cursorPair
+        if (viewportPair != null) lastDemoViewport = viewportPair
+        lastSearchOpen = searchOpen
+        if (state.workspaceMode != WorkspaceMode.Demo || searchOpen || searchJustClosed || viewportChanged || !cursorMoved || curRow == null) {
+            return@LaunchedEffect
+        }
+        if (curRow !in styledLines.indices) return@LaunchedEffect
+        val visibleIndices = listState.layoutInfo.visibleItemsInfo.map { it.index }
+        if (visibleIndices.isNotEmpty() && curRow !in visibleIndices) {
+            listState.scrollToItem(curRow)
+        }
     }
     LaunchedEffect(sessionKey, fitted, snapshot?.cols, snapshot?.rows) {
         val size = fitted ?: return@LaunchedEffect
@@ -742,18 +834,55 @@ fun LiveTerminalPanel(
         ) {
             items(count = styledLines.size, key = { idx -> firstLineSeq + idx }) { idx ->
                 val line = styledLines[idx]
-                if (line.spans.isEmpty()) {
+                val lineHits = matchesByLine[idx]
+                if (line.spans.isEmpty() && lineHits.isNullOrEmpty()) {
                     Text(
                         text = line.text,
-                        style = monoStyle,
+                        style = zoomedMonoStyle,
                         color = if (line.text.startsWith("$")) palette.terminalPrompt else palette.terminalText,
                     )
                 } else {
-                    val annotated = remember(line, palette.isDark) { buildTerminalAnnotatedLine(line, palette) }
+                    val annotated = remember(line, palette.isDark, lineHits, activeMatch) {
+                        val base = if (line.spans.isEmpty()) {
+                            AnnotatedString(line.text)
+                        } else {
+                            buildTerminalAnnotatedLine(line, palette)
+                        }
+                        if (lineHits.isNullOrEmpty()) {
+                            base
+                        } else {
+                            buildAnnotatedString {
+                                append(base)
+                                lineHits.forEach { hit ->
+                                    val isActive = activeMatch == hit
+                                    val s = hit.start.coerceIn(0, line.text.length)
+                                    val e = hit.end.coerceIn(s, line.text.length)
+                                    if (e > s) {
+                                        addStyle(
+                                            style = SpanStyle(
+                                                // P2-04(R14): Use opaque accentFill + onAccent (>= 4.5:1) for active match in Light & Dark!
+                                                background = if (isActive) palette.accentFill else palette.accentFill.copy(alpha = 0.22f),
+                                                color = if (isActive) palette.onAccent else palette.terminalText,
+                                            ),
+                                            start = s,
+                                            end = e,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Text(
                         text = annotated,
-                        style = monoStyle,
+                        style = zoomedMonoStyle,
                         color = palette.terminalText,
+                        onTextLayout = { layout ->
+                            val hit = activeMatch
+                            if (hit != null && hit.lineIndex == idx && layout.layoutInput.text.isNotEmpty()) {
+                                val charIdx = hit.start.coerceIn(0, layout.layoutInput.text.length - 1)
+                                activeMatchTopPx = layout.getBoundingBox(charIdx).top.toInt().coerceAtLeast(0)
+                            }
+                        },
                     )
                 }
             }
@@ -804,7 +933,18 @@ fun LiveTerminalPanel(
                 enabled = canType,
                 onValueChange = { cmdInput = it },
                 modifier = Modifier.weight(1f).defaultMinSize(minHeight = SpatialTokens.HitMin),
-                placeholder = { Text(text = stringResource(R.string.spacepro_terminal_send_hint), style = metaStyle) },
+                placeholder = {
+                    Text(
+                        text = stringResource(
+                            if (!canType && sessionKey.isPaneAddress && controlState == SpatialTerminalControlState.Fitted) {
+                                R.string.spacepro_read_only_session
+                            } else {
+                                R.string.spacepro_terminal_send_hint
+                            },
+                        ),
+                        style = metaStyle,
+                    )
+                },
                 singleLine = true,
             )
             Button(

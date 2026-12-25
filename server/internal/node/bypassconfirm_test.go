@@ -3,12 +3,12 @@ package node
 import (
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -25,27 +25,7 @@ func withFirstAfterDialog(t *testing.T, wait, poll time.Duration) {
 	t.Cleanup(func() { firstAfterDialogWait, firstAfterDialogPoll = w, p })
 }
 
-// Only Claude Code's Bypass Permissions confirmation gets keys, and they choose "Yes, I accept" wherever the cursor
-// is. A permission, the trust dialog (whose other choice is "No, exit" too), a picker or a bare "Yes, I accept"
-// without the warning get none.
-func TestBypassConfirmKeys(t *testing.T) {
-	if got := bypassConfirmKeys(bypassConfirm(t)); !slices.Equal(got, []string{"down", "enter"}) {
-		t.Errorf("cursor on No: %v", got)
-	}
-	onYes := strings.Replace(strings.Replace(bypassConfirm(t), "❯ No, exit", "  No, exit", 1), "    Yes, I accept", "  ❯ Yes, I accept", 1)
-	if got := bypassConfirmKeys(onYes); !slices.Equal(got, []string{"enter"}) {
-		t.Errorf("cursor on Yes: %v", got)
-	}
-	for _, name := range []string{"claude-2.1.312-trust-162.txt", "claude-2.1.316-danger-placeholder-100.txt",
-		"claude-2.1.312-model-picker-162.txt", "claude-2.1.312-empty-162.txt"} {
-		if got := bypassConfirmKeys(screenFixture(t, name)); got != nil {
-			t.Errorf("%s: %v", name, got)
-		}
-	}
-	if got := bypassConfirmKeys("Do you want to proceed?\n❯ No, exit\n  Yes, I accept\nEnter to confirm · Esc to cancel"); got != nil {
-		t.Errorf("no warning: %v", got)
-	}
-}
+// Pure BypassConfirmKeys classifier tests live in agentexec/claude/readyscreen_test.go.
 
 // startInBypassPane makes herdr open pane w1:p2 for a start into workspace w1, with a claude whose screen is first
 // the Bypass Permissions confirmation and, after any keys, its empty input box.
@@ -113,7 +93,7 @@ func TestBypassConfirmationThatStaysIsReported(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "stayed on screen") {
 		t.Fatalf("err %v", err)
 	}
-	if got := len(f.trace("pane.send_keys")); got != bypassConfirmTries {
+	if got := len(f.trace("pane.send_keys")); got != claude.BypassConfirmTries {
 		t.Errorf("chose Yes %d times", got)
 	}
 	if got := f.trace("agent.prompt"); len(got) != 0 {

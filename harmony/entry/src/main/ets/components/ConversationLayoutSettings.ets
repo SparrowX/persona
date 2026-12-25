@@ -2,8 +2,11 @@ import { BACKGROUND_ACTIVITY_PLACEMENT_ID, composerModelEditor, deviceChatToolRo
   conversationPlacementRows, messageProcessBlocksRegion, modelID } from '../core/ConversationPlacements';
 import type { ComposerModelChoice, ComposerModelEditor, ComposerModelVariant, ConversationHeaderAction, ConversationPlacementSection } from '../core/ConversationPlacements';
 import { savedPromptPlacementRegion, savedPromptPlacementReset, savedPromptPlacementRows } from '../core/SavedPromptPlacements';
-import { secondaryPlacementReset, secondaryPlacementRows, secondaryPlacementSections, secondarySectionLabel } from '../core/SecondaryPlacements';
-import type { SecondaryPlacementGroup, SecondaryPlacementSection } from '../core/SecondaryPlacements';
+import { secondaryPlacementReset, secondaryPlacementRows, secondaryPlacementSections, secondarySectionLabel,
+  sidebarConversationsVariantEditor } from '../core/SecondaryPlacements';
+import type { SecondaryPlacementGroup, SecondaryPlacementSection, SidebarConversationVariantChoice,
+  SidebarConversationVariantEditor } from '../core/SecondaryPlacements';
+import { isSidebarDerivedNavEnabled } from '../core/LabsSettings';
 import { layoutSectionTitleKey } from '../core/LayoutSections';
 import type { LayoutSection } from '../core/LayoutSections';
 import { COMPACT_FOCUS_PRESET_ID, overallDefaultSelectedKeys, overallRecommendationDismissKey,
@@ -542,6 +545,46 @@ export struct ConversationLayoutSettings {
     return folded ? tr('conversation_layout_background_fold') : tr('agent_expand');
   }
 
+  @Computed get sidebarVariantEditor(): SidebarConversationVariantEditor | undefined {
+    return sidebarConversationsVariantEditor(
+      this.model.publicPlacementRead,
+      this.formFactor,
+      this.model.legacySidebarDerivedNavServer,
+      isSidebarDerivedNavEnabled(),
+    );
+  }
+
+  private sidebarVariantLabel(choice: SidebarConversationVariantChoice): string {
+    if (choice === 'three-column') return tr('conversation_layout_sidebar_mode_three_column');
+    if (choice === 'restore') return tr('conversation_layout_restore');
+    return tr('conversation_layout_sidebar_mode_default');
+  }
+
+  private sidebarVariantOptions(editor: SidebarConversationVariantEditor): SelectOption[] {
+    return editor.choices.map((choice: SidebarConversationVariantChoice): SelectOption => ({
+      value: this.sidebarVariantLabel(choice),
+    }));
+  }
+
+  @Builder sidebarVariantRow(editor: SidebarConversationVariantEditor) {
+    Column() {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center }) {
+        this.rowTitle(tr('conversation_layout_sidebar_mode'))
+        Select(this.sidebarVariantOptions(editor))
+          .attributeModifier(SelectStyles.inline)
+          .selected(Math.max(0, editor.choices.indexOf(editor.variant)))
+          .value(this.sidebarVariantLabel(editor.variant))
+          .enabled(this.canEditStyle())
+          .accessibilityText(tr('conversation_layout_sidebar_mode') + ' · ' + this.sidebarVariantLabel(editor.variant))
+          .onSelect((index: number) => {
+            const choice = editor.choices[index];
+            if (choice) void this.model.editSidebarConversationVariant(this.formFactor, choice);
+          })
+          .id('settings.conversation-layout.sidebar-variant')
+      }.width('100%').padding(Tokens.inset)
+    }.backgroundColor(Colors.surface).borderRadius(Tokens.card).width('100%')
+  }
+
   @Builder backgroundActivityRow() {
     Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center }) {
       this.rowTitle(tr('background_activity'))
@@ -828,6 +871,7 @@ export struct ConversationLayoutSettings {
         this.areaHeading('conversation_layout_sidebar')
         SidebarLayoutSettings({ model: this.model, active: this.active, collapsible: true })
         this.sectionHeading(secondarySectionLabel('sidebarConversations'))
+        if (this.sidebarVariantEditor) this.sidebarVariantRow(this.sidebarVariantEditor)
         this.placementRows('sidebarConversations')
         this.areaHeading('conversation_layout_chat')
         this.detail(this.formFactor === 'compact' ? 'conversation_layout_scope_compact' : 'conversation_layout_scope_regular')

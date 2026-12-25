@@ -13,7 +13,7 @@ import PersonaWire
         #expect(PlanTaskRow.permissions.contains("auto"))
         #expect(PlanTaskRow.permissionLabel("auto") == "自动审批")
         #expect(PlanTaskRow.permissionLabel("default") == "逐项确认")
-        #expect(PlanTaskRow.permissionLabel("default", fallbackToDefault: true) == "默认权限")
+        #expect(PlanTaskRow.permissionLabel("default", fallbackToDefault: true) == "逐项确认")
         #expect(PlanTaskRow.permissionLabel("bypassPermissions") == "完全访问")
         #expect(Set(PlanTaskRow.permissions.map { PlanTaskRow.permissionLabel($0) }).count == PlanTaskRow.permissions.count)
     }

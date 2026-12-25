@@ -21,15 +21,15 @@ import (
 // Host ports. The node root keeps the *Node-facing key/session wrappers.
 
 const (
-	DirConfigMost = 256 << 10
+	dirConfigMost = 256 << 10
 	DirHeadMost   = 256 << 10
-	DirGitWait    = 10 * time.Second
-	ProjectTemp   = "temp"
+	dirGitWait    = 10 * time.Second
+	projectTemp   = "temp"
 )
 
-var ForgeHosts = []string{"github.com", "gitlab.com", "bitbucket.org", "codeberg.org", "gitee.com", "dev.azure.com"}
+var forgeHosts = []string{"github.com", "gitlab.com", "bitbucket.org", "codeberg.org", "gitee.com", "dev.azure.com"}
 
-var HostAliases = map[string]string{"ssh.github.com": "github.com", "www.github.com": "github.com",
+var hostAliases = map[string]string{"ssh.github.com": "github.com", "www.github.com": "github.com",
 	"altssh.gitlab.com": "gitlab.com", "altssh.bitbucket.org": "bitbucket.org", "ssh.dev.azure.com": "dev.azure.com"}
 
 // DirKey names a bucket directory relative to home.
@@ -47,11 +47,11 @@ func DirKey(cwd, home string, temps bool) string {
 	case !temps && TempDir(cwd):
 		return proto.UsageDirTemp
 	}
-	return HomeRelative(cwd, home)
+	return homeRelative(cwd, home)
 }
 
-// TempKey reports whether a bucket directory is a temporary folder or token.
-func TempKey(dir, home string) bool {
+// tempKey reports whether a bucket directory is a temporary folder or token.
+func tempKey(dir, home string) bool {
 	if dir == proto.UsageDirTemp {
 		return true
 	}
@@ -61,8 +61,8 @@ func TempKey(dir, home string) bool {
 	return filepath.IsAbs(dir) && TempDir(filepath.Clean(dir))
 }
 
-// HomeRelative writes path relative to home as "~", resolving symlinks.
-func HomeRelative(path, home string) string {
+// homeRelative writes path relative to home as "~", resolving symlinks.
+func homeRelative(path, home string) string {
 	if home == "" {
 		return path
 	}
@@ -83,8 +83,8 @@ var TempRoots = func() []string {
 	return []string{tmp, realPath(tmp), "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders"}
 }
 
-// TempRoot returns the longest temp root holding path, or "".
-func TempRoot(path string) string {
+// tempRoot returns the longest temp root holding path, or "".
+func tempRoot(path string) string {
 	best := ""
 	for _, root := range TempRoots() {
 		if (path == root || strings.HasPrefix(path, root+string(filepath.Separator))) && len(root) > len(best) {
@@ -95,19 +95,19 @@ func TempRoot(path string) string {
 }
 
 // TempDir reports whether path is inside a temporary folder.
-func TempDir(path string) bool { return TempRoot(path) != "" }
+func TempDir(path string) bool { return tempRoot(path) != "" }
 
-// FirstCwd is the first "cwd":"…" value in b.
-func FirstCwd(b []byte) string { return Host.Zst.FirstCwd(b) }
+// firstCwd is the first "cwd":"…" value in b.
+func firstCwd(b []byte) string { return Host.Zst.FirstCwd(b) }
 
-// Remote normalizes a git remote URL into host/path/key.
-func Remote(remote string) (host, path, key string, ok bool) {
-	remote = strings.TrimSpace(remote)
-	if remote == "" || strings.ContainsAny(remote, " \t\r\n\x00") {
+// remote normalizes a git remote URL into host/path/key.
+func remote(raw string) (host, path, key string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n\x00") {
 		return "", "", "", false
 	}
-	if strings.Contains(remote, "://") {
-		u, err := url.Parse(remote)
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
 		if err != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 			return "", "", "", false
 		}
@@ -118,11 +118,11 @@ func Remote(remote string) (host, path, key string, ok bool) {
 		}
 		host, path = u.Hostname(), u.Path
 	} else {
-		at := strings.IndexByte(remote, ':')
-		if at <= 0 || strings.ContainsAny(remote[:at], "/\\") || strings.HasPrefix(remote, ".") || strings.HasPrefix(remote, "~") {
+		at := strings.IndexByte(raw, ':')
+		if at <= 0 || strings.ContainsAny(raw[:at], "/\\") || strings.HasPrefix(raw, ".") || strings.HasPrefix(raw, "~") {
 			return "", "", "", false
 		}
-		host, path = remote[:at], remote[at+1:]
+		host, path = raw[:at], raw[at+1:]
 		if i := strings.LastIndexByte(host, '@'); i >= 0 {
 			host = host[i+1:]
 		}
@@ -134,7 +134,7 @@ func Remote(remote string) (host, path, key string, ok bool) {
 		}
 	}
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	if alias, ok := HostAliases[host]; ok {
+	if alias, ok := hostAliases[host]; ok {
 		host = alias
 	}
 	var segs []string
@@ -149,24 +149,24 @@ func Remote(remote string) (host, path, key string, ok bool) {
 	if host == "dev.azure.com" && len(segs) == 4 && segs[0] == "v3" {
 		segs = []string{segs[1], segs[2], "_git", segs[3]}
 	}
-	if !HostName(host) || len(segs) == 0 {
+	if !hostName(host) || len(segs) == 0 {
 		return "", "", "", false
 	}
 	for _, s := range segs {
-		if !Segment(s) {
+		if !segment(s) {
 			return "", "", "", false
 		}
 	}
 	path = strings.Join(segs, "/")
 	key = "git:" + host + "/" + path
-	if slices.Contains(ForgeHosts, host) {
+	if slices.Contains(forgeHosts, host) {
 		key = "git:" + host + "/" + strings.ToLower(path)
 	}
 	return host, path, key, true
 }
 
-// HostName validates a forge host name.
-func HostName(h string) bool {
+// hostName validates a forge host name.
+func hostName(h string) bool {
 	if h == "" || h[0] == '.' || h[0] == '-' || h[len(h)-1] == '-' {
 		return false
 	}
@@ -178,8 +178,8 @@ func HostName(h string) bool {
 	return true
 }
 
-// Segment validates a repository path segment.
-func Segment(s string) bool {
+// segment validates a repository path segment.
+func segment(s string) bool {
 	if s == "" || s == "." || s == ".." {
 		return false
 	}
@@ -191,8 +191,8 @@ func Segment(s string) bool {
 	return true
 }
 
-// GitConfigOf returns the config file of the repository worktree points at.
-func GitConfigOf(worktree string) string {
+// gitConfigOf returns the config file of the repository worktree points at.
+func gitConfigOf(worktree string) string {
 	dotGit := filepath.Join(worktree, ".git")
 	st, err := os.Stat(dotGit)
 	if err != nil {
@@ -201,18 +201,18 @@ func GitConfigOf(worktree string) string {
 	if st.IsDir() {
 		return filepath.Join(dotGit, "config")
 	}
-	gitDir := PointedGitDir(dotGit, worktree)
+	gitDir := pointedGitDir(dotGit, worktree)
 	if gitDir == "" {
 		return ""
 	}
-	if common := CommonDir(gitDir); common != "" {
+	if common := commonDir(gitDir); common != "" {
 		gitDir = common
 	}
 	return filepath.Join(gitDir, "config")
 }
 
-// ConfigRemote parses the first named remote URL from a git config.
-func ConfigRemote(config string) (name, rawURL string, read bool) {
+// configRemote parses the first named remote URL from a git config.
+func configRemote(config string) (name, rawURL string, read bool) {
 	f, err := os.Open(config)
 	if err != nil {
 		return "", "", false
@@ -220,8 +220,8 @@ func ConfigRemote(config string) (name, rawURL string, read bool) {
 	defer f.Close()
 	urls, order := map[string]string{}, []string{}
 	section := ""
-	sc := bufio.NewScanner(io.LimitReader(f, DirConfigMost))
-	sc.Buffer(make([]byte, 0, 4096), DirConfigMost)
+	sc := bufio.NewScanner(io.LimitReader(f, dirConfigMost))
+	sc.Buffer(make([]byte, 0, 4096), dirConfigMost)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if strings.HasPrefix(line, "[") {
@@ -258,9 +258,9 @@ func ConfigRemote(config string) (name, rawURL string, read bool) {
 	return "", "", true
 }
 
-// RootCommit returns the first commit of a worktree's history.
-func RootCommit(ctx context.Context, worktree string) string {
-	out, err := Host.GitTimed(ctx, worktree, DirGitWait, "rev-list", "--max-parents=0", "HEAD")
+// rootCommit returns the first commit of a worktree's history.
+func rootCommit(ctx context.Context, worktree string) string {
+	out, err := Host.GitTimed(ctx, worktree, dirGitWait, "rev-list", "--max-parents=0", "HEAD")
 	if err != nil {
 		return ""
 	}
@@ -273,46 +273,46 @@ func RootCommit(ctx context.Context, worktree string) string {
 	return best
 }
 
-// GitPlace is the .git location a directory sits in.
+// gitPlace is the .git location a directory sits in.
 type gitPlace struct {
 	Root     string
 	Worktree string
 	Branch   string
 }
 
-// ReadGitPlace finds the nearest .git above cwd without running git.
-func ReadGitPlace(cwd string) GitPlace {
+// readGitPlace finds the nearest .git above cwd without running git.
+func readGitPlace(cwd string) gitPlace {
 	if cwd == "" || !filepath.IsAbs(cwd) {
-		return GitPlace{}
+		return gitPlace{}
 	}
 	for dir := filepath.Clean(cwd); ; {
 		dotGit := filepath.Join(dir, ".git")
 		if st, err := os.Stat(dotGit); err == nil {
 			switch {
 			case st.IsDir():
-				return GitPlace{Root: dir, Worktree: dir, Branch: HeadBranch(dotGit)}
+				return gitPlace{Root: dir, Worktree: dir, Branch: headBranch(dotGit)}
 			case st.Mode().IsRegular():
-				gitDir := PointedGitDir(dotGit, dir)
+				gitDir := pointedGitDir(dotGit, dir)
 				if gitDir == "" {
-					return GitPlace{}
+					return gitPlace{}
 				}
 				root := dir
-				if common := CommonDir(gitDir); common != "" {
-					root = MainCheckout(common)
+				if common := commonDir(gitDir); common != "" {
+					root = mainCheckout(common)
 				}
-				return GitPlace{Root: root, Worktree: dir, Branch: HeadBranch(gitDir)}
+				return gitPlace{Root: root, Worktree: dir, Branch: headBranch(gitDir)}
 			}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return GitPlace{}
+			return gitPlace{}
 		}
 		dir = parent
 	}
 }
 
-// PointedGitDir reads a .git file's gitdir target.
-func PointedGitDir(file, dir string) string {
+// pointedGitDir reads a .git file's gitdir target.
+func pointedGitDir(file, dir string) string {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return ""
@@ -328,8 +328,8 @@ func PointedGitDir(file, dir string) string {
 	return filepath.Clean(path)
 }
 
-// CommonDir reads a linked worktree's commondir.
-func CommonDir(gitDir string) string {
+// commonDir reads a linked worktree's commondir.
+func commonDir(gitDir string) string {
 	b, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
 	if err != nil {
 		return ""
@@ -344,19 +344,19 @@ func CommonDir(gitDir string) string {
 	return filepath.Clean(path)
 }
 
-// MainCheckout resolves a shared git dir to its main checkout.
-func MainCheckout(common string) string {
+// mainCheckout resolves a shared git dir to its main checkout.
+func mainCheckout(common string) string {
 	if filepath.Base(common) == ".git" {
 		return filepath.Dir(common)
 	}
-	if tree := CoreWorktree(common); tree != "" {
+	if tree := coreWorktree(common); tree != "" {
 		return tree
 	}
 	return common
 }
 
-// CoreWorktree reads core.worktree from a git dir config.
-func CoreWorktree(gitDir string) string {
+// coreWorktree reads core.worktree from a git dir config.
+func coreWorktree(gitDir string) string {
 	b, err := os.ReadFile(filepath.Join(gitDir, "config"))
 	if err != nil {
 		return ""
@@ -384,8 +384,8 @@ func CoreWorktree(gitDir string) string {
 	return ""
 }
 
-// HeadBranch reads the branch ref HEAD names.
-func HeadBranch(gitDir string) string {
+// headBranch reads the branch ref HEAD names.
+func headBranch(gitDir string) string {
 	b, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
 	if err != nil {
 		return ""
@@ -398,8 +398,8 @@ func HeadBranch(gitDir string) string {
 	return branch
 }
 
-// ResolveDir resolves the project a bucket directory belongs to.
-func ResolveDir(ctx context.Context, home, dir string) (proto.UsageDir, bool) {
+// resolveDir resolves the project a bucket directory belongs to.
+func resolveDir(ctx context.Context, home, dir string) (proto.UsageDir, bool) {
 	abs := dir
 	if dir == "~" || strings.HasPrefix(dir, "~/") {
 		abs = filepath.Join(home, strings.TrimPrefix(dir, "~"))
@@ -408,7 +408,7 @@ func ResolveDir(ctx context.Context, home, dir string) (proto.UsageDir, bool) {
 		return proto.UsageDir{}, false
 	}
 	temp := TempDir(filepath.Clean(abs))
-	tempDir := proto.UsageDir{Dir: dir, Project: ProjectTemp}
+	tempDir := proto.UsageDir{Dir: dir, Project: projectTemp}
 	if st, err := os.Stat(abs); err != nil || !st.IsDir() {
 		if temp {
 			return tempDir, true
@@ -417,9 +417,9 @@ func ResolveDir(ctx context.Context, home, dir string) (proto.UsageDir, bool) {
 	}
 	physical, physHome := realPath(filepath.Clean(abs)), realPath(filepath.Clean(home))
 	out := proto.UsageDir{Dir: dir}
-	p := ReadGitPlace(physical)
+	p := readGitPlace(physical)
 	if temp {
-		if root := TempRoot(physical); root != "" && !strings.HasPrefix(p.Worktree, root+string(filepath.Separator)) {
+		if root := tempRoot(physical); root != "" && !strings.HasPrefix(p.Worktree, root+string(filepath.Separator)) {
 			return tempDir, true
 		}
 	}
@@ -427,16 +427,16 @@ func ResolveDir(ctx context.Context, home, dir string) (proto.UsageDir, bool) {
 	var name, raw string
 	read := false
 	if p.Worktree != "" && (!aboveHome || physical == p.Worktree) {
-		name, raw, read = ConfigRemote(GitConfigOf(realPath(p.Worktree)))
+		name, raw, read = configRemote(gitConfigOf(realPath(p.Worktree)))
 	}
 	if read {
 		worktree, root := realPath(p.Worktree), realPath(p.Root)
-		out.Place, out.Worktree = HomeRelative(worktree, home), worktree != root
-		host, path, key, ok := Remote(raw)
+		out.Place, out.Worktree = homeRelative(worktree, home), worktree != root
+		host, path, key, ok := remote(raw)
 		if (!ok || !strings.Contains(host, ".")) && raw != "" && strings.ContainsRune(raw, ':') && !filepath.IsAbs(raw) &&
 			!strings.HasPrefix(raw, "file:") {
-			if got, err := Host.GitTimed(ctx, worktree, DirGitWait, "remote", "get-url", name); err == nil {
-				if h, p, k, good := Remote(strings.TrimSpace(got)); good && strings.Contains(h, ".") {
+			if got, err := Host.GitTimed(ctx, worktree, dirGitWait, "remote", "get-url", name); err == nil {
+				if h, p, k, good := remote(strings.TrimSpace(got)); good && strings.Contains(h, ".") {
 					host, path, key, ok = h, p, k, true
 				}
 			}
@@ -446,7 +446,7 @@ func ResolveDir(ctx context.Context, home, dir string) (proto.UsageDir, bool) {
 			return out, true
 		}
 		out.Name = strings.TrimSuffix(filepath.Base(root), ".git")
-		if commit := RootCommit(ctx, worktree); commit != "" {
+		if commit := rootCommit(ctx, worktree); commit != "" {
 			out.Project = "local:" + commit
 		} else if temp {
 			return tempDir, true
@@ -473,7 +473,7 @@ func ResolveDir(ctx context.Context, home, dir string) (proto.UsageDir, bool) {
 	return out, true
 }
 
-// DirBook resolves requested directories once in the background and keeps the
+// dirBook resolves requested directories once in the background and keeps the
 // resolved set for reports.
 type dirBook struct {
 	Home     string
@@ -488,9 +488,9 @@ type dirBook struct {
 	Wake     chan struct{}
 }
 
-// NewDirBook creates an empty resolver with the production ResolveDir.
+// NewDirBook creates an empty resolver with the production resolveDir.
 func NewDirBook(home string) *DirBook {
-	return &DirBook{Home: home, Resolve: ResolveDir, Asked: map[string]bool{}, Wake: make(chan struct{}, 1)}
+	return &DirBook{Home: home, Resolve: resolveDir, Asked: map[string]bool{}, Wake: make(chan struct{}, 1)}
 }
 
 // Want asks for dir to be resolved once.
@@ -538,9 +538,9 @@ func (u *DirBook) Run(ctx context.Context) {
 	}
 }
 
-// Take returns resolved directories since the last take; all returns every
+// take returns resolved directories since the last take; all returns every
 // resolved so far.
-func (u *DirBook) Take(all bool) []proto.UsageDir {
+func (u *DirBook) take(all bool) []proto.UsageDir {
 	if u == nil {
 		return nil
 	}

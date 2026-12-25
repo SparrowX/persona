@@ -50,7 +50,7 @@ public nonisolated enum CodeCopyMarkdown {
             .filter { r in !code.contains { NSLocationInRange(r.location, $0.whole) } }
         var out = ""
         var at = 0
-        for c in code where !links.contains(where: { NSIntersectionRange($0, c.whole).length > 0 }) {
+        for c in code where !links.contains(where: { NSIntersectionRange($0, c.whole).length > 0 }) && !PathMarkdown.afterBang(c.whole.location, in: ns) {
             var inner = ns.substring(with: c.inner)
             // CommonMark takes one space off each end of a span that has words between them.
             if inner.count > 2, inner.hasPrefix(" "), inner.hasSuffix(" "), !inner.allSatisfy({ $0 == " " }) {

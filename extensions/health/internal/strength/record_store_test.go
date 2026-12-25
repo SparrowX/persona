@@ -220,7 +220,7 @@ func TestRecordStoreExercisesAndDraftEditing(t *testing.T) {
 	if linked, err := store.LinkExerciseCatalog(ctx, created.ID, CatalogKey("other"), CatalogKey("x"), recordNow); err != nil || linked {
 		t.Fatalf("CAS mismatch = %v %v", linked, err)
 	}
-	updated, err := store.UpdateExercise(ctx, created.ID, ExerciseInput{Name: "Flat Bench", Equipment: "dumbbell"}, recordNow.Add(time.Minute))
+	updated, err := store.UpdateExercise(ctx, created.ID, func(Exercise) ExerciseInput { return ExerciseInput{Name: "Flat Bench", Equipment: "dumbbell"} }, recordNow.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("UpdateExercise: %v", err)
 	}
@@ -461,5 +461,69 @@ func TestRecordStoreNilHubUnavailable(t *testing.T) {
 	}
 	if _, err := store.SettleDraft(context.Background(), SettlementCommand{}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("nil settle error = %v", err)
+	}
+}
+
+// TestRecordStoreConcurrentPatchesMergeAcrossCASRetries exercises the real
+// compare-and-set loop against the in-memory record hub: two callers patch
+// different fields concurrently. Every conflict retry must re-read the latest
+// row and re-apply its own patch, so both changes survive. Run under -race.
+func TestRecordStoreConcurrentPatchesMergeAcrossCASRetries(t *testing.T) {
+	store, _, _ := newStrengthRecordStore(t)
+	ctx := context.Background()
+
+	const rounds = 30
+	for i := 0; i < rounds; i++ {
+		created := recordTestExercise(t, store, fmt.Sprintf("CAS Bench %d", i))
+		id := created.ID
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		errs := make(chan error, 2)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := store.UpdateExercise(ctx, id, func(current Exercise) ExerciseInput {
+				return ExerciseInput{
+					Name: fmt.Sprintf("CAS Renamed %d", i), Aliases: current.Aliases,
+					PrimaryMuscles: current.PrimaryMuscles, SecondaryMuscles: current.SecondaryMuscles,
+					Equipment: current.Equipment, WeightRule: current.WeightRule, Setting: current.Setting,
+				}
+			}, recordNow.Add(time.Minute))
+			errs <- err
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := store.UpdateExercise(ctx, id, func(current Exercise) ExerciseInput {
+				return ExerciseInput{
+					Name: current.Name, Aliases: []string{"cas-alias"},
+					PrimaryMuscles: current.PrimaryMuscles, SecondaryMuscles: current.SecondaryMuscles,
+					Equipment: "dumbbell", WeightRule: current.WeightRule, Setting: current.Setting,
+				}
+			}, recordNow.Add(2*time.Minute))
+			errs <- err
+		}()
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("round %d patch: %v", i, err)
+			}
+		}
+		got, err := store.Exercise(ctx, id)
+		if err != nil || got == nil {
+			t.Fatalf("round %d reload: %v", i, err)
+		}
+		if got.Name != fmt.Sprintf("CAS Renamed %d", i) {
+			t.Fatalf("round %d name lost on retry: %q", i, got.Name)
+		}
+		if got.Equipment != "dumbbell" {
+			t.Fatalf("round %d equipment lost on retry: %q", i, got.Equipment)
+		}
+		if len(got.Aliases) != 1 || got.Aliases[0] != "cas-alias" {
+			t.Fatalf("round %d aliases lost on retry: %v", i, got.Aliases)
+		}
 	}
 }

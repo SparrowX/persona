@@ -738,7 +738,8 @@ func sshInstallOnce(ctx context.Context, host, remote, bin string, guard bool) (
 	cmd := exec.CommandContext(uploadCtx, "ssh", sshArgs(host, deployScript(remote, guard))...)
 	pr, closePipe := gzipPipe(f)
 	defer closePipe()
-	cmd.Stdin = progressReader{r: pr, onProgress: touch}
+	// Pace the bulk stream on the shared link so the computer's live requests and pings are not queued behind it (#35787).
+	cmd.Stdin = progressReader{r: newTransferPacer(uploadCtx, pr), onProgress: touch}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == deployExitWrapper {

@@ -4,6 +4,7 @@
 import { usePublicUIPlacements } from "../../../lib/ui-placements-client";
 import {
   TASKS_DIRECTION_OKR,
+  TASKS_DIRECTION_OKR_COLLECTION,
   projectTasksDirectionOkr,
 } from "../../../views/tasks/tasks-direction-okr-placements";
 import { DirectionOkrSection } from "./DirectionOkrSection";
@@ -41,6 +42,8 @@ export function DirectionOkrSlot({
           owner={owner}
           canWrite={canWrite}
           refreshTick={refreshTick}
+          collectionVisible={okrPlacement.collectionShown}
+          collectionPlacement={TASKS_DIRECTION_OKR_COLLECTION}
         />
       )}
     </>

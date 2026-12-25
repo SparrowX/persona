@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -193,9 +194,9 @@ class StoppedClaudeModesUiTest {
             }
         }
         rule.waitForIdle()
-        rule.onNodeWithTag("chat-stopped").assertExists()
-        rule.onNodeWithTag("chat-stopped-modes").assertExists()
-        rule.onNode(hasText("Takes effect on next start") and hasAnyAncestor(hasTestTag("chat-stopped-modes"))).assertIsDisplayed()
+        rule.onAllNodes(hasTestTag("chat-stopped")).assertCountEquals(0)
+        rule.onNode(hasSetTextAction()).assertIsDisplayed()
+        rule.onNodeWithTag("chat-stopped-auto-resume-hint").assertIsDisplayed()
         rule.onNodeWithTag("chat-mode").assertIsDisplayed()
         rule.onNodeWithTag("model-pill").assertIsDisplayed()
 
@@ -233,6 +234,7 @@ class StoppedClaudeModesUiTest {
             override suspend fun verify(session: Session, action: ChatAction) = ChatActionResult.Done
         }
         val codexStopped = stoppedClaude().copy(agent = "codex", sourceKind = "codex_history")
+        val sessions = fakeSessions(codexStopped)
         rule.setContent {
             PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
                 ChatScreen(
@@ -240,13 +242,23 @@ class StoppedClaudeModesUiTest {
                     fakeChats(),
                     fakeSender,
                     fakeInteractions,
-                    fakeSessions(codexStopped),
+                    sessions,
                     onBack = {},
                     onTerminal = {},
                     onResumeInTerminal = {},
                     chrome = ChatChromeBindings(actions = actions),
                 )
             }
+        }
+        rule.waitForIdle()
+        rule.onAllNodes(hasTestTag("chat-stopped")).assertCountEquals(0)
+        rule.onNode(hasSetTextAction()).assertIsDisplayed()
+        rule.onAllNodes(hasTestTag("chat-stopped-modes")).assertCountEquals(0)
+        rule.onAllNodes(hasTestTag("chat-mode")).assertCountEquals(0)
+
+        // When no terminal engine is enabled, degraded ChatStoppedNote also omits stopped Claude mode controls.
+        rule.runOnIdle {
+            sessions.machines.value = listOf(Machine("desk", "Workstation", online = true, engineHosts = emptyList()))
         }
         rule.waitForIdle()
         rule.onNodeWithTag("chat-stopped").assertExists()

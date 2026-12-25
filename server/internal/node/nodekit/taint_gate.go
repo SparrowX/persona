@@ -32,7 +32,7 @@ func ParseClaudeVersion(out string) string {
 
 // ClaudeProbeResult interprets `claude --version` output, error, and timeout status.
 func ClaudeProbeResult(out []byte, err error, timedOut bool, missingFn func(lines []string, exit127 bool) string) (version string, missing bool) {
-	if err == nil {
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) { // ErrWaitDelay: the shell ended well, a child kept the output open
 		return ParseClaudeVersion(string(out)), false
 	}
 	var ee *exec.ExitError

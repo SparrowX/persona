@@ -5,7 +5,6 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net"
 	"slices"
@@ -70,47 +69,8 @@ func TestAgyConversationAliases(t *testing.T) {
 	}
 }
 
-// The node remembers the agyShownMost pane rows it listed last, and a row names the most recently listed of those that
-// showed its conversation, at most agyAliasesMost, in an order that does not change from one list to the next.
-func TestAgyAliasesNameTheRecentPanes(t *testing.T) {
-	n := &Node{}
-	at := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
-	pane := func(i int) string { return fmt.Sprintf("agy-w1-p%d", i) }
-	for i := range agyShownMost + 2 {
-		n.rememberAgyPanes(map[string]string{pane(i): agyTestID}, at.Add(time.Duration(i)*time.Second))
-	}
-	if len(n.agyShown) != agyShownMost {
-		t.Fatalf("%d panes remembered, want %d", len(n.agyShown), agyShownMost)
-	}
-	for _, i := range []int{0, 1} {
-		if _, ok := n.agyShown[pane(i)]; ok {
-			t.Fatalf("the oldest pane %s was kept", pane(i))
-		}
-	}
-	row := func() []proto.Session {
-		list := []proto.Session{{SessionID: "agy-" + agyTestID, Agent: agyAgent}, {SessionID: pane(agyShownMost), Agent: agyAgent}}
-		n.nameAgyAliases(list, nil)
-		return list
-	}
-	list := row()
-	var want []string
-	for i := agyShownMost + 1; len(want) < agyAliasesMost; i-- {
-		if i != agyShownMost { // listed: its row's id, not an alias
-			want = append(want, pane(i))
-		}
-	}
-	if got := list[0].Aliases(); !slices.Equal(got, want) {
-		t.Fatalf("aliases %v, want %v", got, want)
-	}
-	if got := list[1].Aliases(); got != nil {
-		t.Fatalf("a pane listed under its own id named %v", got)
-	}
-	if listKey(row()) != listKey(list) {
-		t.Fatal("the same panes named again changed the list key")
-	}
-}
-
 // A change of aliases alone changes the list key (#14395): the manager gets a row's new aliases with no other change.
+// Pure pane-remembrance cap and alias-ordering white-box tests live in server/internal/node/agentexec/agy/panebind/aliases_test.go.
 func TestListKeyNamesAliases(t *testing.T) {
 	key := func(aliases ...string) string {
 		s := proto.Session{SessionID: agyTestRow, Agent: agyAgent}

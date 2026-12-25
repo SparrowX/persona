@@ -7,6 +7,7 @@ import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import type { MessagingMessage, MessagingPart } from "../../lib/extension-wire";
 import { clock, safeWebURL } from "../../lib/format";
+import { firstCharacter } from "../../lib/first-character";
 import {
   messagingAvatarUrl,
   messagingMediaUrl,
@@ -336,7 +337,7 @@ function MessageRow({
   return (
     <div className={cx("flex gap-2.5", m.mine ? "flex-row-reverse" : "flex-row")}>
       <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-field text-submeta font-medium text-ink-2">
-        {avatar ? <SignedImg src={avatar} alt={senderName} className="size-full object-cover" /> : senderName.slice(0, 1).toUpperCase()}
+        {avatar ? <SignedImg src={avatar} alt={senderName} className="size-full object-cover" /> : (firstCharacter(senderName).toUpperCase() || "?")}
       </div>
       <div className={cx("flex max-w-[78%] min-w-0 flex-col gap-1", m.mine ? "items-end" : "items-start")}>
         <div className="flex items-center gap-2 text-submeta text-ink-3">

@@ -391,4 +391,204 @@ class HttpTaskWorkspaceApiTest {
         }
         assertTrue("CancellationException must never be swallowed", cancelled)
     }
+
+    @Test
+    fun getDirectionOkrBoardOmitsPresentationByDefaultAndPinsObservationOnOptInPaging() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "direction_id": "dir_1",
+                  "tenure_id": "ten_1",
+                  "controls": {"ui_visible": true, "target_accepted": true, "collection_authorized": true, "alerts_subscribed": false},
+                  "controls_revision": 3,
+                  "cycle": {
+                    "cycle": {
+                      "id": "cyc_1",
+                      "direction_id": "dir_1",
+                      "tenure_id": "ten_1",
+                      "title": "Q4 Latency",
+                      "phase": "tracking",
+                      "period_start": "2026-10-01T00:00:00Z",
+                      "period_end": "2026-12-31T00:00:00Z",
+                      "status": "active"
+                    },
+                    "revision": 2,
+                    "updated_at": "2026-12-15T08:00:00Z"
+                  },
+                  "metrics": [
+                    {
+                      "metric": {
+                        "id": "m_p95",
+                        "direction_id": "dir_1",
+                        "title": "API P95",
+                        "unit": "ms",
+                        "direction": "lower_is_better",
+                        "baseline": 240.0,
+                        "target": 150.0,
+                        "definition_version": "v1"
+                      },
+                      "primary_series_id": "s_1",
+                      "series": [
+                        {
+                          "series": {"id": "s_1", "metric_id": "m_p95", "env_fingerprint": "prod", "role": "primary"},
+                          "baseline": 240.0,
+                          "current": 168.0,
+                          "net_change": -72.0,
+                          "progress_ratio": 0.8,
+                          "measurement_trust": "trusted",
+                          "target_status": "not_achieved",
+                          "budget_status": "within",
+                          "baseline_observation_id": "obs_base_1",
+                          "current_observation_id": "obs_cur_2",
+                          "freshness_state": "fresh",
+                          "collection_state": "active",
+                          "last_measured_at": "2026-12-15T08:00:00Z",
+                          "updated_at": "2026-12-15T08:00:00Z"
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "direction_id": "dir_1",
+                  "tenure_id": "ten_1",
+                  "controls": {"ui_visible": true},
+                  "metrics": [],
+                  "presentation": {
+                    "status": "active",
+                    "layout_revision": 4,
+                    "schema_version": "v1",
+                    "contract_fingerprint": "fp_1",
+                    "observation_id": "obs_9",
+                    "fact_digest": "dig_9",
+                    "measured_at": "2026-12-15T08:00:00Z",
+                    "freshness_state": "stale",
+                    "kind": "matrix_grid",
+                    "page": 2,
+                    "page_size": 16,
+                    "total_rows": 144,
+                    "has_more": true,
+                    "view": "{\"title\":\"Matrix\",\"fallback\":\"Rows 17-32 of 144\",\"sections\":[{\"items\":[{\"type\":\"text\",\"text\":\"ok\"}]}]}"
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        // Default read MUST NOT send presentation, page, or observation_id even if supplied.
+        val defaultBoard = api.getDirectionOkrBoard(
+            directionId = "dir_1",
+            query = WorkspaceOkrBoardQuery(
+                tenureId = "ten_1",
+                presentation = false,
+                page = 3,
+                observationId = "obs_should_not_send",
+            ),
+            manager = "work",
+        )
+        val defaultReq = server.takeRequest()
+        assertEquals("GET", defaultReq.method)
+        assertEquals("work", defaultReq.getHeader("X-Persona-Manager"))
+        val defaultUrl = requireNotNull(defaultReq.requestUrl)
+        assertEquals("/api/v1/modules/task-workspace/okr/directions/dir_1", defaultUrl.encodedPath)
+        assertEquals("ten_1", defaultUrl.queryParameter("tenure_id"))
+        assertNull(defaultUrl.queryParameter("presentation"))
+        assertNull(defaultUrl.queryParameter("page"))
+        assertNull(defaultUrl.queryParameter("observation_id"))
+        assertEquals("dir_1", defaultBoard.directionId)
+        assertEquals(OkrCyclePhase.Tracking, defaultBoard.cycle?.cycle?.phase)
+        assertEquals(OkrFreshnessState.Fresh, defaultBoard.metrics.single().series.single().freshnessState)
+        assertEquals("obs_base_1", defaultBoard.metrics.single().series.single().baselineObservationId)
+        assertEquals("obs_cur_2", defaultBoard.metrics.single().series.single().currentObservationId)
+        assertEquals(0.8, defaultBoard.metrics.single().series.single().progressRatio ?: 0.0, 1e-6)
+        assertNull(defaultBoard.presentation)
+
+        // Opt-in presentation read forwards presentation=view, page, and pinned observation_id.
+        val pagedBoard = api.getDirectionOkrBoard(
+            directionId = "dir_1",
+            query = WorkspaceOkrBoardQuery(
+                tenureId = "ten_1",
+                presentation = true,
+                page = 2,
+                observationId = "obs_9",
+            ),
+            manager = "work",
+        )
+        val pagedUrl = requireNotNull(server.takeRequest().requestUrl)
+        assertEquals("view", pagedUrl.queryParameter("presentation"))
+        assertEquals("2", pagedUrl.queryParameter("page"))
+        assertEquals("obs_9", pagedUrl.queryParameter("observation_id"))
+        val pv = requireNotNull(pagedBoard.presentation)
+        assertEquals(OkrPresentationStatus.Active, pv.status)
+        assertEquals(OkrPresentationKind.MatrixGrid, pv.kind)
+        assertEquals(OkrFreshnessState.Stale, pv.freshnessState)
+        assertEquals(4L, pv.layoutRevision)
+        assertEquals(2, pv.page)
+        assertEquals(16, pv.pageSize)
+        assertEquals(144, pv.totalRows)
+        assertTrue(pv.hasMore)
+        assertEquals("Rows 17-32 of 144", TaskWorkspaceOkrProjection.extractFallback(pv.view))
+    }
+
+    @Test
+    fun getDirectionOkrBoardDecodesDefensivelyAndMapsErrorOutcomes() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "direction_id": "dir_future",
+                  "controls": {"ui_visible": true},
+                  "metrics": [
+                    {
+                      "metric": {"id": "m1", "direction": "future_dir", "title": "Future"},
+                      "series": [
+                        {
+                          "series": {"id": "s1", "role": "future_role"},
+                          "measurement_trust": "future_trust",
+                          "target_status": "future_target",
+                          "budget_status": "future_budget",
+                          "freshness_state": "future_fresh",
+                          "collection_state": "future_collect"
+                        }
+                      ]
+                    }
+                  ],
+                  "presentation": {"status": "unknown_future_status", "view": [1, 2, 3]}
+                }
+                """.trimIndent(),
+            ),
+        )
+        val decoded = api.getDirectionOkrBoard("dir_future")
+        assertNull("Unknown presentation status should decode safely to null", decoded.presentation)
+        val series = decoded.metrics.single().series.single()
+        assertEquals(OkrFreshnessState.Unknown, series.freshnessState)
+        assertEquals(OkrTargetStatus.Unknown, series.targetStatus)
+        assertEquals(OkrBudgetStatus.Unknown, series.budgetStatus)
+        assertEquals(OkrCollectionState.Unknown, series.collectionState)
+
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+        assertTrue(runWorkspaceCall { api.getDirectionOkrBoard("dir_1") } is TaskWorkspaceOutcome.Unavailable)
+
+        server.enqueue(MockResponse().setResponseCode(501).setBody("""{"error":"not implemented"}"""))
+        assertTrue(runWorkspaceCall { api.getDirectionOkrBoard("dir_1") } is TaskWorkspaceOutcome.Unavailable)
+
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"code":"storage_unavailable","error":"disabled"}"""))
+        assertTrue(runWorkspaceCall { api.getDirectionOkrBoard("dir_1") } is TaskWorkspaceOutcome.Unavailable)
+
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"code":"assistant_offline","error":"offline"}"""))
+        assertTrue(runWorkspaceCall { api.getDirectionOkrBoard("dir_1") } is TaskWorkspaceOutcome.Offline)
+
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"code":"conflict","error":"stale"}"""))
+        assertTrue(runWorkspaceCall { api.getDirectionOkrBoard("dir_1") } is TaskWorkspaceOutcome.Conflict)
+
+        server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":"boom"}"""))
+        assertTrue(runWorkspaceCall { api.getDirectionOkrBoard("dir_1") } is TaskWorkspaceOutcome.Failed)
+    }
 }

@@ -64,7 +64,6 @@ internal/assistant/card_routed_answer_test.go|supervisorReviewCard|Leaders|6c163
 internal/assistant/card_unattended_test.go|TestUnattendedPermissionWithoutReviewerClosesUnanswered|Leaders|6c16390e37873fcd|1 existing fixture or compatibility assertion; new supervision tests use registry-backed roles
 internal/assistant/concern_completion_test.go|TestConcernParentCloseoutWakesMainAndNeedsConcernReport|Leaders|6c16390e37873fcd|1 existing fixture or compatibility assertion; new supervision tests use registry-backed roles
 internal/assistant/context.go|(*Service).Context|Leaders|9621e248903a9261|1 existing Leaders projection, validation or legacy direction routing; new decisions use the supervisor registry
-internal/assistant/context.go|(*Service).Context|Leaders|9621e248903a9261|2 existing Leaders projection, validation or legacy direction routing; new decisions use the supervisor registry
 internal/assistant/conversation_history_test.go|TestConversationHistoryOfflineIdleProbeBackoff|Leaders|9621e248903a9261|1 existing fixture or compatibility assertion; new supervision tests use registry-backed roles
 internal/assistant/conversation_tags_test.go|TestProfileGroupWritersDirectionAndRotation|Leaders|6c16390e37873fcd|1 existing fixture or compatibility assertion; new supervision tests use registry-backed roles
 internal/assistant/conversation_topics_integration_test.go|TestConversationTopicsPersistentIncludesMainAndLeaders|Leaders|9621e248903a9261|1 existing fixture or compatibility assertion; new supervision tests use registry-backed roles
@@ -373,7 +372,6 @@ internal/assistant/supervise_default_test.go|TestManualLeaderCanAcceptAssignedAg
 internal/assistant/supervise_default_test.go|TestOpenLegacySideTaskRehomesToMain|Leaders|6c16390e37873fcd|1 existing fixture or compatibility assertion; new supervision tests use registry-backed roles
 internal/assistant/supervise_default_test.go|TestPlanSupervisorDefaults|Leaders|6c16390e37873fcd|1 existing fixture or compatibility assertion; new supervision tests use registry-backed roles
 internal/assistant/supervise_digest.go|(*Service).digestEntryRecheck|sideSupervisor|62e8bee2a62a7a82|1 existing ordinary-side routing predicate or declaration; new decisions use unified supervision primitives
-internal/assistant/supervise_digest.go|(*Service).shouldHoldSupervisionPushes|sideSupervisor|62e8bee2a62a7a82|1 existing ordinary-side routing predicate or declaration; new decisions use unified supervision primitives
 internal/assistant/supervise_direct_confirm_test.go|TestDirectSupervisionSendRestartRecoversThroughDurableQueue|Leaders|6c16390e37873fcd|1 existing fixture or compatibility assertion; new supervision tests use registry-backed roles
 internal/assistant/supervise_direct_confirm_test.go|TestDirectSupervisionSendRestartRecoversThroughDurableQueue|Leaders|6c16390e37873fcd|2 existing fixture or compatibility assertion; new supervision tests use registry-backed roles
 internal/assistant/supervise_direct_confirm_test.go|directSupervisionTask|Leaders|6c16390e37873fcd|1 existing fixture or compatibility assertion; new supervision tests use registry-backed roles

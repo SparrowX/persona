@@ -40,11 +40,6 @@ func scanCodexProcessesOS() ([]codexProcess, bool) { return nil, false }
 
 func scanOpenRolloutsOS([]codexProcess) (map[int][]string, bool) { return nil, false }
 
-// codexStartProgram: a launcher off Windows is run as it is (codex_procs_windows.go).
-func codexStartProgram(path string, _ bool, env []string) (string, []string, error) {
-	return path, env, nil
-}
-
 // codexStartShellProgram loads a native launcher's functions from the user's supported login shell, even if another
 // shell's rc file exists. Unknown or unavailable shells retain the general launcher's supported-shell fallback.
 func codexStartShellProgram() string {

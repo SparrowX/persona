@@ -434,10 +434,11 @@ func (p *Peer) finishRequest(id string, req *incomingRequest) {
 
 func (p *Peer) handle(ctx context.Context, m message) {
 	req, _ := ctx.(*incomingRequest)
+	var writeErr error
 	if p.TrackReplies {
 		hooks := &replyHooks{}
 		ctx = context.WithValue(ctx, replyKey{}, hooks)
-		defer hooks.run()
+		defer func() { hooks.finish(writeErr) }()
 	}
 	if req != nil {
 		defer p.finishRequest(string(m.ID), req)
@@ -450,11 +451,15 @@ func (p *Peer) handle(ctx context.Context, m message) {
 	} else {
 		res, err = p.callRequest(ctx, m.Method, json.RawMessage(m.Params))
 	}
+	// The handler has finished: release its concurrency slot before the reply becomes observable.
+	if req != nil {
+		p.finishRequest(string(m.ID), req)
+	}
 	send := func(makeLine func() ([]byte, error)) error {
 		_, writeErr := p.sendPrepared(context.Background(), p.replyRoute(m.Method), frameLabel{kind: FrameReply, name: m.Method}, false, makeLine)
 		return writeErr
 	}
-	writeErr := send(func() ([]byte, error) {
+	writeErr = send(func() ([]byte, error) {
 		reply := message{ID: m.ID}
 		if err == nil {
 			raw, marshalErr := Marshal(res)
@@ -813,7 +818,7 @@ func (p *Peer) call(ctx context.Context, method string, params, out any, grace t
 	}
 	id, ch, err := p.register(method, detail, false)
 	if err != nil {
-		return err
+		return NotSent(err)
 	}
 	var writing <-chan error
 	afterDispatched := afterDispatchedOf(ctx)
@@ -830,11 +835,15 @@ func (p *Peer) call(ctx context.Context, method string, params, out any, grace t
 	}()
 	label := (message{ID: MessageID(id), Method: method}).writeLabel(detail)
 	obs, writeErr := p.sendPrepared(ctx, p.lanes.request(method), label, true, func() ([]byte, error) {
-		return p.prepareCallWithHeader(id, method, traceOf(ctx), lineageOf(ctx), p.outboundEpoch(ctx), params)
+		body, err := p.prepareCallWithHeader(id, method, traceOf(ctx), lineageOf(ctx), p.outboundEpoch(ctx), params)
+		return body, NotSent(err)
 	})
 	fireDispatched()
 	writing = obs.completion
 	if writeErr != nil {
+		if _, sizeRefused := writeErr.(writeLimitError); sizeRefused || writeErr == errFrameBudget {
+			return NotSent(writeErr) // a local request size refusal, before the transport write
+		}
 		cause := ctx.Err()
 		if cause != nil && errors.Is(writeErr, ErrNotSent) && errors.Is(writeErr, cause) {
 			return taggedCause{writeErr, ErrNotWritten}
@@ -1000,6 +1009,9 @@ func (p *Peer) waitCancel(done <-chan error, sent <-chan time.Time, replies <-ch
 
 func decodeReply(m message, out any) error {
 	if m.Error != nil {
+		if isInboundLimitNotDispatched(m.Error) {
+			return NotSent(m.Error)
+		}
 		return m.Error
 	}
 	if out != nil && len(m.Result) > 0 {
@@ -1135,12 +1147,18 @@ func afterDispatchedOf(ctx context.Context) func() {
 
 type replyHooks struct {
 	mu        sync.Mutex
-	callbacks []func()
+	callbacks []func(error)
 	finished  bool
 }
 
 // AfterReply registers work after the reply write. It returns false for an untracked or completed reply.
 func AfterReply(ctx context.Context, done func()) bool {
+	return AfterReplyErr(ctx, func(error) { done() })
+}
+
+// AfterReplyErr registers work after the reply write, receiving any write error.
+// It returns false for an untracked or completed reply.
+func AfterReplyErr(ctx context.Context, done func(error)) bool {
 	hooks, ok := ctx.Value(replyKey{}).(*replyHooks)
 	if !ok {
 		return false
@@ -1154,14 +1172,16 @@ func AfterReply(ctx context.Context, done func()) bool {
 	return true
 }
 
-func (h *replyHooks) run() {
+func (h *replyHooks) run() { h.finish(nil) }
+
+func (h *replyHooks) finish(err error) {
 	h.mu.Lock()
 	callbacks := h.callbacks
 	h.callbacks = nil
 	h.finished = true
 	h.mu.Unlock()
 	for _, done := range callbacks {
-		done()
+		done(err)
 	}
 }
 

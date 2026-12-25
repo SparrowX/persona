@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
@@ -57,12 +58,12 @@ func (p startDialogPolicy) permits(d *startDialog) bool {
 // Bypass Permissions confirmation on a start that asked for it, and the offers to make auto mode the default or
 // import external instructions.
 var claudeStartDialogs = []startDialog{
-	{Name: "claude_folder_trust", Keys: trustKeys, ChangesUserSettings: true, Started: true,
+	{Name: "claude_folder_trust", Keys: claude.TrustKeys, ChangesUserSettings: true, Started: true,
 		Shows: claude.TrustDialogShown},
-	{Name: "claude_theme_picker", Keys: themePickerKeys, ChangesUserSettings: true,
-		Shows: func(s string) bool { return strings.Contains(unframed(s), themePickerQuestion) }},
-	{Name: "claude_security_notes", Keys: securityNotesKeys},
-	{Name: startDialogBypass, Keys: bypassConfirmKeys, ChangesUserSettings: true, Started: true, OnlyAcceptBypass: true},
+	{Name: "claude_theme_picker", Keys: claude.ThemePickerKeys, ChangesUserSettings: true,
+		Shows: func(s string) bool { return strings.Contains(claude.Unframed(s), claude.ThemePickerQuestion) }},
+	{Name: "claude_security_notes", Keys: claude.SecurityNotesKeys},
+	{Name: startDialogBypass, Keys: claude.BypassConfirmKeys, ChangesUserSettings: true, Started: true, OnlyAcceptBypass: true},
 	{Name: startDialogAutoMode, Keys: autoModeDefaultKeys, Started: true, Shows: autoModeDefaultShown},
 	{Name: startDialogAutoCompact, Keys: autoCompactOfferKeys, Started: true},
 	{Name: startDialogExternalImports, Keys: externalImportsKeys, Started: true, Shows: externalImportsShown, OnlyDeclineExternalImports: true},
@@ -72,7 +73,7 @@ var claudeStartDialogs = []startDialog{
 // codex_waiting.go).
 var codexStartDialogs = []startDialog{
 	{Name: "codex_folder_trust", Keys: codexTrustKeys, ChangesUserSettings: true, Started: true},
-	{Name: "codex_skip_update", Keys: codexSkipUpdateKeys},
+	{Name: "codex_skip_update", Keys: codexask.SkipUpdateKeys},
 }
 
 // matchStartDialog returns the first dialog the startup policy can answer and the keys to send.
@@ -110,7 +111,7 @@ const unknownDialogLooks = 6
 // unknownStartDialog reports a startup dialog the policy leaves for the user. firstRunScreen has its own refusal
 // for the Bypass Permissions confirmation.
 func unknownStartDialog(s string, policy startDialogPolicy) *screen.Dialog {
-	if inputBoxVisible(s) || knownStartDialog(claudeStartDialogs, s, policy) || strings.Contains(s, bypassConfirmQuestion) {
+	if claude.InputBoxVisible(s) || knownStartDialog(claudeStartDialogs, s, policy) || strings.Contains(s, claude.BypassConfirmQuestion) {
 		return nil
 	}
 	if d := screen.ParseDialog(s); d != nil && len(d.Options) >= 2 {
@@ -142,7 +143,7 @@ func unknownDialogError(d *screen.Dialog) error {
 // auto mode your default permission mode?" the first time it starts after the update). Matched loosely, in any case
 // and across a frame's wrapped rows: its exact wording was not captured from a real screen.
 func autoModeDefaultShown(s string) bool {
-	low := strings.ToLower(unframed(s))
+	low := strings.ToLower(claude.Unframed(s))
 	return strings.Contains(low, "auto mode") && strings.Contains(low, "default permission mode")
 }
 
@@ -163,8 +164,8 @@ func autoModeDefaultKeys(s string) []string {
 }
 
 func autoCompactOfferKeys(s string) []string {
-	low := strings.ToLower(unframed(s))
-	if !strings.Contains(low, "autocompact now defaults to") || !strings.Contains(low, "/autocompact") || inputBoxVisible(s) {
+	low := strings.ToLower(claude.Unframed(s))
+	if !strings.Contains(low, "autocompact now defaults to") || !strings.Contains(low, "/autocompact") || claude.InputBoxVisible(s) {
 		return nil
 	}
 	// Enter can select Apply if the cursor position is guessed. Esc keeps the current threshold.
@@ -172,7 +173,7 @@ func autoCompactOfferKeys(s string) []string {
 }
 
 func externalImportsShown(s string) bool {
-	low := strings.ToLower(unframed(s))
+	low := strings.ToLower(claude.Unframed(s))
 	return strings.Contains(low, "allow external") && strings.Contains(low, "claude.md") && strings.Contains(low, "import")
 }
 
@@ -186,7 +187,7 @@ func externalImportsKeys(s string) []string {
 func declineStartDialog(s string, requireCursor bool) []string {
 	d := screen.ParseDialog(s)
 	if d == nil || len(d.Options) == 0 {
-		if inputBoxVisible(s) {
+		if claude.InputBoxVisible(s) {
 			return nil // the words in a banner or the conversation above claude's input box: no dialog to answer
 		}
 		return []string{"esc"}

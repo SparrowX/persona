@@ -57,12 +57,22 @@ type Host interface {
 // Service owns the durable request book and optional test model override. The zero value is ready; Bind installs the
 // host once from the root package's thin wiring.
 type Service struct {
-	host   Host
-	once   sync.Once
-	book   larkxDMBook
-	starts visitorStarts // the visitors' starts (visitor_starts.go)
-	review func(context.Context, string, string) (reviewDecision, error)
-	newID  func() string
+	host     Host
+	once     sync.Once
+	policyMu sync.RWMutex
+	book     larkxDMBook
+	starts   visitorStarts // the visitors' starts (visitor_starts.go)
+	review   func(context.Context, string, string) (reviewDecision, error)
+	newID    func() string
+	// unrestricted reports the owner's explicit default-off escape for full DM sessions.
+	unrestricted func(context.Context) bool
+}
+
+// SetUnrestrictedPolicy installs the owner-config policy used by tests and root wiring.
+func (s *Service) SetUnrestrictedPolicy(policy func(context.Context) bool) {
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	s.unrestricted = policy
 }
 
 // Bind installs the ambient assistant host. Repeated calls are harmless.

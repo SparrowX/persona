@@ -27,5 +27,6 @@ func init() {
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module: "github", Subcommand: "github", Summary: "Run the GitHub connector",
 		Manifest: gh.Manifest, Run: program.Run, EnabledByDefault: true,
+		AutoHandoff: true,
 	})
 }

@@ -600,9 +600,22 @@ type QuoteSidecar struct {
 
 	lru quoteLRU
 
+	// readCache optionally routes decoded quote values through the shared
+	// byte-bounded read-through budget. Stored atomically so cache wiring never
+	// races with concurrent quote lookups.
+	readCache atomic.Pointer[serveReadCache]
+
 	redMu     sync.RWMutex
 	redLoaded bool
 	redRefs   map[string]bool
+}
+
+// attachReadCache wires the shared budget hub for decoded quote values.
+func (qs *QuoteSidecar) attachReadCache(c *serveReadCache) {
+	if qs == nil || c == nil {
+		return
+	}
+	qs.readCache.Store(c)
 }
 
 // NewQuoteSidecar creates a QuoteSidecar backed by path (quotes-v3.jsonl) and a companion
@@ -681,7 +694,7 @@ func (qs *QuoteSidecar) Close() error {
 	qs.idxGen++
 	qs.clearMissesLocked()
 	qs.lastStat = time.Time{}
-	qs.lru.clear()
+	qs.invalidateValueCacheLocked()
 	qs.mu.Unlock()
 	return err
 }
@@ -727,7 +740,7 @@ func (qs *QuoteSidecar) Invalidate() {
 	qs.idxGen++
 	qs.clearMissesLocked()
 	qs.lastStat = time.Time{}
-	qs.lru.clear()
+	qs.invalidateValueCacheLocked()
 	qs.mu.Unlock()
 
 	qs.redMu.Lock()
@@ -1001,7 +1014,7 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 	// or the idxGen-scoped negative miss cache without upgrading to a write lock or calling os.Stat.
 	qs.mu.RLock()
 	if qs.file != nil && qs.idx != nil && !qs.lastStat.IsZero() && now.Sub(qs.lastStat) < interval {
-		if q, ok := qs.lru.get(ref); ok {
+		if q, ok := qs.cachedQuote(ref); ok {
 			qs.mu.RUnlock()
 			return q, true, nil
 		}
@@ -1024,7 +1037,7 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 	// Slow path: initial open, >= 1s stat refresh, or uncached span miss (detects out-of-band file creation/replacement).
 	qs.mu.Lock()
 	if qs.file != nil && qs.idx != nil && !qs.lastStat.IsZero() && now.Sub(qs.lastStat) < interval {
-		if q, ok := qs.lru.get(ref); ok {
+		if q, ok := qs.cachedQuote(ref); ok {
 			qs.mu.Unlock()
 			return q, true, nil
 		}
@@ -1051,7 +1064,7 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 		qs.idxGen++
 		qs.clearMissesLocked()
 		qs.lastStat = now
-		qs.lru.clear()
+		qs.invalidateValueCacheLocked()
 		qs.mu.Unlock()
 		return "", false, nil
 	}
@@ -1062,7 +1075,7 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 
 	if qs.file != nil && qs.idx.matches(fi) {
 		qs.lastStat = now
-		if q, ok := qs.lru.get(ref); ok {
+		if q, ok := qs.cachedQuote(ref); ok {
 			qs.mu.Unlock()
 			return q, true, nil
 		}
@@ -1088,7 +1101,7 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 		qs.idxGen++
 		qs.clearMissesLocked()
 		qs.lastStat = now
-		qs.lru.clear()
+		qs.invalidateValueCacheLocked()
 		qs.mu.Unlock()
 		return "", false, nil
 	}
@@ -1124,7 +1137,7 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 	qs.clearMissesLocked()
 	qs.lastStat = now
 	if !sameFile {
-		qs.lru.clear()
+		qs.invalidateValueCacheLocked()
 	}
 	span, ok := qs.idx.get(ref)
 	if !ok {
@@ -1152,6 +1165,51 @@ func readSpanBytes(f *os.File, span byteSpan) ([]byte, error) {
 	return buf, nil
 }
 
+func (qs *QuoteSidecar) cachedQuote(ref string) (string, bool) {
+	if qs == nil || ref == "" {
+		return "", false
+	}
+	if rc := qs.readCache.Load(); rc != nil {
+		if v, ok := rc.get(ReadCacheQuotes, int(qs.idxGen), ref); ok {
+			if s, ok := v.(string); ok {
+				return s, true
+			}
+		}
+		return "", false
+	}
+	return qs.lru.get(ref)
+}
+
+// cacheQuote stores a decoded quote in the shared budget when attached,
+// otherwise in the legacy local LRU for standalone sidecar use.
+func (qs *QuoteSidecar) cacheQuote(ref, val string) {
+	if qs == nil {
+		return
+	}
+	if rc := qs.readCache.Load(); rc != nil {
+		rc.put(ReadCacheQuotes, int(qs.idxGen), ref, val)
+		return
+	}
+	qs.lru.put(ref, val)
+}
+
+// invalidateValueCacheLocked drops both the local LRU and the shared quote
+// domain after the index generation is replaced. Caller holds qs.mu.
+func (qs *QuoteSidecar) invalidateValueCacheLocked() {
+	if qs == nil {
+		return
+	}
+	qs.lru.mu.Lock()
+	qs.lru.items = nil
+	qs.lru.head = nil
+	qs.lru.tail = nil
+	qs.lru.curBytes = 0
+	qs.lru.mu.Unlock()
+	if rc := qs.readCache.Load(); rc != nil {
+		rc.resetDomain(ReadCacheQuotes, int(qs.idxGen))
+	}
+}
+
 func (qs *QuoteSidecar) decodeAndCacheQuote(ref string, buf []byte, gen uint64) (string, bool, error) {
 	if len(buf) == 0 {
 		return "", false, nil
@@ -1162,7 +1220,7 @@ func (qs *QuoteSidecar) decodeAndCacheQuote(ref string, buf []byte, gen uint64) 
 	}
 	qs.mu.RLock()
 	if qs.idxGen == gen {
-		qs.lru.put(ref, rec.Q)
+		qs.cacheQuote(ref, rec.Q)
 	}
 	qs.mu.RUnlock()
 	return rec.Q, true, nil
@@ -1209,7 +1267,7 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 			qs.clearMissesLocked()
 			qs.lastStat = qs.now()
 			if !sameFile {
-				qs.lru.clear()
+				qs.invalidateValueCacheLocked()
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -1220,7 +1278,7 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 		qs.idxGen++
 		qs.clearMissesLocked()
 		qs.lastStat = time.Time{}
-		qs.lru.clear()
+		qs.invalidateValueCacheLocked()
 	}
 
 	var toAdd []string
@@ -1344,7 +1402,7 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 		qs.idx = idx
 		qs.idxGen++
 		qs.clearMissesLocked()
-		qs.lru.clear()
+		qs.invalidateValueCacheLocked()
 		qs.lastStat = qs.now()
 	} else {
 		// Newly created or replaced file: let next Lookup lazily reopen and index cleanly.
@@ -1352,7 +1410,7 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 		qs.idx = nil
 		qs.idxGen++
 		qs.clearMissesLocked()
-		qs.lru.clear()
+		qs.invalidateValueCacheLocked()
 		qs.lastStat = time.Time{}
 	}
 	return len(toAdd), nil

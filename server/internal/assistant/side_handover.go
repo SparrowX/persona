@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -56,6 +57,9 @@ func (s *Service) handOverUnreviewed(ctx context.Context, now time.Time) {
 		if status != "" {
 			s.handOverSideTask(ctx, t, side, cfg.Main, status)
 			continue
+		}
+		if convpins.HasPin(cfg.PinnedConversations, side) {
+			continue // pinned conversations are durable lines; do not silently hand their pending reviews to main after 30m
 		}
 		if t.DoneAt != nil || v.state(t) != reviewPending || now.Sub(v.UpdatedAt) < sideReviewAfter {
 			continue

@@ -38,9 +38,19 @@ import {
   type UIPlacementVisibility,
 } from "../../lib/ui-placements-wire";
 import { CONVERSATION_TASK_TRAY_BAR, CONVERSATION_TASK_TRAY_REGION } from "../assistant/conversation-task-tray-placements";
-import { COMPOSER_ACTIONS_REGION } from "../chat/composer-actions-placements";
-import { COMPOSER_STATUS_BAR_REGION } from "../chat/composer-status-bar-placements";
-import { normalizeComposerSlot, planComposerBuckets, type ComposerLayoutPlan } from "../chat/composer-layout/resolve";
+import { COMPOSER_ACTIONS_ENTRY_IDS, COMPOSER_ACTIONS_REGION } from "../chat/composer-actions-placements";
+import {
+  COMPOSER_STATUS_BAR_REGION,
+  COMPOSER_STATUS_QUOTA,
+  COMPOSER_STATUS_SOURCE,
+  COMPOSER_STATUS_WORKSPACE,
+} from "../chat/composer-status-bar-placements";
+import {
+  COMPOSER_VOICE_CALL,
+  normalizeComposerSlot,
+  planComposerBuckets,
+  type ComposerLayoutPlan,
+} from "../chat/composer-layout/resolve";
 import type { EntryAvailabilityPredicate } from "./layout-workbench/module-gating";
 import {
   COMPOSER_SAVED_PROMPTS_REGION,
@@ -119,6 +129,126 @@ export type ComposerDestination =
   | "bottom-bar"
   | "more"
   | "hidden";
+
+export type ComposerInspectorSlotId =
+  | "in-composer-left"
+  | "in-composer-right"
+  | "bottom-bar"
+  | "more"
+  | "hidden";
+
+export interface ComposerSlotGroup {
+  id: ComposerInspectorSlotId;
+  titleKey: string;
+  items: ResolvedWorkbenchItem[];
+}
+
+const COMPOSER_STATUS_IDS: readonly string[] = [
+  COMPOSER_STATUS_SOURCE,
+  COMPOSER_STATUS_WORKSPACE,
+  COMPOSER_STATUS_QUOTA,
+];
+const COMPOSER_ADOPTED_ORDER: readonly string[] = [...COMPOSER_STATUS_IDS, ...COMPOSER_ACTIONS_ENTRY_IDS];
+const COMPOSER_ORIGINAL_ORDER: readonly string[] = [
+  COMPOSER_STATUS_WORKSPACE,
+  ...COMPOSER_ACTIONS_ENTRY_IDS,
+  COMPOSER_STATUS_SOURCE,
+  COMPOSER_STATUS_QUOTA,
+];
+
+function orderComposerCatalog(
+  items: WorkbenchItemDef[],
+  sheet: readonly UIPlacementBucket[],
+): WorkbenchItemDef[] {
+  const byId = new Map<string, WorkbenchItemDef>();
+  for (const item of items) byId.set(item.id, item);
+
+  const accepted = new Map<string, UIPlacementEntry>();
+  for (const rid of [COMPOSER_STATUS_BAR_REGION, COMPOSER_ACTIONS_REGION, COMPOSER_TRAILING_ACTIONS_REGION]) {
+    const bucket = sheet.find((b) => b.region_id === rid);
+    for (const entry of bucket?.entries ?? []) {
+      if (entry.binding?.hosts.includes("web") && entry.visibility) accepted.set(entry.id, entry);
+    }
+  }
+  const adoptedStatus = COMPOSER_STATUS_IDS.some((id) => accepted.has(id));
+  const canonicalOrder = orderPlacementGroup(
+    adoptedStatus ? COMPOSER_ADOPTED_ORDER : COMPOSER_ORIGINAL_ORDER,
+    accepted,
+  );
+
+  const ordered: WorkbenchItemDef[] = [];
+  const seen = new Set<string>();
+  const pushIfPresent = (id: string) => {
+    if (seen.has(id)) return;
+    const item = byId.get(id);
+    if (!item) return;
+    seen.add(id);
+    ordered.push(item);
+  };
+
+  for (const id of canonicalOrder) {
+    pushIfPresent(id);
+    if (id === "core/composer.model") pushIfPresent(COMPOSER_VOICE_CALL);
+  }
+  pushIfPresent(COMPOSER_VOICE_CALL);
+  for (const item of items) pushIfPresent(item.id);
+  return ordered;
+}
+
+/**
+ * Partition resolved `core/composer.actions` items into explicit UI slot groups whose membership
+ * and intra-group order match `resolveComposerLayout` / `planComposerBuckets` 1:1.
+ */
+export function groupComposerWorkbenchItems(resolved: ResolvedWorkbenchRegion): ComposerSlotGroup[] {
+  const plan = resolved.composerLayout;
+  if (resolved.region.id !== COMPOSER_ACTIONS_REGION || !plan) return [];
+
+  const byId = new Map<string, ResolvedWorkbenchItem>();
+  for (const entry of resolved.items) byId.set(entry.item.id, entry);
+
+  const placed = new Set<string>();
+  const take = (id: string, target: ResolvedWorkbenchItem[]) => {
+    if (placed.has(id)) return;
+    const entry = byId.get(id);
+    if (!entry) return;
+    placed.add(id);
+    target.push(entry);
+  };
+
+  const left: ResolvedWorkbenchItem[] = [];
+  const right: ResolvedWorkbenchItem[] = [];
+  const bottom: ResolvedWorkbenchItem[] = [];
+  const more: ResolvedWorkbenchItem[] = [];
+  const hidden: ResolvedWorkbenchItem[] = [];
+
+  for (const row of plan.inComposerLeft) take(row.id, left);
+  for (const row of plan.inComposerRight) take(row.id, right);
+  take("protected/composer.send", right);
+  for (const row of plan.bottomBar) take(row.id, bottom);
+  for (const row of plan.overflow) take(row.id, more);
+  for (const row of plan.hidden) take(row.id, hidden);
+
+  // Preserve any catalog entry omitted by planComposerBuckets (e.g. unadopted hidden voice call or menu-tucked trigger).
+  for (const entry of resolved.items) {
+    if (placed.has(entry.item.id)) continue;
+    if (entry.visibility === "hidden") take(entry.item.id, hidden);
+    else if (entry.visibility === "more") take(entry.item.id, more);
+    else {
+      const slot = normalizeComposerSlot(entry.item.id, entry.slot);
+      if (slot === "in-composer-left") take(entry.item.id, left);
+      else if (slot === "bottom-bar") take(entry.item.id, bottom);
+      else take(entry.item.id, right);
+    }
+  }
+
+  return [
+    { id: "in-composer-left", titleKey: "settings-ui-layout.composer_slot_group_left", items: left },
+    { id: "in-composer-right", titleKey: "settings-ui-layout.composer_slot_group_right", items: right },
+    { id: "bottom-bar", titleKey: "settings-ui-layout.composer_slot_group_bottom", items: bottom },
+    { id: "more", titleKey: "settings-ui-layout.composer_slot_group_more", items: more },
+    { id: "hidden", titleKey: "settings-ui-layout.composer_slot_group_hidden", items: hidden },
+  ];
+}
 
 export interface ResolvedWorkbenchItem {
   item: WorkbenchItemDef;
@@ -509,9 +639,12 @@ export function resolveWorkbenchRegion(
   }
 
   const supportsReorder = supportsWorkbenchReorder(region.id);
-  const orderedCatalog = supportsReorder && primaryMeta.liveById.size > 1
-    ? orderWorkbenchCatalog(region.id, applicableItems, primaryMeta.liveById)
-    : applicableItems;
+  const orderedCatalog =
+    regionId === COMPOSER_ACTIONS_REGION && composerLayout
+      ? orderComposerCatalog(applicableItems, sheet)
+      : supportsReorder && primaryMeta.liveById.size > 1
+        ? orderWorkbenchCatalog(region.id, applicableItems, primaryMeta.liveById)
+        : applicableItems;
 
   const items: ResolvedWorkbenchItem[] = orderedCatalog.map((item) => {
     if (item.hostProtected) {

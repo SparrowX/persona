@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 )
 
 func TestSidePromotionPreservesConversation(t *testing.T) {
@@ -50,7 +52,7 @@ func TestAsidePromotionRefusesRunningRuntimeTurn(t *testing.T) {
 	n.state.put(id, sessionState{Cwd: "/work", Launcher: "agy", Origin: originAside, OriginKnown: true, RuntimeAssistant: true, SideOf: "main"})
 	// The companion still holds the turn on its connection while its last list said idle.
 	n.runtimes.mu.Lock()
-	n.runtimes.agyWork = map[string]*agyCompanionTurn{agyTestID: {inFlight: 1}}
+	n.runtimes.agyWork = map[string]*agy.WorkTurn{agyTestID: {InFlight: 1}}
 	n.runtimes.mu.Unlock()
 	if _, err := n.promoteSide(context.Background(), id, true); rpcCode(err) != "conversation_busy" {
 		t.Fatalf("a running Antigravity turn was promoted: %v", err)

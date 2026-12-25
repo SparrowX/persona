@@ -237,3 +237,133 @@ func TestCleanCriterionArtifactsErrorNeverLeaksPath(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanCriterionArtifactsWithBase(t *testing.T) {
+	linkedTrue := func(wireids.MachineID) bool { return true }
+
+	t.Run("resolves clean POSIX relative path inside verified workspace", func(t *testing.T) {
+		got, err := CleanCriterionArtifactsWithBase(
+			[]assistantwire.CriterionArtifact{{Kind: " FILE ", Path: "./reports/summary.txt"}},
+			"box-a", "/workspace/project", nil, linkedTrue,
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got) != 1 || got[0].Kind != assistantwire.CriterionArtifactKindFile || got[0].Path != "/workspace/project/reports/summary.txt" || got[0].MachineID != "box-a" {
+			t.Fatalf("got = %+v", got)
+		}
+	})
+
+	t.Run("resolves clean Windows relative path inside verified workspace", func(t *testing.T) {
+		got, err := CleanCriterionArtifactsWithBase(
+			[]assistantwire.CriterionArtifact{{Kind: " Image ", Path: `reports\shot.png`}},
+			"win-box", `C:\workspace\project`, nil, linkedTrue,
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got) != 1 || got[0].Kind != assistantwire.CriterionArtifactKindImage || got[0].Path != `C:\workspace\project\reports\shot.png` {
+			t.Fatalf("got = %+v", got)
+		}
+	})
+
+	t.Run("strictly refuses traversal, home, root, cross-machine, and unanchored relative paths without leaking path", func(t *testing.T) {
+		const secretToken = "secret-marker-9988"
+		cases := []struct {
+			name        string
+			machine     wireids.MachineID
+			defMachine  wireids.MachineID
+			baseDir     string
+			path        string
+			wantErrPart string
+		}{
+			{"parent traversal", "", "box-a", "/workspace/project", "../" + secretToken + ".txt", "absolute file path required"},
+			{"nested traversal", "", "box-a", "/workspace/project", "sub/../../" + secretToken + ".txt", "absolute file path required"},
+			{"tilde home", "", "box-a", "/workspace/project", "~/" + secretToken + ".txt", "absolute file path required"},
+			{"drive relative", "", "box-a", `C:\workspace\project`, `C:` + secretToken + `.txt`, "absolute file path required"},
+			{"posix backslash", "", "box-a", "/workspace/project", `sub\` + secretToken + `.txt`, "absolute file path required"},
+			{"control char", "", "box-a", "/workspace/project", "sub/" + secretToken + "\x00.txt", "control characters"},
+			{"dot only", "", "box-a", "/workspace/project", ".", "absolute file path required"},
+			{"root POSIX anchor rejected", "", "box-a", "/", "reports/" + secretToken + ".txt", "absolute file path required"},
+			{"root Windows anchor rejected", "", "win-box", `C:\`, "reports/" + secretToken + ".txt", "absolute file path required"},
+			{"empty base dir rejected", "", "box-a", "", "reports/" + secretToken + ".txt", "absolute file path required"},
+			{"cross-machine relative rejected", "box-b", "box-a", "/workspace/project", "reports/" + secretToken + ".txt", `"machine_id" is omitted`},
+			{"explicit same-machine relative rejected", "box-a", "box-a", "/workspace/project", "reports/" + secretToken + ".txt", `"machine_id" is omitted`},
+			{"leading whitespace POSIX absolute rejected", "", "box-a", "/workspace/project", " /etc/" + secretToken, "absolute file path required"},
+			{"leading whitespace Windows absolute rejected", "", "win-box", `C:\workspace\project`, ` C:\Windows\` + secretToken, "absolute file path required"},
+			{"Windows single-backslash root-relative rejected", "", "win-box", `C:\workspace\project`, `\reports\` + secretToken + `.png`, "absolute file path required"},
+			{"leading whitespace Windows root-relative rejected", "", "win-box", `C:\workspace\project`, ` \reports\` + secretToken + `.png`, "absolute file path required"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := CleanCriterionArtifactsWithBase(
+					[]assistantwire.CriterionArtifact{{Kind: assistantwire.CriterionArtifactKindFile, MachineID: tc.machine, Path: tc.path}},
+					tc.defMachine, tc.baseDir, nil, linkedTrue,
+				)
+				if err == nil {
+					t.Fatal("expected rejection")
+				}
+				if !strings.Contains(err.Error(), tc.wantErrPart) {
+					t.Errorf("error %q missing %q", err.Error(), tc.wantErrPart)
+				}
+				if strings.Contains(err.Error(), secretToken) {
+					t.Errorf("error leaked caller path: %v", err)
+				}
+			})
+		}
+	})
+}
+
+func TestResolveAgentArtifactBase(t *testing.T) {
+	type agentRow struct {
+		machine, session, cwd string
+		active                bool
+	}
+	resolve := func(machine, session string, rows []agentRow) string {
+		return ResolveAgentArtifactBase(machine, session, len(rows), func(i int) (string, string, string, bool) {
+			r := rows[i]
+			return r.machine, r.session, r.cwd, r.active
+		})
+	}
+	if got := resolve("box-a", "s1", []agentRow{{machine: "box-a", session: "s1", cwd: "/work/repo", active: true}}); got != "/work/repo" {
+		t.Fatalf("unique active = %q, want /work/repo", got)
+	}
+	if got := resolve("box-a", "s1", []agentRow{{machine: "box-a", session: "s1", cwd: "/work/repo", active: false}}); got != "" {
+		t.Fatalf("inactive = %q, want empty", got)
+	}
+	if got := resolve("box-a", "s1", []agentRow{{machine: "box-a", session: "s1", cwd: "/", active: true}}); got != "" {
+		t.Fatalf("root cwd = %q, want empty", got)
+	}
+	if got := resolve("box-a", "", []agentRow{{machine: "box-a", session: "s1", cwd: "/work/repo", active: true}}); got != "" {
+		t.Fatalf("empty session = %q, want empty", got)
+	}
+	if got := resolve("box-a", "s1", []agentRow{
+		{machine: "box-a", session: "s1", cwd: "/work/repo-a", active: true},
+		{machine: "box-a", session: "s1", cwd: "/work/repo-b", active: true},
+	}); got != "" {
+		t.Fatalf("conflicting cwds = %q, want empty", got)
+	}
+}
+
+func TestCleanCriterionReportsNormalizationAndErrors(t *testing.T) {
+	doneWhen := []string{"Tests pass", "Docs updated"}
+	got, err := CleanCriterionReports([]assistantwire.CriterionReport{
+		{Number: 1, State: " MET ", Evidence: "  go test ok  "},
+	}, doneWhen)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 || got[0].State != "met" || got[0].Evidence != "go test ok" {
+		t.Fatalf("got = %+v", got)
+	}
+
+	if _, err := CleanCriterionReports([]assistantwire.CriterionReport{{Number: 1, State: "met", Evidence: "ok"}}, nil); err == nil || !strings.Contains(err.Error(), "no done_when") {
+		t.Fatalf("empty done_when err = %v", err)
+	}
+	if _, err := CleanCriterionReports([]assistantwire.CriterionReport{{Number: 3, State: "met", Evidence: "ok"}}, doneWhen); err == nil || !strings.Contains(err.Error(), "between 1 and 2") {
+		t.Fatalf("out-of-range err = %v", err)
+	}
+	if _, err := CleanCriterionReports([]assistantwire.CriterionReport{{Number: 1, State: "met"}}, doneWhen); err == nil || !strings.Contains(err.Error(), "needs evidence") {
+		t.Fatalf("missing evidence err = %v", err)
+	}
+}

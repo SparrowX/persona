@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func CheckReservedWebBundleSessions(ids ...string) error {
@@ -293,6 +294,9 @@ func (c *Component) NodeRequest(ctx context.Context, machine, method string, par
 	if method == assistantwire.NodeTerminalReclaim {
 		return c.w.NodeRequest(ctx, machine, method, params)
 	}
+	if method == assistantwire.NodeHeldRefused {
+		return c.heldRefused(ctx, machine, params)
+	}
 	// A direction or quiet-send request's session_id names the outside coding Agent it reports for (#8236), files
 	// (#22440), reads the filing of (#33333) or references (#22439), never the calling conversation, so it is not
 	// remapped or refused as a logical caller.
@@ -301,6 +305,26 @@ func (c *Component) NodeRequest(ctx context.Context, machine, method string, par
 		return c.w.NodeRequest(ctx, machine, method, params)
 	}
 	return c.LogicalNodeRequest(ctx, machine, method, params, c.w.NodeRequest)
+}
+
+// heldRefused names a refused message's conversation as the owner knows it, also when the segment it was sent to is retired: that
+// is one of the reasons it was refused.
+func (c *Component) heldRefused(ctx context.Context, machine string, params json.RawMessage) (any, bool, error) {
+	var q assistantwire.HeldRefused
+	if err := json.Unmarshal(params, &q); err != nil {
+		return nil, true, err
+	}
+	_, _, logical, err := c.w.LogicalCaller(ctx, machine, string(q.SessionID))
+	if logical != nil {
+		machine, q.SessionID = logical.MachineID, wireids.SessionID(logical.SessionID)
+	} else if err != nil {
+		return nil, true, err
+	}
+	raw, err := json.Marshal(q)
+	if err != nil {
+		return nil, true, err
+	}
+	return c.w.NodeRequest(ctx, machine, assistantwire.NodeHeldRefused, raw)
 }
 
 // Publication occurs after the ordinary card pipeline has validated and cleaned

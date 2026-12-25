@@ -31,6 +31,9 @@ class ManagerAvatarTest {
         assertEquals("工", managerInitial("工作"))
         // a character outside the BMP is one initial, not half of one
         assertEquals("🏠", managerInitial("🏠 home"))
+        // nor is a flag or a joined emoji cut at its first code point (#40541)
+        assertEquals("🇯🇵", managerInitial("🇯🇵 Tokyo"))
+        assertEquals("👩‍💻", managerInitial("👩‍💻 dev"))
         assertEquals("", managerInitial("  "))
     }
 }

@@ -21,6 +21,9 @@ type app struct {
 	client  *client
 	lastOK  time.Time
 	lastErr error
+	// hub names the user's current time zone; timezone is the one given at start, for when it cannot be asked.
+	hub      zoneSource
+	timezone string
 }
 
 func newApp() *app { return &app{client: newClient("", "")} }
@@ -31,7 +34,7 @@ func (a *app) currentClient() *client {
 	return a.client
 }
 
-func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any, error) {
+func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 	var cfg struct {
 		InstanceURL string `json:"instance_url"`
 	}
@@ -47,6 +50,10 @@ func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any,
 	}
 	a.mu.Lock()
 	a.client = newClient(base, in.Secrets["api_token"])
+	a.timezone = in.Hub.Timezone
+	if hub != nil {
+		a.hub = hub
+	}
 	a.mu.Unlock()
 	return nil, nil
 }

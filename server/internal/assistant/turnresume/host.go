@@ -17,9 +17,12 @@ type Ledger interface {
 	RecordSystemTurnInput(context.Context, string, string, string, int64, []byte, []byte) error
 	RecordTurnStop(context.Context, string, string) error
 	RecoverableTurns(context.Context, string, string, int) ([]db.TurnExecution, error)
+	InterruptedTurns(context.Context, time.Time, db.TurnExecution, int) ([]db.TurnExecution, error)
+	HoldTurn(context.Context, db.TurnExecution, string) (bool, error)
 	ConversationTurnControls(context.Context, string, string) (int64, int64, string, error)
 	MarkTurnCheckpoint(context.Context, db.TurnExecution, int64, string, string, string) (bool, error)
 	ClaimTurnResume(context.Context, db.TurnResumeFence, string, time.Duration) (*db.TurnResumeClaim, error)
+	ReopenRefusedTurn(context.Context, db.TurnExecution) (bool, error)
 	TurnResumeDispatchCurrent(context.Context, db.TurnResumeFence, string) (bool, error)
 	TurnResumeCheckByToken(context.Context, string, string, string, string) (bool, error)
 	FinishTurnExecution(context.Context, string, string, string, string, string, string) (bool, error)
@@ -66,6 +69,8 @@ type edges struct {
 	DefaultLauncher             func(ctx context.Context) string
 	LauncherAgent               func(ctx context.Context, machine, launcher string) string
 	ConversationDisabled        func(ctx context.Context, machine, session string) bool
+	FinishRestart               func(context.Context, db.TurnExecution, string, string) (bool, error)
+	ReplyAttempted              func(context.Context, db.TurnExecution) (bool, error)
 }
 
 // Option sets one injected root edge.
@@ -100,6 +105,12 @@ func WithLauncherAgent(f func(ctx context.Context, machine, launcher string) str
 func WithConversationDisabled(f func(ctx context.Context, machine, session string) bool) Option {
 	return func(e *edges) { e.ConversationDisabled = f }
 }
+func WithFinishRestart(f func(context.Context, db.TurnExecution, string, string) (bool, error)) Option {
+	return func(e *edges) { e.FinishRestart = f }
+}
+func WithReplyAttempted(f func(context.Context, db.TurnExecution) (bool, error)) Option {
+	return func(e *edges) { e.ReplyAttempted = f }
+}
 
 type conversationDisabledHost interface {
 	ConversationDisabled(ctx context.Context, machine, session string) bool
@@ -107,6 +118,18 @@ type conversationDisabledHost interface {
 
 func (h funcHost) ConversationDisabled(ctx context.Context, machine, session string) bool {
 	return h.e.ConversationDisabled != nil && h.e.ConversationDisabled(ctx, machine, session)
+}
+func (h funcHost) FinishRestart(ctx context.Context, turn db.TurnExecution, reason, itemID string) (bool, error) {
+	if h.e.FinishRestart == nil {
+		return false, nil
+	}
+	return h.e.FinishRestart(ctx, turn, reason, itemID)
+}
+func (h funcHost) ReplyAttempted(ctx context.Context, turn db.TurnExecution) (bool, error) {
+	if h.e.ReplyAttempted == nil {
+		return false, nil
+	}
+	return h.e.ReplyAttempted(ctx, turn)
 }
 
 type funcHost struct {
@@ -147,7 +170,10 @@ func NewHost(base platform.Base, opts ...Option) Host {
 }
 
 // Component is the turn-resume recovery; it holds no mutable state.
-type Component struct{ host Host }
+type Component struct {
+	host    Host
+	scanned db.TurnExecution // the last row of the sweep's previous page
+}
 
 // New builds the component on h.
 func New(h Host) *Component { return &Component{host: h} }

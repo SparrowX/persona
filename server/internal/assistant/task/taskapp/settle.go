@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
+	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
+	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -218,12 +220,45 @@ func IsLateNativeAbortAfterTurnEnd(items []proto.Item) bool {
 	return false
 }
 
+const nativeArchivePendingState = "pending"
+
+// archivedUnknownHasWork reports work or interactive state that an archived unknown row must not hide.
+func archivedUnknownHasWork(c proto.Session) bool {
+	if todoruntime.SessionActive(c) || logicalrow.HasPendingInput(&c) || c.ExternalTurn() {
+		return true
+	}
+	if c.Work != nil && (c.Work.Running > 0 || c.Work.NeedsYou > 0 || !c.Work.ResetsAt.IsZero()) {
+		return true
+	}
+	if c.Children().NeedsYou > 0 || c.TurnErrorResetsAt != nil && !c.TurnErrorResetsAt.IsZero() {
+		return true
+	}
+	if c.NativeArchive != nil && c.NativeArchive.State == nativeArchivePendingState {
+		return true
+	}
+	for _, w := range c.Workflows {
+		if w.Running || w.Status == proto.WorkflowRunning {
+			return true
+		}
+	}
+	caps := c.Capabilities
+	return caps != nil && (caps.Attach || caps.PluginInput || caps.A2AWakeOnSend ||
+		caps.Takeover != nil && caps.Takeover.Running ||
+		caps.ClaudeTakeover != nil && caps.ClaudeTakeover.Running)
+}
+
 // ProvenStoppedRow reports whether c carries positive node/runtime evidence that the session is
 // stopped, history-only, or archived and not running, waiting, or stopped for a recoverable cause.
+// An archived row may report unknown after its terminal is gone; the archive mark supplies the missing
+// stopped evidence only when no active or recoverable-work signal remains.
+// In the next sentence, "unknown" means an unarchived row.
 // Bare offline, unknown, working, blocked, pane-attached, compacting, queued, or background-active
 // rows return false. Callers still verify that its last transcript turn closed cleanly.
 func ProvenStoppedRow(c proto.Session) bool {
-	if c.Status != proto.StatusOffline || SessionSettleVeto(c, time.Time{}) || SessionPendingWorkVeto(c) ||
+	archivedUnknown := c.Archived && c.Status == proto.StatusUnknown
+	if (c.Status != proto.StatusOffline && !archivedUnknown) ||
+		archivedUnknown && archivedUnknownHasWork(c) ||
+		SessionSettleVeto(c, time.Time{}) || SessionPendingWorkVeto(c) ||
 		c.TurnErrorResumes || (c.Capabilities != nil && RecoverableStopCause(c.Capabilities.StopCause)) ||
 		c.AwaitsReply || c.Loop != nil || c.PaneID != "" ||
 		c.BackgroundWorking || c.BackgroundWaiting || todoruntime.BackgroundRunning(c) {
@@ -680,7 +715,8 @@ func SupersededAgents(
 			continue
 		}
 		c, ok := listed[[2]string{machine, session}]
-		if ok && c.Status != proto.StatusOffline && c.State != proto.StateOffline && !StaleUnknownSession(c) {
+		stoppedUnknown := c.Status == proto.StatusUnknown && ProvenStoppedRow(c)
+		if ok && c.Status != proto.StatusOffline && c.State != proto.StateOffline && !StaleUnknownSession(c) && !stoppedUnknown {
 			latest = linkedAt
 		}
 	}
@@ -692,7 +728,8 @@ func SupersededAgents(
 		}
 		key := [2]string{machine, session}
 		c, ok := listed[key]
-		if !ok || c.Status == proto.StatusOffline || c.State == proto.StateOffline ||
+		archivedStopped := c.Archived && ProvenStoppedRow(c) && !c.UpdatedAt.After(latest)
+		if !ok || c.Status == proto.StatusOffline || c.State == proto.StateOffline || archivedStopped ||
 			StaleUnknownSession(c) && !c.UpdatedAt.After(latest) {
 			if gone == nil {
 				gone = map[[2]string]bool{}
@@ -1136,6 +1173,13 @@ func SameUnnamedTurn(
 		began = items[0].TS
 	}
 	return !began.IsZero() && !entrySeen.IsZero() && !began.After(entrySeen)
+}
+
+// AnswerStands reports whether the answer a ledger entry was taken up with is still session c's latest: every turn
+// since, the one of items too, ended with nothing to say (proto.Session.QuietEnd). That end is then the entry's own: it
+// has no answer to receipt, judge or tell the supervisor of.
+func AnswerStands(entryMachine, entrySession string, entrySeen time.Time, c proto.Session, items []proto.Item) bool {
+	return turnread.Quiet(items) && entryMachine == c.MachineID && proto.SessionNamesID(c, entrySession) && !entrySeen.Before(c.SaidAt())
 }
 
 // TurnReceiptID computes the deterministic feed ID for a named turn receipt.

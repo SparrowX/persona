@@ -423,16 +423,21 @@ func (c *Component) LiveRound(machine, session string, now time.Time) (schedRoun
 }
 
 func (sc *Schedule) liveRoundLocked(machine, session string, now time.Time) (schedRound, bool) {
+	live := sc.liveRoundsLocked(machine, session, now)
+	if len(live) != 1 {
+		return schedRound{}, false
+	}
+	return live[0], true
+}
+
+func (sc *Schedule) liveRoundsLocked(machine, session string, now time.Time) []schedRound {
 	var live []schedRound
 	for _, r := range sc.rounds[RoundKey(machine, session)] {
 		if now.Sub(r.at) <= RoundTTL {
 			live = append(live, r)
 		}
 	}
-	if len(live) != 1 {
-		return schedRound{}, false
-	}
-	return live[0], true
+	return live
 }
 
 // ScheduledRoundOf is the scheduled task whose round the turn task_plan is called in is, from what the hub knows

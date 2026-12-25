@@ -1698,7 +1698,7 @@
     },
     {
       "name": "assistant_feed_permission_default",
-      "value": "デフォルト権限"
+      "value": "リクエストごとに確認"
     },
     {
       "name": "assistant_feed_permission_acceptEdits",

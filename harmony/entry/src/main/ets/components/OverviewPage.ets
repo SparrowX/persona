@@ -223,23 +223,23 @@ export struct OverviewPage {
     return label;
   }
 
-  @Builder summaryPill(label: string, accent: boolean, action: () => void, identity: string) {
+  @Builder summaryPill(label: () => string, accent: () => boolean, action: () => void, identity: string) {
     Button({ type: ButtonType.Capsule }) {
-      Text(label)
+      Text(label())
         .fontSize(Tokens.typeSize('caption', this.isCompact))
         .minFontScale(Tokens.typeMinScale('caption'))
         .maxFontScale(Tokens.typeMaxScale('caption'))
         .fontFeature(Tokens.tabularNumerals)
         .fontWeight(FontWeight.Medium)
-        .fontColor(accent ? Colors.link : Colors.ink)
+        .fontColor(accent() ? Colors.link : Colors.ink)
         .maxLines(1)
     }
     .constraintSize({ minHeight: 34 })
     .responseRegion({ x: 0, y: -5, width: '100%', height: Tokens.controlBar })
     .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
     .margin({ right: Tokens.spaceS, top: Tokens.spaceXs })
-    .backgroundColor(accent ? Colors.selection : Colors.control)
-    .accessibilityText(label)
+    .backgroundColor(accent() ? Colors.selection : Colors.control)
+    .accessibilityText(label())
     .onClick(() => {
       Haptics.selection();
       action();
@@ -452,10 +452,6 @@ export struct OverviewPage {
   }
 
   @Builder knowledgeTile() {
-    this.knowledgeTileCard(this.overview.knowledge)
-  }
-
-  @Builder knowledgeTileCard(kb: OverviewKnowledgeSummary | null) {
     Button({ type: ButtonType.Normal }) {
       Column({ space: Tokens.spaceXs }) {
         Row({ space: Tokens.spaceXs }) {
@@ -473,8 +469,8 @@ export struct OverviewPage {
         }
         .width('100%')
 
-        if (kb && kb.available) {
-          Text(formatCount(tr, 'overview_kb_entries_one', 'overview_kb_entries', kb.total))
+        if (this.overview.knowledge && this.overview.knowledge.available) {
+          Text(formatCount(tr, 'overview_kb_entries_one', 'overview_kb_entries', this.overview.knowledge?.total ?? 0))
             .fontSize(Tokens.typeSize('metricCompact', this.isCompact))
             .minFontScale(Tokens.typeMinScale('metricCompact'))
             .maxFontScale(Tokens.typeMaxScale('metricCompact'))
@@ -483,9 +479,9 @@ export struct OverviewPage {
             .fontFeature(Tokens.tabularNumerals)
             .maxLines(1)
 
-          if (kb.segments.length > 0) {
+          if ((this.overview.knowledge?.segments.length ?? 0) > 0) {
             Row({ space: 2 }) {
-              ForEach(kb.segments.slice(0, 5), (seg: OverviewKnowledgeSegment) => {
+              ForEach(this.overview.knowledge?.segments.slice(0, 5) ?? [], (seg: OverviewKnowledgeSegment) => {
                 Blank()
                   .height(5)
                   .layoutWeight(Math.max(1, Math.round(seg.share * 100)))
@@ -501,14 +497,14 @@ export struct OverviewPage {
           }
 
           Text(
-            kb.fromStatsEndpoint
-              ? (kb.indexReady ? tr('overview_kb_ready') : tr('overview_kb_building'))
+            this.overview.knowledge?.fromStatsEndpoint
+              ? (this.overview.knowledge?.indexReady ? tr('overview_kb_ready') : tr('overview_kb_building'))
               : tr('knowledge')
           )
             .fontSize(Tokens.typeSize('label', this.isCompact))
             .minFontScale(Tokens.typeMinScale('label'))
             .maxFontScale(Tokens.typeMaxScale('label'))
-            .fontColor(kb.indexReady ? Colors.positive : Colors.secondary)
+            .fontColor(this.overview.knowledge?.indexReady ? Colors.positive : Colors.secondary)
             .maxLines(1)
         } else {
           Text('—')
@@ -538,8 +534,8 @@ export struct OverviewPage {
     .shadow(PhoneStyle.cardElevation(this.env.dark))
     .accessibilityText(
       tr('overview_tile_knowledge') + ': ' +
-        (kb && kb.available
-          ? formatCount(tr, 'overview_kb_entries_one', 'overview_kb_entries', kb.total)
+        (this.overview.knowledge && this.overview.knowledge.available
+          ? formatCount(tr, 'overview_kb_entries_one', 'overview_kb_entries', this.overview.knowledge.total)
           : (this.overview.knowledgeLoaded ? tr('overview_kb_unavailable') : tr('resources_tile_loading')))
     )
     .onClick(() => {
@@ -550,10 +546,6 @@ export struct OverviewPage {
   }
 
   @Builder calendarTile() {
-    this.calendarTileCard(this.overview.calendar.nextEvent)
-  }
-
-  @Builder calendarTileCard(nextEvent: OverviewScheduleItem | null) {
     Button({ type: ButtonType.Normal }) {
       Column({ space: Tokens.spaceXs }) {
         Row({ space: Tokens.spaceXs }) {
@@ -571,8 +563,8 @@ export struct OverviewPage {
         }
         .width('100%')
 
-        if (nextEvent) {
-          Text(nextEvent.title)
+        if (this.overview.calendar.nextEvent) {
+          Text(this.overview.calendar.nextEvent?.title || '')
             .fontSize(Tokens.typeSize('cardTitle', this.isCompact))
             .minFontScale(Tokens.typeMinScale('cardTitle'))
             .maxFontScale(Tokens.typeMaxScale('cardTitle'))
@@ -583,7 +575,7 @@ export struct OverviewPage {
 
           Text(
             (this.overview.calendar.ongoing ? tr('overview_calendar_ongoing') + ' · ' : '') +
-              this.formatClockMs(nextEvent.startMs)
+              this.formatClockMs(this.overview.calendar.nextEvent?.startMs ?? null)
           )
             .fontSize(Tokens.typeSize('label', this.isCompact))
             .minFontScale(Tokens.typeMinScale('label'))
@@ -623,7 +615,7 @@ export struct OverviewPage {
     .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: PhoneStyle.cardRadius })
     .shadow(PhoneStyle.cardElevation(this.env.dark))
     .accessibilityText(
-      tr('overview_tile_calendar') + ': ' + (nextEvent ? nextEvent.title : tr('overview_calendar_clear'))
+      tr('overview_tile_calendar') + ': ' + (this.overview.calendar.nextEvent ? this.overview.calendar.nextEvent.title : tr('overview_calendar_clear'))
     )
     .onClick(() => {
       Haptics.selection();
@@ -633,7 +625,11 @@ export struct OverviewPage {
   }
 
   @Builder digestSectionCard() {
-    this.digestSectionCardInner(this.overview.digest)
+    if (this.overview.digest && this.overview.digest.items.length > 0) {
+      ForEach(this.overview.digest ? [this.overview.digest] : [], (digest: OverviewDigestData) => {
+        this.digestSectionCardInner(digest)
+      }, (d: OverviewDigestData) => d.items.map((i: OverviewDigestItem) => i.id + ':' + i.title + ':' + i.summary).join(','))
+    }
   }
 
   @Builder digestSectionCardInner(digest: OverviewDigestData | null) {
@@ -659,7 +655,7 @@ export struct OverviewPage {
                     .fontColor([Colors.tertiary])
                 }.width('100%')
 
-                if (item.summary) {
+                if (item.summary && item.summary.trim().toLowerCase() !== 'ungrouped') {
                   Text(item.summary)
                     .fontSize(Tokens.typeSize('caption', this.isCompact))
                     .minFontScale(Tokens.typeMinScale('caption'))
@@ -737,16 +733,12 @@ export struct OverviewPage {
   }
 
   @Builder attentionCard() {
-    this.attentionCardInner(this.overview.attention)
-  }
-
-  @Builder attentionCardInner(attention: OverviewAttentionMetricsData | null) {
-    if (attention) {
+    if (this.overview.attention) {
       Column({ space: Tokens.spaceS }) {
         PersonaSectionLabel({ text: tr('overview_attention_section') })
         Row({ space: Tokens.spaceS }) {
           Column({ space: 2 }) {
-            Text(String(attention.days7.intercepted))
+            Text(String(this.overview.attention?.days7.intercepted ?? 0))
               .fontSize(Tokens.typeSize('metricCompact', this.isCompact))
               .minFontScale(Tokens.typeMinScale('metricCompact'))
               .maxFontScale(Tokens.typeMaxScale('metricCompact'))
@@ -763,7 +755,7 @@ export struct OverviewPage {
           .alignItems(HorizontalAlign.Start)
 
           Column({ space: 2 }) {
-            Text(String(attention.days7.held))
+            Text(String(this.overview.attention?.days7.held ?? 0))
               .fontSize(Tokens.typeSize('metricCompact', this.isCompact))
               .minFontScale(Tokens.typeMinScale('metricCompact'))
               .maxFontScale(Tokens.typeMaxScale('metricCompact'))
@@ -780,7 +772,7 @@ export struct OverviewPage {
           .alignItems(HorizontalAlign.Start)
 
           Column({ space: 2 }) {
-            Text(String(attention.days7.handledTodos))
+            Text(String(this.overview.attention?.days7.handledTodos ?? 0))
               .fontSize(Tokens.typeSize('metricCompact', this.isCompact))
               .minFontScale(Tokens.typeMinScale('metricCompact'))
               .maxFontScale(Tokens.typeMaxScale('metricCompact'))
@@ -1060,21 +1052,21 @@ export struct OverviewPage {
 
           Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center }) {
             this.summaryPill(
-              tr('overview_pill_needs_you').replace('{count}', String(this.overview.needsYou.length)),
-              this.overview.needsYou.length > 0,
+              (): string => tr('overview_pill_needs_you').replace('{count}', String(this.overview.needsYou.length)),
+              (): boolean => this.overview.needsYou.length > 0,
               () => { this.triggerOpenTodos(); },
               'overview.pill.needs_you'
             )
             this.summaryPill(
-              tr('overview_pill_open_tasks').replace('{count}', String(this.overview.openTodosCount)),
-              false,
+              (): string => tr('overview_pill_open_tasks').replace('{count}', String(this.overview.openTodosCount)),
+              (): boolean => false,
               () => { this.triggerOpenTodos(); },
               'overview.pill.open_tasks'
             )
             if (this.overview.recentNotificationsCount > 0) {
               this.summaryPill(
-                tr('overview_pill_notifications').replace('{count}', String(this.overview.recentNotificationsCount)),
-                false,
+                (): string => tr('overview_pill_notifications').replace('{count}', String(this.overview.recentNotificationsCount)),
+                (): boolean => false,
                 () => { this.triggerOpenNotifications(); },
                 'overview.pill.notifications'
               )

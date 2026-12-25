@@ -11,27 +11,27 @@ import (
 // reports for the front app).
 const BundleID = "com.anthropic.claudefordesktop"
 
-// AttendIdle is how long someone may be idle before the app counts them away:
+// attendIdle is how long someone may be idle before the app counts them away:
 // the app's own rule for attending a session.
-const AttendIdle = 5 * time.Minute
+const attendIdle = 5 * time.Minute
 
 var (
 	bundleIDLine = lazyre.New(`"CFBundleIdentifier"\s*=\s*"([^"]*)"`)
 	hidIdleLine  = lazyre.New(`"HIDIdleTime"\s*=\s*(\d+)`)
 )
 
-// FrontBundleID is the bundle id in `lsappinfo info -only bundleid` output; ""
+// frontBundleID is the bundle id in `lsappinfo info -only bundleid` output; ""
 // when the output names none.
-func FrontBundleID(out string) string {
+func frontBundleID(out string) string {
 	if m := bundleIDLine.FindStringSubmatch(out); m != nil {
 		return m[1]
 	}
 	return ""
 }
 
-// HIDIdle reads how long the person did nothing from `ioreg -c IOHIDSystem`
+// hidIdle reads how long the person did nothing from `ioreg -c IOHIDSystem`
 // output (HIDIdleTime, in nanoseconds).
-func HIDIdle(out string) (time.Duration, bool) {
+func hidIdle(out string) (time.Duration, bool) {
 	m := hidIdleLine.FindStringSubmatch(out)
 	if m == nil {
 		return 0, false

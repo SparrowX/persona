@@ -276,8 +276,7 @@ func peerCredName(name, hubID string) string {
 // Commit the pairing and its election together. After a crash, the first link
 // must advertise the selected primary even if neither hub saw a record yet.
 func (h *peer) savePeer(ctx context.Context, p db.Peer, group meshGroup) error {
-	ms := h.Mesh
-	ms.GroupMu.Lock()
+	h.groupMu.Lock()
 	cur := h.group()
 	old, had := h.pairedWith(p.HubID)
 	group, err := h.proposeGroupLocked(cur, group, true)
@@ -285,7 +284,7 @@ func (h *peer) savePeer(ctx context.Context, p db.Peer, group meshGroup) error {
 		group, err = h.persistJoinedPeer(ctx, p, cur, group)
 	}
 	if err != nil {
-		ms.GroupMu.Unlock()
+		h.groupMu.Unlock()
 		return err
 	}
 	if had && old.CredentialID != "" && old.CredentialID != p.CredentialID {
@@ -295,10 +294,10 @@ func (h *peer) savePeer(ctx context.Context, p db.Peer, group meshGroup) error {
 		h.forgetToken(old.CredentialID)
 		h.closePeerLinksOf(old.CredentialID)
 	}
-	(*ms.PendingLocal) = meshGroup{}
+	h.pendingLocal = meshGroup{}
 	h.installGroup(cur, group, "joined the group of "+clip(oneLine(p.Name), 40))
 	h.publishPeer(p)
-	ms.GroupMu.Unlock()
+	h.groupMu.Unlock()
 	h.startDialer(p.HubID)
 	return nil
 }
@@ -316,7 +315,7 @@ func (h *peer) persistJoinedPeer(ctx context.Context, p db.Peer, cur, group mesh
 			if err != nil {
 				return err
 			}
-			group, err = h.persistGroup(ctx, tx.QueryRow, self, group, true)
+			group, err = persistGroup(ctx, tx.QueryRow, self, group, true)
 			return err
 		})
 		return group, err

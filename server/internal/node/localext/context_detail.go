@@ -26,15 +26,32 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ContextSources stays on the node. Only ContextDetail crosses the wire.
+// ContextSources is where a session's context is read from. It stays on the node; only what Collect answers crosses the
+// wire.
 type ContextSources struct {
-	Home, Profile, AssistantDir, MemoryDir, TranscriptPath, CanonicalSession string
-	Tools, Deferred                                                          []string
-	Visitor                                                                  bool
-	DiscoverMCP                                                              func(context.Context, assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error)
+	home, profile, transcriptPath             string
+	tools, deferred                           []string
+	assistantDir, memoryDir, canonicalSession string
+	visitor                                   bool
+	discoverMCP                               func(context.Context, assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error)
 }
 
-type ContextDetail struct {
+// NewContextSources are a session's own: its engine's profile directory, its transcript ("" when that is not to be
+// read), and the tools it has loaded and those it can load.
+func NewContextSources(home, profile, transcriptPath string, tools, deferred []string) ContextSources {
+	return ContextSources{home: home, profile: profile, transcriptPath: transcriptPath, tools: tools, deferred: deferred}
+}
+
+// InAssistant is src with what a conversation of the assistant's reads as well: the assistant's directory and memory,
+// whether it is a visitor's, the conversation it is a segment of, and how to ask for its Persona tools.
+func (src ContextSources) InAssistant(dir, memoryDir string, visitor bool, canonicalSession string,
+	discoverMCP func(context.Context, assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error),
+) ContextSources {
+	src.assistantDir, src.memoryDir, src.visitor, src.canonicalSession, src.discoverMCP = dir, memoryDir, visitor, canonicalSession, discoverMCP
+	return src
+}
+
+type contextDetail struct {
 	Rules       []contextDocument `json:"rules"`
 	Skills      []contextDocument `json:"skills"`
 	MCPServers  []contextServer   `json:"mcp_servers"`
@@ -167,13 +184,13 @@ func readHomeDocument(home, root, rel, scope string, limit int) *contextDocument
 	return doc
 }
 
-func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*ContextDetail, error) {
-	d := &ContextDetail{Rules: []contextDocument{}, Skills: []contextDocument{}, MCPServers: []contextServer{}}
-	if !filepath.IsAbs(src.Home) {
+func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*contextDetail, error) {
+	d := &contextDetail{Rules: []contextDocument{}, Skills: []contextDocument{}, MCPServers: []contextServer{}}
+	if !filepath.IsAbs(src.home) {
 		return d, nil
 	}
 	cwd := s.Cwd
-	isAssistant := s.Assistant || (src.AssistantDir != "" && cwd != "" && filepath.Clean(cwd) == filepath.Clean(src.AssistantDir))
+	isAssistant := s.Assistant || (src.assistantDir != "" && cwd != "" && filepath.Clean(cwd) == filepath.Clean(src.assistantDir))
 	scope := "workspace"
 	if isAssistant {
 		scope = "assistant"
@@ -183,7 +200,7 @@ func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*Conte
 		if scope == "workspace" {
 			doc = readDocument(root, rel, scope, 16<<10)
 		} else {
-			doc = readHomeDocument(src.Home, root, rel, scope, 16<<10)
+			doc = readHomeDocument(src.home, root, rel, scope, 16<<10)
 		}
 		if doc != nil {
 			d.Rules = append(d.Rules, *doc)
@@ -191,23 +208,23 @@ func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*Conte
 	}
 	seenSkills := map[string]bool{}
 	addSkills := func(root, rel, scope string) {
-		d.skills(ctx, src.Home, root, rel, scope, seenSkills)
+		d.skills(ctx, src.home, root, rel, scope, seenSkills)
 	}
 	var configs []string
 	switch s.Agent {
 	case "agy":
-		global := filepath.Join(src.Home, ".gemini")
+		global := filepath.Join(src.home, ".gemini")
 		rule(global, "GEMINI.md", "global")
-		if isAssistant && src.AssistantDir != cwd {
-			rule(src.AssistantDir, "AGENTS.md", "assistant")
-			addSkills(src.AssistantDir, ".agents/skills", "assistant")
-			addSkills(src.AssistantDir, ".claude/skills", "assistant")
+		if isAssistant && src.assistantDir != cwd {
+			rule(src.assistantDir, "AGENTS.md", "assistant")
+			addSkills(src.assistantDir, ".agents/skills", "assistant")
+			addSkills(src.assistantDir, ".claude/skills", "assistant")
 		}
-		if isAssistant && cwd != src.AssistantDir {
+		if isAssistant && cwd != src.assistantDir {
 			scope = "workspace"
 		}
 		if conv, _, ok := agyswarm.ExtractConversationID(s.SessionID, s.SourceInstanceID); ok && isAssistant {
-			policies := filepath.Join(src.Profile, "persona-supervision")
+			policies := filepath.Join(src.profile, "persona-supervision")
 			if filepath.Join(policies, conv) == cwd {
 				scope = "supervision"
 			} else {
@@ -219,46 +236,46 @@ func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*Conte
 			rule(cwd, "GEMINI.md", scope)
 		}
 		addSkills(global, "skills", "user")
-		addSkills(src.Profile, "builtin/skills", "builtin")
+		addSkills(src.profile, "builtin/skills", "builtin")
 		addSkills(cwd, ".agents/skills", scope)
 		addSkills(cwd, ".claude/skills", scope)
 	case "codex":
-		rule(src.Profile, "AGENTS.md", "global")
-		if cwd != src.Profile {
+		rule(src.profile, "AGENTS.md", "global")
+		if cwd != src.profile {
 			rule(cwd, "AGENTS.md", scope)
 		}
-		addSkills(src.Profile, "skills", "user")
-		addSkills(src.Profile, "skills/.system", "builtin")
+		addSkills(src.profile, "skills", "user")
+		addSkills(src.profile, "skills/.system", "builtin")
 		addSkills(cwd, ".agents/skills", scope)
-		configs = []string{filepath.Join(src.Profile, "config.toml")}
+		configs = []string{filepath.Join(src.profile, "config.toml")}
 	case "claude":
-		global := cmp.Or(src.Profile, filepath.Join(src.Home, ".claude"))
+		global := cmp.Or(src.profile, filepath.Join(src.home, ".claude"))
 		rule(global, "CLAUDE.md", "global")
 		if cwd != global {
 			rule(cwd, "CLAUDE.md", scope)
 		}
 		addSkills(global, "skills", "user")
 		addSkills(cwd, ".claude/skills", scope)
-		configs = []string{usagequota.ClaudeGlobalConfigPath(src.Home, src.Profile), filepath.Join(cwd, ".mcp.json")}
+		configs = []string{usagequota.ClaudeGlobalConfigPath(src.home, src.profile), filepath.Join(cwd, ".mcp.json")}
 	default:
 		return d, nil
 	}
 	if isAssistant {
-		d.MemoryIndex = readHomeDocument(src.Home, src.MemoryDir, MemoryIndexName, "assistant", 8<<10)
+		d.MemoryIndex = readHomeDocument(src.home, src.memoryDir, MemoryIndexName, "assistant", 8<<10)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if src.TranscriptPath != "" {
-		d.collectInjections(ctx, s.Agent, src.TranscriptPath)
+	if src.transcriptPath != "" {
+		d.collectInjections(ctx, s.Agent, src.transcriptPath)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if isAssistant && !src.Visitor && s.Agent != "agy" && src.DiscoverMCP != nil && !hasPersonaMCPTools(src.Tools, src.Deferred) {
+	if isAssistant && !src.visitor && s.Agent != "agy" && src.discoverMCP != nil && !hasPersonaMCPTools(src.tools, src.deferred) {
 		discoverCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		res, err := src.DiscoverMCP(discoverCtx, assistantwire.MCPToolsQuery{
-			SessionID:            wireids.SessionID(cmp.Or(src.CanonicalSession, s.SessionID)),
+		res, err := src.discoverMCP(discoverCtx, assistantwire.MCPToolsQuery{
+			SessionID:            wireids.SessionID(cmp.Or(src.canonicalSession, s.SessionID)),
 			Assistant:            true,
 			CallerCwd:            s.Cwd,
 			WithVisibility:       true,
@@ -268,8 +285,8 @@ func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*Conte
 		cancel()
 		if err == nil && res.Error == "" && len(res.Tools) > 0 {
 			eager, lazy := PersonaMCPTools(res)
-			src.Tools = append(append([]string(nil), src.Tools...), eager...)
-			src.Deferred = append(append([]string(nil), src.Deferred...), lazy...)
+			src.tools = append(append([]string(nil), src.tools...), eager...)
+			src.deferred = append(append([]string(nil), src.deferred...), lazy...)
 		}
 	}
 	d.servers(src, s, configs)
@@ -290,7 +307,7 @@ func hasPersonaMCPTools(tools ...[]string) bool {
 
 // PersonaMCPTools projects an MCP tools discovery reply into eager and lazy
 // mcp__persona__<tool> identifiers so mounted assistant tools appear alongside
-// configured servers in ContextDetail.MCPServers.
+// configured servers in contextDetail.MCPServers.
 func PersonaMCPTools(res assistantwire.MCPToolsReply) (eager, lazy []string) {
 	for _, tool := range res.Tools {
 		name := compat.MCPToolIdentity(tool.Name)
@@ -324,7 +341,7 @@ const (
 
 var agyContextResourceLabelRe = lazyre.New(`(?m)^Content of persona-context://[^\s<>]+:\r?\n`)
 
-func (d *ContextDetail) collectInjections(ctx context.Context, agent, path string) {
+func (d *contextDetail) collectInjections(ctx context.Context, agent, path string) {
 	if !filepath.IsAbs(path) {
 		return
 	}
@@ -661,7 +678,7 @@ func extractAgyUserLine(line []byte) (string, bool) {
 
 // Charge JSON escaping as well as text bytes. Keep the index searchable
 // when bodies do not fit, leaving room for the response truncation marker.
-func (d *ContextDetail) limitResponse() {
+func (d *contextDetail) limitResponse() {
 	limit := proto.ContextDetailLimit - contextDetailHeadroom
 	raw, _ := json.Marshal(d)
 	if over := len(raw) - limit; over > 0 {
@@ -694,7 +711,7 @@ func (d *ContextDetail) limitResponse() {
 	}
 }
 
-func (d *ContextDetail) skills(ctx context.Context, home, root, rel, scope string, seen map[string]bool) {
+func (d *contextDetail) skills(ctx context.Context, home, root, rel, scope string, seen map[string]bool) {
 	if !filepath.IsAbs(root) {
 		return
 	}
@@ -757,7 +774,7 @@ func (d *ContextDetail) skills(ctx context.Context, home, root, rel, scope strin
 	}
 }
 
-func (d *ContextDetail) servers(src ContextSources, s *proto.Session, configs []string) {
+func (d *contextDetail) servers(src ContextSources, s *proto.Session, configs []string) {
 	byName := map[string]*contextServer{}
 	server := func(name string) *contextServer {
 		if !proto.ValidContextIdentifier(name) || privateSetting.MatchString(name) {
@@ -772,14 +789,14 @@ func (d *ContextDetail) servers(src ContextSources, s *proto.Session, configs []
 		}
 		return byName[name]
 	}
-	if s.Agent == "agy" && filepath.IsAbs(src.Profile) {
-		visitSchemas(src.Profile, func(summary proto.ContextMCPServer, names []string) {
+	if s.Agent == "agy" && filepath.IsAbs(src.profile) {
+		visitSchemas(src.profile, func(summary proto.ContextMCPServer, names []string) {
 			if m := server(summary.Name); m != nil {
 				m.Lazy = names
 			}
 		}, true)
 	}
-	for i, tools := range [][]string{src.Tools, src.Deferred} {
+	for i, tools := range [][]string{src.tools, src.deferred} {
 		for _, name := range tools[:min(1024, len(tools))] {
 			rest, ok := strings.CutPrefix(name, "mcp__")
 			host, tool, found := strings.Cut(rest, "__")

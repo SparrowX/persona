@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestFeedPageUpdatedCardsDoNotStarveProgress(t *testing.T) {
@@ -205,5 +207,143 @@ func TestFeedOpenKeepsOnlyCardsThatStillAsk(t *testing.T) {
 	}
 	if got := ids(d.FeedOpen(ctx, "window-chat", old, since, 500)); got != "" {
 		t.Fatalf("cards at the clear floor are after it: %q", got)
+	}
+}
+
+func TestFeedPageQuerySelection(t *testing.T) {
+	initial := feedPageQuery(time.Time{})
+	if initial != feedPageInitialSQL {
+		t.Fatalf("zero since selected unexpected query")
+	}
+	if strings.Contains(strings.ToUpper(initial), "UNION ALL") {
+		t.Fatalf("zero-since query must not use UNION ALL: %s", initial)
+	}
+	incremental := feedPageQuery(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	if incremental != feedPageSinceSQL {
+		t.Fatalf("non-zero since selected unexpected query")
+	}
+	if got := strings.Count(strings.ToUpper(incremental), "UNION ALL"); got != 4 {
+		t.Fatalf("non-zero since UNION ALL count = %d, want 4", got)
+	}
+	if strings.Contains(strings.ToUpper(incremental), "MATERIALIZED") {
+		t.Fatalf("FeedPage query must not use MATERIALIZED CTE")
+	}
+}
+
+// FeedPage statements run as unnamed statements (QueryExecModeExec) so PostgreSQL
+// plans each call with its concrete conversation, window, and cursor bounds instead
+// of switching to a generic plan after five executions.
+func TestFeedPageNotCached(t *testing.T) {
+	ctx := t.Context()
+	cfg, err := pgxpool.ParseConfig(migratedDatabase(t, AllSets))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxConns = 1 // one connection so pg_prepared_statements observes FeedPage's statements
+	one, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer one.Close()
+	d := &DB{pool: wrapPool(one)}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	since := now.Add(-time.Hour)
+	for range 7 {
+		if _, err := d.FeedPage(ctx, "synthetic-conv", time.Time{}, now, time.Time{}, "", 10); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.FeedPage(ctx, "synthetic-conv", since, now, time.Time{}, "", 10); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.FeedItem(ctx, "synthetic-missing-id"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const feedItemSQL = `SELECT id, conversation, at, kind, ref, body FROM assistant_feed WHERE id = $1`
+	var feedPageCached, baselineCached int
+	if err := one.QueryRow(ctx, `SELECT
+		count(*) FILTER (WHERE statement IN ($1, $2)),
+		count(*) FILTER (WHERE statement = $3)
+		FROM pg_prepared_statements`, feedPageInitialSQL, feedPageSinceSQL, feedItemSQL).Scan(&feedPageCached, &baselineCached); err != nil {
+		t.Fatal(err)
+	}
+	if feedPageCached != 0 || baselineCached != 1 {
+		t.Fatalf("prepared: FeedPage %d (want 0), FeedItem baseline %d (want 1)", feedPageCached, baselineCached)
+	}
+}
+
+func TestFeedPageZeroSinceMatchesSingleBranchSemantics(t *testing.T) {
+	d, err := Open(t.Context(), migratedDatabase(t, AllSets), AllSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ctx := t.Context()
+	conv := "synthetic-zero-since"
+	t0 := time.Now().UTC().Truncate(time.Microsecond).Add(-30 * time.Minute)
+	t1 := t0.Add(time.Minute)
+	until := t0.Add(2 * time.Minute)
+	afterUntil := until.Add(time.Second)
+
+	for _, row := range []FeedRow{
+		{ID: "row-a", Conversation: conv, At: t0, Kind: "message", Ref: "ref-a", Body: []byte(`{"draft":"alpha"}`)},
+		{ID: "row-b", Conversation: conv, At: t0, Kind: "message", Ref: "ref-b", Body: []byte(`{"draft":"beta"}`)},
+		{ID: "row-c", Conversation: conv, At: t1, Kind: "receipt", Ref: "ref-c", Body: []byte(`{}`)},
+		{ID: "row-d", Conversation: conv, At: until, Kind: "receipt", Ref: "ref-d", Body: []byte(`{}`)},
+		{ID: "row-after", Conversation: conv, At: afterUntil, Kind: "receipt", Ref: "ref-after", Body: []byte(`{}`)},
+		{ID: "other-a", Conversation: "synthetic-other", At: t0, Kind: "receipt", Ref: "ref-other", Body: []byte(`{}`)},
+	} {
+		if err := d.AppendFeed(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE assistant_feed SET sent_at = $2, updated_at = $2 WHERE id = $1`, "row-a", t1); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := func(rows []FeedRow, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := make([]string, len(rows))
+		for i, r := range rows {
+			out[i] = r.ID
+		}
+		return strings.Join(out, " ")
+	}
+
+	first, err := d.FeedPage(ctx, conv, time.Time{}, until, time.Time{}, "", 2)
+	if got := ids(first, err); got != "row-a row-b" {
+		t.Fatalf("first page = %q, want %q", got, "row-a row-b")
+	}
+	// Tie-breaking on equal at advances strictly past afterID.
+	if got := ids(d.FeedPage(ctx, conv, time.Time{}, until, t0, "row-a", 2)); got != "row-b row-c" {
+		t.Fatalf("tie cursor page = %q, want %q", got, "row-b row-c")
+	}
+	last := first[len(first)-1]
+	second, err := d.FeedPage(ctx, conv, time.Time{}, until, last.At, last.ID, 2)
+	if got := ids(second, err); got != "row-c row-d" {
+		t.Fatalf("second page = %q, want %q", got, "row-c row-d")
+	}
+	end := second[len(second)-1]
+	if got := ids(d.FeedPage(ctx, conv, time.Time{}, until, end.At, end.ID, 2)); got != "" {
+		t.Fatalf("trailing page = %q, want empty", got)
+	}
+
+	// Full zero-since FeedPage traversal matches Feed(..., time.Time{}, ...) bounded by at <= until.
+	feedAll, err := d.Feed(ctx, conv, time.Time{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, r := range feedAll {
+		if !r.At.After(until) {
+			want = append(want, r.ID)
+		}
+	}
+	gotAll := ids(append(first, second...), nil)
+	if gotAll != strings.Join(want, " ") {
+		t.Fatalf("zero-since FeedPage = %q, Feed(<=until) = %q", gotAll, strings.Join(want, " "))
 	}
 }

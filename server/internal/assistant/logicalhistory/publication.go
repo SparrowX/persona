@@ -25,16 +25,23 @@ func (segments SegmentGenerations) Current(devs ports.Devices) bool {
 // publication needs to collect the active segment generations. The physical
 // source and pruning gates stay independent of those generations.
 func ReadSnapshot(devs ports.Devices, machine string, buf []proto.Session, useLastGood bool, segments SegmentGenerations) ([]proto.Session, bool, bool, bool) {
+	list, known, complete, _, sourceComplete := ReadSnapshotState(devs, machine, buf, useLastGood, segments)
+	return list, known, complete, sourceComplete
+}
+
+// ReadSnapshotState extends ReadSnapshot with sourceListed, distinguishing a
+// live connection that supplied a partial list from an offline or pre-list source.
+func ReadSnapshotState(devs ports.Devices, machine string, buf []proto.Session, useLastGood bool, segments SegmentGenerations) ([]proto.Session, bool, bool, bool, bool) {
 	if devs == nil {
-		return buf[:0], true, true, true
+		return buf[:0], true, true, true, true
 	}
 	if d, ok := devs.(*LogicalDevices); ok {
-		list, found, complete, sourceComplete, err := d.ReadSessionsSnapshot(buf[:0], machine, useLastGood, segments)
+		list, found, complete, sourceListed, sourceComplete, err := d.ReadSessionsSnapshotState(buf[:0], machine, useLastGood, segments)
 		if err != nil {
-			return buf[:0], false, false, false
+			return buf[:0], false, false, false, false
 		}
-		return list, found || !d.Devices.Has(machine), complete, sourceComplete
+		return list, found || !d.Devices.Has(machine), complete, sourceListed, sourceComplete
 	}
-	list, found, complete := fleetinventory.SnapshotDeviceSessions(devs, buf[:0], machine)
-	return list, found || !devs.Has(machine), complete, complete
+	list, found, listed, complete := fleetinventory.SnapshotDeviceSessionsState(devs, buf[:0], machine)
+	return list, found || !devs.Has(machine), complete, listed, complete
 }

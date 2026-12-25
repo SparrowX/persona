@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -421,7 +422,7 @@ func MarkSetupNotice(notified map[string][]string, conv, code string) (map[strin
 
 // ClearSetupNotice removes all recorded setup notices for conv (e.g. after a successful delivery or launcher pick change).
 func ClearSetupNotice(notified map[string][]string, conv string) (map[string][]string, bool) {
-	if conv == "" || len(notified[conv]) == 0 {
+	if conv == "" || len(notified[conv]) == 0 || notified[conv][0] == safetyrefusal.NoticeCode { // that one ends with the refusal
 		return notified, false
 	}
 	next := maps.Clone(notified)
@@ -501,6 +502,9 @@ func SetupHeldNotice(lang i18n.Lang, machine, conv, convName, code, launcher str
 	if code == InputUnconfirmed {
 		title = i18n.T(lang, "assistant-conversations.input_unconfirmed_title")
 		body = i18n.T(lang, "assistant-conversations.input_unconfirmed", i18n.Args{"conversation": convName})
+	} else if code == safetyrefusal.NoticeCode {
+		title = i18n.T(lang, "assistant-conversations.safety_refusal_hold_title")
+		body = i18n.T(lang, "assistant-conversations.safety_refusal_hold_body", i18n.Args{"name": convName})
 	} else if code == assistantwire.CodeSupervisionModelIncompatible {
 		title = i18n.T(lang, "assistant-conversations.relay_supervision_model_held_title")
 		body = i18n.T(lang, "assistant-conversations.relay_supervision_model_held", i18n.Args{"conversation": convName})

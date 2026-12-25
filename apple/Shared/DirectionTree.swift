@@ -8,14 +8,42 @@ import Foundation
 
 /// `GET /api/v1/assistant/directions/tree`.
 nonisolated struct DirectionTree: Codable, Hashable, Sendable {
+    /// One active space supervisor row from `space_supervisors` in `GET /api/v1/assistant/directions/tree`.
+    nonisolated struct SpaceSupervisor: Codable, Hashable, Sendable, Identifiable {
+        var id: String
+        var spaceSlug: String
+
+        init(id: String, spaceSlug: String = "") {
+            self.id = id
+            self.spaceSlug = spaceSlug
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
+            spaceSlug = (try? c.decodeIfPresent(String.self, forKey: .spaceSlug)) ?? ""
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case id
+            case spaceSlug = "space_slug"
+        }
+    }
+
     var directions: [Direction]
     var conversations: [Direction]
+    var spaceSupervisors: [SpaceSupervisor]
 
-    init(directions: [Direction] = [], conversations: [Direction] = []) {
+    init(directions: [Direction] = [], conversations: [Direction] = [], spaceSupervisors: [SpaceSupervisor] = []) {
         self.directions = directions
         var reserved = Set(directions.map(\.id))
         self.conversations = conversations.filter {
             !$0.id.isEmpty && !$0.secretary && !$0.isExternal && reserved.insert($0.id).inserted
+        }
+        var seenSupervisors = Set<String>()
+        self.spaceSupervisors = spaceSupervisors.filter {
+            let clean = $0.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !clean.isEmpty && seenSupervisors.insert(clean).inserted
         }
     }
 
@@ -23,10 +51,14 @@ nonisolated struct DirectionTree: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let directions = try c.decodeIfPresent([Direction].self, forKey: .directions) ?? []
         let conversations = (try? c.decodeIfPresent([Direction].self, forKey: .conversations)) ?? []
-        self.init(directions: directions, conversations: conversations)
+        let spaceSupervisors = (try? c.decodeIfPresent([SpaceSupervisor].self, forKey: .spaceSupervisors)) ?? []
+        self.init(directions: directions, conversations: conversations, spaceSupervisors: spaceSupervisors)
     }
 
-    private enum CodingKeys: String, CodingKey { case directions, conversations }
+    private enum CodingKeys: String, CodingKey {
+        case directions, conversations
+        case spaceSupervisors = "space_supervisors"
+    }
 
     /// How many of a direction's listed to-dos are in each state. A direction's row shows `needsYou` (what runs under it
     /// is `Direction.running`, its activity mark, #6626).
@@ -314,6 +346,16 @@ nonisolated extension DirectionTree {
 
     func conversation(_ id: String) -> Direction? {
         conversations.first { $0.id == id }
+    }
+
+    /// Whether `id` is an active space supervisor in this direction tree (optionally matching `spaceSlug` when present).
+    func isSpaceSupervisor(_ id: String, space: String? = nil) -> Bool {
+        let cleanID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else { return false }
+        let cleanSpace = space?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return spaceSupervisors.contains { row in
+            row.id == cleanID && (cleanSpace.isEmpty || row.spaceSlug.isEmpty || row.spaceSlug == cleanSpace)
+        }
     }
 
     /// The current directions in the tree's order, the secretary group left out: the sidebar's Pinned rows (the

@@ -78,6 +78,7 @@ type modelsPorts struct {
 	SwitchAllConversation      func(ctx context.Context, machine, sid string) (title string, role assistantwire.ModelConversationRole, purpose string)
 	DirectionLeads             func(ctx context.Context) []string
 	IsDirectionLead            func(ctx context.Context, sid string) bool
+	DirectionPinPick           func(ctx context.Context, machine, sid string) (models.ModelPick, bool)
 	FollowAcrossAgents         func(ctx context.Context) bool
 	HistoryTimeout             func() time.Duration
 	TaskStartTimeout           func() time.Duration
@@ -118,6 +119,7 @@ var (
 	} = modelsHost{}
 	_ models.DirectionLeadHost         = modelsHost{}
 	_ models.DirectionLeadsHost        = modelsHost{}
+	_ models.DirectionPinPickHost      = modelsHost{}
 	_ models.SwitchAllConversationHost = modelsHost{}
 	_ models.FollowAcrossAgentsHost    = modelsHost{}
 	_ interface {
@@ -332,6 +334,10 @@ func (h modelsHost) DirectionLeads(ctx context.Context) []string {
 
 func (h modelsHost) IsDirectionLead(ctx context.Context, sid string) bool {
 	return h.modelsPorts.IsDirectionLead(ctx, sid)
+}
+
+func (h modelsHost) DirectionPinPick(ctx context.Context, machine, sid string) (models.ModelPick, bool) {
+	return h.modelsPorts.DirectionPinPick(ctx, machine, sid)
 }
 
 func (h modelsHost) FollowAcrossAgents(ctx context.Context) bool {

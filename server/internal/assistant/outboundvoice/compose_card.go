@@ -212,6 +212,9 @@ func FormatPreSendWarningsHint(lang i18n.Lang, warnings []string) string {
 		if clean == "" {
 			continue
 		}
+		if label, ok := visiblewrite.DecodeMissingRefNotice(clean); ok {
+			clean = i18n.T(lang, "assistant-outbound.compose_missing_ref_warning", i18n.Args{"label": label})
+		}
 		clean = clipComposeRunes(clean, preSendWarningsMaxItemRunes)
 		if _, dup := seen[clean]; dup {
 			continue
@@ -482,9 +485,11 @@ func ApplyFrozenMessageSendText(
 	return ApplyFrozenOrDegradedMessageSendText(prepared, mentions, origText, composed, false, finalText)
 }
 
-// ApplyFrozenOrDegradedMessageSendText applies a composed rewrite, or an explicit-intent plain
+// ApplyFrozenOrDegradedMessageSendText applies an adopted composed rewrite, or—only when the
+// caller supplied no surviving draft text after ingress sanitization—an explicit-intent plain
 // degraded draft when composition fell back without adopting a candidate (composedApplied stays
-// false for degraded drafts).
+// false for degraded drafts). For channel-aware non-IM surfaces (such as email or web_publish),
+// use ApplyFrozenOrDegradedMessageSendTextForChannel.
 func ApplyFrozenOrDegradedMessageSendText(
 	prepared outboundtext.Message,
 	mentions []outboundtext.Mention,
@@ -492,12 +497,71 @@ func ApplyFrozenOrDegradedMessageSendText(
 	composed, degradedExplicitIntent bool,
 	finalText string,
 ) (string, outboundtext.Message, bool) {
-	if (composed || degradedExplicitIntent) && strings.TrimSpace(finalText) != "" && finalText != prepared.EditableText {
+	return ApplyFrozenOrDegradedMessageSendTextForChannel("", prepared, mentions, origText, composed, degradedExplicitIntent, finalText)
+}
+
+// ApplyFrozenOrDegradedMessageSendTextForChannel applies an adopted composed rewrite, or an
+// explicit-intent plain degraded draft when composition fell back without adopting a candidate
+// (composedApplied stays false for degraded drafts). On IM channels (and default empty channel),
+// whenever the caller's draft remains non-empty after visiblewrite ingress sanitization, fallback
+// fails open and preserves the caller's prepared baseline rather than overwriting it with
+// third-person structured intent fields; non-IM channels (email, web_publish, doc) and
+// sanitized-empty IM drafts honor Core's degradedExplicitIntent fallback.
+func ApplyFrozenOrDegradedMessageSendTextForChannel(
+	channel string,
+	prepared outboundtext.Message,
+	mentions []outboundtext.Mention,
+	origText string,
+	composed, degradedExplicitIntent bool,
+	finalText string,
+) (string, outboundtext.Message, bool) {
+	if composed && strings.TrimSpace(finalText) != "" && finalText != prepared.EditableText {
 		if updatedPrep, wire, ok := ApplyComposedMessageSendText(prepared, mentions, finalText); ok {
-			return wire, updatedPrep, composed
+			return wire, updatedPrep, true
+		}
+		return origText, prepared, false
+	}
+	allowDegraded := isNonIMMessageChannel(channel) || strings.TrimSpace(sanitizedEditableDraftBody(prepared.EditableText, mentions)) == ""
+	if !composed && degradedExplicitIntent && allowDegraded && strings.TrimSpace(finalText) != "" {
+		if len(outboundtext.RawAtTagRe.FindAllString(finalText, -1)) == 0 {
+			if reprepared, err := outboundtext.Prepare(finalText, mentions); err == nil &&
+				strings.TrimSpace(reprepared.WireText) != "" &&
+				len(reprepared.WireText) <= outboundtext.MaxMessageBytes {
+				return reprepared.WireText, reprepared, false
+			}
 		}
 	}
 	return origText, prepared, false
+}
+
+func isNonIMMessageChannel(channel string) bool {
+	switch strings.ToLower(strings.TrimSpace(channel)) {
+	case "mail", "email", "github", "web", "web_publish", "blog", "public", "doc", "docs", "feishu_doc", "lark_doc":
+		return true
+	}
+	if ch, ok := visiblewrite.ParseChannel(channel); ok && ch != visiblewrite.ChannelIM {
+		return true
+	}
+	return false
+}
+
+func sanitizedEditableDraftBody(editableText string, mentions []outboundtext.Mention) string {
+	if strings.TrimSpace(editableText) == "" {
+		return ""
+	}
+	policy, ok := visiblewrite.LookupBuiltin("message_send")
+	if !ok {
+		policy = visiblewrite.NewToolPolicy("message_send", visiblewrite.AudienceHumanExternal)
+	}
+	var opts []visiblewrite.EnvelopeOption
+	if len(mentions) > 0 {
+		refs := make([]visiblewrite.MentionRef, 0, len(mentions))
+		for _, m := range mentions {
+			refs = append(refs, visiblewrite.NewMentionRef(m.UserID, m.Name, ""))
+		}
+		opts = append(opts, visiblewrite.WithMentions(refs))
+	}
+	return visiblewrite.PrepareEnvelope(visiblewrite.NewEnvelope(policy, editableText, opts...)).BaselineBody()
 }
 
 // PrepareMessageSendValidated validates message_send basics, brief fields, purpose, and text/mentions,

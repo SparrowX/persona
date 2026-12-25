@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 )
 
@@ -36,7 +37,7 @@ func TestClaudePowerShellPreferencesPreserveUserPolicy(t *testing.T) {
 		if !reflect.DeepEqual(got["permissions"], want["permissions"]) || !reflect.DeepEqual(got["hooks"], want["hooks"]) {
 			t.Fatal("user permissions/hooks changed")
 		}
-		if got["defaultShell"] != "powershell" || got["env"].(map[string]any)[claudePowerShellToolEnv] != "1" {
+		if got["defaultShell"] != "powershell" || got["env"].(map[string]any)[claude.PowerShellToolEnv] != "1" {
 			t.Fatal(got)
 		}
 		raw, _ := os.ReadFile(file)

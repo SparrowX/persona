@@ -725,11 +725,6 @@ test('Derived sidebar navigation & todo lineage stay default-OFF behind Labs and
   assert.equal(labsSettings.serializeSidebarDerivedNavEnabled(true), '1');
   assert.equal(labsSettings.serializeSidebarDerivedNavEnabled(false), '0');
 
-  const doc = labsSettings.buildSidebarDerivedNavDocument(false);
-  assert.equal(doc.defaultValue, false);
-  assert.equal(doc.value, false);
-  assert.equal(doc.field, 'derived_nav');
-
   // Derived entries & lineage remain hidden while default OFF
   const entries = [
     { id: 'c1', kind: 'chat' },
@@ -793,7 +788,7 @@ test('Owned ETS sources keep zero hex literals, zero JSON.stringify in CoreTasks
   assert.match(coreTasksSrc, /filterSeq/);
   assert.match(coreTasksSrc, /restoreFilterAndLoad/);
   assert.match(coreTasksSrc, /\.accessibilityText\(tr\('core_tasks_search_placeholder'\)\)/);
-  assert.match(labsPageSrc, /settings\.labs\.sidebar_derived_nav/);
+  assert.doesNotMatch(labsPageSrc, /settings\.labs\.sidebar_derived_nav/);
   assert.match(todoPageSrc, /shouldShowDerivedTodoLineage/);
   assert.match(pinnedCardSrc, /summary-line\.sorting/);
 

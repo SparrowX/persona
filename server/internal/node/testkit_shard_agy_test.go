@@ -224,11 +224,12 @@ func sameAgyIdleThresholds(n *Node) {
 	})
 }
 
-// agyIdleReadyNow is agyIdleReady with the thresholds the node holds row's session to.
+// agyIdleReadyNow is IdleCompactor.Ready with the thresholds the node holds row's session to.
 func agyIdleReadyNow(n *Node, h *runtimeConn, row proto.Session, now time.Time) (time.Duration, bool) {
-	limits := n.agyIdleLimits(n.agyIdleCompactionPolicy(), row.SessionID, false)
-	match := n.agyIdleReady(h, row, limits, now, true)
-	return match.idleFor, match.threshold != 0
+	host := agyIdleHost{n}
+	limits := n.agyIdle.Limits(host, n.agyIdleCompactionPolicy(), row.SessionID, false)
+	match := n.agyIdle.Ready(host, idleCompactHostOf(h), row, limits, now, true)
+	return match.IdleFor(), match.Threshold() != 0
 }
 
 func pushAgyRow(t *testing.T, n *Node, host *fakeRuntime, rows ...proto.Session) {
@@ -247,9 +248,7 @@ func pushAgyRow(t *testing.T, n *Node, host *fakeRuntime, rows ...proto.Session)
 
 func setAgyIdleClock(n *Node, start time.Time) *testAgyClock {
 	c := &testAgyClock{now: start}
-	n.agyIdleMu.Lock()
-	n.agyIdleClock = c.get
-	n.agyIdleMu.Unlock()
+	n.agyIdle.SetClock(c.get)
 	return c
 }
 

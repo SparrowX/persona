@@ -63,23 +63,21 @@ test('CloseSpace parsers and request builders match iOS protocol', () => {
   assert.equal(describeCloseSpaceError(409, 'space_changed', 'changed'), 'space_changed');
 });
 
-test('ChatDiagnostics computes context usage, prompt cache hit rate, per-reply usage, unread separator, and turn jumps', () => {
-  const now = Date.UTC(2026, 11, 1, 12, 0, 0);
+test('ChatDiagnostics computes context usage, cache hit rate, per-reply usage, unread separator, and turn jumps', () => {
   const diag = extractSessionContextDiagnostic({
     context_tokens: 170000,
     context_window: 200000,
-    prompt_cache: { cache_read: 90000, cache_write: 5000, in: 5000, expires_at: new Date(now - 1000).toISOString() }
-  }, now);
+    usage: { cache_read: 90000, cache_write: 5000, in: 5000 }
+  });
   assert.ok(diag);
   assert.equal(diag.usedPercent, 85);
   assert.equal(diag.tier, 'warn');
   assert.equal(diag.cacheHitPercent, 90);
-  assert.equal(diag.cacheExpired, true);
   assert.equal(diag.compactLabel, '170K / 200K (85%) · 90% cache');
 
-  const dangerDiag = extractSessionContextDiagnostic({ context_tokens: 190000, context_window: 200000 }, now);
+  const dangerDiag = extractSessionContextDiagnostic({ context_tokens: 190000, context_window: 200000 });
   assert.equal(dangerDiag?.tier, 'danger');
-  assert.equal(extractSessionContextDiagnostic({}, now), null);
+  assert.equal(extractSessionContextDiagnostic({}), null);
 
   const replyUsage = parseReplyTokenUsage([{ in: 500, out: 300, cache_read: 9000, cache_write: 500 }]);
   assert.ok(replyUsage);

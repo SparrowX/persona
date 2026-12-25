@@ -620,6 +620,9 @@ describe("DirectionOkrSection", () => {
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
       calls.push({ url, method, body });
       if (url.includes("/controls") && method === "PUT") {
+        emptyBoard.controls = { ...emptyBoard.controls, collection_authorized: false };
+        emptyBoard.controls_revision = 5;
+        emptyBoard.collection_binding = { state: "off" };
         return json({
           direction_id: "dir_prop",
           tenure_id: "tenure_1",
@@ -698,6 +701,11 @@ describe("DirectionOkrSection", () => {
     expect(controlCall?.body).not.toHaveProperty("ui_visible");
     expect(controlCall?.body).not.toHaveProperty("target_accepted");
     expect(controlCall?.body).not.toHaveProperty("alerts_subscribed");
+    const controlIndex = calls.findIndex((c) => c.url.includes("/controls") && c.method === "PUT");
+    const reload = calls.slice(controlIndex + 1);
+    expect(reload.some((c) => c.url.split("?")[0]?.endsWith("/okr/directions/dir_prop"))).toBe(true);
+    expect(reload.some((c) => c.url.includes("/guidance"))).toBe(true);
+    expect(reload.every((c) => c.method === "GET")).toBe(true);
   });
 
   it("renders a restrained one-line empty state when no cycle/proposal exists and degrades silently on 503", async () => {
@@ -946,6 +954,196 @@ describe("DirectionOkrSection", () => {
     await flush();
     expect(host.querySelector('[data-testid="tw-okr-hidden-bar"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="tw-okr-section"]')).toBeNull();
+  });
+
+  it("keeps the collection action hidden by default and absent on old servers", async () => {
+    const boundBoard: OkrBoard = {
+      ...SCENARIO_A_BOARD,
+      collection_binding: { state: "bound", manual_allowed: true, last_measured_at: NOW_ISO },
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      if (String(input).includes("/guidance")) return json(makeGuidance(boundBoard));
+      return json(boundBoard);
+    });
+
+    // Default: no opt-in placement, so the post-upgrade board is unchanged.
+    await act(async () => {
+      root.render(<DirectionOkrSection directionId="dir_refactor" owner="o1" canWrite refreshTick={0} />);
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="tw-okr-collection-panel"]')).toBeNull();
+
+    // Opt-in enabled, but an older hub does not publish collection_binding.
+    const oldBoard: OkrBoard = { ...SCENARIO_A_BOARD, collection_binding: undefined };
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      if (String(input).includes("/guidance")) return json(makeGuidance(oldBoard));
+      return json(oldBoard);
+    });
+    await act(async () => {
+      root.render(
+        <DirectionOkrSection
+          directionId="dir_refactor"
+          owner="o1"
+          canWrite
+          refreshTick={1}
+          collectionVisible
+          collectionPlacement="module/task-workspace/direction-okr-collection"
+        />,
+      );
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="tw-okr-collection-panel"]')).toBeNull();
+  });
+
+  it("shows collection status and the empty measurement state only when opted in", async () => {
+    const unmeasuredBoard: OkrBoard = {
+      ...SCENARIO_A_BOARD,
+      collection_binding: { state: "bound", manual_allowed: true },
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      if (String(input).includes("/guidance")) return json(makeGuidance(unmeasuredBoard));
+      return json(unmeasuredBoard);
+    });
+    await act(async () => {
+      root.render(
+        <DirectionOkrSection
+          directionId="dir_refactor"
+          owner="o1"
+          canWrite
+          refreshTick={0}
+          collectionVisible
+          collectionPlacement="module/task-workspace/direction-okr-collection"
+        />,
+      );
+    });
+    await flush();
+
+    const panel = host.querySelector('[data-testid="tw-okr-collection-panel"]');
+    expect(panel?.getAttribute("data-ui-placement")).toBe("module/task-workspace/direction-okr-collection");
+    expect(panel?.textContent).toContain("No measurement recorded yet.");
+    expect(host.querySelector('[data-testid="tw-okr-collection-run"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tw-okr-collection-measured"]')).toBeNull();
+  });
+
+  it("runs a manual measurement with a client identity and reloads the board", async () => {
+    const boundBoard: OkrBoard = {
+      ...SCENARIO_A_BOARD,
+      collection_binding: { state: "bound", manual_allowed: true },
+    };
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      calls.push({ url, init });
+      if (url.includes("/collection/run")) {
+        return json({
+          request_id: "web-test",
+          state: "committed",
+          last_measured_at: NOW_ISO,
+        });
+      }
+      if (url.includes("/guidance")) return json(makeGuidance(boundBoard));
+      return json({ ...boundBoard, collection_binding: { ...boundBoard.collection_binding!, last_measured_at: NOW_ISO, manual_state: "committed" } });
+    });
+
+    await act(async () => {
+      root.render(
+        <DirectionOkrSection
+          directionId="dir_refactor"
+          owner="o1"
+          canWrite
+          refreshTick={0}
+          collectionVisible
+        />,
+      );
+    });
+    await flush();
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-okr-collection-run"]')!.click();
+    });
+    await flush();
+
+    const runCall = calls.find((c) => c.url.includes("/collection/run"));
+    expect(runCall).toBeDefined();
+    expect(runCall?.init?.method).toBe("POST");
+    const body = JSON.parse(String(runCall?.init?.body));
+    expect(String(body.request_id)).toMatch(/^web-[A-Za-z0-9_-]+$/);
+
+    // The board is re-read after completion rather than trusting the run acknowledgement.
+    const boardGets = calls.filter((c) => c.url.includes("/okr/directions/dir_refactor") && !c.url.includes("/collection/")).length;
+    expect(boardGets).toBeGreaterThanOrEqual(2);
+    expect(host.querySelector('[data-testid="tw-okr-collection-measured"]')?.textContent).toContain("Last measured");
+  });
+
+  it("offers collector authorization when the task is bound but manual runs are not approved", async () => {
+    const pendingBoard: OkrBoard = {
+      ...SCENARIO_A_BOARD,
+      collection_binding: { state: "bound", manual_allowed: false },
+    };
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      calls.push({ url, init });
+      if (url.includes("/collection/authorize")) return json(pendingBoard.collection_binding);
+      if (url.includes("/guidance")) return json(makeGuidance(pendingBoard));
+      return json(pendingBoard);
+    });
+
+    await act(async () => {
+      root.render(
+        <DirectionOkrSection
+          directionId="dir_refactor"
+          owner="o1"
+          canWrite
+          refreshTick={0}
+          collectionVisible
+        />,
+      );
+    });
+    await flush();
+
+    expect(host.querySelector('[data-testid="tw-okr-collection-run"]')).toBeNull();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-okr-collection-authorize"]')!.click();
+    });
+    await flush();
+    const authorizeCall = calls.find((c) => c.url.includes("/collection/authorize"));
+    expect(authorizeCall?.init?.method).toBe("POST");
+  });
+
+  it("surfaces a failed manual request reason without another execution", async () => {
+    const boundBoard: OkrBoard = {
+      ...SCENARIO_A_BOARD,
+      collection_binding: { state: "bound", manual_allowed: true, manual_state: "failed" },
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes("/collection/run")) {
+        return json({ request_id: "web-test", state: "failed", reason: "not_eligible" });
+      }
+      if (url.includes("/guidance")) return json(makeGuidance(boundBoard));
+      return json(boundBoard);
+    });
+
+    await act(async () => {
+      root.render(
+        <DirectionOkrSection
+          directionId="dir_refactor"
+          owner="o1"
+          canWrite
+          refreshTick={0}
+          collectionVisible
+        />,
+      );
+    });
+    await flush();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-okr-collection-run"]')!.click();
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="tw-okr-collection-outcome"]')?.textContent).toContain(
+      "no longer valid",
+    );
   });
 
   it("keeps en, zh-Hans, and ja task-workspace OKR locale keys in exact parity", () => {

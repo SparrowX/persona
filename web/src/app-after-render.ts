@@ -1,4 +1,5 @@
 import { t } from "./i18n";
+import { whenFirstMessages } from "./lib/first-screen-gate";
 import { startLanguageSync } from "./lib/language-sync";
 import { startCompatGuard, startNewVersion } from "./lib/new-version";
 import { startBrowserTimezoneSync } from "./lib/user-timezone";
@@ -29,6 +30,10 @@ startLanguageSync();
 startBrowserTimezoneSync();
 // Show the what's-new card after a Hub/frontend upgrade (#26677).
 startWhatsNew();
+// Start owner-scoped UI placement usage counting off the first screen (#40301).
+whenFirstMessages(() => {
+  void import("./lib/ui-placement-usage").then((m) => m.startPlacementUsage()).catch(() => {});
+});
 
 // Load the device-prefs catalog and setters only when a live request arrives, keeping them off the first screen.
 let receiverPromise: Promise<(msg: unknown) => void> | null = null;

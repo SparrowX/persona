@@ -694,3 +694,131 @@ func TestMinutesLateRecordingInOngoingEvent(t *testing.T) {
 		t.Fatalf("MatchVersion = %d, want %d", r.MatchVersion, recordingwire.MatchVersionSpanOverlap)
 	}
 }
+
+func TestWriteMinutesBackfillBatchCapAndEventGranularity(t *testing.T) {
+	evStart := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	evEnd := evStart.Add(6 * time.Hour)
+	now := evEnd.Add(48 * time.Hour)
+	e := goldenEngine(t, nil)
+	e.SetClock(func() time.Time { return now })
+
+	ev := &kb.Item{
+		Kind:    recordingwire.KindEvent,
+		ID:      "ev-backfill-batch",
+		Title:   "Architecture workshop",
+		At:      evStart,
+		EndAt:   evEnd,
+		Where:   "calendar",
+		Content: "Start: 2026-12-20 10:00 UTC\nEnd: 2026-12-20 16:00 UTC",
+	}
+	if err := e.Store.PutItem(ev); err != nil {
+		t.Fatal(err)
+	}
+
+	const totalBackfill = recordingwire.BackfillBatchLimit + 5
+	backfillIDs := make([]string, 0, totalBackfill)
+	for i := 0; i < totalBackfill; i++ {
+		id := fmt.Sprintf("40000000-0000-4000-8000-%012d", i+1)
+		start := evStart.Add(time.Duration(i+1) * 10 * time.Minute)
+		end := start.Add(8 * time.Minute)
+		r := &recordingwire.Recording{
+			ID: recordingwire.ID(id), Kind: recordingwire.RecordingMeeting, Complete: true, Chars: 120,
+			Revision: 1, MatchedRev: 1, MatchVersion: 0,
+			StartedAt: start, EndedAt: &end, Duration: 480,
+			MinutesState: recordingwire.MinutesReady, MinutesRev: 1, Name: "recording",
+		}
+		if err := e.core.PutMeta(r); err != nil {
+			t.Fatalf("seed backfill %s: %v", id, err)
+		}
+		backfillIDs = append(backfillIDs, id)
+	}
+
+	// Seed one already-linked recording (must stay untouched) and one fresh due recording (must emit metadata).
+	const (
+		alreadyID = "50000000-0000-4000-8000-000000000001"
+		dueID     = "60000000-0000-4000-8000-000000000001"
+	)
+	alreadyEnd := evStart.Add(15 * time.Minute)
+	if err := e.core.PutMeta(&recordingwire.Recording{
+		ID: alreadyID, Kind: recordingwire.RecordingMeeting, Complete: true, Chars: 120,
+		Revision: 1, MatchedRev: 1, MatchVersion: recordingwire.MatchVersionSpanOverlap,
+		Meeting:   &recordingwire.MeetingRef{Kind: recordingwire.MeetingRefEvents, ID: "ev-backfill-batch", Name: "Architecture workshop"},
+		Items:     []string{"events/ev-backfill-batch"},
+		StartedAt: evStart.Add(5 * time.Minute), EndedAt: &alreadyEnd, Duration: 600, Name: "Architecture workshop",
+	}); err != nil {
+		t.Fatalf("seed already linked: %v", err)
+	}
+	dueEnd := evStart.Add(25 * time.Minute)
+	if err := e.core.PutMeta(&recordingwire.Recording{
+		ID: dueID, Kind: recordingwire.RecordingMeeting, Complete: true, Chars: 120,
+		Revision: 2, MatchedRev: 1, MatchVersion: 0,
+		StartedAt: evStart.Add(15 * time.Minute), EndedAt: &dueEnd, Duration: 600, Name: "recording",
+	}); err != nil {
+		t.Fatalf("seed due recording: %v", err)
+	}
+
+	var changes []kb.Change
+	e.Changed = func(c kb.Change) { changes = append(changes, c) }
+	e.ObserveChanges()
+
+	// First pass: fresh due recording emits "metadata"; backfill caps at BackfillBatchLimit and emits "link_backfill".
+	e.WriteMinutes(t.Context(), 0)
+	var dueEvents, backfillEventsFirst []kb.Change
+	for _, c := range changes {
+		if c.ID == alreadyID {
+			t.Fatalf("already-linked recording emitted unexpected event: %+v", c)
+		}
+		if c.ID == dueID {
+			dueEvents = append(dueEvents, c)
+			continue
+		}
+		backfillEventsFirst = append(backfillEventsFirst, c)
+	}
+	if len(dueEvents) != 1 || dueEvents[0].What != string(recordingwire.ChangeMetadata) {
+		t.Fatalf("due recording events = %+v, want single metadata event", dueEvents)
+	}
+	if len(backfillEventsFirst) != recordingwire.BackfillBatchLimit {
+		t.Fatalf("first pass backfill events = %d, want %d", len(backfillEventsFirst), recordingwire.BackfillBatchLimit)
+	}
+	for _, c := range backfillEventsFirst {
+		if c.Kind != recordingwire.KindRecording || c.What != string(recordingwire.ChangeLinkBackfill) {
+			t.Fatalf("first pass backfill event = %+v, want recordings/link_backfill", c)
+		}
+	}
+
+	// Second pass: remaining 5 historical recordings are backfilled.
+	changes = nil
+	e.WriteMinutes(t.Context(), 0)
+	if len(changes) != 5 {
+		t.Fatalf("second pass backfill events = %d, want 5", len(changes))
+	}
+	for _, c := range changes {
+		if c.Kind != recordingwire.KindRecording || c.What != string(recordingwire.ChangeLinkBackfill) {
+			t.Fatalf("second pass backfill event = %+v, want recordings/link_backfill", c)
+		}
+	}
+
+	// Third pass: idempotent no-op, zero writes and zero events.
+	changes = nil
+	e.WriteMinutes(t.Context(), 0)
+	if len(changes) != 0 {
+		t.Fatalf("third pass emitted unexpected events: %+v", changes)
+	}
+
+	// Every historical recording is now linked with MatchVersionSpanOverlap.
+	for _, id := range backfillIDs {
+		r := recordingNow(t, e, id)
+		if r.Meeting == nil || r.Meeting.ID != "ev-backfill-batch" || r.MatchVersion != recordingwire.MatchVersionSpanOverlap {
+			t.Fatalf("recording %s not backfilled: meeting=%+v version=%d", id, r.Meeting, r.MatchVersion)
+		}
+	}
+
+	// Explicit user edit on a backfilled recording still emits standard "metadata" event.
+	changes = nil
+	if _, err := e.Apply(recordingwire.KindRecording, backfillIDs[0], kb.Update{Tags: []string{"reviewed"}}); err != nil {
+		t.Fatalf("Apply user edit: %v", err)
+	}
+	if len(changes) != 1 || changes[0].What != string(recordingwire.ChangeMetadata) {
+		t.Fatalf("user edit events = %+v, want single metadata event", changes)
+	}
+}

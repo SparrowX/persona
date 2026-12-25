@@ -2,7 +2,11 @@ package hub
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +24,8 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/netshape"
+	"github.com/nwverse/persona/server/internal/pushcrypto"
+	"github.com/nwverse/persona/server/internal/relayproto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -34,7 +40,7 @@ func testManagerReport(sat bool) assistantwire.HealthDeepReport {
 }
 
 func TestHealthEndpointsMultiManagerAndRemoteDumpAttribution(t *testing.T) {
-	requireThat(t, !selfHealAutoRestartEnabled(), "expected %s default off", EnvSelfHealAutoRestart)
+	requireThat(t, !hubhealth.AutoRestartEnabled(), "expected %s default off", hubhealth.EnvSelfHealAutoRestart)
 	h := newTestHub(t)
 	h.bus.idents = &memIdents{}
 	srv := serveTestBusHub(t, h)
@@ -61,9 +67,11 @@ func TestHealthEndpointsMultiManagerAndRemoteDumpAttribution(t *testing.T) {
 			return map[string]any{}, nil
 		})
 	}
+	h.traffic.flow.NoteDropSlow()
+	h.traffic.flow.NoteFullAbort()
 	resp, ok, err := h.probeDeepHealth(t.Context(), true)
 	resp2, ok2, err2 := h.probeDeepHealth(t.Context(), true)
-	requireThat(t, err == nil && err2 == nil && ok && ok2 && resp.Managers["m-carrier"].Unsupported && resp.Managers["m-carrier"].Circuit.Ready() && resp2.Managers["m-carrier"].Report == nil && carrierProbes.Load() == 1, "carrier: ok=%t/%t probes=%d", ok, ok2, carrierProbes.Load())
+	requireThat(t, err == nil && err2 == nil && ok && ok2 && resp.Backpressure.DropSlowTotal == 1 && resp.Backpressure.FullAbortTotal == 1 && resp.Managers["m-carrier"].Unsupported && resp.Managers["m-carrier"].Circuit.Ready() && resp2.Managers["m-carrier"].Report == nil && carrierProbes.Load() == 1, "carrier: ok=%t/%t probes=%d", ok, ok2, carrierProbes.Load())
 	get := func(addr, path string, fn http.HandlerFunc, want int) []byte {
 		req, rec := httptest.NewRequest(http.MethodGet, path, nil), httptest.NewRecorder()
 		req.RemoteAddr = addr
@@ -81,7 +89,7 @@ func TestHealthEndpointsMultiManagerAndRemoteDumpAttribution(t *testing.T) {
 	var readyBody map[string]any
 	requireNoError(t, json.Unmarshal(get("127.0.0.1:12345", "/api/v1/ready", h.ready, http.StatusServiceUnavailable), &readyBody))
 	requireThat(t, readyBody["stage"] == "not_ready" && readyBody["reason"] == "m-ext:manager_fg_pool_saturated", "ready=%v", readyBody)
-	t.Setenv(EnvSelfHealAutoRestart, "1")
+	t.Setenv(hubhealth.EnvSelfHealAutoRestart, "1")
 	eval(extC, 40*time.Second)
 	stExt4 := eval(extC, 65*time.Second)
 	eval(legC, 0)
@@ -133,5 +141,39 @@ func TestRemoteGoroutineDumpControlLaneAndTimeout(t *testing.T) {
 		_, _ = p1.Close(), p2.Close()
 		wg.Wait()
 		requireThat(t, res.OK() && strings.Contains(res.Stack(), "goroutine ") && res.Goroutines() > 0 && conn.peer.LaneStats().Lanes[rpc.LaneControl].SentFrames > before && !timedOut.OK() && timedOut.FailureReason() == "timeout", "dump=%t/%q timeout=%t/%q", res.OK(), res.FailureReason(), timedOut.OK(), timedOut.FailureReason())
+	})
+}
+
+// A database that stops answering is told to the owner's phone, not their watch as well, silent in its quiet hours,
+// though the database hangs and the relay wants a new grant first, which cannot be stored.
+func TestOwnerHearsThatTheDatabaseIsDown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &Hub{cfg: defaultConfig(), push: newPusher(t.TempDir(), nil, t.Logf)}
+		h.push.store = &registrationErrorStore{device: func(ctx context.Context, _ db.Device) error { <-ctx.Done(); return ctx.Err() }}
+		h.healthMon.probeHubPG = func(context.Context) (bool, string) { return false, "connection refused" }
+		key, err := ecdh.P256().GenerateKey(rand.Reader)
+		requireNoError(t, err)
+		began, told := time.Now(), make(chan string, 8)
+		h.push.relay = &http.Client{Transport: registrationTransport(func(r *http.Request) (*http.Response, error) {
+			status, push := http.StatusOK, relayproto.PushRequest{}
+			if strings.HasSuffix(r.URL.Path, "/push") && r.Header.Get("Authorization") != "Bearer new" {
+				status = http.StatusUnauthorized
+			} else if _ = json.NewDecoder(r.Body).Decode(&push); push.Sealed != "" {
+				sealed, _ := base64.StdEncoding.DecodeString(push.Sealed)
+				plain, _ := pushcrypto.Open(key, sealed)
+				told <- push.CollapseID + string(plain)
+			}
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"grant":"new"}`))}, nil
+		})}
+		for _, kind := range []string{"iphone", "watch"} { // the bubble's clock starts at midnight UTC
+			h.push.devices[kind] = Device{DeviceID: kind, Kind: kind, APNSToken: kind, Topic: "app.example", RelayURL: "https://relay.example.com", RelayGrant: "old", PushKey: base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()), Prefs: json.RawMessage(`{"quiet":{"enabled":true,"start":"23:00","end":"07:00"}}`)}
+		}
+		go h.healthMonitorLoop(t.Context())
+		push := <-told
+		for !strings.HasPrefix(push, relayCollapseID("server_alert.db")) { // this computer's disk may be low as well
+			push = <-told
+		}
+		synctest.Wait()
+		requireThat(t, len(told) == 0 && time.Since(began) >= time.Minute && time.Since(began) < 80*time.Second && strings.Contains(push, `"interruption-level":"passive"`) && !strings.Contains(push, `"sound"`), "after %s, %d more: %s", time.Since(began), len(told), push)
 	})
 }

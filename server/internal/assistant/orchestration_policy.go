@@ -13,6 +13,7 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
@@ -53,16 +54,17 @@ type backlogHintBook struct {
 	byDir  map[string]backlogHintStamp
 }
 
+func permissionTierOf(v Settings) string {
+	return dispatchcap.ResolveGlobalTier(v.PermissionTier, v.DefaultPermissionMode, v.OrchestrationPolicy)
+}
 func orchestrationPolicyOf(v Settings) string {
-	return settings.NormalizeOrchestrationPolicy(v.OrchestrationPolicy)
+	return settings.NormalizeOrchestrationPolicy(dispatchcap.EffectiveOrchestrationPolicy(v.PermissionTier, v.OrchestrationPolicy))
 }
-
 func (v Settings) modelLedOn() bool {
-	return settings.UsesModelLedOrchestration(v.OrchestrationPolicy)
+	return settings.UsesModelLedOrchestration(orchestrationPolicyOf(v))
 }
-
 func (v Settings) autonomousOn() bool {
-	return settings.IsAutonomousOrchestration(v.OrchestrationPolicy)
+	return settings.IsAutonomousOrchestration(orchestrationPolicyOf(v))
 }
 
 // retireModelLedPolicy moves a stored model_led to guided once on start (settings.RetireStoredModelLed, audited when
@@ -362,18 +364,22 @@ func (s *Service) autonomyCaptureHooks() autonomy.CaptureHooks {
 func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 	return autonomy.NewRollbackHooks(
 		func(ctx context.Context, edit autonomy.ProfileRollback) error {
+			var beforeTier, afterTier string
 			if _, err := s.updateSettingsSave(ctx, func(v *Settings) error {
+				beforeTier = v.PermissionTier
 				var next Settings
 				if err := autonomy.MutateJSONStruct(*v, edit.Mutate, &next); err != nil {
 					return err
 				}
-				next.attentionDigest = v.attentionDigest
-				*v = next
+				next.attentionDigest, afterTier, *v = v.attentionDigest, next.PermissionTier, next
 				return nil
 			}, autonomy.SaveProfileRollback[storedSettings](edit)); err != nil {
 				return err
 			}
 			s.settingsChanged(ctx)
+			if beforeTier != afterTier {
+				s.models().SyncCursorPermissionMode(ctx)
+			}
 			return nil
 		},
 		func(ctx context.Context, expectedAfter []string) error {
@@ -384,9 +390,7 @@ func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 			return autonomy.CheckTrustAfter(have, expectedAfter)
 		},
 		func(ctx context.Context, expectedAfter, restoreBefore []string) error {
-			return s.editTrustErr(ctx, func(have map[string]bool) error {
-				return autonomy.RestoreTrustSet(have, expectedAfter, restoreBefore)
-			})
+			return s.editTrustErr(ctx, func(have map[string]bool) error { return autonomy.RestoreTrustSet(have, expectedAfter, restoreBefore) })
 		},
 		func(ctx context.Context, repoID, expectedAfterDigest string) error {
 			return s.changeRepositories(ctx, func(doc *repositoryDocument) error {
@@ -405,11 +409,10 @@ func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 			return nil
 		},
 		func(ctx context.Context, action string, beforeRaw, afterRaw json.RawMessage, expectedAfterDigest string) error {
-			es, ok := s.store().(autonomy.ExternalSourceRollbackStore)
-			if !ok {
-				return autonomy.ErrRollbackUnavailable
+			if es, ok := s.store().(autonomy.ExternalSourceRollbackStore); ok {
+				return autonomy.RollbackExternalSources(ctx, es, action, beforeRaw, afterRaw, expectedAfterDigest)
 			}
-			return autonomy.RollbackExternalSources(ctx, es, action, beforeRaw, afterRaw, expectedAfterDigest)
+			return autonomy.ErrRollbackUnavailable
 		},
 		func(ctx context.Context, action, taskID string, beforeRaw json.RawMessage, expectedAfterDigest string) error {
 			return s.schedule().RollbackTask(ctx, action, taskID, beforeRaw, expectedAfterDigest)
@@ -417,26 +420,39 @@ func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 	).WithExtensionConfig(s.ext).WithLayout(s.layoutSetting(), &s.tasks.trustMu)
 }
 
-func (s *Service) setOrchestrationPolicy(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-	policy, note, unchanged, cardFn, err := autonomy.OrchestrationPolicyChange(raw, orchestrationPolicyOf(s.settings(ctx)), orchestrationPolicyKey, s.store() != nil)
-	if err != nil {
-		return nil, err
-	}
-	if unchanged {
-		return &ownChange{summary: note}, nil
-	}
-	assign := func(v *Settings) error { v.OrchestrationPolicy = policy; return nil }
-	return &ownChange{
-		batchProfile: &reversibleSetting{assign: assign},
-		cardText:     cardFn,
+func (s *Service) tierSyncedChange(summary string, class proto.DecisionClass, cardFn func(i18n.Lang) string, assign func(*Settings) error) *ownChange {
+	syncCursor := func(ctx context.Context) { s.models().SyncCursorPermissionMode(ctx) }
+	return &ownChange{decisionClass: class, batchProfile: &reversibleSetting{assign: assign, applied: summary, afterSave: syncCursor}, cardText: cardFn,
 		apply: func(ctx context.Context) (string, error) {
 			if _, err := s.updateSettings(ctx, assign); err != nil {
 				return "", err
 			}
 			s.settingsChanged(ctx)
-			return settings.OrchestrationPolicyAppliedSummary(policy) + note, nil
-		},
-	}, nil
+			syncCursor(ctx)
+			return summary, nil
+		}}
+}
+
+func (s *Service) setPermissionTier(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+	tier, summary, unchanged, class, cardFn, err := settings.PermissionTierChange(raw, permissionTierOf(s.settings(ctx)), s.store() != nil)
+	if err != nil || unchanged {
+		return &ownChange{summary: summary}, err
+	}
+	return s.tierSyncedChange(summary, class, cardFn, func(v *Settings) error {
+		settings.ApplyTierEffects(tier, &v.PermissionTier, &v.DefaultPermissionMode, &v.OrchestrationPolicy, &v.AutoApproveReversibleSettings, &v.ParkWatchAutoApprove)
+		return nil
+	}), nil
+}
+
+func (s *Service) setOrchestrationPolicy(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+	policy, summary, unchanged, class, cardFn, err := autonomy.OrchestrationPolicyChange(raw, orchestrationPolicyOf(s.settings(ctx)), orchestrationPolicyKey, s.store() != nil)
+	if err != nil || unchanged {
+		return &ownChange{summary: summary}, err
+	}
+	return s.tierSyncedChange(summary, class, cardFn, func(v *Settings) error {
+		settings.ReconcileOrchestrationPolicyWrite(policy, &v.PermissionTier, &v.DefaultPermissionMode, &v.OrchestrationPolicy, &v.AutoApproveReversibleSettings, &v.ParkWatchAutoApprove)
+		return nil
+	}), nil
 }
 
 func validMaxReworkRounds(n int) bool { return n >= 1 && n <= maxTotalReworkRounds }
@@ -451,23 +467,20 @@ func (s *Service) maxReworkRounds(ctx context.Context) int { return maxReworkRou
 func (s *Service) setMaxReworkRounds(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
 	before := s.maxReworkRounds(ctx)
 	next, unchanged, savedMsg, cardFn, err := autonomy.MaxReworkRoundsChange(raw, before, maxTotalReworkRounds, maxReworkRoundsKey, s.store() != nil)
-	if err != nil {
-		return nil, err
+	if err != nil || unchanged {
+		return &ownChange{summary: savedMsg}, err
 	}
-	if unchanged {
-		return &ownChange{summary: savedMsg}, nil
-	}
+	assign := func(v *Settings) error { v.MaxReworkRounds = &next; return nil }
 	return &ownChange{
 		cardText: cardFn,
 		apply: func(ctx context.Context) (string, error) {
-			if _, err := s.updateSettings(ctx, func(v *Settings) error { v.MaxReworkRounds = &next; return nil }); err != nil {
+			if _, err := s.updateSettings(ctx, assign); err != nil {
 				return "", err
 			}
 			s.settingsChanged(ctx)
 			return savedMsg, nil
 		},
-		reversible: s.settingsReversible(ctx, before, next, func(v Settings) any { return v.MaxReworkRounds },
-			func(v *Settings) error { v.MaxReworkRounds = &next; return nil }, savedMsg, nil),
+		reversible: s.settingsReversible(ctx, before, next, func(v Settings) any { return v.MaxReworkRounds }, assign, savedMsg, nil),
 	}, nil
 }
 

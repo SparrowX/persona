@@ -2,8 +2,6 @@ package resident
 
 import (
 	"context"
-	"encoding/json"
-	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -424,8 +422,14 @@ type PermLedger struct {
 	// occ optionally preserves each occurrence's first-created timestamp across
 	// a hot-upgrade exec that rebuilds this ledger from empty memory. Nil for
 	// standalone/test ledgers that do not cross a process boundary.
-	occ *permOccurrenceStore
+	occ *occurrenceStore
 }
+
+// permOccurrenceRetention bounds how long a first-created occurrence stays in
+// the cross-exec hint file. A plugin permission card lives at most
+// nodeclient.HookTimeout (30m) and the upgrade exec is reached within seconds,
+// so two hours is ample; older hints are compacted away.
+const permOccurrenceRetention = 2 * time.Hour
 
 // NewPermLedger returns an empty in-memory ledger without cross-exec persistence.
 func NewPermLedger() *PermLedger { return &PermLedger{} }
@@ -438,7 +442,7 @@ func NewPermLedger() *PermLedger { return &PermLedger{} }
 func NewPermLedgerWithOccurrences(path string) *PermLedger {
 	l := NewPermLedger()
 	if path != "" {
-		l.occ = newPermOccurrenceStore(path)
+		l.occ = newOccurrenceStore(path, permOccurrenceRetention, time.Now)
 	}
 	return l
 }
@@ -763,96 +767,4 @@ func (l *PermLedger) SeedForTest(p *Perm) {
 		l.perms = map[PermID]*Perm{}
 	}
 	l.perms[p.id] = p
-}
-
-// permOccurrenceRetention bounds how long a first-created occurrence stays in
-// the cross-exec hint file. A plugin permission card lives at most
-// nodeclient.HookTimeout (30m) and the upgrade exec is reached within seconds,
-// so two hours is ample; older hints are compacted away. The file sits under
-// the node's excluded run/ coordination tree, is private, and is rebuildable
-// state rather than backup data.
-const permOccurrenceRetention = 2 * time.Hour
-
-// permOccurrenceStore is the tiny durable map of PermID key -> first CreatedAt
-// that lets a ledger rebuilt by a hot-upgrade exec replay the original
-// occurrence timestamp. It is a best-effort hint: a missing, unreadable or
-// corrupt file yields an empty map and the ledger mints a fresh timestamp
-// (the pre-fix behaviour), never an allow.
-type permOccurrenceStore struct {
-	path string
-	mu   sync.Mutex
-	mem  map[string]time.Time
-}
-
-func newPermOccurrenceStore(path string) *permOccurrenceStore {
-	s := &permOccurrenceStore{path: path, mem: map[string]time.Time{}}
-	s.load() // best effort; the constructor runs outside ledger locks
-	return s
-}
-
-// load reads the hint file once. Any failure leaves the empty map.
-func (s *permOccurrenceStore) load() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.mem == nil {
-		s.mem = map[string]time.Time{}
-	}
-	b, err := os.ReadFile(s.path)
-	if err != nil || len(b) == 0 {
-		return
-	}
-	var raw map[string]time.Time
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return
-	}
-	cutoff := time.Now().Add(-permOccurrenceRetention)
-	for key, at := range raw {
-		if !at.IsZero() && at.After(cutoff) {
-			s.mem[key] = at
-		}
-	}
-}
-
-// recall returns the persisted first timestamp for key.
-func (s *permOccurrenceStore) recall(key string) (time.Time, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	at, ok := s.mem[key]
-	return at, ok
-}
-
-// remember upserts key and atomically persists the map. An unchanged value is
-// not rewritten. Persistence errors are ignored: losing the hint only degrades
-// to a fresh timestamp and never grants a decision.
-func (s *permOccurrenceStore) remember(key string, at time.Time) {
-	if s.path == "" {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cur, ok := s.mem[key]; ok && cur.Equal(at) {
-		return
-	}
-	s.mem[key] = at
-	s.compactLocked(time.Now())
-	s.flushLocked()
-}
-
-// compactLocked drops hints older than the retention window.
-func (s *permOccurrenceStore) compactLocked(now time.Time) {
-	cutoff := now.Add(-permOccurrenceRetention)
-	for key, at := range s.mem {
-		if at.Before(cutoff) {
-			delete(s.mem, key)
-		}
-	}
-}
-
-// flushLocked atomically replaces the hint file. Caller holds s.mu.
-func (s *permOccurrenceStore) flushLocked() {
-	b, err := json.Marshal(s.mem)
-	if err != nil {
-		return
-	}
-	_ = WritePrivateFile(s.path, b)
 }

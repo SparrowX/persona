@@ -1,0 +1,241 @@
+package agy_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
+)
+
+const (
+	rootsTestID   = "11111111-2222-4333-8444-555555555555"
+	rootsTestPane = "w1:p1"
+)
+
+func seedBrainDir(t *testing.T, root, conv string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, "brain", conv), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The environment names the directory: ANTIGRAVITY_CLI_CONFIG_DIR first, else HOME's default (#17097).
+func TestAgyRootOfEnvironment(t *testing.T) {
+	for _, c := range []struct{ env, want string }{
+		{"PATH=/bin\x00HOME=/home/u/profiles/a2\x00", "/home/u/profiles/a2/.gemini/antigravity-cli"},
+		{"HOME=/home/u\x00ANTIGRAVITY_CLI_CONFIG_DIR=/data/agy-2\x00", "/data/agy-2"},
+		{"PATH=/bin\x00", ""},
+	} {
+		if got := agy.RootFromEnvBytes([]byte(c.env)); got != c.want {
+			t.Errorf("RootFromEnvBytes(%q) = %q, want %q", c.env, got, c.want)
+		}
+	}
+}
+
+func TestAgyRootForCoalescesConcurrentScans(t *testing.T) {
+	def := filepath.Join(t.TempDir(), "default")
+	other := filepath.Join(t.TempDir(), "account-2", ".gemini", "antigravity-cli")
+	seedBrainDir(t, other, rootsTestID)
+
+	at := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var extra []string
+	var gate agy.RootScanGate
+	reported := []agy.ReportedPane{agy.NewReportedPane(rootsTestPane, rootsTestID)}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	readPane := func(_ context.Context, pane string) []string {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		if pane == rootsTestPane {
+			return []string{other}
+		}
+		return nil
+	}
+	resolve := func() string {
+		return agy.ResolveRoot(def, rootsTestID, nil, &mu, &extra, nil, nil, func() bool {
+			return agy.ScanReportedPanes(t.Context(), def, reported, &mu, &extra, func(ctx context.Context, pane string) bool {
+				return gate.ScanPane(ctx, &mu, &extra, def, pane, func() time.Time { return at }, agy.RootsRescan, readPane)
+			})
+		})
+	}
+
+	firstDone := make(chan string, 1)
+	go func() { firstDone <- resolve() }()
+	<-started
+
+	secondDone := make(chan string, 1)
+	go func() { secondDone <- resolve() }()
+
+	timer := time.NewTimer(30 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case got := <-secondDone:
+		close(release)
+		<-firstDone
+		t.Fatalf("overlapping ResolveRoot returned early while initial scan was in flight: %q", got)
+	case <-timer.C:
+	}
+
+	close(release)
+	got1 := <-firstDone
+	got2 := <-secondDone
+	if calls.Load() != 1 {
+		t.Fatalf("readPane calls = %d, want 1", calls.Load())
+	}
+	if got1 != other || got2 != other {
+		t.Fatalf("concurrent ResolveRoot = (%q, %q), want both %q", got1, got2, other)
+	}
+}
+
+func TestAgyRootForEmptyPaneListDoesNotBurnRescanCooldown(t *testing.T) {
+	def := filepath.Join(t.TempDir(), "default")
+	other := filepath.Join(t.TempDir(), "account-2", ".gemini", "antigravity-cli")
+	seedBrainDir(t, other, rootsTestID)
+
+	at := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var extra []string
+	var gate agy.RootScanGate
+	var reported []agy.ReportedPane
+	var asked []string
+	readPane := func(_ context.Context, pane string) []string {
+		asked = append(asked, pane)
+		if pane == rootsTestPane {
+			return []string{other}
+		}
+		return nil
+	}
+	resolve := func() string {
+		return agy.ResolveRoot(def, rootsTestID, nil, &mu, &extra, nil, nil, func() bool {
+			return agy.ScanReportedPanes(t.Context(), def, reported, &mu, &extra, func(ctx context.Context, pane string) bool {
+				return gate.ScanPane(ctx, &mu, &extra, def, pane, func() time.Time { return at }, agy.RootsRescan, readPane)
+			})
+		})
+	}
+
+	// Before any multi-account pane is reported, ResolveRoot falls back to default without scanning.
+	if got := resolve(); got != def {
+		t.Fatalf("initial ResolveRoot = %q, want default %q", got, def)
+	}
+	if len(asked) != 0 {
+		t.Fatalf("unexpected pane scan before pane existed: %v", asked)
+	}
+
+	// One second later (well inside RootsRescan), the pane appears and must be discovered immediately.
+	at = at.Add(time.Second)
+	reported = []agy.ReportedPane{agy.NewReportedPane(rootsTestPane, rootsTestID)}
+
+	if got := resolve(); got != other {
+		t.Fatalf("ResolveRoot after pane appeared = %q, want %q", got, other)
+	}
+	if strings.Join(asked, ",") != rootsTestPane {
+		t.Fatalf("asked panes = %v, want [%s]", asked, rootsTestPane)
+	}
+}
+
+func TestAgyRootForScansNewlyStartedPaneWithinCooldown(t *testing.T) {
+	def := filepath.Join(t.TempDir(), "default")
+	const (
+		pane2 = "w1:p2"
+		conv2 = "22222222-2222-4222-8222-222222222222"
+	)
+	other1 := filepath.Join(t.TempDir(), "account-2", ".gemini", "antigravity-cli")
+	other2 := filepath.Join(t.TempDir(), "account-3", ".gemini", "antigravity-cli")
+	seedBrainDir(t, other1, rootsTestID)
+	seedBrainDir(t, other2, conv2)
+
+	at := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var extra []string
+	var gate agy.RootScanGate
+	var reported []agy.ReportedPane
+	var asked []string
+	roots := map[string][]string{
+		rootsTestPane: {other1},
+		pane2:         {other2},
+	}
+	readPane := func(_ context.Context, pane string) []string {
+		asked = append(asked, pane)
+		return roots[pane]
+	}
+	resolve := func(conv string) string {
+		return agy.ResolveRoot(def, conv, nil, &mu, &extra, nil, nil, func() bool {
+			return agy.ScanReportedPanes(t.Context(), def, reported, &mu, &extra, func(ctx context.Context, pane string) bool {
+				return gate.ScanPane(ctx, &mu, &extra, def, pane, func() time.Time { return at }, agy.RootsRescan, readPane)
+			})
+		})
+	}
+
+	reported = []agy.ReportedPane{agy.NewReportedPane(rootsTestPane, rootsTestID)}
+	if got := resolve(rootsTestID); got != other1 {
+		t.Fatalf("first ResolveRoot = %q, want %q", got, other1)
+	}
+
+	// Five seconds later (inside RootsRescan), a second pane starts in another account's root.
+	at = at.Add(5 * time.Second)
+	reported = []agy.ReportedPane{
+		agy.NewReportedPane(rootsTestPane, rootsTestID),
+		agy.NewReportedPane(pane2, conv2),
+	}
+	if got := resolve(conv2); got != other2 {
+		t.Fatalf("second ResolveRoot = %q, want %q", got, other2)
+	}
+	if strings.Join(asked, ",") != rootsTestPane+","+pane2 {
+		t.Fatalf("asked panes = %v, want [%s %s]", asked, rootsTestPane, pane2)
+	}
+}
+
+func TestAgyRootForThrottlesRepeatedScansOfSamePane(t *testing.T) {
+	def := filepath.Join(t.TempDir(), "default")
+	at := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var extra []string
+	var gate agy.RootScanGate
+	reported := []agy.ReportedPane{agy.NewReportedPane(rootsTestPane, rootsTestID)}
+	var asked []string
+	readPane := func(_ context.Context, pane string) []string {
+		asked = append(asked, pane)
+		return nil
+	}
+	resolve := func() string {
+		return agy.ResolveRoot(def, rootsTestID, nil, &mu, &extra, nil, nil, func() bool {
+			return agy.ScanReportedPanes(t.Context(), def, reported, &mu, &extra, func(ctx context.Context, pane string) bool {
+				return gate.ScanPane(ctx, &mu, &extra, def, pane, func() time.Time { return at }, agy.RootsRescan, readPane)
+			})
+		})
+	}
+
+	if got := resolve(); got != def {
+		t.Fatalf("first ResolveRoot = %q, want default %q", got, def)
+	}
+	if len(asked) != 1 {
+		t.Fatalf("first asked = %v, want 1 scan", asked)
+	}
+
+	// Within RootsRescan, the same pane must not be rescanned.
+	at = at.Add(10 * time.Second)
+	if got := resolve(); got != def {
+		t.Fatalf("throttled ResolveRoot = %q, want default %q", got, def)
+	}
+	if len(asked) != 1 {
+		t.Fatalf("throttled asked = %v, want still 1 scan", asked)
+	}
+
+	// Once RootsRescan elapses, the pane may be rescanned.
+	at = at.Add(agy.RootsRescan)
+	_ = resolve()
+	if len(asked) != 2 {
+		t.Fatalf("post-cooldown asked = %v, want 2 scans", asked)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
@@ -35,7 +36,7 @@ func (n *Node) agyDesktopPresent() bool {
 	if n == nil {
 		return false
 	}
-	for _, root := range agyDesktopDataRootsFor(n.home) {
+	for _, root := range agy.DesktopDataRootsFor(n.home) {
 		if st, err := os.Stat(root); err == nil && st.IsDir() {
 			return true
 		}

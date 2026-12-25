@@ -178,7 +178,7 @@ func CheckRetryWithOpID(t *testing.T, open func(func(context.Context) error) (ht
 		typed.Add(1)
 		return nil
 	})
-	body := `{"text":"今天天气怎么样"}`
+	body := `{"text":"What is the weather like today?"}`
 
 	for _, tc := range []struct {
 		name, id string

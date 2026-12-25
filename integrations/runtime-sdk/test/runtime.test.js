@@ -995,6 +995,25 @@ test('live text is throttled to the latest whole text, and ends empty', async (t
   await until('end', () => n.last('session.delta')?.text === '')
 })
 
+test('a hub switch restores the live preview once across repeated watches', async (t) => {
+  const n = await startFakeNode(t)
+  const rt = createRuntime(minimal(), { runtime: 'toy', socketPath: n.path })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+  const session = { session_id: 's1' }
+  await n.peer.call('session.watch', session)
+  rt.stream('s1', 'Checking')
+  await until('first preview', () => n.last('session.delta')?.text === 'Checking')
+
+  n.peer.notify('runtime.hub', { connected: false })
+  n.peer.notify('runtime.hub', { connected: true })
+  await n.peer.call('session.watch', session)
+  assert.deepEqual(n.all('session.delta').map(d => d.text), ['Checking', 'Checking'])
+  await n.peer.call('session.watch', session)
+  assert.equal(n.all('session.delta').length, 2)
+})
+
 test('a replacement node gets the active stream once, even before another token', async (t) => {
   const n = await startFakeNode(t)
   const rt = createRuntime(minimal({ close: async () => {} }), { runtime: 'toy', socketPath: n.path, retryMs: 20 })
@@ -2866,4 +2885,26 @@ test('an idle probe reads the driver again and checks native activity even when 
   assert.deepEqual(await check(), { idle: false })
   busy = false
   assert.deepEqual(await check(), { idle: true })
+})
+
+test('the processes sessions run in are told when they change, and again to a node that comes back', async (t) => {
+  const n = await startFakeNode(t)
+  const rt = createRuntime({ listSessions: () => [] }, { runtime: 'fake', socketPath: n.path, retryMs: 20, pushDelayMs: 5, refreshMs: 0 })
+  t.after(() => rt.stop())
+  rt.sessionPid('early', 5000)
+  rt.start()
+  await n.ready
+  await until('runtime ready', () => rt.ready)
+  await until('told on connecting', () => n.last('runtime.session_pids')?.pids?.early === 5000)
+  rt.sessionPid('late', 5001)
+  rt.sessionPid('early', 0)
+  await until('told as they change', () => JSON.stringify(n.last('runtime.session_pids')?.pids) === '{"late":5001}')
+  const hellos = n.hellos
+  n.peer.close(new Error('drop for reconnect'))
+  await until('told again', () => n.hellos > hellos && n.last('runtime.session_pids')?.pids?.late === 5001)
+  await rt.stop()
+  n.events.length = 0
+  rt.start()
+  await until('ready after a stop', () => rt.ready)
+  assert.equal(n.last('runtime.session_pids'), undefined, 'none run after a stop')
 })

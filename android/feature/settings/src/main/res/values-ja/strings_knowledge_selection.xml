@@ -52,7 +52,9 @@
     <string name="settings_knowledge_selection_rule_viewed_about">自分が開いたドキュメント</string>
     <string name="settings_knowledge_selection_on">オン</string>
     <string name="settings_knowledge_selection_off">オフ</string>
-    <string name="settings_knowledge_selection_days_value">%1$d日</string>
+    <plurals name="settings_knowledge_selection_days_value">
+        <item quantity="other">%1$d日</item>
+    </plurals>
     <string name="settings_knowledge_selection_store_matching">一致した内容を保存</string>
     <string name="settings_knowledge_selection_days_text">テキストの保持日数</string>
     <string name="settings_knowledge_selection_days_attachments">添付ファイルの保持日数</string>
@@ -89,7 +91,9 @@
     <string name="settings_knowledge_selection_no_documents">ナレッジにドキュメントが保存されると、ここで個別に設定できます。</string>
     <string name="settings_knowledge_selection_no_picker">このソースはチャットの選択に対応していません。</string>
     <string name="settings_knowledge_selection_cached">履歴インポートの実行中・停止中は、その計画のチャットを表示します。</string>
-    <string name="settings_knowledge_selection_estimate">約 %1$d 件のメッセージ</string>
+    <plurals name="settings_knowledge_selection_estimate">
+        <item quantity="other">約 %1$d 件のメッセージ</item>
+    </plurals>
     <string name="settings_knowledge_selection_read_whole">チャット全体</string>
     <string name="settings_knowledge_selection_read_personal">メンションと自分の発言</string>
     <string name="settings_knowledge_selection_read_none">読み取らない</string>

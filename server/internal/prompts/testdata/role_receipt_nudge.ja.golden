@@ -1,0 +1,2 @@
+(Persona collaboration pipeline reminder: stage 2/3 (@dev, implement) stopped without sending its structured receipt. This is reminder 1 of 2; do not start a new session or redo finished work.
+Call report_to_supervisor for this stage with the result you already have, in ja unless the user requests another language; keep JSON keys, enum values and identifiers unchanged. Include the full commit SHA (40 or 64 hex characters) in head. Include a concise summary. If you cannot finish, report blocked and explain why.)

@@ -1,5 +1,5 @@
 {
-  "mode_default": "デフォルト権限",
+  "mode_default": "リクエストごとに確認",
   "mode_default_detail": "ファイルの編集やコマンドの実行の前に確認します",
   "mode_accept_edits": "編集を自動承認",
   "mode_accept_edits_detail": "ファイルは確認なしで編集し、コマンドは確認します",

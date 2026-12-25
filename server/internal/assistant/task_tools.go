@@ -134,8 +134,9 @@ func (s *Service) toolTaskGet(ctx context.Context, self string, args json.RawMes
 // taskReviewState is task_get's review hint for open supervised task t, asked from conversation self (#36515).
 func (s *Service) taskReviewState(ctx context.Context, self string, t Todo, outward bool) json.RawMessage {
 	if v := t.Supervision; v != nil && t.DoneAt == nil && !outward {
+		_, pending := unconfirmedStart(ctx, s, t.ID, "", false, false)
 		_, blocked := s.resumedReview(ctx, t)
-		return taskview.ReviewStateOf(v.Supervisor, s.canReviewLedger(ctx, self, t, v), blocked)
+		return taskview.ReviewStateOf(v.Supervisor, s.canReviewLedger(ctx, self, t, v), pending || blocked)
 	}
 	return nil
 }

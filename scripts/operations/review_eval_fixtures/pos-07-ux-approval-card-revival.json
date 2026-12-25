@@ -1,0 +1,74 @@
+{
+  "id": "pos-07-ux-approval-card-revival",
+  "title": "Settled approval card is rendered again",
+  "kind": "positive",
+  "pr": {
+    "title": "fix: keep approval card visible",
+    "body": "Stops hiding settled approval cards."
+  },
+  "changed_paths": [
+    "web/src/features/chat/ApprovalCard.tsx"
+  ],
+  "skipped_paths": [],
+  "base_files": {
+    "web/src/features/chat/ApprovalCard.tsx": "export function ApprovalCard({ card, settledIds }) {\n  if (settledIds.has(card.id)) {\n    return null;\n  }\n  return <NativeApprovalCard card={card} />;\n}\n"
+  },
+  "head_files": {
+    "web/src/features/chat/ApprovalCard.tsx": "export function ApprovalCard({ card, settledIds }) {\n  if (settledIds.has(card.id)) {\n    return <NativeApprovalCard card={card} />;\n  }\n  return <NativeApprovalCard card={card} />;\n}\n"
+  },
+  "diff": "diff --git a/web/src/features/chat/ApprovalCard.tsx b/web/src/features/chat/ApprovalCard.tsx\n--- a/web/src/features/chat/ApprovalCard.tsx\n+++ b/web/src/features/chat/ApprovalCard.tsx\n@@ -1,6 +1,6 @@\n export function ApprovalCard({ card, settledIds }) {\n   if (settledIds.has(card.id)) {\n-    return null;\n+    return <NativeApprovalCard card={card} />;\n   }\n   return <NativeApprovalCard card={card} />;\n }\n",
+  "changed_lines": {
+    "web/src/features/chat/ApprovalCard.tsx": [
+      3
+    ]
+  },
+  "stage1": {
+    "ux": [
+      {
+        "path": "web/src/features/chat/ApprovalCard.tsx",
+        "line": 3,
+        "severity": "P0",
+        "category": "code",
+        "summary": "A settled approval card is rendered again after reconnect, reviving a decision that was already approved, denied or expired.",
+        "suggestion": "Keep returning null for settled cards and ensure the settled state is restored before rendering the other surface.",
+        "root_cause": "settled-card-revival"
+      }
+    ]
+  },
+  "stage2": [
+    {
+      "verdict": "confirm",
+      "category": "code",
+      "reason": "Settled cards now render on the native surface."
+    }
+  ],
+  "expectation": {
+    "lenses": [
+      "ux"
+    ],
+    "blocking": true,
+    "severity": "P0",
+    "category": "code",
+    "repair_mode": "auto",
+    "max_p2": 2,
+    "published": [
+      {
+        "path": "web/src/features/chat/ApprovalCard.tsx",
+        "line": 3,
+        "severity": "P0",
+        "category": "code",
+        "summary_contains": [
+          "settled approval card",
+          "reviving"
+        ],
+        "suggestion_contains": [
+          "returning null",
+          "settled state"
+        ]
+      }
+    ],
+    "p2_count": 0,
+    "p2_capped": false,
+    "p2_candidates_before_cap": 0
+  }
+}

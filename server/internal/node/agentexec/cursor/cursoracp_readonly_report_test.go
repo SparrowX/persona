@@ -216,28 +216,28 @@ func TestCursorACPBridgeReadonlyChildReportEndToEnd(t *testing.T) {
 	go hostPeer.Serve(t.Context(), hostEnd)
 
 	bridgePeer := rpc.New("ca", bridgeEnd)
-	b := NewBridgeForTest2(home, bridgePeer)
+	b := newCursorBridgeForTest(home, bridgePeer)
 	go bridgePeer.Serve(t.Context(), bridgeEnd)
-	b.SetVerifyReadonlyReportCaller(func(sessionID, assistantSessionID string, workerPID int, dispatchReadonly bool) bool {
+	b.verifyReadonlyReportCaller = func(sessionID, assistantSessionID string, workerPID int, dispatchReadonly bool) bool {
 		return VerifyReadonlyReportBound(roHost, sessionID, assistantSessionID, workerPID, dispatchReadonly)
-	})
+	}
 
-	newSess := func(id, uuid, mode string, dispatchReadonly bool, pid int, assistantSID string, assistantRootPID int) *ECursorACPSession {
-		s := NewSessionForTest(id, uuid, proto.StatusWorking, false, NewLiveProcForTest(pid))
-		s.SetCwdForTest(workDir)
-		s.SetModeForTest(mode)
-		s.SetDispatchReadonlyForTest(dispatchReadonly)
-		s.SetAssistantBindingForTest(assistantSID, assistantRootPID)
+	newSess := func(id, uuid, mode string, dispatchReadonly bool, pid int, assistantSID string, assistantRootPID int) *cursorACPSession {
+		s := newCursorSessionForTest(id, uuid, proto.StatusWorking, false, &cursorACPProc{pid: pid, done: make(chan struct{})})
+		s.cwd = workDir
+		s.mode = mode
+		s.dispatchReadonly = dispatchReadonly
+		s.assistantSessionID, s.assistantRootPID = assistantSID, assistantRootPID
 		return s
 	}
 
-	opts := []EAcpPermissionOption{
+	opts := []acpPermissionOption{
 		{OptionID: "allow-once", Name: "Allow once", Kind: "allow_once"},
 		{OptionID: "allow-always", Name: "Allow always", Kind: "allow_always"},
 		{OptionID: "reject-once", Name: "Reject", Kind: "reject_once"},
 	}
 
-	sendMCPPerm := func(s *ECursorACPSession, callID, provider, mcpTool, permTitle string, args json.RawMessage) (string, int, map[string]any) {
+	sendMCPPerm := func(s *cursorACPSession, callID, provider, mcpTool, permTitle string, args json.RawMessage) (string, int, map[string]any) {
 		t.Helper()
 		cardsMu.Lock()
 		before := len(cards)
@@ -248,8 +248,8 @@ func TestCursorACPBridgeReadonlyChildReportEndToEnd(t *testing.T) {
 				"toolName":           mcpTool,
 				"args":               args,
 			})
-			s.MuLockForTest()
-			s.UpsertToolCallLockedForTest(EAcpSessionUpdate{
+			s.mu.Lock()
+			s.upsertToolCallLocked(acpSessionUpdate{
 				SessionUpdate: "tool_call",
 				ToolCallID:    callID,
 				Title:         "MCP: tool",
@@ -257,17 +257,17 @@ func TestCursorACPBridgeReadonlyChildReportEndToEnd(t *testing.T) {
 				Status:        "pending",
 				RawInput:      json.RawMessage(`{}`),
 			})
-			s.UpsertToolCallLockedForTest(EAcpSessionUpdate{
+			s.upsertToolCallLocked(acpSessionUpdate{
 				SessionUpdate: "tool_call_update",
 				ToolCallID:    callID,
 				Title:         provider + ": " + mcpTool,
 				RawInput:      rawEnv,
 			})
-			s.MuUnlockForTest()
+			s.mu.Unlock()
 		}
-		reqRaw, _ := json.Marshal(EAcpRequestPermissionParams{
-			SessionID: s.UUIDForTest(),
-			ToolCall: EAcpPermissionToolCall{
+		reqRaw, _ := json.Marshal(acpRequestPermissionParams{
+			SessionID: s.uuid,
+			ToolCall: acpPermissionToolCall{
 				ToolCallID: callID,
 				Title:      permTitle,
 				Kind:       "other",
@@ -277,7 +277,7 @@ func TestCursorACPBridgeReadonlyChildReportEndToEnd(t *testing.T) {
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		resp, rpcErr := b.HandleACPPermissionForTest(ctx, s, reqRaw)
+		resp, rpcErr := b.handleACPPermission(ctx, s, reqRaw)
 		if rpcErr != nil {
 			t.Fatalf("handleACPPermission error: %+v", rpcErr)
 		}
@@ -298,14 +298,14 @@ func TestCursorACPBridgeReadonlyChildReportEndToEnd(t *testing.T) {
 	if delta != 0 || !strings.Contains(resp, `"optionId":"allow-once"`) || strings.Contains(resp, "allow-always") {
 		t.Fatalf("readonly child report_to_supervisor = (delta=%d, resp=%s), want (0, allow-once only)", delta, resp)
 	}
-	roChild.MuLockForTest()
+	roChild.mu.Lock()
 	var sawItem bool
-	for _, it := range roChild.ItemsForTest() {
+	for _, it := range roChild.items {
 		if it.Kind == "tool_use" && it.ToolName == "mcp__persona__report_to_supervisor" && string(it.ToolInput) == `{"kind":"done","text":"git status clean"}` {
 			sawItem = true
 		}
 	}
-	roChild.MuUnlockForTest()
+	roChild.mu.Unlock()
 	if !sawItem {
 		t.Fatalf("expected canonical mcp__persona__report_to_supervisor tool_use item in transcript")
 	}
@@ -335,13 +335,13 @@ func TestCursorACPBridgeReadonlyChildReportEndToEnd(t *testing.T) {
 		cardsMu.Lock()
 		before := len(cards)
 		cardsMu.Unlock()
-		reqRaw, _ := json.Marshal(EAcpRequestPermissionParams{
-			SessionID: roChild.UUIDForTest(),
-			ToolCall:  EAcpPermissionToolCall{ToolCallID: tc.id, Kind: tc.kind, Title: tc.title, RawInput: json.RawMessage(tc.raw)},
+		reqRaw, _ := json.Marshal(acpRequestPermissionParams{
+			SessionID: roChild.uuid,
+			ToolCall:  acpPermissionToolCall{ToolCallID: tc.id, Kind: tc.kind, Title: tc.title, RawInput: json.RawMessage(tc.raw)},
 			Options:   opts,
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		_, rpcErr := b.HandleACPPermissionForTest(ctx, roChild, reqRaw)
+		_, rpcErr := b.handleACPPermission(ctx, roChild, reqRaw)
 		cancel()
 		if rpcErr != nil {
 			t.Fatalf("%s handleACPPermission error: %+v", tc.id, rpcErr)
@@ -356,16 +356,16 @@ func TestCursorACPBridgeReadonlyChildReportEndToEnd(t *testing.T) {
 
 	// 7. Writable modes MUST still raise cards.
 	for _, mode := range []string{proto.ModeDefault, "acceptEdits"} {
-		roChild.MuLockForTest()
-		roChild.SetModeForTest(mode)
-		roChild.MuUnlockForTest()
+		roChild.mu.Lock()
+		roChild.mode = mode
+		roChild.mu.Unlock()
 		if _, d, _ := sendMCPPerm(roChild, "call-writable-"+mode, "persona", "report_to_supervisor", "persona-report_to_supervisor: report_to_supervisor", json.RawMessage(`{"kind":"done"}`)); d != 1 {
 			t.Fatalf("mode %q raised %d cards, want 1", mode, d)
 		}
 	}
-	roChild.MuLockForTest()
-	roChild.SetModeForTest(proto.ModePlan)
-	roChild.MuUnlockForTest()
+	roChild.mu.Lock()
+	roChild.mode = proto.ModePlan
+	roChild.mu.Unlock()
 
 	// 8. Ordinary session (dispatchReadonly=false) MUST raise a card.
 	ordinary := newSess(childSID, "b21aa958-db66-401e-8369-4b5932e0b7ad", proto.ModePlan, false, myPID, "", 0)
@@ -384,7 +384,7 @@ func TestCursorACPBridgeReadonlyChildReportEndToEnd(t *testing.T) {
 	if _, d, _ := sendMCPPerm(roAsst, "call-asst-unbound", "persona", "report_to_supervisor", "persona-report_to_supervisor: report_to_supervisor", json.RawMessage(`{"kind":"done"}`)); d != 1 {
 		t.Fatalf("unregistered assistant raised %d cards, want 1", d)
 	}
-	b.SetVerifyReadonlyReportCaller(nil)
+	b.verifyReadonlyReportCaller = nil
 	if _, d, _ := sendMCPPerm(roChild, "call-no-verifier", "persona", "report_to_supervisor", "persona-report_to_supervisor: report_to_supervisor", json.RawMessage(`{"kind":"done"}`)); d != 1 {
 		t.Fatalf("bridge without verifier raised %d cards, want 1", d)
 	}

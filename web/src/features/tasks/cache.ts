@@ -206,6 +206,8 @@ function projectDetailToTaskSummary(existing: TaskSummary, task: TaskDetailRow):
   if (task.project) next.project = task.project;
   if (task.effective_direction_id) next.effective_direction_id = task.effective_direction_id;
   if (task.effective_direction_name) next.effective_direction_name = task.effective_direction_name;
+  if (task.origin) next.origin = task.origin as TaskSummary["origin"];
+  if (task.supervisor) next.supervisor = task.supervisor as TaskSummary["supervisor"];
   if (task.ask_pending !== undefined) next.ask_pending = task.ask_pending;
   if (task.quiet) next.quiet = true;
   if (task.priority !== undefined) next.priority = task.priority;

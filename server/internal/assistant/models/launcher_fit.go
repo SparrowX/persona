@@ -293,7 +293,7 @@ func (c *Component) LauncherWithoutInventory(ctx context.Context, machine, name 
 	if proto.IsExternalLauncher(name) {
 		return StartAgent{}, nil
 	}
-	l, ok := c.ManagedNamed(ctx, name)
+	l, ok := c.ManagedOn(ctx, machine, name)
 	if !ok {
 		return StartAgent{}, nil
 	}
@@ -323,7 +323,7 @@ func (c *Component) preferredReplacementKind(ctx context.Context, machine, name 
 	if name == ClaudeDesktopLauncher {
 		return "claude"
 	}
-	if managed, ok := c.ManagedNamed(ctx, name); ok {
+	if managed, ok := c.ManagedOn(ctx, machine, name); ok {
 		return ReplacementAgentKind(name, managed.AgentType())
 	}
 	for _, l := range c.host.Hello(ctx).Models.Launchers[machine] {

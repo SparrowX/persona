@@ -29,6 +29,10 @@ import { otherManager } from "./manager-choice";
 import { localhostLink, PREVIEW_FEATURE } from "./preview-link";
 import { getSession, getState, hubHas, larkOn, onHubEvent } from "./store";
 import { mediaMatches, NARROW } from "./viewport";
+import { removeStoredValue, storedValue, storeValue } from "./compatibility";
+import { registerSignInPreserver } from "./sign-in-preservation";
+import { onCredentialChange } from "./api";
+import { credentialChangeTracker } from "./credential-change";
 
 /** An Agent's or a task's link opens in the side panel: Agents open there (lib/agent-open.ts) and there is room. */
 const beside = () => agentOpenMode() === "panel" && !mediaMatches(NARROW);
@@ -469,9 +473,11 @@ export function newContext(kind: ContextRef["kind"], title: string, url: string,
   return { id: uuid(), kind, title, url, text: text.trim() || WHOLE };
 }
 
-// ── contexts waiting in a composer (memory only, per draft key) ──
+// ── contexts waiting in a composer (memory plus a small synchronous draft copy, per draft key) ──
 
+const CONTEXT_PREFIX = "context:";
 const pending = new Map<string, ContextRef[]>();
+const loaded = new Set<string>();
 const ctxListeners = new Set<() => void>();
 const NONE: ContextRef[] = [];
 
@@ -479,8 +485,47 @@ function emitContexts() {
   ctxListeners.forEach((l) => l());
 }
 
+function validContext(value: unknown): value is ContextRef {
+  if (!value || typeof value !== "object") return false;
+  const ref = value as Partial<ContextRef>;
+  return typeof ref.id === "string" && typeof ref.kind === "string" && typeof ref.title === "string"
+    && typeof ref.url === "string" && typeof ref.text === "string";
+}
+
+function persistContexts(key: string, refs: readonly ContextRef[]) {
+  try {
+    const storageKey = CONTEXT_PREFIX + key;
+    if (refs.length) storeValue(storageKey, JSON.stringify(refs));
+    else removeStoredValue(storageKey);
+  } catch {
+    // The in-memory refs stay usable; the sign-in preserver still blocks a reload that could lose them.
+  }
+}
+
+function loadContexts(key: string) {
+  if (loaded.has(key)) return;
+  loaded.add(key);
+  try {
+    const raw = storedValue(CONTEXT_PREFIX + key);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    const refs = Array.isArray(parsed) ? parsed.filter(validContext) : [];
+    if (refs.length) pending.set(key, refs);
+    else removeStoredValue(CONTEXT_PREFIX + key);
+  } catch {
+    // Unreadable draft context: ignore only the disk copy; the composer remains usable.
+  }
+}
+
 export function getContexts(key: string): ContextRef[] {
+  loadContexts(key);
   return pending.get(key) ?? NONE;
+}
+
+/** Re-write the current refs during a page-hide or sign-in preservation flush. */
+export function flushContexts(key: string) {
+  const refs = getContexts(key);
+  if (refs.length) persistContexts(key, refs);
 }
 
 export function addContext(key: string, ref: ContextRef) {
@@ -490,7 +535,9 @@ export function addContext(key: string, ref: ContextRef) {
   if (cur.some((c) => ref.kind === "skill" ? c.kind === "skill" && c.attrs?.ref === ref.attrs?.ref :
     c.url === ref.url && c.text === ref.text && c.kind === ref.kind &&
     c.attrs?.block_id === ref.attrs?.block_id && c.attrs?.revision === ref.attrs?.revision)) return;
-  pending.set(key, [...cur, ref]);
+  const next = [...cur, ref];
+  pending.set(key, next);
+  persistContexts(key, next);
   emitContexts();
 }
 
@@ -498,6 +545,7 @@ export function removeContext(key: string, id: string) {
   const next = getContexts(key).filter((c) => c.id !== id);
   if (next.length) pending.set(key, next);
   else pending.delete(key);
+  persistContexts(key, next);
   emitContexts();
 }
 
@@ -506,8 +554,15 @@ export function moveContexts(from: string, to: string) {
   const source = getContexts(from);
   if (!source.length) return;
   pending.delete(from);
+  persistContexts(from, []);
   for (const ref of source) addContext(to, ref);
   emitContexts();
+}
+
+/** Test isolation for the lazy disk read. */
+export function resetContextsForTests() {
+  pending.clear();
+  loaded.clear();
 }
 
 export function useContexts(key: string): ContextRef[] {
@@ -556,8 +611,47 @@ export function activateComposer(h: ComposerHandle) {
 }
 
 onConversationDeleted((mid, sid) => {
-  pending.delete(`${mid}/${sid}`);
+  const key = `${mid}/${sid}`;
+  pending.delete(key);
+  loaded.delete(key);
+  persistContexts(key, []);
   emitContexts();
+});
+
+registerSignInPreserver({
+  flush() {
+    for (const [key, refs] of pending) if (refs.length) persistContexts(key, refs);
+  },
+  hasWork() {
+    for (const refs of pending.values()) if (refs.length) return true;
+    if (typeof localStorage === "undefined") return false;
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        if (localStorage.key(i)?.startsWith(CONTEXT_PREFIX)) return true;
+      }
+    } catch {
+      return true;
+    }
+    return false;
+  },
+});
+
+const credentialChanged = credentialChangeTracker();
+onCredentialChange(() => {
+  if (!credentialChanged()) return;
+  pending.clear();
+  loaded.clear();
+  emitContexts();
+  try {
+    const stored: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(CONTEXT_PREFIX)) stored.push(key);
+    }
+    for (const key of stored) removeStoredValue(key);
+  } catch {
+    // Storage may be unavailable; the in-memory refs are already cleared.
+  }
 });
 
 // For lib/link-more.ts only: the half of this module that clicks and the panel load.

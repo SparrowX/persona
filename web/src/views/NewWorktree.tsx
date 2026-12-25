@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { t } from "../i18n";
 import { ApiError, credentialOwner, errorText, subscribeCredentialOwner } from "../lib/api";
+import { useComposition } from "../lib/ime";
 import { defaultManager, useKnownDefault } from "../lib/manager-choice";
 import { openNewAgent } from "../lib/new-agent";
 import { getState, useStore } from "../lib/store";
@@ -513,8 +514,14 @@ function Select({ label, value, onChange, children, hint }: { label: string; val
 }
 function Input({ label, value, onChange, placeholder, hint, multiline, onEnter }: { label: string; value: string; onChange: (value: string) => void; placeholder?: string; hint?: string; multiline?: boolean; onEnter?: () => void }) {
   const id = useId();
-  const props = { id, className: control, value, placeholder, "aria-describedby": hint ? `${id}-hint` : undefined,
-    autoComplete: "off", spellCheck: false, onKeyDown: (e: React.KeyboardEvent) => { if (e.key === "Enter" && onEnter) { e.preventDefault(); onEnter(); } } };
+  const ime = useComposition();
+  const props = { ...ime.handlers, onBlur: ime.onBlur, id, className: control, value, placeholder, "aria-describedby": hint ? `${id}-hint` : undefined,
+    autoComplete: "off", spellCheck: false, onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key !== "Enter" || multiline) return;
+      const accepting = ime.busy(e.nativeEvent);
+      if (accepting || onEnter) e.preventDefault(); // Enter in a field also submits the form around it
+      if (!accepting) onEnter?.();
+    } };
   return <div className="min-w-0"><label className="mb-1 block text-xs font-medium text-ink-2" htmlFor={id}>{label}</label>
     {multiline ? <textarea {...props} rows={3} onChange={(e) => onChange(e.target.value)} /> : <input {...props} autoCapitalize="off" onChange={(e) => onChange(e.target.value)} />}
     {hint && <p id={`${id}-hint`} className="mt-1 text-xs text-ink-3">{hint}</p>}

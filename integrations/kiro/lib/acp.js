@@ -26,10 +26,11 @@ export function acpArgs(effort, agent) {
 }
 
 export class KiroAcp {
-  constructor({ bin, args = ACP_ARGS, cwd, env, onUpdate, onNotify, onPermission, onExit }) {
+  constructor({ bin, args = ACP_ARGS, before = [], cwd, env, onUpdate, onNotify, onPermission, onExit }) {
     this.processGroup = process.platform !== 'win32'
     const { command, args: commandArgs } = launch(bin, args)
-    const child = spawn(command, commandArgs, {
+    const argv = [...before, command, ...commandArgs] // before: what the node puts in front (rt.visitorRun)
+    const child = spawn(argv.shift(), argv, {
       cwd, env, detached: this.processGroup, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     })
     this.child = child

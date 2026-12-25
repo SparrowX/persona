@@ -13,7 +13,7 @@ import (
 )
 
 // An Orca item question is the owner's. agents_list does not give the model its interaction_id,
-// so the assistant does not answer a card whose answer cannot be written back.
+// so the assistant does not answer a card whose answer reaches the bot as the owner's own words.
 func TestAgentsListOmitsOrcaOwnerItem(t *testing.T) {
 	f := newFakeHub()
 	f.setSessions("box", proto.Session{SessionID: "s1", Title: "Helper", State: proto.StateNeedsYou})

@@ -64,7 +64,7 @@ type Host interface {
 	ExitRedacts(ctx context.Context, text string, sid string, space string) bool
 	// GuestOf is Service.guestOf.
 	GuestOf(ctx context.Context, machine string, session string) ([]string, bool, error)
-	// HealthCardAction is Service.healthCardAction.
+	// HealthCardAction is healthtell.Component.CardAction.
 	HealthCardAction(w http.ResponseWriter, r *http.Request, st ViewActionStore, conversation string, key string, in wire.ViewActionInput)
 	// IsBackground is Service.isBackground.
 	IsBackground(ctx context.Context, id string) bool

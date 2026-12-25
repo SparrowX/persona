@@ -137,3 +137,19 @@ func TestScreenCardHugeRawKeepsButtons(t *testing.T) {
 		}
 	}
 }
+
+// A card Orca alone takes the answer to says what it asks and where to answer it, and offers no answer: no button that
+// acts, no form, no menu.
+func TestCardToReadOffersNoAnswer(t *testing.T) {
+	for kind, ix := range map[string]proto.Interaction{
+		"Which branch?": {Kind: proto.IxQuestion, Questions: []proto.Question{{Question: "Which branch?", Options: []proto.QuestionOption{{Label: "main"}, {Label: "release"}}}}},
+		"rm -rf build":  {Kind: proto.IxPermission, ToolName: "Bash", Summary: "rm -rf build"},
+		"Read it":       {Kind: proto.IxPlan, Plan: "Read it"},
+	} {
+		ix.ID, ix.TerminalOnly, ix.AnswerIn = "ix1", true, proto.AnswerAppOrca
+		card := interactionCard(i18n.En, ix, assistantwire.AskView{Agent: "a", Machine: "box"}).JSON()
+		if !strings.Contains(card, kind) || !strings.Contains(card, i18n.T(i18n.En, "card-answer_in.orca")) || strings.Contains(card, `"a":"ix"`) || strings.Contains(card, `"tag":"input"`) {
+			t.Errorf("card %s", card)
+		}
+	}
+}

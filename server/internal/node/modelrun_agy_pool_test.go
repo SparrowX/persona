@@ -36,7 +36,7 @@ func TestAgyWarmFakeACPHelper(t *testing.T) {
 	if os.Getenv("PERSONA_FAKE_ACP_HELPER") != "1" {
 		return
 	}
-	os.Exit(runFakeAgyHelper(os.Args[1:]))
+	exitNodeTest(runFakeAgyHelper(os.Args[1:]))
 }
 
 // soleWorkerLocked is the worker of the pool's only process key, nil when it has none; the caller holds p.Lock().

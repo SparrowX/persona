@@ -260,7 +260,7 @@ func (c *client) queueProjected(b []byte) bool {
 	default:
 	}
 	if c.bootstrap != nil {
-		if c.makeBootstrapRoom(b) {
+		if c.bootstrap.MakeRoom(c.out, b) {
 			return true
 		}
 		// The final batch may have drained the channel while we waited for it.
@@ -277,7 +277,15 @@ func (c *client) queueProjected(b []byte) bool {
 // dropSlow closes a client too slow to take what it is sent, in the background and once: the close waits on its stuck
 // connection (up to about 10 s), and until it ends the client is still sent to, each send finding the queue full.
 func (c *client) dropSlow() {
-	if c.dropped.CompareAndSwap(false, true) && c.conn != nil {
-		go c.conn.Close(websocket.StatusPolicyViolation, "too slow")
+	if c.dropped.CompareAndSwap(false, true) {
+		if c.hub != nil {
+			c.hub.traffic.flow.NoteDropSlow()
+		}
+		if c.terminal != nil {
+			c.terminal.Close()
+		}
+		if c.conn != nil {
+			go c.conn.Close(websocket.StatusPolicyViolation, "too slow")
+		}
 	}
 }

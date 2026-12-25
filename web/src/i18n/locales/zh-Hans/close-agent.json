@@ -16,6 +16,7 @@
   "close_agent_title": "关闭此 Agent？",
   "close_agent": "关闭 Agent",
   "close_agent_detail": "此操作将退出 {machine} 上「{where}」中的 Claude，并关闭该标签页。对话记录仍会保留，之后可从对应的终端页面恢复。",
+  "close_external_claude_detail": "此操作将结束 {machine} 外部终端里「{title}」对应的 Claude 进程，并保留原终端 shell。对话记录仍会保留在电脑上。",
   "close_runtime_detail": "此操作将结束 {machine} 上的「{title}」，对话历史仍会保留。",
   "archive_close_detail": "Persona 将归档「{title}」，并关闭其在 {machine} 上的标签页与进程。对话记录会保留，你可先在「已归档会话」中恢复，再从终端页面继续。",
   "archive_close_agy_detail": "Persona 将关闭 {machine} 上的「{title}」，并将对话移至「已归档会话」。发送新消息即可重新恢复。",

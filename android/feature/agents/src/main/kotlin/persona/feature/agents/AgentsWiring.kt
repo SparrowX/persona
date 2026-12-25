@@ -27,5 +27,6 @@ data class AgentsWiringState(
     val creationPreferences: DataStore<Preferences>? = null,
     val tasks: persona.core.domain.tasks.TasksStore? = null,
     val archives: persona.core.contracts.api.AgentArchives? = null,
+    val bots: persona.core.contracts.api.AgentBots? = null,
     val agentShares: persona.core.contracts.api.AgentSharesProvider? = null,
 )

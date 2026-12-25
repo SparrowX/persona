@@ -1091,6 +1091,33 @@ describe("a wait says only what is known", () => {
     expect(rows()).toEqual([t("task-wait.started", { time: formatDate(NOW - 3600_000, { dateStyle: "medium", timeStyle: "short" }) })]);
   });
 
+  it("shows wait duration and start time on Core Task list rows when CoreTaskWait carries since, and omits them when absent", async () => {
+    know([]);
+    const started = new Date(NOW - 2 * 3600_000).toISOString();
+    const withSince = taskSummaryToTodo({
+      id: "wait-core-since", manager: "", title: "Release build", phase: "waiting",
+      updated_at: new Date(NOW).toISOString(),
+      wait: { kind: "external", reason: "Waiting on CI", since: started },
+    } as unknown as TaskSummary);
+    await act(async () => root.render(<TaskWaitInfo todo={withSince} />));
+    expect(text("[data-wait-age]")).toBe(t("task-wait.waiting_age", { age: t("task-wait.hours", { count: 2 }) }));
+    await toggle();
+    expect(text("[data-wait-since]")).toBe(t("task-wait.started", { time: formatDate(NOW - 2 * 3600_000, { dateStyle: "medium", timeStyle: "short" }) }));
+    expect(host.querySelector("[data-wait-contact-missing]")).toBeNull();
+    await act(async () => root.unmount());
+    root = createRoot(host);
+
+    const withoutSince = taskSummaryToTodo({
+      id: "wait-core-no-since", manager: "", title: "Release build", phase: "waiting",
+      updated_at: new Date(NOW).toISOString(),
+      wait: { kind: "external", reason: "Waiting on CI" },
+    } as unknown as TaskSummary);
+    await act(async () => root.render(<TaskWaitInfo todo={withoutSince} />));
+    expect(host.querySelector("[data-wait-age]")).toBeNull();
+    await toggle();
+    expect(host.querySelector("[data-wait-since]")).toBeNull();
+  });
+
   it.each(TODO_WAIT_KINDS)("draws no empty box for %s when nothing at all is known of it", async (kind) => {
     know([]);
     await draw({ kind, waiting_on: "Example target" });

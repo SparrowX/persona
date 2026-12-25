@@ -201,43 +201,43 @@ func TestCursorACPPreCompactRoutesToLiveSessionCalibratesAndResetsWarning(t *tes
 		return 200_000
 	}
 
-	bridge := NewBridgeForTest(dir)
-	bridge.SetContextWindowLookup(windowLookup)
-	s := NewSessionForTest(sid, conv, proto.StatusIdle, false, nil)
-	s.SetModelForTest("claude-opus-4-6")
-	bridge.SessionsForTest()[sid] = s
+	bridge := newCursorBridgeForTest(dir, nil)
+	bridge.contextWindowLookup = windowLookup
+	s := newCursorSessionForTest(sid, conv, proto.StatusIdle, false, nil)
+	s.model = "claude-opus-4-6"
+	bridge.sessions[sid] = s
 
 	// Below 75% of 200k (~50k tokens): no warning emitted.
-	s.MuLockForTest()
-	s.AppendItemLockedForTest(proto.Item{Role: "user", Kind: proto.KindText, Text: strings.Repeat("a", 200_000)})
-	if _, warned := s.MaybeEmitContextWarningLockedForTest(windowLookup); warned {
-		s.MuUnlockForTest()
+	s.mu.Lock()
+	s.appendItemLocked(proto.Item{Role: "user", Kind: proto.KindText, Text: strings.Repeat("a", 200_000)})
+	if _, warned := s.maybeEmitContextWarningLocked(windowLookup); warned {
+		s.mu.Unlock()
 		t.Fatal("warned below 75% threshold")
 	}
-	if s.ContextTokensForTest() < 45_000 || s.ContextWindowForTest() != 200_000 {
-		s.MuUnlockForTest()
-		t.Fatalf("usage = %d / %d", s.ContextTokensForTest(), s.ContextWindowForTest())
+	if s.contextTokens < 45_000 || s.contextWindow != 200_000 {
+		s.mu.Unlock()
+		t.Fatalf("usage = %d / %d", s.contextTokens, s.contextWindow)
 	}
 
 	// Push over 75% (~160k / 200k = 80%, still below 85% Claude/Codex share).
-	s.AppendItemLockedForTest(proto.Item{Role: "assistant", Kind: proto.KindText, Text: strings.Repeat("b", 440_000)})
-	warn1, warned := s.MaybeEmitContextWarningLockedForTest(windowLookup)
+	s.appendItemLocked(proto.Item{Role: "assistant", Kind: proto.KindText, Text: strings.Repeat("b", 440_000)})
+	warn1, warned := s.maybeEmitContextWarningLocked(windowLookup)
 	if !warned {
-		s.MuUnlockForTest()
-		t.Fatalf("expected 75%% early warning at %d/%d", s.ContextTokensForTest(), s.ContextWindowForTest())
+		s.mu.Unlock()
+		t.Fatalf("expected 75%% early warning at %d/%d", s.contextTokens, s.contextWindow)
 	}
 	if warn1.Role != "system" || warn1.Kind != proto.KindNotice || !strings.Contains(warn1.Text, "90%") {
-		s.MuUnlockForTest()
+		s.mu.Unlock()
 		t.Fatalf("unexpected warning notice: %+v", warn1)
 	}
 	// Deduplicated before compaction.
-	if _, again := s.MaybeEmitContextWarningLockedForTest(windowLookup); again {
-		s.MuUnlockForTest()
+	if _, again := s.maybeEmitContextWarningLocked(windowLookup); again {
+		s.mu.Unlock()
 		t.Fatal("emitted duplicate 75% warning before compaction")
 	}
-	s.MuUnlockForTest()
+	s.mu.Unlock()
 
-	row := s.RowMapForTest()
+	row := s.rowMap()
 	if row["context_tokens"].(int) < 150_000 || row["context_window"].(int) != 200_000 {
 		t.Fatalf("rowMap context = %v / %v", row["context_tokens"], row["context_window"])
 	}
@@ -252,34 +252,34 @@ func TestCursorACPPreCompactRoutesToLiveSessionCalibratesAndResetsWarning(t *tes
 	var store PreCompactStore
 	store.Record(path, in.Conversation(), in.PreCompactReport(), time.Now(), bridge)
 
-	s.MuLockForTest()
-	if s.CompactionsForTest() != 1 {
-		s.MuUnlockForTest()
-		t.Fatalf("compactions = %d, want 1", s.CompactionsForTest())
+	s.mu.Lock()
+	if s.compactions != 1 {
+		s.mu.Unlock()
+		t.Fatalf("compactions = %d, want 1", s.compactions)
 	}
-	if s.ContextWarnedForTest() {
-		s.MuUnlockForTest()
+	if s.contextWarned {
+		s.mu.Unlock()
 		t.Fatal("contextWarned was not reset after PreCompact")
 	}
-	if s.CalibrationRatioForTest() <= 1.0 || s.CalibrationRatioForTest() > 1.3 {
-		s.MuUnlockForTest()
-		t.Fatalf("calibrationRatio = %v, expected ~1.125", s.CalibrationRatioForTest())
+	if s.calibrationRatio <= 1.0 || s.calibrationRatio > 1.3 {
+		s.mu.Unlock()
+		t.Fatalf("calibrationRatio = %v, expected ~1.125", s.calibrationRatio)
 	}
-	if s.ContextTokensForTest() >= 150_000 {
-		s.MuUnlockForTest()
-		t.Fatalf("post-compaction contextTokens = %d, expected drop well below 75%%", s.ContextTokensForTest())
+	if s.contextTokens >= 150_000 {
+		s.mu.Unlock()
+		t.Fatalf("post-compaction contextTokens = %d, expected drop well below 75%%", s.contextTokens)
 	}
-	items := s.ItemsForTest()
+	items := s.items
 	lastItem := items[len(items)-1]
 	if lastItem.Kind != proto.KindNotice || lastItem.Compact == nil || lastItem.Compact.PreTokens != 180000 || lastItem.Compact.Trigger != "auto" {
-		s.MuUnlockForTest()
+		s.mu.Unlock()
 		t.Fatalf("expected compaction notice item, got %+v", lastItem)
 	}
 
 	// After compaction, crossing 75% again triggers a fresh calibrated warning.
-	s.AppendItemLockedForTest(proto.Item{Role: "user", Kind: proto.KindText, Text: strings.Repeat("c", 500_000)})
-	warn2, warned2 := s.MaybeEmitContextWarningLockedForTest(windowLookup)
-	s.MuUnlockForTest()
+	s.appendItemLocked(proto.Item{Role: "user", Kind: proto.KindText, Text: strings.Repeat("c", 500_000)})
+	warn2, warned2 := s.maybeEmitContextWarningLocked(windowLookup)
+	s.mu.Unlock()
 	if !warned2 || !strings.Contains(warn2.Text, "90%") {
 		t.Fatalf("expected fresh warning after compaction reset, got warned=%v item=%+v", warned2, warn2)
 	}

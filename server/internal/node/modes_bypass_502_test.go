@@ -12,7 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/screen"
 )
 
 func httpStatusForRPC(err error) (int, string) {
@@ -154,68 +153,17 @@ func TestBypassNonRestartableKnownProcessReturnsCoded409WithoutShiftTab(t *testi
 	}
 }
 
-// Terminal mode refusals (open dialog, missing composer, disappeared pane, exhausted cycle) all return coded RPC
-// errors mapped to HTTP 409 rather than uncoded HTTP 502s.
-func TestTUISetModeRefusalsAreCodedNot502(t *testing.T) {
-	t.Run("dialog open", func(t *testing.T) {
-		n, f, _ := herdrNode(t)
-		seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/m", ""))
-		f.setScreen("w1:p1", screenFixture(t, "claude-2.1.312-trust-162.txt"))
-		err := setModes(t, n, sidA, "plan", "")
-		status, code := httpStatusForRPC(err)
-		if status != http.StatusConflict || code != screen.DialogOpen {
-			t.Fatalf("status=%d code=%q err=%v, want 409 %s", status, code, err, screen.DialogOpen)
-		}
-	})
-
-	t.Run("missing composer", func(t *testing.T) {
-		n, f, _ := herdrNode(t)
-		seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/m", ""))
-		f.setScreen("w1:p1", "user@host:~/repo$ \n")
-		err := setModes(t, n, sidA, "plan", "")
-		status, code := httpStatusForRPC(err)
-		if status != http.StatusConflict || code != proto.CodeModesNoComposer {
-			t.Fatalf("status=%d code=%q err=%v, want 409 %s", status, code, err, proto.CodeModesNoComposer)
-		}
-	})
-
-	t.Run("pane gone during read", func(t *testing.T) {
-		n, f, _ := herdrNode(t)
-		seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/m", ""))
-		f.reply("pane.read", herdrFail{Code: "pane_not_found", Message: "pane w1:p1 not found"})
-		err := setModes(t, n, sidA, "plan", "")
-		status, code := httpStatusForRPC(err)
-		if status != http.StatusConflict || code != proto.CodeModesNotRunning {
-			t.Fatalf("status=%d code=%q err=%v, want 409 %s", status, code, err, proto.CodeModesNotRunning)
-		}
-	})
-
-	t.Run("bypass cycle exhausted", func(t *testing.T) {
-		n, f, _ := herdrNode(t)
-		seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/m", ""))
-		cycleModes(t, f, "w1:p1", "default")
-		err := setModes(t, n, sidA, proto.ModeBypass, "")
-		status, code := httpStatusForRPC(err)
-		if status != http.StatusConflict || code != proto.CodeModesBypassUnavailable {
-			t.Fatalf("status=%d code=%q err=%v, want 409 %s", status, code, err, proto.CodeModesBypassUnavailable)
-		}
-	})
-
-	t.Run("non-bypass cycle exhausted", func(t *testing.T) {
-		n, f, _ := herdrNode(t)
-		seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/m", ""))
-		// Screen stays stuck in default mode regardless of shift+tab.
-		f.setScreen("w1:p1", "────────────\n❯ \n────────────\n? for shortcuts\n")
-		err := setModes(t, n, sidA, "plan", "")
-		status, code := httpStatusForRPC(err)
-		if status != http.StatusConflict || code != proto.CodeModesTUIFailed {
-			t.Fatalf("status=%d code=%q err=%v, want 409 %s", status, code, err, proto.CodeModesTUIFailed)
-		}
-	})
+// Pane-gone during a herdr pane.read returns coded modes_not_running (HTTP 409) via modesPaneDriver.PaneGone.
+func TestTUISetModePaneGoneRefusalIsCodedNot502(t *testing.T) {
+	n, f, _ := herdrNode(t)
+	seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/m", ""))
+	f.reply("pane.read", herdrFail{Code: "pane_not_found", Message: "pane w1:p1 not found"})
+	err := setModes(t, n, sidA, "plan", "")
+	status, code := httpStatusForRPC(err)
+	if status != http.StatusConflict || code != proto.CodeModesNotRunning {
+		t.Fatalf("status=%d code=%q err=%v, want 409 %s", status, code, err, proto.CodeModesNotRunning)
+	}
 }
-
-// tuiMode recognizes footers with a trailing divider below the status bar, "← for agents" default hint, and
-// multi-line footers where an explicit non-default mode appears after "? for shortcuts".
 
 // On a stopped Persona-started Claude session, switching permission_mode records the choice to apply on next Resume
 // (applied: "resume"), survives clearing in-memory mode overrides (node restart), and feeds fillResume/resumeWith.

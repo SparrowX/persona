@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ui-placement-usage.schema.json",
+  "title": "UI placement usage",
+  "description": "Owner-bound daily counts of accepted control activations. No user content or event records.",
+  "x-out": {
+    "go": "server/internal/assistantwire/ui_placement_usage_gen.go",
+    "ts": "web/src/lib/ui-placement-usage-wire.ts"
+  },
+  "$defs": {
+    "UIPlacementUsagePolicy": {
+      "type": "object",
+      "required": ["owner", "enabled", "generation"],
+      "properties": {
+        "owner": {"$ref": "ui-placements.schema.json#/$defs/UIPlacementOwnerRef"},
+        "enabled": {"type": "boolean"},
+        "generation": {"type": "integer", "minimum": 1}
+      }
+    },
+    "UIPlacementUsageBucket": {
+      "type": "object",
+      "required": ["day", "scope", "region_id", "id", "direct", "overflow"],
+      "properties": {
+        "day": {"type": "string", "description": "UTC calendar date of the activation."},
+        "scope": {"$ref": "ui-placements.schema.json#/$defs/UIPlacementScope"},
+        "region_id": {"$ref": "ui-placements.schema.json#/$defs/UIPlacementRegionID"},
+        "id": {"$ref": "ui-placements.schema.json#/$defs/UIPlacementID"},
+        "direct": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "overflow": {"type": "integer", "minimum": 0, "maximum": 65535}
+      }
+    },
+    "UIPlacementUsageBatch": {
+      "type": "object",
+      "required": ["owner", "generation", "buckets"],
+      "properties": {
+        "owner": {"$ref": "ui-placements.schema.json#/$defs/UIPlacementOwnerRef"},
+        "generation": {"type": "integer", "minimum": 1},
+        "buckets": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/UIPlacementUsageBucket"}}
+      }
+    }
+  }
+}

@@ -14,8 +14,10 @@ registerHooks({
 });
 
 const {
-  secondaryAction, secondaryActionKey, secondaryActions, secondaryPlacementLayout, secondaryPlacementPatch,
-  secondaryPlacementReset, secondaryPlacementRows, secondaryPlacementSections, secondarySectionLabel, showDirectionBadges,
+  isSidebarThreeColumnActive, secondaryAction, secondaryActionKey, secondaryActions, secondaryPlacementLayout,
+  secondaryPlacementPatch, secondaryPlacementReset, secondaryPlacementRows, secondaryPlacementSections,
+  secondarySectionLabel, showDirectionBadges, sidebarConversationsVariant, sidebarConversationsVariantEditor,
+  sidebarConversationsVariantPatch,
 } = await import('../entry/src/main/ets/core/SecondaryPlacements.ts');
 const { placementMovePatch } = await import('../entry/src/main/ets/core/UIPlacementProjection.ts');
 
@@ -370,4 +372,74 @@ test('every setting resolves localized copy and resource placeholders match in a
     for (const label of allLabels) assert.ok(strings.get(label)?.length, locale + ' ' + label);
     for (const key of keys) assert.ok(strings.get(key).length, locale + ' ' + key);
   }
+});
+
+test('sidebar conversation layout reads ui_placements variant with legacy opt-in compatibility and patches set_variant (#41320)', () => {
+  const region_id = 'core/navigation.sidebar-conversations';
+  const recWithVariants = {
+    ...recommendation,
+    variant_choices: windows.map(form => ({
+      scope: 'harmony:' + form,
+      region_id,
+      variants: ['default', 'three-column'],
+    })),
+  };
+  const snapshotWith = (overrides = [], rec = recWithVariants) => ({
+    layout: { owner, revision: 'rev-sidebar-var', baseline: recommendation.baseline, overrides },
+    recommendation: rec,
+  });
+
+  for (const form of windows) {
+    const scope = 'harmony:' + form;
+    // 1. Default without explicit override or legacy opt-in -> single-column ("default").
+    assert.equal(sidebarConversationsVariant(undefined, form, false, false), 'default');
+    assert.equal(isSidebarThreeColumnActive(snapshotWith(), form, false, false), false);
+
+    // 2. Legacy opt-in (server true OR local true) with no explicit override -> preserves "three-column".
+    assert.equal(sidebarConversationsVariant(snapshotWith(), form, true, false), 'three-column');
+    assert.equal(sidebarConversationsVariant(snapshotWith(), form, false, true), 'three-column');
+    assert.equal(isSidebarThreeColumnActive(snapshotWith(), form, true, false), true);
+
+    // 3a. Explicit ui_placements override ("default" or "compact") always wins over legacy opt-in.
+    for (const saved of ['default', 'compact']) {
+      const explicitSingle = snapshotWith([{ scope, region_id, variant: saved }]);
+      assert.equal(sidebarConversationsVariant(explicitSingle, form, true, true), 'default');
+      assert.equal(isSidebarThreeColumnActive(explicitSingle, form, true, true), false);
+    }
+
+    // 3b. Explicit ui_placements override ("three-column") always wins even when legacy flags are false.
+    const explicitThree = snapshotWith([{ scope, region_id, variant: 'three-column' }]);
+    assert.equal(sidebarConversationsVariant(explicitThree, form, false, false), 'three-column');
+    assert.equal(isSidebarThreeColumnActive(explicitThree, form, false, false), true);
+
+    // 3c. Global override applies unless shadowed by scoped override.
+    const globalThree = snapshotWith([{ scope: 'global', region_id, variant: 'three-column' }]);
+    assert.equal(sidebarConversationsVariant(globalThree, form, false, false), 'three-column');
+    const scopedOverridesGlobal = snapshotWith([
+      { scope: 'global', region_id, variant: 'three-column' },
+      { scope, region_id, variant: 'default' },
+    ]);
+    assert.equal(sidebarConversationsVariant(scopedOverridesGlobal, form, true, true), 'default');
+
+    // 4. Editor & patch generation: older Hub without variant_choices hides editor; negotiated Hub emits set_variant & restore.
+    assert.equal(sidebarConversationsVariantEditor(snapshotWith([], recommendation), form, false, false), undefined);
+    const editor = sidebarConversationsVariantEditor(snapshotWith(), form, false, false);
+    assert.deepEqual(editor, { variant: 'default', choices: ['default', 'three-column'] });
+    assert.deepEqual(sidebarConversationsVariantPatch(snapshotWith(), form, 'three-column'), {
+      owner,
+      revision: 'rev-sidebar-var',
+      operations: [{ op: 'set_variant', target: { scope, region_id }, variant: 'three-column' }],
+    });
+    const editedEditor = sidebarConversationsVariantEditor(explicitThree, form, false, false);
+    assert.deepEqual(editedEditor, { variant: 'three-column', choices: ['default', 'three-column', 'restore'] });
+    assert.deepEqual(sidebarConversationsVariantPatch(explicitThree, form, 'restore'), {
+      owner,
+      revision: 'rev-sidebar-var',
+      operations: [{ op: 'clear_override', target: { scope, region_id }, leaf: 'variant' }],
+    });
+  }
+
+  // Layout settings wires the sidebar variant control and Labs no longer renders the retired switch.
+  assert.match(component('ConversationLayoutSettings'), /settings\.conversation-layout\.sidebar-variant/);
+  assert.doesNotMatch(component('LabsSettingsPage'), /settings\.labs\.sidebar_derived_nav/);
 });

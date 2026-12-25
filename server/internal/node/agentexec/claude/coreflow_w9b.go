@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/claudeplugin"
 	"github.com/nwverse/persona/server/internal/compat"
@@ -168,17 +169,96 @@ func FindClaudeCLI(ctx context.Context, resolveExe func() (string, error), home 
 	return best, best.Exe != ""
 }
 
-// ModernClaudeConfig reports whether path is a global config that carries
+// OnboardingNotReadyMsg is the launcher health-check error when first-run setup
+// is unfinished: it names what is wrong and what to do, since the headless probe
+// itself would still pass.
+const OnboardingNotReadyMsg = "Claude Code 还没完成首次引导（hasCompletedOnboarding 未置为 true）：请在这台机器的终端里运行一次 claude，" +
+	"过完主题选择和登录等引导页面；在那之前探针能回答，但交互启动会卡在引导页"
+
+// OnboardingShellEnvTimeout bounds the login-shell environment probe asked when
+// locating a CLAUDE_CONFIG_DIR absent from the daemon environment.
+const OnboardingShellEnvTimeout = 5 * time.Second
+
+func envValueFirst(env []string, key string) string {
+	prefix := key + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			return kv[len(prefix):]
+		}
+	}
+	return ""
+}
+
+func envWithoutKey(env []string, key string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, prefix) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// GlobalConfigPath is the global config file Claude Code reads for env, by its
+// own rule: the legacy .config.json in its config directory when that is in use
+// (not empty, or writable while the new file does not exist yet), else
+// .claude.json in CLAUDE_CONFIG_DIR or HOME (.claude-custom-oauth.json when
+// CLAUDE_CODE_CUSTOM_OAUTH_URL is set).
+func GlobalConfigPath(env []string) string {
+	home := envValueFirst(env, "HOME")
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	cfgDir, base := envValueFirst(env, "CLAUDE_CONFIG_DIR"), envValueFirst(env, "CLAUDE_CONFIG_DIR")
+	if cfgDir == "" {
+		cfgDir, base = filepath.Join(home, ".claude"), home
+	}
+	name := ".claude.json"
+	if envValueFirst(env, "CLAUDE_CODE_CUSTOM_OAUTH_URL") != "" {
+		name = ".claude-custom-oauth.json"
+	}
+	main := filepath.Join(base, name)
+	legacy := filepath.Join(cfgDir, ".config.json")
+	if st, err := os.Stat(legacy); err == nil && st.Mode().IsRegular() {
+		_, err := os.Stat(main)
+		if st.Size() > 0 || (st.Mode().Perm()&0o222 != 0 && os.IsNotExist(err)) {
+			return legacy
+		}
+	}
+	return main
+}
+
+// ResolveOnboardingConfig locates the global config as the running claude sees
+// it; when the default file is absent and shellConfigDir is non-nil, it asks the
+// callback for a CLAUDE_CONFIG_DIR that the daemon's environment may lack.
+func ResolveOnboardingConfig(ctx context.Context, env []string, shellConfigDir func(context.Context) string) string {
+	path := GlobalConfigPath(env)
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	if shellConfigDir != nil {
+		if dir := shellConfigDir(ctx); dir != "" {
+			// envValueFirst reads the first match, so drop any empty CLAUDE_CONFIG_DIR
+			// the process already carries before appending the shell's value.
+			updated := append(envWithoutKey(env, "CLAUDE_CONFIG_DIR"), "CLAUDE_CONFIG_DIR="+dir)
+			return GlobalConfigPath(updated)
+		}
+	}
+	return path
+}
+
+// modernClaudeConfig reports whether path is a global config that carries
 // hasCompletedOnboarding.
-func ModernClaudeConfig(path string) bool {
+func modernClaudeConfig(path string) bool {
 	base := filepath.Base(path)
 	return base == ".claude.json" || base == ".claude-custom-oauth.json"
 }
 
-// OnboardingVerdict reads one global config file. A missing file means claude
+// onboardingVerdict reads one global config file. A missing file means claude
 // has never run there: the first-run screens are certain. Any other read
 // failure, or malformed JSON, is unknown rather than a verdict.
-func OnboardingVerdict(path string) (ready, known bool) {
+func onboardingVerdict(path string) (ready, known bool) {
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return false, true
@@ -200,12 +280,12 @@ func OnboardingVerdict(path string) (ready, known bool) {
 // probe); a finished alternate profile makes the default's unfinished flag
 // non-blocking. The node supplies the absolute config directories.
 func OnboardingReady(path string, configDirs []string) (ready, known bool) {
-	if !ModernClaudeConfig(path) {
+	if !modernClaudeConfig(path) {
 		// The legacy .config.json belongs to old Claude Code builds with another onboarding flow; only the modern
 		// .claude.json (and the custom-OAuth variant) carries hasCompletedOnboarding.
 		return true, false
 	}
-	ready, known = OnboardingVerdict(path)
+	ready, known = onboardingVerdict(path)
 	if !known || ready {
 		return ready, known
 	}
@@ -217,7 +297,7 @@ func OnboardingReady(path string, configDirs []string) (ready, known bool) {
 		if !filepath.IsAbs(dir) {
 			continue // a node without a home reports a relative placeholder; it is not a real profile
 		}
-		if r, k := OnboardingVerdict(filepath.Join(dir, name)); k && r {
+		if r, k := onboardingVerdict(filepath.Join(dir, name)); k && r {
 			return true, false
 		}
 	}
@@ -246,10 +326,10 @@ func LastShellLine(output string) string {
 	return strings.TrimSpace(lines[len(lines)-1])
 }
 
-// GuessedLauncherSignInMessage is the sign-in refusal of a resume on launcher,
+// guessedLauncherSignInMessage is the sign-in refusal of a resume on launcher,
 // plain claude taken because nothing said which launcher the session ran on;
 // names are this computer's other Claude Code launchers.
-func GuessedLauncherSignInMessage(launcher string, names []string) string {
+func guessedLauncherSignInMessage(launcher string, names []string) string {
 	here := "this computer lists no other Claude Code launchers"
 	if len(names) > 0 {
 		here = "launchers here: " + strings.Join(names, ", ")
@@ -260,13 +340,48 @@ func GuessedLauncherSignInMessage(launcher string, names []string) string {
 	)
 }
 
-// NotSignedInMessage is the refusal for a launcher/profile whose authoritative
+// notSignedInMessage is the refusal for a launcher/profile whose authoritative
 // auth status is not-logged-in and whose launcher was not guessed.
-func NotSignedInMessage(launcher string) string {
+func notSignedInMessage(launcher string) string {
 	return fmt.Sprintf(
 		"Claude Code for launcher %q is not signed in on this computer; run `claude auth login` in a terminal using that launcher/profile, then start the agent again. Nothing was started.",
 		launcher,
 	)
+}
+
+// StartSignInRefusal evaluates the pre-start signed-in gate for terminal Claude
+// launches. Only an authoritative not-logged-in status refuses; probe errors and
+// uncertain states fail open so an auth-probe problem cannot block a start the
+// terminal readiness path can still handle. When launcherGuessed is true,
+// otherLaunchers is invoked lazily to list alternative Claude launchers.
+func StartSignInRefusal(
+	status proto.ClaudeAuthStatus,
+	probeErr error,
+	launcher string,
+	launcherGuessed bool,
+	otherLaunchers func() []string,
+) (message string, launchers []string, refused bool) {
+	if probeErr != nil || status.State != proto.ClaudeNotLoggedIn {
+		return "", nil, false
+	}
+	if launcherGuessed {
+		if otherLaunchers != nil {
+			launchers = otherLaunchers()
+		}
+		return guessedLauncherSignInMessage(launcher, launchers), launchers, true
+	}
+	return notSignedInMessage(launcher), nil, true
+}
+
+// ManagedSettingsFiles returns the managed-settings.json paths an administrator's
+// Claude Code policy may live in across Linux/WSL, macOS (managedSettings), and
+// Windows (when programFiles is non-empty).
+func ManagedSettingsFiles(managedSettings []string, programFiles string) []string {
+	files := append([]string{"/etc/claude-code/managed-settings.json"}, managedSettings...)
+	if programFiles != "" {
+		files = append(files, filepath.Join(programFiles, "ClaudeCode", "managed-settings.json"))
+	}
+	return files
 }
 
 // PolicyPaths are the native policy layers whose presence changes what a
@@ -312,11 +427,11 @@ func ManagedEnvLayers(files []string) []string {
 // PowerShellToolEnv is the settings env key that forces the PowerShell tool.
 const PowerShellToolEnv = "CLAUDE_CODE_USE_POWERSHELL_TOOL"
 
-// ResolvePowerShellPath resolves the PATH value the PowerShell policy writes.
+// resolvePowerShellPath resolves the PATH value the PowerShell policy writes.
 // An explicit settings PATH (already validated as a string by the node adapter)
 // wins over the process PATH; the PowerShell executable directory is prepended
 // unless it is already the first PATH entry (compared case-insensitively).
-func ResolvePowerShellPath(settingsPath, processPath, pwsh string, hasSettingsPath bool) string {
+func resolvePowerShellPath(settingsPath, processPath, pwsh string, hasSettingsPath bool) string {
 	path := processPath
 	if hasSettingsPath {
 		path = settingsPath
@@ -426,8 +541,8 @@ type AgentEnvMarker struct {
 	truthy bool
 }
 
-// NewAgentEnvMarker builds an AgentEnvMarker.
-func NewAgentEnvMarker(key, own string, truthy bool) AgentEnvMarker {
+// newAgentEnvMarker builds an AgentEnvMarker.
+func newAgentEnvMarker(key, own string, truthy bool) AgentEnvMarker {
 	return AgentEnvMarker{key: key, own: own, truthy: truthy}
 }
 
@@ -444,12 +559,12 @@ func (m AgentEnvMarker) Truthy() bool { return m.truthy }
 // DefaultAgentEnvMarkers is the ordered marker table the node used to keep:
 // truthy presence flags first, then identity comparisons.
 var DefaultAgentEnvMarkers = []AgentEnvMarker{
-	NewAgentEnvMarker("PERSONA_AGENT_INTRODUCED", "", true),
-	NewAgentEnvMarker("CLAUDE_CODE_CHILD_SESSION", "", true),
-	NewAgentEnvMarker("CLAUDECODE", "claude", true),
-	NewAgentEnvMarker("CLAUDE_CODE_SESSION_ID", "claude", false),
-	NewAgentEnvMarker("CODEX_THREAD_ID", "codex", false),
-	NewAgentEnvMarker("ANTIGRAVITY_CONVERSATION_ID", "agy", false),
+	newAgentEnvMarker("PERSONA_AGENT_INTRODUCED", "", true),
+	newAgentEnvMarker("CLAUDE_CODE_CHILD_SESSION", "", true),
+	newAgentEnvMarker("CLAUDECODE", "claude", true),
+	newAgentEnvMarker("CLAUDE_CODE_SESSION_ID", "claude", false),
+	newAgentEnvMarker("CODEX_THREAD_ID", "codex", false),
+	newAgentEnvMarker("ANTIGRAVITY_CONVERSATION_ID", "agy", false),
 }
 
 // AgentIntroducedByEnv reports whether an environment carries a marker that

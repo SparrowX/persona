@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/x/internal/connector"
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // ID is the connector's (persona-extension.json).
@@ -129,6 +130,10 @@ type Options struct {
 	// Grok runs grok (ExecGrok when nil); FindGrok finds it for grok_path (LookupGrok when nil).
 	Grok     GrokRunner
 	FindGrok func(configured string) string
+	// HTTPClient is the caller's client for API and token requests. It is
+	// copied before the no-redirect policy is installed, so the caller's
+	// client is never modified. nil builds the connector's own client.
+	HTTPClient *http.Client
 }
 
 // Connector is X.
@@ -208,7 +213,7 @@ func New(cfg Settings, o Options) *Connector {
 	conn := &Connector{
 		locale: o.Locale, grokRun: run, findGrok: find, grokPoke: make(chan bool, 1),
 		cfg: cfg, tx: texts(o.Locale), loc: loc, now: now, store: store{dir: o.DataDir},
-		api:   &client{base: base, http: httpClient(cfg), now: now, limits: map[string]limit{}},
+		api:   &client{base: base, http: httpClient(cfg, o.HTTPClient), now: now, limits: map[string]limit{}},
 		posts: map[string]Post{}, mentions: map[string]Post{}, poke: make(chan struct{}, 1),
 		status: connector.Status{State: connector.StateNotSignedIn},
 	}
@@ -221,13 +226,19 @@ type refuse struct{ err error }
 
 func (r refuse) RoundTrip(*http.Request) (*http.Response, error) { return nil, r.err }
 
-func httpClient(cfg Settings) *http.Client {
+func httpClient(cfg Settings, injected *http.Client) *http.Client {
+	// A caller-supplied client is only copied, never mutated: the copy gets the
+	// no-redirect policy. Proxy settings apply to the connector's own client.
+	if injected != nil {
+		return guardedHTTPClient(injected)
+	}
 	const timeout = 30 * time.Second
 	cl, err := connector.Egress{Proxy: cfg.Proxy}.HTTPClient(timeout)
 	if err != nil {
-		return &http.Client{Timeout: timeout, Transport: refuse{fmt.Errorf("proxy setting: %w", err)}}
+		// guardedHTTPClient copies the safe client and keeps the connector's own redirect policy.
+		return guardedHTTPClient(ext.NewSafeHTTPClient(timeout, ext.WithTransport(refuse{fmt.Errorf("proxy setting: %w", err)})))
 	}
-	return cl
+	return guardedHTTPClient(cl)
 }
 
 // WithRules sets the user's triage rules, carried on every inbox thing.

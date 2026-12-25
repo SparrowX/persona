@@ -28,20 +28,21 @@ func (policy scope) evaluateCDChain(segments [][]string, line, cwd string, exter
 	if !shellread.SequentialChain(line) {
 		return Verdict{Code: "deny_cd_chain", Subject: "cd"}, true
 	}
-	// Conditional-skip guard. Inside one ';' / newline statement, a `cd` is only
-	// guaranteed to run when every command to its left in the '&&' list is also a
-	// cd (those cds were themselves proven). A non-cd left side may fail and skip
-	// the cd. If such a conditional cd is followed by another top-level
-	// statement, that later statement runs regardless and would be checked against
-	// a cwd the shell may not have changed. Tracking every possible cwd is out of
-	// scope, so this mixed shape is refused. A conditional cd in the LAST
-	// statement stays provable: anything after it in the same '&&' list only runs
-	// when the cd succeeds.
+	// Post-classification cd-failure guard (#34806). Static classification checks
+	// the `cd` target before the shell runs. If a concurrent process revokes
+	// directory search permission (or moves the target) in the classification-to-
+	// execution window, `cd` fails at runtime. Within one '&&' list, bash aborts
+	// the remainder of the chain so no suffix executes under the stale cwd.
+	// Across a ';' or newline boundary, bash continues to the next top-level
+	// statement in the original cwd, where relative paths can resolve to a
+	// protected decoy. Refusing any `cd` in a non-final top-level statement also
+	// covers conditional `cd` skips before ';' / newline while keeping '&&'
+	// chains and a trailing `cd` in the final statement provable.
 	groups, ok := shellread.SequentialChainGroups(line)
 	if !ok {
 		return Verdict{Code: "deny_cd_chain", Subject: "cd"}, true
 	}
-	if conditionalCDFollowedByStatement(groups) {
+	if cdFollowedByStatement(groups) {
 		return Verdict{Code: "deny_cd_chain", Subject: "cd"}, true
 	}
 	physCwd := cwd
@@ -164,21 +165,20 @@ func lexicalJoin(base, arg string) string {
 	return filepath.Clean(filepath.Join(base, arg))
 }
 
-// conditionalCDFollowedByStatement reports whether some `cd` in a top-level
-// statement has a non-cd command to its left in the same '&&' list while that
-// statement is not the final one. Such a cd may be skipped by a failed left
-// side, yet the following ';' / newline statement still runs in the old cwd.
-func conditionalCDFollowedByStatement(groups [][]string) bool {
+// cdFollowedByStatement reports whether any `cd` appears in a top-level
+// statement that is followed by another ';' or newline statement. When `cd`
+// fails at runtime (whether skipped by a failing left-hand '&&' command or
+// rejected because target permissions changed after classification), a
+// following ';' or newline statement still runs in the original cwd.
+func cdFollowedByStatement(groups [][]string) bool {
 	for gi, names := range groups {
-		sawNonCD := false
+		if gi >= len(groups)-1 {
+			break
+		}
 		for _, name := range names {
 			if name == "cd" {
-				if sawNonCD && gi < len(groups)-1 {
-					return true
-				}
-				continue
+				return true
 			}
-			sawNonCD = true
 		}
 	}
 	return false

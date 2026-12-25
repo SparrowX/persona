@@ -162,7 +162,9 @@ it.each(["disconnected", "terminal-ready"] as const)(
   },
 );
 
-it.each([false, true])("keeps the read-only or stopped footer and restores the saved draft on recovery (terminal %s)", async (terminal) => {
+// A stopped Agent that can be resumed keeps the composer, and its next message resumes it (#40706); one that cannot gets
+// the read-only footer. The draft survives both.
+it.each([false, true])("keeps the saved draft while the Agent is stopped and on recovery (resumable %s)", async (terminal) => {
   answering();
   const writable = captured.session;
   const render = async () => {
@@ -175,7 +177,10 @@ it.each([false, true])("keeps the read-only or stopped footer and restores the s
   captured.session = { ...writable, status: "offline", state: "offline", capabilities: { read: true, send: false, terminal } };
   await render();
   await flush();
-  expect(box()).toBeNull();
+  if (terminal) {
+    expect(box().value).toBe("keep this draft");
+    await saved(); // the composer is still open, so the draft is stored by its own timer, not by closing
+  } else expect(box()).toBeNull();
   expect(storedValue(DRAFT_KEY)).toBe("keep this draft");
   captured.session = writable;
   await render();

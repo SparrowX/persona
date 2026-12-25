@@ -349,7 +349,7 @@
     <string name="agents_new_recent_remove">最近から削除</string>
     <string name="agents_new_recent_clear">最近の設定をすべて消去</string>
     <string name="agents_mode_follow">ランチャーに従う</string>
-    <string name="agents_mode_default">デフォルト権限</string>
+    <string name="agents_mode_default">リクエストごとに確認</string>
     <string name="agents_mode_accept_edits">編集を自動承認</string>
     <string name="agents_mode_plan">計画モード</string>
     <string name="agents_mode_auto">自動レビュー</string>

@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/traex"
 )
 
 // refreshCodexAppHistoryCtx is refreshCodexAppHistory (codex_apphistory.go) with the history database read
@@ -33,16 +36,16 @@ func (n *Node) refreshCodexAppHistoryCtx(ctx context.Context, id string) error {
 		return err
 	}
 	defer release()
-	mark, size := readCodexHistoryMark(p)
+	mark, size := codexhistory.ReadMark(p)
 	db := codexHistoryDBPath(src.home)
 	history := ""
 	if db != "" {
 		history = fileStamp(db) + fileStamp(db+"-wal")
 		if t.includeRunning {
-			history = traexHistoryStamp(db, t.ID, history)
+			history = traex.HistoryStamp(db, t.ID, history, querySQLite)
 		}
 	}
-	if mark.Version == codexAppHistoryVersion && mark.Updated == t.UpdatedAtMs && mark.History == history && mark.Size == size && (!t.Paginated || mark.Lineage == t.RolloutPath) {
+	if mark.Version == codexhistory.Version && mark.Updated == t.UpdatedAtMs && mark.History == history && mark.Size == size && (!t.Paginated || mark.Lineage == t.RolloutPath) {
 		return nil // up to date
 	}
 	if db == "" {
@@ -60,14 +63,14 @@ func (n *Node) refreshCodexAppHistoryCtx(ctx context.Context, id string) error {
 	if t.Paginated {
 		lineage = t.RolloutPath
 	}
-	grow := !t.includeRunning && mark.Version == codexAppHistoryVersion && mark.Size >= 0 && mark.Size == size && mark.TurnID != "" && mark.Lineage == lineage
+	grow := !t.includeRunning && mark.Version == codexhistory.Version && mark.Size >= 0 && mark.Size == size && mark.TurnID != "" && mark.Lineage == lineage
 	res, err := writeCodexAppHistory(ctx, db, t, p, mark, grow)
-	if errors.Is(err, errCodexHistoryChanged) { // a written turn is not what it was (the App rolled back): anew
-		res, err = writeCodexAppHistory(ctx, db, t, p, codexHistoryMark{Turn: -1}, false)
+	if errors.Is(err, codexhistory.ErrChanged) { // a written turn is not what it was (the App rolled back): anew
+		res, err = writeCodexAppHistory(ctx, db, t, p, codexhistory.Mark{Turn: -1}, false)
 	}
 	if err == nil {
-		_, size = readCodexHistoryMark(p)
-		err = writeCodexHistoryMark(p, codexHistoryMark{Version: codexAppHistoryVersion, Turn: res.turn, TurnID: res.turnID, Status: res.status,
+		_, size = codexhistory.ReadMark(p)
+		err = codexhistory.WriteMark(p, codexhistory.Mark{Version: codexhistory.Version, Turn: res.turn, TurnID: res.turnID, Status: res.status,
 			Updated: t.UpdatedAtMs, History: history, Size: size, Lineage: lineage})
 	}
 	codexAppHistoryFailed.Lock()

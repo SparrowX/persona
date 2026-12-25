@@ -106,6 +106,7 @@ func isLauncherFallbackTurnFailure(sess proto.Session, sessionCode, textCode, te
 			proto.TurnErrorMediaBudgetExceeded,
 			proto.TurnErrorContextTooLong,
 			proto.TurnErrorContextStalled,
+			proto.TurnErrorForegroundUnconfirmed,
 			proto.TurnErrorToolSearchUnsupported,
 			proto.TurnErrorCompactionSealed,
 			proto.TurnErrorRuntimeStepDesync,

@@ -83,6 +83,11 @@ func (c *Component) HandleDocBriefPrepare(w http.ResponseWriter, r *http.Request
 		writeDocBriefBadRequest(w)
 		return
 	}
+	if strings.TrimSpace(in.WrittenContent) != "" && strings.TrimSpace(in.RawBody) == "" &&
+		(c == nil || c.docBriefMode(r.Context()) != outboundcompose.ModeEnforce || req.privacyScope == visiblewrite.PrivacyOwnerPrivate) {
+		writeDocBriefBadRequest(w)
+		return
+	}
 	res := c.PrepareControlledDoc(r.Context(), req)
 	if res.InvalidActionID() {
 		writeDocBriefBadRequest(w)
@@ -114,6 +119,10 @@ func (c *Component) HandleDocBriefPrepare(w http.ResponseWriter, r *http.Request
 }
 
 func buildDocBriefRequestFromHTTP(in assistantwire.OutboundDocBriefRequest) (DocBriefRequest, bool) {
+	return buildDocBriefRequestFromWire(in)
+}
+
+func buildDocBriefRequestFromWire(in assistantwire.OutboundDocBriefRequest, extraOpts ...DocBriefRequestOption) (DocBriefRequest, bool) {
 	if !isSafeDocBodyText(in.RawBody) || utf8.RuneCountInString(in.RawBody) > docBriefHTTPMaxBodyRunes ||
 		!isSafeDocBodyText(in.Ask) || utf8.RuneCountInString(in.Ask) > docBriefHTTPMaxAskRunes ||
 		!isSafeDocBodyText(in.WrittenContent) || utf8.RuneCountInString(in.WrittenContent) > docBriefHTTPMaxBodyRunes ||
@@ -238,7 +247,16 @@ func buildDocBriefRequestFromHTTP(in assistantwire.OutboundDocBriefRequest) (Doc
 		}
 	}
 
-	if !hasExplicitIntentContent && strings.TrimSpace(in.RawBody) == "" {
+	hasWrittenContent := strings.TrimSpace(in.WrittenContent) != ""
+	hasRawBody := strings.TrimSpace(in.RawBody) != ""
+	hasActionID := strings.TrimSpace(string(in.ActionID)) != ""
+	if !hasExplicitIntentContent && !hasRawBody {
+		return DocBriefRequest{}, false
+	}
+	if hasWrittenContent && !hasRawBody && (in.Verbatim || in.UserEdited || hasActionID) {
+		return DocBriefRequest{}, false
+	}
+	if hasActionID && docIntent != nil {
 		return DocBriefRequest{}, false
 	}
 
@@ -279,6 +297,9 @@ func buildDocBriefRequestFromHTTP(in assistantwire.OutboundDocBriefRequest) (Doc
 			fmtName = string(assistantwire.DocReadbackFormatMarkdown)
 		}
 		opts = append(opts, WithDocBriefWrittenContent(in.WrittenContent, fmtName))
+	}
+	if len(extraOpts) > 0 {
+		opts = append(opts, extraOpts...)
 	}
 	return NewDocBriefRequest("", "", purpose, op, in.RawBody, opts...), true
 }

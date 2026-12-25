@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/claudeplugin"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -212,7 +213,7 @@ func TestTheDesktopLauncherIsOfferedWhereTheAppKeepsSessions(t *testing.T) {
 	if err != nil || models.Agent != "claude" || len(models.Models) != 0 || models.Locked != "" {
 		t.Fatalf("models %+v, %v", models, err)
 	}
-	if c := n.launcherCheck(context.Background(), "claude-desktop"); c.Error != desktopCheckMsg {
+	if c := n.launcherCheck(context.Background(), "claude-desktop"); c.Error != desktop.DesktopCheckMsg {
 		t.Fatalf("check: %+v", c)
 	}
 
@@ -242,18 +243,18 @@ func TestADesktopStartWithNoFolderRunsInTheScratchFolder(t *testing.T) {
 	shellLaunchers(t)
 	projects, other := filepath.Join(home, "Code"), filepath.Join(home, "Elsewhere")
 	// Code holds a project and the scratch folder, Elsewhere one project: Code is where the projects are.
-	for i, cwd := range []string{filepath.Join(projects, "a"), filepath.Join(other, "c"), filepath.Join(projects, desktopScratchName)} {
+	for i, cwd := range []string{filepath.Join(projects, "a"), filepath.Join(other, "c"), filepath.Join(projects, desktop.DesktopScratchName)} {
 		id := strings.Replace("ffffffff-0000-4000-8000-00000000000x", "x", string(rune('1'+i)), 1)
 		writeDesktopEntry(t, app.index, id, id, false, nil, fmt.Sprintf(`,"cwd":%q`, cwd))
 	}
-	if got, want := n.desktopScratchDir(), filepath.Join(projects, desktopScratchName); got != want {
+	if got, want := n.desktopScratchDir(), filepath.Join(projects, desktop.DesktopScratchName); got != want {
 		t.Fatalf("scratch %s, want %s", got, want)
 	}
 	s, err := startDesktop(t, n, map[string]any{"cwd": "", "launcher": "claude-desktop"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(projects, desktopScratchName); s.Cwd != want {
+	if want := filepath.Join(projects, desktop.DesktopScratchName); s.Cwd != want {
 		t.Fatalf("cwd %s, want %s", s.Cwd, want)
 	}
 	if st, err := os.Stat(s.Cwd); err != nil || !st.IsDir() {
@@ -263,13 +264,13 @@ func TestADesktopStartWithNoFolderRunsInTheScratchFolder(t *testing.T) {
 	// No session in the app yet: in Documents, or the home folder without one.
 	n2, home2 := testNode(t)
 	useDesktopDirs(t)
-	if got := n2.desktopScratchDir(); got != filepath.Join(home2, desktopScratchName) {
+	if got := n2.desktopScratchDir(); got != filepath.Join(home2, desktop.DesktopScratchName) {
 		t.Fatalf("scratch with no Documents: %s", got)
 	}
 	if err := os.MkdirAll(filepath.Join(home2, "Documents"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := n2.desktopScratchDir(); got != filepath.Join(home2, "Documents", desktopScratchName) {
+	if got := n2.desktopScratchDir(); got != filepath.Join(home2, "Documents", desktop.DesktopScratchName) {
 		t.Fatalf("scratch: %s", got)
 	}
 }
@@ -319,7 +320,7 @@ func TestADesktopStartRefusesWhatTheAppCannotRun(t *testing.T) {
 	t.Cleanup(func() { desktopImportWait = old })
 	_, err := startDesktop(t, n, map[string]any{"cwd": dir, "launcher": "claude-desktop", "prompt": "hi"})
 	var re *rpc.Error
-	if !errors.As(err, &re) || re.Code != "desktop_start_incomplete" || !strings.Contains(string(re.Data), `"cause_code":"`+desktopOpenFailed+`"`) {
+	if !errors.As(err, &re) || re.Code != "desktop_start_incomplete" || !strings.Contains(string(re.Data), `"cause_code":"`+desktop.DesktopOpenFailedCode+`"`) {
 		t.Fatalf("not imported: %v", err)
 	}
 	if links := app.opened(); len(links) != 1 { // nothing sent to a session the app does not have
@@ -594,11 +595,11 @@ func TestADesktopStartIsSeededUnderItsFolderNotItsFirstMessage(t *testing.T) {
 }
 
 func TestDesktopTitleIsTheFirstLineOfTheFirstMessage(t *testing.T) {
-	long := strings.Repeat("长", desktopTitleMax+5)
+	long := strings.Repeat("长", desktop.TitleMax+5)
 	for _, c := range []struct{ prompt, want string }{
 		{"  fix   the\tlogin page \nand more", "fix the login page"},
 		{"\n\n  第二行开始\n", "第二行开始"},
-		{long, strings.Repeat("长", desktopTitleMax) + "…"},
+		{long, strings.Repeat("长", desktop.TitleMax) + "…"},
 		{"   \n ", "report"},
 	} {
 		if got := desktopTitle(c.prompt, "/src/report"); got != c.want {

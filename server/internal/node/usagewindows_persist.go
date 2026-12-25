@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -15,7 +16,7 @@ import (
 // and the restore-once/persist sequencing; these wrappers preserve the
 // historical method names and white-box call sites.
 
-var usageWindowsMaxAge = orchestrator.MaxAge
+const usageWindowsMaxAge = orchestrator.MaxAge
 
 func (n *Node) usageWindowsStore() *orchestrator.Store {
 	st := orchestrator.NewStore(n.dir)
@@ -27,10 +28,6 @@ func (n *Node) usageWindowsStore() *orchestrator.Store {
 		return writeFileAtomic(path, data)
 	}
 	return st
-}
-
-func (n *Node) usageWindowsPath() string {
-	return n.usageWindowsStore().Path
 }
 
 // Restore once before a poll, report or snapshot can use the accounts.
@@ -48,7 +45,7 @@ func (n *Node) restoreUsageWindows(now time.Time) {
 		st.dirty = len(res.Accounts) != res.Count || res.Sanitized
 		if len(res.Accounts) != 0 {
 			st.accounts, st.at, st.scanRestored = res.Accounts, res.At, true
-			st.builtinAgyInferred = res.BuiltinAgyInferred && hasBuiltinAgyNamedOrKeyedEntry(st.accounts)
+			st.builtinAgyInferred = res.BuiltinAgyInferred && usagequota.HasBuiltinAgyNamedOrKeyedEntry(st.accounts)
 		}
 		st.mu.Unlock()
 	})

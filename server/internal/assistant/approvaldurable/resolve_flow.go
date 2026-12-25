@@ -72,7 +72,10 @@ type ResolveFlow = resolveFlow
 // presence as plain values so the durable package never names root types.
 func (f ResolveFlow) ResolvePreparedAnswerAt(p ResolvePort, ctx context.Context, card ClarifyCard,
 	r proto.Resolution, remember, authorized bool, matches func(proto.Interaction) bool) error {
-	ix := *card.IxPtr()
+	var ix proto.Interaction
+	p.WithFleet(func(FleetTx) {
+		ix = *card.IxPtr()
+	})
 	// A dead non-resumable caller cannot execute this card. Retire it before
 	// validating fields so a delayed cleanup never turns its stale Allow into 502.
 	if f.EndPreparedIfBy(p, card, "cancelled", "caller_gone", "The caller stopped waiting; nothing was executed.", func(a *Prepared) bool {
@@ -81,7 +84,13 @@ func (f ResolveFlow) ResolvePreparedAnswerAt(p ResolvePort, ctx context.Context,
 	}, "") {
 		// EndPreparedIfBy recorded the structured caller_gone receipt; return the
 		// same typed terminal error a concurrent click would replay.
-		if notice := card.Prepared().TerminalErr; notice != nil {
+		var notice *TerminalNotice
+		p.WithFleet(func(FleetTx) {
+			if a := card.Prepared(); a != nil {
+				notice = a.TerminalErr
+			}
+		})
+		if notice != nil {
 			return p.TerminalError(*notice)
 		}
 		return fmt.Errorf("interaction %s is %w", ix.ID, ErrNotPending)
@@ -101,9 +110,10 @@ func (f ResolveFlow) ResolvePreparedAnswerAt(p ResolvePort, ctx context.Context,
 	if err := ValidateSenderSelection(ix, r); err != nil {
 		return err
 	}
-	p.FleetLock()
-	sourceFacts := SourceFacts(card.Prepared())
-	p.FleetUnlock()
+	var sourceFacts string
+	p.WithFleet(func(FleetTx) {
+		sourceFacts = SourceFacts(card.Prepared())
+	})
 	if err := outboundvoice.ValidateVoiceGateResolution(ix, r, sourceFacts); err != nil {
 		return err
 	}
@@ -116,74 +126,121 @@ func (f ResolveFlow) ResolvePreparedAnswerAt(p ResolvePort, ctx context.Context,
 	r = cardanswer.Honest(ix, r)
 	drQuarantined := r.UserAllowed() && p.Hello(ctx).Assistant.DRQuarantine
 
-	p.FleetLock()
-	ix = *card.IxPtr()
-	if card.HandedToOwner() && r.AnsweredBy == proto.AnsweredByAssistant {
-		p.FleetUnlock()
-		return ErrCardHandedToOwner
-	}
-	if !matches(ix) {
-		p.FleetUnlock()
-		return fmt.Errorf("interaction %s is %w", ix.ID, ErrNotPending)
-	}
-	a := card.Prepared()
-	if !p.CardCurrent(card) || a.Terminal || card.Claimed() {
-		// A concurrent terminal claim may still be publishing. Wait for its
-		// broadcast before replaying so the second click returns the truthful
-		// terminal receipt rather than a typed-nil or a half-written outcome.
-		if a.Terminal && card.Resolved() != nil {
-			done := card.Resolved()
-			p.FleetUnlock()
-			select {
-			case <-done:
-			case <-ctx.Done():
-				return ctx.Err()
+	var (
+		a               *Prepared
+		earlyErr        error
+		waitResolved    <-chan struct{}
+		alreadyAnswered bool
+		replayNotice    *TerminalNotice
+		replayStatus    string
+		replayTold      proto.Resolution
+		waitAttempt     <-chan struct{}
+		expired         bool
+		expiredGen      uint64
+		clarified       bool
+		caller          context.Context
+	)
+	p.WithFleet(func(tx FleetTx) {
+		ix = *card.IxPtr()
+		if card.HandedToOwner() && r.AnsweredBy == proto.AnsweredByAssistant {
+			earlyErr = ErrCardHandedToOwner
+			return
+		}
+		if !matches(ix) {
+			earlyErr = fmt.Errorf("interaction %s is %w", ix.ID, ErrNotPending)
+			return
+		}
+		a = card.Prepared()
+		if !tx.CardCurrent(card) || a.Terminal || card.Claimed() {
+			// A concurrent terminal claim may still be publishing. Wait for its
+			// broadcast before replaying so the second click returns the truthful
+			// terminal receipt rather than a typed-nil or a half-written outcome.
+			if a.Terminal && card.Resolved() != nil {
+				waitResolved = card.Resolved()
+				return
 			}
-			p.FleetLock()
-			a = card.Prepared()
+			if notice := a.TerminalErr; notice != nil {
+				replayNotice = notice
+				alreadyAnswered = true
+				return
+			}
+			kept := r
+			if res := card.Resolution(); res != nil {
+				kept = *res
+			}
+			replayStatus = textfmt.CmpOr(a.FinalStatus, cardanswer.EndStatus(kept))
+			replayTold = cardanswer.Redacted(ix, kept)
+			alreadyAnswered = true
+			return
 		}
-		if notice := a.TerminalErr; notice != nil {
-			p.FleetUnlock()
-			return p.TerminalError(*notice)
+		if attempt := a.Attempt; attempt != nil {
+			waitAttempt = attempt.Done
+			return
 		}
-		kept := r
-		if res := card.Resolution(); res != nil {
-			kept = *res
+		if now, persistent := time.Now(), p.PersistentOwnerProposal(ix); a.DetachedWaitElapsedLocked(persistent, now) || a.OneShotElapsedLocked(ix.ExpiresAt, persistent, now) {
+			// The original deadline can elapse while a stored row is being read.
+			// A delayed timer must not extend the owner's execution authority.
+			expiredGen = a.DecisionGen
+			expired = true
+			return
 		}
-		status := textfmt.CmpOr(a.FinalStatus, cardanswer.EndStatus(kept))
-		told := cardanswer.Redacted(ix, kept)
-		p.FleetUnlock()
-		return p.AlreadyAnswered(ix.ID, status, told)
+		if drQuarantined {
+			earlyErr = ErrDRQuarantined
+			return
+		}
+		card.SetClaimed(true)
+		rCopy := r
+		card.SetResolution(&rCopy)
+		card.SetEndedBy(textfmt.CmpOr(cardanswer.EndedBy("", &r), db.EndedBy(ctx))) // for the history: who answered (recordEndBy)
+		if card.Resolved() == nil {
+			card.SetResolved(make(chan struct{}))
+		}
+		a.Terminal = true
+		clarified = a.Clarified
+		caller = a.Caller
+		a.StopTimersLocked()
+	})
+	if earlyErr != nil {
+		return earlyErr
 	}
-	if attempt := a.Attempt; attempt != nil {
-		p.FleetUnlock()
-		<-attempt.Done
+	if waitResolved != nil {
+		select {
+		case <-waitResolved:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		p.WithFleet(func(FleetTx) {
+			cur := card.Prepared()
+			if notice := cur.TerminalErr; notice != nil {
+				replayNotice = notice
+				return
+			}
+			kept := r
+			if res := card.Resolution(); res != nil {
+				kept = *res
+			}
+			replayStatus = textfmt.CmpOr(cur.FinalStatus, cardanswer.EndStatus(kept))
+			replayTold = cardanswer.Redacted(ix, kept)
+		})
+		if replayNotice != nil {
+			return p.TerminalError(*replayNotice)
+		}
+		return p.AlreadyAnswered(ix.ID, replayStatus, replayTold)
+	}
+	if alreadyAnswered {
+		if replayNotice != nil {
+			return p.TerminalError(*replayNotice)
+		}
+		return p.AlreadyAnswered(ix.ID, replayStatus, replayTold)
+	}
+	if waitAttempt != nil {
+		<-waitAttempt
 		return f.ResolvePreparedAnswerAt(p, ctx, card, r, remember, authorized, matches)
 	}
-	if now, persistent := time.Now(), p.PersistentOwnerProposal(ix); a.DetachedWaitElapsedLocked(persistent, now) || a.OneShotElapsedLocked(ix.ExpiresAt, persistent, now) {
-		// The original deadline can elapse while a stored row is being read.
-		// A delayed timer must not extend the owner's execution authority.
-		gen := a.DecisionGen
-		p.FleetUnlock()
-		ClarifyFlow{}.ExpirePreparedGen(p, card, gen)
+	if expired {
+		ClarifyFlow{}.ExpirePreparedGen(p, card, expiredGen)
 		return fmt.Errorf("interaction %s is %w", ix.ID, ErrNotPending)
 	}
-	if drQuarantined {
-		p.FleetUnlock()
-		return ErrDRQuarantined
-	}
-	card.SetClaimed(true)
-	rCopy := r
-	card.SetResolution(&rCopy)
-	card.SetEndedBy(textfmt.CmpOr(cardanswer.EndedBy("", &r), db.EndedBy(ctx))) // for the history: who answered (recordEndBy)
-	if card.Resolved() == nil {
-		card.SetResolved(make(chan struct{}))
-	}
-	a.Terminal = true
-	clarified := a.Clarified
-	caller := a.Caller
-	a.StopTimersLocked()
-	p.FleetUnlock()
 
 	status := cardanswer.EndStatus(r)
 	a.ReportStatus = status
@@ -270,23 +327,23 @@ func (f ResolveFlow) ResolvePreparedAnswerAt(p ResolvePort, ctx context.Context,
 		p.Durable().Finish(ctx, ix, a.Durable, db.PreparedApprovalCancelled)
 	}
 
-	p.FleetLock()
-	ix = *card.IxPtr()
-	if ix.Detachable && clarified && r.UserAllowed() && applyErr == nil {
-		// A late detached Allow records a continuation grant, not permission to
-		// replay the original hook. Only grant consumption may return this call's
-		// execution Allow (approval_detached.go enforces that distinction).
-		r.ApprovalID = ix.ID
-	}
-	a.Outcome = approvalops.Outcome{Text: text}
-	a.Err = applyErr
-	a.Result = r
-	a.FinalStatus = status
-	a.TerminalErr = endedNotice
-	card.SetResolution(&r)
-	card.SetAnswered(r.AnsweredBy, r.Reason)
-	card.SetExpired(false)
-	p.FleetUnlock()
+	p.WithFleet(func(FleetTx) {
+		ix = *card.IxPtr()
+		if ix.Detachable && clarified && r.UserAllowed() && applyErr == nil {
+			// A late detached Allow records a continuation grant, not permission to
+			// replay the original hook. Only grant consumption may return this call's
+			// execution Allow (approval_detached.go enforces that distinction).
+			r.ApprovalID = ix.ID
+		}
+		a.Outcome = approvalops.Outcome{Text: text}
+		a.Err = applyErr
+		a.Result = r
+		a.FinalStatus = status
+		a.TerminalErr = endedNotice
+		card.SetResolution(&r)
+		card.SetAnswered(r.AnsweredBy, r.Reason)
+		card.SetExpired(false)
+	})
 	f.FinishPrepared(p, card, status)
 	if remember && applyErr == nil && r.UserAllowed() {
 		p.KeepAlways(ix, r)
@@ -304,47 +361,56 @@ func (f ResolveFlow) ResolvePreparedAnswerAt(p ResolvePort, ctx context.Context,
 func (f ResolveFlow) EndPreparedIfBy(p ResolvePort, card ClarifyCard, status, reason, text string,
 	guard func(*Prepared) bool, by string) bool {
 	for {
-		p.FleetLock()
-		a := card.Prepared()
-		if a == nil || a.Terminal || card.Claimed() || !p.CardCurrent(card) {
-			p.FleetUnlock()
-			return false
-		}
-		if attempt := a.Attempt; attempt != nil {
-			p.FleetUnlock()
-			<-attempt.Done
+		var (
+			waitDone <-chan struct{}
+			won      bool
+		)
+		p.WithFleet(func(tx FleetTx) {
+			a := card.Prepared()
+			if a == nil || a.Terminal || card.Claimed() || !tx.CardCurrent(card) {
+				return
+			}
+			if attempt := a.Attempt; attempt != nil {
+				waitDone = attempt.Done
+				return
+			}
+			if guard != nil && !guard(a) {
+				return
+			}
+			if text == "" {
+				if status == "expired" {
+					text = "The approval window ended before the owner answered; nothing was executed."
+				} else {
+					text = textfmt.CmpOr(a.Op.Unanswered, prompts.RenderSettingUnanswered())
+				}
+			}
+			if by != "" {
+				// Only the lifecycle call that wins the terminal claim may replace an
+				// already-claimed answer's attribution.
+				card.SetEndedBy(by)
+			}
+			a.Terminal = true
+			a.FinalStatus = status
+			card.SetClaimed(true)
+			card.SetExpired(status == "expired")
+			a.StopTimersLocked()
+			r := proto.Resolution{Dismiss: true, Reason: reason}
+			a.TerminalErr = TerminalNoticeFor(*card.IxPtr(), status, r, nil)
+			a.Result = r
+			card.SetResolution(&r)
+			a.Outcome = approvalops.Outcome{Text: text}
+			if card.Resolved() == nil {
+				card.SetResolved(make(chan struct{}))
+			}
+			won = true
+		})
+		if waitDone != nil {
+			<-waitDone
 			continue
 		}
-		if guard != nil && !guard(a) {
-			p.FleetUnlock()
+		if !won {
 			return false
 		}
-		if text == "" {
-			if status == "expired" {
-				text = "The approval window ended before the owner answered; nothing was executed."
-			} else {
-				text = textfmt.CmpOr(a.Op.Unanswered, prompts.RenderSettingUnanswered())
-			}
-		}
-		if by != "" {
-			// Only the lifecycle call that wins the terminal claim may replace an
-			// already-claimed answer's attribution.
-			card.SetEndedBy(by)
-		}
-		a.Terminal = true
-		a.FinalStatus = status
-		card.SetClaimed(true)
-		card.SetExpired(status == "expired")
-		a.StopTimersLocked()
-		r := proto.Resolution{Dismiss: true, Reason: reason}
-		a.TerminalErr = TerminalNoticeFor(*card.IxPtr(), status, r, nil)
-		a.Result = r
-		card.SetResolution(&r)
-		a.Outcome = approvalops.Outcome{Text: text}
-		if card.Resolved() == nil {
-			card.SetResolved(make(chan struct{}))
-		}
-		p.FleetUnlock()
 		f.FinishPrepared(p, card, status)
 		return true
 	}
@@ -355,10 +421,14 @@ func (f ResolveFlow) EndPreparedIfBy(p ResolvePort, card ClarifyCard, status, re
 // its non-prepared path. The existence read and the claim are separate: the
 // claim itself rechecks identity, terminal state and in-flight attempts.
 func (f ResolveFlow) EndPreparedByID(p ResolvePort, id, status, text, by string) bool {
-	p.FleetLock()
-	card := p.CardByID(id)
-	prepared := card != nil && card.Prepared() != nil
-	p.FleetUnlock()
+	var (
+		card     ClarifyCard
+		prepared bool
+	)
+	p.WithFleet(func(tx FleetTx) {
+		card = tx.CardByID(id)
+		prepared = card != nil && card.Prepared() != nil
+	})
 	if !prepared {
 		return false
 	}
@@ -376,34 +446,49 @@ func (f ResolveFlow) EndPreparedByID(p ResolvePort, id, status, text, by string)
 // result if it is still waiting. The durable result journal is updated before
 // the card disappears, so a restart cannot silently lose the outcome.
 func (f ResolveFlow) FinishPrepared(p ResolvePort, card ClarifyCard, status string) error {
-	p.FleetLock()
-	a := card.Prepared()
-	if a == nil || a.Finished {
-		p.FleetUnlock()
+	var (
+		a             *Prepared
+		proceed       bool
+		r             proto.Resolution
+		clarified     bool
+		ix            proto.Interaction
+		text          string
+		journalStatus string
+		by            string
+		resolved      chan struct{}
+		done          chan proto.Resolution
+	)
+	p.WithFleet(func(FleetTx) {
+		a = card.Prepared()
+		if a == nil || a.Finished {
+			return
+		}
+		a.Finished = true
+		if a.FinalStatus == "" {
+			a.FinalStatus = status
+		}
+		r = a.Result
+		clarified = a.Clarified
+		ix = *card.IxPtr()
+		if status == "expired" && !clarified {
+			// The original tool call is still waiting, so its result is the one place
+			// to identify the expired interaction. A clarified card instead uses its
+			// existing durable journal below; starting another delivery would duplicate it.
+			a.Outcome.Text = cardpolicy.ApprovalResultTextWithSummary(ix.ID, status, cardpolicy.SafeInteractionSummary(ix), a.Outcome.Text)
+		}
+		text = a.Outcome.Text
+		journalStatus = a.ReportStatus
+		if journalStatus == "" {
+			journalStatus = status
+		}
+		by = card.EndedBy()
+		resolved = card.Resolved()
+		done = card.Done()
+		proceed = true
+	})
+	if !proceed {
 		return nil
 	}
-	a.Finished = true
-	if a.FinalStatus == "" {
-		a.FinalStatus = status
-	}
-	r := a.Result
-	clarified := a.Clarified
-	ix := *card.IxPtr()
-	if status == "expired" && !clarified {
-		// The original tool call is still waiting, so its result is the one place
-		// to identify the expired interaction. A clarified card instead uses its
-		// existing durable journal below; starting another delivery would duplicate it.
-		a.Outcome.Text = cardpolicy.ApprovalResultTextWithSummary(ix.ID, status, cardpolicy.SafeInteractionSummary(ix), a.Outcome.Text)
-	}
-	text := a.Outcome.Text
-	journalStatus := a.ReportStatus
-	if journalStatus == "" {
-		journalStatus = status
-	}
-	by := card.EndedBy()
-	resolved := card.Resolved()
-	done := card.Done()
-	p.FleetUnlock()
 
 	if a.Op.Discard != nil {
 		go a.Op.Discard(context.Background(), journalStatus)

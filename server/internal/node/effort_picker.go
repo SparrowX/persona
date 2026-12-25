@@ -3,10 +3,10 @@ package node
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
@@ -25,35 +25,10 @@ var (
 	effortPickerPoll   = 200 * time.Millisecond
 )
 
-// errEffortPickerStuck: the picker did not close.
-var errEffortPickerStuck = errors.New("思考强度的选择器没有关闭，已取消")
-
-// effortPickerShown reports whether the bottom of a plain screen is Claude Code's /effort picker: its "Effort" heading
-// above the "←/→ to adjust … Esc to cancel" footer (whatever the confirm keys between, which change with the version and
-// the level), with only blank lines or rules under that footer. A footer in the scrollback
-// with the input box under it does not count, so a picker that already closed is never closed again.
-func effortPickerShown(s string) bool {
-	i := strings.LastIndex(s, "←/→")
-	if i < 0 || !effortSliderTitle.MatchString(s[:i]) {
-		return false
-	}
-	tail := strings.ToLower(s[i:])
-	j := strings.LastIndex(tail, "cancel")
-	if j < 0 || !strings.Contains(tail[:j], "adjust") || !strings.Contains(tail[:j], "esc") {
-		return false
-	}
-	for _, l := range strings.Split(tail[j+len("cancel"):], "\n") {
-		if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "─") {
-			return false
-		}
-	}
-	return true
-}
-
 // closeEffortPicker presses Esc on the /effort picker in pane until it stays off the screen for effortPickerSettle,
 // within a few seconds of its own: the caller's context may be the one that ran out mid-change. Only a picker at the bottom of
-// the screen (effortPickerShown) gets Esc: a second Esc on Claude's empty box would open its rewind. A screen that cannot be read is an error; a picker still there after that is
-// errEffortPickerStuck. Nothing but Esc is pressed, and only while a picker is on the screen.
+// the screen (modelpool.EffortPickerShown) gets Esc: a second Esc on Claude's empty box would open its rewind. A screen that cannot be read is an error; a picker still there after that is
+// modelpool.ErrEffortPickerStuck. Nothing but Esc is pressed, and only while a picker is on the screen.
 func (n *Node) closeEffortPicker(ctx context.Context, pane string) error {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -63,7 +38,7 @@ func (n *Node) closeEffortPicker(ctx context.Context, pane string) error {
 		if err != nil {
 			return err
 		}
-		if effortPickerShown(screen.Plain(s)) {
+		if modelpool.EffortPickerShown(screen.Plain(s)) {
 			if (modesPaneDriver{n: n}).AwaitingInput(pane) {
 				return dialogRefusal(screen.Plain(s))
 			}
@@ -79,7 +54,7 @@ func (n *Node) closeEffortPicker(ctx context.Context, pane string) error {
 		}
 		select {
 		case <-cctx.Done():
-			return errEffortPickerStuck
+			return modelpool.ErrEffortPickerStuck
 		case <-time.After(effortPickerPoll):
 		}
 	}
@@ -89,7 +64,7 @@ func (n *Node) closeEffortPicker(ctx context.Context, pane string) error {
 // closed true once it is gone (err nil). A screen with no picker leaves closed false and presses nothing.
 func (n *Node) strayEffortPicker(ctx context.Context, pane string) (closed bool, err error) {
 	s, err := n.readPane(ctx, pane, "visible", 60)
-	if err != nil || !effortPickerShown(screen.Plain(s)) {
+	if err != nil || !modelpool.EffortPickerShown(screen.Plain(s)) {
 		return false, err
 	}
 	n.logf("pane %s: closing a /effort picker left open", pane)
@@ -109,7 +84,7 @@ const effortPickerNotice = "它是 Claude Code 的思考强度选择框，按 Es
 func (n *Node) closeStrayEffortPicker(ctx context.Context, pane string, ansi bool) (string, error) {
 	n.logf("closing a /effort picker in %s before sending (dismiss_notice)", pane)
 	if err := n.closeEffortPicker(ctx, pane); err != nil {
-		if s, rerr := n.readPane(ctx, pane, "visible", 60); rerr == nil && effortPickerShown(screen.Plain(s)) {
+		if s, rerr := n.readPane(ctx, pane, "visible", 60); rerr == nil && modelpool.EffortPickerShown(screen.Plain(s)) {
 			return "", dialogRefusal(screen.Plain(s))
 		}
 		return "", err

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -158,7 +159,7 @@ func (n *Node) restoreModel(ctx context.Context, id string) (map[string]any, err
 	// The runtime's own fallback, or the node's bounded-recovery marker projected onto the same shape (#7824). Either
 	// one means the conversation answers on a model that is not its configured one and a "back to configured" is valid.
 	if err := fallbackToRestore(m); err != nil {
-		if r := n.modelRecovery(id); modelRecoverySwitched(r) {
+		if r := n.modelRecovery(id); assistantrecovery.Switched(r) {
 			// A node-driven switch has no transcript fallback: synthesize what restore needs from the marker.
 			m.modelFallback = &proto.ModelRefusal{Subtype: "model_refusal_fallback", OriginalModel: r.From, FallbackModel: r.To, Raw: ""}
 		} else {
@@ -191,7 +192,7 @@ func (n *Node) restoreModel(ctx context.Context, id string) (map[string]any, err
 	n.forgetMeta(path) // past metaMinInterval: read what was written since
 	m = n.meta(path, st)
 	if err := fallbackToRestore(m); err != nil {
-		if r := n.modelRecovery(id); modelRecoverySwitched(r) {
+		if r := n.modelRecovery(id); assistantrecovery.Switched(r) {
 			m.modelFallback = &proto.ModelRefusal{Subtype: "model_refusal_fallback", OriginalModel: r.From, FallbackModel: r.To, Raw: ""}
 		} else {
 			return nil, err
@@ -219,7 +220,7 @@ func (n *Node) restoreModel(ctx context.Context, id string) (map[string]any, err
 	n.restores.set(id, restoreMark{to: exec.Model, at: time.Now(), raw: m.modelFallback.Raw, size: st.Size()})
 	// A node-driven switch is released here too, so the conversation actually leaves its fallback and the marker and
 	// 30-minute hold do not pin it to the cheaper model (#7824).
-	if r := n.modelRecovery(id); modelRecoverySwitched(r) {
+	if r := n.modelRecovery(id); assistantrecovery.Switched(r) {
 		n.releaseModelRecovery(id, r.From)
 	}
 	n.logger.Printf("assistant %s: back to the configured model asked: closed %v, next start uses %s", short(id), p != nil, exec.Model)

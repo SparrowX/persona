@@ -313,8 +313,10 @@ final class ExtensionWireStackTests: XCTestCase {
         var tid = pthread_t()
         #endif
         let rc = pthread_create(&tid, &attr, { raw in
-            guard let raw else { return nil }
-            let workBox = Unmanaged<PthreadWork>.fromOpaque(raw).takeRetainedValue()
+            // Darwin's newer SDK imports the argument as non-optional and Glibc's as optional: widen it, then unwrap.
+            let argument: UnsafeMutableRawPointer? = raw
+            guard let argument else { return nil }
+            let workBox = Unmanaged<PthreadWork>.fromOpaque(argument).takeRetainedValue()
             do { try workBox.fn() } catch { workBox.error = error }
             return nil
         }, rawBox)

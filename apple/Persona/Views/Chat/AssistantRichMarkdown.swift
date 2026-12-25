@@ -37,12 +37,13 @@ struct AssistantRichMarkdown: View {
                         card(block, conversation: conversation)
                     } else if let markdown = part.markdown?.trimmingCharacters(in: .whitespacesAndNewlines), !markdown.isEmpty {
                         let source = Links.markdown(MathMarkdown.rewrite(CJKEmphasis.apply(InlineCodeGap.apply(ReplyBreaks.apply(markdown)))))
-                        LinkedMarkdown(plain: MarkdownContent(SingleTildeEscape.apply(source)), paths: PathMarkdown(source), key: memoKey + "/" + part.id)
+                        LinkedMarkdown(plain: MarkdownContent(lines: source), paths: PathMarkdown(source), key: memoKey + "/" + part.id)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .chatBoxed(Theme.ChatBox.persona, on: boxed)
                     }
                 }
             }
+            .environment(\.answerFiles, memo.paths.nameable)
         }
     }
     private var pieces: [Part] {

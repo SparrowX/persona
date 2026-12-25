@@ -15,6 +15,13 @@
   "unavailable": "定期タスクを読み込めません（データベースが応答していません）。しばらくしてからもう一度お試しください。",
   "save_failed": "スケジュールされたタスクを保存できませんでした。変更は適用されていません。もう一度お試しください。",
   "task_state_changed": "タスクの状態メモが変更されました。編集画面を開き直して、もう一度お試しください。",
+  "unsupported_mode": "このスケジュールの実行モードは利用できません。",
+  "script_review_summary": "定期スクリプト「{title}」を {machine} の {directory} で実行することを承認しますか（出力形式：{output}）？",
+  "script_approval_required": "この定期スクリプトの現在の内容・引数・作業ディレクトリ・実行コンピューター・スケジュールには本人の直接承認が必要です。",
+  "script_manual_denied": "この定期スクリプトは手動実行が承認されていません。",
+  "script_node_unsupported": "選択したコンピューターは定期スクリプト実行に対応していません。ノードを更新してから再試行してください。",
+  "script_output_overflow": "定期スクリプトの出力がサイズ上限を超えたため、結果は破棄されました。",
+  "script_unknown_outcome": "定期スクリプトの実行結果を確認できなかったため、重複実行を避けて再送していません。",
   "prompt_empty": "プロンプトを入力してください",
   "time_format": "時刻{time}はHH:MMの形式で入力してください",
   "daily_title": "毎日実行するタスクにはタイトルが必要です",
@@ -125,12 +132,5 @@
   "bad_push": "「完了時の通知」の値 {push} が不明です（\"\" は毎回 / \"asked\" は知らせるときだけ）",
   "push_null": "「完了時の通知」に null は指定できません（\"\" は毎回 / \"asked\" は知らせるときだけ）",
   "push_not_string": "「完了時の通知」は文字列で指定してください：{error}",
-  "tier_with_model": "タスクは階層か独自のランチャー / モデル / 思考レベルのどちらかに従います。階層を指定する場合はこの3つを空にするか、階層を指定しないでください。",
-  "consent_create": "定期タスク「{title}」を作成（{schedule}・{push}）",
-  "consent_edit": "定期タスク「{title}」を変更（{schedule}・{push}）",
-  "consent_promote": "「{title}」を定期タスクに変更（{schedule}・{push}）",
-  "consent_push_every": "毎回通知",
-  "consent_push_asked": "必要なときだけ通知",
-  "consent_prompt": "実行内容：{prompt}",
-  "consent_run_if": "事前チェックコマンド：{command}"
+  "tier_with_model": "タスクは階層か独自のランチャー / モデル / 思考レベルのどちらかに従います。階層を指定する場合はこの3つを空にするか、階層を指定しないでください。"
 }

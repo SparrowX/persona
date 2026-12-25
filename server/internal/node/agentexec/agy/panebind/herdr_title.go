@@ -32,8 +32,8 @@ type AgyHerdrTitleTracker struct {
 	panes   map[string]*agyHerdrTitleEntry
 }
 
-// NormalizeAgyHerdrTitle collapses whitespace and clips a resolved Antigravity title for Herdr display.
-func NormalizeAgyHerdrTitle(title string) string {
+// normalizeAgyHerdrTitle collapses whitespace and clips a resolved Antigravity title for Herdr display.
+func normalizeAgyHerdrTitle(title string) string {
 	clean := strings.Join(strings.Fields(title), " ")
 	if clean == "" {
 		return ""
@@ -44,10 +44,10 @@ func NormalizeAgyHerdrTitle(title string) string {
 	return clean
 }
 
-// Claim reserves a sequential NameAgent sync for pane when (title, sessionID, conversation) differs from the last
+// claim reserves a sequential NameAgent sync for pane when (title, sessionID, conversation) differs from the last
 // synced or in-flight target. If another sync is already in flight for pane, the new target is queued as the replacement.
-func (t *AgyHerdrTitleTracker) Claim(pane, sessionID, conversation, title string) (normalized string, seq uint64, ok bool) {
-	normalized = NormalizeAgyHerdrTitle(title)
+func (t *AgyHerdrTitleTracker) claim(pane, sessionID, conversation, title string) (normalized string, seq uint64, ok bool) {
+	normalized = normalizeAgyHerdrTitle(title)
 	if t == nil || pane == "" || normalized == "" {
 		return "", 0, false
 	}
@@ -84,8 +84,8 @@ func (t *AgyHerdrTitleTracker) Claim(pane, sessionID, conversation, title string
 	return normalized, e.seq, true
 }
 
-// Finish completes an in-flight sync for pane and returns a coalesced follow-up if a newer target arrived while running.
-func (t *AgyHerdrTitleTracker) Finish(pane string, seq uint64, succeeded bool) (nextSession, nextConv, nextTitle string, nextSeq uint64, retry bool) {
+// finish completes an in-flight sync for pane and returns a coalesced follow-up if a newer target arrived while running.
+func (t *AgyHerdrTitleTracker) finish(pane string, seq uint64, succeeded bool) (nextSession, nextConv, nextTitle string, nextSeq uint64, retry bool) {
 	if t == nil || pane == "" {
 		return "", "", "", 0, false
 	}
@@ -153,7 +153,7 @@ func AgyHerdrSyncTitle(s proto.Session, standIn, agyAgent string, isStartScript 
 
 // SyncAsync claims and runs sequential Herdr agent.rename syncs for pane in a background goroutine.
 func (t *AgyHerdrTitleTracker) SyncAsync(pane, id, conversation, title string, stillLive func(id, conv string) bool, rename func(context.Context, string) error) {
-	norm, seq, claimed := t.Claim(pane, id, conversation, title)
+	norm, seq, claimed := t.claim(pane, id, conversation, title)
 	if !claimed {
 		return
 	}
@@ -165,7 +165,7 @@ func (t *AgyHerdrTitleTracker) SyncAsync(pane, id, conversation, title string, s
 				succeeded = rename(ctx, curTitle) == nil
 				cancel()
 			}
-			nextID, nextConv, nextTitle, nextSeq, more := t.Finish(pane, curSeq, succeeded)
+			nextID, nextConv, nextTitle, nextSeq, more := t.finish(pane, curSeq, succeeded)
 			if !more {
 				return
 			}

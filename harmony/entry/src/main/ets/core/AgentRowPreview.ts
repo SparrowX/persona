@@ -1,7 +1,7 @@
 // The Agents list row's second line, state mark and subagent count, in the iOS order
 // (apple/Shared/Models.swift `listPreview`, `workLine`, `closeoutPreview`; apple/Shared/ChildSessions.swift `shownRunning`).
 
-import { isCodexWaitingSession } from './CodexWaiting';
+import { isCodexWaitingSession } from './CodexWaiting.ts';
 
 type Payload = Record<string, Object>;
 export type PreviewWords = (key: string) => string;
@@ -20,10 +20,12 @@ function count(source: Payload | undefined, key: string): number {
   return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
 }
 
-/** One line of plain words from Markdown: no emphasis marks, link targets, heading or list markers. */
+/** One line of plain words from Markdown: no emphasis marks, link targets, heading, list, or table pipe markers. */
 export function plainPreview(value: string): string {
   return value.split('\n').map((line: string) => line.trim().replace(/^(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?)/, ''))
-    .filter((line: string) => !!line && !/^(```|~~~)/.test(line)).join(' ')
+    .filter((line: string) => !!line && !/^(```|~~~)/.test(line) && !/^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(line))
+    .map((line: string) => (/^\|.*\|$/.test(line) ? line.slice(1, -1).replace(/\s*\|\s*/g, ' · ').trim() : line))
+    .filter((line: string) => !!line).join(' ')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/(\*\*|__|`)/g, '').replace(/\s+/g, ' ').trim();
 }
 
@@ -49,7 +51,7 @@ function wakeTime(work: Payload): number {
 /** A stopped turn the hub triaged: "✓ conclusion" when done, else what it waits for and when the hub acts next. */
 export function workPreview(data: Payload, state: string, now: number, words: PreviewWords): string {
   const work = object(data, 'work');
-  const line = text(work, 'line');
+  const line = plainPreview(text(work, 'line'));
   if (!work || !line || text(work, 'phase') === 'working' || state === 'working') return '';
   if (text(work, 'phase') === 'done') return '✓ ' + line;
   const wake = wakeTime(work);
@@ -77,11 +79,11 @@ function claimWords(closeout: Payload, subject: string, words: PreviewWords): st
 function closeoutLine(closeout: Payload, words: PreviewWords): string {
   switch (text(closeout, 'status')) {
     case 'blocked': {
-      const waiting = text(closeout, 'waiting');
+      const waiting = plainPreview(text(closeout, 'waiting'));
       return waiting ? words('agent_preview_blocked_on').replace('{waiting}', () => waiting) : words('agent_preview_blocked');
     }
     case 'not_done': {
-      const missing = text(closeout, 'missing');
+      const missing = plainPreview(text(closeout, 'missing'));
       return missing ? words('agent_preview_not_done_missing').replace('{missing}', () => missing) : words('agent_preview_not_done');
     }
     case 'done': return words('agent_preview_reported_done');
@@ -102,13 +104,13 @@ export function closeoutPreview(data: Payload, state: string, now: number, words
 /** Why the row matters now, first match wins; the last words when nothing more specific is known. */
 export function agentRowPreview(data: Payload, state: string, muted: boolean, now: number, words: PreviewWords): string {
   if (isCodexWaitingSession(data, state)) return words('agent_preview_first_message');
-  const attention = text(data, 'attention_reason');
+  const attention = plainPreview(text(data, 'attention_reason'));
   if (state === 'needs_you' && attention) return attention;
-  const failure = state !== 'working' ? failurePreview(text(data, 'failure_reason')) : '';
+  const failure = state !== 'working' ? plainPreview(failurePreview(text(data, 'failure_reason'))) : '';
   if (failure) return failure;
   if (state === 'idle' && flag(data, 'awaits_reply') && !muted) {
     const work = object(data, 'work');
-    const line = text(work, 'line');
+    const line = plainPreview(text(work, 'line'));
     if (text(work, 'phase') === 'blocked' && text(work, 'on') === 'user' && line) return line;
     const asks = plainPreview(text(data, 'asks'));
     if (asks) return asks;

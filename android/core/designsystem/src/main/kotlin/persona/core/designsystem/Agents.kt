@@ -28,6 +28,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
@@ -114,7 +115,8 @@ private val Caret = 14.dp
 private val Hairline = 1.dp
 private val Action = 40.dp
 private val Dot = 7.dp
-private val Holder = 26.dp
+/** The column of a board strip's glyph. */
+internal val Holder = 26.dp
 private val None = 0.dp
 
 /** Bare coding Agent avatar slot on Glass rows (28.dp = iOS `Theme.Size.wellXS`), plus rim around its status corner. */
@@ -133,7 +135,7 @@ private const val CardWashAlpha = 0.1f
 private const val OutlineAlpha = 0.4f
 
 /** Width of [JStatusMark] in the active style, so a row's mark can sit centred under its space's caret. */
-private val markSize: Dp @Composable get() = when (PersonaTheme.style) { AppStyle.Glass -> 28.dp; AppStyle.Brief -> 36.dp; AppStyle.Board -> 22.dp }
+internal val markSize: Dp @Composable get() = when (PersonaTheme.style) { AppStyle.Glass -> 28.dp; AppStyle.Brief -> 36.dp; AppStyle.Board -> 22.dp }
 
 // ------------------------------------------------------------------ computer chips
 
@@ -275,6 +277,9 @@ fun AgentTreeHeader(
     actionIcon: PhIcon? = null,
     actionLabel: String? = null,
     actionText: String? = null,
+    /** How many rows the section has, quiet after its [title], for one whose rows have no states to count; [countLabel] is its spoken form. */
+    count: Int? = null,
+    countLabel: String? = null,
 ) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
@@ -293,6 +298,11 @@ fun AgentTreeHeader(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(title, style = type.title.copy(fontWeight = FontWeight.Bold), color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false))
+                    count?.let {
+                        Spacer(Modifier.width(Tokens.Space.s))
+                        Text("$it", Modifier.semantics { countLabel?.let { label -> contentDescription = label } }, style = type.caption.copy(fontWeight = FontWeight.Normal),
+                            color = palette.ink3, maxLines = 1)
+                    }
                     tag?.let { Spacer(Modifier.width(Tokens.Space.s)); JTag(it) }
                     online?.let {
                         Spacer(Modifier.width(Tokens.Space.s))
@@ -634,12 +644,7 @@ fun AgentRow(
         drawLine(palette.line, Offset(x, 0f), Offset(x, size.height), Hairline.toPx())
     }
     if (board) {
-        val shape = RoundedCornerShape(PersonaTheme.shapes.card)
-        Column(
-            modifier.fillMaxWidth().then(guide).padding(start = start, bottom = if (position.last) None else Tokens.Space.s - Tokens.Space.xxs).clip(shape)
-                .background(palette.surface).drawBehind { drawRect(tone.dot, size = size.copy(width = Tokens.Space.xxs.toPx())) }
-                .border(Hairline, palette.line, shape).then(click).stableAlpha(if (muted) 0.75f else 1f),
-        ) {
+        Column(modifier.fillMaxWidth().then(guide).padding(start = start).boardStrip(tone.dot, position.last).then(click).stableAlpha(if (muted) 0.75f else 1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // The agent's mark before its state (#6390): what runs there, then how it is doing.
                 agentMark?.let { Spacer(Modifier.width(Tokens.Space.s)); JAgentMark(it) }
@@ -688,6 +693,15 @@ fun AgentRow(
         }
         if (placeLine) PlaceLine(requireNotNull(place), source, Modifier.padding(start = start + mark + gap, top = Tokens.Space.xs, bottom = Tokens.Space.s))
     }
+}
+
+/** A row's strip on the board: a plate with its state's color down the leading [edge], a step above the next one unless it is the [last]. */
+@Composable
+internal fun Modifier.boardStrip(edge: Color, last: Boolean): Modifier {
+    val palette = PersonaTheme.palette
+    val shape = RoundedCornerShape(PersonaTheme.shapes.card)
+    return padding(bottom = if (last) None else Tokens.Space.s - Tokens.Space.xxs).clip(shape).background(palette.surface)
+        .drawBehind { drawRect(edge, size = size.copy(width = Tokens.Space.xxs.toPx())) }.border(Hairline, palette.line, shape)
 }
 
 /** A display's name in the Agents page's ⋯ › Display and in Settings (iOS `AgentListDisplay.title`). */

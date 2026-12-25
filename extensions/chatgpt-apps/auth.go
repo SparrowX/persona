@@ -151,7 +151,7 @@ func (a *App) postAuth(ctx context.Context, path, contentType string, body []byt
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", userAgent)
-	resp, err := a.http.Do(req)
+	resp, err := a.authHTTP().Do(req)
 	if err != nil {
 		return err
 	}

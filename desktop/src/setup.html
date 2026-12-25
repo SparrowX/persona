@@ -198,11 +198,24 @@
             </button>
           </div>
 
-          <div id="onboarding-help" class="help-card" hidden>
+          <div id="onboarding-help" class="help-card" role="region" aria-labelledby="toggle-help" hidden>
             <ol class="help-steps">
               <li data-i18n="help_step_1"></li>
               <li data-i18n="help_step_2"></li>
             </ol>
+            <details id="onboarding-no-hub" class="help-disclosure">
+              <summary class="help-disclosure-summary">
+                <svg class="ui-icon ui-icon--xs help-disclosure-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M9 6l6 6-6 6"/>
+                </svg>
+                <span data-i18n="help_no_hub_toggle"></span>
+              </summary>
+              <div class="help-disclosure-body">
+                <p data-i18n="help_no_hub_what"></p>
+                <p data-i18n="help_no_hub_others"></p>
+                <p data-i18n="help_no_hub_yours"></p>
+              </div>
+            </details>
           </div>
         </div>
 

@@ -156,7 +156,7 @@ struct CardReplyNote: View {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: Theme.Space.sm) {
             if !trimmedText.isEmpty {
-                PathText(text: text, refs: pathRefs, link: Theme.accent)
+                PathText(text: text, refs: pathRefs, link: Theme.accent, asWritten: true)
                     .font(Theme.Font.secondary)
                     .lineHeight(.secondary)
                     .foregroundStyle(.primary)

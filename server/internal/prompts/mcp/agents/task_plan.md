@@ -1,4 +1,4 @@
-Main/lead,readonly,user_requested,preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. persona-work task-plan.md.{{if .CollaborationRoles}} Use a worker role in `tier` or omit for default. Persona tries its ordered fallbacks on the chosen computer. Set `model`, `effort` or `speed` only on explicit request. For a review or verify stage that needs independent checks, set stages[].parallel_roles to 2-4 unique @roles; every seat checks the same commit read-only, and one merged rework returns to the writer.{{end}}
+Main/lead,readonly,user_requested,preapproved start now; others/owner_step need 开始. Queued≠started. Edits:readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. task-plan.md.{{if .CollaborationRoles}} Use a worker role in `tier` or omit for default. Persona tries its ordered fallbacks on the chosen computer. Set `model`, `effort` or `speed` only on explicit request. For a review or verify stage that needs independent checks, set stages[].parallel_roles to 2-4 unique @roles; every seat checks the same commit read-only, and one merged rework returns to the writer.{{end}}
 
 wait_seconds observes only one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit=usual receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply{{template "shared/mcp_language" .}}
 
@@ -108,7 +108,7 @@ wait_seconds observes only one immediate task dispatch inline ≤50s: completed(
           "model": {
             "type": "string"
           },
-          "model_aliases": {"type":"object","description":"Claude Code ids","additionalProperties":{"type":"string"}},
+          "model_aliases": {"type":"object","additionalProperties":{"type":"string"}},
           "permission": {
             "type": "string",
             "enum": [
@@ -137,14 +137,13 @@ wait_seconds observes only one immediate task dispatch inline ≤50s: completed(
           "readonly": {
             "type": "boolean"
           },
-          "work_mode": {"type": "string", "enum": ["execute", "research", "coordinate"], "description": "Research only"},
+          "work_mode": {"type": "string", "enum": ["execute", "research", "coordinate"]},
           "completion_mode": {
             "type": "string",
             "enum": ["inherit", "draft", "ready", "landed", "verified"]
           },
           "user_requested": {
-            "type": "boolean",
-            "description": "last user msg asked"
+            "type": "boolean"
           },
           "owner_step": {"type": "string", "enum": ["money", "outward", "irreversible"]},
           "why": {
@@ -157,7 +156,7 @@ wait_seconds observes only one immediate task dispatch inline ≤50s: completed(
             "items": {
               "type": "string"
             },
-            "description": "{{if eq .Lang "ja"}}検証可能な完了条件（日本語）。{{else}}Checkable {{if eq .Lang "en"}}English{{else}}Chinese{{end}}{{end}}; guided writes only"
+            "description": "{{if eq .Lang "ja"}}検証可能な完了条件（日本語）。{{else}}Checkable {{if eq .Lang "en"}}English{{else}}Chinese{{end}}{{end}}"
           },
           "goal": {
             "type": "string",
@@ -169,10 +168,22 @@ wait_seconds observes only one immediate task dispatch inline ≤50s: completed(
             "items": {
               "type": "string"
             },
-            "description": "{{if eq .Lang "en"}}Forbidden English{{else if eq .Lang "ja"}}禁止事項・対象外（日本語）。{{else}}Forbidden Chinese{{end}}"
+            "description": "{{if eq .Lang "en"}}Advisory prompt-only English; enforce via boundary_constraints{{else if eq .Lang "ja"}}プロンプト助言のみ（日本語・強制は boundary_constraints）。{{else}}Advisory prompt-only Chinese; enforce via boundary_constraints{{end}}"
           },
-          "due": {"type": "string", "description": "RFC3339/2h/3d"},
-          "continues": {"type": "string", "description": "Prior todo"},
+          "boundary_constraints": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Enforced runtime bounds",
+            "properties": {
+              "no_file_writes": {"type": "boolean"},
+              "no_git_push_merge": {"type": "boolean"},
+              "no_outward_send": {"type": "boolean"},
+              "writable_roots": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+              "denied_tools": {"type": "array", "maxItems": 32, "items": {"type": "string"}}
+            }
+          },
+          "due": {"type": "string"},
+          "continues": {"type": "string"},
           "scope_revision": {
             "type": "string"
           },
@@ -197,10 +208,9 @@ wait_seconds observes only one immediate task dispatch inline ≤50s: completed(
                   "minLength": 1
                 }
               }
-            },
-            "description": "per open todo: why"
+            }
           },
-          "started_why": {"type": "string", "description": "why unrequested"},
+          "started_why": {"type": "string"},
           "attachments": {
             "type": "array",
             "maxItems": 8,
@@ -213,31 +223,28 @@ wait_seconds observes only one immediate task dispatch inline ≤50s: completed(
             "minimum": 0
           },
           "project": {
-            "type": "string",
-            "description": "existing kb"
+            "type": "string"
           },
-          "audience": {"type": "string", "enum": ["human", "autonomous"], "description": "Caller/owner"},
+          "audience": {"type": "string", "enum": ["human", "autonomous"]},
           "direction_id": {
             "type": "string"
           },
-          "part_of": {"type": "string", "description": "Matter root"},
+          "part_of": {"type": "string"},
           "after": {
             "type": "array",
             "items": {
               "type": "string"
-            },
-            "description": "start prereqs only"
+            }
           },
-          "todo_id": {"type": "string", "description": "Own todo"},
+          "todo_id": {"type": "string"},
           "inbox_item": {
-            "type": "string",
-            "description": "id/none"
+            "type": "string"
           },
           "tier": {
             "type": "string",
-            "description": "{{if .CollaborationRoles}}Worker collaboration role handle. Omit to use the default role.{{else}}preset; launcher/model/effort/speed win{{end}}"
+            "description": "{{if .CollaborationRoles}}Worker collaboration role handle. Omit to use the default role.{{else}}preset{{end}}"
           },
-          "speed": {"type": "string", "enum": ["standard", "fast", "ultrafast"], "description": "standard/fast/ultrafast speed"},
+          "speed": {"type": "string", "enum": ["standard", "fast", "ultrafast"]},
           "effort": {
             "type": "string"
           }

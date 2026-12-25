@@ -88,6 +88,8 @@ type Fold struct {
 	BackgroundUnreadSet               bool
 	// ListedInAgents marks an eligible Lark-originated assistant conversation moved into the Agents sidebar list (#37843).
 	ListedInAgents bool
+	// HiddenInAgents marks a conversation-dispatched Agent hidden from the Agents list while staying under its owning conversation (#40686).
+	HiddenInAgents bool
 	// UnreadDisplay contains the list-only representations for older clients
 	// when the selected Unread group differs from actual origin.
 	UnreadDisplay *UnreadDisplay
@@ -170,6 +172,8 @@ func (v *Item) matchesUnder(machine, session string) bool {
 func (v *Item) backgroundUnread() bool { return v.Fold != nil && v.Fold.BackgroundUnread }
 
 func (v *Item) listedInAgents() bool { return v.Fold != nil && v.Fold.ListedInAgents }
+
+func (v *Item) hiddenInAgents() bool { return v.Fold != nil && v.Fold.HiddenInAgents }
 
 // todo is the open to-do v is on ("" for none).
 func (v *Item) todo() string {

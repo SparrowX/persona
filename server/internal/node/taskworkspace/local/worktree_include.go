@@ -58,12 +58,12 @@ func (n *Service) WorktreeLocalFiles(ctx context.Context, root, dest string) {
 	if root == "" || dest == "" {
 		return
 	}
-	n.CopyLocalFiles(ctx, worktreeIncludeSource(ctx, root), dest)
+	n.copyLocalFiles(ctx, worktreeIncludeSource(ctx, root), dest)
 }
 
-// CopyLocalFiles is WorktreeLocalFiles from the checkout src: first the copy-on-write clones .worktreeclone names
+// copyLocalFiles is WorktreeLocalFiles from the checkout src: first the copy-on-write clones .worktreeclone names
 // (worktree_clone.go), then the files .worktreeinclude names, which keep whatever a clone already brought.
-func (n *Service) CopyLocalFiles(ctx context.Context, src, dest string) {
+func (n *Service) copyLocalFiles(ctx context.Context, src, dest string) {
 	n.cloneLocalCaches(ctx, src, dest)
 	n.seedWorktreeTargetCache(ctx, src, dest)
 	rep, err := copyWorktreeIncludes(ctx, src, dest)
@@ -80,15 +80,15 @@ func (n *Service) CopyLocalFiles(ctx context.Context, src, dest string) {
 // the user keeps them; root itself when the repository has none (a bare one) or git cannot tell.
 func worktreeIncludeSource(ctx context.Context, root string) string {
 	if common, err := AbsGit(ctx, root, "--git-common-dir"); err == nil {
-		if main := WorktreeMainCheckout(ctx, common); main != "" {
+		if main := worktreeMainCheckout(ctx, common); main != "" {
 			return main
 		}
 	}
 	return root
 }
 
-// WorktreeMainCheckout is the main checkout of the repository whose Git directory is common; "" for a bare one.
-func WorktreeMainCheckout(ctx context.Context, common string) string {
+// worktreeMainCheckout is the main checkout of the repository whose Git directory is common; "" for a bare one.
+func worktreeMainCheckout(ctx context.Context, common string) string {
 	if filepath.Base(common) != ".git" {
 		return ""
 	}

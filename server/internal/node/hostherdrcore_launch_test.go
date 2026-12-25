@@ -462,8 +462,8 @@ func TestHerdrCorePlacementCleanupErrors(t *testing.T) {
 func TestHerdrCoreUnknownOpenedShellIsClosed(t *testing.T) {
 	for _, argv := range [][]string{nil, {"unknown"}} {
 		hc := newFakeHC(t)
-		hc.doc = appDoc("/work")
 		hc.handle("terminal.run", func(map[string]any) any { return map[string]any{"address": "t1", "argv": argv} })
+		hc.handle("terminal.kill", func(map[string]any) any { return hcFail{"not_found"} })
 		created, err := hcHost(hc).CreateSpace(context.Background(), "/work", "work")
 		if created != nil || !errors.Is(err, host.ErrNotDelivered) || len(hc.trace("terminal.kill")) != 1 || len(hc.trace("terminal.send", "doc.set")) != 0 {
 			t.Errorf("argv %v: created %+v, error %v, calls %v", argv, created, err, hc.trace())

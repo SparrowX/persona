@@ -92,6 +92,11 @@ they never set its height and the headings stand evenly apart, folded or not.
 **Pinned directions** in older versions are now **Directions** (`assistant.leaders`). The separate **Pinned**
 section holds ordinary chats in the manager's order (#31269). It appears only when there are pins to show;
 they take no slots in Waiting for You or Recent. Pin and Unpin change neither supervision nor filings.
+Pinned conversations and active direction leads are protected from accidental deletion across iOS and standalone macOS
+(`RemovalRules.conversation`, `AppModel.canDeleteAssistantConversation`, and
+`ConversationSidebar.AssistantRoster.canDeleteConversation`), matching the server's `conversation_protected` refusal;
+unpinning restores delete eligibility immediately. Every active non-main conversation supports standing notes and
+knowledge-base project binding without needing legacy direction promotion (#40579).
 
 A direction is usually its leader conversation; since #8236
 it can instead be an outside reporting direction with no Persona conversation. Both kinds stay in the hub's order under
@@ -112,12 +117,15 @@ before the tree is read) the rows are plain. No leaders means no Directions head
   `RowStateMark`'s spinner, while its own turn runs or anything under it does (the tree's `running`: an Agent of its
   to-dos, or one under it, at work, whatever the to-do's state; #6230, #6626). Its own Needs You / Unread dot wins over
   what runs under it, and VoiceOver says Working for the spinner either way. No "N working" beside the spinner: one
-  meaning, one expression (#6626). A chevron button sits at its end
-  (`safeAreaInset`). The button folds the row; its label is the direction's name with its "N need you", its value Expanded /
-  Collapsed; it is at least `Theme.Size.tapTarget` wide and
-  `Theme.Sidebar.row` high. The row's selected fill and Mac hover shade span the conversation row and the button
-  together (`row(_:named:drawsShade:)` leaves its own off), as wide as every other row's. Folded by default; each device remembers each direction in
-  `assistant.direction.open.<leader id>` (`@StoredValue`).
+  meaning, one expression (#6626). When the direction has open to-dos, or live filed sessions while `direction_sessions`
+  is active (`AssistantSidebarDirection.showsDisclosure`), a chevron button sits at its end (`safeAreaInset`). The button
+  folds the row; its label is the direction's name with its "N need you", its value Expanded / Collapsed; it is at least
+  `Theme.Size.tapTarget` wide and `Theme.Sidebar.row` high. The row's selected fill and Mac hover shade span the
+  conversation row and the button together (`row(_:named:drawsShade:)` leaves its own off), as wide as every other row's.
+  When a direction has neither open to-dos nor live filed sessions to show, the chevron is omitted, the row draws its own
+  full-width selected shade, and no empty expansion is rendered even if `assistant.direction.open.<leader id>` was saved
+  as open (`DirectionPage` remains reachable from the direction conversation's title menu). Folded by default; each device
+  remembers each direction in `assistant.direction.open.<leader id>` (`@StoredValue`).
 - **Open**: one row per open to-do of the direction, in the tree's order, set in as Auto Chats' sources are: its title
   and its state word in its tone (等你 Needs You's, 在做 Working's, 卡住 and 待验收 Caution's; `DirectionTaskStateWord`).
   A tap opens the to-do's card (`TodoDetailView` in a sheet, on iPhone, iPad and Mac alike). The sheet hangs on the
@@ -143,14 +151,21 @@ before the tree is read) the rows are plain. No leaders means no Directions head
   and a tap closes the drawer and opens the session. A last row, **All ›** (全部 / すべて; spoken "Tasks and Chats, <the
   direction's name>", and "All" for Voice Control), opens the page of everything under the direction (`DirectionPage`,
   `docs/design/DESIGN_SYSTEM.md` 3.4 "A direction's page"); on the phone it first puts the shell's Assistant page in
-  front, as the drawer's other picks do, so the page opens even when Assistant was never shown in this run. "No open to-dos" shows only while there are
-  neither to-dos nor filed rows. The row's "N need you" is unchanged: filings change neither `counts` nor `running`
-  (whether they should is #5974). Filing takes nothing out of Recent, All Chats or the Agents list, so a filed session
-  that needs you keeps its state wherever it was shown. Why a row of its own and not a section: the open row already is
-  the direction's short list, and its to-dos and its filed sessions are one owner's matter; the page has the rest.
+  front, as the drawer's other picks do, so the page opens even when Assistant was never shown in this run. An empty
+  direction (no open to-dos and no live filed rows) omits the disclosure chevron and renders neither a "No open to-dos"
+  placeholder nor a standalone **All ›** row; its page stays available from the direction conversation's title menu. The
+  row's "N need you" is unchanged: filings change neither `counts` nor `running`
+  (whether they should is #5974). A chat its direction's row lists leaves Recent, which would repeat it, as on the web
+  (#38799, `AssistantSidebarGroups.filed`): only while that direction is drawn and the hub lists `direction_sessions`.
+  It keeps its row in Recent while it is the open chat, while it moves to or from a direction, and while something of
+  its own waits on you; one that waits on you itself is in Waiting for You. All Chats and Forward To keep every one.
+  Why a row of its own and not a section: the open row already is the direction's short list, and its to-dos and its
+  filed sessions are one owner's matter; the page has the rest.
   The tree's `sessions` are taken out of the tree when it is read (`DirectionFilings.takeFiled`) into one observable box
-  per direction, so a filed session's turn redraws only that direction's `DirectionFiledRows`, never the tree's readers
-  (the sidebar, the To-dos and Agents groupings), which compare the tree as before #11516 (P5).
+  per direction, so a filed session's turn redraws only that direction's `AssistantSidebarDirection` row, never the tree's
+  other readers (the sidebar container, other directions, and the To-dos and Agents groupings), which compare the tree as
+  before #11516 (P5). Recent reads only which
+  of Persona's chats are filed (`DirectionFilings.filedChats`), so the sidebar is drawn again when one comes or goes.
 - **Move To…** (移到… / 移動…, #11516): the long-press menu of a conversation row, here and in All Chats, after Pin,
   and the Agent menus (row and the chat's ⋯, after the to-do's own entries) file the session under one of the current
   directions, by name in the tree's order, or **On Its Own**. Not offered on the main conversation, the background

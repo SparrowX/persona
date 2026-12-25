@@ -132,3 +132,57 @@ func TestLauncherQuotaProbeAnswerMapsUnseenWrapper(t *testing.T) {
 		t.Fatalf("unrelated probe error must propagate: meta=%#v handled=%v err=%v", meta, handled, err)
 	}
 }
+
+// TestLauncherQuotaKeyHelperPrecedence pins the pure key-helper decision migrated from
+// internal/node/launcherquota_test.go (W13-2A, Refs #41307 / #33387): metadata reports has_key=true
+// without invoking the helper, a request invokes the helper when env carries no key, an env key
+// wins over the helper without invoking it, and a helper failure aborts before calling quota.Do.
+func TestLauncherQuotaKeyHelperPrecedence(t *testing.T) {
+	env := map[string]string{"ANTHROPIC_BASE_URL": "https://gw.example.com"}
+	neverHelper := func(context.Context, string) (string, error) {
+		t.Fatal("the helper must not run")
+		return "", nil
+	}
+	neverDo := func(context.Context, *http.Client, string, string, quota.Request) (quota.Response, error) {
+		t.Fatal("quota.Do must not be called")
+		return quota.Response{}, nil
+	}
+
+	// Metadata probe reports has_key=true without executing apiKeyHelper.
+	metaOut, err := usagequota.QuotaAnswer(context.Background(), env, "/bin/helper", nil, neverDo, neverHelper)
+	if err != nil || metaOut.Metadata == nil || !metaOut.Metadata.HasKey || metaOut.Metadata.BaseURL != "https://gw.example.com" {
+		t.Fatalf("metadata = %#v, %v; want has_key true without running the helper", metaOut, err)
+	}
+
+	// Request runs the helper when env has no key and passes the returned key to quota.Do.
+	var gotKey, gotHelperCmd string
+	do := func(_ context.Context, _ *http.Client, _, key string, _ quota.Request) (quota.Response, error) {
+		gotKey = key
+		return quota.Response{Status: 200, Body: `{}`}, nil
+	}
+	out, err := usagequota.QuotaAnswer(context.Background(), env, "/bin/helper", &quota.Request{URL: "/me"}, do,
+		func(_ context.Context, cmd string) (string, error) {
+			gotHelperCmd = cmd
+			return "sk-from-helper", nil
+		})
+	if err != nil || out.Response == nil || gotHelperCmd != "/bin/helper" || gotKey != "sk-from-helper" {
+		t.Fatalf("helper request = %#v err=%v cmd=%q key=%q", out, err, gotHelperCmd, gotKey)
+	}
+
+	// Environment key wins and apiKeyHelper is not run.
+	envWithKey := map[string]string{
+		"ANTHROPIC_BASE_URL":   "https://gw.example.com",
+		"ANTHROPIC_AUTH_TOKEN": "sk-env",
+	}
+	if _, err := usagequota.QuotaAnswer(context.Background(), envWithKey, "/bin/helper", &quota.Request{URL: "/me"}, do, neverHelper); err != nil || gotKey != "sk-env" {
+		t.Fatalf("key sent = %q, %v; want the environment's", gotKey, err)
+	}
+
+	// Helper failure aborts before calling quota.Do and propagates the helper error.
+	helperErr := errors.New("helper failed")
+	_, err = usagequota.QuotaAnswer(context.Background(), env, "/bin/helper", &quota.Request{URL: "/me"}, neverDo,
+		func(context.Context, string) (string, error) { return "", helperErr })
+	if !errors.Is(err, helperErr) {
+		t.Fatalf("err = %v, want helperErr", err)
+	}
+}

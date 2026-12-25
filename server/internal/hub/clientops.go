@@ -191,18 +191,6 @@ func clientOpRetry(kind string, body []byte) bool {
 	return false
 }
 
-// Match messageSendState: explicit none and legacy bodies without unknown/yes may retry; unknown stays ambiguous.
-func messageTypedNothing(status int, body []byte) bool {
-	if status >= 200 && status < 300 {
-		return false
-	}
-	var reply struct {
-		Delivered string `json:"delivered"`
-	}
-	_ = json.Unmarshal(body, &reply)
-	return reply.Delivered != sendUnknown && reply.Delivered != "yes"
-}
-
 type assistantStartOpIDKey struct{}
 
 type clientOpReopener interface {
@@ -227,7 +215,7 @@ func (h *Hub) reopenMessageOp(op *db.ClientOp) bool {
 		return false
 	}
 	var res clientOpResult
-	return json.Unmarshal(op.Result, &res) == nil && res.Status != 0 && messageTypedNothing(res.Status, res.Body) && h.reopenClientOp(op)
+	return json.Unmarshal(op.Result, &res) == nil && res.Status != 0 && clientop.MessageTypedNothing(res.Status, res.Body) && h.reopenClientOp(op)
 }
 
 // Only the retry that atomically took the receipt back can contact the manager.
@@ -412,7 +400,7 @@ func (h *Hub) getClientOp(w http.ResponseWriter, r *http.Request) {
 		res.ReconcileStart = false
 		op.Result, _ = json.Marshal(res)
 	}
-	writeJSON(w, op)
+	writeJSON(w, clientop.WithModelInput(r.Context(), h.store, op, h.requestLang(r)))
 }
 
 // clientOpsCleanupEvery bounds the periodic client_ops cleanup (var for tests).

@@ -4,8 +4,10 @@ import { api } from "./api";
 import type { CriterionArtifact } from "./criterion-evidence-wire";
 import { MANAGER_HEADER } from "./manager-choice";
 import { apiTaskTwin } from "./task-twin";
-import type { RolePipelineEffectiveState, RolePipelineSeatState, RolePipelineStageKind, RolePipelineState } from "./task-core-wire";
-export type { RolePipelineEffectiveState, RolePipelineSeatState, RolePipelineStageKind, RolePipelineState };
+import type {
+  RolePipelineEffectiveState, RolePipelineRecoveryKind, RolePipelineSeatState, RolePipelineStageKind, RolePipelineState, RolePipelineSummary,
+} from "./task-core-wire";
+export type { RolePipelineEffectiveState, RolePipelineRecoveryKind, RolePipelineSeatState, RolePipelineStageKind, RolePipelineState };
 
 export type RoleStageKind = RolePipelineStageKind;
 
@@ -129,6 +131,8 @@ export interface RolePipeline {
 
 export interface RolePipelineResponse {
   pipeline?: RolePipeline;
+  summary?: RolePipelineSummary;
+  replayed?: boolean;
 }
 
 export interface CollaborationRole {
@@ -190,20 +194,61 @@ export async function startRolePipeline(todoId: string, manager: string | undefi
   return res.pipeline;
 }
 
-export async function hotSwapRole(todoId: string, manager: string | undefined, role: string, reason?: string): Promise<RolePipeline> {
+/** Optimistic-concurrency and replay options shared by pipeline writes that the recovery surface sends. */
+export interface RolePipelineWriteOptions {
+  expectedRevision?: number;
+  idempotencyKey?: string;
+  runtime?: string;
+  model?: string;
+  launcher?: string;
+}
+
+export function newRolePipelineKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `rp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export async function hotSwapRole(todoId: string, manager: string | undefined, role: string, reason?: string, options?: RolePipelineWriteOptions): Promise<RolePipeline> {
+  const json = {
+    role, reason,
+    ...(options?.runtime ? { runtime: options.runtime } : {}),
+    ...(options?.model ? { model: options.model } : {}),
+    ...(options?.launcher ? { launcher: options.launcher } : {}),
+    ...(options?.expectedRevision ? { expected_revision: options.expectedRevision } : {}),
+    ...(options?.idempotencyKey ? { idempotency_key: options.idempotencyKey } : {}),
+  };
   const res = await apiTaskTwin<RolePipelineResponse>(`/tasks/${encodeURIComponent(todoId)}/pipeline/hot-swap`, `/todos/${encodeURIComponent(todoId)}/pipeline/hot-swap`, {
-    method: "POST", headers: headers(manager), json: { role, reason },
+    method: "POST", headers: headers(manager), json,
   });
   if (!res.pipeline) throw new Error("no pipeline");
   return res.pipeline;
 }
 
-export async function cancelRolePipeline(todoId: string, manager?: string): Promise<RolePipeline> {
+export async function cancelRolePipeline(todoId: string, manager?: string, options?: Pick<RolePipelineWriteOptions, "expectedRevision" | "idempotencyKey">): Promise<RolePipeline> {
+  const json = {
+    ...(options?.expectedRevision ? { expected_revision: options.expectedRevision } : {}),
+    ...(options?.idempotencyKey ? { idempotency_key: options.idempotencyKey } : {}),
+  };
   const res = await apiTaskTwin<RolePipelineResponse>(`/tasks/${encodeURIComponent(todoId)}/pipeline/cancel`, `/todos/${encodeURIComponent(todoId)}/pipeline/cancel`, {
-    method: "POST", headers: headers(manager), json: {},
+    method: "POST", headers: headers(manager), json,
   });
   if (!res.pipeline) throw new Error("no pipeline");
   return res.pipeline;
+}
+
+/** Apply one server-recommended recovery action with its optimistic revision and idempotency key. */
+export async function recoverRolePipeline(todoId: string, manager: string | undefined, action: RolePipelineRecoveryKind, options?: Pick<RolePipelineWriteOptions, "expectedRevision" | "idempotencyKey"> & { note?: string }): Promise<RolePipelineResponse> {
+  const json = {
+    action,
+    ...(options?.expectedRevision ? { expected_revision: options.expectedRevision } : {}),
+    ...(options?.idempotencyKey ? { idempotency_key: options.idempotencyKey } : {}),
+    ...(options?.note ? { note: options.note } : {}),
+  };
+  const res = await apiTaskTwin<RolePipelineResponse>(`/tasks/${encodeURIComponent(todoId)}/pipeline/recover`, `/todos/${encodeURIComponent(todoId)}/pipeline/recover`, {
+    method: "POST", headers: headers(manager), json,
+  });
+  if (!res.pipeline) throw new Error("no pipeline");
+  return res;
 }
 
 export async function resumeRolePipeline(todoId: string, manager?: string): Promise<RolePipeline> {
@@ -234,7 +279,7 @@ export async function dispatchRoleAgent(todoId: string, manager: string | undefi
 }
 
 export function shortHead(head?: string): string {
-  if (!head) return "";
+  if (!head || !/^[a-f0-9]{7,64}$/i.test(head)) return "";
   return head.slice(0, 10);
 }
 

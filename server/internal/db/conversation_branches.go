@@ -60,6 +60,7 @@ type ConversationBranchSnapshot struct {
 	FeedIDs        []proto.FeedID
 	SourceHistory  string
 	Items          []proto.Item
+	Omitted        int // how many more there were in the middle of Items
 	CreatedAt      time.Time
 }
 
@@ -87,8 +88,8 @@ func (d *DB) CreatePendingBranch(ctx context.Context, snap ConversationBranchSna
 	}
 
 	items := snap.Items
-	partial := false
-	totalCount := len(items)
+	partial := snap.Omitted > 0
+	totalCount := len(items) + snap.Omitted
 	if len(items) > MaxBranchSnapshotItems {
 		half := MaxBranchSnapshotItems / 2
 		trimmed := make([]proto.Item, 0, MaxBranchSnapshotItems)

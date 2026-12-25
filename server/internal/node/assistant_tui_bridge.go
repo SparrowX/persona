@@ -104,27 +104,9 @@ func (b *tuiBridge) fallback(ctx context.Context, reason string, pending [][]byt
 	}
 	// Said once claude -p runs; the node does not take it for a start (tuiFallbackLine): claude -p's own lines are.
 	b.out.emit(map[string]any{"type": "system", "subtype": tuiFallbackSubtype, "reason": reason})
-	go func() {
-		defer w.Close()
-		for _, l := range pending {
-			if _, err := w.Write(l); err != nil {
-				return
-			}
-		}
-		for {
-			select {
-			case l, ok := <-lines:
-				if !ok {
-					return
-				}
-				if _, err := w.Write(l); err != nil {
-					return
-				}
-			case <-ctx.Done():
-				return // the node stops us: the group's signal reaches claude -p too
-			}
-		}
-	}()
+	submitter := b.submitter()
+	submitter.GiveUp(b.replayInputs) // claude -p takes the newer messages now
+	go submitter.ForwardFallback(ctx, w, pending, lines)
 	err = cmd.Wait()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {

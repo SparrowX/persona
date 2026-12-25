@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -135,7 +136,7 @@ func (n *Node) offlineCodexAssistantSource(id string, src codexSource, pass *cod
 	}
 	if path := n.oldCodexTranscriptIn(id, pass); path != "" {
 		for _, home := range n.codexInventory().Homes {
-			if codexAssistantRolloutIn(home, path) {
+			if codexhome.AssistantRolloutIn(home, path) {
 				meta, _ := metaOfIn(home, path, pass)
 				return codexSource{home: home, thread: meta.threadID, path: path}
 			}
@@ -159,7 +160,7 @@ func (n *Node) codexAssistantResumeSource(id string, pass *codexListPass) (codex
 		src = n.offlineCodexAssistantSource(id, src, pass)
 	}
 	if src.home == "" || !rolloutUUID(src.thread) || !n.codices.matchesSourceID(id, src) ||
-		!codexAssistantRolloutIn(src.home, src.path) || !n.scopedTranscript(src.path) {
+		!codexhome.AssistantRolloutIn(src.home, src.path) || !n.scopedTranscript(src.path) {
 		return codexSource{}, false
 	}
 	if info, err := pass.stat(src.path); err != nil || !info.Mode().IsRegular() ||
@@ -170,11 +171,6 @@ func (n *Node) codexAssistantResumeSource(id string, pass *codexListPass) (codex
 		return codexSource{}, false
 	}
 	return src, true
-}
-
-func codexAssistantRolloutIn(home, path string) bool {
-	return sessionScopeWithin(home, path) && (sessionScopeWithin(filepath.Join(home, "sessions"), path) ||
-		sessionScopeWithin(filepath.Join(home, "archived_sessions"), path))
 }
 
 func (n *Node) verifiedCodexAssistantDir(id string, src codexSource, manager *string, pass *codexListPass) string {

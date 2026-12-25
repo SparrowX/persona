@@ -16,15 +16,6 @@ const (
 	ompAgent = light.AgentOmp
 )
 
-// piFamily says whether agent is one Persona reads as pi.
-func piFamily(agent string) bool { return light.IsPiFamily(agent) }
-
-// piFamilyNoExtension is what a running agent of the family says without Persona's extension.
-func piFamilyNoExtension(agent string) string { return light.NoExtensionNotice(agent) }
-
-// piFamilyCode is the code a refused send to a running agent of the family carries without its extension.
-func piFamilyCode(agent string) string { return light.NoExtensionCode(agent) }
-
 // familyNote is an omp pane in this pass and the session it reports, empty while it is listed by its fallback id.
 type familyNote struct {
 	pane    string
@@ -133,8 +124,8 @@ func (n *Node) resolveSessionAlias(method, id string) string {
 	if _, live := n.agents[id]; live {
 		return id
 	}
-	if shown, ok := n.agyShown[id]; ok && shown.conversation != "" {
-		return agyAgent + "-" + shown.conversation
+	if shown, ok := n.agyShown[id]; ok && shown.Conversation() != "" {
+		return agyAgent + "-" + shown.Conversation()
 	}
 	return id
 }

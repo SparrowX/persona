@@ -7,6 +7,7 @@ import { Icon, type IconName } from "../../ui/icons";
 import { FileGlyph } from "../session/files/file-glyph";
 import { StatusMark } from "../../ui/StatusMark";
 import { TRAY_VISUAL_DOT, type AssistantTray } from "../assistant/Tasks";
+import { ICON_CHIP, ICON_CHIP_600 } from "./ChatControlAtoms";
 import { GOAL_BAR_BASE } from "./GoalBar";
 import { PERMISSION_CHIP_BASE } from "./PermissionPicker";
 import { REPLY_MODEL_ROW_BASE } from "./ReplyModel";
@@ -229,11 +230,13 @@ export function permissionChipClass({ tone, bypass, quiet, className }: {
 } = {}): string {
   return cx(
     PERMISSION_CHIP_BASE,
-    quiet && "px-2",
+    quiet ? ICON_CHIP : ICON_CHIP_600,
     tone === "danger"
-      ? "text-red"
+      ? cx("text-red", quiet && "bg-danger-wash")
       : bypass
-        ? "border-line/60 bg-field text-ink-2 hover:text-ink"
+        ? quiet
+          ? "border-orange/40 bg-orange-tint text-orange"
+          : "border-line/60 bg-field text-ink-2 hover:text-ink @max-[600px]/composer:bg-orange-tint @max-[600px]/composer:text-orange"
         : tone === "accent"
           ? "text-mode-acts"
           : "text-ink",
@@ -250,8 +253,8 @@ export function PermissionChipFace({ icon, label, quiet, alwaysShowLabel = false
   return (
     <>
       <Icon name={icon} size={14} stroke={2} className="shrink-0" />
-      {!quiet && <span className={cx("min-w-0 truncate", !alwaysShowLabel && "@max-[300px]/composer:hidden")}>{label}</span>}
-      {!quiet && <Icon name="chevron" size={14} stroke={2} className="shrink-0 @max-[300px]/composer:hidden" />}
+      {!quiet && <span className={cx("min-w-0 truncate", !alwaysShowLabel && "@max-[600px]/composer:hidden")}>{label}</span>}
+      {!quiet && <Icon name="chevron" size={14} stroke={2} className="shrink-0 @max-[600px]/composer:hidden" />}
     </>
   );
 }

@@ -688,7 +688,7 @@ func TestCodexStartHelper(t *testing.T) {
 		}
 		err := start(args)
 		fmt.Println(err)
-		os.Exit(3)
+		exitNodeTest(3)
 	}
 	dir := t.TempDir()
 	file, out := filepath.Join(dir, "start.json"), filepath.Join(dir, "out")

@@ -22,6 +22,10 @@ import (
 // The tools on the knowledge base, which is the assistant's own (kb_*, internal/assistant/knowledge): kb_search,
 // kb_list, kb_get and kb_update. The arguments, the rules and what the model reads are here.
 
+// kbSearchBudget is the per-call search ceiling; a variable so focused tests can expire admission without holding a
+// real search slot for 30 seconds.
+var kbSearchBudget = kb.ForegroundSearchBudget
+
 // ---- kb_* (prompts/mcp/kb) ----
 
 // Tool runs the kb tool name (kb_search, kb_list, kb_get or kb_update) with args, and is what the model reads of it.
@@ -64,6 +68,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 				}
 				header, err := json.Marshal(map[string]any{
 					"total_candidates": 0, "matched_bodyless": []string{}, "truncated_by_limit": false,
+					"stop_reason": kbwire.SearchStopComplete, "stop_cause": kbwire.SearchCauseNone,
 					"index_ready": kb.SearchIndexed && e.Store.SearchIndexReadyCached(), "sync_warnings": []map[string]any{},
 				})
 				if err != nil {
@@ -90,56 +95,36 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		if scoped && len(skips) == 0 {
 			skips = []func(string) bool{kb.PrivateProfileLine}
 		}
-		searchCtx, cancelSearch := context.WithTimeout(ctx, kb.ForegroundSearchBudget)
+		searchCtx, cancelSearch := context.WithTimeout(ctx, kbSearchBudget)
 		var (
 			out           string
 			total         int
+			hitCount      int
 			ids           []string
 			truncated     bool
 			aliasExpanded bool
 			partial       bool
+			stopReason    string
+			stopCause     string
 		)
 		if scoped {
-			out, total, ids, truncated, aliasExpanded, partial, err = e.SearchCoverageScopedContext(searchCtx, a.Query, a.Kind, messages, limit, skipPath, scrubText, skips...)
+			out, total, hitCount, ids, truncated, aliasExpanded, partial, stopReason, stopCause, err = e.SearchCoverageScopedContextOutcome(searchCtx, a.Query, a.Kind, messages, limit, skipPath, scrubText, skips...)
 		} else {
-			out, total, ids, truncated, aliasExpanded, partial, err = e.SearchCoverageContext(searchCtx, a.Query, a.Kind, messages, limit, skipPath, skips...)
+			out, total, hitCount, ids, truncated, aliasExpanded, partial, stopReason, stopCause, err = e.SearchCoverageContextOutcome(searchCtx, a.Query, a.Kind, messages, limit, skipPath, skips...)
 		}
 		parentErr := ctx.Err()
-		budgetErr := searchCtx.Err()
 		cancelSearch()
 		if err != nil { // ended while waiting for a scan slot
+			if parentErr == nil && errors.Is(err, context.DeadlineExceeded) {
+				return "", errors.New(i18n.T(c.host.Lang(ctx), "assistant-kb_tools.search_queue_timeout"))
+			}
 			return "", err
 		}
 		if parentErr != nil {
 			return "", parentErr
 		}
-		if budgetErr != nil {
-			partial = true
-		}
-		if out == "" {
-			l := c.host.Lang(ctx)
-			if strings.TrimSpace(a.Query) == "" {
-				out = i18n.T(l, "assistant-kb_tools.search_empty_no_query")
-			} else {
-				out = i18n.T(l, "assistant-kb_tools.search_empty", i18n.Args{"query": a.Query})
-			}
-		}
-		if partial {
-			out += "\n[partial] The search stopped at its read budget under host load. The matches already found are shown; missing results are possible. Retry with a narrower query or a kind filter."
-		}
-		headerFields := map[string]any{"total_candidates": total, "matched_bodyless": ids, "truncated_by_limit": truncated, "index_ready": kb.SearchIndexed && e.Store.SearchIndexReadyCached(), "sync_warnings": c.warnings(ctx)}
-		if partial {
-			headerFields["partial"] = true
-		}
-		if aliasExpanded {
-			headerFields["alias_expanded"] = true
-		}
-		header, err := json.Marshal(headerFields)
-		if err != nil {
-			return "", fmt.Errorf("encode search coverage: %w", err)
-		}
-		out = string(header) + "\n" + out
-		return out, nil
+		return c.formatSearchToolOutput(ctx, a.Query, out, total, hitCount, ids, truncated, aliasExpanded, partial,
+			kb.SearchIndexed && e.Store.SearchIndexReadyCached(), stopReason, stopCause)
 	case "kb_list":
 		var a struct {
 			Kind, Tag         string
@@ -383,6 +368,59 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		return out, nil
 	}
 	return "", fmt.Errorf("unknown tool %s", name)
+}
+
+// formatSearchToolOutput renders the coverage header and the text the model reads. Only a completed search may use
+// the ordinary no-match wording; every other stop with no rendered hits says that coverage is incomplete.
+func (c *Component) formatSearchToolOutput(ctx context.Context, query, out string, total, hitCount int, ids []string,
+	truncated, aliasExpanded, partial, indexReady bool, stopReason, stopCause string,
+) (string, error) {
+	stopReason = kbwire.NormalizeSearchStop(stopReason)
+	if stopCause == "" {
+		if stopReason == kbwire.SearchStopComplete {
+			stopCause = kbwire.SearchCauseNone
+		} else {
+			stopCause = kbwire.SearchCauseUnknown
+		}
+	} else {
+		stopCause = kbwire.NormalizeSearchCause(stopCause)
+	}
+	incomplete := kbwire.SearchStopIsIncomplete(stopReason)
+	zeroIncomplete := hitCount == 0 && stopReason != kbwire.SearchStopComplete
+	partial = partial || incomplete || zeroIncomplete
+	if zeroIncomplete {
+		// Notices such as [skipped] extra-directory warnings must not mask the fact that no complete empty answer
+		// was obtained. With no displayed hit there is nothing for the general partial-results sentence to describe.
+		out = i18n.T(c.host.Lang(ctx), "assistant-kb_tools.search_incomplete_empty")
+	} else if out == "" {
+		l := c.host.Lang(ctx)
+		if stopReason == kbwire.SearchStopComplete && strings.TrimSpace(query) == "" {
+			out = i18n.T(l, "assistant-kb_tools.search_empty_no_query")
+		} else if stopReason == kbwire.SearchStopComplete {
+			out = i18n.T(l, "assistant-kb_tools.search_empty", i18n.Args{"query": query})
+		} else {
+			out = i18n.T(l, "assistant-kb_tools.search_incomplete_empty")
+		}
+	}
+	if partial && hitCount > 0 {
+		out += "\n" + i18n.T(c.host.Lang(ctx), "assistant-kb_tools.search_partial")
+	}
+	headerFields := map[string]any{
+		"total_candidates": total, "matched_bodyless": ids, "truncated_by_limit": truncated,
+		"stop_reason": stopReason, "stop_cause": stopCause,
+		"index_ready": indexReady, "sync_warnings": c.warnings(ctx),
+	}
+	if partial {
+		headerFields["partial"] = true
+	}
+	if aliasExpanded {
+		headerFields["alias_expanded"] = true
+	}
+	header, err := json.Marshal(headerFields)
+	if err != nil {
+		return "", fmt.Errorf("encode search coverage: %w", err)
+	}
+	return string(header) + "\n" + out, nil
 }
 
 // kbUpdateHasOtherFields reports whether the kb_update payload carries any field besides kind, id and

@@ -17,28 +17,8 @@ import (
 // here in the node kernel because agy/workagent/recovery use it too; its fetch
 // closure calls the sunk engines through these thin wrappers.
 
-var desktopGatewayModelsTimeout = desktop.GatewayModelsTimeout
-
-// desktopAppConfig is the active gateway profile; the core owns its fields.
-type desktopAppConfig = desktop.AppConfig
-
-// activeDesktopAppConfig returns the active configLibrary gateway profile.
-func activeDesktopAppConfig(dirs []string) (desktopAppConfig, string, bool) {
-	return desktop.ActiveAppConfig(dirs)
-}
-
-// staticDesktopProfileModels maps a profile's configured models for the
-// gateway-unreachable fallback.
-func staticDesktopProfileModels(cfg desktopAppConfig) []proto.AgentModel {
-	return desktop.StaticProfileModels(cfg)
-}
-
-func desktopClaudeExecutable(home string) (string, error) {
-	return desktop.DesktopModelsExecutable(home, desktopExecPort{})
-}
-
 func (n *Node) claudeDesktopLauncherModels(ctx context.Context, refresh bool) (proto.LauncherModels, error) {
-	cfg, fp, hasProfile := activeDesktopAppConfig(claudeDesktopDirs(n.home))
+	cfg, fp, hasProfile := desktop.ActiveAppConfig(claudeDesktopDirs(n.home))
 	key := n.home + "\x00" + claudeDesktopLauncher + "\x00" + fp
 	launcherModelsCache.Lock()
 	at, ok := launcherModelsCache.at[key]
@@ -78,7 +58,7 @@ func (n *Node) claudeDesktopLauncherModels(ctx context.Context, refresh bool) (p
 	return v.(proto.LauncherModels), nil
 }
 
-func (n *Node) fetchDesktopProfileModels(ctx context.Context, cfg desktopAppConfig) []proto.AgentModel {
+func (n *Node) fetchDesktopProfileModels(ctx context.Context, cfg desktop.AppConfig) []proto.AgentModel {
 	return n.desktopModelsFlow().ProfileModels(ctx, cfg)
 }
 
@@ -100,7 +80,7 @@ func (d *desktopModelsDeps) GatewayClient(env map[string]string) *http.Client {
 	return gatewayClient(env)
 }
 
-func (d *desktopModelsDeps) GatewayTimeout() time.Duration { return desktopGatewayModelsTimeout }
+func (d *desktopModelsDeps) GatewayTimeout() time.Duration { return desktop.GatewayModelsTimeout }
 
 func (d *desktopModelsDeps) CLITimeout() time.Duration { return launcherModelsTimeout }
 

@@ -121,7 +121,7 @@ func ReadStatus(ctx context.Context, st *proto.WorktreeStatus, ports bool) {
 		}
 		// the ports its start tabs get for dev servers (worktree_ports.go); a runtime's tabs get no such environment
 		if ports {
-			if base, ok := WorktreePortFor(ParseWorktreeList(out), st.Path); ok {
+			if base, ok := worktreePortFor(parseWorktreeList(out), st.Path); ok {
 				st.Port, st.PortRange = base, WorktreePortRange(base)
 			}
 		}

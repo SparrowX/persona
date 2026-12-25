@@ -7,8 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -16,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
@@ -50,57 +49,8 @@ func (n *Node) spawnCodex(id, cwd, launcher string, resume, spare bool, options 
 
 // codexAssistantCommand is the command that runs the Codex assistant's app-server with launcher in shell.
 func (n *Node) codexAssistantCommand(shell, launcher string, args []string) *exec.Cmd {
-	env := identity.Environment(withoutEnv(os.Environ(), []string{categoriesEnv}), "PERSONA_ASSISTANT=1")
-	if runtime.GOOS == "windows" {
-		command := n.launcherForScript(launcher) + " app-server"
-		routeCodex := launcher == "codex"
-		if provider, ok := n.managedLauncher(launcher); ok && provider.AgentType() == "codex" {
-			catalog, _ := n.codexCatalogFor(provider)
-			managed := managedEnv(provider)
-			prefix := launchArgv("codex", nil, provider.Args, launcherDefaultEffort(provider), provider.Model, managed, catalog)
-			args = append(append(prefix[1:], args...), "app-server")
-			env = identity.Environment(withoutEnv(env, envClearFor(provider)), managed...)
-			command, routeCodex = "& 'codex'", true
-			env = append(env, powerShellManagedEnvironment(managed))
-		}
-		line := powerShellCodexCommand(command, args, routeCodex)
-		cmd := exec.Command(shell, "-NoLogo", "-NonInteractive", "-Command", powerShellProcessScript(line))
-		cmd.Env = withOpGuardEnv(env, n.dir)
-		return cmd
-	}
-	var script string
-	if provider, ok := n.managedLauncher(launcher); ok && provider.AgentType() == "codex" {
-		catalog, _ := n.codexCatalogFor(provider)
-		managed := managedEnv(provider)
-		prefix := launchArgv("codex", nil, provider.Args, launcherDefaultEffort(provider), provider.Model, managed, catalog)
-		// Keep the assistant's process and provider flags before app-server. Running
-		// personad launch here bypasses the shell's codex wrapper and starts a TUI.
-		args = append(append(prefix[1:], args...), "app-server")
-		script = codexstart.AssistantPathPrelude + `if [[ -n "${PERSONA_MODEL_SOURCE_BIN-}" && -n "${PERSONA_MODEL_SOURCE_HOSTS-}" ]]; then "${PERSONA_MODEL_SOURCE_BIN}" model-source codex "$@"; else builtin command codex "$@"; fi`
-		env = identity.Environment(withoutEnv(env, envClearFor(provider)), managed...)
-		var proxies []string
-		for _, assignment := range managed {
-			key, _, _ := strings.Cut(assignment, "=")
-			if len(otherSpelling(key)) > 0 {
-				proxies = append(proxies, assignment)
-			}
-		}
-		if len(proxies) > 0 {
-			// The interactive shell can export a proxy or bypass list of its own. Restore the managed values after its rc files.
-			carriers, extraEnv := codexShellEnvCarriers(proxies)
-			env = append(env, extraEnv...)
-			args = append(carriers, args...)
-			script = codexShellRestoreEnv + script
-		}
-	} else {
-		script = n.codexAppServerScript(launcher)
-	}
-
-	cmd := exec.Command(shell, append([]string{shellFlag(shell), script, "persona"}, args...)...)
-	cmd.Env = withOpGuardEnv(env, n.dir)
-	return cmd
+	return nodeassistant.CodexAssistantCommand(w123bCodexCommandDeps{n}, shell, launcher, args)
 }
-
 func (n *Node) spawnCodexWithMode(id, cwd, launcher string, resume, spare bool, mode string, options ...modelExecution) (*assistantProc, error) {
 	return n.spawnAssistantAppServer("codex", id, cwd, launcher, resume, spare, mode, options...)
 }
@@ -207,7 +157,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	}
 	cmd.SysProcAttr = osproc.SessionGroupAttr()
 	msysCmdLine(cmd)
-	instructions := instructionsDigest(cwd)
+	instructions := nodeassistant.InstructionsDigest(cwd)
 	var stdin io.WriteCloser
 	var stdout, stderr io.ReadCloser
 	wait := runner.wait
@@ -270,21 +220,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 // watchCodexStderr keeps the last lines an app-server printed on stderr (what a failed start said) and logs its errors,
 // until its stderr ends.
 func (n *Node) watchCodexStderr(p *assistantProc, agent, key string, stderr io.Reader) {
-	defer close(p.stderrDone)
-	var tail []string
-	logLines(stderr, func(l string) {
-		if strings.Contains(l, "ERROR") && !strings.Contains(l, "unrecognized configuration") {
-			n.logger.Printf("assistant %s %s: %s", agent, key, l)
-		}
-		if clean := strings.TrimSpace(ansiRe.ReplaceAllString(l, "")); clean != "" {
-			if tail = append(tail, clean); len(tail) > assistantStderrTail {
-				tail = tail[1:]
-			}
-			p.mu.Lock()
-			p.stderrTail = append([]string(nil), tail...)
-			p.mu.Unlock()
-		}
-	})
+	nodeassistant.WatchCodexStderr(w123StartProc{p}, n.logger, agent, key, stderr)
 }
 
 // watchCodexExit waits for an app-server conversation's process (its own child, or the app-server in a runner,
@@ -357,3 +293,51 @@ func (p codexSparePort) AbandonFreshStart(id string) {
 }
 
 func (p codexSparePort) Lock(id string) func() { return p.n.assistantExec().Life().Take(id) }
+
+// w123bCodexCommandDeps adapts the node's launcher registry and shell/PowerShell
+// helpers to the extracted Codex command builder.
+type w123bCodexCommandDeps struct{ n *Node }
+
+func (d w123bCodexCommandDeps) BaseEnv() []string {
+	return withoutEnv(os.Environ(), []string{categoriesEnv})
+}
+func (d w123bCodexCommandDeps) ClearEnv(env, clear []string) []string { return withoutEnv(env, clear) }
+func (d w123bCodexCommandDeps) NodeDir() string                       { return d.n.dir }
+func (d w123bCodexCommandDeps) LauncherForScript(name string) string {
+	return d.n.launcherForScript(name)
+}
+func (d w123bCodexCommandDeps) ManagedLauncher(name string) (proto.ManagedLauncher, bool) {
+	return d.n.managedLauncher(name)
+}
+func (d w123bCodexCommandDeps) CodexCatalog(l proto.ManagedLauncher) string {
+	catalog, _ := d.n.codexCatalogFor(l)
+	return catalog
+}
+func (d w123bCodexCommandDeps) ManagedEnv(l proto.ManagedLauncher) []string { return managedEnv(l) }
+func (d w123bCodexCommandDeps) LaunchArgv(agent string, args, respArgs []string, respEffort, respModel string, respEnv []string, catalog string) []string {
+	return launchArgv(agent, args, respArgs, respEffort, respModel, respEnv, catalog)
+}
+func (d w123bCodexCommandDeps) LauncherDefaultEffort(l proto.ManagedLauncher) string {
+	return launcherDefaultEffort(l)
+}
+func (d w123bCodexCommandDeps) EnvClearFor(l proto.ManagedLauncher) []string { return envClearFor(l) }
+func (d w123bCodexCommandDeps) OtherSpelling(key string) []string            { return otherSpelling(key) }
+func (d w123bCodexCommandDeps) ShellEnvCarriers(assignments []string) (args, env []string) {
+	return codexShellEnvCarriers(assignments)
+}
+func (d w123bCodexCommandDeps) ShellFlag(shell string) string { return shellFlag(shell) }
+func (d w123bCodexCommandDeps) WithOpGuardEnv(env []string, dir string) []string {
+	return withOpGuardEnv(env, dir)
+}
+func (d w123bCodexCommandDeps) PowerShellCodexCommand(command string, args []string, routeCodex bool) string {
+	return powerShellCodexCommand(command, args, routeCodex)
+}
+func (d w123bCodexCommandDeps) PowerShellProcessScript(command string) string {
+	return powerShellProcessScript(command)
+}
+func (d w123bCodexCommandDeps) PowerShellManagedEnvironment(managed []string) string {
+	return powerShellManagedEnvironment(managed)
+}
+func (d w123bCodexCommandDeps) AppServerScript(launcher string) string {
+	return d.n.codexAppServerScript(launcher)
+}

@@ -24,18 +24,25 @@ import (
 )
 
 const (
-	compatPrefix       = "/__health_compat/v1"
-	compatMarker       = "X-Persona-Health-Compat"
-	compatMarkerValue  = "1"
-	compatItemsPath    = compatPrefix + "/assistant/health/items"
-	compatIntakePath   = compatPrefix + "/assistant/health/intake"
-	compatChangesPath  = compatIntakePath + "/changes"
-	compatUIPath       = compatIntakePath + "/ui"
-	compatImportPath   = compatIntakePath + "/import"
-	compatReminderPath = compatPrefix + "/assistant/health/water/reminder"
-	compatTellPath     = compatPrefix + "/assistant/health/tell"
-	compatWorkoutsPath = compatPrefix + "/assistant/health/workouts"
-	compatMediaPath    = compatPrefix + "/extensions/-health-intake/-/image/{token}"
+	compatPrefix        = "/__health_compat/v1"
+	compatMarker        = "X-Persona-Health-Compat"
+	compatMarkerValue   = "1"
+	compatItemsPath     = compatPrefix + "/assistant/health/items"
+	compatIntakePath    = compatPrefix + "/assistant/health/intake"
+	compatChangesPath   = compatIntakePath + "/changes"
+	compatUIPath        = compatIntakePath + "/ui"
+	compatImportPath    = compatIntakePath + "/import"
+	compatReminderPath  = compatPrefix + "/assistant/health/water/reminder"
+	compatTellPath      = compatPrefix + "/assistant/health/tell"
+	compatWorkoutsPath  = compatPrefix + "/assistant/health/workouts"
+	compatWorkoutIDPath = compatWorkoutsPath + "/{id}"
+	compatMediaPath     = compatPrefix + "/extensions/-health-intake/-/image/{token}"
+
+	compatToolsIntakePath   = compatPrefix + "/tools/intake"
+	compatToolsStrengthPath = compatPrefix + "/tools/strength"
+	compatCardsActionPath   = compatPrefix + "/cards/action"
+	compatTellExecutedPath  = compatPrefix + "/tells/executed"
+	compatWorkoutReportPath = compatPrefix + "/workouts/report"
 )
 
 var (
@@ -60,7 +67,13 @@ func (svc *service) compatHTTP() http.Handler {
 	mux.HandleFunc("POST "+compatReminderPath, svc.compatWaterReminder)
 	mux.HandleFunc("POST "+compatTellPath, svc.compatTell)
 	mux.HandleFunc("POST "+compatWorkoutsPath, svc.compatWorkout)
+	mux.HandleFunc("GET "+compatWorkoutIDPath, svc.compatWorkoutReceipt)
 	mux.HandleFunc("GET "+compatMediaPath, svc.compatMedia)
+	mux.HandleFunc("POST "+compatToolsIntakePath, svc.compatToolsIntake)
+	mux.HandleFunc("POST "+compatToolsStrengthPath, svc.compatToolsStrength)
+	mux.HandleFunc("POST "+compatCardsActionPath, svc.compatCardsAction)
+	mux.HandleFunc("POST "+compatTellExecutedPath, svc.compatTellExecuted)
+	mux.HandleFunc("POST "+compatWorkoutReportPath, svc.compatWorkoutReport)
 	svc.registerCompatArchiveRoutes(mux)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -521,10 +534,17 @@ func (svc *service) compatWaterReminder(w http.ResponseWriter, r *http.Request) 
 		compatWriteError(w, http.StatusServiceUnavailable, "internal", compatMessage(lang, "compat.error.unavailable"))
 		return
 	}
-	result, err := in.RespondToReminder(r.Context(), intake.ReminderResponse{
+	result, err := in.CompatLegacyReminder(r.Context(), intake.ReminderResponse{
 		ReminderID: req.Reminder, Action: intake.ReminderAction(req.Action), Amount: amount,
 	})
 	if err != nil {
+		if errors.Is(err, intake.ErrReminderRefresh) {
+			compatWriteJSON(w, http.StatusConflict, map[string]any{
+				"code": "occurrence_refresh", "refresh": true,
+				"message": compatMessage(lang, "compat.error.reminder"),
+			})
+			return
+		}
 		if errors.Is(err, intake.ErrInvalidEntry) {
 			compatWriteError(w, http.StatusBadRequest, "invalid_reminder", compatMessage(lang, "compat.error.reminder"))
 			return
@@ -652,11 +672,26 @@ func (svc *service) compatTell(w http.ResponseWriter, r *http.Request) {
 	}{ID: receipt.Tell.ID, Status: string(receipt.Tell.State), Duplicate: receipt.Duplicate})
 }
 
+// compatWaterImportMaxBody bounds the legacy Water state envelope. The payload
+// is one JSON object carrying the full stored history, which stays well below
+// this budget for ordinary use while keeping an oversized request bounded.
+const compatWaterImportMaxBody = 8 << 20
+
 func (svc *service) compatImportWater(w http.ResponseWriter, r *http.Request) {
 	lang := svc.compatLanguage(r)
+	defer r.Body.Close()
 	key := strings.TrimSpace(r.Header.Get("X-Health-Water-Storage-Key"))
-	body, err := io.ReadAll(r.Body)
-	if err != nil || key == "" || len(key) > 512 {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, compatWaterImportMaxBody))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			compatWriteError(w, http.StatusRequestEntityTooLarge, "water_import_failed", compatMessage(lang, "compat.error.import"))
+			return
+		}
+		compatWriteError(w, http.StatusBadRequest, "water_import_failed", compatMessage(lang, "compat.error.import"))
+		return
+	}
+	if key == "" || len(key) > 512 {
 		compatWriteError(w, http.StatusBadRequest, "water_import_failed", compatMessage(lang, "compat.error.import"))
 		return
 	}

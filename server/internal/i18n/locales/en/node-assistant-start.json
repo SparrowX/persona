@@ -6,5 +6,8 @@
   "preparation_timeout": "Launch preparation did not finish within {wait}.",
   "attempts_exhausted": "Assistant launch failed after {attempts} attempts ({wait} total). {reason}",
   "stopped_by_node": "The computer stopped the assistant because its settings were not confirmed: {reason}",
-  "not_delivered": "The message was not delivered"
+  "not_delivered": "The message was not delivered",
+  "local_no_answer": "{launcher} is registered as Claude Code, but it did not answer. Your message was not sent.",
+  "local_config_dir": "The script of {launcher} may change CLAUDE_CONFIG_DIR: the selected directory {dir} has no record of this conversation.",
+  "local_model_pinned": "{launcher} answered with {actual}, not the chosen {model}: its script may set a --model of its own."
 }

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/softfail"
 )
@@ -581,4 +582,28 @@ func SameOptionalTime(a, b *time.Time) bool {
 		return a == nil && b == nil
 	}
 	return a.Truncate(time.Microsecond).Equal(b.Truncate(time.Microsecond))
+}
+
+// WaitForRoutedStart keeps the same wait policy for ordinary input and a relayed owner answer.
+func WaitForRoutedStart(done <-chan struct{}, wait time.Duration, relayed bool) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return nil
+	case <-timer.C:
+		if relayed {
+			return AgentUnavailable("assistant-tasks.route_starting")
+		}
+		return i18n.Err("assistant-tasks.route_starting")
+	}
+}
+
+// RoutedSuccessorBody identifies the session that took the first message, when known.
+func RoutedSuccessorBody(text string, started proto.Session) map[string]string {
+	body := map[string]string{"text": text, "new_agent": started.SessionID, "new_agent_machine": started.MachineID}
+	if started.SessionID != "" {
+		body["machine_id"], body["session_id"] = started.MachineID, started.SessionID
+	}
+	return body
 }

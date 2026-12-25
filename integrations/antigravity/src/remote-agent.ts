@@ -17,7 +17,7 @@ export const REMOTE_RUNTIME = "agy-remote";
 export const REMOTE_LAUNCHER = "agy-remote";
 export const REMOTE_DISPLAY_NAME = "Antigravity Remote";
 export const REMOTE_PREFIX = "agyr-";
-export const REMOTE_FLAG = "--remote-agent";
+const REMOTE_FLAG = "--remote-agent";
 
 // What the local companion owns: its runtime id, launcher and session prefix, and the agy config directory it lists.
 const LOCAL_RUNTIME = "agy";

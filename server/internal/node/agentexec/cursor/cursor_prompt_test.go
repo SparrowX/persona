@@ -19,7 +19,7 @@ func TestCursorPrompt(t *testing.T) {
 		{"<timestamp>Monday, Dec 7, 2026, 6:37 AM (UTC)</timestamp><user_query>x</user_query>", "x",
 			time.Date(2026, 12, 7, 6, 37, 0, 0, time.UTC)},
 	} {
-		text, ts := ECursorPrompt(c.in)
+		text, ts := cursorPrompt(c.in)
 		if text != c.text || !ts.Equal(c.ts) {
 			t.Errorf("cursorPrompt(%q) = %q, %v; want %q, %v", c.in, text, ts, c.text, c.ts)
 		}

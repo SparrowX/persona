@@ -157,7 +157,8 @@ func TestSidebarDerivedNavSettingsHTTPAndTool(t *testing.T) {
 		t.Fatalf("expected %s broadcast after tool set, events=%+v", assistantwire.SettingsChangedEventType, hub.recordedEvents()[eventsBefore:])
 	}
 
-	// On beta channel with unset SidebarDerivedNav (nil), persona_settings reads true from the feature channel and can turn it off explicitly.
+	// After graduation (#41320), switching to the beta channel leaves unset SidebarDerivedNav (nil) false
+	// and omits sidebar_derived_nav from the Labs feature list; only explicitly stored true keeps it on.
 	betaStore := newFleetTestStore()
 	seedGuidedOwner(t, betaStore, "conv1")
 	betaHub := &sidebarDerivedTestHub{
@@ -183,25 +184,24 @@ func TestSidebarDerivedNavSettingsHTTPAndTool(t *testing.T) {
 		MachineID: "server",
 		SessionID: "conv1",
 	})
-	if gotBeta.IsError || !strings.Contains(fmt.Sprint(gotBeta.Content), "true") {
-		t.Fatalf("beta channel persona_settings get = %+v, want true", gotBeta)
-	}
-	setBetaOff := betaSvc.Tool(ctx, assistant.ToolCall{
-		Name:      "persona_settings",
-		Arguments: json.RawMessage(`{"action":"set","key":"assistant.sidebar_derived_nav","value":false}`),
-		MachineID: "server",
-		SessionID: "conv1",
-	})
-	if setBetaOff.IsError || strings.Contains(fmt.Sprint(setBetaOff.Content), "unchanged") {
-		t.Fatalf("beta channel persona_settings set false = %+v, want applied change", setBetaOff)
+	if gotBeta.IsError || !strings.Contains(fmt.Sprint(gotBeta.Content), "false") {
+		t.Fatalf("beta channel persona_settings get = %+v, want false after graduation", gotBeta)
 	}
 	rBeta := httptest.NewRequest(http.MethodGet, "/api/v1/assistant?manager=assistant", nil).WithContext(t.Context())
 	rBeta.Header.Set(assistant.RoleHeader, "full")
 	wBeta := httptest.NewRecorder()
 	betaSvc.ServeHTTP(wBeta, rBeta)
-	var betaState profileState
+	var betaState struct {
+		SidebarDerivedNav bool                            `json:"sidebar_derived_nav"`
+		Features          []assistantwire.FeatureDecision `json:"features"`
+	}
 	_ = json.Unmarshal(wBeta.Body.Bytes(), &betaState)
 	if wBeta.Code != http.StatusOK || betaState.SidebarDerivedNav {
-		t.Fatalf("after beta tool disable: code=%d on=%t body=%s", wBeta.Code, betaState.SidebarDerivedNav, wBeta.Body.String())
+		t.Fatalf("beta channel GET sidebar_derived_nav: code=%d on=%t body=%s", wBeta.Code, betaState.SidebarDerivedNav, wBeta.Body.String())
+	}
+	for _, f := range betaState.Features {
+		if f.Feature == "sidebar_derived_nav" {
+			t.Fatalf("graduated sidebar_derived_nav should not be listed in features[]: %+v", f)
+		}
 	}
 }

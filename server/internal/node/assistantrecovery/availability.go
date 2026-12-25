@@ -50,8 +50,9 @@ func PersistedModelAvailable(ctx context.Context, launcher, model string, requir
 		}
 		// No explicit l.Models list: check the launcher's configured primary/tier models (excluding small/haiku
 		// background tiers unless they also equal the primary model, since stale small_model/haiku_model entries
-		// are a common source of model_not_found deadlocks after automatic fallback).
-		if configured := configuredModels(l); len(configured) > 0 {
+		// are a common source of model_not_found deadlocks after automatic fallback). A local launcher's script picks
+		// its gateway, so the model its registration names does not list what it can run.
+		if configured := configuredModels(l); !l.Local && len(configured) > 0 {
 			return configured[want] || configured[resolvedWant]
 		}
 	}

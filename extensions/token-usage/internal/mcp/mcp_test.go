@@ -89,6 +89,46 @@ func TestBudgetToolsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestBudgetDeleteReportsOnlyActualRemovals(t *testing.T) {
+	st, bf := fixture(t)
+	for _, model := range []string{"alpha", ""} {
+		if err := bf.Set(budget.Budget{Span: budget.Daily, Model: model, Limit: 1000}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, step := range []struct {
+		args string
+		want bool
+	}{
+		{`{"span":"week","model":"alpha"}`, false},
+		{`{"span":"day","model":"beta"}`, false},
+		{`{"span":"day","model":"alpha"}`, true},
+		{`{"span":"day","model":"alpha"}`, false},
+		{`{"span":"day"}`, true},
+	} {
+		res := call(t, st, bf, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"budget_delete","arguments":`+step.args+`}}`+"\n")
+		result := res["result"].(map[string]any)
+		fields, _ := result["structuredContent"].(map[string]any)
+		var text map[string]any
+		if json.Unmarshal([]byte(toolText(t, res)), &text) != nil || text["deleted"] != step.want || fields["deleted"] != step.want {
+			t.Errorf("delete %s: want deleted=%t, got %v", step.args, step.want, result)
+		}
+	}
+	if left, err := bf.List(); err != nil || len(left) != 0 {
+		t.Fatalf("remaining budgets: %v, %v", left, err)
+	}
+}
+
+func TestBudgetDeleteRejectsInvalidSpan(t *testing.T) {
+	st, bf := fixture(t)
+	for _, args := range []string{`{}`, `{"span":"month"}`} {
+		res := call(t, st, bf, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"budget_delete","arguments":`+args+`}}`+"\n")
+		if res["result"].(map[string]any)["isError"] != true || toolText(t, res) != budget.ErrInvalidSpan.Error() {
+			t.Errorf("delete %s: want a span error, got %v", args, res)
+		}
+	}
+}
+
 func TestReadToolsDoNotWrite(t *testing.T) {
 	var reads, writes []string
 	for _, tool := range Tools() {

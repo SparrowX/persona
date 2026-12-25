@@ -38,9 +38,9 @@ func (s *Service) admitPRWait(ctx context.Context, e *ParkEvidence, prior *TaskR
 var errPRWaitForgeUnavailable = fmt.Errorf("PR status forge unavailable")
 
 const (
-	prEventMerged           = "merged"
-	prEventTerminal         = "terminal"
-	prEventTerminalOrReview = "terminal_or_review"
+	prEventMerged           = prwait.PREventMerged
+	prEventTerminal         = prwait.PREventTerminal
+	prEventTerminalOrReview = prwait.PREventTerminalOrReview
 	externalPRReviewPrefix  = "external-pr@"
 )
 

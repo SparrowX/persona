@@ -286,6 +286,45 @@ final class WatchAllDay {
         handle(.pausedByUser)
     }
 
+    /// The phone's word on its hub's recording module changed (`WatchSync.onRecordingAllowance`): refresh the
+    /// complication so a stopped day flips to one-tap Continue as soon as the server re-enables recording.
+    func recordingAllowanceChanged() {
+        refreshOffer(force: true)
+    }
+
+    /// The hub explicitly turned off the recording module: stop any running all-day capture without clearing the user's
+    /// all-day recording intent (`RecordingCapture.allDayIntentKey`), so once the server re-enables recording the watch
+    /// surfaces one-tap Continue on the page, home card, and complication (#41329).
+    func stopByServer() {
+        let was = state
+        let underWay = startTask != nil
+        if underWay {
+            startTask?.cancel()
+            if capture.state == .starting { capture.cancelStarting() }
+        }
+        switch was {
+        case .off:
+            if underWay {
+                refreshWish()
+                handle(.stoppedByUser)
+            } else {
+                handle(.startTakenBack)
+            }
+        case .recording, .paused, .interrupted:
+            stopping = true
+            defer { stopping = false }
+            capture.stop(reason: .system)
+            refreshWish()
+            handle(.halted(.moduleOff, now: state))
+            let library = RecordingLibrary.shared
+            let day = capture.dayRecordingID.flatMap { library.entry($0) }
+                ?? library.openDays(source: .watch).max { $0.createdAt < $1.createdAt }
+            if let mark = day.flatMap(AllDayAlertPolicy.haltMark(of:)) { Self.reportedGap = mark }
+        case .stopped:
+            refreshOffer(force: true)
+        }
+    }
+
     /// Stop for Today: the microphone goes off and stays off until the user starts again. The day stays open (a start
     /// later today continues it) and closes at midnight. From the phone's switch it also takes back what its start
     /// asked for: a start of ours still under way, or its notice.

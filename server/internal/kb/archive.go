@@ -162,6 +162,8 @@ type Engine struct {
 
 	// clock is what the day recordings take for now (tests); nil: time.Now.
 	clock func() time.Time
+	// searchSlowAfter overrides the slow-search log threshold in tests; zero uses searchSlowLogAfter.
+	searchSlowAfter time.Duration
 	// recordings is the recording module's write side (recording_port.go: RecordingProvider, SetRecordingProvider); nil
 	// without the module.
 	recordings recordingwire.Provider

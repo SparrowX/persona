@@ -130,6 +130,15 @@ internal fun DirectionMembershipSheet(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (!isLeader) {
+            Spacer(Modifier.height(Tokens.Space.s))
+            Text(
+                text = stringResource(R.string.assistant_direction_unified_hint),
+                style = PersonaTheme.type.caption,
+                color = PersonaTheme.palette.ink3,
+                modifier = Modifier.testTag("direction-membership-unified-hint"),
+            )
+        }
         Spacer(Modifier.height(Tokens.Space.m))
 
         // 1. Standalone chat

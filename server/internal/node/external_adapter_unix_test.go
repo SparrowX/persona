@@ -53,38 +53,38 @@ func TestExternalAdapterHelperProcess(t *testing.T) {
 	}
 	data, err := os.ReadFile(os.Args[2])
 	if err != nil {
-		os.Exit(91)
+		exitNodeTest(91)
 	}
 	var state externalAdapterHelperState
 	if json.Unmarshal(data, &state) != nil {
-		os.Exit(92)
+		exitNodeTest(92)
 	}
 	args := os.Args[3:]
 	if args[0] == "hold-child" {
 		// Fd 3 is the parent's: one byte there once in the hold, so the parent leaves only a child that holds.
 		entered := os.NewFile(3, "entered")
 		externalAdapterHelperHold(state.BlockAddr, func() { _, _ = entered.Write([]byte{1}); _ = entered.Close() })
-		os.Exit(0)
+		exitNodeTest(0)
 	}
 	input, err := io.ReadAll(os.Stdin)
 	if err != nil {
-		os.Exit(93)
+		exitNodeTest(93)
 	}
 	dir, _ := os.Getwd()
 	call := externalAdapterHelperCall{Args: args, Dir: dir, Input: string(input), Mark: os.Getenv("EXAMPLE_ADAPTER_MARK")}
 	line, _ := json.Marshal(call)
 	f, err := os.OpenFile(state.Calls, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		os.Exit(94)
+		exitNodeTest(94)
 	}
 	_, _ = f.Write(append(line, '\n'))
 	_ = f.Close()
 	if args[0] == "exec" {
 		_, _ = os.Stdout.Write(line)
-		os.Exit(0)
+		exitNodeTest(0)
 	}
 	if !slices.Equal(args, []string{"inventory", "--protocol", "1", "--offline"}) || len(input) != 0 {
-		os.Exit(95)
+		exitNodeTest(95)
 	}
 	switch state.Mode {
 	case "hold":
@@ -96,39 +96,39 @@ func TestExternalAdapterHelperProcess(t *testing.T) {
 		// (the registry allows the parent's pipes externalAdapterPipeGrace), and the test waited for a hold that never came.
 		entered, signal, err := os.Pipe()
 		if err != nil {
-			os.Exit(96)
+			exitNodeTest(96)
 		}
 		child := exec.Command(os.Args[0], externalAdapterHelperFlag, os.Args[2], "hold-child")
 		child.Stdout, child.Stderr, child.ExtraFiles = os.Stdout, os.Stderr, []*os.File{signal}
 		if child.Start() != nil {
-			os.Exit(96)
+			exitNodeTest(96)
 		}
 		externalAdapterHelperHolder(state.Holders, child.Process.Pid) // before this parent leaves
 		_ = signal.Close()
 		var in [1]byte
 		if _, err := entered.Read(in[:]); err != nil {
-			os.Exit(89) // the child left without entering the hold
+			exitNodeTest(89) // the child left without entering the hold
 		}
 	case "secret-stderr":
 		_, _ = io.WriteString(os.Stderr, strings.Repeat("EXAMPLE_SECRET_NEVER_REPORT ", externalAdapterStderrLimit))
-		os.Exit(17)
+		exitNodeTest(17)
 	case "oversize":
 		_, _ = io.WriteString(os.Stdout, strings.Repeat("x", externalAdapterStdoutLimit+1))
-		os.Exit(0)
+		exitNodeTest(0)
 	}
 	if state.RawOutput != "" {
 		_, _ = io.WriteString(os.Stdout, state.RawOutput)
 	} else {
 		_, _ = os.Stdout.Write(state.Payload)
 	}
-	os.Exit(0)
+	exitNodeTest(0)
 }
 
 // externalAdapterHelperHolder adds pid, a process that is to dial the hold socket, to path.
 func externalAdapterHelperHolder(path string, pid int) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		os.Exit(98)
+		exitNodeTest(98)
 	}
 	_, _ = fmt.Fprintln(f, pid)
 	_ = f.Close()
@@ -139,7 +139,7 @@ func externalAdapterHelperHolder(path string, pid int) {
 func externalAdapterHelperHold(address string, entered func()) {
 	c, err := net.DialTimeout("unix", address, 2*time.Second)
 	if err != nil {
-		os.Exit(97)
+		exitNodeTest(97)
 	}
 	_, _ = io.WriteString(c, "ready\n")
 	if entered != nil {

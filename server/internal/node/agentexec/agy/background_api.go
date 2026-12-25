@@ -38,10 +38,6 @@ func (b BackgroundTasks) FiniteShellKind(id proto.BackgroundTaskID) (int, bool) 
 	return k, ok
 }
 
-// TaskOver reports whether the transcript ended the task or it was typed into
-// at or after since.
-func (b BackgroundTasks) TaskOver(id string, since time.Time) bool { return b.taskOver(id, since) }
-
 // Apply projects the reconciled tasks onto a session row.
 func (b BackgroundTasks) Apply(s *proto.Session) { b.apply(s) }
 

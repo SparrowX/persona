@@ -74,6 +74,7 @@ func synthesize(ctx context.Context, client *http.Client, cred credentials, voic
 }
 
 func synthesizeOne(ctx context.Context, client *http.Client, cred credentials, voice, text string, emit func([]byte) error) error {
+	client = guardRedirects(client)
 	body, _ := json.Marshal(ttsRequest{User: ttsUser{UID: "persona"},
 		ReqParams: ttsParams{Text: text, Speaker: voice, AudioParams: ttsAudioParams{Format: "pcm", SampleRate: ttsRate}}})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ttsURL, bytes.NewReader(body))

@@ -111,9 +111,13 @@
     <string name="app_capsule_keeper_description">锁屏、清理后台后让悬浮胶囊继续显示。Persona 不会读取屏幕内容或你输入的文字。</string>
     <string name="app_capsule_turned_off">已关闭胶囊，可在「设置 › 悬浮胶囊」重新打开</string>
     <string name="app_capsule_lark_group">飞书消息</string>
-    <string name="app_capsule_keeper_channel">悬浮胶囊</string>
     <string name="app_capsule_keeper_off_title">悬浮胶囊的保持常驻被关闭了</string>
     <string name="app_capsule_keeper_off_text">更新后系统关闭了「Persona 悬浮胶囊」无障碍服务。点此到「无障碍」重新开启，锁屏后胶囊才不会消失。</string>
+    <string name="app_accessibility_recovery_channel">无障碍</string>
+    <string name="app_accessibility_off_title">Persona 无障碍服务被关闭了</string>
+    <string name="app_accessibility_off_text">更新或重启后，系统关闭了 Persona 的无障碍服务。点此到「无障碍」重新开启，悬浮胶囊和远程屏幕操控才能继续使用。</string>
+    <string name="app_accessibility_remote_off_title">远程屏幕操控被关闭了</string>
+    <string name="app_accessibility_remote_off_text">更新或重启后，系统关闭了 Persona 远程屏幕操控的无障碍服务。点此到「无障碍」重新开启。</string>
     <string name="app_assist_context_title">当前屏幕</string>
     <string name="app_assist_open_in_persona">在 Persona 中打开</string>
     <string name="app_assist_close">关闭</string>

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -200,5 +201,31 @@ func TestReadLocalUsageFilesLimitsSourceCount(t *testing.T) {
 	}
 	if got := orchestrator.ReadLocalUsageFiles(t.Context(), stateDir, now); len(got) != orchestrator.LocalFileMaxSources {
 		t.Fatalf("read %d files, want at most %d valid sources", len(got), orchestrator.LocalFileMaxSources)
+	}
+}
+
+// Migrated from internal/node/usagewindows_local_file_test.go (W13-2A, Refs #41307 / #33387).
+func TestLocalUsageFilePreservesNameForBuiltInProviderID(t *testing.T) {
+	now := time.Now().UTC()
+	body := strings.Replace(quotaLocalUsageFixture(now, `"balance":{"amount":"0","currency":"USD"}`), "my-provider", usagequota.AgyAgent, 1)
+	account, ok := orchestrator.ParseLocalUsageFile([]byte(body), now)
+	if !ok {
+		t.Fatal("the registered source rejected a built-in provider ID")
+	}
+	key := orchestrator.LocalFileKey("custom-plan.json")
+	dir := t.TempDir()
+	st := orchestrator.NewStore(dir)
+	accounts := map[string]proto.UsageNodeAccount{key: {UsageAccount: account, SourceKey: key}}
+	st.SetAccounts(nil, accounts, now, false, false)
+	if err := st.Write(accounts); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := orchestrator.NewStore(dir).Restore(now)
+	merged := usagequota.MergeUsage(restarted.Accounts, nil, now)
+	snap := usagequota.FormatSnapshot(merged, now, now)
+	if len(snap.Accounts) != 1 || snap.Accounts[0].Provider != usagequota.AgyAgent ||
+		snap.Accounts[0].Name != "Custom plan" {
+		t.Fatalf("the registered account name changed after restart: %+v", snap.Accounts)
 	}
 }

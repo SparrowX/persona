@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/peer"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -339,9 +340,6 @@ func TestOutsideClaudeDiscardedIsNotHeld(t *testing.T) {
 	}
 }
 
-// The envelope is one Claude Code 2.1.326 parses, with from-mode read back as stated, and a body carrying the closing
-// tag still parses as one message.
-
 // A session waiting on a permission prompt or another dialog takes the message into its queue, but reads it only once
 // that is answered at the computer: the send succeeds and says so (waits_on_computer); one that is working or idle
 // does not. (One waiting on its own question takes the message as the answer: claudepeer_stop_test.go.)
@@ -399,7 +397,7 @@ func TestOutsideClaudeSendRefusals(t *testing.T) {
 	if err := send("/model opus"); !isRefusal(err, peerCommand) {
 		t.Errorf("slash command: %v", err)
 	}
-	if err := send(strings.Repeat("x", peerLineMax)); !isRefusal(err, peerTooLong) {
+	if err := send(strings.Repeat("x", peerLineMax)); !isRefusal(err, peer.CodeTooLong) {
 		t.Errorf("too long: %v", err)
 	}
 
@@ -410,7 +408,7 @@ func TestOutsideClaudeSendRefusals(t *testing.T) {
 
 	if peerAuthRequired {
 		writeOutsideClaude(t, home, sidA, "cli", "idle", inbox, nil)
-		_ = os.Remove(filepath.Join(home, ".claude", "sessions", peerKeyName(os.Getpid(), inbox.path)))
+		_ = os.Remove(filepath.Join(home, ".claude", "sessions", peer.KeyName(os.Getpid(), inbox.path)))
 		if err := send("hi"); !isRefusal(err, peerUnreachable) {
 			t.Errorf("no key: %v", err)
 		}
@@ -425,14 +423,6 @@ func TestOutsideClaudeSendRefusals(t *testing.T) {
 		t.Errorf("no inbox: %v", err)
 	}
 }
-
-// The key file's name is the sha256 of the canonical inbox path, as Claude Code derives it (a pipe's name in lower
-// case, LOCAL\ kept); the number checked against a key file Claude Code 2.1.308 wrote for a pipe of this shape.
-
-// The session takes a message: what peerTaken looks for in its transcript.
-
-// A line longer than peerSeen decodes (a user line with pasted images inline, a large tool result) is read past: the
-// queue-operation after it still counts, and nothing is made up when none follows.
 
 // A message sent through a claude's inbox comes back in its transcript as a peer's message signed Persona (a hidden
 // line when the session rested, a queued command while it worked): that line is the send's copy, tied to its
@@ -511,7 +501,7 @@ func TestOutsideClaudeTriageOwnerAnswers(t *testing.T) {
 			if got := envelopeHead(t, inbox, 0); !strings.Contains(got, `from-mode="bypass"`) {
 				t.Fatalf("unattested answer: %s", got)
 			}
-			if peerHeldSeen(path, 0) {
+			if peer.HeldSeen(path, 0) {
 				t.Fatal("owner answer held")
 			}
 			if _, err := request(t, n, "session.send", params); err != nil {

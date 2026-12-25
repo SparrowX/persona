@@ -71,31 +71,25 @@ describe("CodexReadOnlyLine", () => {
     expect(document.body.textContent).toContain(t("chat-takeover.reason_encrypted_context"));
   });
 
-  it("merges Terminal, Resume, and compact takeover controls for stopped Codex sessions with terminal capability", async () => {
-    const onTerminal = vi.fn();
+  it("can host the TakeoverAction controller silently (visible=false) for stopped resumable sessions triggered via the header menu", async () => {
+    state.api.mockResolvedValue({
+      running: false, can_resume: true, token: "tok-menu", cwd: "/work",
+      transcript_path: "/tmp/t", continuation_prompt: "Continue",
+    });
+    const onConsumed = vi.fn();
     const stoppedCodex = {
       ...readOnlyCodex,
       status: "offline",
       capabilities: { read: true, send: false, terminal: true, takeover: { running: false, can_resume: true } },
     } as Session;
     act(() => root.render(
-      <CodexReadOnlyLine session={stoppedCodex} visible stopped={{ mid: "m1", sid: "codex-1", onTerminal }} />,
+      <CodexReadOnlyLine session={stoppedCodex} visible={false} takeOverRequested onTakeOverConsumed={onConsumed} />,
     ));
     await flush();
-    expect(host.querySelector("[data-stopped-agent]")).toBeTruthy();
-    expect(host.querySelector("[data-stopped-agent]")?.textContent).toContain(readOnlyCodex.read_only_reason);
-    expect(host.querySelector("[data-codex-readonly-line]")).toBeTruthy();
-    const labels = [...host.querySelectorAll("button")].map((b) => b.textContent?.trim());
-    // t() returns an unknown key as is, so compare with real words too: a raw key is not a label
-    expect(labels.filter((label) => /^[a-z-]+\.[a-z_]+$/.test(label ?? ""))).toEqual([]);
-    expect(labels).toContain(t("lib-terminals.terminal"));
-    expect(labels).toContain(t("session-terminalpanel.resume"));
-    expect(labels).toContain(t("chat-takeover.takeover"));
-    const more = host.querySelector(`button[aria-label="${t("chat-chatview.more_actions")}"]`);
-    expect(more).toBeTruthy();
-    const actionWrap = more!.parentElement!;
-    expect(actionWrap.className).toContain("flex-wrap");
-    expect(actionWrap.className).toContain("justify-end");
+    expect(host.querySelector("[data-codex-readonly-line]")).toBeNull();
+    expect(host.querySelector("[data-stopped-agent]")).toBeNull();
+    expect(onConsumed).toHaveBeenCalledTimes(1);
+    expect(state.api).toHaveBeenCalledWith("/machines/m1/codex/codex-1/takeover");
   });
 
   it("triggers takeOverRequested from an inactive view layer and keeps the portaled dialog open across view switches", async () => {

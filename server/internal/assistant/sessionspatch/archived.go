@@ -19,15 +19,20 @@ func (h *History) ResetArchived() { h.archived = nil }
 
 // archivedSent is what was told of a machine's archived rows last (fleet.archived): the record set and listed keys the archive's own rows came from (archiveTail), the reviewers left out, and the node's archived rows by the length and SHA-256 of their JSON. While it is the same, the archive's rows are not made again, let alone told.
 type archivedSent struct {
-	of     *map[string]archiveread.Record
-	listed string
-	hidden string
-	n      int
-	sum    [sha256.Size]byte
+	of         *map[string]archiveread.Record
+	listed     string
+	hidden     string
+	incomplete bool
+	n          int
+	sum        [sha256.Size]byte
 }
 
 // TellArchived tells the hub machine's archived rows (fleet.archived) when they are not what it was told last, the reviewers in hide left out as from the list. sentMu is held.
 func (h *History) TellArchived(machine string, part archiveread.Part, hide map[[2]string]bool, attach func(string, []proto.Session), tell func(string, any) error) bool {
+	return h.tellArchived(machine, part, hide, false, attach, tell)
+}
+
+func (h *History) tellArchived(machine string, part archiveread.Part, hide map[[2]string]bool, incomplete bool, attach func(string, []proto.Session), tell func(string, any) error) bool {
 	var hidden []string
 	for k := range hide {
 		if k[0] == machine {
@@ -42,7 +47,7 @@ func (h *History) TellArchived(machine string, part archiveread.Part, hide map[[
 		}
 	}
 	b, _ := json.Marshal(rows)
-	sent := archivedSent{of: part.Of, listed: part.Listed, hidden: strings.Join(hidden, "\n"), n: len(b), sum: sha256.Sum256(b)}
+	sent := archivedSent{of: part.Of, listed: part.Listed, hidden: strings.Join(hidden, "\n"), incomplete: incomplete, n: len(b), sum: sha256.Sum256(b)}
 	if last, ok := h.archived[machine]; ok && last == sent {
 		return true
 	}
@@ -59,8 +64,9 @@ func (h *History) TellArchived(machine string, part archiveread.Part, hide map[[
 	}
 	attach(machine, rows)
 	if err := tell(assistantwire.EventFleetArchived, assistantwire.FleetArchived{
-		MachineID: wireids.MachineID(machine),
-		Sessions:  rows,
+		MachineID:  wireids.MachineID(machine),
+		Sessions:   rows,
+		Incomplete: incomplete,
 	}); err != nil {
 		delete(h.archived, machine)
 		return false

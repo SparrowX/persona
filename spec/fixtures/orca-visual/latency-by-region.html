@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Latency by region</title>
+<style>
+  body { margin: 0; background: var(--background, #fff); color: var(--foreground, #171717); font: 14px/1.5 var(--font-sans, system-ui, sans-serif) }
+  h1 { margin: 0; font-size: 16px }
+  p { margin: 0 0 12px; color: var(--muted-foreground, #6b7280) }
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px }
+  .tile { padding: 10px 12px; border: 1px solid var(--border, #e5e5e5); border-radius: var(--radius, 8px); background: var(--card, #f5f5f5); color: var(--card-foreground, #171717) }
+  .tile small { display: block; color: var(--muted-foreground, #6b7280) }
+  .tile b { font-size: 18px; white-space: nowrap }
+  .bar { display: grid; grid-template-columns: 110px 1fr 56px; align-items: center; gap: 10px; margin: 4px 0 }
+  .bar i { display: block; height: 14px; border-radius: 0 4px 4px 0; background: var(--chart-1, #2563eb) }
+  .bar span:last-child { text-align: right; font-variant-numeric: tabular-nums }
+  .over { color: var(--destructive, #b91c1c) }
+  h2 { margin: 14px 0 4px; font-size: 14px }
+  .legend { display: flex; gap: 14px; color: var(--muted-foreground, #6b7280) }
+  .legend i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 2px }
+  button { margin-top: 10px; padding: 6px 12px; border: 0; border-radius: var(--radius, 8px); background: var(--primary, #171717); color: var(--primary-foreground, #fafafa); font: inherit }
+  img { display: block; width: 96px; margin-top: 12px; border-radius: var(--radius, 8px) }
+</style>
+</head>
+<body>
+<h1>Latency by region</h1>
+<p>p95 in milliseconds, last 7 days. The target is 300 ms.</p>
+<div class="tiles">
+  <div class="tile"><small>Slowest</small><b class="over">412 ms</b></div>
+  <div class="tile"><small>Median region</small><b>238 ms</b></div>
+  <div class="tile"><small>Over target</small><b>1 of 4</b></div>
+</div>
+<div class="bar"><span>Europe</span><i style="width: 100%"></i><span class="over">412</span></div>
+<div class="bar"><span>Asia Pacific</span><i style="width: 65%"></i><span>268</span></div>
+<div class="bar"><span>South America</span><i style="width: 50%"></i><span>208</span></div>
+<div class="bar"><span>North America</span><i style="width: 32%"></i><span>131</span></div>
+<h2>Europe and North America, by day</h2>
+<div class="legend"><span><i id="k1"></i>Europe</span><span><i id="k2"></i>North America</span></div>
+<svg id="days" viewBox="0 0 600 150" width="100%" role="img" aria-label="p95 by day"></svg>
+<button type="button">Show the raw numbers</button>
+<img src="map.png" alt="Regions measured">
+<script>
+  const theme = getComputedStyle(document.documentElement);
+  const color = (name, fallback) => theme.getPropertyValue(name).trim() || fallback;
+  const days = document.getElementById("days");
+  const add = (tag, attrs, text) => {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    if (text) el.textContent = text;
+    days.appendChild(el);
+  };
+  const x = (i) => 40 + i * 90, y = (ms) => 125 - ms / 4;
+  for (const ms of [0, 200, 400]) {
+    add("line", { x1: 40, x2: 580, y1: y(ms), y2: y(ms), stroke: color("--border", "#e5e5e5") });
+    add("text", { x: 32, y: y(ms) + 4, "text-anchor": "end", "font-size": 11, fill: color("--muted-foreground", "#6b7280") }, String(ms));
+  }
+  ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].forEach((day, i) =>
+    add("text", { x: x(i), y: 145, "text-anchor": "middle", "font-size": 11, fill: color("--foreground", "#171717") }, day));
+  [[["#2563eb", "--chart-1", "k1"], [301, 318, 344, 372, 398, 405, 412]], [["#059669", "--chart-2", "k2"], [128, 131, 127, 133, 130, 129, 131]]].forEach(([[fallback, name, key], values]) => {
+    const stroke = color(name, fallback);
+    add("polyline", { points: values.map((ms, i) => x(i) + "," + y(ms)).join(" "), fill: "none", stroke, "stroke-width": 2, "stroke-linejoin": "round" });
+    document.getElementById(key).style.background = stroke;
+  });
+</script>
+</body>
+</html>

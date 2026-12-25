@@ -67,7 +67,7 @@ export function orthogonalSidebarChats(
     const id = row.session || row.id;
     if (!id || (row.group && row.group !== group) || (row.manager && row.manager !== manager) ||
       (id === main && (!mainMachine || row.machine === mainMachine))) continue;
-    const data = row.data();
+    const data = row.readData();
     if (Wire.bool(data, 'archived') || isAside(data)) continue;
     const pin = pinnedById.get(id);
     if (pin && id !== main && id !== background) {

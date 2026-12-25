@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/nwverse/persona/server/internal/assistant/kernel"
@@ -30,6 +31,15 @@ type Runtime struct {
 	wrap      func(string, http.HandlerFunc) http.HandlerFunc
 	logf      func(string, ...any)
 	jobs      kernel.Jobs
+
+	// activations counts each live activation of a module across hot
+	// disable/enable generations. It is read into every Snapshot.
+	activationsMu sync.Mutex
+	activations   map[string]uint64
+	// commitMu serializes module record commits against the snapshot swap and
+	// the tenure-ending settings write. A commit takes RLock for its whole
+	// transaction; unload and tenure retirement take Lock at the host boundary.
+	commitMu sync.RWMutex
 }
 
 // Snapshot is one generation of the manager HTTP router, admitted modules and advertised features.
@@ -39,7 +49,94 @@ type Snapshot struct {
 	routes   []string
 	features []string
 	off      []string // cold choices at boot and hot choices applied to this snapshot
+
+	// activations is the per-module live generation in this snapshot. It is
+	// absent for modules not loaded here.
+	activations map[string]uint64
 }
+
+// Activation returns the module's current activation epoch (1 on first load,
+// bumped on every unload/reload), or 0 when it is not loaded.
+func (s *Snapshot) Activation(id string) uint64 {
+	if s == nil || s.activations == nil {
+		return 0
+	}
+	return s.activations[id]
+}
+
+// CommitReadLock blocks a snapshot swap and tenure-end write for the duration
+// of a host record commit. The caller must pair it with CommitReadUnlock.
+func (r *Runtime) CommitReadLock() { r.commitMu.RLock() }
+
+func (r *Runtime) CommitReadUnlock() { r.commitMu.RUnlock() }
+
+// CommitWriteLock serializes the host lifecycle boundary (module unload or
+// tenure end) against in-flight record commits.
+func (r *Runtime) CommitWriteLock() { r.commitMu.Lock() }
+
+// CommitWrite serializes the host lifecycle boundary (module unload or
+// tenure end) against in-flight record commits and returns the unlock.
+func (r *Runtime) CommitWrite() func() {
+	r.CommitWriteLock()
+	return r.CommitWriteUnlock
+}
+
+// OwnedActivation reports the current generation's activation epoch for id, or
+// 0 when the module is absent. It is the narrow read surface the owned-schedule
+// bridge uses without depending on Snapshot or the kernel types.
+func (r *Runtime) OwnedActivation(id string) uint64 {
+	s := r.Current()
+	if s == nil {
+		return 0
+	}
+	return s.Activation(id)
+}
+
+// OwnedModuleLoaded reports whether id is loaded in the current generation.
+func (r *Runtime) OwnedModuleLoaded(id string) bool {
+	s := r.Current()
+	return s != nil && s.Kernel() != nil && s.Kernel().Loaded(id)
+}
+
+// OwnedScheduleConsumer returns the live consumer registered for one slot.
+func (r *Runtime) OwnedScheduleConsumer(id, slot string) (modapi.ScheduleConsumer, bool) {
+	s := r.Current()
+	if s == nil || s.Kernel() == nil {
+		return nil, false
+	}
+	return s.Kernel().ScheduleConsumer(id, slot)
+}
+
+// EventConsumer returns the live consumer registered for an internal event
+// name in the current generation. It is absent while the module is unloaded.
+func (r *Runtime) EventConsumer(name string) (modapi.EventConsumer, bool) {
+	s := r.Current()
+	if s == nil || s.Kernel() == nil {
+		return nil, false
+	}
+	return s.Kernel().EventConsumer(name)
+}
+
+// RemovedModules returns module ids present in before but absent from after,
+// i.e. modules withdrawn by a hot switch.
+func RemovedModules(before, after *Snapshot) []string {
+	if before == nil || before.Kernel() == nil || after == nil || after.Kernel() == nil {
+		return nil
+	}
+	live := make(map[string]bool)
+	for _, m := range after.Kernel().Modules() {
+		live[m.ID] = true
+	}
+	var removed []string
+	for _, m := range before.Kernel().Modules() {
+		if !live[m.ID] {
+			removed = append(removed, m.ID)
+		}
+	}
+	return removed
+}
+
+func (r *Runtime) CommitWriteUnlock() { r.commitMu.Unlock() }
 
 // Load publishes the startup snapshot. Only this call supplies ports and module instances to the loader.
 func (r *Runtime) Load(mods []modapi.Module, off []string, ports modapi.Ports, coreTools map[string]bool,
@@ -165,18 +262,41 @@ func (r *Runtime) Publish(sw settings.ModuleSwitch, changed func(toolsChanged bo
 	if slices.Equal(off, before.off) {
 		return nil
 	}
+	// Serialize the generation swap with host record commits and tenure-end
+	// writes: a commit that observed the old generation must finish before the
+	// module is withdrawn, and the new generation is visible only after store.
+	r.commitMu.Lock()
 	next := r.build(off)
 	if !before.kernel.SameColdModules(next.kernel) {
+		r.commitMu.Unlock()
 		return i18n.Err("assistant-profile.module_switch_live_conflict")
 	}
 	for _, id := range before.kernel.HotModules() {
 		if !slices.Contains(off, id) && (slices.Contains(before.off, id) || before.kernel.Loaded(id)) && !next.kernel.Loaded(id) {
+			r.commitMu.Unlock()
 			return i18n.Err("assistant-profile.module_switch_live_unavailable", i18n.Args{"id": id})
 		}
 	}
 	r.active.Store(next)
+	r.commitMu.Unlock()
 	changed(!before.kernel.SameMCPTools(next.kernel))
 	r.jobs.Reconcile()
+	return nil
+}
+
+// PublishSettled runs Publish and then settled after Publish has stopped and
+// joined removed modules' jobs. removed lists the module ids withdrawn by this
+// generation swap. The settled callback is the host boundary for retiring
+// owned tasks whose slot consumer can no longer run.
+func (r *Runtime) PublishSettled(sw settings.ModuleSwitch, changed func(toolsChanged bool),
+	settled func(removed []string)) error {
+	before := r.Current()
+	if err := r.Publish(sw, changed); err != nil {
+		return err
+	}
+	if settled != nil {
+		settled(RemovedModules(before, r.Current()))
+	}
 	return nil
 }
 
@@ -203,7 +323,33 @@ func (r *Runtime) build(off []string) *Snapshot {
 			routes = append(routes, route.pattern)
 		}
 	}
-	return &Snapshot{kernel: k, mux: builder.router(), routes: routes, features: features(k, off), off: off}
+	return &Snapshot{kernel: k, mux: builder.router(), routes: routes, features: features(k, off), off: off,
+		activations: r.advanceActivations(k)}
+}
+
+// advanceActivations bumps the epoch for every module that transitions from
+// absent to loaded and carries the current epoch for the rest.
+func (r *Runtime) advanceActivations(k *kernel.Kernel) map[string]uint64 {
+	r.activationsMu.Lock()
+	defer r.activationsMu.Unlock()
+	if r.activations == nil {
+		r.activations = map[string]uint64{}
+	}
+	prev := r.active.Load()
+	loadedBefore := map[string]bool{}
+	if prev != nil && prev.kernel != nil {
+		for _, m := range prev.kernel.Modules() {
+			loadedBefore[m.ID] = true
+		}
+	}
+	out := make(map[string]uint64)
+	for _, m := range k.Modules() {
+		if !loadedBefore[m.ID] {
+			r.activations[m.ID]++
+		}
+		out[m.ID] = r.activations[m.ID]
+	}
+	return out
 }
 
 // LoadedNames names the loaded modules for startup logs. The core-only smoke check reads this line.

@@ -83,7 +83,6 @@ struct CallScreenTests {
         _ = calls.presented
         _ = calls.ownerCall
         _ = calls.refusal
-        _ = calls.speechSetup
         _ = calls.route.external
         _ = calls.route.speakerOn
         calls.returnedToApp()

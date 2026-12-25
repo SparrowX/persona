@@ -45,6 +45,17 @@ func VisibleCardMarkdownRunes(raw string) int {
 	return utf8.RuneCountInString(plain)
 }
 
+// VisibleCardElementText returns a Markdown or div/note element's visible text and rune count.
+func VisibleCardElementText(el map[string]any) (string, int) {
+	if el["tag"] == "markdown" {
+		content, _ := el["content"].(string)
+		return content, VisibleCardMarkdownRunes(content)
+	}
+	text, _ := el["text"].(map[string]any)
+	content, _ := text["content"].(string)
+	return content, utf8.RuneCountInString(content)
+}
+
 // AssertNoMidWordCut verifies that any ellipsis in text follows a clean word, CJK, or punctuation boundary
 // rather than slicing through the middle of an ASCII word, version, or URL token.
 func AssertNoMidWordCut(t *testing.T, label, text, source string) {

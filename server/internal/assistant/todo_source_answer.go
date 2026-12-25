@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/channelpace"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
-
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -44,7 +44,7 @@ func (s *Service) sourceFinalReply(ctx context.Context, t Todo) (text string, wa
 		if len(reply) == 0 || reply[len(reply)-1].TS.Before(a.LinkedAt) {
 			continue
 		}
-		if text := readSourceReply(ctx, busTranscript{s: s, machine: a.MachineID, session: a.SessionID}, reply); text != "" {
+		if text := readSourceReply(ctx, channelpace.NewTranscript(s.call, a.MachineID, a.SessionID), reply); text != "" {
 			return text, 0
 		}
 		wait = sourceReportWait
@@ -114,7 +114,7 @@ func (s *Service) sourceMainReply(ctx context.Context, t Todo) (text string, wai
 		}
 		return "", wait
 	}
-	if text := readSourceReply(ctx, busTranscript{s: s, machine: machine, session: t.Origin}, reply); text != "" {
+	if text := readSourceReply(ctx, channelpace.NewTranscript(s.call, machine, t.Origin), reply); text != "" {
 		return text, 0
 	}
 	return "", unknown()

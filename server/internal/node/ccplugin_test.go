@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/peer"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -91,12 +92,12 @@ func TestCCPluginFallsBackToTheInbox(t *testing.T) {
 		reason             string
 		pluginGets         int
 	}{
-		{"busy, a plugin from before busy_input", "busy", "submit", relayOutdated, 0},
-		{"behind a dialog, a plugin from before busy_input", "waiting", "submit", relayOutdated, 0},
-		{"a state the plugin does not deliver in", "starting", "submit", relayBusy, 0},
-		{"no plugin", "idle", "", relayNoPlugin, 0},
-		{"refused", "idle", "refuse", relayRefused, 1},
-		{"silent", "idle", "silent", relayUnconfirmed, 1},
+		{"busy, a plugin from before busy_input", "busy", "submit", peer.RelayOutdated, 0},
+		{"behind a dialog, a plugin from before busy_input", "waiting", "submit", peer.RelayOutdated, 0},
+		{"a state the plugin does not deliver in", "starting", "submit", peer.RelayBusy, 0},
+		{"no plugin", "idle", "", peer.RelayNoPlugin, 0},
+		{"refused", "idle", "refuse", peer.RelayRefused, 1},
+		{"silent", "idle", "silent", peer.RelayUnconfirmed, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n, f, home := herdrNode(t)
@@ -326,11 +327,6 @@ func TestCCPluginStatus(t *testing.T) {
 	}
 }
 
-// Only Persona's own prompt submitted as the person's words counts as taken: not another plugin's, not one framed as
-// a plugin's message, not a peer's; Claude Code's queue entry for it does.
-
-// Only an HTTP request line is the plugin's; the JSON requests keep their way.
-
 // A 0.2.0 plugin advertising busy_input and interrupt queues owner follow-ups as user input while a turn runs (setting
 // queued: true without touching the peer inbox) and aborts the active turn on OwnerInterrupt.
 func TestCCPluginQueuesBusyOwnerMessageAndAbortsTurn(t *testing.T) {
@@ -512,7 +508,7 @@ func TestCCPluginUnconfirmedRelaySaysWhy(t *testing.T) {
 	}
 	data := map[string]any{}
 	_ = json.Unmarshal(re.Data, &data)
-	if data["delivered"] != deliveredUnknown || data["delivered_as"] != deliveredRelayed || data["relay_reason"] != relayOutdated {
+	if data["delivered"] != deliveredUnknown || data["delivered_as"] != deliveredRelayed || data["relay_reason"] != peer.RelayOutdated {
 		t.Errorf("error data %s", re.Data)
 	}
 	// Anyone else's message says nothing of a way it went.
@@ -532,29 +528,27 @@ func TestCCPluginWaitsForARestartedNodesPlugin(t *testing.T) {
 		pluginGets, inboxN int
 	}{
 		{"plugin installed, node just started", true, true, deliveredUserInput, "", 1, 0},
-		{"plugin not installed there", false, true, deliveredRelayed, relayNoPlugin, 0, 1},
-		{"node running for a while", true, false, deliveredRelayed, relayNoPlugin, 0, 1},
+		{"plugin not installed there", false, true, deliveredRelayed, peer.RelayNoPlugin, 0, 1},
+		{"node running for a while", true, false, deliveredRelayed, peer.RelayNoPlugin, 0, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n, f, home := herdrNode(t)
 			noPaneEnv(t)
 			shortPeerWait(t, 2*time.Second)
 			shortPluginWaits(t)
-			oldWait, oldInstalled := ccPluginRejoinWait, ccPluginInstalledFor
-			ccPluginRejoinWait = 3 * time.Second
+			n.ccPlugins.rejoinWait = 3 * time.Second
 			entered := make(chan struct{})
 			var installed sync.Once
-			ccPluginInstalledFor = func(_ *Node, dir string) bool {
+			n.ccPlugins.installedFor = func(dir string) bool {
 				present := c.installed && sameDir(dir, filepath.Join(home, ".claude"))
 				if present {
 					installed.Do(func() { close(entered) })
 				}
 				return present
 			}
-			t.Cleanup(func() { ccPluginRejoinWait, ccPluginInstalledFor = oldWait, oldInstalled })
-			n.bootAt = time.Now()
+			n.boot.node = time.Now()
 			if !c.fresh {
-				n.bootAt = time.Now().Add(-time.Hour)
+				n.boot.node = time.Now().Add(-time.Hour)
 			}
 			p := bgTranscript(t, home, home, sidA, "plan")
 			inbox := newFakeInbox(t, p)

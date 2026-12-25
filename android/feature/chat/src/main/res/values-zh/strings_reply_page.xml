@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_page_untitled">页面</string>
+    <string name="chat_page_failed">这个页面没有加载出来。</string>
+    <string name="chat_page_retry">重试</string>
+    <string name="chat_page_full_screen">全屏</string>
+    <string name="chat_export_page">[页面：%1$s]</string>
+</resources>

@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	artifactapp "github.com/nwverse/persona/server/internal/hub/artifacts/app"
 	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
@@ -47,7 +46,6 @@ type adminState struct {
 
 	failures       authLimiter // failed sign-ins per source
 	publicFailures authLimiter // failed sign-ins from outside the LAN, all together
-	doctorMu       sync.Mutex
 
 	ifCache       []ifacePrefix
 	ifCached      time.Time
@@ -242,9 +240,6 @@ func (h *Hub) adminPage(dir string) http.Handler {
 	return httpauth.AdminPage(dir, embedded)
 }
 
-// readAdminJSON decodes a small JSON body into v (an empty body is {}).
-var readAdminJSON = apierr.ReadAdminJSON
-
 // supervised is whether something restarts the hub when it exits: systemd (INVOCATION_ID), a container's restart
 // policy, or PERSONA_SUPERVISED=1 for anything else that does.
 func (h *Hub) supervised() bool {
@@ -314,6 +309,49 @@ func (h *Hub) adminDeps() httpauth.Deps {
 		PendingRestart: func(l i18n.Lang) httpauth.RestartView {
 			r := h.pendingRestart(l)
 			return httpauth.RestartView{Required: r.Required, Reasons: r.Reasons}
+		},
+		ConfiguredName: h.configuredHubName,
+		DefaultName:    h.defaultHubName,
+		StartedAt:      func() time.Time { return processStart.UTC() },
+		Supervised:     h.supervised,
+		Restart:        h.restartHub,
+		ApplyHubName: func(name string) {
+			h.adminInit()
+			h.admin.mu.Lock()
+			h.admin.name = &name
+			h.admin.mu.Unlock()
+		},
+		SendLinkEndpoints: h.sendLinkEndpoints,
+		AdminManagers: func(ctx context.Context) (string, []httpauth.AdminManager, error) {
+			def := h.defaultOwner(ctx)
+			list, err := h.adminManagerList(ctx, def)
+			if err != nil {
+				return def, nil, err
+			}
+			managers := make([]httpauth.AdminManager, len(list))
+			for i, m := range list {
+				managers[i] = httpauth.AdminManager{
+					ID: m.ID, Name: m.Name, Online: m.Online, Default: m.ID == def, Builtin: m.Builtin,
+					Host: m.Host, Version: m.Version, LastSeen: m.LastSeen,
+				}
+			}
+			return def, managers, nil
+		},
+		DoctorDir: func() string {
+			if h.cfg.dir != "" {
+				return h.cfg.dir
+			}
+			return dataDir()
+		},
+		Doctor: func(ctx context.Context, dir string, l i18n.Lang) httpauth.DoctorReport {
+			report := runDoctor(ctx, dir, l)
+			items := report.itemsOrEmpty()
+			next := report.nextOrEmpty()
+			out := make([]httpauth.DoctorItem, len(items))
+			for i, item := range items {
+				out[i] = httpauth.DoctorItem{Level: item.Level, Item: item.Item, Detail: item.Detail}
+			}
+			return httpauth.DoctorReport{Items: out, Next: next}
 		},
 		Prefixes: func() []httpauth.InterfacePrefix {
 			if h.admin.prefixes != nil {
@@ -443,6 +481,11 @@ func (h *Hub) machineDeps() httpauth.MachineDeps {
 			return httpauth.RestartView{Required: r.Required, Reasons: r.Reasons}
 		},
 		RequestLang: h.requestLang,
+		DeviceCaller: func(r *http.Request) httpauth.DeviceCaller {
+			p := principalOf(r.Context())
+			return httpauth.DeviceCaller{Actor: trustActor(p), Full: mayTrust(p), Master: p.ID == ""}
+		},
+		SourceLoopback: func(r *http.Request) bool { return h.sourceOf(r) == sourceLoopback },
 
 		AddOwnedLocalMachine: func(ctx context.Context, mc *httpauth.MachineConfigView, manager string, raw json.RawMessage) error {
 			if len(raw) > 0 {

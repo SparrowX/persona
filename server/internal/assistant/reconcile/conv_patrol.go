@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -203,7 +204,7 @@ func IsPureWakeRuntimeText(text string) bool {
 func isTransientSafetyReason(reason string) bool {
 	switch reason {
 	case "", "conversation_active", "conversation_recovering", "pending_interaction",
-		"user_paused", "session_offline_or_placeholder", "relay_state_unknown", "supervision_hold":
+		"user_paused", "session_offline_or_placeholder", "relay_state_unknown", "supervision_hold", "refused_turn":
 		return true
 	default:
 		return false
@@ -234,6 +235,8 @@ func ClassifyRecoverySafetyAt(snap ConversationPatrolSnapshot, now time.Time) Re
 		return RecoverySafety{reason: "conversation_active"}
 	case row.PendingSwitchValue() != nil || snap.logicalSwitchPending || snap.draining || logicalrow.HasPendingInput(&row):
 		return RecoverySafety{reason: "conversation_recovering"}
+	case safetyrefusal.Refused(row):
+		return RecoverySafety{reason: "refused_turn"} // what it would send starts one more refused turn
 	case !snap.managerQueueKnown:
 		return RecoverySafety{reason: "relay_state_unknown"}
 	case snap.isInboxOrGuest:

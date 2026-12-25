@@ -10,7 +10,7 @@ import { addressText } from "../../lib/mail-stored";
 import { isExactMailDeepLink, mailOpenURL, mailProviderName, replyAllDraft, replyDraft, setMailSeen, type ComposeDraft, type MailMessage } from "./mail";
 import { hubTranslation, isForeignCached, languageName, strippedHTML, translateMail, translatesMail, useTranslatePrefs, type MailTranslation } from "../../lib/translate";
 import { t } from "../../i18n";
-import { Button, cx, Loading, Spinner, toast } from "../../ui/atoms";
+import { Button, copyText, cx, Loading, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ComposeDialog } from "./ComposeDialog";
 import { Glyph } from "../../views/inbox/InboxParts";
@@ -213,12 +213,7 @@ export function FullMailBody({ item, onLatest }: { item: InboxItem; onLatest?: (
   const copySubject = async () => {
     const subject = msg.subject?.trim();
     if (!subject) return;
-    try {
-      await navigator.clipboard.writeText(subject);
-      toast(t("inbox-inboxbodies.subject_copied"), "ok");
-    } catch {
-      toast(t("inbox-inboxbodies.subject_copy_failed"), "error");
-    }
+    await copyText(subject, { done: t("inbox-inboxbodies.subject_copied"), failed: t("inbox-inboxbodies.subject_copy_failed") });
   };
 
   return (

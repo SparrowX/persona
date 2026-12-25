@@ -430,3 +430,97 @@ func MeetingCompanionSettingSet[C any](
 		return adapt(SetMeetingCompanionSetting(ctx, key, raw, read, hasStore, save))
 	}
 }
+
+// MeetingCompanionSettingGetOf builds the persona_settings getter from a generic profile reader.
+func MeetingCompanionSettingGetOf[S any](
+	key string,
+	readProfile func(context.Context) S,
+	fieldOf func(S) MeetingCompanionSettings,
+) func(context.Context) (string, error) {
+	return MeetingCompanionSettingGet(key, func(ctx context.Context) MeetingCompanionSettings {
+		return fieldOf(readProfile(ctx))
+	})
+}
+
+// MeetingCompanionSettingSetBatch builds a persona_settings setter that also supplies before/after values,
+// raw-state reader, profile assignment, and applied confirmation so multi-setting batches can stage and
+// reverse companion setting edits atomically.
+func MeetingCompanionSettingSetBatch[S, R, C any](
+	key string,
+	readProfile func(context.Context) S,
+	fieldOf func(S) MeetingCompanionSettings,
+	fieldPtr func(*S) *MeetingCompanionSettings,
+	hasStore func() bool,
+	updateProfile func(context.Context, func(*S) error) (R, error),
+	onChanged func(context.Context),
+	adapt func(
+		ctx context.Context,
+		summary string,
+		cardText func(i18n.Lang) string,
+		apply func(context.Context) (string, error),
+		before, after any,
+		current func(S) any,
+		assign func(*S) error,
+		applied string,
+		err error,
+	) (C, error),
+) func(context.Context, json.RawMessage) (C, error) {
+	read := func(ctx context.Context) MeetingCompanionSettings { return fieldOf(readProfile(ctx)) }
+	save := func(ctx context.Context, mutate func(*MeetingCompanionSettings)) error {
+		if _, err := updateProfile(ctx, func(s *S) error { mutate(fieldPtr(s)); return nil }); err != nil {
+			return err
+		}
+		if onChanged != nil {
+			onChanged(ctx)
+		}
+		return nil
+	}
+	return func(ctx context.Context, raw json.RawMessage) (C, error) {
+		summary, cardText, apply, err := SetMeetingCompanionSetting(ctx, key, raw, read, hasStore, save)
+		if err != nil || cardText == nil {
+			return adapt(ctx, summary, cardText, apply, nil, nil, nil, nil, "", err)
+		}
+		c := read(ctx)
+		switch key {
+		case MeetingLiveExplainerKey:
+			next := bytes.Equal(bytes.TrimSpace(raw), []byte("true"))
+			before := MeetingLiveExplainerOn(c)
+			current := func(s S) any { return fieldOf(s).MeetingLiveExplainer }
+			assign := func(s *S) error {
+				fieldPtr(s).MeetingLiveExplainer = assistantwire.CompanionToggleOf(next)
+				return nil
+			}
+			return adapt(ctx, summary, cardText, apply, before, next, current, assign, fmt.Sprintf("%s is %v now.", key, next), nil)
+		case MeetingPrivateAskEnabledKey:
+			next := bytes.Equal(bytes.TrimSpace(raw), []byte("true"))
+			before := MeetingPrivateAskEnabled(c)
+			current := func(s S) any { return fieldOf(s).MeetingPrivateAskEnabled }
+			assign := func(s *S) error {
+				fieldPtr(s).MeetingPrivateAskEnabled = assistantwire.CompanionToggleOf(next)
+				return nil
+			}
+			return adapt(ctx, summary, cardText, apply, before, next, current, assign, fmt.Sprintf("%s is %v now.", key, next), nil)
+		case MeetingLiveExplainerContextKey:
+			cleaned, _ := ParseMeetingExplainerContextSetting(raw)
+			before := MeetingLiveExplainerContext(c)
+			current := func(s S) any { return fieldOf(s).MeetingLiveExplainerContext }
+			assign := func(s *S) error {
+				v := cleaned
+				fieldPtr(s).MeetingLiveExplainerContext = &v
+				return nil
+			}
+			return adapt(ctx, summary, cardText, apply, before, cleaned, current, assign, key+" updated.", nil)
+		case MeetingPrivateAskModeKey:
+			mode, _ := ParseMeetingPrivateAskModeSetting(raw)
+			before := MeetingPrivateAskMode(c)
+			current := func(s S) any { return fieldOf(s).MeetingPrivateAskMode }
+			assign := func(s *S) error {
+				fieldPtr(s).MeetingPrivateAskMode = assistantwire.PrivateAskMode(mode)
+				return nil
+			}
+			return adapt(ctx, summary, cardText, apply, before, mode, current, assign, fmt.Sprintf("%s is %s now.", key, mode), nil)
+		default:
+			return adapt(ctx, summary, cardText, apply, nil, nil, nil, nil, "", nil)
+		}
+	}
+}

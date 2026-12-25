@@ -457,3 +457,52 @@ func TestLimitsEnforceFramedLanesAndControlRoute(t *testing.T) {
 	err = cObs.Call(ctx, "too.big", nil, nil)
 	require(t, err != nil && gotWriteEnforced, "expected WriteLimit rejection in observe mode to report Enforced=true, err=%v", err)
 }
+
+func TestLimitsEnforceInboundRejectDistinguishedFromOversizedReply(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	client, _ := pipePair(t, "c", "s", func(_, server *Peer) {
+		server.Limits = Limits{FrameBytes: 256, ConcurrentRequests: 1, ControlReserve: 1, Mode: LimitsEnforce}
+		server.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+			switch method {
+			case "hold":
+				entered <- struct{}{}
+				<-release
+				return map[string]bool{"ok": true}, nil
+			case "huge":
+				calls.Add(1)
+				return map[string]string{"pad": strings.Repeat("z", 512)}, nil
+			default:
+				calls.Add(1)
+				return map[string]bool{"ok": true}, nil
+			}
+		}
+	})
+	ctx := testTimeout(t, 5*time.Second)
+	held := async(func() error { return client.Call(ctx, "hold", nil, nil) })
+	receiveWithin(t, entered, 2*time.Second, "hold did not enter")
+
+	for _, method := range []string{"session.send", strings.Repeat("m", 200)} {
+		err := client.Call(ctx, method, nil, nil)
+		var re *Error
+		require(t, errors.As(err, &re) && re.Code == CodeLimitExceeded, "%s: got %T %v, want %s", method, err, err, CodeLimitExceeded)
+		require(t, errors.Is(err, ErrNotSent), "%s: inbound concurrency reject must carry ErrNotSent", method)
+		var meta struct {
+			Delivered     string `json:"delivered"`
+			NotDispatched bool   `json:"not_dispatched"`
+		}
+		require(t, json.Unmarshal(re.Data, &meta) == nil && meta.Delivered == "none" && meta.NotDispatched, "%s: unexpected reject data %s", method, re.Data)
+	}
+	requireEqual(t, calls.Load(), int32(0))
+
+	close(release)
+	requireOK(t, <-held)
+
+	err := client.Call(ctx, "huge", nil, nil)
+	var re *Error
+	require(t, errors.As(err, &re) && re.Code == CodeLimitExceeded, "huge: got %T %v, want %s", err, err, CodeLimitExceeded)
+	require(t, !errors.Is(err, ErrNotSent), "post-execution oversized reply must not carry ErrNotSent")
+	require(t, len(re.Data) == 0, "post-execution oversized reply must not carry not_dispatched data: %s", re.Data)
+	requireEqual(t, calls.Load(), int32(1))
+}

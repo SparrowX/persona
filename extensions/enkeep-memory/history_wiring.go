@@ -623,6 +623,9 @@ func (a *app) maybeRunHistory(ctx context.Context) {
 	if r := a.runningNow(); r != "" || a.stateSplitMigrating() {
 		return
 	}
+	if a.historyYieldsForDailyResume(now) {
+		return
+	}
 	key := now.Format(historyNightKeyLayout)
 	hctx, hcancel := context.WithCancel(ctx)
 	a.histMu.Lock()

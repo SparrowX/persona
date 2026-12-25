@@ -218,8 +218,14 @@ func TestRunHistoryPhases(t *testing.T) {
 var _ Host = (*lifecycleHost)(nil)
 
 func TestRunHistoryMixedVersions(t *testing.T) {
-	for _, tc := range []struct{ phase, want string }{
-		{"accepted", "accepted"}, {"running", "running"}, {"unconfirmed", "unconfirmed"}, {"future", "future"},
+	for _, tc := range []struct {
+		phase, want string
+		countedOK   bool
+	}{
+		{"accepted", "accepted", false},
+		{"running", "running", false},
+		{"unconfirmed", "unconfirmed", true},
+		{"future", "future", false},
 	} {
 		var rows []ScheduleRun
 		if err := json.Unmarshal([]byte(`[{"id":"pending","phase":"`+tc.phase+`","status":"ok"},{"id":"legacy","status":"ok"}]`), &rows); err != nil {
@@ -235,8 +241,8 @@ func TestRunHistoryMixedVersions(t *testing.T) {
 		if !legacy[0].WatchExtendedUntil.IsZero() || !full[0].WatchExtendedUntil.IsZero() {
 			t.Fatal("schedule history exposed the internal watch cutoff")
 		}
-		if Counted(full[0]) {
-			t.Fatalf("%s changed the failure streak", tc.phase)
+		if got := Counted(full[0]); got != tc.countedOK {
+			t.Fatalf("%s Counted=%v, want %v", tc.phase, got, tc.countedOK)
 		}
 	}
 }

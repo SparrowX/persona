@@ -74,6 +74,12 @@ type ClaimedModuleContract struct {
 type ClaimedModulePolicy interface {
 	Contract() ClaimedModuleContract
 	ModuleOwnershipSnapshot(context.Context) (ModuleOwnership, error)
+	// RefreshClaimEvidence atomically rotates the pinned package evidence of the still-claimed target after an
+	// official in-place upgrade. The manager has already re-verified the stable installation invariants; the
+	// adapter persists with state/epoch/target compare-and-set, preserves the claim source and authorization
+	// digest, and records the upgrading actor. Implementations must fail closed when the durable row no longer
+	// matches the supplied ownership.
+	RefreshClaimEvidence(ctx context.Context, ownership ModuleOwnership, evidence PackageEvidence, actor string) error
 }
 
 // InstallationProviderStatus combines persisted module ownership with current installation and runtime facts.

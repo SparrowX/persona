@@ -243,6 +243,24 @@ func TestReadinessIgnoresRuntimeVouchedTurnErrors(t *testing.T) {
 	}
 }
 
+// An Antigravity foreground left unconfirmed at its deadline is not a model failure (#39600): the model step stays
+// unverified rather than a blocking problem, first_message carries the chat-recovery copy without a model-setup
+// action, and the mode stays full so scheduled runs are not held.
+func TestReadinessForegroundUnconfirmedIsChatRecovery(t *testing.T) {
+	const unconfirmed = "Result unconfirmed. Check the conversation before retrying."
+	_, s, _ := readyMachineRD1(t, proto.Session{SessionID: "m1", State: proto.StateIdle, TurnError: unconfirmed,
+		TurnErrorKind: proto.TurnErrorUser, TurnErrorCode: proto.TurnErrorForegroundUnconfirmed, UpdatedAt: time.Now()})
+	r := getReadinessRD1(t, s, "", "en")
+	m, first := readinessStepRD1(t, r, StepModel), readinessStepRD1(t, r, StepFirstMessage)
+	if r.Mode != ReadinessFull || m.State == StepProblem || m.Code != "model_unverified" || m.Action == nil || m.Action.ID != "test_assistant" {
+		t.Fatalf("model step = %+v, mode = %s, want unverified and full", m, r.Mode)
+	}
+	if first.State != StepProblem || first.Code != proto.TurnErrorForegroundUnconfirmed || first.Action != nil || first.Launcher != "" ||
+		first.Title == "" || strings.Contains(first.Title, "foreground_unconfirmed") || strings.Contains(first.Detail, "foreground_unconfirmed") {
+		t.Fatalf("first message step = %+v, want localized chat-recovery copy without an action", first)
+	}
+}
+
 // An answer in the main conversation: all ready, and the first message stays done after a later failure.
 func TestReadinessAnswered(t *testing.T) {
 	f, s, _ := readyMachineRD1(t, proto.Session{SessionID: "m1", State: proto.StateIdle, LastText: "你好，我是 Persona。",
@@ -866,4 +884,22 @@ func TestReadinessAuthStatusOlderNodeCompat(t *testing.T) {
 			t.Fatalf("older node without claude.auth_status asked %d times, want 1", len(calls))
 		}
 	})
+}
+
+// A computer whose Persona is too old for a local launcher is told to update it, not that the launcher is gone (#4406).
+func TestReadinessLocalLauncherOnAnOutdatedComputer(t *testing.T) {
+	f, s, _ := readyMachineRD1(t)
+	if err := s.host.Models().PutSetting(context.Background(), models.LaunchersManagedKey, []models.StoredLauncher{{
+		ManagedLauncher: proto.ManagedLauncher{Name: "mycc", Local: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.hello.Assistant.Launcher = "mycc"
+	f.devLayer = oldNodeRD1{}
+	f.mu.Unlock()
+	r := getReadinessRD1(t, s, "", "")
+	computer, claude := readinessStepRD1(t, r, StepComputer), readinessStepRD1(t, r, StepClaude)
+	if computer.Code != proto.CodeNodeOutdated || computer.State != StepProblem || claude.State != StepUnknown {
+		t.Fatalf("computer %+v, claude %+v", computer, claude)
+	}
 }

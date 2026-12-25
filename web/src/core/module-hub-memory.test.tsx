@@ -157,6 +157,8 @@ async function reload(): Promise<BootedPage> {
   vi.clearAllTimers();
   vi.resetModules();
 
+  // main.tsx does this first on every load, so the sidebar tree's one-time migration is not a key the hello writes.
+  (await import("../lib/sidebar-conversation-tree")).settleSidebarConversationTreeMigration();
   const [store, host, router, modulePage, chatSlots] = await Promise.all([
     import("../lib/store"),
     import("./module-host"),

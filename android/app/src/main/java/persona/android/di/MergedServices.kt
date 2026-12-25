@@ -255,6 +255,8 @@ internal fun mergedChats(stacks: GroupStacks, storage: ChatLocalStorage): ChatRe
             stacks.use(session) { it.repositories.chats.handoffRangePage(it.names.raw(session), fromSeq, throughSeq, history) }
         override suspend fun loadImage(session: SessionKey, itemId: String) =
             stacks.use(session) { it.repositories.chats.loadImage(it.names.raw(session), itemId) }
+        override suspend fun loadVisualization(session: SessionKey, itemId: String) =
+            stacks.use(session) { it.repositories.chats.loadVisualization(it.names.raw(session), itemId) }
         override suspend fun fullText(session: SessionKey, itemId: String) =
             stacks.use(session) { it.repositories.chats.fullText(it.names.raw(session), itemId) }
         override suspend fun branch(session: SessionKey, branchId: String) =
@@ -571,6 +573,7 @@ internal fun routedChatActions(
     override suspend fun stopBackgroundAndSendUndelivered(session: Session, messageId: String) =
         of(session.machineId).stopBackgroundAndSendUndelivered(session, messageId)
     override suspend fun info(session: Session) = of(session.machineId).info(session)
+    override suspend fun lookupLink(session: Session) = of(session.machineId).lookupLink(session)
     override suspend fun completeRow(session: Session) = of(session.machineId).completeRow(session)
     override suspend fun completeRow(session: Session, includeArchived: Boolean) =
         of(session.machineId).completeRow(session, includeArchived)
@@ -876,6 +879,7 @@ internal fun mergedAgentsState(list: List<GroupNames>, states: List<AgentsWiring
         mainSender = states[chosen].mainSender,
         creationPreferences = states.firstNotNullOfOrNull { it.creationPreferences },
         archives = mergedAgentArchives(list, states.map { it.archives }),
+        bots = mergedAgentBots(states.mapNotNull { it.bots }),
         agentShares = agentShares,
     )
 }

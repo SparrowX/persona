@@ -42,6 +42,31 @@ class AppUpdateStateTest {
         assertEquals(release, state.state.value.latest)
     }
 
+    @Test fun sameSourceStableWithChannelOrderedCodeReplacesInstalledBeta() = runTest {
+        // Mirrors scripts/release/android_release_worker.encode_version_code: for one
+        // first-parent source the beta rank is 0 and the stable rank is 1, so the
+        // same-source stable code is exactly one above the installed beta code.
+        val installedBeta = 303700L
+        val sameSourceStable = installedBeta + 1L
+        val api = Api(release.copy(versionCode = sameSourceStable, versionName = "0.3.0"))
+        val model = AppUpdateState(api, installedBeta)
+        model.check(manual = true)
+        assertEquals(AppUpdateState.Result.Available, model.state.value.result)
+        assertEquals(sameSourceStable, model.state.value.latest?.versionCode)
+    }
+
+    @Test fun equalVersionCodeBetaCollisionIsNotOfferedAsAnUpdate() = runTest {
+        // Before channel ordering, same-source beta and stable produced one code.
+        // The strict greater-than comparison treats equality as already current, so
+        // the release-script channel rule is what makes the stable visible.
+        val sharedCode = 303700L
+        val api = Api(release.copy(versionCode = sharedCode))
+        val model = AppUpdateState(api, sharedCode)
+        model.check(manual = true)
+        assertEquals(AppUpdateState.Result.UpToDate, model.state.value.result)
+        assertNull(model.state.value.latest)
+    }
+
     private class Saved {
         var now = 1_000_000L
         var attempt = 0L

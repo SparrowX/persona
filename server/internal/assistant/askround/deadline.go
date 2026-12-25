@@ -44,6 +44,25 @@ func ExpiredQuestionDeadline(a AskTodo) (time.Time, string) {
 	}
 }
 
+// DecisionDeadline is the deadline a decision's to-do shows and what happens at it. Takes: its recommendation can still
+// be taken by default. OwnerOnly: only the owner can decide it. Blocked: its answer is recorded but did not reach the
+// agent, so it has no default and no deadline (#25490).
+func DecisionDeadline(deadline, due time.Time, takes, ownerOnly, blocked bool) (time.Time, string) {
+	switch {
+	case takes && !deadline.IsZero() && due.IsZero() && !blocked:
+		return deadline, DefaultTaken
+	case !ownerOnly && deadline.IsZero():
+		return time.Time{}, ""
+	case blocked || !due.IsZero() && due.Before(deadline):
+		// Handled before its deadline (the owner answered, asked for the background): nothing more happens at it. By the
+		// record, not the clock, so the list stays the same bytes while nothing changes.
+		return time.Time{}, DefaultNever
+	}
+	// It cannot be undone, others will see it, or its default failed at the deadline: the decision still waits past it
+	// and its row says by how long (#18758).
+	return deadline, DefaultNever
+}
+
 // Deadline is a question's deadline and each question's recommended option in question order.
 type Deadline = askroundwire.Deadline
 
@@ -129,7 +148,62 @@ func DeadlineOf(ix proto.Interaction) (Deadline, bool) {
 	for _, q := range a.Questions {
 		d.Recommends = append(d.Recommends, strings.TrimSpace(q.Recommend))
 	}
+	d.Reversible = d.Reversible && !RecommendsGrant(a)
 	return d, true
+}
+
+// RecommendsGrant reports whether a question recommends an option that grants execution. Only the owner's own answer
+// grants it, so such a card is never answered by default: its owner is only reminded at the deadline.
+func RecommendsGrant(a DeadlineArgs) bool {
+	for _, q := range a.Questions {
+		if grantsLabel(q.Options, q.Recommend) {
+			return true
+		}
+	}
+	return false
+}
+
+// GrantCard reports whether an option question card ix recommends grants execution.
+func GrantCard(ix proto.Interaction) bool {
+	return slices.ContainsFunc(ix.Questions, func(q proto.Question) bool { return grantsLabel(q.Options, q.Recommend) })
+}
+
+func grantsLabel(options []proto.QuestionOption, label string) bool {
+	return slices.ContainsFunc(options, func(o proto.QuestionOption) bool {
+		return o.GrantsExecute && strings.TrimSpace(o.Label) == strings.TrimSpace(label)
+	})
+}
+
+// withoutGrantDefault is saved question a without the default an earlier server gave it, when a recommended option
+// grants execution: it keeps its deadline, which then only reminds.
+func withoutGrantDefault(a AskTodo) AskTodo {
+	if a.RecommendsGrant() {
+		a.Reversible, a.ByDefault = false, false
+	}
+	return a
+}
+
+// RecommendsGrant reports whether an option saved question a recommends grants execution.
+func (a AskTodo) RecommendsGrant() bool {
+	for i, q := range a.QuestionDetails {
+		if i < len(a.Recommends) && grantsLabel(q.Options, a.Recommends[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// CardDeadlineText is DeadlineText for a decision whose recommendation may grant execution: its deadline only reminds,
+// because the owner has to press it, not because it cannot be undone.
+func CardDeadlineText(l i18n.Lang, loc *time.Location, deadline time.Time, reversible, grants bool, now time.Time) string {
+	if !grants || deadline.IsZero() {
+		return DeadlineText(l, loc, deadline, reversible, now)
+	}
+	args := i18n.Args{"when": deadline.In(loc).Format("01-02 15:04")}
+	if now.Before(deadline) {
+		return i18n.T(l, "assistant-reports.deadline_grant", args)
+	}
+	return i18n.T(l, "assistant-reports.deadline_grant_overdue", args)
 }
 
 // DeadlineText is the card/push line for a deadline; empty without one.
@@ -169,7 +243,7 @@ func MarkRecommended(l i18n.Lang, loc *time.Location, qs []proto.Question, d Dea
 	if !d.Reversible {
 		key = "assistant-ask_todo.option_recommended_irreversible"
 	}
-	note := i18n.T(l, key, i18n.Args{"when": d.At.In(loc).Format("01-02 15:04")})
+	args := i18n.Args{"when": d.At.In(loc).Format("01-02 15:04")}
 	for i := range qs {
 		if i >= len(d.Recommends) {
 			return
@@ -179,6 +253,10 @@ func MarkRecommended(l i18n.Lang, loc *time.Location, qs []proto.Question, d Dea
 			o := &qs[i].Options[j]
 			if strings.TrimSpace(o.Label) != d.Recommends[i] {
 				continue
+			}
+			note := i18n.T(l, key, args)
+			if o.GrantsExecute { // its deadline only reminds because the owner has to choose it, not because it cannot be undone
+				note = i18n.T(l, "assistant-ask_todo.option_recommended_grant", args)
 			}
 			if desc := strings.TrimSpace(o.Description); desc != "" {
 				o.Description = note + "\n" + desc

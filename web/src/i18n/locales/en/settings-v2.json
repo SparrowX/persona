@@ -441,7 +441,8 @@
   "cap_inspect_skill_source_extension": "Extension",
   "cap_inspect_skill_source_user": "User",
   "cap_inspect_skill_source_cli": "Local CLI",
-  "cap_inspect_files_total": "{count} files · {size}",
+  "cap_inspect_files_total_one": "{count} file · {size}",
+  "cap_inspect_files_total_other": "{count} files · {size}",
   "cap_inspect_files_label": "Skill files",
   "cap_inspect_view_mode_label": "Content view mode",
   "cap_inspect_view_rendered": "Rendered",
@@ -453,5 +454,13 @@
   "cap_inspect_status_not_found": "Not found",
   "cap_inspect_skill_status_offline": "The computer hosting this skill is currently offline.",
   "cap_inspect_skill_status_unavailable": "Unable to read this skill's files right now.",
-  "cap_inspect_skill_status_not_found": "This skill or file could not be found."
+  "cap_inspect_skill_status_not_found": "This skill or file could not be found.",
+  "usage_shared": "Count uses of shared controls",
+  "usage_private": "Count uses of this assistant’s saved prompts",
+  "usage_hint": "Daily counts stay on your hub for 90 days. Agents can read them on request. Turning this off stops counting and keeps earlier totals.",
+  "usage_clear": "Clear counts",
+  "usage_confirm": "Clear all counts",
+  "usage_cleared": "Cleared",
+  "usage_failed": "Could not update counts. Check the current setting.",
+  "usage_retry": "Check again"
 }

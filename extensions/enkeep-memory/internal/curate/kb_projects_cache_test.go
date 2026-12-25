@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -638,5 +639,53 @@ func TestPersistKBProjectsDryRunDoesNotWrite(t *testing.T) {
 	}
 	if afterErr != nil || string(after) != string(before) {
 		t.Fatalf("dry run changed the project cache: before=%v after=%v", beforeErr, afterErr)
+	}
+}
+
+func TestKBProjects_PersistErrorLogsWithoutInterruptingPass(t *testing.T) {
+	st := openSplitKBTestStore(t)
+	defer st.Close()
+	st.Lock()
+	st.S.Exits = &entry.Exits{Projects: []entry.KBProject{{ID: "proj-auth", Name: "Synthetic Authoritative"}}}
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+
+	path := filepath.Join(st.Dir, store.LedgerKBProjectsFile)
+	corrupt := []byte("corrupt-json-{")
+	if err := os.WriteFile(path, corrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	src := newKBCacheTestSource(2)
+	c := newKBCacheTestCurator(t, st, src)
+	var logMu sync.Mutex
+	var logs []string
+	c.Logf = func(format string, args ...any) {
+		logMu.Lock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+		logMu.Unlock()
+	}
+
+	projects := c.kbProjects(context.Background())
+	if len(projects) != 2 {
+		t.Fatalf("kbProjects returned %d projects on persist error, want 2", len(projects))
+	}
+
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(corrupt) {
+		t.Fatalf("corrupt project ledger was overwritten: got %q, want %q", after, corrupt)
+	}
+
+	logMu.Lock()
+	joined := strings.Join(logs, "\n")
+	logMu.Unlock()
+	if !strings.Contains(joined, "exits: project cache not saved:") {
+		t.Fatalf("expected persist failure log, got: %q", joined)
 	}
 }

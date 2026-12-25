@@ -328,3 +328,24 @@ func TestTriageRulesUnconfirmedForegroundWaitsOnBackgroundOrSkips(t *testing.T) 
 		t.Fatalf("context_stalled: %+v, want model-error card", w)
 	}
 }
+
+// A turn that ended with nothing to say is not triaged: what the Agent asked before is on its row, and a model has
+// nothing to read. Work it left running is still waited for.
+func TestTriageRulesQuietEnd(t *testing.T) {
+	rules := func(c proto.Session) (*proto.WorkState, bool) {
+		w, _, skip := TriageRules(c, time.UTC, i18n.En, time.Unix(1760000000, 0), "", false, false, false, false, false, time.Time{}, false, "", "", "")
+		return w, skip
+	}
+	c := proto.Session{Status: proto.StatusDone, LastText: "Ship it on Friday?", Asks: "Ship it on Friday?"}
+	if w, skip := rules(c); w != nil || skip {
+		t.Fatalf("an answer: %+v skip=%v, want it triaged", w, skip)
+	}
+	c.SetQuietEnd(true, time.Unix(1760000000, 0))
+	if w, skip := rules(c); w != nil || !skip {
+		t.Fatalf("nothing to say: %+v skip=%v, want it skipped", w, skip)
+	}
+	c.Background = []proto.BackgroundTask{{ID: "b1", Kind: proto.BackgroundTaskKindShell}}
+	if w, skip := rules(c); w == nil || w.On != proto.WaitExternal || skip {
+		t.Fatalf("with work running: %+v skip=%v", w, skip)
+	}
+}

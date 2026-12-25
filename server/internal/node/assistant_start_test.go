@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 )
 
 // A launcher that exits before reading the message (its node socket gone: "no persona node") lost it: the send says
@@ -97,7 +99,7 @@ func TestAssistantSendRestartsForNewInstructions(t *testing.T) {
 	if _, err := n.assistantSend(ctx, id, "", "", "today's calories", nil, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if p := proc(); p == first || p == nil || p.instructions != instructionsDigest(cwd) {
+	if p := proc(); p == first || p == nil || p.instructions != nodeassistant.InstructionsDigest(cwd) {
 		t.Fatal("kept the process that read the old CLAUDE.md")
 	}
 }

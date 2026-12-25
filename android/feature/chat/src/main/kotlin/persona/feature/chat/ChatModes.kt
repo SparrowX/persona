@@ -270,6 +270,7 @@ object SessionModes {
         val isDefaultModel = model?.equals(AgentModelPanel.LAUNCHER_DEFAULT_MODEL_ID, ignoreCase = true) == true
         return session.copy(
             permissionMode = action.permissionMode ?: session.permissionMode,
+            pendingPermissionMode = if (action.permissionMode != null) null else session.pendingPermissionMode,
             model = when {
                 model == null -> session.model
                 isDefaultModel -> ""
@@ -400,7 +401,8 @@ internal data class ReconciledModes(
             session.model == base.model &&
             session.requestedModel == base.requestedModel &&
             session.effort == base.effort &&
-            session.bypassPending == base.bypassPending
+            session.bypassPending == base.bypassPending &&
+            session.pendingPermissionMode == base.pendingPermissionMode
 
     fun merge(nextPatch: ChatAction.Modes): ReconciledModes = copy(
         patch = ChatAction.Modes(

@@ -100,6 +100,9 @@ type AssistantLark struct {
 	// OutboundVoiceGate propagates the active outbound voice gate mode ("advisory" or "strict") to nodes.
 	// Omitted on the wire when "off" or unset so default behavior stays unchanged.
 	OutboundVoiceGate OutboundVoiceGateMode `json:"outbound_voice_gate,omitempty"`
+	// OutboundDocBriefMode propagates the active outbound document composition mode ("shadow" or "enforce") to nodes.
+	// Omitted on the wire when "off" or unset so default behavior stays unchanged.
+	OutboundDocBriefMode OutboundComposeMode `json:"outbound_doc_brief_mode,omitempty"`
 	// ApprovalInlinePreview controls whether outward message approval cards render an inline target and body
 	// preview on the first screen. Unset (omitted) shows it; only "off" hides it.
 	ApprovalInlinePreview ApprovalInlinePreview `json:"approval_inline_preview,omitempty"`
@@ -235,6 +238,36 @@ func NormalizeApprovalInlinePreviewMaxChars(value *int) *int {
 	}
 	n := *value
 	return &n
+}
+
+// OutboundComposeMode is AssistantLark.OutboundDocBriefMode, a closed set: off (default), shadow, or enforce.
+type OutboundComposeMode string
+
+const (
+	OutboundComposeModeOff     OutboundComposeMode = "off"
+	OutboundComposeModeShadow  OutboundComposeMode = "shadow"
+	OutboundComposeModeEnforce OutboundComposeMode = "enforce"
+)
+
+// Valid reports whether m is a supported OutboundComposeMode value.
+func (m OutboundComposeMode) Valid() bool {
+	switch m {
+	case OutboundComposeModeOff, OutboundComposeModeShadow, OutboundComposeModeEnforce:
+		return true
+	default:
+		return false
+	}
+}
+
+// WithOutboundDocBriefMode applies the manager's active outbound document composition mode ("shadow" or "enforce");
+// "off" and unknown values are omitted so default wire payloads stay unchanged.
+func (cfg AssistantLark) WithOutboundDocBriefMode(mode OutboundComposeMode) AssistantLark {
+	if mode == OutboundComposeModeShadow || mode == OutboundComposeModeEnforce {
+		cfg.OutboundDocBriefMode = mode
+	} else {
+		cfg.OutboundDocBriefMode = ""
+	}
+	return cfg
 }
 
 // WithAutoMemoryOff is cfg with manager.json's assistant.auto_memory switch (AutoMemoryOff).

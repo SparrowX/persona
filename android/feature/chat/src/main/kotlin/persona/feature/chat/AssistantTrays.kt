@@ -584,7 +584,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                             title = stringResource(tray.label),
                             countText = pluralStringResource(R.plurals.chat_tray_items, count, count),
                             badgeText = if (tray == AssistantTray.Running && pipelineActiveCount > 0) {
-                                stringResource(R.string.chat_pipeline_pulse, pipelineActiveCount)
+                                pluralStringResource(R.plurals.chat_pipeline_pulse, pipelineActiveCount, pipelineActiveCount)
                             } else null,
                             onClose = { state.expanded = null },
                             action = trayPanelAction(

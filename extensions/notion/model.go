@@ -17,26 +17,32 @@ type notionList[T any] struct {
 }
 
 type block struct {
-	ID          string    `json:"id"`
-	Type        string    `json:"type"`
-	HasChildren bool      `json:"has_children"`
-	Paragraph   richBlock `json:"paragraph"`
-	Heading1    richBlock `json:"heading_1"`
-	Heading2    richBlock `json:"heading_2"`
-	Heading3    richBlock `json:"heading_3"`
-	Bulleted    richBlock `json:"bulleted_list_item"`
-	Numbered    richBlock `json:"numbered_list_item"`
-	Todo        todoBlock `json:"to_do"`
-	Quote       richBlock `json:"quote"`
-	Callout     richBlock `json:"callout"`
-	Toggle      richBlock `json:"toggle"`
-	Code        richBlock `json:"code"`
-	ChildPage   richBlock `json:"child_page"`
+	ID          string     `json:"id"`
+	Type        string     `json:"type"`
+	HasChildren bool       `json:"has_children"`
+	Paragraph   richBlock  `json:"paragraph"`
+	Heading1    richBlock  `json:"heading_1"`
+	Heading2    richBlock  `json:"heading_2"`
+	Heading3    richBlock  `json:"heading_3"`
+	Bulleted    richBlock  `json:"bulleted_list_item"`
+	Numbered    richBlock  `json:"numbered_list_item"`
+	Todo        todoBlock  `json:"to_do"`
+	Quote       richBlock  `json:"quote"`
+	Callout     richBlock  `json:"callout"`
+	Toggle      richBlock  `json:"toggle"`
+	Code        richBlock  `json:"code"`
+	ChildPage   childBlock `json:"child_page"`
+	ChildDB     childBlock `json:"child_database"`
+}
+
+// childBlock is the body of a child_page or child_database block. Notion sends its title as a plain string, not as
+// the rich text list every other block uses.
+type childBlock struct {
+	Title string `json:"title"`
 }
 
 type richBlock struct {
 	RichText []richText `json:"rich_text"`
-	Title    []richText `json:"title"`
 }
 
 type todoBlock struct {

@@ -15,8 +15,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -102,6 +102,20 @@ func (s *Component) modelRun(ctx context.Context, c ai.Config, r ai.Request) (ai
 	return s.modelRunOnce(ctx, c, r)
 }
 
+// nativeRunHealth returns the pre-run observation and whether this launcher can
+// report local sign-in. A managed provider may have the same name as a runtime.
+func (s *Component) nativeRunHealth(ctx context.Context, c ai.Config) (LauncherHealth, bool) {
+	switch c.RunLauncher {
+	case "claude", "codex", "agy":
+		target := s.ResolveHealthTarget(ctx, c.ViaMachine, c.RunLauncher)
+		if target.channelKind == proto.ChannelNative {
+			h, _ := s.launcherHealthFor(ctx, c.ViaMachine, c.RunLauncher, target)
+			return h, true
+		}
+	}
+	return LauncherHealth{}, false
+}
+
 // modelRunOnce is one model.run of r with c's launcher; ctx carries its deadline.
 func (s *Component) modelRunOnce(ctx context.Context, c ai.Config, r ai.Request) (ai.Reply, error) {
 	_, callerSource := spendcap.CallerFromContext(ctx)
@@ -127,6 +141,8 @@ func (s *Component) modelRunOnce(ctx context.Context, c ai.Config, r ai.Request)
 	if err != nil {
 		return ai.Reply{}, err
 	}
+	// Fence both outcomes against newer checks or account changes while the RPC runs.
+	observed, native := s.nativeRunHealth(ctx, c)
 	var out json.RawMessage
 	if s.host.DeviceLayer() == nil {
 		err = devices.ErrNoMachine
@@ -134,6 +150,15 @@ func (s *Component) modelRunOnce(ctx context.Context, c ai.Config, r ai.Request)
 		out, err = s.host.DeviceLayer().CallNode(ctx, c.ViaMachine, proto.MethodModelRun, raw)
 	}
 	if err != nil {
+		// Only trust the node's refusal code. modelRunAnswerErr also translates
+		// CLI text into this code for display, without confirming sign-in.
+		var re *rpc.Error
+		if native && errors.As(err, &re) && re.Code == proto.CodeModelRunLoggedOut {
+			s.RecordHealth(ctx, c.ViaMachine, c.RunLauncher, HealthResult{
+				Source: HealthSourceSession, Kind: ErrKindNotLoggedIn, NotLoggedIn: true,
+				Scope: observed.QuotaScope, Observed: &observed,
+			})
+		}
 		return ai.Reply{}, s.ModelRunErr(ctx, c, err)
 	}
 	var a proto.ModelRunAnswer
@@ -150,6 +175,11 @@ func (s *Component) modelRunOnce(ctx context.Context, c ai.Config, r ai.Request)
 	}
 	if strings.TrimSpace(a.Text) == "" && !a.Truncated {
 		return ai.Reply{Model: a.Model, Usage: a.Usage}, errors.New("model.run: empty answer")
+	}
+	if observed.State == HealthNotLoggedIn {
+		s.RecordHealth(ctx, c.ViaMachine, c.RunLauncher, HealthResult{
+			Source: HealthSourceSession, Ok: true, Model: a.Model, Scope: observed.QuotaScope, Observed: &observed,
+		})
 	}
 	return ai.Reply{Text: a.Text, Truncated: a.Truncated, Model: a.Model, Usage: a.Usage}, nil
 }
@@ -453,11 +483,6 @@ func (s *Component) ModelRunErr(ctx context.Context, c ai.Config, err error) err
 	return err
 }
 
-var (
-	modelRunStatus429 = lazyre.New(`\b429\b`)
-	modelRunClient4xx = lazyre.New(`\b4(?:0[0-9]|1[0-9]|2[0-8]|[3-9][0-9])\b`)
-)
-
 func modelRunQuotaWords(words string) bool {
 	low := strings.ToLower(strings.TrimSpace(words))
 	for _, needle := range []string{
@@ -476,7 +501,7 @@ func modelRunQuotaWords(words string) bool {
 			return true
 		}
 	}
-	if modelRunClient4xx.MatchString(low) && !modelRunStatus429.MatchString(low) {
+	if httpstatus.ClientError(low) && !httpstatus.Has(low, "429") {
 		return false
 	}
 	return strings.Contains(low, "quota") && !strings.Contains(low, "disk quota")
@@ -484,10 +509,10 @@ func modelRunQuotaWords(words string) bool {
 
 func modelRunRateLimitWords(words string) bool {
 	low := strings.ToLower(strings.TrimSpace(words))
-	if modelRunClient4xx.MatchString(low) && !modelRunStatus429.MatchString(low) {
+	if httpstatus.ClientError(low) && !httpstatus.Has(low, "429") {
 		return false
 	}
-	if rateLimited.MatchString(words) {
+	if RateLimitTurnText(words) {
 		return true
 	}
 	return strings.Contains(low, "rate_limit") ||

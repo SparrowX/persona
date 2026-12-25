@@ -294,6 +294,18 @@ func TestA2AObserveToolResultImageAndMultipartInputs(t *testing.T) {
 		}
 	})
 
+	t.Run("a_turn_with_nothing_to_say_is_no_result", func(t *testing.T) {
+		items := []proto.Item{
+			{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, ClientMsgID: "input-1", Text: "check the page"},
+			{ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Opening the page."},
+			{ID: "a2", Seq: 3, Role: "assistant", Kind: proto.KindText, Text: "Nothing to report.", CodexHeartbeatQuiet: true},
+			{ID: "end1", Seq: 4, Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "turn-1", UserItemID: "u1#0"}},
+		}
+		if state, text, _, _, _ := ObserveTask("working", "task-1", "input-1", items, idleSess, attempted, false, "", time.Time{}, false, nil, 10*time.Second); state != "failed" || !strings.Contains(text, "without a result") {
+			t.Fatalf("ObserveTask = (%q, %q), want a turn without a result", state, text)
+		}
+	})
+
 	t.Run("tool_result_image_preserves_episode_and_auth_card_ids", func(t *testing.T) {
 		items := []proto.Item{
 			{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, ClientMsgID: "input-1", Text: "check"},

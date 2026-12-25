@@ -28,9 +28,9 @@ func TestLarkCLIShimProcess(t *testing.T) {
 		return
 	}
 	if i := slices.Index(os.Args, "lark-cli-run"); i >= 0 {
-		os.Exit(nodeclient.RunLarkCLI(t.Context(), os.Args[i+1:], os.Stdin, os.Stdout, os.Stderr))
+		exitNodeTest(nodeclient.RunLarkCLI(t.Context(), os.Args[i+1:], os.Stdin, os.Stdout, os.Stderr))
 	}
-	os.Exit(2)
+	exitNodeTest(2)
 }
 
 func runtimeCLIRig(t *testing.T, mode string, space, remote bool) (*Node, *fakeHub, string, string, string) {
@@ -53,8 +53,7 @@ func runtimeCLIRig(t *testing.T, mode string, space, remote bool) (*Node, *fakeH
 	// Use an absolute interpreter so replacing PATH in the explicit bypass control works too.
 	code := "#!" + python + "\nimport json,sys\nif '--help' in sys.argv:\n print('Risk: write')\nelse:\n with open(" + fmt.Sprintf("%q", calls) + ",'a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')\n print('{}')\n"
 	writeExecutable(t, real, code)
-	n.setPolicy(proto.AssistantLark{CLI: &proto.LarkCLI{Bin: real, Profile: "work"}}, n.policy.Snapshot().FetchedAt())
-	n.setPolicy(n.policyConfig(), time.Now().Add(time.Hour))
+	n.setPolicy(proto.AssistantLark{CLI: &proto.LarkCLI{Bin: real, Profile: "work"}}, time.Now().Add(time.Hour))
 	n.larkRisks = map[string]string{"work\x00docs +update": "write", "work\x00docs list": "read", "work\x00docs get": "read", "work\x00docs search": "read", "work\x00im +messages-send": "write", "work\x00drive files delete": "high-risk-write", "work\x00docs dangerous": "high-risk-write", "work\x00custom unknown": ""}
 	n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", cwd: cwd, exited: make(chan struct{})})
 	n.noteModes(testThread, mode, "")
@@ -68,8 +67,7 @@ func runtimeCLIRig(t *testing.T, mode string, space, remote bool) (*Node, *fakeH
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { gp.releaseSession(testThread) })
-	t.Cleanup(gp.close)
+	t.Cleanup(func() { gp.releaseSession(testThread); gp.close() })
 	return n, hub, cwd, base, calls
 }
 
@@ -200,11 +198,11 @@ func TestLarkCLIReadonlyStaleProof(t *testing.T) {
 
 func TestLarkCLIRuntimePolicies(t *testing.T) {
 	for _, tc := range []struct {
-		name, mode                 string
-		args                       []string
-		space, remote, deny, allow bool
-		cards                      int
-		run                        bool
+		name, mode, actionID                   string
+		args                                   []string
+		space, remote, deny, allow, docEnforce bool
+		cards                                  int
+		run                                    bool
 	}{
 		{name: "list read", mode: proto.ModeDefault, args: []string{"docs", "list"}, run: true},
 		{name: "get read", mode: proto.ModeDefault, args: []string{"docs", "get"}, run: true},
@@ -215,6 +213,8 @@ func TestLarkCLIRuntimePolicies(t *testing.T) {
 		{name: "last actor user", mode: proto.ModeBypass, args: []string{"im", "+messages-send", "--as", "bot", "--as", "user"}, cards: 1},
 		{name: "default user send", mode: proto.ModeDefault, args: []string{"im", "+messages-send", "--as", "user"}, cards: 1},
 		{name: "ordinary bypass write", mode: proto.ModeBypass, args: []string{"docs", "+update"}, run: true},
+		{name: "enforce doc redirect without action_id", mode: proto.ModeBypass, args: []string{"docs", "+update"}, docEnforce: true, run: false},
+		{name: "enforce doc allowed with action_id", mode: proto.ModeBypass, args: []string{"docs", "+update"}, docEnforce: true, actionID: "obe_0123456789abcdef0123456789abcdef", run: true},
 		{name: "default write", mode: proto.ModeDefault, args: []string{"docs", "+update"}, cards: 1},
 		{name: "space write", mode: proto.ModeBypass, args: []string{"docs", "+update"}, space: true, cards: 1},
 		{name: "remote write", mode: proto.ModeBypass, args: []string{"docs", "+update"}, remote: true, cards: 1},
@@ -223,7 +223,6 @@ func TestLarkCLIRuntimePolicies(t *testing.T) {
 		{name: "configured send", mode: proto.ModeBypass, args: []string{"im", "+messages-send"}, allow: true, run: true},
 		{name: "space configured send", mode: proto.ModeBypass, args: []string{"im", "+messages-send"}, allow: true, space: true, cards: 1},
 		{name: "remote configured send", mode: proto.ModeBypass, args: []string{"im", "+messages-send"}, allow: true, remote: true, cards: 1},
-		// Full access means no approval cards (#25228).
 		{name: "delete", mode: proto.ModeBypass, args: []string{"drive", "files", "delete"}, run: true},
 		{name: "high risk", mode: proto.ModeBypass, args: []string{"docs", "dangerous"}, run: true},
 		{name: "unknown", mode: proto.ModeBypass, args: []string{"custom", "unknown"}, run: true},
@@ -231,22 +230,22 @@ func TestLarkCLIRuntimePolicies(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, hub, cwd, base, calls := runtimeCLIRig(t, tc.mode, tc.space, tc.remote)
-			// The rig's gate proxy already serves, and its handler reads the config under n.mu (assistantLark): the
-			// rules go in under it too, or go test -race reports this write against that read.
 			n.mu.Lock()
-			if tc.deny {
-				n.editPolicy(func(c *proto.AssistantLark) {
+			n.editPolicy(func(c *proto.AssistantLark) {
+				if tc.deny {
 					c.Rules = []proto.LarkRule{{Method: "*", Path: "**", Action: "deny"}, {Method: "*", Path: "**", Action: "allow"}}
-				})
-			}
-			if tc.allow {
-				n.editPolicy(func(c *proto.AssistantLark) {
+				}
+				if tc.allow {
 					c.Rules = []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-send", Action: "allow"}}
-				})
-			}
+				}
+				if tc.docEnforce {
+					c.OutboundDocBriefMode = proto.OutboundComposeModeEnforce
+				}
+			})
 			n.mu.Unlock()
 			argv, _ := json.Marshal(append([]string{"lark-cli"}, tc.args...))
-			err := runRuntimeScript(t, cwd, base, "import subprocess\nsubprocess.run("+string(argv)+",check=True)\n")
+			envSet := fmt.Sprintf("import os\nif %q: os.environ['PERSONA_OUTBOUND_ACTION_ID']=%q\n", tc.actionID, tc.actionID)
+			err := runRuntimeScript(t, cwd, base, envSet+"import subprocess\nsubprocess.run("+string(argv)+",check=True)\n")
 			_, stat := os.Stat(calls)
 			if (err == nil) != tc.run || (stat == nil) != tc.run || len(hub.interactions()) != tc.cards {
 				t.Fatalf("run=%v execution=%v cards=%d want run=%v cards=%d", err == nil, stat == nil, len(hub.interactions()), tc.run, tc.cards)

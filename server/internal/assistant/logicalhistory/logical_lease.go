@@ -67,7 +67,7 @@ func (s *Component) AcquireLogicalLease(ctx context.Context, st LogicalConversat
 	}
 	execCtx, stopExec := context.WithCancelCause(ctx)
 	h := &HeldLease{st: st, lease: lease, ctx: execCtx, cancel: stopExec, stop: make(chan struct{}), done: make(chan struct{})}
-	h.clock.extend(started)
+	h.clock.extendTo(started, lease.ExpiresAt)
 	go h.heartbeat()
 	return h, c, nil
 }
@@ -86,10 +86,10 @@ func (h *HeldLease) heartbeat() {
 		}
 		started := time.Now()
 		renew, cancel := context.WithTimeout(context.WithoutCancel(h.ctx), LogicalLeaseOpTimeout)
-		_, err := h.st.RenewConversationLease(renew, h.lease, LogicalLeaseTTL)
+		exp, err := h.st.RenewConversationLease(renew, h.lease, LogicalLeaseTTL)
 		cancel()
 		if err == nil {
-			h.clock.extend(started)
+			h.clock.extendTo(started, exp)
 		}
 		if errors.Is(err, db.ErrConversationLeaseLost) || err != nil && !h.clock.valid(time.Now().Add(logicalLeaseRenewEvery)) {
 			// Gone, or about to expire unrenewed: whoever acts next must not find this holder still sending.
@@ -144,10 +144,16 @@ type leaseClock struct {
 	until time.Time
 }
 
-func (c *leaseClock) extend(from time.Time) {
+func (c *leaseClock) extend(from time.Time) { c.extendTo(from, time.Time{}) }
+
+func (c *leaseClock) extendTo(from, expiresAt time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if t := from.Add(LogicalLeaseTTL - LogicalLeaseOpTimeout); t.After(c.until) {
+	t := from.Add(LogicalLeaseTTL - LogicalLeaseOpTimeout)
+	if !expiresAt.IsZero() && expiresAt.Before(t) {
+		t = expiresAt
+	}
+	if t.After(c.until) {
 		c.until = t
 	}
 }

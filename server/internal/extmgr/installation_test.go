@@ -334,6 +334,33 @@ func TestInstallationCallerBoundary(test *testing.T) {
 	}
 }
 
+func TestInstallationInternalHTTPForwardsOnlyExplicitHeaders(t *testing.T) {
+	manager := &Manager{}
+	ctx := withPrincipal(t.Context(), principal{Role: roleFull})
+	ctx = context.WithValue(ctx, internalHTTPKey{}, internalHTTP{header: http.Header{"X-Protocol-Metadata": {"allowed"}}})
+	request := httptest.NewRequest("POST", "/internal?after=42&ignored=no", nil).WithContext(ctx)
+	request.Header.Set("Authorization", "client-secret")
+	request.Header.Set(assistantwire.DeviceIDHeader, "client-device")
+	request.Header.Set("X-Protocol-Metadata", "raw-value-must-not-win")
+	request.Header.Set("Accept-Language", "en")
+
+	forward, err := manager.installationRequest(request, "/__module/v1/action")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := forward.Header.Get("X-Protocol-Metadata"); got != "allowed" {
+		t.Fatalf("explicit protocol header = %q", got)
+	}
+	for _, key := range []string{"Authorization", assistantwire.DeviceIDHeader, assistantwire.RoleHeader, assistantwire.ExtensionHeader} {
+		if got := forward.Header.Get(key); got != "" {
+			t.Fatalf("client identity header %s survived: %q", key, got)
+		}
+	}
+	if forward.URL.RawQuery != "after=42&ignored=no" {
+		t.Fatalf("internal query = %q", forward.URL.RawQuery)
+	}
+}
+
 func TestInstallationDispatchIdentity(t *testing.T) {
 	slot, _ := testHTTPInstallation(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/identity" {

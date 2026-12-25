@@ -5,19 +5,25 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/directionwake"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Stale decisions and their origins (#3804, acceptance AC1 and AC2). All names, ids and texts are placeholders.
 
-// refreshListedTodo is the hub's owner-facing projection of one to-do, including the needs_user fallback used when
-// there is no complete ask. The clients apply the same triage rules to the fields returned by GET /api/v1/todos.
+// refreshListedTodo is the hub's owner-facing projection of one to-do, including the needs_user fallback used when there is no complete ask. The clients apply the same triage rules to the fields returned by GET /api/v1/todos.
 func refreshListedTodo(ctx context.Context, s *Service, id string) listedTodo {
 	cur := formatTodo(todoNow(s, id))
 	listed := listedTodo{Todo: cur, DecisionReview: currentDecisionReview(cur)}
@@ -63,8 +69,7 @@ func requireRefreshOwnerFacing(t *testing.T, s *Service, id string) {
 	}
 }
 
-// requireRefreshNotOwnerFacing says a round handed back for rechecking or restatement has left every owner queue.
-// Its stored ask and needs_user ledger remain as facts for the supervisor; neither may project a live owner round.
+// requireRefreshNotOwnerFacing says a round handed back for rechecking or restatement has left every owner queue. Its stored ask and needs_user ledger remain as facts for the supervisor; neither may project a live owner round.
 func requireRefreshNotOwnerFacing(t *testing.T, s *Service, id string) {
 	t.Helper()
 	ctx := context.Background()
@@ -107,8 +112,7 @@ func requireRefreshNotOwnerFacing(t *testing.T, s *Service, id string) {
 	}
 }
 
-// recheckPendingDecision creates a complete decision and ages it into its one recheck hand-back with the sweep's
-// clock. It returns the old round and the recheck time; no wall-clock waiting is involved.
+// recheckPendingDecision creates a complete decision and ages it into its one recheck hand-back with the sweep's clock. It returns the old round and the recheck time; no wall-clock waiting is involved.
 func recheckPendingDecision(t *testing.T, s *Service, f *fakeHub, todo Todo, args map[string]any) (acceptAsk, time.Time) {
 	t.Helper()
 	waitsForReview(t, s, f, todo.ID, "The prepared work is ready for the owner's decision.")
@@ -129,16 +133,14 @@ func recheckPendingDecision(t *testing.T, s *Service, f *fakeHub, todo Todo, arg
 	return old, recheckedAt
 }
 
-// Once a decision's facts are back with their supervisor, neither its concrete ask nor the bare needs_user fallback
-// may keep it in an owner queue.
+// Once a decision's facts are back with their supervisor, neither its concrete ask nor the bare needs_user fallback may keep it in an owner queue.
 func TestDecisionRefreshRecheckLeavesOwnerQueues(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	recheckPendingDecision(t, s, f, todo, dropTableDecision())
 	requireRefreshNotOwnerFacing(t, s, todo.ID)
 }
 
-// A prior Don't handle receipt cannot resurrect a recheck-pending round on a real client. This exercises the actual
-// GET projection, where listDecisionReviews reads the already-formatted supervision state.
+// A prior Don't handle receipt cannot resurrect a recheck-pending round on a real client. This exercises the actual GET projection, where listDecisionReviews reads the already-formatted supervision state.
 func TestDecisionRefreshDismissedRecheckLeavesActualGET(t *testing.T) {
 	at := time.Now().UTC()
 	e := dismissalEnv(t, &memStore{}, at, true)
@@ -164,8 +166,7 @@ func TestDecisionRefreshDismissedRecheckLeavesActualGET(t *testing.T) {
 	}
 }
 
-// Every way of answering the old round is closed while its facts are rechecked. In particular, explain_first must not
-// turn the recheck marker into an apparently live fixed-response round.
+// Every way of answering the old round is closed while its facts are rechecked. In particular, explain_first must not turn the recheck marker into an apparently live fixed-response round.
 func TestDecisionRefreshRecheckCannotBeAnswered(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -204,8 +205,7 @@ func TestDecisionRefreshRecheckCannotBeAnswered(t *testing.T) {
 	}
 }
 
-// A reversible decision can have a deadline later than its one-day recheck. Reaching that deadline while the recheck
-// is pending must not take its recommendation.
+// A reversible decision can have a deadline later than its one-day recheck. Reaching that deadline while the recheck is pending must not take its recommendation.
 func TestDecisionRefreshRecheckCannotTakeDefault(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	args := rolloutDecision()
@@ -226,8 +226,7 @@ func TestDecisionRefreshRecheckCannotTakeDefault(t *testing.T) {
 	}
 }
 
-// The grace after a recheck is not permission to re-push the facts being checked. A genuinely fresh needs_user review
-// replaces that round and becomes answerable, while the old recheck signal stays one-shot across manager restarts.
+// The day after a recheck is not permission to re-push the facts being checked. A genuinely fresh needs_user review replaces that round and becomes answerable, while the old recheck signal stays one-shot across manager restarts.
 func TestDecisionRefreshGraceDoesNotPushAndFreshReviewAnswers(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	old, recheckedAt := recheckPendingDecision(t, s, f, todo, dropTableDecision())
@@ -243,6 +242,26 @@ func TestDecisionRefreshGraceDoesNotPushAndFreshReviewAnswers(t *testing.T) {
 	}
 	if a := askOf(s, todo.ID); a == nil || !a.RaisedAt.IsZero() {
 		t.Errorf("the unrefreshed round was raised to the owner: %+v", a)
+	}
+	// Nothing for a day: the owner has it back as it was, and it is pushed once; neither while they put the task off.
+	putOff := func(until *time.Time) {
+		if _, err := s.setTodoSomeday(t.Context(), todo.ID, until); err != nil {
+			t.Fatal(err)
+		}
+	}
+	due, reminded := recheckedAt.Add(directionwake.RaiseAgainAfter), recheckedAt.Add(directionwake.RaiseAgainAfter+directionwake.RemindEvery+time.Hour)
+	later := reminded.Add(time.Minute)
+	putOff(&later)
+	s.sweepDecisionDeadlines(due)
+	requireRefreshNotOwnerFacing(t, s, todo.ID)
+	putOff(nil)
+	s.sweepDecisionDeadlines(due)
+	requireRefreshOwnerFacing(t, s, todo.ID)
+	putOff(&later)
+	s.sweepDecisionDeadlines(reminded)
+	putOff(nil)
+	if got := len(decidePushes(t, f)); got != pushes+1 || slices.Contains(pendingKinds(s, todo.ID), sigRecheck) {
+		t.Errorf("%d pushes, want %d, and no second recheck: %v", got, pushes+1, pendingKinds(s, todo.ID))
 	}
 
 	again := dropTableDecision()
@@ -264,8 +283,170 @@ func TestDecisionRefreshGraceDoesNotPushAndFreshReviewAnswers(t *testing.T) {
 	}
 }
 
-// A legacy needs_user entry handed back as undecidable is no more an owner decision than a recheck-pending one. This
-// holds both with no ask at all and with the old no-recommendation fallback ask.
+// An Agent that went on after the hand-back may have settled the question: the decision does not come back while it works nor for a day after its turn ended.
+func TestDecisionRefreshWaitsForTheAgentsTurn(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	recheckPendingDecision(t, s, f, todo, dropTableDecision())
+	ageDecision(s, todo.ID, 2*decisionRecheckAfter+time.Hour) // it went back a day ago
+	back := func(when string, want bool) {
+		t.Helper()
+		s.sweepDecisionDeadlines(time.Now())
+		if got := askOf(s, todo.ID).RecheckAt.IsZero(); got != want {
+			t.Fatalf("%s: back with the owner %v, want %v", when, got, want)
+		}
+	}
+	agentTurn(s, f, proto.StatusWorking, "", 0)
+	back("while its Agent works", false)
+	agentTurn(s, f, proto.StatusDone, "The export is ready.", 0)
+	waitFor(t, "the turn's end", func() bool { e, _ := s.turnOf(t.Context(), todo.ID); return time.Since(e.At) < time.Hour })
+	back("as its turn ended", false)
+	ageDecision(s, todo.ID, decisionRecheckAfter)
+	back("a day after its turn", true)
+}
+
+// A decision does not come back while an Agent of its task may be at work: also when its computer is on but has not said what runs there, as after a restart, or leaves the session out of its list and does not say that it is gone. A computer that is off runs nothing, and does not make the others unknown.
+func TestDecisionRefreshWaitsForTheSessionList(t *testing.T) {
+	row := proto.Session{MachineID: "box", SessionID: "s1", Status: proto.StatusIdle, UpdatedAt: time.Now()}
+	idle, working := []proto.Session{row}, []proto.Session{row}
+	working[0].Status = proto.StatusWorking // the hub works out the state from it
+	exists := func(answer string, err error) func(string, json.RawMessage) (any, error) {
+		return func(string, json.RawMessage) (any, error) { return json.RawMessage(answer), err }
+	}
+	for _, c := range []struct {
+		name  string
+		box   func(n *fleetNode)
+		asked int
+		want  bool
+	}{
+		{"idle", func(n *fleetNode) { n.sessions = idle }, 0, true},
+		{"working", func(n *fleetNode) { n.sessions = working }, 0, false},
+		{"not listed yet", func(n *fleetNode) { n.sessions, n.unlisted = idle, true }, 0, false},
+		{"left out, and still there", func(n *fleetNode) { n.call = exists(`{"exists":true}`, nil) }, 1, false},
+		{"left out, and no answer", func(n *fleetNode) { n.call = exists(`{}`, errors.New("no answer")) }, 1, false},
+		{"left out, and gone", func(n *fleetNode) { n.call = exists(`{"exists":false}`, nil) }, 1, true},
+		{"off", func(n *fleetNode) { n.sessions, n.unlisted, n.away = working, true, true }, 0, true},
+	} {
+		s, _, d := boxInventory()
+		over := overDevs(d)
+		over.nodeAnnounced = func(_, capability string) bool { return capability == nodeproto.SessionExists }
+		s.devs = over
+		d.add("laptop", "Laptop")
+		d.mu.Lock()
+		d.machines["laptop"].away = true
+		c.box(d.machines["box"])
+		d.mu.Unlock()
+		now, task := time.Now(), Todo{ID: "todo_1", Agents: []TodoAgent{{MachineID: "laptop", SessionID: "s0"}, {MachineID: "box", SessionID: "s1"}}}
+		got := s.raiseAgain(t.Context(), task, now.Add(-directionwake.RaiseAgainAfter), now)
+		if asked := len(d.callsTo("box", devicewire.MethodSessionsExists)); got != c.want || asked != c.asked {
+			t.Errorf("%s: comes back %v, want %v; its computer was asked %d times, want %d", c.name, got, c.want, asked, c.asked)
+		}
+	}
+}
+
+// A round that comes back after lying with its supervisor must not redraw its old brief or revision.
+func TestDecisionRefreshRaiseAgainRefreshesStoryNotice(t *testing.T) {
+	needsLarkLayer(t)
+	st := planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
+	s, f, todo := newSupervisedServiceOn(t, st)
+	_, recheckedAt := recheckPendingDecision(t, s, f, todo, rolloutDecision())
+	const oldGoal, freshGoal = "Old rollout goal", "Fresh rollout goal after supervision"
+	s.accept.mu.Lock()
+	a := s.accept.asks[todo.ID]
+	a.Story = storyNotice(t, storyFields{Goal: oldGoal, WhyNow: "Old facts", Impact: "Old impact", SourceRevision: "old-revision"})
+	a.Messages = []string{"om_raise_again_story"}
+	s.saveAcceptLocked(t.Context())
+	s.accept.mu.Unlock()
+	relinkStoryBrief(t, s, todo.ID, freshGoal, "New facts are available")
+	updates := updatedCards(f)
+
+	s.sweepDecisionDeadlines(recheckedAt.Add(directionwake.RaiseAgainAfter))
+	got := askOf(s, todo.ID)
+	if got == nil || got.RaisedAt.IsZero() || got.Story == nil {
+		t.Fatalf("raise-again did not restore a story-bearing owner round: %+v", got)
+	}
+	fields := storyFieldsOf(t, got.Story)
+	if fields.Goal != freshGoal || fields.SourceRevision == "" || fields.SourceRevision == "old-revision" {
+		t.Fatalf("raise-again kept a stale story: %+v", fields)
+	}
+	cards := updates()
+	if len(cards) == 0 || !strings.Contains(cards[len(cards)-1], freshGoal) || strings.Contains(cards[len(cards)-1], oldGoal) {
+		t.Fatalf("existing card was not redrawn with the fresh story: %v", cards)
+	}
+	relinkStoryBrief(t, s, todo.ID, "A newer story that cannot be saved", "Write failure")
+	st.FailPuts(errors.New("acceptance write failed"))
+	s.updateRaisedAskCards(t.Context(), todo.ID, *got)
+	st.FailPuts(nil)
+	if after := askOf(s, todo.ID); after == nil || storyFieldsOf(t, after.Story) != fields || len(updates()) != len(cards) {
+		t.Fatalf("failed story save changed memory or redrew a card: after=%+v cards=%d", after, len(updates()))
+	}
+	var recoveryMu sync.Mutex
+	recoveryCalls := 0
+	var recoveryCards []string
+	f.answerApp(AppFeishu, FeishuUpdateCard, func(p json.RawMessage) (any, error) {
+		var m struct {
+			Card string `json:"card"`
+		}
+		_ = json.Unmarshal(p, &m)
+		recoveryMu.Lock()
+		recoveryCalls++
+		fail := recoveryCalls == 1
+		if !fail {
+			recoveryCards = append(recoveryCards, m.Card)
+		}
+		recoveryMu.Unlock()
+		if fail {
+			return nil, errors.New("Feishu update failed")
+		}
+		return map[string]any{}, nil
+	})
+	s.sweepDecisionAges(time.Now())
+	if after := askOf(s, todo.ID); after == nil || !after.StoryRefresh {
+		t.Fatalf("failed external redraw cleared the recovery marker: %+v", after)
+	}
+	s.sweepDecisionAges(time.Now())
+	recovered := askOf(s, todo.ID)
+	if recovered == nil || recovered.StoryRefresh || storyFieldsOf(t, recovered.Story).Goal != "A newer story that cannot be saved" ||
+		storyFieldsOf(t, recovered.Story).SourceRevision == fields.SourceRevision {
+		t.Fatalf("story refresh did not recover after the write failure: %+v", recovered)
+	}
+	recoveryMu.Lock()
+	cards = recoveryCards
+	recoveryMu.Unlock()
+	if len(cards) == 0 || !strings.Contains(cards[len(cards)-1], "A newer story that cannot be saved") {
+		t.Fatalf("recovery did not redraw the existing card with the current story: %v", cards)
+	}
+	fields = storyFieldsOf(t, recovered.Story)
+	s.accept.mu.Lock()
+	resolved := s.accept.asks[todo.ID]
+	resolved.AcceptedAt = time.Now().UTC()
+	s.saveAcceptLocked(t.Context())
+	s.accept.mu.Unlock()
+	s.updateRaisedAskCards(t.Context(), todo.ID, *got)
+	if after := askOf(s, todo.ID); after == nil || after.AcceptedAt.IsZero() || storyFieldsOf(t, after.Story) != fields || len(recoveryCards) != len(cards) {
+		t.Fatalf("stale pending redraw overtook the resolved round: after=%+v cards=%d", after, len(recoveryCards))
+	}
+}
+
+// Let lie by its supervisor, a round is the owner's again in the stored state too, and takes their answer.
+func TestDecisionRefreshLetLieIsAnsweredOnPostgres(t *testing.T) {
+	s, f, todo := newSupervisedServiceOn(t, todoTestDB(t))
+	args := rolloutDecision()
+	args["deadline"], args["reversible"] = "48h", true
+	_, recheckedAt := recheckPendingDecision(t, s, f, todo, args)
+	s.sweepDecisionDeadlines(recheckedAt.Add(directionwake.RaiseAgainAfter))
+	requireRefreshOwnerFacing(t, s, todo.ID)
+	if card := s.acceptCard(t.Context(), todoNow(s, todo.ID), *askOf(s, todo.ID), false).JSON(); !strings.Contains(card, "不会默认执行") {
+		t.Errorf("its card still promises a default: %s", card)
+	}
+	if rec := answerAsk(s, todo.ID, map[string]string{"option": "直接全量"}); rec.Code != http.StatusOK {
+		t.Fatalf("not answerable: %d %s", rec.Code, rec.Body.String())
+	}
+	if state := todoNow(s, todo.ID).Supervision.State; state == reviewNeedsUser {
+		t.Fatal("still waits for the owner after the answer")
+	}
+}
+
+// A legacy needs_user entry handed back as undecidable is no more an owner decision than a recheck-pending one. This holds both with no ask at all and with the old no-recommendation fallback ask.
 func TestDecisionRefreshUndecidableLeavesOwnerQueues(t *testing.T) {
 	for _, withAsk := range []bool{false, true} {
 		name := "no ask"
@@ -312,8 +493,7 @@ func TestDecisionRefreshUndecidableLeavesOwnerQueues(t *testing.T) {
 	}
 }
 
-// The old no-recommendation ask also carried fixed responses. Its undecidable hand-back closes those responses too;
-// they are not a way to answer a round the supervisor has to restate.
+// The old no-recommendation ask also carried fixed responses. Its undecidable hand-back closes those responses too; they are not a way to answer a round the supervisor has to restate.
 func TestDecisionRefreshUndecidableCannotUseFixedResponse(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	legacyDecision(t, s, todo.ID, "A legacy note with no decision the owner can answer")
@@ -342,8 +522,7 @@ func TestDecisionRefreshUndecidableCannotUseFixedResponse(t *testing.T) {
 	}
 }
 
-// RestateAt also records a delivered fixed response. It must not hide explain_first, whose whole point is that the same
-// decision stays answerable while the supervisor prepares its background.
+// RestateAt also records a delivered fixed response. It must not hide explain_first, whose whole point is that the same decision stays answerable while the supervisor prepares its background.
 func TestDecisionRefreshFixedResponseRoundStaysAnswerable(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	waitsForReview(t, s, f, todo.ID, "The rollout is ready for a priority call.")
@@ -366,8 +545,7 @@ func TestDecisionRefreshFixedResponseRoundStaysAnswerable(t *testing.T) {
 	}
 }
 
-// backgroundText names the origin frozen in the brief instead of calling every non-owner origin the assistant. The
-// existing owner-message and unknown-origin fallbacks, date, where and current closeout/status stay byte-for-byte intact.
+// backgroundText names the origin frozen in the brief instead of calling every non-owner origin the assistant. The existing owner-message and unknown-origin fallbacks, date, where and current closeout/status stay byte-for-byte intact.
 func TestDecisionRefreshBackgroundNamesOrigins(t *testing.T) {
 	at := time.Date(2026, 11, 7, 9, 30, 0, 0, time.UTC)
 	origins := []struct {
@@ -422,8 +600,7 @@ func TestDecisionRefreshBackgroundNamesOrigins(t *testing.T) {
 	}
 }
 
-// A decision that ages past its recheck while its conversation is stopped (/stop, #3308) stays with the owner, since
-// signal would drop the hand-back then; once the user speaks again the sweep hands it back (#13415).
+// A decision that ages past its recheck while its conversation is stopped (/stop, #3308) stays with the owner, since signal would drop the hand-back then; once the user speaks again the sweep hands it back (#13415).
 func TestDecisionRecheckUnderStopWaitsForTheUser(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	ctx := context.Background()

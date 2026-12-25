@@ -10,8 +10,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/hub/extterminal"
+	"github.com/nwverse/persona/server/internal/hub/extterminal/socketflow"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -111,6 +113,51 @@ func termMessage(machineID, sessionID, epoch string, f termFrame) termPush {
 	return extterminal.FrameMessage(machineID, sessionID, epoch, f)
 }
 
+type termLeaveOutcome struct {
+	r                        *termRelay
+	last, drove, paceChanged bool
+	found                    bool
+}
+
+type terminalYield func()
+
+func terminalViewKey(machineID, sessionID, asked string) string {
+	return "t\x00" + machineID + "\x00" + sessionID + "\x00" + asked
+}
+
+// queueTerminalLocked requires terms.mu; a nil queue preserves legacy test clients.
+func (h *Hub) queueTerminalLocked(c *client, key [2]string, asked string, b []byte) terminalYield {
+	if c.terminal == nil {
+		c.queue(b)
+		return nil
+	}
+	view := terminalViewKey(key[0], key[1], asked)
+	switch c.terminal.Push(view, compat.ProjectJSON(b, c.canonical())) {
+	case socketflow.FrameOverflow:
+		leave := h.leaveTerminalLocked(c, key, asked)
+		return func() {
+			h.finishTerminalLeave(c, h.localMachine(key[0]), key, asked, leave)
+			c.sendTerm(map[string]any{"type": "terminal", "machine_id": asked, "session_id": key[1], "error": "the browser is too slow"})
+		}
+	default:
+		return nil
+	}
+}
+
+func (h *Hub) sendTerminalLocked(c *client, key [2]string, asked string, v any) terminalYield {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return h.queueTerminalLocked(c, key, asked, b)
+}
+
+func (h *Hub) finishTerminalYield(y terminalYield) {
+	if y != nil {
+		y()
+	}
+}
+
 func (r *termRelay) replay(epoch string, after int) []termFrame {
 	return extterminal.ReplayFrames(r.epoch, epoch, after, r.frames)
 }
@@ -164,6 +211,7 @@ func (h *Hub) terminalSubscribeFit(ctx context.Context, c *client, machineID, se
 		r.subs[c] = map[string]devicewire.TerminalPace{}
 	}
 	r.subs[c][asked] = pace
+	c.terminal.Open(terminalViewKey(machineID, sessionID, asked))
 	paceChanged := r.pacing && r.pace().Gap() != previousGap
 	sync := first
 	switch {
@@ -195,6 +243,7 @@ func (h *Hub) terminalSubscribeFit(ctx context.Context, c *client, machineID, se
 	}
 	// Under the lock: the replay goes out before any frame that arrives meanwhile. A sync starts the stream over. A
 	// fitted terminal sends no frames: its driver hears it is fitted again, any other app that it is read by screen.
+	var yields []terminalYield
 	if !sync {
 		switch {
 		case r.fitted && r.controller == c && r.controllerID == asked:
@@ -203,11 +252,17 @@ func (h *Hub) terminalSubscribeFit(ctx context.Context, c *client, machineID, se
 			c.sendTerm(termPlainMessage(asked, sessionID))
 		default:
 			for _, f := range r.replay(epoch, after) {
-				c.sendTerm(termMessage(asked, sessionID, r.epoch, f))
+				if y := h.sendTerminalLocked(c, key, asked, termMessage(asked, sessionID, r.epoch, f)); y != nil {
+					yields = append(yields, y)
+					break
+				}
 			}
 		}
 	}
 	t.mu.Unlock()
+	for _, y := range yields {
+		h.finishTerminalYield(y)
+	}
 	h.fleetClientsChanged()
 	if sync || paceChanged {
 		go h.terminalSync(context.WithoutCancel(ctx), m, key, r, sync)
@@ -215,30 +270,15 @@ func (h *Hub) terminalSubscribeFit(ctx context.Context, c *client, machineID, se
 }
 
 func termControlMessage(machineID, sessionID, state string, ctl *termCtl, why string) map[string]any {
-	msg := map[string]any{"type": "terminal_control", "machine_id": machineID, "session_id": sessionID, "state": state}
+	cols, rows, withSize := 0, 0, ctl != nil
 	if ctl != nil {
-		msg["cols"], msg["rows"] = ctl.Cols, ctl.Rows
+		cols, rows = ctl.Cols, ctl.Rows
 	}
-	if why != "" {
-		msg["error"] = why
-	}
-	return msg
+	return extterminal.ControlMessage(machineID, sessionID, state, cols, rows, withSize, why)
 }
 
-// termPlain is the terminal message that tells an app a terminal sends no frames, so it reads the screen instead (as
-// for a node or host that cannot stream). Typed like termPush, fields in sorted key order.
-type termPlain struct {
-	Error       string `json:"error"`
-	MachineID   string `json:"machine_id"`
-	SessionID   string `json:"session_id"`
-	Type        string `json:"type"` // "terminal"
-	Unsupported bool   `json:"unsupported"`
-}
-
-// termPlainMessage is the plain view's message while the terminal is fitted to the app that drives it.
-func termPlainMessage(machineID, sessionID string) termPlain {
-	return termPlain{Type: "terminal", MachineID: machineID, SessionID: sessionID,
-		Error: "unsupported: the terminal is read by screen while an app drives it at its size", Unsupported: true}
+func termPlainMessage(machineID, sessionID string) map[string]any {
+	return extterminal.PlainMessage(machineID, sessionID)
 }
 
 type termControlTarget struct {
@@ -575,23 +615,29 @@ func (h *Hub) terminalUnsubscribe(c *client, asked, sessionID string) {
 	}
 }
 
-// terminalLeave takes asked off the app's subscription to the relay under key (the computer's own id); m is that
-// computer (nil: it is gone, the relay only goes).
+// terminalLeave takes asked off the app's subscription to the relay under key.
 func (h *Hub) terminalLeave(c *client, m *Machine, key [2]string, asked string) {
+	t := &h.terms
+	t.mu.Lock()
+	out := h.leaveTerminalLocked(c, key, asked)
+	t.mu.Unlock()
+	h.finishTerminalLeave(c, m, key, asked, out)
+}
+
+// leaveTerminalLocked also removes the page-presence record, and is shared by
+// an explicit leave and a terminal-queue overflow. terms.mu must be held.
+func (h *Hub) leaveTerminalLocked(c *client, key [2]string, asked string) termLeaveOutcome {
 	c.mu.Lock()
 	delete(c.termSubs, [3]string{key[0], key[1], asked})
 	c.mu.Unlock()
-	h.fleetClientsChanged()
+	c.terminal.CloseView(terminalViewKey(key[0], key[1], asked))
 	t := &h.terms
-	t.mu.Lock()
 	r := t.relays[key]
 	if r == nil {
-		t.mu.Unlock()
-		return
+		return termLeaveOutcome{}
 	}
 	if _, ok := r.subs[c][asked]; !ok {
-		t.mu.Unlock()
-		return
+		return termLeaveOutcome{}
 	}
 	previousGap := r.pace().Gap()
 	r.stopTerminalOutput(terminalOutputSubscriber{c, asked})
@@ -603,20 +649,22 @@ func (h *Hub) terminalLeave(c *client, m *Machine, key [2]string, asked string) 
 	if last {
 		delete(t.relays, key)
 	}
-	// The page that drove it is the one that asked by this id; one of the same app under the other id only watched.
 	drove := r.controller == c && (r.controllerID == asked || r.subs[c] == nil)
 	if drove {
-		r.controller, r.controllerID, r.takeover, r.fit, r.controlNotified = nil, "", false, false, termControlTarget{} // the pane goes back to its size; whoever still watches sees it there
+		r.controller, r.controllerID, r.takeover, r.fit, r.controlNotified = nil, "", false, false, termControlTarget{}
 	}
-	paceChanged := r.pacing && r.pace().Gap() != previousGap
-	t.mu.Unlock()
-	if m == nil {
+	return termLeaveOutcome{r: r, last: last, drove: drove, paceChanged: r.pacing && r.pace().Gap() != previousGap, found: true}
+}
+
+func (h *Hub) finishTerminalLeave(c *client, m *Machine, key [2]string, asked string, out termLeaveOutcome) {
+	h.fleetClientsChanged()
+	if !out.found || m == nil {
 		return
 	}
-	if last {
+	if out.last {
 		go h.terminalUnwatch(m, key)
-	} else if drove || paceChanged {
-		go h.terminalSync(context.Background(), m, key, r, drove)
+	} else if out.drove || out.paceChanged {
+		go h.terminalSync(context.Background(), m, key, out.r, out.drove)
 	}
 }
 
@@ -669,8 +717,15 @@ func (h *Hub) onTerminalFrame(machineID string, params json.RawMessage) {
 	}
 	t := &h.terms
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	r := t.relays[[2]string{machineID, p.SessionID}]
+	var yields []terminalYield
+	defer func() {
+		t.mu.Unlock()
+		for _, y := range yields {
+			h.finishTerminalYield(y)
+		}
+	}()
+	key := [2]string{machineID, p.SessionID}
+	r := t.relays[key]
 	if r == nil {
 		return
 	}
@@ -696,7 +751,10 @@ func (h *Hub) onTerminalFrame(machineID string, params json.RawMessage) {
 	for c, ids := range r.subs {
 		for id := range ids {
 			if id == machineID {
-				c.queue(b) // the same non-blocking queue sendTerm uses
+				if y := h.queueTerminalLocked(c, key, id, b); y != nil {
+					yields = append(yields, y)
+					break
+				}
 				continue
 			}
 			ab, ok := aliased[id]
@@ -709,7 +767,10 @@ func (h *Hub) onTerminalFrame(machineID string, params json.RawMessage) {
 				}
 				aliased[id] = ab
 			}
-			c.queue(ab)
+			if y := h.queueTerminalLocked(c, key, id, ab); y != nil {
+				yields = append(yields, y)
+				break
+			}
 		}
 	}
 }

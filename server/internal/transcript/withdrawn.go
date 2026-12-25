@@ -120,7 +120,8 @@ func (t *branchTree) goesOnFrom(r treeRec) {
 // withdrawnToken is the part of the history token for the withdrawn messages: the latest of them in the file, as a
 // short hash of its line. It moves whenever a message is marked or a mark is taken back, which is when items a client
 // already holds change. It names the latest one rather than counting them all, so a read that starts from the file's
-// end (window.go), which does not know the older ones yet, gives the same token as a whole read.
+// end (window.go) gives the same token as a whole read while the latest is in its window; for an older one it needs
+// the branches kept of the whole file (branch_record.go).
 func (t *branchTree) withdrawnToken() string {
 	if t == nil || len(t.withdrawn) == 0 {
 		return ""

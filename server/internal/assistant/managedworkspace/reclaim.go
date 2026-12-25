@@ -191,7 +191,9 @@ func (c Component) reclaimClosed(ctx context.Context, st reclaimStore, candidate
 		if err != nil {
 			return skip(err.(*taskworkspace.Problem))
 		}
-		if seen.Error != nil {
+		// Keep workspace_drift eligible for reclaim so reclaimCheckouts can still reconcile externally deleted
+		// checkouts as removed, while non-recoverable inspect errors skip before claiming and count to dead-letter.
+		if seen.Error != nil && seen.Error.Code != "workspace_drift" {
 			return skip(seen.Error)
 		}
 		if seen.NodeOperationID != r.OperationID || seen.WorkspaceID != r.WorkspaceID || seen.InputDigest != r.InputDigest || seen.Plan.Digest != r.Plan.Digest {

@@ -11,5 +11,6 @@ func init() {
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module: "second-opinion", Subcommand: "second-opinion", Summary: "Run the second opinion extension",
 		Manifest: secondopinion.Manifest, Locales: secondopinion.Locales, Run: secondopinion.Run, EnabledByDefault: true,
+		AutoHandoff: true,
 	})
 }

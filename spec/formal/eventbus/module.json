@@ -1,0 +1,278 @@
+{
+  "name": "EventBus",
+  "spec": "EventBus.tla",
+  "configs": {
+    "normal": "cfg/normal.cfg",
+    "fault": "cfg/fault.cfg",
+    "deadlock": "cfg/deadlock.cfg",
+    "graph": "cfg/graph.cfg"
+  },
+  "invariants": [
+    "I1_QueueCapacityBound",
+    "I2_SeqOrderAndMonotonicity",
+    "I3_InflightProtectedFromOverflow",
+    "I4_GapConsistency",
+    "I5_GenerationFence",
+    "I6_PersistedMonotonicityAndRecovery"
+  ],
+  "required_actions": [
+    "SeedLegacySnapshot",
+    "SubscribeStart",
+    "PublishStarting",
+    "StartupLoadRestore",
+    "StartupDrainAndCommit",
+    "StartupAbort",
+    "PublishActive",
+    "PromoteInflight",
+    "NotifyAck",
+    "NotifyRetry",
+    "GuardOrStaleDrop",
+    "DeliverGapStart",
+    "DeliverGapAck",
+    "SetGeneration",
+    "Close",
+    "Restart"
+  ],
+  "probes": [
+    {
+      "name": "StartupOverflowDrain",
+      "cfg": "cfg/probe_StartupOverflowDrain.cfg",
+      "invariant": "ProbeStartupOverflowDrain",
+      "target": {
+        "phase": "active",
+        "capacity": 2,
+        "restored": false,
+        "pending": [
+          2,
+          3
+        ],
+        "next_seq": 4,
+        "delivered": 0,
+        "floor": 1,
+        "gap_from": 1,
+        "gap_to": 1,
+        "start_len": 0,
+        "start_dropped": 0,
+        "origin": "startup_overflow"
+      }
+    },
+    {
+      "name": "StartupAborted",
+      "cfg": "cfg/probe_StartupAborted.cfg",
+      "invariant": "ProbeStartupAborted",
+      "target": {
+        "phase": "idle",
+        "capacity": 0,
+        "activate": true,
+        "pending": [],
+        "next_seq": 0,
+        "store_present": false
+      }
+    },
+    {
+      "name": "InflightProtectedOverflow",
+      "cfg": "cfg/probe_InflightProtectedOverflow.cfg",
+      "invariant": "ProbeInflightProtectedOverflow",
+      "target": {
+        "phase": "active",
+        "capacity": 1,
+        "inflight": 1,
+        "pending": [],
+        "delivered": 0,
+        "floor": 2,
+        "gap_from": 2,
+        "gap_to": 2,
+        "next_seq": 3
+      }
+    },
+    {
+      "name": "PartialGapAck",
+      "cfg": "cfg/probe_PartialGapAck.cfg",
+      "invariant": "ProbePartialGapAck",
+      "target": {
+        "phase": "active",
+        "capacity": 2,
+        "delivered": 2,
+        "floor": 3,
+        "gap_from": 3,
+        "gap_to": 3,
+        "pending": [
+          4,
+          5
+        ],
+        "next_seq": 6,
+        "inflight": 0,
+        "gap_deliv_to": 0
+      }
+    },
+    {
+      "name": "GenerationFenceDrop",
+      "cfg": "cfg/probe_GenerationFenceDrop.cfg",
+      "invariant": "ProbeGenerationFenceDrop",
+      "target": {
+        "phase": "active",
+        "gen": 1,
+        "cur_gen": 2,
+        "inflight": 0,
+        "delivered": 1,
+        "dropped_seq": 1,
+        "last_ack_gen": 0,
+        "pending": [],
+        "next_seq": 2,
+        "stale_drop": true
+      }
+    },
+    {
+      "name": "CapacityShrinkRestore",
+      "cfg": "cfg/probe_CapacityShrinkRestore.cfg",
+      "invariant": "ProbeCapacityShrinkRestore",
+      "target": {
+        "phase": "starting",
+        "restored": true,
+        "capacity": 2,
+        "next_seq": 4,
+        "delivered": 0,
+        "floor": 1,
+        "gap_from": 1,
+        "gap_to": 1,
+        "pending": [
+          2,
+          3
+        ],
+        "store_present": true,
+        "store_next": 4,
+        "store_delivered": 0,
+        "store_floor": 0,
+        "store_pending": [
+          1,
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "name": "ClosedWithInflightHead",
+      "cfg": "cfg/probe_ClosedWithInflightHead.cfg",
+      "invariant": "ProbeClosedWithInflightHead",
+      "target": {
+        "phase": "closed",
+        "capacity": 2,
+        "inflight": 0,
+        "pending": [
+          1,
+          4
+        ],
+        "delivered": 0,
+        "floor": 3,
+        "gap_from": 2,
+        "gap_to": 3,
+        "next_seq": 5,
+        "store_pending": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "name": "RestartHeadBeforeGap",
+      "cfg": "cfg/probe_RestartHeadBeforeGap.cfg",
+      "invariant": "ProbeRestartHeadBeforeGap",
+      "target": {
+        "phase": "active",
+        "origin": "restarted",
+        "capacity": 2,
+        "inflight": 0,
+        "pending": [
+          1,
+          4
+        ],
+        "delivered": 0,
+        "floor": 3,
+        "gap_from": 2,
+        "gap_to": 3,
+        "next_seq": 5,
+        "gen": 0,
+        "gap_deliv_to": 0,
+        "restored": false,
+        "store_pending": [
+          1,
+          4
+        ],
+        "store_floor": 3,
+        "store_delivered": 0,
+        "store_next": 5
+      }
+    }
+  ],
+  "ablation": {
+    "cfg": "cfg/ablate.cfg",
+    "expect_invariant": "AllSafe"
+  },
+  "invariant_cfg": "CONSTANTS StrictInflight = TRUE\nINIT Init\nNEXT Next\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n",
+  "mutants": [
+    {
+      "id": "M1_i1_overflow_ignores_inflight",
+      "old": "lim    == IF inflight /= 0 THEN InflightLimit(capacity) ELSE capacity",
+      "new": "lim    == capacity",
+      "target": "I1_QueueCapacityBound"
+    },
+    {
+      "id": "M2_i2_subscribe_starts_ahead",
+      "old": "    /\\ delivered' = 0",
+      "new": "    /\\ delivered' = 1",
+      "target": "I2_SeqOrderAndMonotonicity"
+    },
+    {
+      "id": "M3_i3_overflow_clears_guard",
+      "old": "        /\\ inflight_guard' = inflight_guard",
+      "new": "        /\\ inflight_guard' = IF lim = 0 THEN 0 ELSE inflight_guard",
+      "target": "I3_InflightProtectedFromOverflow"
+    },
+    {
+      "id": "M4_i4_partial_ack_keeps_acked_floor",
+      "old": "                      ELSE IF snap >= gap_from THEN snap + 1",
+      "new": "                      ELSE IF snap >= gap_from THEN snap",
+      "target": "I4_GapConsistency"
+    },
+    {
+      "id": "M5_i5_generation_fence_off",
+      "old": "       ELSE gen = cur_gen",
+      "new": "       ELSE TRUE",
+      "target": "I5_GenerationFence"
+    },
+    {
+      "id": "M6_i5_drop_marker_over",
+      "old": "        /\\ dropped_seq' = seq",
+      "new": "        /\\ dropped_seq' = seq + 1",
+      "target": "I5_GenerationFence"
+    },
+    {
+      "id": "M7_i6_publish_snapshot_marked_absent",
+      "old": "PublishStoresSnapshot == TRUE",
+      "new": "PublishStoresSnapshot == FALSE",
+      "target": "I6_PersistedMonotonicityAndRecovery"
+    },
+    {
+      "id": "M8_i6_drain_drops_appended",
+      "old": "IN <<d[1], d[2], d[3], Append(d[4], sq)>>",
+      "new": "IN <<d[1], d[2], d[3], d[4]>>",
+      "target": "I6_PersistedMonotonicityAndRecovery"
+    }
+  ],
+  "traces": [
+    "traces/capacity_shrink_restore.jsonl",
+    "traces/generation_fence_and_guard_drop.jsonl",
+    "traces/inflight_protected_capacity_one_retry_gap.jsonl",
+    "traces/mid_notify_generation_change.jsonl",
+    "traces/partial_gap_ack_widened_tail.jsonl",
+    "traces/restart_head_before_gap.jsonl",
+    "traces/startup_abort_and_resubscribe.jsonl",
+    "traces/startup_overflow_drain_and_restart.jsonl"
+  ],
+  "workers": 1,
+  "timeout": 60,
+  "java_args": [
+    "-XX:+UseParallelGC",
+    "-XX:TieredStopAtLevel=1"
+  ]
+}

@@ -64,6 +64,9 @@ class SessionDetailTest {
         assertTrue(queued.bypassPending)
         // A later authoritative false clears the edge too, so the outcome is read without another session lookup.
         assertFalse(sessionWithDetail(summary, queued, null).bypassPending)
+        val pendingMode = sessionWithDetail(summary.copy(pendingPermissionMode = "default"), summary, null)
+        assertEquals("default", pendingMode.pendingPermissionMode)
+        assertNull(sessionWithDetail(summary, pendingMode, null).pendingPermissionMode)
     }
 
     @Test fun legacyCompleteRowCanClearOldDetail() {

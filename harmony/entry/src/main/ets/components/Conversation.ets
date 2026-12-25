@@ -92,7 +92,7 @@ import { ConversationDesktopWaitCard } from './ConversationDesktopWaitCard';
 import { ConversationDocScannerSheet } from './ConversationDocScannerSheet';
 import { ConversationArchivedBanner } from './ConversationArchivedBanner';
 import { ConversationAsideProvenanceBanner } from './ConversationAsideProvenanceBanner';
-import { BackgroundTasksBlockerBanner, ConversationFallbackSlot, PromptCacheExpiryBanner } from './ConversationFallbackSlot';
+import { BackgroundTasksBlockerBanner, ConversationFallbackSlot } from './ConversationFallbackSlot';
 import { CardReplyAttachedList } from './CardReplyNote';
 import { isHandoverTaskFeedItem } from '../core/PinnedProgressModel';
 import type { CardReplyPlacementItem, CardReplyPlacementPlan } from '../core/CardReplyPlace';
@@ -982,7 +982,7 @@ export struct Conversation {
   }
   private refreshFeed(): void {
     if (!this.active || !this.feedKey || this.feedTimer !== -1) return;
-    this.feedTimer = setTimeout(() => { this.feedTimer = -1; if (this.active && this.feedKey) this.feed.refresh(); }, 200);
+    this.feedTimer = setTimeout(() => { this.feedTimer = -1; if (this.active && this.feedKey) this.feed.refresh(true); }, 200);
   }
   @Monitor('active', 'model.selected', 'model.profile', 'model.connected', 'model.decision')
   draftEditorContextChanged(): void { this.dock.draftEditorContextChanged(); }
@@ -3149,7 +3149,6 @@ export struct Conversation {
         })
         if (!this.model.demo) ConversationCompactionPill({ model: this.model, active: this.active && this.mounted })
         if (!this.model.demo) BackgroundTasksBlockerBanner({ model: this.model, active: this.active && this.mounted })
-        if (!this.model.demo) PromptCacheExpiryBanner({ model: this.model, sessionData: this.currentSessionData as Object as Record<string, Object> | undefined, catalogPrices: this.messages.replyCostPrices, pricesRevision: this.messages.replyCostPricesRevision, canCompact: this.sendCurrent() && this.model.canSend(), active: this.active && this.mounted, onCompact: async (): Promise<boolean> => await this.model.send((): boolean => this.sendCurrent(), '/compact') })
         this.composer()
       } else if (!this.model.canSend() && !this.model.decision) {
         if (this.model.takeoverOffered()) Row({space:Tokens.gap}) {

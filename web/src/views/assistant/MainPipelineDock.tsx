@@ -4,11 +4,12 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
-import { openSupervisorNeedsUser } from "../../lib/assistant-entries";
+import { conversationHandedOutIds } from "../../lib/assistant-entries";
+import { useFeed } from "../../lib/feed";
 import { openTask } from "../../lib/handoff";
 import { sameManager } from "../../lib/manager-choice";
 import {
-  announceRolePipelineChange, cancelRolePipeline, hotSwapRole, readCollaborationRoles, resumeRolePipeline, shortHead,
+  announceRolePipelineChange, cancelRolePipeline, hotSwapRole, newRolePipelineKey, readCollaborationRoles, resumeRolePipeline, shortHead,
   type CollaborationRole,
 } from "../../lib/role-pipeline";
 import { navigate } from "../../lib/router";
@@ -20,14 +21,19 @@ import { Icon } from "../../ui/icons";
 import { MOVE_MS, reducedMotion, SETTLE_MS } from "../../ui/motion";
 import { MicroStageBar, stageKindLabel } from "./PipelineLaunchReceipt";
 import RolePipelineMiniRail from "./RolePipelineMiniRail";
+import { PipelineAttentionSummary, PipelineRecoveryActions, PipelineTechnicalDetails, rolePipelineRecoveryError } from "./role-pipeline-recovery";
 import { VerifySeatPills } from "./role-pipeline-seats";
 import {
-  rolePipelineEffectiveState, rolePipelineResumeLabelKey, rolePipelineStateWord, rolePipelineTone, useStoppedStages,
-  type StoppedStage,
+  rolePipelineAttention, rolePipelineAttentionWord, rolePipelineAutoProcessing, rolePipelineEffectiveState,
+  rolePipelineHandlerText, rolePipelineInConversation, rolePipelineNeedsOwner, rolePipelineParked, rolePipelineResumeLabelKey,
+  rolePipelineStateWord, rolePipelineTone, rolePipelineVisibleInDock, useStoppedStages, type StoppedStage,
 } from "./role-pipeline-status";
 
 const LINGER_COMPLETED_MS = 3000;
 const HANDOFF_FLASH_MS = 1500;
+
+const EMPTY_FEED: never[] = [];
+const EMPTY_CARDS: never[] = [];
 
 const ACTIVE_STATES: ReadonlySet<RolePipelineEffectiveState> = new Set([
   "ready",
@@ -42,43 +48,15 @@ const ACTIVE_STATES: ReadonlySet<RolePipelineEffectiveState> = new Set([
   "failed",
 ]);
 
-function isVisibleInConversation(todo: Todo, conversation: string, isMain: boolean, manager: string | undefined): boolean {
-  if (!todo.role_pipeline) return false;
-  if (manager && !sameManager(todo.manager, manager)) return false;
-  if (isMain) return true;
-  return (
-    todo.effective_direction_id === conversation ||
-    todo.direction_id === conversation ||
-    todo.supervision?.supervisor === conversation ||
-    todo.origin === conversation
-  );
-}
-
-function isParkedPipeline(todo: Todo): boolean {
-  if (todo.supervision?.state === "parked" || Boolean(todo.supervision?.parked)) return true;
-  if (todo.view?.section === "can_wait") return true;
-  return todo.wait != null && todo.supervision?.state !== "needs_user";
-}
-
-function pipelineNeedsAttention(item: { todo: Todo; stopped?: StoppedStage }): boolean {
-  if (isParkedPipeline(item.todo)) return false;
-  if (item.stopped) return true;
-  if (rolePipelineEffectiveState(item.todo.role_pipeline) !== "needs_user") return false;
-  if (item.todo.supervision?.state === "needs_user") return openSupervisorNeedsUser(item.todo);
-  return true;
-}
-
 function urgencyRank(todo: Todo, stopped: StoppedStage | undefined): number {
-  if (isParkedPipeline(todo)) return 6;
-  const state = rolePipelineEffectiveState(todo.role_pipeline)!;
-  if (stopped) return stopped.red ? 0 : 1;
-  if (state === "needs_user") return pipelineNeedsAttention({ todo, stopped }) ? 1 : 6;
-  if (state === "blocked" || state === "interrupted" || state === "usage_limit" || state === "failed" || state === "receipt_missing") return 1;
+  const attention = rolePipelineAttention(todo.role_pipeline);
+  if (attention === "terminal") return 7; // completed linger
+  if (attention === "owner_action_required") return stopped ? (stopped.red ? 0 : 1) : 1;
+  const state = rolePipelineEffectiveState(todo.role_pipeline);
   if (state === "rework") return 2;
   if (state === "running") return 3;
   if (state === "pending_review") return 4;
-  if (state === "ready") return 5;
-  return 7; // completed linger
+  return 5;
 }
 
 function stateLabel(state: RolePipelineEffectiveState, stopped?: StoppedStage): string {
@@ -125,6 +103,15 @@ interface MainPipelineDockProps {
 function useConversationPipelines(conversation: string, isMain: boolean, manager: string | undefined) {
   const on = useStore((s) => s.assistant?.collaboration_roles === true);
   const todos = useStore((s) => s.todos);
+  const plans = useFeed((s) => s.plans);
+  const cards = useFeed((s) => s.taskCards[conversation] ?? EMPTY_CARDS);
+  const feed = useFeed((s) => s.feeds[conversation] ?? EMPTY_FEED);
+  const handedOut = useMemo(() => conversationHandedOutIds(conversation, cards, feed, plans), [conversation, cards, feed, plans]);
+  const isVisibleInConversation = useCallback((todo: Todo, target: string, main: boolean, owner: string | undefined): boolean => {
+    if (!todo.role_pipeline) return false;
+    if (owner && !sameManager(todo.manager, owner)) return false;
+    return rolePipelineInConversation(todo, target, main, handedOut);
+  }, [handedOut]);
   const seenActiveRef = useRef<Set<string>>(new Set());
   const lingerTimersRef = useRef<Map<string, number>>(new Map());
   const [lingering, setLingering] = useState<ReadonlySet<string>>(() => new Set());
@@ -144,9 +131,10 @@ function useConversationPipelines(conversation: string, isMain: boolean, manager
     const failed = todos.filter((todo) =>
       isVisibleInConversation(todo, conversation, isMain, manager) &&
       rolePipelineEffectiveState(todo.role_pipeline) === "failed");
-    if (failed.length === 0) return active;
-    return [...new Map([...active, ...failed].map((todo) => [todo.id, todo])).values()];
-  }, [on, todos, conversation, isMain, manager]);
+    const candidates = failed.length === 0 ? active : [...new Map([...active, ...failed].map((todo) => [todo.id, todo])).values()];
+    // The server's visible_in_dock is authoritative; closed, cancelled, superseded and completed tasks never linger.
+    return candidates.filter(rolePipelineVisibleInDock);
+  }, [on, todos, conversation, isMain, manager, isVisibleInConversation]);
 
   const completedLingeringTodos = useMemo(() => {
     if (!on || lingering.size === 0) return [];
@@ -154,7 +142,7 @@ function useConversationPipelines(conversation: string, isMain: boolean, manager
       if (!isVisibleInConversation(todo, conversation, isMain, manager)) return false;
       return lingering.has(todo.id) && todo.role_pipeline!.state === "completed";
     });
-  }, [on, todos, conversation, isMain, manager, lingering]);
+  }, [on, todos, conversation, isMain, manager, lingering, isVisibleInConversation]);
 
   useEffect(() => {
     if (!on) return;
@@ -182,7 +170,7 @@ function useConversationPipelines(conversation: string, isMain: boolean, manager
         lingerTimersRef.current.set(todo.id, timer);
       }
     }
-  }, [on, todos, activeTodos, conversation, isMain, manager]);
+  }, [on, todos, activeTodos, conversation, isMain, manager, isVisibleInConversation]);
 
   useEffect(() => {
     const timers = lingerTimersRef.current;
@@ -313,49 +301,55 @@ function PipelineCapsule({
   const single = items.length === 1 ? items[0] : undefined;
   const handoffText = useStageHandoff(single?.todo);
   const hasFatal = items.some((x) => x.stopped?.red);
-  const needsCount = items.filter(pipelineNeedsAttention).length;
-  const reworkCount = items.filter((x) => rolePipelineEffectiveState(x.todo.role_pipeline) === "rework").length;
-  const blockedCount = items.filter((x) => rolePipelineEffectiveState(x.todo.role_pipeline) === "blocked" && !x.stopped).length;
+  const needsCount = items.filter((x) => rolePipelineNeedsOwner(x.todo)).length;
+  const autoCount = items.filter((x) => rolePipelineAutoProcessing(x.todo)).length;
+  const reworkCount = items.filter((x) => rolePipelineAutoProcessing(x.todo) && rolePipelineEffectiveState(x.todo.role_pipeline) === "rework").length;
   const allGreen = items.every((x) => rolePipelineEffectiveState(x.todo.role_pipeline) === "completed" || rolePipelineEffectiveState(x.todo.role_pipeline) === "pending_review");
-  const isAlert = needsCount > 0 || reworkCount > 0 || blockedCount > 0;
+  const isAlert = needsCount > 0 || reworkCount > 0;
   const reduce = reducedMotion();
 
   let labelText: string;
   if (single) {
     const rp = single.todo.role_pipeline!;
     const state = rolePipelineEffectiveState(rp)!;
+    const attentionState = rolePipelineAttention(rp);
     const total = rp.total || rp.stages.length;
     const stepNum = Math.min(total, Math.max(1, rp.current + 1));
     const currentStage = rp.stages[rp.current];
     const kindWord = currentStage ? stageKindLabel(currentStage.kind) : stageKindLabel("custom");
+    const prefix = attentionState === "terminal"
+      ? ""
+      : [rolePipelineAttentionWord(rp), attentionState === "auto_processing" ? rolePipelineHandlerText(rp, false) : ""].filter(Boolean).join(" · ") + " · ";
+    let core: string;
     if (single.stopped) {
-      labelText = `${single.stopped.label} · ${kindWord} ${stepNum}/${total}`;
+      core = `${single.stopped.label} · ${kindWord} ${stepNum}/${total}`;
     } else if (state === "completed") {
-      labelText = `${t("role-pipeline.state_completed")} · ${total}/${total}`;
+      core = `${t("role-pipeline.state_completed")} · ${total}/${total}`;
     } else if (state === "pending_review") {
-      labelText = `${t("role-pipeline.state_pending_review")} · ${total}/${total}`;
+      core = `${t("role-pipeline.state_pending_review")} · ${total}/${total}`;
     } else if (state === "needs_user") {
-      labelText = `${isParkedPipeline(single.todo) ? t("todos.status_parked") : t("role-pipeline.state_needs_user")} · ${kindWord} ${stepNum}/${total}`;
+      core = `${rolePipelineParked(single.todo) ? t("todos.status_parked") : t("role-pipeline.state_needs_user")} · ${kindWord} ${stepNum}/${total}`;
     } else if (state === "blocked") {
-      labelText = `${t("role-pipeline.state_blocked")} · ${kindWord} ${stepNum}/${total}`;
+      core = `${t("role-pipeline.state_blocked")} · ${kindWord} ${stepNum}/${total}`;
     } else if (state === "rework") {
-      labelText = `${t("role-pipeline.state_rework")} · ${kindWord} ${stepNum}/${total}`;
+      core = `${t("role-pipeline.state_rework")} · ${kindWord} ${stepNum}/${total}`;
     } else if (state === "ready") {
-      labelText = t("role-pipeline.dock_queued", { current: stepNum, total });
+      core = t("role-pipeline.dock_queued", { current: stepNum, total });
     } else if (state !== "running") {
-      labelText = rolePipelineStateWord(state);
+      core = rolePipelineStateWord(state);
     } else if (handoffText) {
-      labelText = handoffText;
+      core = handoffText;
     } else {
-      labelText = t("role-pipeline.dock_single_stage", { stage: kindWord, current: stepNum, total });
+      core = t("role-pipeline.dock_single_stage", { stage: kindWord, current: stepNum, total });
     }
+    labelText = `${prefix}${core}`;
   } else {
     const suffix = needsCount > 0
       ? t("role-pipeline.dock_multi_needs", { count: needsCount })
       : reworkCount > 0
         ? t("role-pipeline.dock_multi_rework", { count: reworkCount })
-        : blockedCount > 0
-          ? t("role-pipeline.dock_multi_blocked", { count: blockedCount })
+        : autoCount > 0
+          ? t("role-pipeline.dock_multi_auto", { count: autoCount })
           : "";
     labelText = `${t("role-pipeline.pulse", { count: items.length })}${suffix}`;
   }
@@ -377,6 +371,9 @@ function PipelineCapsule({
       type="button"
       data-pipeline-dock-capsule
       data-pipeline-dock-count={items.length}
+      data-pipeline-dock-needs={needsCount}
+      data-pipeline-dock-attention={single ? rolePipelineAttention(single.todo.role_pipeline) : needsCount > 0 ? "owner_action_required" : "auto_processing"}
+      data-pipeline-dock-handler={single?.todo.role_pipeline?.handler?.kind}
       data-pipeline-dock-state={single ? rolePipelineEffectiveState(single.todo.role_pipeline) : isAlert ? "attention" : "active"}
       aria-expanded={open}
       aria-controls={open ? panelId : undefined}
@@ -445,15 +442,15 @@ function PipelineExpandedPanel({
     );
   }
 
-  const needsCount = items.filter(pipelineNeedsAttention).length;
-  const reworkCount = items.filter((x) => rolePipelineEffectiveState(x.todo.role_pipeline) === "rework").length;
-  const blockedCount = items.filter((x) => rolePipelineEffectiveState(x.todo.role_pipeline) === "blocked" && !x.stopped).length;
+  const needsCount = items.filter((x) => rolePipelineNeedsOwner(x.todo)).length;
+  const autoCount = items.filter((x) => rolePipelineAutoProcessing(x.todo)).length;
+  const reworkCount = items.filter((x) => rolePipelineAutoProcessing(x.todo) && rolePipelineEffectiveState(x.todo.role_pipeline) === "rework").length;
   const titleSuffix = needsCount > 0
     ? t("role-pipeline.dock_multi_needs", { count: needsCount })
     : reworkCount > 0
       ? t("role-pipeline.dock_multi_rework", { count: reworkCount })
-      : blockedCount > 0
-        ? t("role-pipeline.dock_multi_blocked", { count: blockedCount })
+      : autoCount > 0
+        ? t("role-pipeline.dock_multi_auto", { count: autoCount })
         : "";
 
   return (
@@ -468,7 +465,7 @@ function PipelineExpandedPanel({
         <Icon name="workflow" size={14} className="shrink-0 text-ink-3" />
         <h2 id={headingId} className="min-w-0 flex-1 truncate text-meta font-semibold text-ink">
           {t("role-pipeline.dock_title_multi", { count: items.length })}
-          {titleSuffix && <span className={cx("font-normal", needsCount > 0 || reworkCount > 0 || blockedCount > 0 ? "text-orange" : "text-ink-3")}>{titleSuffix}</span>}
+          {titleSuffix && <span className={cx("font-normal", needsCount > 0 || reworkCount > 0 ? "text-orange" : "text-ink-3")}>{titleSuffix}</span>}
         </h2>
         <Button
           tone="quiet"
@@ -509,7 +506,9 @@ function PipelineExpandedPanel({
                   <Icon name="chevronRight" size={13} />
                 </button>
               </div>
-              <RolePipelineMiniRail todo={todo} className="mt-0" />
+              <PipelineAttentionSummary summary={rp} className="text-xs" />
+              <RolePipelineMiniRail todo={todo} className="mt-0" showAttention={false} showRecovery={false} />
+              <PipelineRecoveryActions compact todoId={todo.id} manager={todo.manager} summary={rp} className="mt-0.5" />
             </div>
           );
         })}
@@ -534,15 +533,19 @@ function SinglePipelineCard({
   const menu = useMenu();
 
   const state = rolePipelineEffectiveState(rp)!;
+  const attentionState = rolePipelineAttention(rp);
+  const ownerAction = attentionState === "owner_action_required";
   const rework = state === "rework";
   const needsUser = state === "needs_user";
   const blocked = state === "blocked";
-  const attention = rework || needsUser || blocked;
+  const attention = ownerAction || rework;
   const active = state === "running" || state === "rework" || state === "blocked" || state === "ready" ||
     (stopped !== undefined && state !== "task_waiting" && state !== "closed");
   const canSwap = state === "running" || state === "rework" || state === "ready" ||
     (stopped !== undefined && (rp.state === "running" || rp.state === "rework" || rp.state === "ready") && state !== "task_waiting" && state !== "closed");
-  const canResume = blocked && !stopped;
+  const hasSuggested = (rp.suggested_actions?.length ?? 0) > 0;
+  const canResume = blocked && !stopped && !hasSuggested;
+  const canCancel = state !== "pending_review" && state !== "completed" && state !== "cancelled" && state !== "task_waiting" && state !== "closed";
   const currentStage = rp.stages[rp.current];
   const parallelCurrent = (currentStage?.verify_seats?.length ?? 0) > 1;
   const hasParallelSeats = (currentStage?.verify_seats?.length ?? 0) > 0;
@@ -560,36 +563,51 @@ function SinglePipelineCard({
     }).catch((err) => toast(errorText(err), "error")).finally(() => setBusy(false));
   }, [menu, roles, todo.manager]);
 
-  const swapTo = useCallback((role: string) => {
+  const swapTo = useCallback((role: CollaborationRole) => {
     menu.close();
     setBusy(true);
-    void hotSwapRole(todo.id, todo.manager, role, t("role-pipeline.hot_swap_reason")).then(async () => {
+    void hotSwapRole(todo.id, todo.manager, role.role, t("role-pipeline.hot_swap_reason"), {
+      runtime: role.runtime, model: role.model, launcher: role.launcher,
+      expectedRevision: rp.revision, idempotencyKey: newRolePipelineKey(),
+    }).then(async () => {
       announceRolePipelineChange(todo.id);
       await refreshTodos();
-      toast(t("role-pipeline.hot_swapped", { role }), "ok");
-    }).catch((err) => toast(errorText(err), "error")).finally(() => setBusy(false));
-  }, [menu, todo.id, todo.manager]);
+      toast(t("role-pipeline.hot_swapped", { role: role.role }), "ok");
+    }).catch(async (err) => {
+      const { text, refresh } = rolePipelineRecoveryError(err);
+      if (refresh) { announceRolePipelineChange(todo.id); await refreshTodos(); }
+      toast(text, "error");
+    }).finally(() => setBusy(false));
+  }, [menu, rp.revision, todo.id, todo.manager]);
 
   const resume = useCallback(() => {
     setBusy(true);
     void resumeRolePipeline(todo.id, todo.manager).then(async () => {
       announceRolePipelineChange(todo.id);
       await refreshTodos();
-    }).catch((err) => toast(errorText(err), "error")).finally(() => setBusy(false));
+    }).catch(async (err) => {
+      const { text, refresh } = rolePipelineRecoveryError(err);
+      if (refresh) { announceRolePipelineChange(todo.id); await refreshTodos(); }
+      toast(text, "error");
+    }).finally(() => setBusy(false));
   }, [todo.id, todo.manager]);
 
   const cancel = useCallback(() => {
     setBusy(true);
-    void cancelRolePipeline(todo.id, todo.manager).then(async () => {
+    void cancelRolePipeline(todo.id, todo.manager, { expectedRevision: rp.revision, idempotencyKey: newRolePipelineKey() }).then(async () => {
       announceRolePipelineChange(todo.id);
       await refreshTodos();
-    }).catch((err) => toast(errorText(err), "error")).finally(() => setBusy(false));
-  }, [todo.id, todo.manager]);
+    }).catch(async (err) => {
+      const { text, refresh } = rolePipelineRecoveryError(err);
+      if (refresh) { announceRolePipelineChange(todo.id); await refreshTodos(); }
+      toast(text, "error");
+    }).finally(() => setBusy(false));
+  }, [rp.revision, todo.id, todo.manager]);
 
   const pulseText = stopped
     ? stopped.label
-    : attention && rp.last_finding
-      ? rp.last_finding
+    : rp.human_reason || (attention
+      ? rolePipelineStateWord(state)
       : rp.last_swap
         ? t("role-pipeline.hot_swap_receipt", { from: rp.last_swap.from_role, to: rp.last_swap.to_role })
         : state === "ready"
@@ -600,10 +618,10 @@ function SinglePipelineCard({
               ? t("role-pipeline.dock_pulse_completed")
               : state === "task_waiting" || state === "closed" || state === "cancelled"
                 ? rolePipelineStateWord(state)
-                : t("role-pipeline.dock_pulse_waiting");
+                : t("role-pipeline.dock_pulse_waiting"));
 
   return (
-    <div className="flex flex-col gap-2.5 p-3">
+    <div data-pipeline-attention={attentionState} data-pipeline-handler={rp.handler?.kind} className="flex flex-col gap-2.5 p-3">
       <div className="flex min-w-0 items-center gap-2">
         <Icon name="workflow" size={14} className="shrink-0 text-ink-3" />
         <button
@@ -659,6 +677,8 @@ function SinglePipelineCard({
         )}
       </div>
 
+      <PipelineAttentionSummary summary={rp} className="text-label" />
+
       <div className="flex min-w-0 items-center gap-2 rounded-control bg-inset px-2.5 py-1.5 text-label">
         <span className="shrink-0 font-medium text-ink-3 tabular-nums">
           {t("role-pipeline.dock_stage_label", { current: stepNum, total })}
@@ -672,7 +692,20 @@ function SinglePipelineCard({
         </span>
       </div>
 
-      <div className="flex items-center justify-end gap-2">
+      <PipelineTechnicalDetails summary={rp} />
+
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {canCancel && !canResume && (
+          <Button
+            tone="quiet"
+            size="sm"
+            disabled={busy}
+            onClick={cancel}
+            testId="pipeline-dock-cancel"
+          >
+            {t("role-pipeline.cancel")}
+          </Button>
+        )}
         {canResume && (
           <>
             <Button
@@ -695,6 +728,7 @@ function SinglePipelineCard({
             </Button>
           </>
         )}
+        <PipelineRecoveryActions todoId={todo.id} manager={todo.manager} summary={rp} revision={rp.revision} onChanged={() => refreshTodos()} />
         {canSwap && (
           <Button
             tone="secondary"
@@ -728,7 +762,7 @@ function SinglePipelineCard({
             label: `${role.role} · ${role.name}`,
             detail: [role.capability, role.readonly ? t("role-pipeline.readonly") : role.worktree ? t("role-pipeline.worktree") : ""].filter(Boolean).join(" · "),
             checked: currentStage?.role === role.role,
-            onSelect: () => swapTo(role.role),
+            onSelect: () => swapTo(role),
           }))}
         />
       )}

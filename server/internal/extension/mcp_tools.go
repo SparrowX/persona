@@ -320,6 +320,13 @@ func MCPToolFamily(name string) string {
 	return name + "_"
 }
 
+// hostManagedTool reports whether the composition owns toolID as a host-managed
+// offer for extensionID. A nil callback denies every manifest declaration of a
+// reserved name, preserving the hub-ownership rule for ordinary packages.
+func (r *Registry) hostManagedTool(extensionID, toolID string) bool {
+	return r.HostManagedTool != nil && r.HostManagedTool(extensionID, toolID)
+}
+
 // mcpToolFamilyClashes refuses every mcp_tools id whose family is the family of a name the hub reserved under
 // mcp_tools (the hub's own prompts.ToolNames and explicit reservations): an extension id kb declaring kb_newthing when
 // the hub has kb_search, or an extension id ask declaring ask_more beside ask_user. The exact-name reservation in
@@ -329,6 +336,12 @@ func (r *Registry) mcpToolFamilyClashes(m *Manifest) []error {
 	reserved := r.reserved["mcp_tools"]
 	var errs []error
 	for _, id := range m.Items("mcp_tools") {
+		// The host-managed owner may declare its own reserved tool names for older
+		// managers; the offer seam deduplicates them and other extensions still
+		// cannot claim the family.
+		if r.hostManagedTool(m.ID, id) {
+			continue
+		}
 		family := MCPToolFamily(id)
 		clash := ""
 		for name := range reserved {

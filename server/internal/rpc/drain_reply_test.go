@@ -146,4 +146,33 @@ func TestAfterReplyWaitsForWriteEvenWhenCallerCancels(t *testing.T) {
 
 func TestAfterReplyRequiresTrackedHandlerContext(t *testing.T) {
 	require(t, !AfterReply(context.Background(), func() { t.Error("unexpected hook") }), "a direct handler call pretended to have a reply boundary")
+	require(t, !AfterReplyErr(context.Background(), func(error) { t.Error("unexpected hook") }), "a direct handler call pretended to have a reply boundary")
+}
+
+func TestAfterReplyErrReportsReplyWriteOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		writer  io.Writer
+		wantErr error
+	}{
+		{name: "written", writer: io.Discard},
+		{name: "write failed", writer: writeErrStub{err: io.ErrClosedPipe}, wantErr: io.ErrClosedPipe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer := New("n", tc.writer)
+			peer.TrackReplies = true
+			got := make(chan error, 1)
+			peer.OnRequest = func(ctx context.Context, _ string, _ json.RawMessage) (any, error) {
+				check(t, AfterReplyErr(ctx, func(err error) { got <- err }), "reply hook was not registered")
+				return map[string]bool{"ok": true}, nil
+			}
+			peer.handle(context.Background(), message{ID: "h1", Method: "write"})
+			err := receiveWithin(t, got, time.Second, "AfterReplyErr did not run")
+			if tc.wantErr == nil {
+				requireOK(t, err)
+			} else {
+				requireErrorIs(t, err, tc.wantErr)
+			}
+		})
+	}
 }

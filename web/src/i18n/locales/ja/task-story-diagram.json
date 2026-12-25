@@ -14,6 +14,6 @@
   "completed_steps_other": "{count} 件の完了したステップ",
   "attention_items_one": "{count} 件の対応事項",
   "attention_items_other": "{count} 件の対応事項",
-  "toggle_workers": "{count} 件の並行作業を表示または非表示",
+  "toggle_workers_other": "{count} 件の並行作業を表示または非表示",
   "workers": "並行作業"
 }

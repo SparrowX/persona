@@ -696,7 +696,7 @@ test('Wave 73: runtime async meeting race, dispatchXiaoYiRoute owner-scoping & A
   const dispatchFn = new Function(
     'Wire', 'deviceFeatures', 'formatSharedDraftText', 'tr',
     stripTypeScriptTypes(rhSrc.slice(dStart, dEnd).replace(/^export\s+/, ''), { mode: 'strip' }) + '\nreturn dispatchXiaoYiRoute;'
-  )(wireMock, { canStartVoice: () => true, voiceCallsOffer: false }, () => '', (k) => k);
+  )(wireMock, { canStartVoice: () => true }, () => '', (k) => k);
 
   const runDispatch = async (routeObj, currentProfile, switchOk) => {
     const spaces = [];
@@ -722,7 +722,6 @@ test('Wave 73: runtime async meeting race, dispatchXiaoYiRoute owner-scoping & A
       newConversation: () => {},
       routeOverview: () => {},
       openLinkedResource: () => {},
-      openSpeechSetup: () => {},
       openSettings: () => {},
       openPhoneSettingsPage: () => {},
       openInboxHistory: () => {},

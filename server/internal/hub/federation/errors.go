@@ -10,6 +10,7 @@ var (
 	errPlainNotAllowed = i18n.Err("hub-peer_dial.plain_not_allowed")
 	errNoTLS           = i18n.Err("hub-peer_pair.no_tls")
 	errPeerPin         = i18n.Err("hub-peer_dial.pin_mismatch")
+	errCenterOffline   = i18n.Err("hub-mesh_group.center_offline")
 	errMeshElection    = errors.New("mesh election could not be committed")
 	errHubUnreachable  = errors.New("that hub cannot be reached now")
 	errLinkStopping    = errors.New("hub stopping")

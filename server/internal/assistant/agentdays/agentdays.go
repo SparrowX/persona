@@ -239,6 +239,8 @@ func turnsOf(items []proto.Item, from, to time.Time, idle bool) []turn {
 			} else {
 				end(narration.TS)
 			}
+		case it.CodexHeartbeatQuiet: // it ended with nothing to say: no line of the day
+			reply, narration = nil, nil
 		case it.Role == "assistant" && it.Kind == proto.KindText && !it.IsError && strings.TrimSpace(it.Text) != "":
 			if it.Narration {
 				narration = it

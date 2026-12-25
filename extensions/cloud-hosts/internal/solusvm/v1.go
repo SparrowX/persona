@@ -130,7 +130,7 @@ func (a *v1Adapter) call(ctx context.Context, s v1Server, action string, write b
 	for k, v := range extra {
 		form[k] = v
 	}
-	req, err := http.NewRequest(http.MethodPost, a.endpoint, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, core.Failed("%s", core.T(core.Locale(ctx), "The SolusVM panel address is not a usable URL.",
 			"SolusVM 面板地址不是可用的网址。"))

@@ -201,7 +201,7 @@ struct ReplyTranslationSlotView: View {
         } else if state.text.isEmpty {
             ReplyTranslationPlaceholder()
         } else {
-            Markdown(SingleTildeEscape.apply(state.text))
+            Markdown(MarkdownContent(lines: state.text))
                 .markdownTheme(cell ? .personaTranslationCell : heading ? .personaTranslationHeading : .personaTranslation)
                 .markdownSoftBreakMode(.lineBreak)
                 .accessibilityIdentifier("chat.translation.slot")

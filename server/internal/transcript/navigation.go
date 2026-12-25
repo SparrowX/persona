@@ -226,6 +226,7 @@ func navigationInputLine(seq int, line []byte, meta *Meta) []proto.Item {
 		return ParseLine(seq, line, meta)
 	}
 	meta.tree = treeLine{
+		seq:       seq,
 		uuid:      h.UUID,
 		parent:    h.ParentUUID,
 		sidechain: h.IsSidechain,

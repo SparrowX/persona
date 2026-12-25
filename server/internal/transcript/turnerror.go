@@ -29,7 +29,7 @@ func (m *Meta) ClaudeTurnStarted(wake bool) {
 	resumes := m.TurnErrorResumes && wake
 	m.clearTurnError()
 	m.TurnErrorResumes, m.turnWorked, m.turnProgress, m.turnSucceeded, m.turnErrorCounted = resumes, false, false, false, false
-	m.turnParts = nil
+	m.turnParts, m.QuietEnd = nil, false
 	m.resumesSaid = m.resumesSaid || !wake
 }
 

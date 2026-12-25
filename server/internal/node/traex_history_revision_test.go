@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -89,7 +90,7 @@ func TestTraexHistoryRevisionKeepsUnchangedThreads(t *testing.T) {
 				paths[id] = n.codexAppHistoryFile(codexSource{home: n.traexHome(), thread: id})
 			}
 			beforeA, beforeB := statOf(t, paths[threadMain]), statOf(t, paths[threadOld])
-			markB, _ := readCodexHistoryMark(paths[threadOld])
+			markB, _ := codexhistory.ReadMark(paths[threadOld])
 			stamp := fileStamp(db) + fileStamp(db+"-wal")
 			traexHistoryRevisionSQL(t, db, fmt.Sprintf(`BEGIN;
 				UPDATE thread_items SET item_json = REPLACE(item_json, 'Inspect the export', 'Inspect the changed export')
@@ -111,7 +112,7 @@ func TestTraexHistoryRevisionKeepsUnchangedThreads(t *testing.T) {
 				!beforeB.ModTime().Equal(afterB.ModTime()) || beforeB.Size() != afterB.Size() {
 				t.Fatal("an unrelated thread write rebuilt B's transcript")
 			}
-			if after, _ := readCodexHistoryMark(paths[threadOld]); after != markB {
+			if after, _ := codexhistory.ReadMark(paths[threadOld]); after != markB {
 				t.Fatalf("an unrelated thread write changed B's mark: before %+v, after %+v", markB, after)
 			}
 		})
@@ -183,7 +184,7 @@ func TestTraexHistoryRevisionFollowsActiveChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := n.codexAppHistoryFile(codexSource{home: n.traexHome(), thread: threadMain})
-	initial, _ := readCodexHistoryMark(p)
+	initial, _ := codexhistory.ReadMark(p)
 	for _, step := range []struct {
 		sql, last string
 		complete  bool
@@ -217,7 +218,7 @@ func TestTraexHistoryRevisionFollowsActiveChanges(t *testing.T) {
 		if step.complete && completed != 1 || !step.complete && completed != 0 {
 			t.Fatalf("completion events = %d, want completed %v", completed, step.complete)
 		}
-		if mark, _ := readCodexHistoryMark(p); mark.Updated != initial.Updated {
+		if mark, _ := codexhistory.ReadMark(p); mark.Updated != initial.Updated {
 			t.Fatalf("fixture changed threads.updated_at_ms: %d -> %d", initial.Updated, mark.Updated)
 		}
 	}
@@ -245,7 +246,7 @@ func TestTraexHistoryRevisionFallsBackAfterProjectionReadFailure(t *testing.T) {
 					WHERE thread_id = '%s' AND item_type = 'agentMessage';`, last, threadMain))
 				traexHistoryRevisionSession(t, n, threadMain, last)
 				p := n.codexAppHistoryFile(codexSource{home: n.traexHome(), thread: threadMain})
-				if mark, _ := readCodexHistoryMark(p); mark.History != fileStamp(db)+fileStamp(db+"-wal") {
+				if mark, _ := codexhistory.ReadMark(p); mark.History != fileStamp(db)+fileStamp(db+"-wal") {
 					t.Fatalf("fallback did not use the whole database stamp: %+v", mark)
 				}
 			}

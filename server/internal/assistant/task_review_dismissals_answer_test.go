@@ -239,7 +239,7 @@ func TestTaskReviewDismissalNoAgentHandoffUndoesIt(t *testing.T) {
 			}
 			key := "undelivered|" + askOf(s, todo.ID).AskedAt.UTC().Format(time.RFC3339Nano)
 			s.supervise.mu.Lock()
-			signal, pending := s.supervise.pending[todo.ID+"|"+sigIdle]
+			signal, pending := s.supervise.pending[decisionHandbackSlot(todo.ID, key)]
 			s.supervise.mu.Unlock()
 			if !pending || signal.Key != key {
 				t.Fatalf("supervisor handoff was not queued: %+v", signal)
@@ -316,7 +316,7 @@ func TestTaskReviewDismissalAgentReplyAndLaterAnswer(t *testing.T) {
 				base := s.store()
 				s.setStore(func() Store { return &dismissalAnswerWriteFails{Store: base, key: acceptanceKey} })
 			case "delivery failure":
-				f.failSend = errors.New("retryable send failure")
+				failSends(f, errors.New("retryable send failure"))
 			}
 			var result acceptResult
 			var err error
@@ -341,7 +341,16 @@ func TestTaskReviewDismissalAgentReplyAndLaterAnswer(t *testing.T) {
 				if len(sentToAgent(f)) != sent {
 					t.Fatal("failed answer reached the Agent")
 				}
-				f.failSend = nil
+				failSends(f, nil)
+				intent := askOf(s, todo.ID).Answer
+				f.answerNode(proto.MethodSessionEchoStatus, func(machine string, raw json.RawMessage) (any, error) {
+					var probe proto.SessionEchoParams
+					if json.Unmarshal(raw, &probe) != nil || machine != intent.ProbeMachine || string(probe.SessionID) != intent.ProbeSession || string(probe.ClientMsgID) != intent.ProbeID {
+						t.Errorf("recovery probed a different answer: %s %s", machine, raw)
+						return nil, errors.New("wrong target or key")
+					}
+					return proto.SessionEchoStatus{State: proto.EchoKnownUnseen}, nil
+				})
 				if err := s.deliverRecordedDecision(ctx, todo.ID, a.AskedAt); err != nil {
 					t.Fatalf("pending delivery recovery failed: %v", err)
 				}

@@ -183,6 +183,15 @@ describe("the answered line", () => {
     expect(summary()?.textContent).toContain("run d1");
   });
 
+  it("says a Markdown question in plain words, folded and in its list (#41426)", () => {
+    const question = "**Publish the 2.4 notes**\n\nThe notes are drafted.";
+    const ix = { ...perm("asks"), kind: "question", tool_name: "AskUserQuestion", format: "markdown", questions: [{ question, options: [{ label: "Wait for Monday" }] }] } as Interaction;
+    render({ answered: [{ ix, resolution: { answers: { [question]: "Wait for Monday" } }, at: T0 }] });
+    expect(summary()!.querySelector("button")!.textContent).toContain("Wait for Monday · Publish the 2.4 notes The notes are drafted.");
+    expect(summary()!.querySelector("[data-answered-about]")?.textContent).toBe("Publish the 2.4 notes The notes are drafted.");
+    expect(summary()!.innerHTML).not.toContain("**");
+  });
+
   it("names the command it allowed exactly as the card showed it", () => {
     const command = "find ~/project -maxdepth 3 -not -path '*/.*' | sort | head -100; du -sh ~/project/*";
     const ix = { ...perm("glob"), summary: command, tool_input: { command } } as Interaction;

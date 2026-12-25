@@ -115,6 +115,22 @@ internal fun AssistantConversationOrigin.accessibilityLabel(resources: android.c
 }
 
 /**
+ * A side chat of an assistant chat (`origin: "aside"`, docs/protocol/protocol.md "Assistant side chats"): it lives beside
+ * the chat it was asked from and is in no conversation list of its own, as on the web and iOS (#40503). The hub leaves
+ * it out of the sidebar's counts too.
+ */
+internal val Session.isSideChat: Boolean get() = origin?.trim() == SIDE_CHAT_ORIGIN
+
+private const val SIDE_CHAT_ORIGIN = "aside"
+
+/** [this] without the side chats ([isSideChat]): what a conversation list is built from. */
+internal fun List<Session>.withoutSideChats(): List<Session> = if (none { it.isSideChat }) this else filterNot { it.isSideChat }
+
+/** [this] with its conversations [withoutSideChats]; the same snapshot when it has none. */
+internal fun AssistantSnapshot.withoutSideChats(): AssistantSnapshot =
+    conversations.withoutSideChats().let { listed -> if (listed === conversations) this else copy(conversations = listed) }
+
+/**
  * Resolves ordinary pinned conversations from [snapshot.conversationPins] in newest-first order (#31269), before Recent
  * filtering or limits. Main, background supervisor, active directions, archived, and deleted chats are always excluded.
  */
@@ -123,7 +139,7 @@ internal fun pinnedConversations(snapshot: AssistantSnapshot): List<Session> {
     val background = snapshot.backgroundSupervisor?.takeIf(String::isNotBlank)
     val leaders = snapshot.leaders.filterTo(HashSet()) { it.isNotBlank() && it != background }
     val eligible = snapshot.conversations.distinctBy { it.key }.filter {
-        !it.deleted && !it.archived && it.key != snapshot.mainSession &&
+        !it.deleted && !it.archived && !it.isSideChat && it.key != snapshot.mainSession &&
             it.sessionId != background && it.sessionId !in leaders
     }
     if (eligible.isEmpty()) return emptyList()
@@ -150,7 +166,7 @@ internal fun pinnedConversations(snapshot: AssistantSnapshot): List<Session> {
 internal fun eligibleRecentConversations(snapshot: AssistantSnapshot): List<Session> {
     val leaders = snapshot.leaders.toSet()
     val pinnedKeys = pinnedConversations(snapshot).mapTo(HashSet()) { it.key }
-    return snapshot.conversations.distinctBy { it.key }
+    return snapshot.conversations.withoutSideChats().distinctBy { it.key }
         .filter { !it.deleted && it.key != snapshot.mainSession && it.sessionId !in leaders && it.key !in pinnedKeys && !it.archived &&
             (snapshot.recentTaskChats == true || (it.sessionId != snapshot.backgroundSupervisor &&
                 automaticConversationOrigin(it.origin) != AssistantConversationOrigin.Task)) }
@@ -193,9 +209,11 @@ internal fun conversationGroups(
     activeTag: String? = null,
     conversationTreeEnabled: Boolean = false,
 ): ConversationGroups {
-    // Filter the source snapshot once so main, directions, Recent and All chats all use the same exact tag match.
-    val filtered = if (activeTag.isNullOrEmpty()) snapshot
-        else snapshot.copy(conversations = snapshot.conversations.withConversationTag(activeTag))
+    // Filter the source snapshot once so main, directions, Recent and All chats all use the same exact tag match,
+    // and none of them lists a side chat.
+    val source = snapshot.withoutSideChats()
+    val filtered = if (activeTag.isNullOrEmpty()) source
+        else source.copy(conversations = source.conversations.withConversationTag(activeTag))
     // The background supervisor (#4927) is built in: a conversation with the scheduled tasks' ones under All chats, found
     // by its name too, and never a direction whatever the leaders say.
     val background = filtered.backgroundSupervisor?.takeIf(String::isNotBlank)

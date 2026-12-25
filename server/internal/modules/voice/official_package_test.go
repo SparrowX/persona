@@ -91,10 +91,6 @@ func TestOfficialPackageRecordsThisCode(t *testing.T) {
 		t.Fatalf("the code the official voice package ports (server/internal/modules/voice, its prompts and locales) changed "+
 			"since official_package.json was written: the package (nwverse/persona-extensions, extensions/voice) at version "+
 			"%s does not carry it. Set \"digest\" to %q and raise \"version\" above %s: a port of this revision is published "+
-			"under exactly that version, and hubs run this built-in module in place of an installed official package older "+
-			"than it (docs/assistant/voice.md, \"The official package and this module\")", r.Version, got, r.Version)
-	}
-	if OfficialPackageVersion() != r.Version {
-		t.Fatal("OfficialPackageVersion does not read the record")
+			"under exactly that version (docs/assistant/voice.md, \"The official package and this module\")", r.Version, got, r.Version)
 	}
 }

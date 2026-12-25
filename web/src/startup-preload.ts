@@ -38,6 +38,9 @@ export interface PreloadFiles {
   catalogs: Record<string, string>;
   /** language subtag → language code (each _meta.json's matches) */
   matches: Record<string, string>;
+  /** The page's stylesheet, and the first screen's part of it (src/first-screen-css.ts), which only the main conversation's
+   *  address links first (stylesheetScript). */
+  sheet?: { part: string; whole: string };
 }
 
 /** The modules' pages of their own (core/module-host.ts `standalonePages`), read from each src/modules/<id>/module.ts as
@@ -118,6 +121,16 @@ export function earlyAssistantScript(): string {
   })();`;
 }
 
+/** Writes the stylesheet's link where index.html had it, so the order of the page's styles stays as it was. On the main
+ *  conversation's address (preloadScript says so) it is the first screen's part, which names the whole one for
+ *  src/lib/rest-styles.ts; on any other address the page needs more than the part at once, so it is the whole one. Both
+ *  links stand here in full: the offline shell (assetsIn) and the new-version check (shellFingerprint) read the page's
+ *  files from its HTML. */
+export function stylesheetScript({ part, whole }: { part: string; whole: string }): string {
+  const link = (file: string, more = "") => JSON.stringify(`<link rel="stylesheet" crossorigin href="./${file}"${more}>`).replace(/\\"/g, "\"").replace(/^"|"$/g, "'");
+  return `document.write(window.__personaFirstPart ? ${link(part, ` data-whole-href="./${whole}"`)} : ${link(whole)});`;
+}
+
 /** Add a modulepreload (or style preload) link for the preferred language's catalog and the page's files. */
 export function preloadScript(files: PreloadFiles, { earlyAssistant = false } = {}): string {
   return `(function () {
@@ -155,6 +168,11 @@ export function preloadScript(files: PreloadFiles, { earlyAssistant = false } = 
       var valid = Array.isArray(kept) && kept.every(function (x) { return typeof x === "string" && x.indexOf("module.") === 0; });
       if (valid && kept.indexOf("module." + own.module) < 0) own = null;
     } catch (e) {}
+  }
+  if (files.sheet) {
+    // lib/first-screen-gate.ts isMainConversationAddress
+    window.__personaFirstPart = /^\\/(?:persona\\/?)?$/.test(path) && !/^#\\/?authorize-browser(?:\\?|$)/.test(location.hash);
+    add(window.__personaFirstPart ? files.sheet.part : files.sheet.whole);
   }
   ${earlyAssistant ? earlyAssistantScript() : ""}
   [files.catalogs[lang]].concat(files.shared, own ? own.files : files.app).forEach(add);
@@ -792,7 +810,28 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
 // (up to ~64 B between GitHub Windows and Linux): 491,610 -> 492,500 (+890). Accounting
 // only; the counting rule and every other threshold are unchanged. #18108 still owns
 // broader first-screen reclamation.
-export const FIRST_SCREEN_BUDGET = 492_500;
+// 2026-12-24 re-baseline at main 55d3092c99: cumulative first-screen additions after
+// #40493 (en 489,019 / ja 490,869 / zh-Hans 489,609), primarily #40488 (sign-in expiry
+// payload preservation, draft/outbox IndexedDB recovery and sticky notice) plus #40601
+// (/goal slash completion and assistant GoalBar), #40600, #40611 and #40560, pushed
+// clean Linux Node v22.16.0 production builds over 492,500:
+//   - clean npm ci + build at main 55d3092c99: en 492,399 / ja 494,259 / zh-Hans 493,014
+// Move the ceiling above measured ja with headroom for observed cross-runner variance
+// (matching #38784's ~100 B margin): 492,500 -> 494,400 (+1,900). Accounting only;
+// the counting rule and every other threshold are unchanged. #18108 still owns broader
+// first-screen reclamation.
+// 2026-12-25 re-baseline at main 979561b9a5 (Fixes #40738): cumulative post-55d3092c99
+// first-screen additions — #40716 (hide_dispatched_agents / hidden_in_agents checks across
+// agents-display, sessions, agent-groups, sidebar-agent, legacy-agent-view), #40638
+// (background call outcome retention), #40718 and #40687 — pushed clean Linux Node v22.16.0
+// production builds over 494,400:
+//   - clean build after #40716 (at 07e0292db4): en 492,573 / ja 494,433 / zh-Hans 493,188
+//   - clean build at main 979561b9a5 (after #40638): en 492,657 / ja 494,517 / zh-Hans 493,272
+// Move the ceiling above measured ja with headroom for observed cross-runner variance
+// (matching #38784/#40647's ~140 B margin): 494,400 -> 494,650 (+250). Accounting only;
+// the counting rule and every other threshold are unchanged. #18108 still owns broader
+// first-screen reclamation.
+export const FIRST_SCREEN_BUDGET = 494_650;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;

@@ -753,7 +753,8 @@ struct InteractionPanel: View {
     private var noSkip: QuestionDockLogic.NoSkip? {
         guard dock != nil, interaction.answerableHere else { return nil } // a held card has no Deny to point at (#38758)
         return QuestionDockLogic.noSkip(kind: interaction.kind, command: interaction.screenDialog?.commandAsk != nil,
-                                        canSkip: headerSkip != nil || interaction.canCancel == true)
+                                        canSkip: headerSkip != nil || interaction.canCancel == true,
+                                        terminalOnly: interaction.terminalOnly == true)
     }
 
     static func noSkipReason(_ reason: QuestionDockLogic.NoSkip) -> String {

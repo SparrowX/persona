@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "fixture_id": "u1-plan-permission-missing-revision-confirm",
+  "domain": "plan-permissions",
+  "invariant": "U1",
+  "source_layer": "web",
+  "seed": 20261234,
+  "original_length": 25,
+  "description": "The owner confirms an unverified plan row on rev-1; the fresh preview carries no revision at all before the start request arrives.",
+  "minimized_steps": [
+    {
+      "kind": "preview",
+      "rows": [
+        {
+          "requested": "acceptEdits",
+          "effective": "",
+          "source": "launcher",
+          "reason": "unverified",
+          "unverified_cause": "agent_unknown",
+          "owner_confirmable": true,
+          "revision": "rev-1",
+          "allowed_modes": [
+            "default"
+          ],
+          "machine": "mac",
+          "workspace": "/project/a",
+          "launcher": "cc-wrap",
+          "host": "herdr",
+          "agent": "claude"
+        }
+      ],
+      "ready_count": 0,
+      "blocked_count": 1
+    },
+    {
+      "kind": "confirm",
+      "index": 0
+    },
+    {
+      "kind": "server_refresh",
+      "rows": [
+        {
+          "requested": "acceptEdits",
+          "effective": "",
+          "source": "launcher",
+          "reason": "unverified",
+          "unverified_cause": "agent_unknown",
+          "owner_confirmable": true,
+          "revision": "",
+          "allowed_modes": [
+            "default"
+          ],
+          "machine": "mac",
+          "workspace": "/project/a",
+          "launcher": "cc-wrap",
+          "host": "herdr",
+          "agent": "claude"
+        }
+      ],
+      "ready_count": 0,
+      "blocked_count": 1
+    },
+    {
+      "kind": "start"
+    }
+  ],
+  "expected": {
+    "outcome": "refused",
+    "mutation": "retain_confirmation_across_refresh",
+    "violation": "U1: a missing or changed preview revision must never accept an earlier confirmation"
+  }
+}

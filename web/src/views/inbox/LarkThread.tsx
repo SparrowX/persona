@@ -36,7 +36,7 @@ import { navigate } from "../../lib/router";
 import { getState, onHubEvent, useStore } from "../../lib/store";
 import { isForeignCached, translatesChat, useTranslatePrefs, useTranslation } from "../../lib/translate";
 import { t } from "../../i18n";
-import { Button, cx, Dialog, Loading, Spinner, toast } from "../../ui/atoms";
+import { Button, copyText, cx, Dialog, Loading, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { scrollBehavior } from "../../ui/stream/motion";
 import { ImageViewer } from "../chat/ImageViewer";
@@ -666,13 +666,7 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
 
   const handleCopy = useCallback((m: LarkMessage) => {
     const text = m.text || (m.parts ?? []).map((p) => p.text ?? "").join("");
-    if (text) {
-      navigator.clipboard?.writeText(text).then(() => {
-        toast(t("inbox-larkthread.copied"), "ok");
-      }).catch(() => {
-        toast(t("inbox-larkthread.copy_failed"), "error");
-      });
-    }
+    if (text) void copyText(text, { done: t("inbox-larkthread.copied"), failed: t("inbox-larkthread.copy_failed") });
   }, []);
 
   const outbox = useLarkOutbox(

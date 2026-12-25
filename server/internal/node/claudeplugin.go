@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/claudeplugin"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -79,7 +80,7 @@ var findClaudeCLI = func(ctx context.Context) (claudeplugin.Claude, bool) {
 
 // claudeDesktopCLIs are the desktop app's bundled CLIs, newest first; the glob/order core is in the sink.
 var claudeDesktopCLIs = func(goos, home string) []string {
-	return claude.DesktopCLIsIn(goos, desktopDataDirs(goos, home))
+	return claude.DesktopCLIsIn(goos, desktop.DataDirs(goos, home))
 }
 
 var claudeDesktopCLIsIn = claude.DesktopCLIsIn

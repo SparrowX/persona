@@ -72,7 +72,7 @@ type signedClient struct {
 	Exp            int64 `json:"e"`
 	ClientProtocol int   `json:"client_protocol,omitempty"`
 	MinHubProtocol int   `json:"min_hub_protocol,omitempty"`
-	Build          int   `json:"app_build,omitempty"`
+	Build          int64 `json:"app_build,omitempty"`
 	Web            bool  `json:"web,omitempty"`
 }
 

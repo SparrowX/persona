@@ -423,8 +423,8 @@ func kbListParamsKey(p assistantwire.KBListParams) string {
 func kbRecentParamsKey(p assistantwire.KBRecentParams) string {
 	kinds := slices.Clone(p.Kinds)
 	slices.Sort(kinds)
-	return fmt.Sprintf("s=%s|u=%s|k=%s|off=%d|lim=%d|m=%t",
-		p.Since, p.Until, strings.Join(kinds, ","), p.Offset, p.Limit, p.ByModified)
+	return fmt.Sprintf("s=%s|u=%s|k=%s|off=%d|lim=%d|m=%t|o=%t",
+		p.Since, p.Until, strings.Join(kinds, ","), p.Offset, p.Limit, p.ByModified, p.ByObserved)
 }
 
 func kbGetParamsKey(p assistantwire.KBGetParams) string {

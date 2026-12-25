@@ -25,7 +25,7 @@ On startup the program pulls the last 7 days once, then the last 24 hours every 
 
 Usage is kept for 400 calendar days in one compact JSON file in the extension's data directory. Minute buckets cover the latest recorded date and the preceding eight calendar days. Older dates retain hourly totals per machine, model and launcher. A write takes an exclusive `flock` and replaces the file atomically when usage changes. The first such write also upgrades a legacy minute-only file.
 
-Budgets live in a second file in the same directory. Invalid or unsupported files are left untouched.
+Budgets and the record of sent alerts live in a second file in the same directory. The assistant and the extension take the same directory lock before reading and updating this file, so simultaneous changes preserve each other. Read-only queries still use the last complete snapshot. Invalid or unsupported files are left untouched.
 
 ## Budgets and alerts
 

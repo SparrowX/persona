@@ -9,9 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/peer"
-	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
+	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -38,41 +40,6 @@ func bgLiteralGlobPath(path string) string {
 		return bgWindowsGlobEscapes.Replace(path)
 	}
 	return bgGlobEscapes.Replace(path)
-}
-
-// bgArgsPermissionMode returns the starting permission mode passed before "--"
-// in a claude process's arguments, or "". Explicit --permission-mode takes
-// precedence over --dangerously-skip-permissions; --allow-dangerously-skip-
-// permissions only enables bypass in the shift+tab cycle and does not imply
-// starting in bypassPermissions.
-func bgArgsPermissionMode(args []string) string {
-	mode := ""
-	skip := false
-	for i, a := range args {
-		switch {
-		case a == "--":
-			if mode != "" {
-				return mode
-			}
-			if skip {
-				return proto.ModeBypass
-			}
-			return ""
-		case a == "--dangerously-skip-permissions":
-			skip = true
-		case strings.HasPrefix(a, "--permission-mode="):
-			mode = strings.TrimPrefix(a, "--permission-mode=")
-		case a == "--permission-mode" && i+1 < len(args):
-			mode = args[i+1]
-		}
-	}
-	if mode != "" {
-		return mode
-	}
-	if skip {
-		return proto.ModeBypass
-	}
-	return ""
 }
 
 // bgSettingsArg is the last --settings in args, "" for none: Claude Code keeps
@@ -152,11 +119,7 @@ func (f *BgFlow) DesktopAppSparePID(id string) int {
 
 // OutsidePane is the tmux pane an outside claude runs in, "" when none.
 func (f *BgFlow) OutsidePane(c BgProc) string {
-	socket := ""
-	if env := f.h.PaneEnvOfPID(c.pid); env != nil {
-		socket = termhost.TmuxSocket(env[bgTmuxEnv])
-	}
-	return termhost.TmuxPaneOf(c.tmux, socket)
+	return OutsidePane(c.tmux, f.h.PaneEnvOfPID(c.pid))
 }
 
 // ClaudeInPane reports whether the claude runs in a pane an enabled engine lists.
@@ -202,7 +165,7 @@ func (f *BgFlow) LiveClaudePane(c BgProc, id string) string {
 		return true
 	}
 	if c.pid > 0 {
-		for _, pane := range f.h.PanesOfPID(c.pid) {
+		for _, pane := range f.h.EnginePaneRefs(f.h.PaneEnvOfPID(c.pid)) {
 			if canRead(pane) && paneOwnedBy(pane) {
 				return pane
 			}
@@ -271,7 +234,7 @@ func (f *BgFlow) DrivenClaudePane(id string) (string, bool) {
 		if otherSession[ref] {
 			// Only a start-time-verified session file can supersede a lagging pane row.
 			live, ok := f.h.LiveClaudeForPID(pids[ref])
-			if !ok || live.sessionID != id || f.h.ClaudeFileStart(live.procStart) == "" {
+			if !ok || live.sessionID != id || FileStart(live.procStart) == "" {
 				continue
 			}
 		}
@@ -294,53 +257,14 @@ func (f *BgFlow) DrivenClaudePane(id string) (string, bool) {
 }
 
 // SettingsDefaultMode reads permissions.defaultMode from Claude Code's effective
-// settings hierarchy, returning only a known mode or "" and respecting
-// disableBypassPermissionsMode. The file reads and map decoding stay behind the
-// host so the untyped settings map stays in the node adapter.
+// settings hierarchy using this flow's managed settings configuration (or
+// platform defaults when not overridden).
 func (f *BgFlow) SettingsDefaultMode(args []string, cwd, configDir, home string) string {
-	var files []string
-	files = append(files, f.h.ManagedSettingsFiles()...)
-	for _, dirs := range f.h.ManagedSettingsDirs() {
-		for _, d := range dirs {
-			if ents, err := os.ReadDir(d); err == nil {
-				for _, e := range ents {
-					if strings.HasSuffix(e.Name(), ".json") {
-						files = append(files, filepath.Join(d, e.Name()))
-					}
-				}
-			}
-		}
+	files, dirs := f.managedFiles, f.managedDirs
+	if !f.managedOverride {
+		files, dirs = DefaultManagedSettingsFiles(), DefaultManagedSettingsDirs()
 	}
-	if s := bgSettingsArg(args); s != "" {
-		files = append(files, s)
-	}
-	if cwd != "" {
-		files = append(files, filepath.Join(cwd, ".claude", "settings.local.json"), filepath.Join(cwd, ".claude", "settings.json"))
-	}
-	if configDir != "" {
-		files = append(files, filepath.Join(configDir, "settings.json"))
-	}
-	mode := ""
-	bypassDisabled := false
-	modes := proto.PermissionModes
-	for _, file := range files {
-		defaultMode, disableBypass, err := f.h.ReadSettingsMode(file, cwd, home)
-		if err != nil {
-			continue
-		}
-		if strings.TrimSpace(disableBypass) == "disable" {
-			bypassDisabled = true
-		}
-		if mode == "" {
-			if m := strings.TrimSpace(defaultMode); m != "" && slices.Contains(modes, m) {
-				mode = m
-			}
-		}
-	}
-	if mode == proto.ModeBypass && bypassDisabled {
-		return ""
-	}
-	return mode
+	return SettingsDefaultMode(files, dirs, args, cwd, configDir, home)
 }
 
 // PeerSessionModeAt reads the current permission mode: a live footer is freshest,
@@ -359,8 +283,8 @@ func (f *BgFlow) PeerSessionModeAt(ctx context.Context, c BgProc, id string) str
 			cancel()
 		}
 		if err == nil {
-			mode = f.h.TuiMode(text)
-			if mode == "" && f.h.TuiPromptingScreen(text) {
+			mode = TuiMode(text)
+			if mode == "" && TuiPromptingScreen(text) {
 				return "default"
 			}
 		}
@@ -379,14 +303,14 @@ func (f *BgFlow) PeerSessionModeAt(ctx context.Context, c BgProc, id string) str
 			mv := f.h.MetaNow(path, newest)
 			mode, modeAt = mv.Mode(), mv.ModeAt()
 			if mode == "" || mv.ModeFromHead() {
-				if scanned, scannedAt := f.h.LastTranscriptPermissionMode(path, newest.Size()); scanned != "" {
+				if scanned, scannedAt := LastTranscriptPermissionMode(path, newest.Size()); scanned != "" {
 					mode, modeAt = scanned, scannedAt
 				}
 			}
 		}
 		if c.pid > 0 && (mode == "" || (c.startedAt > 0 && !modeAt.IsZero() && modeAt.UnixMilli() < c.startedAt)) {
 			if args, err := f.h.ProcessArgv(c.pid); err == nil {
-				if argMode := bgArgsPermissionMode(args); argMode != "" {
+				if argMode := ArgsPermissionMode(args); argMode != "" {
 					mode = argMode
 				} else if cfgMode := f.SettingsDefaultMode(args, c.cwd, configDir, f.h.Home()); cfgMode != "" {
 					mode = cfgMode
@@ -397,14 +321,22 @@ func (f *BgFlow) PeerSessionModeAt(ctx context.Context, c BgProc, id string) str
 	return mode
 }
 
+func (f *BgFlow) canBypass(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	args, err := f.h.ProcessArgv(pid)
+	return err == nil && ArgsCanBypass(args)
+}
+
 // PeerSessionClassAt also accepts plan mode for owner delivery when the
 // destination can switch to bypass.
 func (f *BgFlow) PeerSessionClassAt(ctx context.Context, c BgProc, id string) string {
 	mode := f.PeerSessionModeAt(ctx, c, id)
-	if mode == "plan" && f.h.CanBypass(c.pid) {
+	if mode == "plan" && f.canBypass(c.pid) {
 		return peer.ModeBypass
 	}
-	return f.h.PermissionClass(mode)
+	return PermissionClass(mode)
 }
 
 // PeerAttest is the from-mode the node states for a message to session id.
@@ -467,6 +399,17 @@ func (f *BgFlow) unplacedBusyCLI(c BgProc) bool {
 	return f.h.ClaudeAgentInRefs(refs) || (last != "" && slices.Contains(refs, last) && f.h.HostKindEnabled(host.ParsePane(last).Kind))
 }
 
+func (f *BgFlow) procHerdrSession(c BgProc) string {
+	if c.pid <= 0 {
+		return ""
+	}
+	env := f.h.PaneEnvOfPID(c.pid)
+	if len(env) == 0 {
+		return ""
+	}
+	return herdr.EnvSession(func(name string) string { return env[name] })
+}
+
 // SessionsIn lists live claudes outside Persona's panes that are not in seen,
 // including placeholders before their first transcript: background sessions, the
 // desktop app's and sessions in other terminals. The field-heavy metadata
@@ -481,15 +424,15 @@ func (f *BgFlow) SessionsIn(procs []BgProc, rows []proto.Session, seen map[strin
 	f.recoverPaneActivity(rows, procs)
 	var out []proto.Session
 	listed := map[string]bool{}
-	var desktop BgDesktopIndex // read once, when a desktop session is listed
+	var desktopIdx desktop.ClaudeDesktopIndex // read once, when a desktop session is listed
+	desktopRead := false
 	projects := map[string]string{}
 	for _, c := range procs {
 		id := c.sessionID
 		if _, exists := listed[id]; seen[id] || exists {
 			continue // a pane lists it (and a cli claude's environment is not read for nothing)
 		}
-		if sess := f.h.ClaudeProcHerdrSession(c); f.h.HerdrSessionBlocked(sess) && !f.h.IsAssistantSessionIn(id) && !f.h.KeptSessions()[id] {
-			f.h.NoteHerdrSessionID(id, sess)
+		if sess := f.procHerdrSession(c); f.h.SkipBlockedHerdrSession(id, sess) {
 			continue
 		}
 		source := f.OutsideSource(c, grace, forget)
@@ -497,7 +440,7 @@ func (f *BgFlow) SessionsIn(procs []BgProc, rows []proto.Session, seen map[strin
 			continue
 		}
 		p := f.h.TranscriptPathIn(id)
-		mv := f.h.ZeroMeta()
+		var mv BgMetaView
 		var updatedAt time.Time
 		var rev int64
 		if c.statusUpdatedAt > 0 {
@@ -509,26 +452,27 @@ func (f *BgFlow) SessionsIn(procs []BgProc, rows []proto.Session, seen map[strin
 			st, err := f.h.PassStat(p)
 			if err == nil {
 				mv = f.h.Meta(p, st)
-				updatedAt, rev = f.h.LastUsed(mv, st), st.Size()
+				updatedAt, rev = bgLastUsed(mv, st), st.Size()
 			} else if !os.IsNotExist(err) {
 				continue
 			}
 		}
-		status, ok := mapStatus(c.status)
-		if !ok {
+		status := MapBgStatus(c.status)
+		if status == "" {
 			status = proto.StatusUnknown
 		}
 		desktopArchived := false
 		if source == proto.SourceClaudeDesktop {
-			if desktop == nil {
-				desktop = f.h.ReadDesktopIndex()
+			if !desktopRead {
+				desktopIdx = f.h.ReadDesktopIndex()
+				desktopRead = true
 			}
-			desktopArchived = desktop.Archived(id)
+			desktopArchived = desktopIdx.Archived(id)
 			if desktopArchived {
 				if status == proto.StatusDone {
 					status = proto.StatusIdle
 				}
-			} else if status == proto.StatusIdle && f.h.DesktopTurnUnread(id, desktop) {
+			} else if status == proto.StatusIdle && f.h.DesktopTurnUnread(id, desktopIdx) {
 				// Its last turn ended while nobody looked: Unread until it is seen.
 				status = proto.StatusDone
 			}
@@ -546,7 +490,7 @@ func (f *BgFlow) SessionsIn(procs []BgProc, rows []proto.Session, seen map[strin
 		}
 		s := proto.Session{
 			SessionID: id, Cwd: c.cwd, Status: status, Agent: "claude", Title: title, SourceKind: source,
-			Model: f.h.ShownModel(id, model), LastText: f.h.Snippet(metaLastText(mv)), UpdatedAt: updatedAt, Rev: rev, AgentSurface: surface,
+			Model: f.h.ShownModel(id, model), LastText: hooks.Snippet(metaLastText(mv), 200), UpdatedAt: updatedAt, Rev: rev, AgentSurface: surface,
 		}
 		if source == "" {
 			// An empty source denotes a writable legacy terminal to consumers.
@@ -560,23 +504,24 @@ func (f *BgFlow) SessionsIn(procs []BgProc, rows []proto.Session, seen map[strin
 		}
 		listed[id] = true
 		s.Capabilities, s.ReadOnlyReason = OutsideCapabilities(c)
-		if f.h.CcPluginInput(id, c.pid) {
+		pluginCaps := f.h.CcPluginCaps(id, c.pid)
+		if pluginCaps.Input() {
 			if s.Capabilities == nil {
 				s.Capabilities = &proto.SessionCapabilities{Read: true}
 			}
 			s.Capabilities.Send = true
 			s.Capabilities.PluginInput = true // the owner's messages go in as their input
 			s.ReadOnlyReason = ""
-			if f.h.CcPluginSettingsCapable(id, c.pid) {
+			if pluginCaps.Settings() {
 				s.Capabilities.Model = proto.Bool(true)
 				s.Efforts = slices.Clone(proto.EffortLevels)
 			}
 		}
-		if s.Capabilities != nil && c.status == "busy" && f.h.CcPluginsInterruptCapable(id, c.pid) {
+		if s.Capabilities != nil && c.status == "busy" && pluginCaps.Interrupt() {
 			s.Capabilities.Interrupt = true
 		}
-		pluginPerms := f.h.CcPluginPermissionsCapable(id, c.pid)
-		pluginPassedOver := f.h.CcPluginClassicPassedOver(id, c.pid)
+		pluginPerms := pluginCaps.Permissions()
+		pluginPassedOver := pluginCaps.ClassicPassedOver()
 		if s.Capabilities != nil && pluginPerms {
 			s.Capabilities.Approve = true
 		}
@@ -607,19 +552,19 @@ func (f *BgFlow) SessionsIn(procs []BgProc, rows []proto.Session, seen map[strin
 				s.AttentionReason = f.h.DialogOn(id, pane)
 			}
 		}
+		if source == proto.SourceClaudeTerminal && s.Capabilities != nil && f.h.CanStopOutsideClaude(c) {
+			s.Capabilities.Close = proto.Bool(true)
+		}
 		if endAsk != "" && s.AttentionReason == "" {
 			s.AttentionReason = endAsk
 		}
 		if desktopArchived && !s.Assistant && (s.Status == proto.StatusDone || s.Status == proto.StatusIdle) {
-			f.h.SettleDownstreamArchived(&s)
+			SettleDownstreamArchived(&s)
 		}
-		hasActiveCard := f.h.ActiveAsk(id) || f.h.HasActivePermission(id)
+		hasActiveCard := f.h.HasActiveCard(id)
 		hasPublishedAsk := s.Capabilities != nil && s.Capabilities.Send && s.PaneID == "" && f.h.HasOutsideAsk(id)
 		// Reconcile the pane-less held records before deriving the card capability.
-		if s.PaneID == "" && f.h.HeldHasRecords(id) {
-			f.h.ReconcileHeld(id, c)
-		}
-		hasReadOnlyHeld := s.PaneID == "" && f.h.HeldHasConfirmed(id, time.Now())
+		hasReadOnlyHeld := s.PaneID == "" && f.h.ReconcileHeldConfirmed(id, c, time.Now())
 		if hasActiveCard || hasPublishedAsk || hasReadOnlyHeld {
 			if s.Capabilities == nil {
 				s.Capabilities = &proto.SessionCapabilities{Read: true}
@@ -646,7 +591,7 @@ func (f *BgFlow) SessionsIn(procs []BgProc, rows []proto.Session, seen map[strin
 		if s.Title == "" && c.nameSource != "derived" {
 			s.Title = c.name
 		}
-		f.h.Untitled(&s, mv)
+		Untitled(&s, mv)
 		if s.Title == "" {
 			s.Title = c.name
 		}
@@ -654,23 +599,23 @@ func (f *BgFlow) SessionsIn(procs []BgProc, rows []proto.Session, seen map[strin
 			f.h.SetSessionContext(&s, mv)
 			f.h.OrcaNote(id, mv.First(), p) // a worker Orca dispatched
 		}
-		if mv != nil && (mv.AgentIntroduced() || (desktop != nil && desktop.Scheduled(id)) ||
-			(transcript.ClaudeOneShot(c.entrypoint) && source != proto.SourceClaudeDesktop)) {
+		if (mv != nil && mv.AgentIntroduced()) || (desktopRead && desktopIdx.Scheduled[id]) ||
+			(transcript.ClaudeOneShot(c.entrypoint) && source != proto.SourceClaudeDesktop) {
 			s.SetAgentIntroduced(true)
 		}
 		if c.pid > 0 {
 			if env := f.h.PaneEnvOfPID(c.pid); env != nil && (s.ContextTokens > 0 || !s.AgentIntroduced()) {
 				if s.ContextTokens > 0 {
-					f.h.SetClaudeProcessWindow(&s, env)
+					SetClaudeProcessWindow(&s, env)
 				}
-				if !s.AgentIntroduced() && f.h.AgentIntroducedByEnv(env, "claude", id) {
+				if !s.AgentIntroduced() && AgentIntroducedByEnv(env, "claude", id, DefaultAgentEnvMarkers) {
 					s.SetAgentIntroduced(true)
 				}
 			}
 		}
 		if mv != nil {
 			s.ModelFallback = mv.ModelFallback()
-			f.h.MetaPutActivity(&s, mv)
+			bgPutActivity(&s, mv)
 		}
 		var level string
 		var observedAt time.Time
@@ -679,9 +624,9 @@ func (f *BgFlow) SessionsIn(procs []BgProc, rows []proto.Session, seen map[strin
 				level, observedAt = observed, time.UnixMilli(atMS)
 			}
 		}
+		s.PermissionMode, s.Effort = f.h.CurrentModesWithEffort(id, mv, level, observedAt)
 		if mv != nil {
-			s.PermissionMode, s.Effort = f.h.CurrentModesWithEffort(id, mv, level, observedAt)
-			f.h.MetaTurnErrSet(&s, mv)
+			bgSetTurnError(&s, mv)
 			if status == proto.StatusWorking || status == proto.StatusBlocked {
 				s.Queued = mv.Queue()
 			}
@@ -693,31 +638,14 @@ func (f *BgFlow) SessionsIn(procs []BgProc, rows []proto.Session, seen map[strin
 			s.Loop, s.Goal, s.Plan = mv.Loop(), mv.Goal(), mv.Plan()
 		}
 		s.Subagents = f.h.SubagentsInPass(id)
-		if source == proto.SourceClaudeDesktop && desktop != nil {
-			f.h.DecorateClaudeDesktop(&s, desktop, projects)
+		if source == proto.SourceClaudeDesktop && desktopRead {
+			f.h.DecorateClaudeDesktop(&s, desktopIdx, projects)
 		}
 		f.h.DecorateIn(&s)
 		out = append(out, s)
 	}
 	f.h.SetOutsideListed(listed)
 	return out
-}
-
-// mapStatus is the sink-side copy of the status file mapping; the node adapter
-// also owns the shared map for its other call sites, and MapStatus is the
-// injection used by the orchestrator. This helper keeps the projection's
-// lookup total for the rapid tests.
-func mapStatus(raw string) (string, bool) {
-	switch raw {
-	case "busy":
-		return proto.StatusWorking, true
-	case "idle", "shell":
-		return proto.StatusIdle, true
-	case "waiting":
-		return proto.StatusBlocked, true
-	default:
-		return "", false
-	}
 }
 
 func metaLastText(mv BgMetaView) string {

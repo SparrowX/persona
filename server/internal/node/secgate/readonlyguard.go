@@ -25,7 +25,7 @@ import (
 
 const (
 	// ToolMatcher registers the built-ins that ordinary Persona hooks intercept on PreToolUse.
-	ToolMatcher = "PowerShell|Write|Edit|MultiEdit|NotebookEdit|ExitPlanMode"
+	ToolMatcher = "PowerShell|Write|Edit|MultiEdit|NotebookEdit|EnterPlanMode|ExitPlanMode"
 	// DispatchMatcher routes every tool call on an enforced read-only dispatch through PreToolUse
 	// so built-ins, third-party MCPs, and future tools enforce default-deny before execution.
 	DispatchMatcher = "*"
@@ -424,6 +424,18 @@ func WorkspaceWrite(mode, tool string, raw json.RawMessage, cwd string) bool {
 	return false
 }
 
+// ExecutionCwdFor reports the real shell cwd to carry on a Bash permission
+// card. The card's display cwd stays pinned to the launch root; the Hub needs
+// the actual (possibly drifted into a subdirectory) cwd to resolve a literal
+// `cd` chain from the right starting directory. Other tools and hook events
+// keep the field empty so their existing card identity is unchanged.
+func ExecutionCwdFor(event, tool, cwd string) string {
+	if event == "PermissionRequest" && tool == "Bash" {
+		return cwd
+	}
+	return ""
+}
+
 // ReadPaths proves a Bash inspection where it runs, for a card asked from
 // cardCwd: loop covers fixed loop operands, read every path the command names.
 func ReadPaths(tool string, raw json.RawMessage, cwd, cardCwd string) (loop, read bool) {
@@ -435,7 +447,16 @@ func ReadPaths(tool string, raw json.RawMessage, cwd, cardCwd string) (loop, rea
 // Ordinary permission requests keep the original generic path proof and never load gate metadata.
 // The external proof requires at least one handled external command and an allowed whole inspection.
 func ReadPathsWithDispatch(tool string, raw json.RawMessage, cwd, cardCwd string, dispatchReadonly bool, external readonlycmd.ExternalClassifier) (loop, read, externalRead bool) {
-	if tool != "Bash" || cardCwd != cwd {
+	if tool != "Bash" {
+		return false, false, false
+	}
+	// The hook cwd can drift into a subdirectory of the launch/card root after
+	// the model's own `cd`s. Exact string equality cleared the proof for every
+	// later inspection there and flooded cards. Accept only a physical subtree
+	// (symlinks resolved); a cwd that resolves outside the card root fails
+	// closed. The read proof then resolves relative paths from the real cwd but
+	// bounds them to the card root.
+	if !readonlycmd.WithinPhysicalRoot(cwd, cardCwd) {
 		return false, false, false
 	}
 	if !dispatchReadonly {
@@ -451,7 +472,7 @@ func ReadPathsWithDispatch(tool string, raw json.RawMessage, cwd, cardCwd string
 		}
 	}
 	loop = LoopPaths(tool, raw, cwd)
-	read = readonlycmd.WorkspaceReadWithExternal(raw, cwd, external)
+	read = readonlycmd.WorkspaceReadAt(raw, cwd, cardCwd, external)
 	return loop, read, read && externalSeen
 }
 

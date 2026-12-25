@@ -146,7 +146,7 @@ private fun groupAgentsState(stack: GroupStack, assistant: AssistantConversation
             HttpAgentCreationService(data.scope.path, it.endpoint.url, connection.token,
                 connection.http.client, isCurrent = { current() && connection.route.value == route })
         }, drafts = drafts, mainSender = data.messages, creationPreferences = data.listPreferences, archives = archives,
-        agentShares = agentShares)
+        bots = stack.agentBots, agentShares = agentShares)
         .inGroup(names, data.coroutineScope)
     return combine(connection.route, connection.serverFeatures) { route, _ -> build(route) }.stateIn(data.coroutineScope, SharingStarted.Eagerly, build(connection.route.value))
 }

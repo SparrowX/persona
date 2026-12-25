@@ -50,6 +50,7 @@ internal class SpatialTerminalCoordinator(
     private val markTerminalTrackedLocked: (SessionKey) -> Unit,
     private val subscribeTerminalIfStillTracked: (Long, TerminalTransport, SessionKey) -> Boolean,
     private val stubGenerationLocked: (SessionKey) -> Long = { 0L },
+    private val onTerminalSnapshotPublished: (SessionKey, TerminalSnapshot) -> Unit = { _, _ -> },
 ) {
     private val terminalGrids = mutableMapOf<SessionKey, ScrollbackGrid>()
     private val terminalViewports = mutableMapOf<SessionKey, TerminalSize>()
@@ -67,8 +68,27 @@ internal class SpatialTerminalCoordinator(
     private var barrierSeq: Long = 0L
     private var eventStreamSocketGen: Long? = null
     private val screenPollJobs = mutableMapOf<SessionKey, Job>()
+    // P1-01(R4): Sessions held Busy/TakenOver whose hub fell back to screen polling (`event.unsupported`).
+    private val screenFallbackSessions = mutableSetOf<SessionKey>()
+    // P2-04(R4): Actual dimensions reported by the latest `fitted` event and one-shot default-viewport re-fit guard.
+    private val fittedDimsBySession = mutableMapOf<SessionKey, TerminalSize>()
+    private val subscribedSizeBySession = mutableMapOf<SessionKey, TerminalSize>()
+    // P2-03(R9): Explicitly track whether the subscription used an unmeasured fallback viewport
+    // so a genuinely measured 88x26 viewport never triggers unintended renegotiation.
+    private val subscribedUsedFallbackSize = mutableSetOf<SessionKey>()
+    private val fittedDefaultRefitDone = mutableSetOf<SessionKey>()
+    private val lastPublishedSnapshotBySession = mutableMapOf<SessionKey, TerminalSnapshot>()
     private val terminalViewportArbiter = TerminalViewportArbiter()
     private val demoTerminalLines = mutableMapOf<SessionKey, String>()
+    // P2-01(R8) / P2-02(R8) / P2-03(R8) / P2-04(R8) / P2-05(R11): Single source of truth for Demo terminal state:
+    // committed history + active prompt prefix + bounded editable line + cursor offset + command history recall.
+    private val demoPromptPrefixBySession = mutableMapOf<SessionKey, String>()
+    private val demoCursorBackBySession = mutableMapOf<SessionKey, Int>()
+    private val demoHistoryBySession = mutableMapOf<SessionKey, MutableList<String>>()
+    private val demoHistoryIdxBySession = mutableMapOf<SessionKey, Int>()
+    // P2-02(R12): Preserve unfinished draft line & cursor while recalling Demo command history.
+    private val demoHistoryDraftBySession = mutableMapOf<SessionKey, Pair<String, Int>>()
+    private val demoTranscriptBySession = mutableMapOf<SessionKey, StringBuilder>()
     /** Monotonic per-session preview generation (guarded by [hubStorageLock]) to fence stale preview reads on stub conversion. */
     private val previewGenerationBySession = mutableMapOf<SessionKey, Long>()
 
@@ -95,6 +115,12 @@ internal class SpatialTerminalCoordinator(
     companion object {
         const val NOTICE_TERMINAL_INPUT_DISCONNECTED = "terminal_input_disconnected"
         private const val UNSUPPORTED_SCREEN_POLL_MS = 1_000L
+        private const val MAX_FITTED_POLL_FAILURES = 3
+        private const val MAX_DEMO_TRANSCRIPT_BYTES = 128 * 1024
+        private const val MAX_DEMO_TRANSCRIPT_LINES = 500
+        private const val MAX_DEMO_TALL_GRID_ROWS = 1024
+        private const val MAX_DEMO_PENDING_LINE_BYTES = 4 * 1024
+        private const val DEMO_CLEAR_SCREEN = "\u001b[2J\u001b[H"
     }
 
     /** One terminal key request, queued so keystrokes reach the hub in the order they were typed. */
@@ -129,8 +155,20 @@ internal class SpatialTerminalCoordinator(
         eventStreamSocketGen = null
         screenPollJobs.values.forEach { it.cancel() }
         screenPollJobs.clear()
+        screenFallbackSessions.clear()
+        fittedDimsBySession.clear()
+        subscribedSizeBySession.clear()
+        subscribedUsedFallbackSize.clear()
+        fittedDefaultRefitDone.clear()
+        lastPublishedSnapshotBySession.clear()
         terminalViewportArbiter.clear()
         demoTerminalLines.clear()
+        demoPromptPrefixBySession.clear()
+        demoCursorBackBySession.clear()
+        demoHistoryBySession.clear()
+        demoHistoryIdxBySession.clear()
+        demoHistoryDraftBySession.clear()
+        demoTranscriptBySession.clear()
         previewGenerationBySession.clear()
     }
 
@@ -158,6 +196,13 @@ internal class SpatialTerminalCoordinator(
             }
         }
     }
+
+    internal fun isScreenFallbackSessionForTest(key: SessionKey): Boolean =
+        synchronized(hubStorageLock) {
+            synchronized(terminalGridsLock) {
+                key in screenFallbackSessions
+            }
+        }
 
     /**
      * Emits a FIFO WebSocket ping barrier immediately after `terminal_unsubscribe` on the same live socket.
@@ -218,6 +263,11 @@ internal class SpatialTerminalCoordinator(
         subscribedSocketGenBySession.remove(sessionKey)
         streamEndRecoverySocketGenBySession.remove(sessionKey)
         streamEndedPermanentSocketGenBySession.remove(sessionKey)
+        screenFallbackSessions.remove(sessionKey)
+        fittedDimsBySession.remove(sessionKey)
+        subscribedSizeBySession.remove(sessionKey)
+        subscribedUsedFallbackSize.remove(sessionKey)
+        fittedDefaultRefitDone.remove(sessionKey)
         previewSeqBySession[sessionKey] = (previewSeqBySession[sessionKey] ?: 0L) + 1L
         screenPollJobs.remove(sessionKey)?.cancel()
         state.update { current ->
@@ -295,7 +345,11 @@ internal class SpatialTerminalCoordinator(
                     previewSeqBySession[key] = (previewSeqBySession[key] ?: 0L) + 1L
                     screenPollJobs.remove(key)?.cancel()
                     val cur = terminalControlStates[key]
-                    if (cur == SpatialTerminalControlState.Active || cur == SpatialTerminalControlState.Starting) {
+                    // P1-03(R2): Reset Fitted alongside Active and Starting on socket disconnect!
+                    if (cur == SpatialTerminalControlState.Active ||
+                        cur == SpatialTerminalControlState.Fitted ||
+                        cur == SpatialTerminalControlState.Starting
+                    ) {
                         terminalControlStates[key] = SpatialTerminalControlState.Unknown
                         terminalControlErrors.remove(key)
                         resetKeys += key
@@ -392,8 +446,11 @@ internal class SpatialTerminalCoordinator(
                     val initialHello = activeHelloLocked()
                     val currentSockGen = currentSocketGenLocked(terminal)
                     val (hasControl, grantedSockGen, size) = synchronized(terminalGridsLock) {
+                        val ctrlNow = terminalControlStates[sessionKey]
                         Triple(
-                            terminalControlStates[sessionKey] == SpatialTerminalControlState.Active,
+                            // P1-02(R3): Standalone `pane:` terminals take `terminal.input` ONLY when Active
+                            // (node discards `terminal.input` on Fitted streams; `/keys` rejects `pane:` addresses).
+                            ctrlNow == SpatialTerminalControlState.Active,
                             controlSocketGenBySession[sessionKey],
                             terminalSizeForLocked(sessionKey),
                         )
@@ -465,13 +522,153 @@ internal class SpatialTerminalCoordinator(
             if (state.value.workspaceMode != WorkspaceMode.Demo) return false
             // Demo Mode: typed text joins the current prompt line and Enter submits it (herdr/orca key names).
             val snapshot = synchronized(terminalGridsLock) {
-                val input = DemoTerminalInput.apply(demoTerminalLines[sessionKey].orEmpty(), keys, text)
-                demoTerminalLines[sessionKey] = input.line
-                if (input.bytes.isEmpty()) return true
-                val grid = terminalGrids.getOrPut(sessionKey) { createDemoTerminalGrid(sessionKey) }
+                if (sessionKey !in demoTranscriptBySession) {
+                    createDemoTerminalGrid(sessionKey)
+                }
+                val prevLine = demoTerminalLines[sessionKey].orEmpty()
+                val prevCursor = (prevLine.length - (demoCursorBackBySession[sessionKey] ?: 0)).coerceIn(0, prevLine.length)
+                // P2-01(R8) / P2-02(R8) / P2-04(R8): Compute authoritative line & cursor strictly from
+                // DemoTerminalInput, commit completed transitions into immutable history, and render
+                // `committed + promptPrefix + boundedLine` so mid-line edits, Send, Up/Down, and resize
+                // can never desync or corrupt output.
+                var lineNow = prevLine
+                var cursorNow = prevCursor
+                var hasVisibleChange = false
+                fun commitLine(textToCommit: String, suffix: String) {
+                    // P2-02(R13) / P2-5(R30): Redact URL credentials BEFORE enforcing the 4 KiB UTF-8 suffix cap
+                    // so dropping a URL prefix never exposes its remaining query credential suffix.
+                    val sanitizedCommit = persona.core.domain.ShareRedact.stripHubCredentialsInText(textToCommit)
+                    val boundedCommit = trimUtf8Suffix(sanitizedCommit, MAX_DEMO_PENDING_LINE_BYTES)
+                    val promptNow = demoPromptPrefixBySession[sessionKey] ?: "\u001b[32m$\u001b[0m "
+                    appendBoundedDemoTranscriptLocked(sessionKey, "$promptNow$boundedCommit$suffix")
+                    demoPromptPrefixBySession[sessionKey] = "\u001b[32m$\u001b[0m "
+                    if (boundedCommit.isNotBlank() && suffix.contains(DemoTerminalInput.QUEUED)) {
+                        val hist = demoHistoryBySession.getOrPut(sessionKey) { mutableListOf() }
+                        if (hist.lastOrNull() != boundedCommit) {
+                            hist.add(boundedCommit)
+                            if (hist.size > 100) hist.removeAt(0)
+                        }
+                    }
+                    demoHistoryIdxBySession.remove(sessionKey)
+                    demoHistoryDraftBySession.remove(sessionKey)
+                    hasVisibleChange = true
+                }
+                val normalizedText = text.replace("\r\n", "\n").replace('\r', '\n')
+                val parts = normalizedText.split('\n')
+                parts.forEachIndexed { index, part ->
+                    if (index > 0) {
+                        val sub = if (lineNow.isBlank()) "\r\n" else "\r\n${DemoTerminalInput.QUEUED}\r\n"
+                        commitLine(lineNow, sub)
+                        lineNow = ""
+                        cursorNow = 0
+                    }
+                    if (part.isNotEmpty()) {
+                        val step = DemoTerminalInput.apply(lineNow, emptyList(), part, cursorNow)
+                        lineNow = step.line
+                        cursorNow = step.cursorCol
+                        hasVisibleChange = true
+                    }
+                }
+                for (key in keys) {
+                    when (key) {
+                        "enter" -> {
+                            val sub = if (lineNow.isBlank()) "\r\n" else "\r\n${DemoTerminalInput.QUEUED}\r\n"
+                            commitLine(lineNow, sub)
+                            lineNow = ""
+                            cursorNow = 0
+                        }
+                        "ctrl+c" -> {
+                            commitLine(lineNow, "^C\r\n")
+                            lineNow = ""
+                            cursorNow = 0
+                        }
+                        "ctrl+d" -> {
+                            commitLine(lineNow, "^D\r\n[demo] EOF\r\n")
+                            lineNow = ""
+                            cursorNow = 0
+                        }
+                        "ctrl+z" -> {
+                            commitLine(lineNow, "^Z\r\n[demo] suspended\r\n")
+                            lineNow = ""
+                            cursorNow = 0
+                        }
+                        "ctrl+l" -> {
+                            demoTranscriptBySession[sessionKey]?.setLength(0)
+                            demoPromptPrefixBySession[sessionKey] = "\u001b[32m$\u001b[0m "
+                            hasVisibleChange = true
+                        }
+                        "backspace", "tab", "left", "right" -> {
+                            val step = DemoTerminalInput.apply(lineNow, listOf(key), "", cursorNow)
+                            lineNow = step.line
+                            cursorNow = step.cursorCol
+                            hasVisibleChange = true
+                        }
+                        // P2-04(R8) / P2-05(R11) / P2-02(R12): Non-destructive command history recall preserving unfinished draft.
+                        "up" -> {
+                            val hist = demoHistoryBySession[sessionKey]
+                            if (!hist.isNullOrEmpty()) {
+                                val curIdx = demoHistoryIdxBySession[sessionKey]
+                                if (curIdx == null) {
+                                    demoHistoryDraftBySession[sessionKey] = lineNow to cursorNow
+                                }
+                                val nextIdx = ((curIdx ?: hist.size) - 1).coerceAtLeast(0)
+                                demoHistoryIdxBySession[sessionKey] = nextIdx
+                                lineNow = hist[nextIdx]
+                                cursorNow = lineNow.length
+                                hasVisibleChange = true
+                            }
+                        }
+                        "down" -> {
+                            val hist = demoHistoryBySession[sessionKey]
+                            val curIdx = demoHistoryIdxBySession[sessionKey]
+                            if (!hist.isNullOrEmpty() && curIdx != null) {
+                                val nextIdx = curIdx + 1
+                                if (nextIdx >= hist.size) {
+                                    demoHistoryIdxBySession.remove(sessionKey)
+                                    val saved = demoHistoryDraftBySession.remove(sessionKey)
+                                    lineNow = saved?.first.orEmpty()
+                                    cursorNow = (saved?.second ?: lineNow.length).coerceIn(0, lineNow.length)
+                                } else {
+                                    demoHistoryIdxBySession[sessionKey] = nextIdx
+                                    lineNow = hist[nextIdx]
+                                    cursorNow = lineNow.length
+                                }
+                                hasVisibleChange = true
+                            }
+                        }
+                        "esc" -> {
+                            if (lineNow.isNotEmpty() || demoHistoryIdxBySession.containsKey(sessionKey)) {
+                                demoHistoryIdxBySession.remove(sessionKey)
+                                demoHistoryDraftBySession.remove(sessionKey)
+                                lineNow = ""
+                                cursorNow = 0
+                                hasVisibleChange = true
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                // P2-5(R30) / R31: Only redact before suffix trim when over the 4 KiB UTF-8 limit,
+                // and preserve cursor distance from end when redaction shrinks the line prefix.
+                val backFromEndAfterEdit = (lineNow.length - cursorNow).coerceAtLeast(0)
+                val lineForTrim = if (lineNow.length > MAX_DEMO_PENDING_LINE_BYTES / 4 &&
+                    lineNow.toByteArray(Charsets.UTF_8).size > MAX_DEMO_PENDING_LINE_BYTES
+                ) {
+                    persona.core.domain.ShareRedact.stripHubCredentialsInText(lineNow)
+                } else {
+                    lineNow
+                }
+                val boundedLine = trimUtf8Suffix(lineForTrim, MAX_DEMO_PENDING_LINE_BYTES)
+                val boundedCursor = if (lineForTrim !== lineNow) {
+                    (boundedLine.length - backFromEndAfterEdit).coerceIn(0, boundedLine.length)
+                } else {
+                    (cursorNow - (lineNow.length - boundedLine.length)).coerceIn(0, boundedLine.length)
+                }
+                demoTerminalLines[sessionKey] = boundedLine
+                demoCursorBackBySession[sessionKey] = (boundedLine.length - boundedCursor).coerceAtLeast(0)
+                if (!hasVisibleChange) return true
                 val size = terminalSizeForLocked(sessionKey)
-                grid.apply(full = false, cols = size.cols, rows = size.rows, bytes = input.bytes.toByteArray(), keep = true)
-                buildTerminalSnapshotLocked(grid, isLive = false, controlState = SpatialTerminalControlState.Active)
+                buildDemoSnapshotFromTranscriptLocked(sessionKey, size)
             }
             publishTerminalSnapshot(sessionKey, snapshot)
             return true
@@ -538,7 +735,14 @@ internal class SpatialTerminalCoordinator(
             if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
             synchronized(terminalGridsLock) {
                 val outcome = change()
-                val size = outcome.effective ?: return
+                val size = outcome.effective
+                if (size == null) {
+                    // P2-02(R10): Clear cached viewport when last panel is released so reopening
+                    // never mistakes a previous window's dimensions for a fresh measurement.
+                    terminalViewports.remove(sessionKey)
+                    subscribedUsedFallbackSize.remove(sessionKey)
+                    return
+                }
                 if (!outcome.isDriver && !outcome.changed) return
                 val previous = terminalViewports.put(sessionKey, size)
                 val current = state.value.terminalSnapshots[sessionKey]
@@ -550,18 +754,67 @@ internal class SpatialTerminalCoordinator(
                 if (liveTerminal != null) {
                     // input enqueues a WebSocket frame. Order it with ownership changes even when the last
                     // inbound frame still matches the new owner and an earlier resize is in flight.
-                    val canResizeLive = !sessionKey.isPaneAddress ||
-                        terminalControlStates[sessionKey] == SpatialTerminalControlState.Active
-                    if (!isReadOnlyStub && isTerminalTrackedLocked(sessionKey) && canResizeLive && (previous != size || needsResize)) {
-                        liveTerminal.input(sessionKey, "", size)
+                    val ctrlNow = terminalControlStates[sessionKey]
+                    val defaultSize = TerminalSize(TerminalGeometry.DEFAULT_COLS, TerminalGeometry.DEFAULT_ROWS)
+                    // P2-01(R10): Once an actual viewport measurement arrives (even if it equals 88x26),
+                    // clear fallback status so future resizes never trigger unintended renegotiation.
+                    if (size == defaultSize) {
+                        subscribedUsedFallbackSize.remove(sessionKey)
+                    }
+                    // P2-03(R6) / P2-03(R9): Evaluate one-shot re-fit ONLY when the subscription used an
+                    // unmeasured fallback viewport (never for a genuinely measured 88x26 panel).
+                    if (!isReadOnlyStub &&
+                        isTerminalTrackedLocked(sessionKey) &&
+                        ctrlNow == SpatialTerminalControlState.Fitted &&
+                        size != defaultSize &&
+                        sessionKey in subscribedUsedFallbackSize &&
+                        fittedDefaultRefitDone.add(sessionKey)
+                    ) {
+                        subscribedUsedFallbackSize.remove(sessionKey)
+                        val currentSockGen = currentSocketGenLocked(liveTerminal)
+                        if (currentSockGen != null) {
+                            liveTerminal.unsubscribe(sessionKey)
+                            recordUnsubscribeBarrierLocked(sessionKey, currentSockGen)
+                        }
+                        // P2-03(R16): Invalidate old subscription record on unsubscribe and recover if re-subscribe fails.
+                        subscribedSocketGenBySession.remove(sessionKey)
+                        controlSocketGenBySession.remove(sessionKey)
+                        screenPollJobs.remove(sessionKey)?.cancel()
+                        val refitOk = subscribeAtCurrentSize(
+                            liveTerminal,
+                            sessionKey,
+                            takeover = false,
+                            isReconnect = true,
+                            skipIfAlreadySubscribedOnCurrentSocket = false,
+                        )
+                        if (!refitOk) {
+                            fittedDefaultRefitDone.remove(sessionKey)
+                            terminalControlStates[sessionKey] = SpatialTerminalControlState.Unknown
+                            state.update { cur ->
+                                val prev = cur.terminalSnapshots[sessionKey] ?: return@update cur
+                                cur.copy(
+                                    terminalSnapshots = cur.terminalSnapshots + (
+                                        sessionKey to prev.copy(
+                                            isLive = false,
+                                            controlState = SpatialTerminalControlState.Unknown,
+                                        )
+                                        ),
+                                )
+                            }
+                        }
+                    } else {
+                        val canResizeLive = !sessionKey.isPaneAddress ||
+                            ctrlNow == SpatialTerminalControlState.Active
+                        if (!isReadOnlyStub && isTerminalTrackedLocked(sessionKey) && canResizeLive && (previous != size || needsResize)) {
+                            liveTerminal.input(sessionKey, "", size)
+                        }
                     }
                 } else if (!isReadOnlyStub && state.value.workspaceMode == WorkspaceMode.Demo && current != null && needsResize) {
-                    val grid = createDemoTerminalGrid(sessionKey, size)
-                    terminalGrids[sessionKey] = grid
-                    val _ = demoTerminalLines.remove(sessionKey)
+                    // P2-01(R4) / P2-08(R4): Rebuild Demo snapshot from bounded transcript via tall TerminalGrid
+                    // so repeated identical prompts, wrapped long prompts, ANSI styles, and exact cursor survive resize!
                     publishTerminalSnapshot(
                         sessionKey,
-                        buildTerminalSnapshotLocked(grid, isLive = false, controlState = SpatialTerminalControlState.Active),
+                        buildDemoSnapshotFromTranscriptLocked(sessionKey, size),
                     )
                 }
             }
@@ -620,17 +873,37 @@ internal class SpatialTerminalCoordinator(
                 }
                 val wantsControl = controlWantedBySession[sessionKey] != false
                 val requestSize = if (wantsControl) terminalSizeForLocked(sessionKey) else null
-                sent = transport.subscribe(
-                    sessionKey,
-                    epoch = null,
-                    after = 0,
-                    size = requestSize,
-                    takeover = takeover,
-                )
+                // Wave 47: Prefer `subscribeFit` when the hub advertises `terminal_fit` so non-streaming
+                // hosts (e.g. Orca) fit their terminal viewport to the computed size and active font zoom.
+                sent = if (requestSize != null && SpatialTerminalV2Model.TERMINAL_FIT_FEATURE in transport.features.value) {
+                    transport.subscribeFit(
+                        sessionKey,
+                        epoch = null,
+                        after = 0,
+                        size = requestSize,
+                        takeover = takeover,
+                    )
+                } else {
+                    transport.subscribe(
+                        sessionKey,
+                        epoch = null,
+                        after = 0,
+                        size = requestSize,
+                        takeover = takeover,
+                    )
+                }
                 val activeGrantMatchesSocket = terminalControlStates[sessionKey] == SpatialTerminalControlState.Active &&
                     (currentSockGen == null || controlSocketGenBySession[sessionKey] == currentSockGen)
                 transitionedToStarting = sent && wantsControl && (isReconnect || takeover || !activeGrantMatchesSocket)
                 if (sent) {
+                    if (requestSize != null) {
+                        subscribedSizeBySession[sessionKey] = requestSize
+                        if (terminalViewports[sessionKey] == null) {
+                            subscribedUsedFallbackSize.add(sessionKey)
+                        } else {
+                            subscribedUsedFallbackSize.remove(sessionKey)
+                        }
+                    }
                     if (currentSockGen != null) {
                         subscribedSocketGenBySession[sessionKey] = currentSockGen
                     } else {
@@ -638,6 +911,8 @@ internal class SpatialTerminalCoordinator(
                     }
                     if (transitionedToStarting) {
                         screenPollJobs.remove(sessionKey)?.cancel()
+                        screenFallbackSessions.remove(sessionKey)
+                        fittedDimsBySession.remove(sessionKey)
                         controlSocketGenBySession.remove(sessionKey)
                         terminalControlStates[sessionKey] = SpatialTerminalControlState.Starting
                         terminalControlErrors.remove(sessionKey)
@@ -742,16 +1017,18 @@ internal class SpatialTerminalCoordinator(
                             // Screen reads do NOT grant input control for standalone `pane:` terminals;
                             // `terminal_input` is discarded server-side until `TerminalControlEvent(state = "active")`.
                             val liveNow = if (sessionKey.isPaneAddress) {
-                                control == SpatialTerminalControlState.Active
+                                control == SpatialTerminalControlState.Active || control == SpatialTerminalControlState.Fitted
                             } else {
                                 true
                             }
-                            SpatialTerminalFormatter.projectRows(
+                            val projected = SpatialTerminalFormatter.projectRows(
                                 rows = TerminalGrid.rows(screen.text),
                                 isLive = liveNow,
                                 controlState = control,
                                 controlError = terminalControlErrors[sessionKey],
                             )
+                            val fitSize = if (control == SpatialTerminalControlState.Fitted) fittedDimsBySession[sessionKey] else null
+                            if (fitSize != null) projected.copy(cols = fitSize.cols, rows = fitSize.rows) else projected
                         }
                         publishTerminalSnapshot(sessionKey, snapshot)
                     }
@@ -820,10 +1097,12 @@ internal class SpatialTerminalCoordinator(
                 return
             }
             synchronized(terminalGridsLock) {
-                val grid = terminalGrids.getOrPut(sessionKey) { createDemoTerminalGrid(sessionKey) }
+                if (sessionKey !in demoTranscriptBySession) {
+                    createDemoTerminalGrid(sessionKey)
+                }
                 publishTerminalSnapshot(
                     sessionKey,
-                    buildTerminalSnapshotLocked(grid, isLive = false, controlState = SpatialTerminalControlState.Active),
+                    buildDemoSnapshotFromTranscriptLocked(sessionKey, terminalSizeForLocked(sessionKey)),
                 )
             }
         }
@@ -837,20 +1116,22 @@ internal class SpatialTerminalCoordinator(
         val title = session?.displayTitle ?: sessionKey.sessionId
         val machine = state.value.machines.firstOrNull { it.id == sessionKey.machineId }?.displayName
             ?: sessionKey.machineId
-        val sample = if (sessionKey.isPaneAddress) {
+        val committed: String
+        val promptPrefix: String
+        if (sessionKey.isPaneAddress) {
             val paneMode = (state.value.subwindowMode as? SubwindowMode.TerminalPane)
                 ?.takeIf { it.paneKey == sessionKey }
             val paneLabel = paneMode?.title?.takeIf(String::isNotBlank)
                 ?: if (paneMode?.isHomeSpace == true) "~" else sessionKey.sessionId.removePrefix("pane:")
-            buildString {
+            committed = buildString {
                 append("\u001b[1mStandalone shell\u001b[0m · ").append(machine).append(" · ").append(paneLabel).append("\r\n")
                 append("\u001b[90m------------------------------------------------------------\u001b[0m\r\n")
                 append("\u001b[32m").append(machine).append(":~ $\u001b[0m pwd\r\n")
                 append("/Users/alex/Projects/persona\r\n")
-                append("\u001b[32m").append(machine).append(":~ $\u001b[0m ")
             }
+            promptPrefix = "\u001b[32m$machine:~ $\u001b[0m "
         } else {
-            buildString {
+            committed = buildString {
                 append("\u001b[1mpersona-node\u001b[0m · ").append(machine).append(" · ").append(title).append("\r\n")
                 append("\u001b[90m------------------------------------------------------------\u001b[0m\r\n")
                 append("\u001b[32m$\u001b[0m git status -sb\r\n")
@@ -858,16 +1139,20 @@ internal class SpatialTerminalCoordinator(
                 append("\u001b[32m$\u001b[0m ./gradlew :spacepro:testDebugUnitTest\r\n")
                 append("\u001b[1;32mBUILD SUCCESSFUL\u001b[0m in 4s\r\n")
                 append("\u001b[33magent>\u001b[0m Waiting for approval in Spatial Subwindow...\r\n")
-                append("\u001b[32m$\u001b[0m ")
             }
+            promptPrefix = "\u001b[32m$\u001b[0m "
         }
+        demoTranscriptBySession[sessionKey] = StringBuilder(committed)
+        demoPromptPrefixBySession[sessionKey] = promptPrefix
+        demoTerminalLines.putIfAbsent(sessionKey, "")
+        demoCursorBackBySession.putIfAbsent(sessionKey, 0)
         return ScrollbackGrid().apply {
             apply(
                 full = true,
                 cols = size.cols,
                 rows = size.rows,
-                bytes = sample.toByteArray(),
-                keep = false,
+                bytes = (committed + promptPrefix).toByteArray(),
+                keep = true,
             )
         }
     }
@@ -876,12 +1161,13 @@ internal class SpatialTerminalCoordinator(
         val key = SessionKey(event.machineId, event.sessionId)
         val nextControl = when (event.state) {
             "active" -> SpatialTerminalControlState.Active
+            "fitted" -> SpatialTerminalControlState.Fitted
             "busy" -> SpatialTerminalControlState.Busy
             "taken", "lost" -> SpatialTerminalControlState.TakenOver
             "unsupported" -> SpatialTerminalControlState.Unsupported
             else -> SpatialTerminalControlState.Unknown
         }
-        val nextError = if (nextControl == SpatialTerminalControlState.Active) {
+        val nextError = if (nextControl == SpatialTerminalControlState.Active || nextControl == SpatialTerminalControlState.Fitted) {
             null
         } else {
             event.error?.takeIf(String::isNotBlank)
@@ -904,49 +1190,145 @@ internal class SpatialTerminalCoordinator(
                         return
                     }
                 }
-                if (nextControl == SpatialTerminalControlState.Active && liveTerminal != null) {
-                    // Active grants MUST match a live subscription already sent on this exact socket generation
-                    // (rejects delayed prior-open grants arriving before the new subscribe is sent).
-                    if (currentSockGen == null || subscribedSocketGenBySession[key] != currentSockGen) {
+                if ((nextControl == SpatialTerminalControlState.Active || nextControl == SpatialTerminalControlState.Fitted) && liveTerminal != null) {
+                    // Active and Fitted grants MUST match a live subscription already sent on this exact socket
+                    // generation and must NOT resurrect a session whose stream-end recovery was exhausted (`P2-03(R4)`).
+                    if (currentSockGen == null ||
+                        subscribedSocketGenBySession[key] != currentSockGen ||
+                        streamEndedPermanentSocketGenBySession[key] == currentSockGen
+                    ) {
                         return
                     }
                     val curState = terminalControlStates[key]
-                    if (curState != SpatialTerminalControlState.Starting && curState != SpatialTerminalControlState.Active) {
+                    if (nextControl == SpatialTerminalControlState.Active &&
+                        curState != SpatialTerminalControlState.Starting &&
+                        curState != SpatialTerminalControlState.Active
+                    ) {
                         return
                     }
                 }
+                val prevControl = terminalControlStates[key]
                 terminalControlStates[key] = nextControl
                 if (nextError != null) terminalControlErrors[key] = nextError else terminalControlErrors.remove(key)
                 when (nextControl) {
                     SpatialTerminalControlState.Active -> {
                         controlWantedBySession[key] = true
                         controlSocketGenBySession[key] = currentSockGen ?: 0L
+                        screenFallbackSessions.remove(key)
+                        fittedDimsBySession.remove(key)
                         screenPollJobs.remove(key)?.cancel()
                     }
                     SpatialTerminalControlState.Busy,
                     SpatialTerminalControlState.TakenOver,
                     SpatialTerminalControlState.Unsupported -> {
+                        // P2-01(R24): Preserve screen-polling eligibility when a Fitted terminal loses control.
+                        if (prevControl == SpatialTerminalControlState.Fitted &&
+                            (nextControl == SpatialTerminalControlState.TakenOver || nextControl == SpatialTerminalControlState.Busy)
+                        ) {
+                            screenFallbackSessions.add(key)
+                        }
                         controlWantedBySession[key] = false
                         controlSocketGenBySession.remove(key)
+                        fittedDimsBySession.remove(key)
                     }
-                    else -> controlSocketGenBySession.remove(key)
+                    SpatialTerminalControlState.Fitted -> {
+                        controlWantedBySession[key] = true
+                        controlSocketGenBySession[key] = currentSockGen ?: 0L
+                        screenFallbackSessions.remove(key)
+                        // P2-04(R5): Fence any in-flight HTTP /screen preview from overwriting this fitted grant.
+                        previewSeqBySession[key] = (previewSeqBySession[key] ?: 0L) + 1L
+                        val evCols = event.cols
+                        val evRows = event.rows
+                        // P2-05(R5) / P2-04(R6): Validate full TerminalSize contract (>= 10x4); fall back to the
+                        // validated subscribed/measured viewport if omitted/invalid so polls never publish rows < 4.
+                        if (evCols != null && evRows != null && evCols >= 10 && evRows >= 4) {
+                            fittedDimsBySession[key] = TerminalSize(evCols, evRows)
+                        } else if (fittedDimsBySession[key] == null) {
+                            fittedDimsBySession[key] = subscribedSizeBySession[key]
+                                ?: terminalViewports[key]
+                                ?: TerminalSize(TerminalGeometry.DEFAULT_COLS, TerminalGeometry.DEFAULT_ROWS)
+                        }
+                    }
+                    else -> {
+                        controlSocketGenBySession.remove(key)
+                        fittedDimsBySession.remove(key)
+                    }
                 }
-                if (nextControl == SpatialTerminalControlState.Unsupported && liveTerminal != null) {
+                if ((nextControl == SpatialTerminalControlState.Unsupported || nextControl == SpatialTerminalControlState.Fitted) && liveTerminal != null) {
                     startUnsupportedScreenPollingLocked(key, hubGen, hubScope, liveTerminal, activeScope)
+                }
+                // P2-03(R5): If a measured viewport arrived while Starting, reconcile the default 88x26 fit once right now.
+                val defaultSize = TerminalSize(TerminalGeometry.DEFAULT_COLS, TerminalGeometry.DEFAULT_ROWS)
+                val measuredViewport = terminalViewports[key]
+                val needsDeferredRefit = nextControl == SpatialTerminalControlState.Fitted &&
+                    liveTerminal != null &&
+                    measuredViewport != null &&
+                    measuredViewport != defaultSize &&
+                    key in subscribedUsedFallbackSize &&
+                    fittedDefaultRefitDone.add(key)
+                if (needsDeferredRefit) {
+                    if (currentSockGen != null) {
+                        liveTerminal.unsubscribe(key)
+                        recordUnsubscribeBarrierLocked(key, currentSockGen)
+                    }
+                    // P2-03(R16): Invalidate old subscription record on unsubscribe and recover if re-subscribe fails.
+                    subscribedSocketGenBySession.remove(key)
+                    controlSocketGenBySession.remove(key)
+                    screenPollJobs.remove(key)?.cancel()
+                    val refitOk = subscribeAtCurrentSize(
+                        liveTerminal,
+                        key,
+                        takeover = false,
+                        isReconnect = true,
+                        skipIfAlreadySubscribedOnCurrentSocket = false,
+                    )
+                    if (!refitOk) {
+                        fittedDefaultRefitDone.remove(key)
+                        terminalControlStates[key] = SpatialTerminalControlState.Unknown
+                        state.update { cur ->
+                            val prev = cur.terminalSnapshots[key] ?: return@update cur
+                            cur.copy(
+                                terminalSnapshots = cur.terminalSnapshots + (
+                                    key to prev.copy(
+                                        isLive = false,
+                                        controlState = SpatialTerminalControlState.Unknown,
+                                    )
+                                    ),
+                            )
+                        }
+                    }
+                    return
                 }
             }
             state.update { current ->
                 val prev = current.terminalSnapshots[key] ?: TerminalSnapshot()
                 val nextLive = when (nextControl) {
-                    SpatialTerminalControlState.Active -> true
+                    SpatialTerminalControlState.Active,
+                    SpatialTerminalControlState.Fitted -> true
                     SpatialTerminalControlState.Busy,
                     SpatialTerminalControlState.TakenOver,
                     SpatialTerminalControlState.Unsupported -> if (key.isPaneAddress) false else prev.isLive
                     else -> prev.isLive
                 }
+                val validFittedSize = if (nextControl == SpatialTerminalControlState.Fitted) {
+                    val c = event.cols
+                    val r = event.rows
+                    if (c != null && r != null && c >= 10 && r >= 4) {
+                        c to r
+                    } else {
+                        val fallback = synchronized(terminalGridsLock) { fittedDimsBySession[key] }
+                        fallback?.let { it.cols to it.rows }
+                    }
+                } else {
+                    null
+                }
+                val nextCols = validFittedSize?.first ?: prev.cols
+                val nextRows = validFittedSize?.second ?: prev.rows
                 current.copy(
                     terminalSnapshots = current.terminalSnapshots + (
                         key to prev.copy(
+                            cols = nextCols,
+                            rows = nextRows,
                             isLive = nextLive,
                             controlState = nextControl,
                             controlError = nextError,
@@ -982,13 +1364,23 @@ internal class SpatialTerminalCoordinator(
                         }
                     }
                     if (event.unsupported) {
+                        // P1-01(R4): Preserve Busy/TakenOver ownership state across unsupported screen-polling
+                        // fallback so the Take Over action stays visible and eligible (matches TerminalViewModel).
+                        val cur = terminalControlStates[key]
+                        val preserved = if (cur == SpatialTerminalControlState.Busy || cur == SpatialTerminalControlState.TakenOver) {
+                            cur
+                        } else {
+                            SpatialTerminalControlState.Unsupported
+                        }
                         controlWantedBySession[key] = false
                         controlSocketGenBySession.remove(key)
-                        terminalControlStates[key] = SpatialTerminalControlState.Unsupported
+                        fittedDimsBySession.remove(key)
+                        terminalControlStates[key] = preserved
+                        screenFallbackSessions.add(key)
                         if (isTerminalTrackedLocked(key) && liveTerminal != null) {
                             startUnsupportedScreenPollingLocked(key, hubGen, hubScope, liveTerminal, activeScope)
                         }
-                        SpatialTerminalControlState.Unsupported
+                        preserved
                     } else {
                         subscribedSocketGenBySession.remove(key)
                         controlSocketGenBySession.remove(key)
@@ -1007,7 +1399,14 @@ internal class SpatialTerminalCoordinator(
                             }
                         }
                         val cur = terminalControlStates[key]
-                        if (cur == SpatialTerminalControlState.Active || cur == SpatialTerminalControlState.Starting) {
+                        // P2-03(R3): Clear Fitted alongside Active/Starting and cancel its poller on stream end!
+                        if (cur == SpatialTerminalControlState.Active ||
+                            cur == SpatialTerminalControlState.Fitted ||
+                            cur == SpatialTerminalControlState.Starting
+                        ) {
+                            screenPollJobs.remove(key)?.cancel()
+                            screenFallbackSessions.remove(key)
+                            fittedDimsBySession.remove(key)
                             terminalControlStates[key] = SpatialTerminalControlState.Unknown
                             SpatialTerminalControlState.Unknown
                         } else {
@@ -1107,6 +1506,7 @@ internal class SpatialTerminalCoordinator(
         if (screenPollJobs[sessionKey]?.isActive == true) return
         screenPollJobs[sessionKey] = activeScope.launch {
             val selfJob = currentCoroutineContext()[Job]
+            var consecutiveFailures = 0
             while (isActive) {
                 delay(UNSUPPORTED_SCREEN_POLL_MS)
                 val capturedPreviewSeq = synchronized(hubStorageLock) {
@@ -1117,15 +1517,62 @@ internal class SpatialTerminalCoordinator(
                         return@synchronized null
                     }
                     synchronized(terminalGridsLock) {
+                        val ctrlNow = terminalControlStates[sessionKey]
                         val ok = isTerminalTrackedLocked(sessionKey) &&
                             screenPollJobs[sessionKey] === selfJob &&
-                            terminalControlStates[sessionKey] == SpatialTerminalControlState.Unsupported
+                            (
+                                ctrlNow == SpatialTerminalControlState.Unsupported ||
+                                    ctrlNow == SpatialTerminalControlState.Fitted ||
+                                    (sessionKey in screenFallbackSessions &&
+                                        (ctrlNow == SpatialTerminalControlState.Busy || ctrlNow == SpatialTerminalControlState.TakenOver))
+                                )
                         if (ok) previewSeqBySession[sessionKey] ?: 0L else null
                     }
                 } ?: break
-                val screen = runCatching { liveTerminal.screen(sessionKey) }.onFailure { err ->
-                    if (err is CancellationException) throw err
-                }.getOrNull() ?: continue
+                val screenResult = runCatching { liveTerminal.screen(sessionKey) }
+                val pollErr = screenResult.exceptionOrNull()
+                if (pollErr is CancellationException) throw pollErr
+                val screen = screenResult.getOrNull()
+                if (screen == null) {
+                    consecutiveFailures += 1
+                    // P2-03(R13): Mark Fitted snapshots stale after repeated polling failures instead of
+                    // displaying frozen output as live indefinitely.
+                    if (consecutiveFailures >= MAX_FITTED_POLL_FAILURES) {
+                        synchronized(hubStorageLock) {
+                            if (currentGenLocked() == hubGen &&
+                                activeHubScopeLocked() === hubScope &&
+                                !isReadOnlyStubLocked(sessionKey)
+                            ) {
+                                val markStale = synchronized(terminalGridsLock) {
+                                    isTerminalTrackedLocked(sessionKey) &&
+                                        screenPollJobs[sessionKey] === selfJob &&
+                                        terminalControlStates[sessionKey] == SpatialTerminalControlState.Fitted
+                                }
+                                if (markStale) {
+                                    val sanitizedErr = pollErr?.let {
+                                        SpatialTerminalV2Model.sanitizeDiagnostic(
+                                            SpatialErrorFormatting.formatUserFacingError(it, state.value.selectedLanguageTag),
+                                            SpatialTerminalV2Model.MAX_GIT_MESSAGE_LENGTH,
+                                        )
+                                    }
+                                    state.update { current ->
+                                        val prev = current.terminalSnapshots[sessionKey] ?: return@update current
+                                        current.copy(
+                                            terminalSnapshots = current.terminalSnapshots + (
+                                                sessionKey to prev.copy(
+                                                    isLive = false,
+                                                    controlError = sanitizedErr ?: prev.controlError,
+                                                )
+                                                ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    continue
+                }
+                consecutiveFailures = 0
                 var keepLooping = true
                 synchronized(hubStorageLock) {
                     if (currentGenLocked() != hubGen ||
@@ -1135,23 +1582,30 @@ internal class SpatialTerminalCoordinator(
                         keepLooping = false
                     } else {
                         val snapshot = synchronized(terminalGridsLock) {
+                            val ctrlNow = terminalControlStates[sessionKey]
+                            val canPoll = ctrlNow == SpatialTerminalControlState.Unsupported ||
+                                ctrlNow == SpatialTerminalControlState.Fitted ||
+                                (sessionKey in screenFallbackSessions &&
+                                    (ctrlNow == SpatialTerminalControlState.Busy || ctrlNow == SpatialTerminalControlState.TakenOver))
                             if (!isTerminalTrackedLocked(sessionKey) ||
                                 screenPollJobs[sessionKey] !== selfJob ||
-                                terminalControlStates[sessionKey] != SpatialTerminalControlState.Unsupported
+                                !canPoll
                             ) {
                                 keepLooping = false
                                 null
                             } else if ((previewSeqBySession[sessionKey] ?: 0L) != capturedPreviewSeq) {
                                 // Discard stale result from before a second preview bumped previewSeq,
-                                // while keeping the unsupported fallback poller alive for future ticks.
+                                // while keeping the fallback poller alive for future ticks.
                                 null
                             } else {
-                                SpatialTerminalFormatter.projectRows(
+                                val projected = SpatialTerminalFormatter.projectRows(
                                     rows = TerminalGrid.rows(screen.text),
-                                    isLive = !sessionKey.isPaneAddress,
-                                    controlState = SpatialTerminalControlState.Unsupported,
+                                    isLive = ctrlNow == SpatialTerminalControlState.Fitted || !sessionKey.isPaneAddress,
+                                    controlState = ctrlNow,
                                     controlError = terminalControlErrors[sessionKey],
                                 )
+                                val fitSize = if (ctrlNow == SpatialTerminalControlState.Fitted) fittedDimsBySession[sessionKey] else null
+                                if (fitSize != null) projected.copy(cols = fitSize.cols, rows = fitSize.rows) else projected
                             }
                         }
                         snapshot?.let { publishTerminalSnapshot(sessionKey, it) }
@@ -1175,9 +1629,244 @@ internal class SpatialTerminalCoordinator(
             controlError = controlError,
         )
 
+    private fun appendBoundedDemoTranscriptLocked(sessionKey: SessionKey, chunk: String) {
+        val sb = demoTranscriptBySession.getOrPut(sessionKey) { StringBuilder() }
+        // P2-01(R5): Reset transcript on Ctrl+L clear-screen sequence so no stale rows stay above the prompt.
+        val clearIdx = chunk.lastIndexOf(DEMO_CLEAR_SCREEN)
+        if (clearIdx >= 0) {
+            sb.setLength(0)
+            sb.append(chunk.substring(clearIdx + DEMO_CLEAR_SCREEN.length))
+        } else {
+            sb.append(chunk)
+        }
+        trimDemoTranscriptLocked(sb)
+    }
+
+    /** P2-02(R6): Retains a valid Unicode suffix whose UTF-8 encoding is at most [maxBytes]. */
+    private fun trimUtf8Suffix(text: String, maxBytes: Int): String {
+        if (maxBytes <= 0) return ""
+        var bytes = 0
+        var i = text.length
+        while (i > 0) {
+            val cp = Character.codePointBefore(text, i)
+            val cpLen = Character.charCount(cp)
+            val cpBytes = when {
+                cp <= 0x7F -> 1
+                cp <= 0x7FF -> 2
+                cp <= 0xFFFF -> 3
+                else -> 4
+            }
+            if (bytes + cpBytes > maxBytes) break
+            bytes += cpBytes
+            i -= cpLen
+        }
+        return if (i == 0) text else text.substring(i)
+    }
+
+    private fun trimDemoTranscriptLocked(sb: StringBuilder) {
+        // P2-06(R6): Single linear reverse pass finding the retained UTF-8 byte & line-count suffix,
+        // followed by at most one prefix deletion (O(n) total, zero per-line UTF-8 re-encoding).
+        val len = sb.length
+        var bytes = 0
+        var lines = 1
+        var cut = 0
+        var i = len
+        while (i > 0) {
+            val cp = Character.codePointBefore(sb, i)
+            val cpLen = Character.charCount(cp)
+            val cpBytes = when {
+                cp <= 0x7F -> 1
+                cp <= 0x7FF -> 2
+                cp <= 0xFFFF -> 3
+                else -> 4
+            }
+            if (cp == '\n'.code && i - cpLen > 0 && sb[i - cpLen - 1] == '\r') {
+                if (lines >= MAX_DEMO_TRANSCRIPT_LINES) {
+                    cut = i
+                    break
+                }
+                lines += 1
+            }
+            if (bytes + cpBytes > MAX_DEMO_TRANSCRIPT_BYTES) {
+                // Advance cut forward to the start of the next complete CRLF line when possible.
+                var nextNl = -1
+                var scan = i
+                while (scan < len - 1) {
+                    if (sb[scan] == '\r' && sb[scan + 1] == '\n') {
+                        nextNl = scan + 2
+                        break
+                    }
+                    scan += 1
+                }
+                cut = if (nextNl in i until len) nextNl else i
+                break
+            }
+            bytes += cpBytes
+            i -= cpLen
+        }
+        if (cut > 0) {
+            sb.delete(0, cut)
+        }
+        if (sb.capacity() > MAX_DEMO_TRANSCRIPT_BYTES * 2) {
+            sb.trimToSize()
+        }
+    }
+
+    private fun buildDemoSnapshotFromTranscriptLocked(
+        sessionKey: SessionKey,
+        size: TerminalSize,
+    ): TerminalSnapshot {
+        val committed = demoTranscriptBySession[sessionKey]?.toString().orEmpty()
+        val promptPrefix = demoPromptPrefixBySession[sessionKey] ?: "\u001b[32m$\u001b[0m "
+        val pendingLine = demoTerminalLines[sessionKey].orEmpty()
+        // P2-01(R8) / P2-03(R8): Render strictly from `committed + promptPrefix + pendingLine`.
+        val combined = committed + promptPrefix + pendingLine
+        val rawLines = combined.split("\r\n")
+        val boundedRaw = if (rawLines.size > MAX_DEMO_TALL_GRID_ROWS) {
+            rawLines.subList(rawLines.size - MAX_DEMO_TALL_GRID_ROWS, rawLines.size).joinToString("\r\n")
+        } else {
+            combined
+        }
+        val safeCols = size.cols.coerceAtLeast(1)
+        val safeRows = size.rows.coerceAtLeast(1)
+        val parsedRows = TerminalGrid.rows(boundedRaw)
+        val wrapped = ArrayList<persona.core.terminal.TermRow>(parsedRows.size)
+        for (row in parsedRows) {
+            if (row.size <= safeCols) {
+                wrapped.add(row)
+            } else {
+                var offset = 0
+                while (offset < row.size) {
+                    var end = (offset + safeCols).coerceAtMost(row.size)
+                    if (end < row.size && end > offset + 1 && row[end].width == 0) {
+                        end -= 1
+                    }
+                    wrapped.add(row.subList(offset, end).toList())
+                    offset = end
+                }
+            }
+        }
+        val cappedRows = if (wrapped.size > MAX_DEMO_TALL_GRID_ROWS) {
+            wrapped.subList(wrapped.size - MAX_DEMO_TALL_GRID_ROWS, wrapped.size)
+        } else {
+            wrapped
+        }
+        // Derive cursor row/col from exact TerminalGrid cell width of `promptPrefix + pendingPrefix`.
+        val backFromEnd = demoCursorBackBySession[sessionKey] ?: 0
+        val cursorCharIdx = (pendingLine.length - backFromEnd).coerceIn(0, pendingLine.length)
+        val lastLogicalRow = parsedRows.lastOrNull().orEmpty()
+        val prefixText = promptPrefix + pendingLine.substring(0, cursorCharIdx)
+        val logicalCursorCells = (TerminalGrid.rows(prefixText).lastOrNull()?.size ?: 0)
+            .coerceIn(0, lastLogicalRow.size)
+        val wrappedChunks = ArrayList<persona.core.terminal.TermRow>()
+        if (lastLogicalRow.size <= safeCols) {
+            wrappedChunks.add(lastLogicalRow)
+        } else {
+            var offset = 0
+            while (offset < lastLogicalRow.size) {
+                var end = (offset + safeCols).coerceAtMost(lastLogicalRow.size)
+                if (end < lastLogicalRow.size && end > offset + 1 && lastLogicalRow[end].width == 0) {
+                    end -= 1
+                }
+                wrappedChunks.add(lastLogicalRow.subList(offset, end).toList())
+                offset = end
+            }
+        }
+        val logicalStartRow = (cappedRows.size - wrappedChunks.size).coerceAtLeast(0)
+        var consumed = 0
+        var targetRowOffset = (wrappedChunks.size - 1).coerceAtLeast(0)
+        var targetCol = 0
+        for (idx in wrappedChunks.indices) {
+            val chunk = wrappedChunks[idx]
+            val chunkEnd = consumed + chunk.size
+            val isLast = idx == wrappedChunks.lastIndex
+            if (logicalCursorCells < chunkEnd || (isLast && logicalCursorCells == chunkEnd)) {
+                targetRowOffset = idx
+                targetCol = (logicalCursorCells - consumed).coerceIn(0, (safeCols - 1).coerceAtLeast(0))
+                if (targetCol > 0 && targetCol < chunk.size && chunk[targetCol].width == 0) {
+                    targetCol -= 1
+                }
+                break
+            }
+            consumed = chunkEnd
+        }
+        val cursor = persona.core.terminal.TerminalCursor(
+            row = (logicalStartRow + targetRowOffset).coerceIn(0, (cappedRows.size - 1).coerceAtLeast(0)),
+            col = targetCol,
+        )
+        // P2-03(R25) / P2-02(R26) / P2-03(R27): Build unwrapped logical copy lines ONLY from the exact
+        // rows retained by projectTallGrid (cappedRows AND DEFAULT_MAX_SCROLLBACK_LINES + viewportRows)
+        // while preserving SGR 8 (`hidden`) concealment.
+        val shownRowsCount = persona.core.terminal.TerminalText.shownRows(cappedRows, cursor.row).coerceAtLeast(1)
+        val screenStart = (shownRowsCount - safeRows).coerceAtLeast(0)
+        val keptStart = (screenStart - SpatialTerminalFormatter.DEFAULT_MAX_SCROLLBACK_LINES).coerceAtLeast(0)
+        val cappedDrop = (wrapped.size - cappedRows.size).coerceAtLeast(0)
+        val droppedWrapped = cappedDrop + keptStart
+        val retainedEndWrapped = cappedDrop + shownRowsCount.coerceAtMost(cappedRows.size)
+        var cursorWrapped = 0
+        val logicalCopyLines = parsedRows.mapNotNull { row ->
+            val chunkStarts = ArrayList<Int>()
+            if (row.size <= safeCols) {
+                chunkStarts.add(0)
+            } else {
+                var off = 0
+                while (off < row.size) {
+                    chunkStarts.add(off)
+                    var end = (off + safeCols).coerceAtMost(row.size)
+                    if (end < row.size && end > off + 1 && row[end].width == 0) end -= 1
+                    off = end
+                }
+            }
+            val rowStart = cursorWrapped
+            val rowEnd = cursorWrapped + chunkStarts.size
+            cursorWrapped = rowEnd
+            if (rowEnd <= droppedWrapped || rowStart >= retainedEndWrapped) {
+                null
+            } else {
+                val firstChunk = (droppedWrapped - rowStart).coerceAtLeast(0)
+                val lastExclusiveChunk = (retainedEndWrapped - rowStart).coerceAtMost(chunkStarts.size)
+                val startCell = chunkStarts[firstChunk]
+                val endCell = if (lastExclusiveChunk < chunkStarts.size) chunkStarts[lastExclusiveChunk] else row.size
+                // P2-03(R28): Redact the FULL unwrapped logical row BEFORE slicing so discarding a URL prefix
+                // at the retention boundary never exposes its remaining query credential suffix.
+                val fullLogical = row
+                    .filter { it.width != 0 }
+                    .joinToString(separator = "") { cell -> if (cell.style.hidden) " " else cell.text }
+                    .trimEnd()
+                val redactedFull = persona.core.domain.ShareRedact.stripHubCredentialsInText(fullLogical)
+                if (firstChunk == 0 && lastExclusiveChunk == chunkStarts.size) {
+                    redactedFull
+                } else if (firstChunk > 0 && redactedFull != fullLogical) {
+                    null
+                } else {
+                    row.subList(startCell, endCell)
+                        .filter { it.width != 0 }
+                        .joinToString(separator = "") { cell -> if (cell.style.hidden) " " else cell.text }
+                        .trimEnd()
+                        .let { persona.core.domain.ShareRedact.stripHubCredentialsInText(it) }
+                }
+            }
+        }
+        return SpatialTerminalFormatter.projectTallGrid(
+            rows = cappedRows,
+            cursor = cursor,
+            viewportCols = safeCols,
+            viewportRows = safeRows,
+            isLive = false,
+            controlState = SpatialTerminalControlState.Active,
+        ).copy(copyLines = logicalCopyLines)
+    }
+
     private fun publishTerminalSnapshot(sessionKey: SessionKey, snapshot: TerminalSnapshot) {
+        val changed = lastPublishedSnapshotBySession[sessionKey] != snapshot
+        if (changed) {
+            lastPublishedSnapshotBySession[sessionKey] = snapshot
+        }
         state.update { current ->
             current.copy(terminalSnapshots = current.terminalSnapshots + (sessionKey to snapshot))
+        }
+        if (changed) {
+            onTerminalSnapshotPublished(sessionKey, snapshot)
         }
     }
 }

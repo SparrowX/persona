@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { recentConversations } from "./conversation-origins";
 import { chooseManager } from "./manager-choice";
-import { applyCompleteSessions, connect, getState, refreshAssistant, reset } from "./store";
-import type { Session } from "./types";
+import { applyCompleteSessions, connect, disconnect, getSession, getState, refreshAssistant, reset, upsertSession } from "./store";
+import { buildSessionTaskIndex, taskBadge } from "./tasks";
+import { t } from "../i18n";
+import type { BackgroundTask, Item, Session } from "./types";
 
 // #9049: on a socket in list mode the hub sends hints only, so the assistant's conversations (the Persona sidebar, All
 // chats) must follow the rows the list reads after a hint, or a conversation read mid-turn keeps spinning.
@@ -175,6 +177,118 @@ describe("the assistant's conversations follow the list (#9049)", () => {
     await settle();
     expect(getState().assistant).toBe(before);
     expect(assistantReads).toBe(0);
+  });
+});
+
+describe("background badges across session updates", () => {
+  const startedAt = "2026-11-16T05:01:00Z";
+  const updatedAt = "2026-11-16T05:02:00Z";
+  const running: BackgroundTask = { id: "bg1", kind: "shell", started_at: startedAt };
+  const stopped: BackgroundTask = { ...running, status: "killed", ended_at: updatedAt };
+  const items: Item[] = [
+    { id: "launch", seq: 1, ts: startedAt, role: "assistant", kind: "tool_use", tool_use_id: "background", tool_name: "Bash", tool_input: { command: "sleep 55", run_in_background: true } },
+    { id: "receipt", seq: 2, role: "user", kind: "tool_result", tool_use_id: "background", text: "Command running in background with ID: bg1." },
+    { id: "front", seq: 3, role: "assistant", kind: "tool_use", tool_use_id: "foreground", tool_name: "Bash", tool_input: { command: "sleep 35" } },
+  ];
+  const badge = (session: Session | undefined, transcript = items) => {
+    expect(session).toBeDefined();
+    const tasks = buildSessionTaskIndex(transcript, session!.machine_id, session!.session_id, session);
+    return taskBadge(tasks.notes.get("background") ?? []).text;
+  };
+  const badgeState = (state: "state_ended" | "state_stopped") =>
+    t("lib-tasks.badge_state", { state: t(`lib-tasks.${state}`) });
+  const leader = (extra: Partial<Session> = {}) => row("leader", { assistant: true, updated_at: updatedAt, ...extra });
+  const delta = (...rows: Session[]) => Socket.last.push({ type: "sessions_delta", machine_id: "hub", upsert: rows, remove: [] });
+
+  it("keeps the stopped badge after a trimmed delta and a reconnect snapshot", async () => {
+    await connectAndSettle(["sessions_delta"]);
+    Socket.last.push({ type: "session", session: leader({ background: [running] }) });
+    expect(badge(kept("leader"))).toBe(t("lib-tasks.badge_running"));
+    // Stop killed both commands. No terminal notice reached the transcript items.
+    Socket.last.push({ type: "session", session: leader({ background_ended: [stopped] }) });
+    expect(badge(kept("leader"))).toBe(badgeState("state_stopped"));
+    delta(leader({ title: "Delta title" }));
+    expect(kept("leader")?.title).toBe("Delta title");
+    expect(kept("leader")?.background).toBeUndefined();
+    expect(badge(kept("leader"))).toBe(badgeState("state_stopped"));
+
+    disconnect();
+    connect();
+    Socket.last.push({ type: "hello", features: ["sessions_delta"] });
+    Socket.last.push({ type: "sessions", machine_id: "hub", sessions: [leader({ title: "Reconnected title" })] });
+    expect(kept("leader")?.title).toBe("Reconnected title");
+    expect(badge(kept("leader"))).toBe(badgeState("state_stopped"));
+  });
+
+  it("keeps an aged-out task ended through deltas and accepts a later specific outcome", async () => {
+    await connectAndSettle(["sessions_delta"]);
+    const later = Array.from({ length: 8 }, (_, i) => ({ id: `later-${i}`, kind: "shell", status: "completed" }));
+    applyCompleteSessions([leader({ background_ended: later })]);
+    expect(badge(kept("leader"))).toBe(badgeState("state_ended"));
+    delta(leader({ last_text: "Conversation changed" }));
+    expect(badge(kept("leader"))).toBe(badgeState("state_ended"));
+
+    applyCompleteSessions([leader({ background_ended: [stopped] })]);
+    expect(badge(kept("leader"))).toBe(badgeState("state_stopped"));
+    applyCompleteSessions([leader({ background_ended: later })]);
+    expect(badge(kept("leader"))).toBe(badgeState("state_stopped"));
+  });
+
+  it("keeps a running task running and scopes a stopped task to its machine and session", async () => {
+    await connectAndSettle(["sessions_delta"]);
+    applyCompleteSessions([
+      leader({ background_ended: [stopped] }),
+      row("other", { updated_at: updatedAt, background: [running] }),
+      leader({ machine_id: "other-computer", background: [running] }),
+    ]);
+    expect(badge(kept("leader"))).toBe(badgeState("state_stopped"));
+    delta(row("other", { updated_at: updatedAt, background: [running] }));
+    expect(badge(kept("other"))).toBe(t("lib-tasks.badge_running"));
+    expect(badge(getSession("other-computer", "leader"))).toBe(t("lib-tasks.badge_running"));
+    expect(badge(kept("leader"))).toBe(badgeState("state_stopped"));
+  });
+
+  it("keeps a confirmed end across a summary overlay and never settles from the overlay alone", async () => {
+    await connectAndSettle();
+    applyCompleteSessions([leader(), row("main", { assistant: true, background: [running], updated_at: updatedAt })]);
+    expect(badge(kept("leader"))).toBe(badgeState("state_ended"));
+    expect(badge(kept("main"))).toBe(t("lib-tasks.badge_running"));
+    changed = [
+      leader({ title: "Summary title", waiting: false, background_tasks_count: 0 }),
+      row("main", { assistant: true, waiting: false, background_tasks_count: 0, updated_at: updatedAt }),
+    ];
+    Socket.last.push({ type: "sessions_list", revision: "r2" });
+    await settle();
+    expect(kept("leader")?.title).toBe("Summary title");
+    expect(kept("main")?.background).toBeUndefined();
+    expect(badge(kept("main"))).toBe(t("lib-tasks.badge_running"));
+    expect(badge(kept("leader"))).toBe(badgeState("state_ended"));
+    expect(badge(conversation("leader"))).toBe(badgeState("state_ended"));
+  });
+
+  it("retains a stopped receipt for an earlier window and clears it when the store resets", async () => {
+    await connectAndSettle(["sessions_delta"]);
+    applyCompleteSessions([leader({ background_ended: [stopped] })]);
+    badge(kept("leader"), []);
+    delta(leader());
+    expect(badge(kept("leader"))).toBe(badgeState("state_stopped"));
+
+    reset();
+    await connectAndSettle(["sessions_delta"]);
+    delta(leader());
+    expect(badge(kept("leader"))).toBe(t("lib-tasks.badge_running"));
+  });
+
+  it("only uses fresh complete rows as evidence when rows have the same values", async () => {
+    await connectAndSettle(["sessions_delta"]);
+    applyCompleteSessions([leader({ updated_at: "2026-11-16T05:00:30Z" })]);
+    expect(badge(kept("leader"))).toBe(t("lib-tasks.badge_running"));
+    upsertSession(leader());
+    expect(badge(kept("leader"))).toBe(t("lib-tasks.badge_running"));
+    delta(leader());
+    expect(badge(kept("leader"))).toBe(t("lib-tasks.badge_running"));
+    applyCompleteSessions([leader()]);
+    expect(badge(kept("leader"))).toBe(badgeState("state_ended"));
   });
 });
 
@@ -490,5 +604,37 @@ describe("a total above the chats the page holds reads them again (#31841)", () 
     await settle();
     await settle();
     expect(assistantReads).toBe(1);
+  });
+});
+
+describe("updates paused after a refusal", () => {
+  // The hub leaves both fields out of a row once nothing is paused, so a row without them takes the pause away.
+  const paused = () => row("leader", { assistant: true, status: "done", updates_paused: true, updates_paused_count: 3 });
+  const held = () => [kept("leader"), conversation("leader")].map((c) => [c?.updates_paused, c?.updates_paused_count]);
+
+  it("end with the next row of the conversation, in the open chat and in the conversation list", async () => {
+    conversations = [working("main"), paused()];
+    connect();
+    await settle();
+    upsertSession(paused());
+    expect(held()).toEqual([[true, 3], [true, 3]]);
+
+    upsertSession(row("leader", { assistant: true, status: "done" }));
+    expect(held()).toEqual([[undefined, undefined], [undefined, undefined]]);
+  });
+
+  it("stay through a local change and a summary of the row, and lose only a count that is gone", async () => {
+    conversations = [working("main"), paused()];
+    connect();
+    await settle();
+    upsertSession(paused());
+    upsertSession({ ...getSession("hub", "leader")!, title: "Renamed" });
+    expect(held()).toEqual([[true, 3], [true, 3]]);
+
+    upsertSession(row("leader", { assistant: true, status: "done", waiting: false }));
+    expect(held()).toEqual([[true, 3], [true, 3]]);
+
+    upsertSession({ ...paused(), updates_paused_count: undefined });
+    expect(held()).toEqual([[true, undefined], [true, undefined]]);
   });
 });

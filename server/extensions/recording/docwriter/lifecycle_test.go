@@ -39,6 +39,9 @@ func TestRenameEquivalence(t *testing.T) {
 		t.Fatalf("rename out = %+v, want changed rev2", out)
 	}
 	m := metaOf(t, st, testDomain)
+	if m.Revision == 0 || out.MetaRevision != m.Revision {
+		t.Errorf("content revision %d, the record says %d", out.MetaRevision, m.Revision)
+	}
 	if m.Renamed != "重命名后的会议" {
 		t.Errorf("renamed = %q (title should be trimmed)", m.Renamed)
 	}

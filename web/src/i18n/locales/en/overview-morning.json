@@ -66,6 +66,7 @@
   "hub_update": "Persona server update available",
   "by_computer": "By computer",
   "by_model": "By model",
+  "kb_counting": "Counting entries…",
   "kb_total_one": "{count} entry",
   "kb_total_other": "{count} entries",
   "kb_indexed": "indexed {time}",

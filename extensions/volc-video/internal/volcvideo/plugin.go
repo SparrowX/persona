@@ -131,7 +131,7 @@ func New(logger *log.Logger) *Plugin {
 	if logger == nil {
 		logger = log.New(os.Stderr, "", 0)
 	}
-	return &Plugin{logger: logger, lang: i18n.Default, http: &http.Client{Timeout: 20 * time.Second}}
+	return &Plugin{logger: logger, lang: i18n.Default, http: ext.NewSafeHTTPClient(20 * time.Second)}
 }
 
 func (p *Plugin) logf(format string, args ...any) { p.logger.Printf(format, args...) }

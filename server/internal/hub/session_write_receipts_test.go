@@ -50,7 +50,7 @@ var sessionWriteRoute = regexp.MustCompile(`api\.HandleFunc\("((?:POST|PUT|PATCH
 // when its handler is wrapped in something the mux does not show.
 func sessionWriteRoutes(t *testing.T) []string {
 	t.Helper()
-	src, err := os.ReadFile("session_routes.go")
+	src, err := os.ReadFile("httpauth/session_routes.go")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -40,15 +40,16 @@ func (n *Node) codexRewindRow(id string, s *proto.Session) {
 }
 
 type codexRewindTurn struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
-	Items  []struct {
-		Type    string `json:"type"`
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-	} `json:"items"`
+	ID     string            `json:"id"`
+	Status string            `json:"status"`
+	Items  codexresume.Items `json:"items"`
+}
+
+func codexTurns(rows []codexRewindTurn) (turns []codexresume.Turn) {
+	for _, r := range rows {
+		turns = append(turns, codexresume.NewTurn(r.ID, r.Status, r.Items.UserTexts()))
+	}
+	return turns
 }
 
 func codexMethodMissing(err error) bool {
@@ -117,13 +118,13 @@ func (n *Node) rewindCodex(ctx context.Context, id string, o rewindOpts) (map[st
 	}
 	resolved := o
 	if targetID := strings.TrimSpace(o.TargetItemID); targetID != "" && (strings.TrimSpace(o.Prompt) == "" || o.Occurrence < 1) {
-		pText, occ, after, _, rerr := resolveCodexTargetItem(f, targetID)
+		pText, occ, after, _, rerr := codexresume.ResolveItem(f, targetID)
 		if rerr != nil {
 			return nil, rerr
 		}
 		resolved.Prompt, resolved.Occurrence, resolved.PromptsAfter = pText, occ, &after
 	}
-	target, prompt, err := codexRewindTarget(turns, resolved)
+	target, prompt, err := codexresume.PlanTarget(codexTurns(turns), codexresume.NewOptions(resolved.Prompt, resolved.Occurrence, resolved.PromptsAfter))
 	if err != nil {
 		return nil, err
 	}
@@ -204,27 +205,4 @@ func (n *Node) rewindCodex(ctx context.Context, id string, o rewindOpts) (map[st
 	n.emitDelta(id, "")
 	n.notifyCodex()
 	return map[string]any{"prompt": prompt, "restore": RestoreConversation, "code_restored": false, "input_cleared": true}, nil
-}
-
-// codexRewindTarget keeps the node row type and rewindOpts signature for the
-// white-box tests and callers; the planning itself is codexresume.PlanTarget.
-func codexRewindTarget(turns []codexRewindTurn, o rewindOpts) (int, string, error) {
-	core := make([]codexresume.Turn, 0, len(turns))
-	for _, turn := range turns {
-		var texts []string
-		for _, item := range turn.Items {
-			if item.Type != "userMessage" {
-				continue
-			}
-			var parts []string
-			for _, part := range item.Content {
-				if part.Type == "text" {
-					parts = append(parts, part.Text)
-				}
-			}
-			texts = append(texts, strings.Join(parts, "\n"))
-		}
-		core = append(core, codexresume.NewTurn(turn.ID, turn.Status, texts))
-	}
-	return codexresume.PlanTarget(core, codexresume.NewOptions(o.Prompt, o.Occurrence, o.PromptsAfter))
 }

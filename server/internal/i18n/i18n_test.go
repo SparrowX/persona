@@ -49,6 +49,26 @@ func TestDirectionLimitMessages(t *testing.T) {
 	}
 }
 
+// The sentences a refused send shows, by the reason the terminal gave (hub/clientop/clientoptest checks which is used).
+func TestNotDeliveredMessages(t *testing.T) {
+	for _, tc := range []struct {
+		key  string
+		lang Lang
+		want string
+	}{
+		{"rpc-errors.not_delivered", En, "The terminal on the computer didn’t accept this message, and nothing was typed. Try again shortly."},
+		{"rpc-errors.not_delivered", ZhHans, "电脑上的终端这次没有收下这条消息，什么都没输入：稍后再发。"},
+		{"rpc-errors.not_delivered", Ja, "コンピューターのターミナルがこのメッセージを受け取れず、何も入力されませんでした。少し待ってからもう一度お試しください。"},
+		{"rpc-errors.not_delivered_finished", En, "This agent’s terminal has already ended, so nothing was typed. Reopen or resume it on the computer before sending again."},
+		{"rpc-errors.not_delivered_finished", ZhHans, "电脑上这个 Agent 的终端已经结束，这次什么都没输入：请在电脑上重新打开或恢复后再发。"},
+		{"rpc-errors.not_delivered_finished", Ja, "コンピューターのこのエージェントのターミナルはすでに終了しているため、何も入力されませんでした。コンピューターで開き直すか再開してから送信してください。"},
+	} {
+		if got := T(tc.lang, tc.key); got != tc.want {
+			t.Errorf("%s %s = %q, want %q", tc.lang, tc.key, got, tc.want)
+		}
+	}
+}
+
 func TestResolve(t *testing.T) {
 	for tag, want := range map[string]Lang{
 		"zh": ZhHans, "zh-CN": ZhHans, "zh-Hans": ZhHans, "zh-Hant": ZhHans, "zh_TW": ZhHans, "ZH-hk": ZhHans,

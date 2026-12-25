@@ -36,6 +36,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orcahost/orcaisotest"
 	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -278,21 +280,21 @@ func TestOrcaIsolatedFitAndGiveBack(t *testing.T) {
 	n := &Node{home: o.Home, dir: filepath.Join(o.Root, "node"), agents: map[string]host.Agent{}, state: newState()}
 	n.hosts = host.NewRegistry(o.h)
 	id := "pane:" + shell.Pane.String()
-	res, err := n.terminalFit(ctx, id, o.h, shell.Pane, termControl{Cols: 60, Rows: 20, Fit: true})
+	out, err := n.termManager().Fit(ctx, id, o.h, shell.Pane, termhost.NewControlRequest(60, 20, false, true))
 	if err != nil {
 		t.Fatalf("fit: %v", err)
 	}
-	if res["fitted"] != true || res["cols"] != 60 || res["rows"] != 20 {
-		t.Fatalf("fit = %v", res)
+	if !out.Fitted() || out.Cols() != 60 || out.Rows() != 20 {
+		t.Fatalf("fit = %+v", out)
 	}
 	waitWithin(t, 10*time.Second, "the terminal at 60x20", func() bool { return size() == "60x20" })
-	if _, err := os.Stat(filepath.Join(n.dir, fitsFile)); err != nil {
+	if _, err := os.Stat(filepath.Join(n.dir, termhost.FitsFile)); err != nil {
 		t.Fatalf("no record of the fit: %v", err)
 	}
 	n.terminalUnwatch(id)
 	waitWithin(t, 10*time.Second, "the computer's size back ("+home+")", func() bool { return size() == home })
 	waitWithin(t, 10*time.Second, "the record dropped", func() bool {
-		_, err := os.Stat(filepath.Join(n.dir, fitsFile))
+		_, err := os.Stat(filepath.Join(n.dir, termhost.FitsFile))
 		return errors.Is(err, os.ErrNotExist)
 	})
 
@@ -548,7 +550,7 @@ func TestOrcaIsolatedAgy(t *testing.T) {
 			t.Fatalf("pid %d's open presence lock reads %q, want %s", pid, got, conv)
 		}
 	}
-	if st := agyPresenceLockState(lock); st != agyLockHeld {
+	if st := panebind.PresenceLockState(lock); st != agyLockHeld {
 		t.Fatalf("the lock's state %v, want held (/proc/locks)", st)
 	}
 	paneRow := otherSession(host.Agent{Agent: agyAgent, PaneID: paneID})
@@ -582,7 +584,7 @@ func TestOrcaIsolatedAgy(t *testing.T) {
 		t.Fatalf("close agy's terminal: %v", err)
 	}
 	o.terminalGone(t, "agy's terminal closed", func(term orcart.Terminal) bool { return term.PaneKey() == pane.ID })
-	waitWithin(t, 20*time.Second, "the presence lock free", func() bool { return agyPresenceLockState(lock) == agyLockFree })
+	waitWithin(t, 20*time.Second, "the presence lock free", func() bool { return panebind.PresenceLockState(lock) == agyLockFree })
 	staleScan(o.h)
 	if err := n.refreshHosts(ctx); err != nil {
 		t.Fatal(err)

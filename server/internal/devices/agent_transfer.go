@@ -47,10 +47,12 @@ type AgentTransfer struct {
 	Dest      string
 	Overwrite bool
 
-	CallerMachine string
-	CallerSession string
-	Assistant     bool
-	Direction     string // send or fetch, as the tool was called
+	CallerMachine       string
+	CallerSession       string
+	Assistant           bool
+	Direction           string // send or fetch, as the tool was called
+	BoundaryConstraints *proto.BoundaryConstraints
+	SessionCwd          string
 }
 
 // AgentTransferResult is what a done transfer moved: a file or a folder (Kind), its name and path on the source, where
@@ -153,6 +155,21 @@ func (d *Devices) AgentTransfer(ctx context.Context, t AgentTransfer) (res Agent
 		return res, transferRefused(proto.CodeTooLarge, "%s is %d MB, over the %d MB a transfer takes", pack.Source, pack.Size>>20, proto.MaxAgentTransferBytes>>20)
 	}
 
+	bcActive := t.BoundaryConstraints.Active()
+	if bcActive {
+		normBC, err := t.BoundaryConstraints.Normalize()
+		if err != nil {
+			return res, transferRefused(proto.CodeReadOnly, "Blocked by task boundary_constraints (invalid_boundary): %v", err)
+		}
+		if normBC.NoFileWrites {
+			return res, transferRefused(proto.CodeReadOnly, "Blocked by task boundary_constraints (no_file_writes): file_transfer write is forbidden")
+		}
+		if len(normBC.WritableRoots) > 0 && strings.TrimSpace(t.Dest) == "" {
+			return res, transferRefused(proto.CodeReadOnly, "Blocked by task boundary_constraints (writable_roots): file_transfer requires an explicit dest inside writable_roots")
+		}
+		t.BoundaryConstraints = normBC
+	}
+
 	params := map[string]any{"name": pack.Name, "size": pack.Size, "sha256": pack.SHA256}
 	if strings.TrimSpace(t.Dest) == "" {
 		params["dest"], params["dir"] = proto.UploadDestInbox, to.cfg.InboxDir // numbered when taken, never replaced
@@ -162,15 +179,25 @@ func (d *Devices) AgentTransfer(ctx context.Context, t AgentTransfer) (res Agent
 			params["conflict"] = proto.UploadConflictReplace
 		}
 	}
+	if bcActive {
+		params[proto.ParamBoundaryConstraints] = t.BoundaryConstraints
+		if sid := strings.TrimSpace(t.CallerSession); sid != "" {
+			params["session_id"] = sid
+		}
+		if cwd := strings.TrimSpace(t.SessionCwd); cwd != "" {
+			params["cwd"] = cwd
+		}
+	}
 	dir := pack.Kind == proto.FilePackDir
 	if dir {
 		params["unpack"] = true
 	}
 	var begin struct {
-		UploadID string `json:"upload_id"`
-		Dest     string `json:"dest"`
-		SHA256   bool   `json:"sha256"`
-		Unpack   bool   `json:"unpack"`
+		UploadID            string `json:"upload_id"`
+		Dest                string `json:"dest"`
+		SHA256              bool   `json:"sha256"`
+		Unpack              bool   `json:"unpack"`
+		BoundaryConstraints bool   `json:"boundary_constraints"`
 	}
 	if err := callStep(ctx, to, "file.upload.begin", params, &begin); err != nil {
 		var re *rpc.Error
@@ -179,8 +206,9 @@ func (d *Devices) AgentTransfer(ctx context.Context, t AgentTransfer) (res Agent
 		}
 		return res, sideRefusal(to, err)
 	}
-	// A node from before these would put the bytes elsewhere, keep ones that do not match, or keep a folder's zip.
-	if begin.Dest != params["dest"] || !begin.SHA256 || dir && !begin.Unpack {
+	// A node from before these would put the bytes elsewhere, keep ones that do not match, keep a folder's zip,
+	// or skip receiving-side symlink boundary checks.
+	if begin.Dest != params["dest"] || !begin.SHA256 || dir && !begin.Unpack || bcActive && !begin.BoundaryConstraints {
 		abortUpload(to, begin.UploadID)
 		return res, nodeOutdated(to)
 	}

@@ -165,3 +165,38 @@ func TestRemoveStaleTempDirsOnlyRemovesOldMatchingDirectories(t *testing.T) {
 		t.Fatalf("invalid prefix removed %d directories", removed)
 	}
 }
+
+func TestSQLiteSidecarsCountOnlyWhenWritten(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-30 * 24 * time.Hour)
+	for name, tc := range map[string]struct {
+		file, content string
+		stale         bool
+	}{
+		"shared memory index":   {"state_1.sqlite-shm", "index", true},
+		"empty write-ahead log": {"state_1.sqlite-wal", "", true},
+		"uncheckpointed commit": {"state_1.sqlite-wal", "frames", false},
+		"rollback journal":      {"state_1.sqlite-journal", "pages", false},
+		"database":              {"state_1.sqlite", "pages", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			for file, at := range map[string]time.Time{"state_1.sqlite": old, tc.file: now} {
+				path := filepath.Join(home, file)
+				if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chtimes(home, old, old); err != nil {
+				t.Fatal(err)
+			}
+			got := StaleDiscoveredHomes([]string{home}, nil, map[string]bool{}, "", "", now)
+			if (len(got) == 1) != tc.stale {
+				t.Fatalf("stale = %v, want %t", got, tc.stale)
+			}
+		})
+	}
+}

@@ -166,17 +166,19 @@ func TestCDChainStartCwdSymlinkDotDot(t *testing.T) {
 	}
 }
 
-// TestCDChainInaccessibleSemicolon covers the deterministic ';' cd-failure
-// counterexample: a non-searchable target must be rejected at the cd segment so
-// the following segment is not checked against a cwd the shell would not use.
+// TestCDChainInaccessibleSemicolon covers the deterministic inaccessible-target
+// counterexample for both ';' and '&&': a non-searchable target must be
+// rejected at the cd segment.
 func TestCDChainInaccessibleSemicolon(t *testing.T) {
 	f := setupDotDotFixture(t)
-	v := evalDotDot(t, f, f.root, "cd ./noperm; cat deep.txt")
-	if v.Allowed {
-		t.Fatalf("inaccessible cd with ';' = ALLOW, want deny")
-	}
-	if runtime.GOOS == "linux" && v.Code != "deny_cd_chain" {
-		t.Fatalf("linux X_OK guard code=%s, want deny_cd_chain", v.Code)
+	for _, cmd := range []string{"cd ./noperm; cat deep.txt", "cd ./noperm && cat deep.txt"} {
+		v := evalDotDot(t, f, f.root, cmd)
+		if v.Allowed {
+			t.Fatalf("inaccessible cd %q = ALLOW, want deny", cmd)
+		}
+		if runtime.GOOS == "linux" && v.Code != "deny_cd_chain" {
+			t.Fatalf("linux X_OK guard %q code=%s, want deny_cd_chain", cmd, v.Code)
+		}
 	}
 }
 

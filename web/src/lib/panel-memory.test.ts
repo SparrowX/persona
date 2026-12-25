@@ -494,6 +494,109 @@ describe("moving between Persona chats", () => {
     expect(getPanelHistory()).toEqual([]);
   });
 
+  it("brings a file panel back at the file picked in its tree since (#41275)", () => {
+    const map: Panel = { kind: "file", mid: "m1", sid: "A", path: "/work/map.md", cwd: "/work", line: 3 };
+    show("A");
+    act(() => openPanel(map));
+    notePlace({ mid: "m1", sid: "A", cwd: "/work" }, { file: "/work/page.html" }, "/work/map.md");
+    show("B");
+    act(() => openPanel(task));
+    show("A");
+    // the picked file, without the line asked for in the first one
+    expect(getPanel()).toEqual({ kind: "file", mid: "m1", sid: "A", path: "/work/page.html", cwd: "/work" });
+    // another file opened since is not taken for the one picked before
+    act(() => openPanel({ ...map, path: "/work/other.md" }));
+    show("B");
+    show("A");
+    expect(getPanel()).toEqual({ ...map, path: "/work/other.md" });
+  });
+
+  it("keeps a file picked in one chat out of another that opened the same file (#41361)", () => {
+    // with and without a session of its own: not every place that opens a file names one
+    for (const own of [(sid: string) => ({ sid }), () => ({})]) {
+      localStorage.clear();
+      const map = (sid: string): Panel => ({ kind: "file", mid: "m1", path: "/work/map.md", cwd: "/work", line: 3, ...own(sid) });
+      show("A");
+      act(() => openPanel(map("A")));
+      notePlace({ mid: "m1", sid: "", cwd: "/work" }, { file: "/work/page.html" }, "/work/map.md");
+      show("B");
+      act(() => openPanel(map("B")));
+      show("A"); // B is left before its panel said where it is
+      expect(getPanel()).toMatchObject({ path: "/work/page.html" });
+      show("B");
+      expect(getPanel()).toEqual(map("B"));
+      act(() => closePanel());
+    }
+  });
+
+  describe("a link (#41275)", () => {
+    const link: Panel = { kind: "link", url: "https://example.com/a" };
+    const other: Panel = { kind: "link", url: "https://example.com/b" };
+
+    it("comes back with its chat after the next chat opened a panel of its own", () => {
+      show("A");
+      act(() => openPanel(task));
+      act(() => openPanel(link));
+      show("B");
+      expect(getPanel()).toEqual(link);
+      act(() => openPanel(agent));
+      show("A");
+      expect(getPanel()).toEqual(link);
+      show("B");
+      expect(getPanel()).toEqual(agent);
+      show("A");
+      expect(getPanel()).toEqual(link);
+    });
+
+    it("comes back with its own chat when each chat has one", () => {
+      show("A");
+      act(() => openPanel(link));
+      show("B");
+      act(() => openPanel(other));
+      show("A");
+      expect(getPanel()).toEqual(link);
+      show("B");
+      expect(getPanel()).toEqual(other);
+    });
+
+    it("stays open through pages and chats with no panel, and is not kept as theirs", () => {
+      show("A");
+      act(() => openPanel(link));
+      const opened = getPanel();
+      show("B");
+      show();
+      show("C");
+      show("A");
+      expect(getPanel()).toBe(opened);
+      const kept = JSON.parse(localStorage.getItem(STORE)!).s as Record<string, unknown>;
+      expect(Object.keys(kept)).toEqual([chatKey("A")]);
+    });
+
+    it("is forgotten once closed, in its chat or anywhere it stayed open", () => {
+      for (const at of ["A", "B", undefined]) {
+        show("A");
+        act(() => openPanel(link));
+        show(at);
+        act(() => closePanel());
+        show("C");
+        show("A");
+        expect(getPanel()).toBeNull();
+      }
+    });
+
+    it("opened on a page that is no chat stays open, and leaves what a chat kept alone", () => {
+      seed({ [chatKey("A")]: task });
+      show();
+      act(() => openPanel(link));
+      show("A");
+      expect(getPanel()).toEqual(link);
+      show("B");
+      act(() => closePanel());
+      show("A");
+      expect(getPanel()).toEqual(task);
+    });
+  });
+
   it("clears the back stack on same-key route changes and between non-session routes", () => {
     const link: Panel = { kind: "link", url: "https://example.com" };
     const RoutePage = ({ at, pane }: { at: string; pane: { mid: string; sid: string } | null }) => {

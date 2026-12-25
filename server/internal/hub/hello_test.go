@@ -25,9 +25,7 @@ func TestHealthSourceDisclosure(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/v1/health", nil)
 		h.healthWithSource(rec, req, func(*http.Request) source { return from })
 		var body map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 		if rec.Code != http.StatusOK || body["ok"] != true || body["hub_id"] != h.hubID() || body["hub_name"] != h.hubName() ||
 			body["tls_port"] != float64(19443) || body["fp"] != "test-pin" {
 			t.Fatalf("health identity fields: %v", body)
@@ -83,9 +81,7 @@ func TestHealthReportsCenterOnlyForMeshMember(t *testing.T) {
 					t.Fatalf("status = %d, want 200", rec.Code)
 				}
 				var body map[string]any
-				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 				rawCenter, hasCenter := body["center"]
 				if tc.wantCenter == "" {
 					if hasCenter {
@@ -168,9 +164,7 @@ func TestHelloCompatibility(t *testing.T) {
 		}
 	}
 	b, err := json.Marshal(hello)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	var legacy struct {
 		Type          string   `json:"type"`
 		ServerVersion string   `json:"server_version"`
@@ -188,9 +182,7 @@ func TestPublicDisabledKeepsPlaintextAndLegacyWebSocket(t *testing.T) {
 	h.public.addresses = func() ([]localAddress, error) { return nil, nil }
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := h.startPublic(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, h.startPublic(ctx))
 	if port, fp := h.tlsPin(); port != 0 || fp != "" || h.public.server != nil || h.public.listener != nil {
 		t.Fatal("TLS was enabled without configuration")
 	}
@@ -200,9 +192,7 @@ func TestPublicDisabledKeepsPlaintextAndLegacyWebSocket(t *testing.T) {
 	server := httptest.NewServer(h.routes())
 	defer server.Close()
 	resp, err := server.Client().Get(server.URL + "/api/v1/health")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	var health map[string]any
 	err = json.NewDecoder(resp.Body).Decode(&health)
 	resp.Body.Close()
@@ -212,14 +202,10 @@ func TestPublicDisabledKeepsPlaintextAndLegacyWebSocket(t *testing.T) {
 	wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
 	defer wcancel()
 	conn, _, err := websocket.Dial(wctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/api/v1/ws?token=test-token", &websocket.DialOptions{HTTPHeader: http.Header{"X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	defer conn.CloseNow()
 	_, data, err := conn.Read(wctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	var hello struct {
 		Type             string     `json:"type"`
 		Features         []string   `json:"features"`

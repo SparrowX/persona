@@ -30,12 +30,12 @@ func TestDesktopDataDirs(t *testing.T) {
 
 func TestClaudeDesktopDataDirectories(t *testing.T) {
 	home := t.TempDir()
-	mac := ClaudeDataDirs(home, "darwin", "", "")
+	mac := claudeDesktopDataDirs(home, "darwin", "", "")
 	if len(mac) != 2 || mac[0] != filepath.Join(home, "Library", "Application Support", "Claude") ||
 		mac[1] != filepath.Join(home, "Library", "Application Support", "Claude-3p") {
 		t.Fatalf("macOS directories = %v", mac)
 	}
-	if got := ClaudeDataDirs(home, "linux", "", ""); len(got) != 0 {
+	if got := claudeDesktopDataDirs(home, "linux", "", ""); len(got) != 0 {
 		t.Fatalf("unknown desktop layout = %v", got)
 	}
 	local, roaming := filepath.Join(t.TempDir(), "Local Data"), filepath.Join(t.TempDir(), "Roaming Data")
@@ -43,7 +43,7 @@ func TestClaudeDesktopDataDirectories(t *testing.T) {
 	if err := os.MkdirAll(store, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dirs := ClaudeDataDirs(home, "windows", local, roaming)
+	dirs := claudeDesktopDataDirs(home, "windows", local, roaming)
 	for _, base := range []string{filepath.Join(home, "AppData", "Local"), filepath.Join(home, "AppData", "Roaming"),
 		local, roaming, filepath.Join(store, "Local"), filepath.Join(store, "Roaming")} {
 		for _, name := range []string{"Claude", "Claude-3p", "Claude-Data"} {
@@ -53,7 +53,7 @@ func TestClaudeDesktopDataDirectories(t *testing.T) {
 		}
 	}
 	seen := map[string]bool{}
-	for _, p := range ClaudeDataDirs(home, "windows", filepath.Join(home, "AppData", "Local"), "relative") {
+	for _, p := range claudeDesktopDataDirs(home, "windows", filepath.Join(home, "AppData", "Local"), "relative") {
 		key := strings.ToLower(p)
 		if seen[key] || !filepath.IsAbs(p) {
 			t.Fatalf("duplicate or relative directory %q", p)

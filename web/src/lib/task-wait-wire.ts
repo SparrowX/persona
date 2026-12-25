@@ -46,6 +46,8 @@ export interface CoreTaskWait {
   wake_at?: string;
   /** Absolute deadline or fallback check-in, when known. */
   until?: string;
+  /** Absolute RFC 3339 UTC time when the current wait began. Omitted when unknown or from older managers. */
+  since?: string;
   /**
    * For a dependency wait, the tasks it waits for, oldest link first (#26743). Omitted when the wait is on something
    * else, such as a pull request or a manual check.

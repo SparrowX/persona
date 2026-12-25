@@ -67,8 +67,11 @@ care; the panel and modules do not.
   `android/feature/*`, `apple/Persona`). Rule: no module references. No label, no generated owner.
 - **Modules** (their own directories): free.
 
-A change that touches only tests inside a core path (`*_test.go`, `*.test.ts(x)`, test source sets, `testdata`) is not a core
-change: add tests freely. `python3 scripts/test/core_paths.py --tiers` counts the files.
+A change that touches only tests inside a core path (`*_test.go`, `*.test.ts(x)`, test source sets, `testdata`, and under
+`native/app-core` only: Cargo integration-test directories `tests/**/*.rs` and `crates/<crate>/tests/**/*.rs`, or
+`src/**/tests.rs` declared `#[cfg(test)] mod tests;`) is not a core change: add tests freely. `Cargo.toml`, `Cargo.lock`,
+`build.rs`, production `.rs` files, `tests/` directories under `src/`, `scripts/`, `examples/` or `benches/`, the C ABI
+smoke test and the packaging test scripts stay core. `python3 scripts/test/core_paths.py --tiers` counts the files.
 
 **What to do when your PR touches it:**
 

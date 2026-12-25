@@ -45,12 +45,12 @@ const spawnArgs = `{"title":"Check the regression","prompt":"Inspect the tests a
 
 func TestTaskSpawnStaysOnCallersSupervisedTodo(t *testing.T) {
 	s, f, before := spawnFixture(t, "codex", "plan")
-	ctx := context.Background()
-	tools := s.sessionMCPTools(ctx, "box", "s1", false, false)
+	s.tbriefs.briefs[s.tbriefs.links[before.ID].Brief].rec.OutOfBounds = []string{"Do not change the wire schema."}
+	tools := s.sessionMCPTools(t.Context(), "box", "s1", false, false)
 	if !toolListed(tools, "task_spawn") || toolListed(tools, "task_plan") {
 		t.Fatalf("ordinary task Agent's tools: %+v", tools)
 	}
-	res := s.mcpCall(ctx, "box", "s1", "task_spawn", json.RawMessage(spawnArgs), false)
+	res := s.mcpCall(t.Context(), "box", "s1", "task_spawn", json.RawMessage(spawnArgs), false)
 	if res.IsError {
 		t.Fatal(res.Content)
 	}
@@ -72,7 +72,7 @@ func TestTaskSpawnStaysOnCallersSupervisedTodo(t *testing.T) {
 		t.Fatalf("child escaped the parent's machine/directory/permission: %+v", start)
 	}
 	prompt, _ := start["prompt"].(string)
-	for _, guard := range []string{"task_spawn", "create_thread", "~/.persona/hub.json", "/api/v1", "never read"} {
+	for _, guard := range []string{"task_spawn", "create_thread", "~/.persona/hub.json", "/api/v1", "never read", "- Do not change the wire schema.\n"} {
 		if !strings.Contains(prompt, guard) {
 			t.Errorf("assignment lacks %q: %s", guard, prompt)
 		}

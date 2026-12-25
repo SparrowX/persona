@@ -88,7 +88,7 @@ func TestTaskRelayRetriesOtherMachineAfterFiltering(t *testing.T) {
 			}
 			failures := 1
 			if !tc.recovers && !tc.successor {
-				failures += agentReachAttempts
+				failures += s.tasks.reachAttempts
 			}
 			f.mu.Lock()
 			f.sessionsFail[worker.MachineID] = failures

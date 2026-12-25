@@ -44,7 +44,7 @@ RESERVED_FEATURE, RESERVED_FEATURE_PREFIX = "modules", "module."
 # Anything merged to main is signed with the official key, so code owners review them: CODEOWNERS must own each one's
 # extensions/<id>/, and scripts/ and .github/ that hold this list and that file. No extension may take one over
 # through "replaces". Adding an id here is a change to scripts/, which its code owners review.
-RESERVED_IDS = ("imessage", "office", "voice", "volc", "github", "mail")
+RESERVED_IDS = ("imessage", "office", "voice", "volc", "github", "mail", "recording")
 CODEOWNED = (".github/", "scripts/extensions/") + tuple("extensions/%s/" % i for i in RESERVED_IDS)
 CODEOWNERS = os.path.join(ROOT, ".github", "CODEOWNERS")
 CODEOWNERS_NAME = ".github/CODEOWNERS"
@@ -96,9 +96,18 @@ def icon(id):
     return load(id).get("icon", "")
 
 
-def packaged(id):
-    """The runtime manifest: source-only tags/replaces/icon belong in the signed entry instead."""
-    return catalog.source_entry(load(id))["manifest"]
+def packaged(id, version_override=None):
+    """The runtime manifest: source-only tags/replaces/icon belong in the signed entry instead.
+
+    version_override is the deterministic publication version (automatic patch); it changes only the
+    in-memory manifest handed to package.sh, never the tracked source file.
+    """
+    manifest = catalog.source_entry(load(id))["manifest"]
+    if version_override is not None:
+        if not catalog.valid_version(version_override):
+            raise ValueError("invalid package version override: %r" % version_override)
+        manifest = dict(manifest, version=version_override)
+    return manifest
 
 
 def dumps(m):
@@ -195,6 +204,45 @@ def selected(args):
         else:
             sys.exit("%r is not an extension in extensions/ nor a git commit" % a)
     return out
+
+
+def check_version_bumps(base_ref):
+    """Reject extension manifest versions lower than the PR base (issue #41041 downgrade guard).
+
+    Only manifests changed between base_ref and HEAD are considered; a new extension may start at any
+    valid version and a deleted extension is left to the publication removal inventory.
+    """
+    if not is_commit(base_ref):
+        sys.exit("%r is not a git commit here" % base_ref)
+    result = git("diff", "--name-only", "--diff-filter=ACMR", base_ref, "HEAD",
+                 "--", "extensions/*/%s" % NEW, "extensions/*/%s" % OLD)
+    if result.returncode != 0:
+        sys.exit("git could not diff %s against HEAD: %s"
+                 % (base_ref, (result.stderr or "git gave no error").strip()))
+    errors = []
+    for path in result.stdout.splitlines():
+        parts = path.split("/")
+        if len(parts) != 3 or parts[0] != "extensions" or parts[2] not in (NEW, OLD):
+            continue
+        extension_id = parts[1]
+        if not os.path.isfile(os.path.join(ROOT, "extensions", extension_id, NEW)):
+            continue
+        try:
+            new_version = load(extension_id).get("version")
+        except (ValueError, OSError) as error:
+            errors.append("%s: %s" % (path, error))
+            continue
+        old_version = version_at(base_ref, extension_id)
+        if old_version is None:
+            continue
+        if not catalog.valid_version(new_version) or not catalog.valid_version(old_version):
+            errors.append("%s: version %r is not valid semantic version (base %r)"
+                         % (path, new_version, old_version))
+            continue
+        if catalog.version_key(new_version) < catalog.version_key(old_version):
+            errors.append("%s: version downgrade %s -> %s is forbidden; keep or raise the version"
+                         % (path, old_version, new_version))
+    return errors
 
 
 def referenced(m):
@@ -665,8 +713,10 @@ def check():
     import hub_tools  # here, not at the top: scripts/package.sh's copies of this file (and their tests) never check
     try:
         tools = hub_tools.load()
+        host_owners = hub_tools.load_host_tools()
     except (ValueError, OSError) as error:
-        print(f"could not read the hub's tool names (scripts/hub-tools.json): {error}", file=sys.stderr)
+        print(f"could not read the hub's tool ownership data (scripts/hub-tools.json, hub-host-tools.json): {error}",
+              file=sys.stderr)
         return False
     bad, inventory, sources = [], [], []
     for id in ids():
@@ -682,7 +732,16 @@ def check():
             entry = catalog.source_entry(m)
             inventory.append(entry)
             if catalog.CATALOG.exists():
-                catalog.check_source_release(entry["manifest"], previous.get(id))
+                prior_entry = previous.get(id)
+                try:
+                    # Validate the deterministic target the publisher will use: an automatic patch
+                    # keeps the tracked version, so the source version alone can be older than the
+                    # published one. History is not needed for the schema/floor checks here.
+                    resolved = catalog.resolve_release(entry, prior_entry, None)
+                    target = resolved[1] if resolved is not None else entry["manifest"]
+                    catalog.check_source_release(target, prior_entry)
+                except ValueError as e:
+                    bad.append("extensions/%s: %s" % (id, e))
         except ValueError as e:
             bad.append("extensions/%s: %s" % (id, e))
         t = m.get("tags", [])
@@ -695,7 +754,7 @@ def check():
         bad += check_files(id, m) + check_pack(id, m) + check_junk(id) + check_features(id, m) + check_reserved(id, m)
         # A hub refuses these at install (HTTP 400), after the package is built and published (nwverse/persona
         # server/internal/extension/mcp_tools.go): catch them before merge.
-        bad += hub_tools.check_manifest(id, m, tools)
+        bad += hub_tools.check_manifest(id, m, tools, host_owners)
     bad += check_codeowners()
     try:
         icons.validate_registry(ROOT, sources)
@@ -720,7 +779,17 @@ if __name__ == "__main__":
             sys.exit("extension id mismatch or invalid version: %s" % sys.argv[2])
         print(source["version"])
     elif cmd == "packaged":
-        sys.stdout.write(dumps(packaged(sys.argv[2])))
+        override = sys.argv[3] if len(sys.argv) > 3 else os.environ.get("PERSONA_PACKAGE_VERSION")
+        sys.stdout.write(dumps(packaged(sys.argv[2], override or None)))
+    elif cmd == "validate-version":
+        if not catalog.valid_version(sys.argv[2]):
+            sys.exit("invalid version %r: expected MAJOR.MINOR.PATCH" % sys.argv[2])
+    elif cmd == "check-bump":
+        errors = check_version_bumps(sys.argv[2] if len(sys.argv) > 2 else "")
+        for error in errors:
+            print(error, file=sys.stderr)
+        if errors:
+            sys.exit(1)
     elif cmd == "ids":
         print("\n".join(ids()))
     elif cmd == "changed":

@@ -217,3 +217,44 @@ func TestCheckpointRequestValidation(t *testing.T) {
 		}
 	}
 }
+
+// A preview is a call of its own: it never reaches session.rewind, and needs the exact item.
+func TestPreviewNeverRewinds(t *testing.T) {
+	f := &fakeNode{}
+	if w := post(t, f, `{"target_item_id":"u2#0","restore":"preview"}`); w.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Join(f.calls, ",") != assistantwire.DeviceSessionRewindPreview || f.params[0]["target_item_id"] != "u2#0" {
+		t.Fatalf("calls %v with %v", f.calls, f.params)
+	}
+	f = &fakeNode{}
+	if w := post(t, f, `{"prompt":"fix it","occurrence":1,"restore":"preview"}`); w.Code != http.StatusBadRequest || len(f.calls) != 0 {
+		t.Fatalf("preview by words: %d, calls %v", w.Code, f.calls)
+	}
+}
+
+// The boundary of the preview the owner confirmed goes with the rewind, and only when the app sent one.
+func TestRewindPassesTheConfirmedBoundary(t *testing.T) {
+	for body, want := range map[string]any{
+		`{"target_item_id":"u2#0","restore":"conversation","expected_boundary":"a3"}`: "a3",
+		`{"target_item_id":"u2#0","restore":"conversation"}`:                          nil,
+	} {
+		f := &fakeNode{convAnswer: map[string]any{}}
+		if w := post(t, f, body); w.Code != http.StatusOK || f.params[0]["expected_boundary"] != want {
+			t.Fatalf("%s: %d, node got %v", body, w.Code, f.params)
+		}
+	}
+}
+
+// stop reaches the node only when the app asked for it.
+func TestStopIsPassedOn(t *testing.T) {
+	for body, want := range map[string]any{
+		`{"target_item_id":"u2#0","restore":"conversation","reason":"rewind","stop":true}`: true,
+		`{"target_item_id":"u2#0","restore":"conversation","reason":"rewind"}`:             nil,
+	} {
+		f := &fakeNode{convAnswer: map[string]any{}}
+		if w := post(t, f, body); w.Code != http.StatusOK || f.params[0]["stop"] != want {
+			t.Fatalf("%s: %d, params %v", body, w.Code, f.params)
+		}
+	}
+}

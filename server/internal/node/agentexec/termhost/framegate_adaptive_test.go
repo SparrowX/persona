@@ -189,7 +189,7 @@ func TestFrameGateBurstRefreshConvergesOnFinalScreen(t *testing.T) {
 		<-time.After(8 * time.Millisecond)
 		synctest.Wait()
 		g.Close()
-		if len(sent) != 2 || !sent[1].Full || len(sent[1].Data) >= GateBudget {
+		if len(sent) != 2 || !sent[1].Full || len(sent[1].Data) >= gateBudget {
 			t.Fatalf("expected two compact full frames, got %d frames", len(sent))
 		}
 		actual, expected := vt.NewEmulator(40, 2), vt.NewEmulator(40, 2)
@@ -231,7 +231,7 @@ func TestFrameGateBoundsBacklogWithoutRedraw(t *testing.T) {
 		default:
 		}
 		waiting := g.pending.size()
-		if waiting < ReplayLimit || waiting > ReplayLimit+base64.StdEncoding.EncodedLen(chunkSize) {
+		if waiting < replayLimit || waiting > replayLimit+base64.StdEncoding.EncodedLen(chunkSize) {
 			t.Fatalf("queued bytes = %d, want the backlog cap plus at most one chunk", waiting)
 		}
 		unblock()
@@ -284,7 +284,7 @@ func TestFrameGateDiscardReleasesBackpressuredProducer(t *testing.T) {
 			}
 		}}
 		g.Put(gateFrame("first", true))
-		g.Put(gateFrame(strings.Repeat("X", ReplayLimit), false))
+		g.Put(gateFrame(strings.Repeat("X", replayLimit), false))
 		go func() {
 			g.Put(gateFrame("waiting for room", false))
 			close(produced)
@@ -322,9 +322,9 @@ func TestFrameGateCloseWaitsForRedrawBeforePaneRelease(t *testing.T) {
 		}}
 		g.Put(gateFrame("screen", true))
 		synctest.Wait()
-		g.Put(gateFrame(strings.Repeat("X", GateBudget), false))
+		g.Put(gateFrame(strings.Repeat("X", gateBudget), false))
 		synctest.Wait()
-		if g.pending == nil || g.pending.size() != base64.StdEncoding.EncodedLen(GateBudget) {
+		if g.pending == nil || g.pending.size() != base64.StdEncoding.EncodedLen(gateBudget) {
 			t.Fatal("expected the diff to be waiting behind the pacing timer")
 		}
 		select {

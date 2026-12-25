@@ -10,8 +10,9 @@ import (
 // #28665). official_package.json records the package version that carries this module's code as it is now, and a
 // digest of that code: a change to the module's code or its prompts changes the digest
 // (TestOfficialPackageRecordsThisCode) and must raise the version (scripts/ci/voice_package_record.py), so a port of a
-// later revision is published under a later version. The hub reads the version (OfficialPackageVersion): an installed
-// official package older than it carries older code than this build, and the hub runs this module in its place.
+// later revision is published under a later version. The record and its digest keep the published package honest to
+// this module; the host no longer substitutes this module for an installed package (the official package runs its own
+// program and upgrades through the market).
 
 //go:embed official_package.json
 var officialPackage []byte
@@ -29,7 +30,3 @@ func readOfficialPackage() officialPackageRecord {
 	}
 	return r
 }
-
-// OfficialPackageVersion is the version of the official voice package that carries this module's code: an installed
-// official package of a lower version runs older voice code than this build's.
-func OfficialPackageVersion() string { return readOfficialPackage().Version }

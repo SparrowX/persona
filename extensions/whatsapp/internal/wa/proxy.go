@@ -12,6 +12,8 @@ import (
 	"go.mau.fi/whatsmeow"
 	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/net/proxy"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // ProxyConfig holds the resolved proxy configuration from environment variables
@@ -126,7 +128,7 @@ func (p ProxyConfig) HTTPClient(timeout time.Duration) *http.Client {
 			}
 		}
 	}
-	return &http.Client{Transport: tr, Timeout: timeout}
+	return ext.NewSafeHTTPClient(timeout, ext.WithTransport(tr))
 }
 
 // Redacted returns a safe, credential-free description of the proxy (empty when direct).

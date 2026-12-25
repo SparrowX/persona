@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/traex"
 )
 
 // bareHost is a host with only the core methods (no Launcher, Organizer, Streamer…), recording the keys it was sent.
@@ -82,7 +84,8 @@ func TestRefreshWithoutHostsFails(t *testing.T) {
 // replaced.
 func TestHerdrPaneEnvParsesLikeBefore(t *testing.T) {
 	old := `(?:^|[\x00\s])HERDR_PANE_ID=([^\x00\s]+)`
-	re := paneEnvRe((&herdrHost{}).PaneEnv())
+	oldRe := regexp.MustCompile(old)
+	re := traex.PaneEnvRe((&herdrHost{}).PaneEnv())
 	if re.String() != old {
 		t.Fatalf("regex %q, was %q", re.String(), old)
 	}
@@ -98,7 +101,7 @@ func TestHerdrPaneEnvParsesLikeBefore(t *testing.T) {
 		if m := re.FindStringSubmatch(env); m != nil {
 			got = m[1]
 		}
-		if m := herdrPaneEnvRe.FindStringSubmatch(env); m != nil {
+		if m := oldRe.FindStringSubmatch(env); m != nil {
 			want = m[1]
 		}
 		if got != want {

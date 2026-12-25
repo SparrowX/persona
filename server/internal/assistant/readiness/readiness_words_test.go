@@ -53,6 +53,12 @@ func TestContextStalledReadinessDoesNotBlock(t *testing.T) {
 	checkChatRecovery(t, proto.TurnErrorContextStalled)
 }
 
+// foreground_unconfirmed is an unconfirmed runtime outcome, not a model-setup failure (#39600): its step does not
+// block setup or scheduled runs, has real copy in every language and offers no model-settings action.
+func TestForegroundUnconfirmedReadinessDoesNotBlock(t *testing.T) {
+	checkChatRecovery(t, proto.TurnErrorForegroundUnconfirmed)
+}
+
 func checkChatRecovery(t *testing.T, code string) {
 	t.Helper()
 	if Blocks(ReadinessStep{State: StepProblem, Code: code}) {

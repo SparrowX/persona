@@ -224,3 +224,54 @@ func TestLegacyFallbackDoesNotReplayTransportFailure(t *testing.T) {
 		t.Fatalf("err=%v calls=%d; a timeout must not be retried", err, calls)
 	}
 }
+
+func TestExactTaskIDSkipsPersonalTodosProbe(t *testing.T) {
+	personalCalls := 0
+	var gotPaths []string
+	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.Method+" "+r.URL.Path)
+		switch r.URL.Path {
+		case tasksPath:
+			w.Header().Set("X-Persona-Tasks-Owner-Rows", "1")
+			_, _ = io.WriteString(w, `{"tasks":[{"id":"todo_687ee92039e5b921","manager":"other","title":"Core Task","notes":"Old"}]}`)
+		case personalItemsPath:
+			personalCalls++
+			http.NotFound(w, r)
+		case tasksPath + "/todo_687ee92039e5b921":
+			switch r.Method {
+			case http.MethodGet:
+				if r.URL.Query().Get("manager") != "other" {
+					t.Fatalf("GET manager = %q, want other", r.URL.Query().Get("manager"))
+				}
+				_, _ = io.WriteString(w, `{"task":{"id":"todo_687ee92039e5b921","manager":"other","title":"Core Task","notes":"Old"}}`)
+			case http.MethodPatch:
+				_, _ = io.WriteString(w, `{"task":{"id":"todo_687ee92039e5b921","manager":"other","title":"Core Task","notes":"Updated"}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		case tasksPath + "/todo_687ee92039e5b921/decisions":
+			_, _ = io.WriteString(w, `{"decisions":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	show := runJSON(t, "show", "todo_687ee92039e5b921", "--rounds", "0")
+	if !strings.Contains(show, "Core Task") {
+		t.Fatalf("show did not return Core Task: %s", show)
+	}
+	runJSON(t, "note", "todo_687ee92039e5b921", "--replace", "Updated")
+	runJSON(t, "done", "todo_687ee92039e5b921")
+	if personalCalls != 0 {
+		t.Fatalf("personal-todos probe called %d times for exact Core Task IDs; paths=%v", personalCalls, gotPaths)
+	}
+
+	// Prefix resolution still probes personal-todos so ambiguity across domains is preserved.
+	showPrefix := runJSON(t, "show", "687ee920", "--rounds", "0")
+	if !strings.Contains(showPrefix, "Core Task") {
+		t.Fatalf("prefix show failed: %s", showPrefix)
+	}
+	if personalCalls != 1 {
+		t.Fatalf("prefix lookup called personal-todos %d times, want 1", personalCalls)
+	}
+}

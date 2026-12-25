@@ -32,9 +32,9 @@ func TestOrcaAfterARebootAPersonaAgentIsShownAsItIs(t *testing.T) {
 	writeTranscript(t, home, cwd, sidA, time.Now().Add(-time.Hour), append([]string{pad}, finishedTurn(cwd)...)...)
 	knownProbes(t, "work")
 	n.setManaged([]proto.ManagedLauncher{{Name: "work", BaseURL: "https://gateway.example.com", Model: "glm-5"}})
-	n.bootAt = time.Now()
+	n.boot.node = time.Now()
 	n.state.put(sidA, sessionState{Pane: "orca:tab1:leaf1", Launcher: "work", Cwd: cwd,
-		StartedAt: n.bootAt.Add(-2 * time.Hour).UTC(), RanAt: n.bootAt.Add(-time.Minute).Unix()})
+		StartedAt: n.boot.node.Add(-2 * time.Hour).UTC(), RanAt: n.boot.node.Add(-time.Minute).Unix()})
 	o.SetWorktrees(orcarttest.Worktree("repo::"+cwd, cwd, "refs/heads/main"))
 
 	// The claudes the scan of running claudes sees (claudedirs.go), by pid: none yet.

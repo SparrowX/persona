@@ -1,6 +1,7 @@
 package orca
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -31,6 +32,9 @@ const (
 // runtimeID is the Persona runtime/session id shape.
 var runtimeID = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
+// questionsFile is where the bridge's questions of the bots are kept, next to the book (KeepBotQuestions).
+const questionsFile = "bot-questions.json"
+
 // BookPath is the book's file; "" keeps it in memory only (tests).
 func BookPath() string {
 	dir, err := localpath.PrivateCacheDir("orca")
@@ -52,6 +56,8 @@ type Book struct {
 	byOrca  map[string]*Entry
 	dirty   bool
 	savedAt time.Time
+	// questions is questionsFile as last read or written; under writeMu.
+	questions []byte
 }
 
 // OpenBook reads the book at path ("": an empty one kept in memory).
@@ -76,6 +82,40 @@ func OpenBook(path string) *Book {
 		b.byOrca[e.Orca] = &e
 	}
 	return b
+}
+
+// BotQuestions is what the bridge kept of the bots' open questions (KeepBotQuestions), by a node before this one too.
+func (b *Book) BotQuestions() []orcawire.BotQuestion {
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	if b.questions == nil && b.path != "" {
+		b.questions, _ = os.ReadFile(filepath.Join(filepath.Dir(b.path), questionsFile))
+	}
+	var kept []orcawire.BotQuestion
+	if json.Unmarshal(b.questions, &kept) != nil {
+		return nil
+	}
+	return kept
+}
+
+// KeptBotQuestions is BotQuestions for a reader without the bridge's book, which is at path.
+func KeptBotQuestions(path string) []orcawire.BotQuestion {
+	return (&Book{path: path}).BotQuestions()
+}
+
+// KeepBotQuestions keeps what the bridge knows of the bots' open questions for a node that starts after this one,
+// written at once: an answer of the owner's is in it before it is sent.
+func (b *Book) KeepBotQuestions(kept []orcawire.BotQuestion) {
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	raw, err := json.Marshal(kept)
+	if err != nil || bytes.Equal(raw, b.questions) || len(kept) == 0 && len(b.questions) == 0 {
+		return
+	}
+	if b.path != "" && writeBookFile(filepath.Join(filepath.Dir(b.path), questionsFile), raw) != nil {
+		return // tried again with the next change
+	}
+	b.questions = raw
 }
 
 // PersonaID is the Persona session id of a chat the book has no entry for.
@@ -110,7 +150,10 @@ func (b *Book) Note(e Entry, now time.Time) Entry {
 	if old != nil {
 		e.Persona = old.Persona
 		e.Provider = firstOf(e.Provider, old.Provider)
-		e.Title = firstOf(e.Title, old.Title)
+		e.Title, e.Named = firstOf(e.Title, old.Title), firstOf(e.Named, old.Named)
+		if e.Bot == "" { // not told whose chat it is (the bots are not read yet): what is known stands
+			e.Bot, e.Home = old.Bot, old.Home
+		}
 		e.Updated = max(e.Updated, old.Updated)
 	} else {
 		e.Persona = PersonaID(e.Orca, e.Agent, e.Provider)
@@ -119,6 +162,13 @@ func (b *Book) Note(e Entry, now time.Time) Entry {
 		}
 	}
 	e.Seen = now.UnixMilli()
+	if e.Home { // a bot has one Home Chat: the one it had before a reset is a chat like any other from now on
+		for _, o := range b.byOrca {
+			if o.Home && o.Space == e.Space && o.Orca != e.Orca {
+				o.Home, b.dirty = false, true
+			}
+		}
+	}
 	if old == nil || *old != e {
 		// Seen alone moving is not worth a write: it only orders the closed chats, and an hour does not change that.
 		if old == nil || old.Seen < e.Seen-int64(time.Hour/time.Millisecond) || EntryChanged(*old, e) {
@@ -128,6 +178,16 @@ func (b *Book) Note(e Entry, now time.Time) Entry {
 		b.byOrca[e.Orca] = &c
 	}
 	return e
+}
+
+// Name records the name somebody gave a chat in Persona. It stays the chat's after Orca has its title from it, so a
+// title that reads like one Orca gives by itself is still known for a given one.
+func (b *Book) Name(orca, name string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if e := b.byOrca[orca]; e != nil && name != "" && (e.Title != name || e.Named != name) {
+		e.Title, e.Named, b.dirty = name, name, true
+	}
 }
 
 // EntryChanged reports whether a and b differ in more than when they were last seen.
@@ -184,6 +244,39 @@ func (b *Book) Entry(orca string) (Entry, bool) {
 	return Entry{}, false
 }
 
+// ChatOf is the Orca session id of the chat a Persona session is, "" when none is known: one the bridge lists now
+// (listed: Orca session id → Persona session id), else one of the book at path; of several, as when a chat was closed and
+// its agent's session opened again in another, the one seen last. ids are the session's id and, where it has one, its
+// agent's own: a chat no longer listed is found by its agent's session too, which is what its transcript goes by then.
+func ChatOf(listed map[string]string, path string, ids ...string) string {
+	book := OpenBook(path).byOrca
+	mine := func(id string) bool { return id != "" && slices.Contains(ids, id) }
+	best, last := "", int64(0)
+	take := func(chat string) {
+		seen := int64(0)
+		if e := book[chat]; e != nil {
+			seen = e.Seen
+		}
+		if best == "" || seen > last || seen == last && chat > best {
+			best, last = chat, seen
+		}
+	}
+	for chat, persona := range listed {
+		if mine(persona) {
+			take(chat)
+		}
+	}
+	if best != "" {
+		return best
+	}
+	for chat, e := range book {
+		if mine(e.Persona) || mine(e.Provider) {
+			take(chat)
+		}
+	}
+	return best
+}
+
 // Flush writes the book when it changed, at most every few seconds (any time when force), keeping the BookMax chats
 // seen last. Disk writes are serialized through writeMu and staged through a unique 0600 temp file so concurrent
 // flushes cannot corrupt chats.json or reorder snapshots, and failed writes keep dirty set for retry.
@@ -224,7 +317,11 @@ func (b *Book) Flush(now time.Time, force bool) {
 		b.mu.Unlock()
 		return
 	}
-	if err := writeBookFile(path, entries); err != nil {
+	raw, err := json.Marshal(entries)
+	if err == nil {
+		err = writeBookFile(path, raw)
+	}
+	if err != nil {
 		b.mu.Lock()
 		b.dirty = true
 		b.mu.Unlock()
@@ -235,11 +332,7 @@ func (b *Book) Flush(now time.Time, force bool) {
 	b.mu.Unlock()
 }
 
-func writeBookFile(path string, entries []Entry) error {
-	raw, err := json.Marshal(entries)
-	if err != nil {
-		return err
-	}
+func writeBookFile(path string, raw []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err

@@ -234,6 +234,15 @@ describe("multi-source Messages without Lark", () => {
     expect(calls.some((c) => c.url.includes("/work_chat/pinned"))).toBe(true);
   });
 
+  it("draws the whole emoji a conversation's name starts with when it has no picture", async () => {
+    workRows = [conv("w10", "🦊 Fox den", 10)];
+    const m = await load();
+    await act(async () => root.render(<m.Messages onToggleSidebar={() => {}} />));
+    await flush();
+    const row = host.querySelector('a[data-chat="source:work_chat/w10"]')!;
+    expect([...row.querySelectorAll("span.rounded-full")].map((el) => el.textContent)).toContain("🦊");
+  });
+
   it("respects pagination boundary so older items wait when a source has more pages", async () => {
     workCursor = "page2";
     const m = await load();

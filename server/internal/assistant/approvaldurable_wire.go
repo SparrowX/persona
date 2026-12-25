@@ -428,9 +428,10 @@ func (p journalFlowPort) ReconcileInterrupted(ctx context.Context) {
 
 func (p journalFlowPort) HistoryTimeout() time.Duration { return historyTimeout }
 
-// clarifyPort is the root's side of approvaldurable.ClarifyPort: it forwards
-// the clarification flow's fleet lock/identity and journal/deadline/notification
-// effects to the Service. Like journalFlowPort it holds platform.Base as a field.
+// clarifyPort is the root's side of approvaldurable.ClarifyPort: it keeps
+// fleet.mu strictly encapsulated behind WithFleet and forwards the
+// journal/deadline/notification effects to the Service. Like journalFlowPort it
+// holds platform.Base as a field.
 type clarifyPort struct {
 	platform.Base
 	s *Service
@@ -442,28 +443,84 @@ func clarifyPortFor(s *Service) approvaldurable.ClarifyPort {
 	return clarifyPort{Base: s, s: s}
 }
 
-func (p clarifyPort) FleetLock()   { p.s.fleet.mu.Lock() }
-func (p clarifyPort) FleetUnlock() { p.s.fleet.mu.Unlock() }
+// fleetTx implements approvaldurable.FleetTx while fleet.mu is held inside
+// clarifyPort.WithFleet.
+type fleetTx struct {
+	s *Service
+}
 
-func (p clarifyPort) CardByID(id string) approvaldurable.ClarifyCard {
-	pc := p.s.fleet.interactions[id]
+func (p clarifyPort) WithFleet(fn func(approvaldurable.FleetTx)) {
+	p.s.fleet.mu.Lock()
+	defer p.s.fleet.mu.Unlock()
+	fn(fleetTx{s: p.s})
+}
+
+func (tx fleetTx) CardByID(id string) approvaldurable.ClarifyCard {
+	pc := tx.s.fleet.interactions[id]
 	if pc == nil {
 		return nil
 	}
 	return pc
 }
 
-func (p clarifyPort) CardCurrent(card approvaldurable.ClarifyCard) bool {
+func (tx fleetTx) CardCurrent(card approvaldurable.ClarifyCard) bool {
 	pc, ok := card.(*pending)
 	if !ok {
 		return false
 	}
-	return p.s.fleet.interactions[pc.ix.ID] == pc
+	return tx.s.fleet.interactions[pc.ix.ID] == pc
+}
+
+func (tx fleetTx) PrevWorking(machine, session string) bool {
+	prev := tx.s.fleet.prev[machine][session]
+	return prev.Status == proto.StatusWorking || prev.WorkingBeforeUnknown
+}
+
+func (tx fleetTx) SessionCards(session string, visit func(approvaldurable.ClarifyCard)) {
+	for _, pc := range tx.s.fleet.interactions {
+		if pc.prepared == nil || pc.ix.SessionID != session {
+			continue
+		}
+		visit(pc)
+	}
+}
+
+func (tx fleetTx) TurnCards(machine, session string, visit func(approvaldurable.ClarifyCard)) {
+	for _, pc := range tx.s.fleet.interactions {
+		if pc.prepared == nil || pc.ix.MachineID != machine || pc.ix.SessionID != session {
+			continue
+		}
+		visit(pc)
+	}
+}
+
+func (tx fleetTx) Orphan(card approvaldurable.ClarifyCard) bool {
+	pc, ok := card.(*pending)
+	if !ok {
+		return false
+	}
+	return tx.s.orphanLocked(pc)
+}
+
+func (tx fleetTx) ArmStaleTimer(card approvaldurable.ClarifyCard) {
+	pc, ok := card.(*pending)
+	if !ok {
+		return
+	}
+	tx.s.armPreparedStaleTimerLocked(pc)
+}
+
+func (tx fleetTx) InstallRecoveredPrepared(card approvaldurable.ClarifyCard, a *approvaldurable.Prepared) {
+	if pc, ok := card.(*pending); ok {
+		pc.prepared = a
+	}
 }
 
 func (p clarifyPort) WaitingWindow() time.Duration { return approvalWaitingWindow }
 
 func (p clarifyPort) InitialWait() time.Duration { return approvalInitialWait }
+
+func (p clarifyPort) PauseBudget() time.Duration { return clarificationPauseBudget }
 
 func (p clarifyPort) PersistentOwnerProposal(ix proto.Interaction) bool {
 	return persistentOwnerProposal(ix)
@@ -493,28 +550,12 @@ func (p clarifyPort) JournalAborted(ctx context.Context, ix proto.Interaction) {
 	p.s.approvals.Aborted(journalPort(p.s), ctx, ix)
 }
 
-func (p clarifyPort) OrphanLocked(card approvaldurable.ClarifyCard) bool {
-	pc, ok := card.(*pending)
-	if !ok {
-		return false
-	}
-	return p.s.orphanLocked(pc)
-}
-
 func (p clarifyPort) EndPreparedIf(card approvaldurable.ClarifyCard, status, reason, text string, guard func(*approvaldurable.Prepared) bool) bool {
 	pc, ok := card.(*pending)
 	if !ok {
 		return false
 	}
 	return resolveFlow.EndPreparedIfBy(resolvePortFor(p.s), pc, status, reason, text, guard, "")
-}
-
-func (p clarifyPort) ArmStaleTimer(card approvaldurable.ClarifyCard) {
-	pc, ok := card.(*pending)
-	if !ok {
-		return
-	}
-	p.s.armPreparedStaleTimerLocked(pc)
 }
 
 func (p clarifyPort) ShowCard(ix proto.Interaction) { p.s.show(ix) }
@@ -537,46 +578,11 @@ func (p clarifyPort) JustMeSent(machine, session string) {
 	p.s.meetingHooks().JustMeSent(machine, session)
 }
 
-func (p clarifyPort) PausePreparedLocked(card approvaldurable.ClarifyCard) bool {
-	return clarifyFlow.PauseLocked(p, card, clarificationPauseBudget)
-}
-
-func (p clarifyPort) ResumePreparedLocked(card approvaldurable.ClarifyCard) (proto.Interaction, bool) {
-	return clarifyFlow.ResumeLocked(p, card)
-}
-
-func (p clarifyPort) PrevWorking(machine, session string) bool {
-	prev := p.s.fleet.prev[machine][session]
-	return prev.Status == proto.StatusWorking || prev.WorkingBeforeUnknown
-}
-
 func (p clarifyPort) SameMachine(a, b string) bool { return p.s.sameMachine(a, b) }
-
-func (p clarifyPort) SessionCardsLocked(session string, visit func(approvaldurable.ClarifyCard)) {
-	p.s.fleet.mu.Lock()
-	defer p.s.fleet.mu.Unlock()
-	for _, pc := range p.s.fleet.interactions {
-		if pc.prepared == nil || pc.ix.SessionID != session {
-			continue
-		}
-		visit(pc)
-	}
-}
 
 func (p clarifyPort) RandomHex(n int) string { return randomHex(n) }
 
 func (p clarifyPort) RelayInDoubt(err error) bool { return relayInDoubt(err) }
-
-func (p clarifyPort) TurnCardsLocked(machine, session string, visit func(approvaldurable.ClarifyCard)) {
-	p.s.fleet.mu.Lock()
-	defer p.s.fleet.mu.Unlock()
-	for _, pc := range p.s.fleet.interactions {
-		if pc.prepared == nil || pc.ix.MachineID != machine || pc.ix.SessionID != session {
-			continue
-		}
-		visit(pc)
-	}
-}
 
 // resolvePort extends clarifyPort with the resolve/terminal effects the moved
 // resolve_flow.go needs. It is a local seam: only the interface literally named
@@ -594,12 +600,6 @@ func resolvePortFor(s *Service) approvaldurable.RecoveryPort {
 func (p resolvePort) Durable() *approvaldurable.Component { return p.s.approvalDurable() }
 
 func (p resolvePort) HistoryTimeout() time.Duration { return historyTimeout }
-
-func (p resolvePort) InstallRecoveredPrepared(card approvaldurable.ClarifyCard, a *approvaldurable.Prepared) {
-	if pc, ok := card.(*pending); ok {
-		pc.prepared = a
-	}
-}
 
 func (p resolvePort) AlreadyAnswered(id, status string, kept proto.Resolution) error {
 	return &answeredJustNow{id: id, status: status, kept: kept}
@@ -1198,10 +1198,8 @@ func clarifyingCardOf(ctx context.Context) string {
 	return id
 }
 
-// The pause/resume/arm-budget locked transitions moved to
-// approvaldurable/pause_flow.go (#34788); the clarifyPort adapters call them
-// with the root's mutable clarificationPauseBudget so white-box budget tests
-// keep overriding the window.
+// Pause/resume/arm-budget transitions live in approvaldurable/pause_flow.go
+// (#34788) and read clarificationPauseBudget through clarifyPort.PauseBudget.
 
 // clarifySendHandle keeps the wire params (a root map) and the optional Feishu
 // run on the root side of the durable ClarifySend seam.

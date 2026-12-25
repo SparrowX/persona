@@ -32,7 +32,8 @@ class CapsuleKeeperService : AccessibilityService() {
         CapsuleKeeper.attach(this)
         CapsuleKeeper.connected(true)
         CapsuleKeeper.wanted(this, true)
-        CapsuleKeeperReminder.clear(this)
+        // Recompute the shared reminder: the capsule connecting must not cancel a still-needed remote-control reminder.
+        persona.android.accessibility.AccessibilityRecovery.refresh(this)
         PrivacySafePauseStore.onAccessibilityServiceConnected(this)
         // Turning the keeper on is the user's request to stay connected, so it also clears an earlier stop.
         Notify.userInteraction(this)
@@ -130,43 +131,38 @@ object CapsuleKeeper {
         }.getOrDefault(false)
     }
 
-    /** After an update or at start: the keeper the user wanted is back on, by itself or through a reminder. */
-    fun recover(context: Context) {
+    /**
+     * After an update or at start: the keeper the user wanted is back on by itself. Returns true when the keeper is
+     * wanted, currently off and could not be restored, so the caller shows the shared accessibility reminder.
+     * Banking Safe Pause owns the list while paused and suppresses recovery.
+     */
+    fun recover(context: Context): Boolean {
         if (PrivacySafePauseStore.isPaused(context)) {
             CapsuleKeeperReminder.clear(context)
-            return
+            return false
         }
-        if (!wanted(context) || enabled(context)) return
-        if (!restore(context)) CapsuleKeeperReminder.show(context)
+        if (!wanted(context) || enabled(context)) return false
+        return !restore(context)
     }
 }
 
-/** A notification that opens the accessibility settings when the system switched the keeper off after an update. */
+/**
+ * Cancels the shared accessibility recovery notification (id 7301, owned by [persona.android.accessibility.AccessibilityRecovery]).
+ * The capsule no longer posts its own notification, so the capsule and remote-control services never show two.
+ */
 object CapsuleKeeperReminder {
-    private const val CHANNEL = "capsule-keeper"
-    private const val ID = 7301
+    const val ID = 7301
 
-    fun show(context: Context) {
-        val manager = context.getSystemService(android.app.NotificationManager::class.java)
-        manager.createNotificationChannel(android.app.NotificationChannel(CHANNEL,
-            context.getString(persona.android.R.string.app_capsule_keeper_channel), android.app.NotificationManager.IMPORTANCE_DEFAULT))
-        val open = android.app.PendingIntent.getActivity(context, ID, CapsuleKeeper.settingsIntent(),
-            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification = androidx.core.app.NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(persona.core.designsystem.R.drawable.ic_stat)
-            .setContentTitle(context.getString(persona.android.R.string.app_capsule_keeper_off_title))
-            .setContentText(context.getString(persona.android.R.string.app_capsule_keeper_off_text))
-            .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(context.getString(persona.android.R.string.app_capsule_keeper_off_text)))
-            .setContentIntent(open).setAutoCancel(true).build()
-        val _ = runCatching { manager.notify(ID, notification) }
+    fun clear(context: Context) {
+        context.getSystemService(android.app.NotificationManager::class.java).cancel(ID)
     }
-
-    fun clear(context: Context) { context.getSystemService(android.app.NotificationManager::class.java).cancel(ID) }
 }
 
-/** The app was updated: bring the keeper back (MY_PACKAGE_REPLACED reaches a stopped-by-update app). */
+/** The app was updated: bring both accessibility services back (MY_PACKAGE_REPLACED reaches a stopped-by-update app). */
 class CapsuleKeeperUpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) CapsuleKeeper.recover(context)
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            persona.android.accessibility.AccessibilityRecovery.recover(context)
+        }
     }
 }

@@ -158,6 +158,11 @@ func (c *Component) tryMainAutoCompact(ctx context.Context, machine, sid string,
 	if role != "main" {
 		policy = policy.WithTag(role)
 	}
+	if v.window != nil {
+		if w, ok := v.window(machine, sid); ok {
+			policy = policy.WithMainCompactWindow(w)
+		}
+	}
 	ref := maincompact.NewRef(machine, sid)
 	host := bookHost{c: c}
 	if h, ok := c.host.(auditHost); ok {

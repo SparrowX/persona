@@ -12,27 +12,48 @@ import (
 
 type claimedWorkoutFake struct {
 	*fakeHost
-	commitErr   error
-	committed   int
-	missingTask bool
-	frozen      bool
-	reports     [][]byte
+	commitErr     error
+	lookupErr     error
+	committed     int
+	lookups       int
+	missingTask   bool
+	frozen        bool
+	duplicateNext bool
+	receipts      map[string]bool
+	reports       [][]byte
 }
 
 func (h *claimedWorkoutFake) HealthClaimed(context.Context) bool         { return !h.frozen }
 func (h *claimedWorkoutFake) HealthWorkoutsBlocked(context.Context) bool { return h.frozen }
 
-func (h *claimedWorkoutFake) CommitClaimedWorkout(_ context.Context, report []byte, taskID string) error {
+func (h *claimedWorkoutFake) ClaimedWorkoutReceipt(_ context.Context, workoutID string) (bool, error) {
+	h.lookups++
+	if h.lookupErr != nil {
+		return false, h.lookupErr
+	}
+	return h.receipts["workout-"+workoutID], nil
+}
+
+func (h *claimedWorkoutFake) CommitClaimedWorkout(_ context.Context, report []byte, taskID string) (bool, error) {
 	h.committed++
 	h.reports = append(h.reports, append([]byte(nil), report...))
 	if h.sc.IndexLocked(taskID) < 0 {
 		h.missingTask = true
-		return errors.New("task was not durable before receipt")
+		return false, errors.New("task was not durable before receipt")
 	}
 	if !strings.Contains(string(report), `"heart_rate"`) && !strings.Contains(string(report), `"heartRate"`) {
-		return errors.New("raw heart-rate fields were dropped")
+		return false, errors.New("raw heart-rate fields were dropped")
 	}
-	return h.commitErr
+	if h.commitErr != nil {
+		return false, h.commitErr
+	}
+	if h.receipts == nil {
+		h.receipts = map[string]bool{}
+	}
+	duplicate := h.receipts[taskID] || h.duplicateNext
+	h.duplicateNext = false
+	h.receipts[taskID] = true
+	return duplicate, nil
 }
 
 func uploadWorkoutRaw(t *testing.T, h *claimedWorkoutFake, body string) *httptest.ResponseRecorder {
@@ -138,5 +159,75 @@ func TestFrozenWorkoutIsRetryableWithoutTaskOrReceipt(t *testing.T) {
 	}
 	if h.committed != 0 || len(h.sc.Tasks) != 0 {
 		t.Fatalf("frozen write reached task/receipt: commits=%d tasks=%d", h.committed, len(h.sc.Tasks))
+	}
+}
+
+func TestClaimedDuplicateAfterTaskDeletionDoesNotRecreateTask(t *testing.T) {
+	_, base := newFake(t)
+	h := &claimedWorkoutFake{fakeHost: base}
+	c := New(h)
+	c.Routes()
+	raw := claimedWorkoutRaw(t)
+
+	if w := uploadWorkoutRaw(t, h, raw); w.Code != http.StatusOK {
+		t.Fatalf("first upload = %d %s", w.Code, w.Body.String())
+	}
+	if len(h.sc.Tasks) != 1 || h.committed != 1 {
+		t.Fatalf("first upload: tasks=%d commits=%d", len(h.sc.Tasks), h.committed)
+	}
+
+	// Deletion calls KeepReceipt, which is a no-op in CLAIMED mode; the plugin receipt is the durable key.
+	h.sc.Tasks = nil
+	if w := uploadWorkoutRaw(t, h, raw); w.Code != http.StatusOK || w.Body.String() != `{"accepted":true}` {
+		t.Fatalf("delayed duplicate = %d %s", w.Code, w.Body.String())
+	}
+	if len(h.sc.Tasks) != 0 {
+		t.Fatalf("duplicate recreated a task: %+v", h.sc.Tasks)
+	}
+	if h.committed != 1 || h.lookups != 2 {
+		t.Fatalf("duplicate was not stopped by the receipt read: commits=%d lookups=%d", h.committed, h.lookups)
+	}
+}
+
+func TestClaimedReceiptLookupFailureIsRetryableBeforeTaskCreation(t *testing.T) {
+	_, base := newFake(t)
+	h := &claimedWorkoutFake{fakeHost: base, lookupErr: errors.New("plugin unavailable")}
+	c := New(h)
+	c.Routes()
+	w := uploadWorkoutRaw(t, h, claimedWorkoutRaw(t))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("receipt lookup failure = %d, want 503: %s", w.Code, w.Body.String())
+	}
+	if len(h.sc.Tasks) != 0 || h.committed != 0 {
+		t.Fatalf("lookup failure reached task/commit: tasks=%d commits=%d", len(h.sc.Tasks), h.committed)
+	}
+}
+
+func TestClaimedCommitRaceRemovesOnlyTheTaskItCreated(t *testing.T) {
+	_, base := newFake(t)
+	h := &claimedWorkoutFake{fakeHost: base, duplicateNext: true}
+	c := New(h)
+	c.Routes()
+	if w := uploadWorkoutRaw(t, h, claimedWorkoutRaw(t)); w.Code != http.StatusOK {
+		t.Fatalf("race upload = %d %s", w.Code, w.Body.String())
+	}
+	if len(h.sc.Tasks) != 0 {
+		t.Fatalf("lost receipt race left the new task: %+v", h.sc.Tasks)
+	}
+
+	// An existing task from an earlier accepted upload must survive a duplicate commit: it still has to run.
+	h = &claimedWorkoutFake{fakeHost: base}
+	c = New(h)
+	c.Routes()
+	if w := uploadWorkoutRaw(t, h, claimedWorkoutRaw(t)); w.Code != http.StatusOK {
+		t.Fatalf("initial upload = %d %s", w.Code, w.Body.String())
+	}
+	delete(h.receipts, h.sc.Tasks[0].ID) // force the commit path while the durable task remains
+	h.duplicateNext = true
+	if w := uploadWorkoutRaw(t, h, claimedWorkoutRaw(t)); w.Code != http.StatusOK {
+		t.Fatalf("existing-task duplicate = %d %s", w.Code, w.Body.String())
+	}
+	if len(h.sc.Tasks) != 1 {
+		t.Fatalf("duplicate commit removed the accepted task: %+v", h.sc.Tasks)
 	}
 }

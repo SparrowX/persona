@@ -13,7 +13,6 @@ import (
 var (
 	errNativeQuestionUnavailable  = codexq.ErrUnavailable
 	errCodexTerminalReview        = codexq.ErrTerminalReview
-	errCodexTerminalOnly          = codexq.ErrTerminalOnly
 	errCodexAnswerQueued          = codexq.ErrQueued
 	errCodexAnswerUnconfirmed     = codexq.ErrUnconfirmed
 	errInvalidCodexQuestionAnswer = codexq.ErrInvalidAnswer

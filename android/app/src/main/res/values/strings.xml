@@ -112,9 +112,13 @@
     <string name="app_capsule_keeper_description">Keeps the floating capsule on screen after you lock the phone. Persona does not read the screen or what you type here.</string>
     <string name="app_capsule_turned_off">Capsule closed. Turn it back on in Settings › Floating capsule.</string>
     <string name="app_capsule_lark_group">Feishu messages</string>
-    <string name="app_capsule_keeper_channel">Floating capsule</string>
     <string name="app_capsule_keeper_off_title">Floating capsule was turned off</string>
     <string name="app_capsule_keeper_off_text">The system turned off “Persona floating capsule” after the update. Tap to turn it back on in Accessibility so the capsule stays after you lock the phone.</string>
+    <string name="app_accessibility_recovery_channel">Accessibility</string>
+    <string name="app_accessibility_off_title">Persona accessibility services were turned off</string>
+    <string name="app_accessibility_off_text">The system turned off Persona’s accessibility services after an update or restart. Tap to turn them back on in Accessibility so the floating capsule and remote screen control keep working.</string>
+    <string name="app_accessibility_remote_off_title">Remote screen control was turned off</string>
+    <string name="app_accessibility_remote_off_text">The system turned off Persona’s remote screen control accessibility service after an update or restart. Tap to turn it back on in Accessibility.</string>
     <string name="app_assist_context_title">Current screen</string>
     <string name="app_assist_open_in_persona">Open in Persona</string>
     <string name="app_assist_close">Close</string>

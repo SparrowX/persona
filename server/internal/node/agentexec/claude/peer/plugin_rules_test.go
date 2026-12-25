@@ -44,7 +44,7 @@ func TestCCPluginLineSeen(t *testing.T) {
 		{`{"type":"queue-operation","operation":"dequeue","content":"merge it"}`, false},
 		{`{"type":"user","message":{"role":"user","content":"something else"},"origin":{"kind":"plugin","name":"persona","asUser":true}}`, false},
 	} {
-		if got := PluginLineSeen([]byte(c.line), needle); got != c.want {
+		if got := pluginLineSeen([]byte(c.line), needle); got != c.want {
 			t.Errorf("%s: %v", c.line, got)
 		}
 	}
@@ -136,17 +136,31 @@ func TestPluginRegistryStatusClosesEvictedDone(t *testing.T) {
 	}
 }
 
+func queuedSettingsForTest(r *PluginRegistry, id string) (PluginSettings, bool) {
+	r.Mu.Lock()
+	defer r.Mu.Unlock()
+	q, ok := r.Queued[id]
+	return q.Settings, ok
+}
+
+func hasQueuedForTest(r *PluginRegistry, id string) bool {
+	r.Mu.Lock()
+	defer r.Mu.Unlock()
+	_, ok := r.Queued[id]
+	return ok
+}
+
 func TestPluginRegistryQueueSettingsDropsExpiredEntryBeforeMerge(t *testing.T) {
 	t.Run("queued partial update ignores expired model", func(t *testing.T) {
 		var r PluginRegistry
 		r.Queued = map[string]pluginQueuedSettings{
 			"s1": {
 				Settings: PluginSettings{ID: "stale", Model: "claude-opus-stale"},
-				At:       time.Now().Add(-PluginQueuedTTL - time.Second),
+				At:       time.Now().Add(-pluginQueuedTTL - time.Second),
 			},
 		}
 		r.QueueSettings("s1", "", "high")
-		got, ok := r.QueuedSettingsForTest("s1")
+		got, ok := queuedSettingsForTest(&r, "s1")
 		if !ok {
 			t.Fatal("expected updated settings to be queued")
 		}
@@ -162,7 +176,7 @@ func TestPluginRegistryQueueSettingsDropsExpiredEntryBeforeMerge(t *testing.T) {
 		r.Queued = map[string]pluginQueuedSettings{
 			"s1": {
 				Settings: PluginSettings{ID: "stale", Model: "claude-opus-stale"},
-				At:       now.Add(-PluginQueuedTTL - time.Second),
+				At:       now.Add(-pluginQueuedTTL - time.Second),
 			},
 		}
 		r.QueueSettings("s1", "", "low")
@@ -185,7 +199,7 @@ func TestPluginRegistryQueueSettingsDropsExpiredEntryBeforeMerge(t *testing.T) {
 			},
 		}
 		r.QueueSettings("s1", "", "high")
-		got, ok := r.QueuedSettingsForTest("s1")
+		got, ok := queuedSettingsForTest(&r, "s1")
 		if !ok || got.Model != "claude-opus-fresh" || got.Effort != "high" {
 			t.Fatalf("fresh queued setting lost during merge: got (%+v, %v)", got, ok)
 		}
@@ -199,7 +213,7 @@ func TestPluginRegistryMoveQueuedSettingsHonorsTTLMergesAndWakesPollingTarget(t 
 		r.Queued = map[string]pluginQueuedSettings{
 			"old": {
 				Settings: PluginSettings{ID: "stale", Model: "claude-opus-stale"},
-				At:       now.Add(-PluginQueuedTTL - time.Second),
+				At:       now.Add(-pluginQueuedTTL - time.Second),
 			},
 			"new": {
 				Settings: PluginSettings{ID: "keep", Effort: "high"},
@@ -207,10 +221,10 @@ func TestPluginRegistryMoveQueuedSettingsHonorsTTLMergesAndWakesPollingTarget(t 
 			},
 		}
 		r.MoveQueuedSettings("old", "new")
-		if r.HasQueuedForTest("old") {
+		if hasQueuedForTest(&r, "old") {
 			t.Fatal("expired source entry was not removed")
 		}
-		got, ok := r.QueuedSettingsForTest("new")
+		got, ok := queuedSettingsForTest(&r, "new")
 		if !ok || got.Model != "" || got.Effort != "high" {
 			t.Fatalf("expired source corrupted fresh target: got (%+v, %v)", got, ok)
 		}
@@ -230,10 +244,10 @@ func TestPluginRegistryMoveQueuedSettingsHonorsTTLMergesAndWakesPollingTarget(t 
 			},
 		}
 		r.MoveQueuedSettings("old", "new")
-		if r.HasQueuedForTest("old") {
+		if hasQueuedForTest(&r, "old") {
 			t.Fatal("source entry remained queued")
 		}
-		got, ok := r.QueuedSettingsForTest("new")
+		got, ok := queuedSettingsForTest(&r, "new")
 		if !ok || got.Model != "claude-opus-newer" || got.Effort != "medium" {
 			t.Fatalf("merged settings = (%+v, %v), want Model=\"claude-opus-newer\" Effort=\"medium\"", got, ok)
 		}
@@ -250,7 +264,7 @@ func TestPluginRegistryMoveQueuedSettingsHonorsTTLMergesAndWakesPollingTarget(t 
 			},
 		}
 		r.MoveQueuedSettings("old", "new")
-		if r.HasQueuedForTest("old") || r.HasQueuedForTest("new") {
+		if hasQueuedForTest(&r, "old") || hasQueuedForTest(&r, "new") {
 			t.Fatal("migrated settings should be cleared from queue after immediate delivery")
 		}
 		select {
@@ -279,7 +293,7 @@ func TestPluginRegistryMoveQueuedSettingsHonorsTTLMergesAndWakesPollingTarget(t 
 			t.Fatalf("delivered settings to non-settings-capable poll: %+v", d)
 		default:
 		}
-		got, ok := r.QueuedSettingsForTest("new")
+		got, ok := queuedSettingsForTest(&r, "new")
 		if !ok || got.Model != "claude-opus-migrated" {
 			t.Fatalf("expected settings to remain queued on target, got (%+v, %v)", got, ok)
 		}

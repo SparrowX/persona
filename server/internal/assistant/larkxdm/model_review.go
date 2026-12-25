@@ -13,6 +13,7 @@ const reviewTimeout = 12 * time.Second
 
 // reviewInput carries the owner-configured boundary and supplementary review guidance for one review call.
 type reviewInput struct {
+	Group         bool
 	OwnerBoundary string
 	CustomPrompt  string
 }
@@ -23,7 +24,7 @@ func (s *Service) reviewModel(ctx context.Context, question, answer string, extr
 	}
 	ctx, cancel := context.WithTimeout(ctx, reviewTimeout)
 	defer cancel()
-	system := prompts.RenderLarkxDMReview(prompts.LarkxDMReview{
+	system := prompts.RenderLarkxDMReview(prompts.LarkxDMReview{Group: extra.Group,
 		Language:     answerlang.Of(s.host.Locale(ctx)),
 		OwnerNote:    extra.OwnerBoundary,
 		CustomPrompt: extra.CustomPrompt,

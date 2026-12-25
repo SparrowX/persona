@@ -1,6 +1,7 @@
 import { t } from "../../i18n";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { ICON_CHIP_420 } from "./ChatControlAtoms";
 
 export interface FollowUpModeToggleProps {
   /** Current saved preference: true = Steer (send immediately), false = Queue. */
@@ -31,6 +32,7 @@ export function FollowUpModeToggle({ steer, busy, onToggle }: FollowUpModeToggle
       onClick={onToggle}
       className={cx(
         "touch-hit inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 text-label font-medium whitespace-nowrap transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60",
+        ICON_CHIP_420,
         steer
           ? "border-accent/40 bg-accent-tint text-accent-ink enabled:hover:opacity-90"
           : "border-line bg-inset text-ink-2 hover:border-line-strong hover:bg-hover hover:text-ink",

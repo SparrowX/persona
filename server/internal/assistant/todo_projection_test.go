@@ -604,17 +604,28 @@ func TestProjectionDirectionTreeFiveStateCompat(t *testing.T) {
 		td.Supervision.State = reviewNeedsUser
 		td.Supervision.Reviews = []TaskReview{{At: recent, Verdict: reviewNeedsUser, Reason: "Choose A or B"}}
 	}))
-	// can_wait deferred decision -> projection can_wait/can_wait <-> tree working (not urgent needs_you)
+	// The same choice needs the owner in To-dos throughout. Only a live briefing hold hides it in the tree.
 	deadline := now.Add(24 * time.Hour)
 	reversible := true
-	canWaitOptions := []DecisionOption{{Label: "Option A", LeadsTo: "Fast"}, {Label: "Option B", LeadsTo: "Slow"}}
-	idCanWait := e.task("Can wait decision", lead(withAgent("mac", "s-idle-recent"), func(td *Todo) {
-		td.Supervision.State = reviewNeedsUser
-		td.Supervision.Reviews = []TaskReview{{
-			At: recent, Verdict: reviewNeedsUser, Reason: "Pick later", Recommend: "Option A",
-			Options: canWaitOptions, Deadline: &deadline, Reversible: &reversible,
-		}}
-	}))
+	options := []DecisionOption{{Label: "Option A", LeadsTo: "Fast"}, {Label: "Option B", LeadsTo: "Slow"}}
+	decisions := map[string]*acceptAsk{}
+	decision := func(title string, at time.Time, forBriefing bool) string {
+		id := e.task(title, lead(withAgent("mac", "s-idle-recent"), func(td *Todo) {
+			td.Supervision.State = reviewNeedsUser
+			td.Supervision.Reviews = []TaskReview{{
+				At: at, Verdict: reviewNeedsUser, Reason: "Pick later", Recommend: "Option A",
+				Options: options, Deadline: &deadline, Reversible: &reversible,
+			}}
+		}))
+		decisions[id] = &acceptAsk{
+			Conclusion: true, Outcome: outcomeDecide, Reason: "Pick later", Recommend: "Option A", Options: options,
+			AskedAt: at, Deadline: deadline, Reversible: true, ForBriefing: forBriefing,
+		}
+		return id
+	}
+	idOrdinary := decision("Ordinary decision", recent, false)
+	idCanWait := decision("Held for briefing", recent, true)
+	idAtSLA := decision("At the default SLA", ago(48*time.Hour), true)
 	idSupHeld := e.task("Supervisor held ask", lead(withAgent("mac", "s-held")))
 	idReview := e.task("Pending review", lead(withAgent("mac", "s-idle-recent"), func(td *Todo) {
 		td.Supervision.State = reviewPending
@@ -669,33 +680,14 @@ func TestProjectionDirectionTreeFiveStateCompat(t *testing.T) {
 		td.PRURL = "https://github.com/example/app/pull/100"
 	}))
 
-	// Build listed rows the same way GET /api/v1/todos does, then evaluate both projection and direction tree.
-	e.s.todos.mu.Lock()
-	var listed []listedTodo
-	for _, td := range e.s.todos.todos {
-		listed = append(listed, listedTodo{Todo: formatTodo(*td)})
-	}
-	e.s.todos.mu.Unlock()
-	// Seed the open acceptAsk for idCanWait so both todoAsks() and directionTree() read the exact same deferred decision.
 	e.s.accept.mu.Lock()
-	e.s.accept.loaded = true
-	if e.s.accept.asks == nil {
-		e.s.accept.asks = map[string]*acceptAsk{}
-	}
-	e.s.accept.asks[idCanWait] = &acceptAsk{
-		Conclusion: true, Outcome: outcomeDecide, Reason: "Pick later", Recommend: "Option A", Options: canWaitOptions, AskedAt: recent,
-		Deadline: deadline, Reversible: true, ForBriefing: true,
-	}
+	e.s.accept.loaded, e.s.accept.asks = true, decisions
 	e.s.accept.mu.Unlock()
 
-	asks := e.s.todoAsks(ctx)
-	for i := range listed {
-		if a, ok := asks[listed[i].ID]; ok {
-			a := a
-			listed[i].Ask = &a
-		}
+	listed, err := e.s.listedTodos(ctx, false)
+	if err != nil {
+		t.Fatal(err)
 	}
-
 	proj := e.s.todoProjectionOf(ctx, listed, now).byID()
 	tree := e.s.directionTree(ctx, now)
 	treeTasks := map[string]treeTask{}
@@ -712,7 +704,9 @@ func TestProjectionDirectionTreeFiveStateCompat(t *testing.T) {
 	}{
 		{"agent_ask", idAgentAsk, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonAgentAsks, treeNeedsYou},
 		{"owner_decide", idOwnerDecide, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonOwnerDecides, treeNeedsYou},
-		{"can_wait", idCanWait, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonCanWait, treeNeedsYou},
+		{"can_wait_ordinary", idOrdinary, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonOwnerDecides, treeNeedsYou},
+		{"can_wait", idCanWait, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonCanWait, ""},
+		{"can_wait_at_sla", idAtSLA, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonOwnerDecides, treeNeedsYou},
 		{"supervisor_held", idSupHeld, assistantwire.TodoListSectionWorking, assistantwire.TodoReasonPersonaWorking, treeWorking},
 		{"pending_review", idReview, assistantwire.TodoListSectionWorking, assistantwire.TodoReasonPersonaWorking, treeReview},
 		{"pending_review_running", idReviewRunning, assistantwire.TodoListSectionWorking, assistantwire.TodoReasonAgentRunning, treeWorking},
@@ -737,7 +731,8 @@ func TestProjectionDirectionTreeFiveStateCompat(t *testing.T) {
 			if v.Section != tc.wantSection || v.Reason != tc.wantReason {
 				t.Errorf("projection: got %s/%s, want %s/%s", v.Section, v.Reason, tc.wantSection, tc.wantReason)
 			}
-			if got := treeTasks[tc.id]; got.State != tc.wantTree || (got.Reason == assistantwire.TodoReasonQueued) != (tc.wantReason == assistantwire.TodoReasonQueued) {
+			got, present := treeTasks[tc.id]
+			if present != (tc.wantTree != "") || got.State != tc.wantTree || (got.Reason == assistantwire.TodoReasonQueued) != (tc.wantReason == assistantwire.TodoReasonQueued) {
 				t.Errorf("direction tree: got %q/%q, want %q with projection reason %q", got.State, got.Reason, tc.wantTree, tc.wantReason)
 			}
 		})

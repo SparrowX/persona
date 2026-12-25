@@ -6,7 +6,7 @@ import { useSessionLive, useSessionLiveRetry } from "../../lib/live";
 import type { Item } from "../../lib/types";
 import { actionSummary, groupTitle, isThinkingOnlyGroup, thinkingOnlyTitle, nestedLineDefault, togglesLiveOverride, workLineOpen, workLineOpens, isAgentStep, isCollaborationStep, isPlanStep, isRowStep, isWorkflowStep, type AgentStatus, type ToolStep, type WorkGroupNode, type WorkLineStyle, type WorkNode } from "../../lib/work-groups";
 import type { WorkflowCalls } from "../../lib/workflow-reads";
-import type { Step } from "../../lib/turns";
+import type { Segment, Step } from "../../lib/turns";
 import { Collapse, cx, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 
@@ -72,6 +72,8 @@ export interface WorkProps {
   /** The chat's newest plan (latest-plan.ts, the pill's), set on its last exchange while it runs or once it was cut
    *  short: the outermost header shows it as a chip (PlanCard.tsx PlanHead). Every plan update is a row among the steps. */
   plan?: LatestPlan;
+  /** Loaded segments for resolving per-step jump anchors lazily inside PlanCard when the reveal flyout opens. */
+  planSegs?: readonly Segment[];
   /** The exchange ended in a model API error or an interruption (Segment.cut): the plan's chip stays while steps are left. */
   cut?: boolean;
   /** The outermost group's fold fetch failed and is waiting for manual retry: suppress the fold loading spinner. */

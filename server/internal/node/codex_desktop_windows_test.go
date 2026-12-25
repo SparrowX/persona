@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -102,7 +103,7 @@ func TestCodexHolderHelper(t *testing.T) {
 	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0)
 	if err != nil {
-		os.Exit(3)
+		exitNodeTest(3)
 	}
 	defer f.Close()
 	os.WriteFile(path+".ready", nil, 0o600)
@@ -337,7 +338,7 @@ func TestCodexStartProgramSkipsNpmsBatchShim(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	path, env, err := codexStartProgram(shim, true, []string{"A=1", "CODEX_MANAGED_BY_BUN=1"})
+	path, env, err := codexstart.StartProgram(shim, true, []string{"A=1", "CODEX_MANAGED_BY_BUN=1"})
 	if err != nil || path != exe {
 		t.Fatalf("ran %q (%v), want %q", path, err, exe)
 	}
@@ -349,13 +350,13 @@ func TestCodexStartProgramSkipsNpmsBatchShim(t *testing.T) {
 	if err := os.WriteFile(other, nil, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := codexStartProgram(other, true, nil); err == nil {
+	if _, _, err := codexstart.StartProgram(other, true, nil); err == nil {
 		t.Fatal("a batch file was given the message")
 	}
-	if path, _, err := codexStartProgram(other, false, nil); err != nil || path != other {
+	if path, _, err := codexstart.StartProgram(other, false, nil); err != nil || path != other {
 		t.Fatalf("without a message: %q %v", path, err)
 	}
-	if path, _, err := codexStartProgram(exe, true, nil); err != nil || path != exe {
+	if path, _, err := codexstart.StartProgram(exe, true, nil); err != nil || path != exe {
 		t.Fatalf("an exe: %q %v", path, err)
 	}
 }

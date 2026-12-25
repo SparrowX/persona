@@ -556,10 +556,12 @@ internal class SpatialMachineMetricsCoordinator(
         expectedHubGen: Long,
         current: SpatialUiState,
         machines: List<Machine>,
+        prebuiltIndex: SpatialMachineIndexHolder? = null,
     ): TelemetryReconcileDelta {
         if (!isCurrentHubGen(expectedHubGen)) return TelemetryReconcileDelta()
-        val liveById = LinkedHashMap<String, Machine>(machines.size)
-        for (row in machines) liveById.putIfAbsent(row.id, row)
+        val liveById = prebuiltIndex?.matchOrNull(machines)?.byId ?: LinkedHashMap<String, Machine>(machines.size).apply {
+            for (row in machines) putIfAbsent(row.id, row)
+        }
         if (activeDashboardOwnersByOrderSeq.isNotEmpty()) {
             for (owners in activeDashboardOwnersByOrderSeq.values) {
                 val it = owners.entries.iterator()
@@ -572,7 +574,7 @@ internal class SpatialMachineMetricsCoordinator(
                 }
             }
         }
-        val prevById = current.deduplicatedMachines.associateBy { it.id }
+        val prevById = current.machineById
         val candidateIds = LinkedHashSet<String>().apply {
             addAll(historyJobsByMachine.keys)
             addAll(historySeqByMachine.keys)
@@ -977,7 +979,8 @@ internal class SpatialMachineMetricsCoordinator(
             if (ui.workspaceMode == WorkspaceMode.Unpaired) return
             if (ui.machineTelemetry.metricsUnsupported) return
             capturedLiveConn = activeLiveConnectionLocked()
-            val machine = ui.machines.firstOrNull { it.id == cleanId } ?: return
+            val machine = ui.machineById[cleanId] ?: return
+            if (!coalesceIfActive && !machine.online) return
             expectedOwner = SpatialMachineManagementModel.normalizeManagerOwner(machine.manager)
             hubGen = expectedHubGen ?: currentGenLocked()
             isDemo = (activeDemoHubLocked() != null || ui.workspaceMode == WorkspaceMode.Demo) &&
@@ -1106,7 +1109,7 @@ internal class SpatialMachineMetricsCoordinator(
         val job = activeScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val stillAuthorizedBeforeDispatch = synchronized(hubStorageLock) {
-                    val latestMachine = state.value.deduplicatedMachines.firstOrNull { it.id == cleanId }
+                    val latestMachine = state.value.machineById[cleanId]
                     isCurrentHubGen(hubGen) &&
                         historySeqByMachine[cleanId] == seq &&
                         !state.value.machineTelemetry.metricsUnsupported &&
@@ -1121,7 +1124,7 @@ internal class SpatialMachineMetricsCoordinator(
                 val err = outcome.exceptionOrNull()
                 if (err is CancellationException) throw err
                 synchronized(hubStorageLock) {
-                    val latestMachine = state.value.deduplicatedMachines.firstOrNull { it.id == cleanId }
+                    val latestMachine = state.value.machineById[cleanId]
                     val ownerStillMatches = latestMachine != null &&
                         SpatialMachineManagementModel.normalizeManagerOwner(latestMachine.manager) == expectedOwner &&
                         cleanId in historyOwnerByMachine &&

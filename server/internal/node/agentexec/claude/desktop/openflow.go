@@ -100,9 +100,9 @@ func NewDesktopOpenFlow(port DesktopOpenPort) *DesktopOpenFlow {
 // SetClock overrides the clock (tests only).
 func (f *DesktopOpenFlow) SetClock(c DesktopClock) { f.clock = c }
 
-// DesktopOpenTranscript resolves the transcript the app's session local runs
+// desktopOpenTranscript resolves the transcript the app's session local runs
 // now by its entry; id when no entry names it.
-func DesktopOpenTranscript(index ClaudeDesktopIndex, local, id string) string {
+func desktopOpenTranscript(index ClaudeDesktopIndex, local, id string) string {
 	for t, a := range index.About {
 		if a.Local == local {
 			return t
@@ -111,14 +111,14 @@ func DesktopOpenTranscript(index ClaudeDesktopIndex, local, id string) string {
 	return id
 }
 
-// DesktopOpenReadiness is the pure readiness/grace decision. It returns whether
+// desktopOpenReadiness is the pure readiness/grace decision. It returns whether
 // the opened claude is ready to send and the (possibly updated) no-inbox anchor.
 //
 // The app-started claude is ready when the owner's plugin input works; without
 // that, a known peer with a reachable inbox is ready. A running claude with no
 // peer at all is given InboxGrace once to name an inbox, after which it is
 // treated as an older Claude Code and the message is sent (and refused below).
-func DesktopOpenReadiness(probe DesktopOpenProbe, owner, slash bool, anchor time.Time, now time.Time, grace time.Duration) (ready bool, nextAnchor time.Time) {
+func desktopOpenReadiness(probe DesktopOpenProbe, owner, slash bool, anchor time.Time, now time.Time, grace time.Duration) (ready bool, nextAnchor time.Time) {
 	if !probe.Live() {
 		return false, anchor
 	}
@@ -193,11 +193,11 @@ func (f *DesktopOpenFlow) SendThrough(ctx context.Context, id, text string, imag
 	lastLive := false
 	for {
 		// The app may go on in a new transcript as it opens the session: the one its entry names now.
-		cur := DesktopOpenTranscript(f.port.Index(), local, id)
+		cur := desktopOpenTranscript(f.port.Index(), local, id)
 		probe := f.port.ProbeOutside(cur)
 		lastLive = probe.Live()
 		if probe.Live() {
-			ready, noInbox = DesktopOpenReadiness(probe, owner, slash, noInbox, f.clock.Now(), f.port.InboxGrace())
+			ready, noInbox = desktopOpenReadiness(probe, owner, slash, noInbox, f.clock.Now(), f.port.InboxGrace())
 			if ready {
 				if cur != id {
 					f.port.Logf("send %s: the desktop app went on in %s", id, cur)

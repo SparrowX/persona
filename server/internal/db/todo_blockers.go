@@ -44,6 +44,12 @@ type TodoBlockerRow struct {
 
 const TodoBlockerColumns = `id, todo_id, kind, target_ref, condition_json, state, attempts, created_at, updated_at, resolved_at, edge_epoch, observed_at, legacy_after, wake_pending`
 
+// TodoPutOff reports whether the Someday mark defers the to-do at this moment: a queued start of a put-off
+// to-do is cancelled and never claimed (#39660).
+func TodoPutOff(somedayUntil *time.Time) bool {
+	return somedayUntil != nil && somedayUntil.After(time.Now())
+}
+
 // TodoDispatchGate carries the existing launch policy for legacy After bindings.
 type TodoDispatchGate struct {
 	EnforceAfter bool
@@ -127,7 +133,12 @@ func canClaimTodoDispatch(ctx context.Context, tx pgx.Tx, todoID string, gate To
 	if errors.Is(err, ErrTodoNotFound) {
 		return false, nil
 	}
-	return err == nil && len(blockers) == 0, err
+	if err != nil || len(blockers) > 0 {
+		return false, err
+	}
+	var putOff bool
+	err = tx.QueryRow(ctx, `SELECT COALESCE(someday_until > now(), false) FROM todos WHERE id = $1`, todoID).Scan(&putOff)
+	return err == nil && !putOff, err
 }
 
 func ScanTodoBlocker(row pgx.Row) (*TodoBlockerRow, error) {

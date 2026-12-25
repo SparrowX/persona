@@ -252,7 +252,7 @@ func (c *Component) Stored(ctx context.Context, rows []proto.Session) []proto.Se
 		}
 		if row.UpdatedAt.IsZero() {
 			end := h.Coverage[len(h.Coverage)-1].Through
-			if items, err := st.ConversationItems(ctx, h.MachineID, h.SessionID, h.History, 0, end, 1, true); err == nil && len(items) > 0 {
+			if items, err := st.ConversationItems(logread.WithHistoryPageSource(ctx, logread.HistoryPageSourceQuietStored()), h.MachineID, h.SessionID, h.History, 0, end, 1, true); err == nil && len(items) > 0 {
 				row.UpdatedAt = items[len(items)-1].Item.TS
 			}
 		}

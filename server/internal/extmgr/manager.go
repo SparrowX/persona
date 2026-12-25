@@ -32,6 +32,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agents"
 	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -78,6 +79,21 @@ type Options struct {
 	// ClaimedModule is the owning host adapter's exact installation contract and durable authority source for one
 	// module whose records survive package replacement. Nil keeps ordinary extension behavior.
 	ClaimedModule modapi.ClaimedModulePolicy
+	// ClaimMigration executes an explicit owner-confirmed cutover for a claimed module. Nil keeps the read-only
+	// status surface unavailable and prevents any implicit migration.
+	ClaimMigration ClaimMigrationService
+	// HostSpaceBound classifies an extension tool as a product of a host-managed builtin conversation space that
+	// has no manifest track kind. HostSpaceAdmit validates the caller's evidence and binding against the live
+	// installation and the domain's claim state. The extension manager stays domain-neutral: composition supplies
+	// both predicates; nil keeps the declarative track-kind rules only.
+	HostSpaceBound func(extensionID, toolID string) bool
+	HostSpaceAdmit func(ctx context.Context, extensionID, toolID string, call exttools.SpaceCall, binding exttools.SpaceBinding) bool
+	// HostTools lists tool names the assistant owns (built-in prompt definitions) but whose implementation the
+	// composition routes to an active claimed extension runtime. A package manifest cannot declare these names: the
+	// hub reserves their tool family for its own tools, so the composition supplies the declarations and the same
+	// HostSpaceBound/HostSpaceAdmit policy gates discovery and execution. The manager interprets neither domain names
+	// nor access values beyond the wire read/write classification.
+	HostTools func(extensionID string) []HostToolDecl
 	// Dir is the data directory (~/.persona): hub.json, extensions/ in it, and secret.key unless SecretKey says.
 	Dir string
 	// SecretKey is the manager's own key file (the built-in manager's in its directory, managerconf.OwnFile); "":
@@ -239,6 +255,9 @@ type Manager struct {
 
 	opts Options
 	cfg  *Config
+	// healthClaimFreeBytes is a test seam for server-side disk-capacity measurement. Production uses the manager data
+	// directory and never trusts client-supplied available_bytes.
+	healthClaimFreeBytes func() (int64, error)
 	// larkxPeerUser overrides the direct-chat peer lookup used by the
 	// same-source send guard; nil uses the concrete *db.DB inbox projection.
 	larkxPeerUser func(ctx context.Context, chatID string) (string, bool, error)

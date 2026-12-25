@@ -18,12 +18,8 @@ func TestUserLocationUsesManagerProfile(t *testing.T) {
 		_, err := (assistantLink{h}).snapshotFrom(ctx, id, assistantwire.Snapshot{Epoch: "e", Seq: seq, Profile: p})
 		return err
 	}
-	if err := report(builtin, 1, &assistantwire.Profile{Timezone: "Europe/Paris"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := report(other, 1, &assistantwire.Profile{Timezone: "Asia/Tokyo"}); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, report(builtin, 1, &assistantwire.Profile{Timezone: "Europe/Paris"}))
+	requireNoError(t, report(other, 1, &assistantwire.Profile{Timezone: "Asia/Tokyo"}))
 	for _, tc := range []struct{ id, zone string }{
 		{builtin, "Europe/Paris"},
 		{other, "Asia/Tokyo"},
@@ -34,9 +30,7 @@ func TestUserLocationUsesManagerProfile(t *testing.T) {
 		}
 	}
 	// A snapshot without a profile retains the last one, including while disconnected.
-	if err := report(other, 2, nil); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, report(other, 2, nil))
 	if got := h.userLocationOf(other).String(); got != "Asia/Tokyo" {
 		t.Fatalf("snapshot without profile: zone = %s", got)
 	}
@@ -47,9 +41,7 @@ func TestUserLocationUsesManagerProfile(t *testing.T) {
 		t.Fatalf("stale snapshot replaced profile: zone = %s", got)
 	}
 	for i, zone := range []string{"", "Invalid/Zone"} {
-		if err := report(other, uint64(i+3), &assistantwire.Profile{Timezone: zone}); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, report(other, uint64(i+3), &assistantwire.Profile{Timezone: zone}))
 		if got := h.userLocationOf(other); got != time.Local {
 			t.Errorf("reported zone %q: got %s, want the hub's zone", zone, got)
 		}
@@ -95,15 +87,31 @@ func TestUserLocationFollowsDefaultManager(t *testing.T) {
 		{other, "Asia/Tokyo", true},
 		{assistantwire.AssistantID, "Europe/Paris", false},
 	} {
-		if err := store.PutSetting(ctx, managerDefaultKey, tc.id); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, store.PutSetting(ctx, managerDefaultKey, tc.id))
 		h.ownersChanged()
-		if got := h.userLocation().String(); got != tc.zone {
-			t.Errorf("default %s: zone = %s, want %s", tc.id, got, tc.zone)
-		}
+		waitUntil(t, "the zone of "+tc.id, func() bool { return h.userLocation().String() == tc.zone })
 		if got := h.push.inQuiet(prefs); got != tc.quiet {
 			t.Errorf("default %s: quiet = %t, want %t", tc.id, got, tc.quiet)
 		}
+	}
+}
+
+// The zone is the last one read while the database hangs, and asking for it does not wait.
+func TestUserLocationDoesNotWaitForTheDatabase(t *testing.T) {
+	h, store := newProfileTestHub(t, "m-0a0b0c")
+	_, err := (assistantLink{h}).snapshotFrom(t.Context(), "m-0a0b0c", assistantwire.Snapshot{Epoch: "e", Seq: 1, Profile: &assistantwire.Profile{Timezone: "Asia/Tokyo"}})
+	requireNoError(t, err)
+	requireNoError(t, store.PutSetting(t.Context(), managerDefaultKey, "m-0a0b0c"))
+	store.settings.mu.Lock() // no setting is read while it is held
+	defer store.settings.mu.Unlock()
+	for i, want := range []string{time.Local.String(), "Asia/Tokyo", "Asia/Tokyo"} { // never read, just read, hanging again
+		h.ownersChanged() // as when the manager's connection goes with the database
+		if i == 1 {
+			store.settings.mu.Unlock()
+			h.defaultOwner(t.Context())
+			store.settings.mu.Lock()
+		}
+		got := h.userLocation().String()
+		requireThat(t, got == want, "%d: zone = %s, want %s", i, got, want)
 	}
 }

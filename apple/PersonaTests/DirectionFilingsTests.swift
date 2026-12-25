@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Persona
 import PersonaWire
@@ -418,5 +419,48 @@ struct DirectionFilingsTests {
         #expect(working.leader("lead-a")?.tasks.count == 1, "the rest of the tree is as the hub gave it")
         _ = s.takeFiled(DirectionTree(directions: [DirectionTree.Direction(id: "lead-b")]))
         #expect(s.filedLive("lead-a").isEmpty, "a direction gone from the tree lists none")
+    }
+
+    /// Disclosure on a direction without open to-dos tracks live filed rows (including optimistic pending moves)
+    /// while `direction_sessions` is enabled, and stays hidden when the feature is off or only idle sessions move in.
+    @Test func emptyDirectionDisclosureFollowsOptimisticLiveFilings() async throws {
+        let hub = FakeHub(), probe = Probe()
+        hub.onAsync("PUT", Self.path) { _ in
+            try await Task.sleep(for: .seconds(30))
+            return Data("{}".utf8)
+        }
+        let s = store(hub, probe)
+        let empty = DirectionTree.Direction(id: "lead-a", name: "Product", tasks: [])
+
+        // Initially empty -> no disclosure.
+        let initialRows = s.rows(s.filedLive("lead-a"), in: "lead-a", group: "", live: true)
+        #expect(!AssistantSidebarDirection<EmptyView>.showsDisclosure(empty, showsFiled: true, liveFiledRows: initialRows))
+
+        // Optimistic move of an idle session into an empty direction -> still no live filed rows, no disclosure.
+        let idleKey = SessionKey(machineID: "m", sessionID: "idle-chat")
+        s.move(idleKey, title: "Quiet", state: .idle, to: Self.product, from: nil)
+        let idleRows = s.rows(s.filedLive("lead-a"), in: "lead-a", group: "", live: true)
+        #expect(idleRows.isEmpty)
+        #expect(!AssistantSidebarDirection<EmptyView>.showsDisclosure(empty, showsFiled: true, liveFiledRows: idleRows))
+
+        // Optimistic move of a live (working) session into an empty direction -> shows disclosure while feature is on,
+        // and hides disclosure when direction_sessions is off.
+        s.move(Self.key, title: "Trip", state: .working, to: Self.product, from: nil)
+        let liveRows = s.rows(s.filedLive("lead-a"), in: "lead-a", group: "", live: true)
+        #expect(liveRows.map(\.id) == ["m/s"])
+        #expect(AssistantSidebarDirection<EmptyView>.showsDisclosure(empty, showsFiled: true, liveFiledRows: liveRows))
+        #expect(!AssistantSidebarDirection<EmptyView>.showsDisclosure(empty, showsFiled: false, liveFiledRows: liveRows))
+
+        // Moving the only live filed session out of an empty direction hides disclosure again even if open == true.
+        let source = DirectionTree.Direction(id: "lead-b", name: "Ops", tasks: [])
+        let tree = DirectionTree(directions: [
+            DirectionTree.Direction(id: "lead-b", name: "Ops", tasks: [],
+                                    sessions: [DirectionTree.FiledSession(machineID: "m", sessionID: "s", title: "Trip", state: "working")]),
+        ])
+        _ = s.takeFiled(tree)
+        let sourceRowsAfterMoveOut = s.rows(s.filedLive("lead-b"), in: "lead-b", group: "", live: true)
+        #expect(sourceRowsAfterMoveOut.isEmpty)
+        #expect(!AssistantSidebarDirection<EmptyView>.showsDisclosure(source, showsFiled: true, liveFiledRows: sourceRowsAfterMoveOut))
+        #expect(!AssistantSidebarDirection<EmptyView>.showsChildren(source, open: true, showsFiled: true, liveFiledRows: sourceRowsAfterMoveOut))
     }
 }

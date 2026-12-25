@@ -97,27 +97,15 @@ func (h *Manager) moduleProviderStatus(ctx context.Context, policy modapi.Claime
 func claimedInstallationMatches(p *extension.Extension, spaceID modapi.StorageSpaceID, official bool,
 	target modapi.ClaimedInstallationTarget, evidence modapi.PackageEvidence,
 	contract modapi.ClaimedModuleContract, moduleOn bool) (matched, enabled bool) {
-	if p == nil || p.Full == nil || p.Problem != "" || !official || p.Record.Remote != nil ||
-		p.Record.ID != string(contract.ID) || p.Record.Source != extension.SourceInstalled ||
-		!p.Full.Runtime.SpeaksRPC() || p.Record.GrantedDigest == "" ||
-		p.Record.GrantedDigest != extension.Digest(p.Full) ||
-		target.Extension != contract.ID || target.StorageKey != p.Record.StorageKey() ||
-		target.SpaceID == "" || target.SpaceID != spaceID || target.InstallationGeneration <= 0 ||
-		target.InstallationGeneration != p.Record.InstalledAt.UTC().UnixMicro() ||
-		evidence.PackageVersion != "" && evidence.PackageVersion != p.Record.Version ||
-		evidence.PackageDigest != "" && evidence.PackageDigest != p.Record.PackageDigest {
+	if !claimedInstallationInvariants(p, spaceID, official, target, contract) {
 		return false, false
 	}
-	for _, collection := range contract.RequiredRecords {
-		if !p.Record.Granted.Storage.AllowsRecord(extension.RecordCollection(collection)) {
-			return false, false
-		}
-	}
-	for _, required := range contract.RequiredContributions {
-		point, id, _ := strings.Cut(required, "/")
-		if !slices.Contains(p.Full.Items(point), id) {
-			return false, false
-		}
+	// The claim pins the exact approved package; a version or digest mismatch fails closed. Only an
+	// official in-place upgrade rotates this evidence (refreshClaimedModuleEvidenceAfterUpgrade), and
+	// that rotation re-runs every invariant above.
+	if (evidence.PackageVersion != "" && evidence.PackageVersion != p.Record.Version) ||
+		(evidence.PackageDigest != "" && evidence.PackageDigest != p.Record.PackageDigest) {
+		return false, false
 	}
 	enabled = p.Record.Enabled && moduleOn
 	for _, required := range contract.RequiredContributions {
@@ -127,6 +115,105 @@ func claimedInstallationMatches(p *extension.Extension, spaceID modapi.StorageSp
 		}
 	}
 	return true, enabled
+}
+
+// claimedInstallationInvariants verifies the stable identity, provenance, grant and contribution facts that must
+// survive an official in-place upgrade of one claimed installation. It deliberately excludes the pinned package
+// evidence: an upgrade changes Version/PackageDigest and refreshClaimedModuleEvidenceAfterUpgrade re-pins them only
+// after these invariants hold.
+func claimedInstallationInvariants(p *extension.Extension, spaceID modapi.StorageSpaceID, official bool,
+	target modapi.ClaimedInstallationTarget, contract modapi.ClaimedModuleContract) bool {
+	if p == nil || p.Full == nil || p.Problem != "" || !official || p.Record.Remote != nil ||
+		p.Record.ID != string(contract.ID) || p.Record.Source != extension.SourceInstalled ||
+		!p.Full.Runtime.SpeaksRPC() || p.Record.GrantedDigest == "" ||
+		p.Record.GrantedDigest != extension.Digest(p.Full) ||
+		target.Extension != contract.ID || target.StorageKey != p.Record.StorageKey() ||
+		target.SpaceID == "" || target.SpaceID != spaceID || target.InstallationGeneration <= 0 ||
+		target.InstallationGeneration != p.Record.InstalledAt.UTC().UnixMicro() {
+		return false
+	}
+	for _, collection := range contract.RequiredRecords {
+		if !p.Record.Granted.Storage.AllowsRecord(extension.RecordCollection(collection)) {
+			return false
+		}
+	}
+	for _, required := range contract.RequiredContributions {
+		point, id, _ := strings.Cut(required, "/")
+		if !slices.Contains(p.Full.Items(point), id) {
+			return false
+		}
+	}
+	return true
+}
+
+// reconcileClaimedModuleEvidenceAfterLoad repairs the one in-memory upgrade callback that can be lost when the process
+// exits after Registry.Load commits a package but before its change handler refreshes claim evidence. It uses the same
+// fail-closed stable invariants and atomic adapter CAS as the live upgrade path; it never changes ownership or enables
+// a module.
+func (h *Manager) reconcileClaimedModuleEvidenceAfterLoad(ctx context.Context) {
+	if h == nil || h.opts.ClaimedModule == nil || h.extensions == nil || h.extensions.reg == nil {
+		return
+	}
+	p := h.extensions.reg.SnapshotExact(string(h.opts.ClaimedModule.Contract().ID))
+	if p == nil {
+		return
+	}
+	h.refreshClaimedModuleEvidenceAfterUpgrade(ctx, p, "startup reconciliation")
+}
+
+// refreshClaimedModuleEvidenceAfterUpgrade re-pins the claim's package evidence after an official in-place upgrade
+// of the claimed module. It runs on the registry's upgraded change, after the new record and manifest are committed.
+// The same stable invariants as claimedInstallationMatches must hold against the current snapshot and the
+// persisted target; the authority adapter then performs an atomic state/epoch/target-CAS update that preserves the
+// original claim source and authorization digest and records the upgrading actor. Every failure is logged and
+// leaves the old evidence in place, so status stays fail-closed until a verified upgrade or an explicit re-claim.
+func (h *Manager) refreshClaimedModuleEvidenceAfterUpgrade(ctx context.Context, p *extension.Extension, actor string) {
+	if h == nil || p == nil || h.opts.ClaimedModule == nil {
+		return
+	}
+	policy := h.opts.ClaimedModule
+	contract := policy.Contract()
+	if p.Record.ID != string(contract.ID) {
+		return
+	}
+	ownership, err := policy.ModuleOwnershipSnapshot(ctx)
+	if err != nil {
+		h.logf("claimed module %s: evidence refresh skipped: ownership read failed: %v", contract.ID, err)
+		return
+	}
+	if ownership.State != modapi.ModuleOwnershipClaimed || ownership.Epoch <= 0 {
+		return
+	}
+	if ownership.Evidence.PackageVersion == p.Record.Version &&
+		ownership.Evidence.PackageDigest == p.Record.PackageDigest {
+		return
+	}
+	spaces, ok := h.opts.Store.(recordSpaceStore)
+	if !ok {
+		h.logf("claimed module %s: evidence refresh skipped: manager store cannot resolve storage spaces", contract.ID)
+		return
+	}
+	spaceID, found, err := spaces.ExtensionStorageSpaceID(ctx, p.Record.StorageKey(), p.Record.InstalledAt)
+	if err != nil {
+		h.logf("claimed module %s: evidence refresh skipped: storage space read failed: %v", contract.ID, err)
+		return
+	}
+	if !found {
+		spaceID = ""
+	}
+	official := officialPackage(p.Record, h.signedMarketSpec(ctx))
+	if !claimedInstallationInvariants(p, modapi.StorageSpaceID(spaceID), official, ownership.Target, contract) {
+		h.logf("claimed module %s: evidence refresh refused: the upgraded installation failed claim invariants", contract.ID)
+		return
+	}
+	if p.Record.Version == "" || p.Record.PackageDigest == "" {
+		h.logf("claimed module %s: evidence refresh refused: the upgraded package has no version or digest", contract.ID)
+		return
+	}
+	evidence := modapi.PackageEvidence{PackageVersion: p.Record.Version, PackageDigest: p.Record.PackageDigest}
+	if err := policy.RefreshClaimEvidence(ctx, ownership, evidence, actor); err != nil {
+		h.logf("claimed module %s: evidence refresh failed: %v", contract.ID, err)
+	}
 }
 
 // claimedProviderIdentity derives each identity only for its own purpose. The stable record refs do not contain the

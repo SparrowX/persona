@@ -33,7 +33,8 @@ func TestTitleTopic(t *testing.T) {
 		"####### 七级井号":                   "####### 七级井号", // seven hashes are not a heading
 		"##no-space":                     "##no-space",
 		strings.Repeat(">", 20000) + "x": "x", // a long quote chain is one anchored, linear match
-		strings.Repeat("修", 20):          strings.Repeat("修", MaxTopic),
+		strings.Repeat("修", 20):          strings.Repeat("修", MaxTopic-1) + "…",
+		"查 order_sync_worker 今天的报警":      "查 order_sync_worker 今天的…", // an identifier uses half its characters (#40500)
 	} {
 		if got := Topic(in); got != want {
 			t.Errorf("Topic(%q) = %q, want %q", in, got, want)

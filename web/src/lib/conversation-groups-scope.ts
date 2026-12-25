@@ -41,8 +41,8 @@ export function groupProfileCurrent(profile: AssistantInfo | null | undefined): 
 /** Why the groups cannot be changed at this moment, for the menu and the drag to say:
  *  `saving` the last change is still on its way; `loading` this page has no profile of its own login and assistant yet (a
  *  saved copy, or the list of assistants not read); `changed` the groups or the login moved on since the gesture began;
- *  `task` a scheduled task's chat is in no group. */
-export type GroupHold = "saving" | "loading" | "changed" | "task";
+ *  `task` a scheduled task's chat is in no group; `pinned` a pinned chat stays under Pinned until unpinned (#39427). */
+export type GroupHold = "saving" | "loading" | "changed" | "task" | "pinned";
 
 export function groupHold(profile: AssistantInfo | null | undefined): GroupHold | undefined {
   if (!groupProfileCurrent(profile)) return "loading";

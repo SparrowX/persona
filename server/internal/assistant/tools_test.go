@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -1212,21 +1213,17 @@ func TestStartResultUnknown(t *testing.T) {
 }
 
 func TestTracksNodeWriteClassification(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		method string
-		want   bool
-	}{
-		{"session send", DeviceSessionSend, true},
-		{"session start", DeviceSessionStart, true},
-		{"task terminal close", devicewire.MethodCloseTaskTerminal, true},
-		{"unrelated method", DeviceSessionItems, false},
+	for _, method := range []string{
+		DeviceSessionSend, DeviceSessionSendOnce, proto.MethodSessionSendUnseen, DeviceSessionStart,
+		devicewire.MethodResumeSessionOnce, devicewire.MethodStartWorkSession, devicewire.MethodStartBackendSession,
+		assistantwire.DeviceAssistantAnswerAgain, assistantwire.DeviceAssistantResumeTurn, devicewire.MethodCloseTaskTerminal,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := tracksNodeWrite(tc.method); got != tc.want {
-				t.Fatalf("tracksNodeWrite(%q) = %t, want %t", tc.method, got, tc.want)
-			}
-		})
+		if !tracksNodeWrite(method) {
+			t.Errorf("tracksNodeWrite(%q) = false, want true", method)
+		}
+	}
+	if tracksNodeWrite(DeviceSessionItems) {
+		t.Error("tracksNodeWrite(DeviceSessionItems) = true, want false")
 	}
 }
 

@@ -194,7 +194,7 @@ Spec == Init /\ [][Next]_Vars
 
 QCons ==
   /\ \A m \in Msgs : (mstat[m] = "q") = InQ(m)
-  /\ Len(queue) ≤ QMax
+  /\ Len(queue) <= QMax
   /\ \A i,j \in 1..Len(queue) : i # j => queue[i] # queue[j]
 
 I1Conserve  == QCons
@@ -204,13 +204,13 @@ I3Fence     == bgmark = NoM \/ BGen = round
    legal only for the one safe cancel_unavailable arm. The pre-fix busy reject
    of a cancellable wait leaves rej="busy" and violates this in FIXED=FALSE. *)
 I4NoReject  == fg # "rejected" \/ rej = "cancel_unavailable"
-I5Align     == CGen ≤ round /\ applied ≤ round /\ ~(CurSt = "d" /\ fg = "active")
+I5Align     == CGen <= round /\ applied <= round /\ ~(CurSt = "d" /\ fg = "active")
 AllSafe     == I1Conserve /\ I2NoStuck /\ I3Fence /\ I4NoReject /\ I5Align
 
 NeverDone        == \A m \in Msgs : mstat[m] # "d"
-NeverSteerAfterBg == ~(round ≥ 2 /\ cur = 2 /\ bg = "run" /\ CGen = 1)
+NeverSteerAfterBg == ~(round >= 2 /\ cur = 2 /\ bg = "run" /\ CGen = 1)
 NeverCrashRecover == ~(crashN > 0 /\ procs.ts = "up" /\ procs.go = "up")
-CancelEscReached  == round ≥ 2 /\ bg = "none" /\ fg = "active" /\ cur # 0 /\ mstat[cur] = "f"
+CancelEscReached  == round >= 2 /\ bg = "none" /\ fg = "active" /\ cur # 0 /\ mstat[cur] = "f"
 NeverCancelEscape == ~CancelEscReached
 (* Witness probe: the safe cancel_unavailable rejection must be reachable in
    the FIXED=TRUE model (so the probe invariant is expected to be violated). *)

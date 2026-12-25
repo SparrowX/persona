@@ -78,6 +78,7 @@ import persona.core.hub.HubNetwork
 import persona.core.hub.HubNetworkTransport
 import persona.core.hub.OkHttpHubConnection
 import persona.core.hub.endpointKey
+import persona.platform.phonetools.control.PhoneControlAccessibilityRecovery
 import kotlin.concurrent.thread
 
 /** Startup restores pairings off the caller and starts each restored connection on the network Android already knows (#4055). */
@@ -143,6 +144,92 @@ class ConnectionRuntimeStartupTest {
             if (!released && restoreLock.isLocked) restoreLock.unlock()
             runtime.groups.value.forEach { it.close() }
             runtime.dataStore.close()
+        }
+    }
+
+    /** Unpairing erases the pairing scope and must also invalidate the process-wide remote-control recovery mirror (#40470 review). */
+    @Test fun unpairingClearsTheRemoteControlRecoveryMirror() = runBlocking<Unit> {
+        WorkManagerTestInitHelper.initializeTestWorkManager(app)
+        val runtime = ConnectionRuntime(app)
+        try {
+            val scope = HubScope("test-hub", "generation")
+            PhoneControlAccessibilityRecovery.bindPairing(app, scope)
+            PhoneControlAccessibilityRecovery.setMasterSwitch(app, true, owner = scope)
+            PhoneControlAccessibilityRecovery.onServiceConnected(app)
+            assertEquals(true, PhoneControlAccessibilityRecovery.masterSwitch(app))
+
+            runtime.unpair()
+
+            assertNull(PhoneControlAccessibilityRecovery.masterSwitch(app))
+            assertEquals(
+                PhoneControlAccessibilityRecovery.Intent.Unknown,
+                PhoneControlAccessibilityRecovery.intent(app),
+            )
+            assertFalse(PhoneControlAccessibilityRecovery.reminderNeeded(app))
+        } finally {
+            PhoneControlAccessibilityRecovery.resetForTest(app)
+            runtime.dataStore.close()
+        }
+    }
+
+    /**
+     * Replacing a group's home hub closes and reopens the group with the same storage scope. The new runtime must be
+     * able to recover and write the master switch again; only the old runtime instance's late writes are rejected
+     * (#40731 review P2).
+     */
+    @Test fun reopenedGroupWithRetainedStorageKeepsRecoveryEligibleForNewRuntime() = runBlocking<Unit> {
+        WorkManagerTestInitHelper.initializeTestWorkManager(app)
+        val runtime = ConnectionRuntime(app)
+        try {
+            runtime.pair(credentials())
+            val storageScope = checkNotNull(runtime.scopedData.value).scope
+            val oldToken = Any()
+            PhoneControlAccessibilityRecovery.bindPairing(app, storageScope, oldToken)
+            PhoneControlAccessibilityRecovery.setMasterSwitch(
+                app, true, owner = storageScope, runtimeToken = oldToken,
+            )
+
+            // Re-pair the same hub: new pairing generation, same group storage; applyLocked closes and reopens it.
+            runtime.addHub(credentials().copy(deviceToken = "replacement-token"))
+
+            val newToken = Any()
+            PhoneControlAccessibilityRecovery.bindPairing(app, storageScope, newToken)
+            val own = android.content.ComponentName(
+                app,
+                persona.platform.phonetools.control.PhoneControlAccessibilityService::class.java,
+            ).flattenToString()
+            android.provider.Settings.Secure.putString(
+                app.contentResolver,
+                android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                own,
+            )
+
+            val outcome = PhoneControlAccessibilityRecovery.recover(
+                app,
+                masterEnabled = true,
+                legacyMasterEnabled = true,
+                owner = storageScope,
+                runtimeToken = newToken,
+            )
+            assertEquals(
+                PhoneControlAccessibilityRecovery.Outcome.AlreadyEnabled,
+                outcome,
+            )
+            PhoneControlAccessibilityRecovery.setMasterSwitch(
+                app, false, owner = storageScope, runtimeToken = newToken,
+            )
+            assertEquals(false, PhoneControlAccessibilityRecovery.masterSwitch(app))
+
+            // The closing runtime's late write cannot resurrect the enabled value.
+            PhoneControlAccessibilityRecovery.setMasterSwitch(
+                app, true, owner = storageScope, runtimeToken = oldToken,
+            )
+            assertEquals(false, PhoneControlAccessibilityRecovery.masterSwitch(app))
+        } finally {
+            PhoneControlAccessibilityRecovery.resetForTest(app)
+            runtime.groups.value.forEach { it.close() }
+            runtime.dataStore.close()
+            WorkManagerTestInitHelper.closeWorkDatabase()
         }
     }
 

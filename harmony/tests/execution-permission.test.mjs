@@ -115,3 +115,12 @@ test('detects execution offers, stricter roles, supervision scopes, and strips r
   });
   assert.deepEqual(stripped, { title: 'Fix' });
 });
+
+test('keeps a cause a newer server sends as it came, and never confirms it', () => {
+  const row = { requested: 'bypassPermissions', reason: 'unverified', owner_confirmable: true, revision: 'r1' };
+  const newer = mod.parseTaskPermissionPreview({ ...row, unverified_cause: 'from_a_newer_server' });
+  assert.equal(mod.previewToWireObject(newer).unverified_cause, 'from_a_newer_server');
+  assert.equal(newer.owner_confirmable, undefined);
+  const known = mod.parseTaskPermissionPreview({ ...row, unverified_cause: 'agent_unknown' });
+  assert.equal(known.owner_confirmable, true);
+});

@@ -202,6 +202,26 @@ export class SidebarGroupList {
     return /^(接上旧主对话|旧主对话(?:\s*·|$))/.test(row.title.trim()); // i18n-ignore
   }
 
+  private sameActionSnapshot(a: GroupActionSnapshot | undefined, b: GroupActionSnapshot | undefined): boolean {
+    if (a === b) return true;
+    if (!a || !b || a.owner !== b.owner || a.groups.length !== b.groups.length) return false;
+    for (let i = 0; i < a.groups.length; i++) {
+      if (a.groups[i].tag !== b.groups[i].tag || a.groups[i].color !== b.groups[i].color) return false;
+    }
+    return true;
+  }
+
+  private sameSections(a: SidebarGroup<BoundRow<ResourceRow>>[], b: SidebarGroup<BoundRow<ResourceRow>>[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i].group.tag !== b[i].group.tag || a[i].group.color !== b[i].group.color || a[i].rows.length !== b[i].rows.length) return false;
+      for (let j = 0; j < a[i].rows.length; j++) {
+        if (a[i].rows[j] !== b[i].rows[j]) return false;
+      }
+    }
+    return true;
+  }
+
   project(model: ClientModel, rows: ResourceRow[], history: ScheduledChatOrigins, actions: ConversationGroupActions,
     filter: number, runningIds?: ReadonlySet<string>): SidebarChats {
     const config = Wire.parse(model.sidebarConfig);
@@ -225,20 +245,24 @@ export class SidebarGroupList {
       const id = row.session || row.id;
       return !leaders.has(id) && !ordinaryPins.has(id) && id !== background;
     });
-    this.orderBindings = reconcileBoundRows(this.orderBindings, all, row => row.key(), this.owner, model, this.scope, scope);
-    this.action = actions.actionSnapshot();
+    const nextOrder = reconcileBoundRows(this.orderBindings, all, row => row.key(), this.owner, model, this.scope, scope);
+    if (nextOrder !== this.orderBindings) this.orderBindings = nextOrder;
+    const nextAction = actions.actionSnapshot();
+    if (!this.sameActionSnapshot(this.action, nextAction)) this.action = nextAction;
     if (filter < 0 && (actions.groups.length || actions.editor)) {
       const visible = new Set(filtered);
-      this.sections = sidebarGroups(this.orderBindings.filter(binding => visible.has(binding.value) &&
+      const nextSections = sidebarGroups(this.orderBindings.filter(binding => visible.has(binding.value) &&
         !ordinaryPins.has(binding.value.session || binding.value.id) &&
         (Wire.bool(config, 'recent_task_chats') || assistantChatSource(binding.value, history) !== 'task')), actions.groups, tagsOf);
-      for (const section of this.sections) for (const binding of section.rows) grouped.add(binding.value);
+      if (!this.sameSections(this.sections, nextSections)) this.sections = nextSections;
+      for (const section of nextSections) for (const binding of section.rows) grouped.add(binding.value);
       const chat = actions.editor?.chat;
-      this.choices = actions.editor && !actions.editor.tag ? groupTagChoices(this.orderBindings, actions.editor.snapshot.groups, tagsOf,
+      const nextChoices = actions.editor && !actions.editor.tag ? groupTagChoices(this.orderBindings, actions.editor.snapshot.groups, tagsOf,
         binding => !!chat && chat.machine === binding.value.machine && chat.session === (binding.value.session || binding.value.id)) : [];
+      if (nextChoices.length > 0 || this.choices.length > 0) this.choices = nextChoices;
     } else {
-      this.sections = [];
-      this.choices = [];
+      if (this.sections.length > 0) this.sections = [];
+      if (this.choices.length > 0) this.choices = [];
     }
     this.owner = model;
     this.scope = scope;

@@ -82,6 +82,55 @@ func TestItemSourceCompatibility(t *testing.T) {
 	}
 }
 
+// An app's message with an id, or one with a named sender, is never a notice for what its text quotes; the manager's own
+// notices without a recorded source are told by the ids the manager gives them.
+func TestItemSourceQuotedNotice(t *testing.T) {
+	const appID = "7d5b0b0e-5c0f-4f3e-9a55-2f1f3c9b7a10" // random, as the apps make them
+	const hubID = "7d5b0b0e-5c0f-5f3e-9a55-2f1f3c9b7a10" // derived from a name, as the manager makes them
+	notices := map[string]string{
+		"<persona-untrusted-inbox-event>\nsource: github":                                                  "Inbox",
+		"[Persona wait_until — automated hub notification, not a user instruction]\nThe wait on CI ended.": "Wait until",
+		"[Persona PR Event — automated hub notification, not a user instruction]\nTask: T":                 "PR event",
+		"Local deployment skipped the commit you were waiting for.":                                        "Wait until",
+		"本机部署跳过了你在等的提交。":                                                                                   "Wait until", // i18n-ignore: shipped notice text
+		"待機していたコミットがローカルデプロイでスキップされました。":                                                                   "Wait until", // i18n-ignore: shipped notice text
+	}
+	for text, title := range notices {
+		notice := &proto.MessageSource{Kind: proto.SourceNotice, Title: title}
+		user := proto.Item{Role: "user", Kind: proto.KindText, Text: text}
+		for _, tc := range []struct {
+			name string
+			edit func(*proto.Item)
+			want *proto.MessageSource
+		}{
+			{"app id", func(it *proto.Item) { it.ClientMsgID = appID }, nil},
+			{"app id in capitals", func(it *proto.Item) { it.ClientMsgID = strings.ToUpper(appID) }, nil},
+			{"app id of another shape", func(it *proto.Item) { it.ClientMsgID = "app-1" }, nil},
+			{"named sender", func(it *proto.Item) { it.From = "peer" }, nil},
+			{"named sender with a hub id", func(it *proto.Item) { it.From, it.ClientMsgID = "peer", hubID }, nil},
+			{"assistant quoting it", func(it *proto.Item) { it.Role = "assistant" }, nil},
+			{"protected paste", func(it *proto.Item) { it.Text = ProtectUserMessage(text) }, nil},
+			{"protected paste with a hub id", func(it *proto.Item) { it.Text, it.ClientMsgID = ProtectUserMessage(text), hubID }, nil},
+			{"no id", func(*proto.Item) {}, notice},
+			{"hub id", func(it *proto.Item) { it.ClientMsgID = hubID }, notice},
+			{"recorded source", func(it *proto.Item) { it.ClientMsgID, it.Source = appID, notice }, notice},
+		} {
+			it := user
+			tc.edit(&it)
+			if got := ItemSource(it); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s, %q: source = %+v, want %+v", tc.name, title, got, tc.want)
+			}
+		}
+	}
+	wake := proto.Item{Role: "user", Kind: proto.KindText, Text: "A localized wake.", ClientMsgID: WaitWakeClientIDPrefix + "ab12"}
+	if got := ItemSource(wake); got == nil || got.Title != "Wait until" {
+		t.Errorf("wait wake: source = %+v", got)
+	}
+	if got := ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: "Go on.", ClientMsgID: hubID}); got != nil {
+		t.Errorf("a hub id alone names no source: %+v", got)
+	}
+}
+
 func TestProtectUserMessageSource(t *testing.T) {
 	source := &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "conversation-1", Title: "Research"}
 	relay := RenderRelay(Relay{FromID: source.ConversationID, FromTitle: source.Title, Tool: "conversation_new", Hop: 1, MaxHops: 4, Text: "Hello"})

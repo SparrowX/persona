@@ -9,11 +9,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 )
-
-// connectorNotFound: the connector's error for a 404 or 422 ("GitHub GET <path>: 404 …").
-var connectorNotFound = lazyre.New(`: (404|422)\b`)
 
 // compareEmptyPage is a page number well past page 1; GitHub caps a compare at 10,000 commits.
 const compareEmptyPage = 1000
@@ -31,11 +28,17 @@ func GetWithConfig(ctx context.Context, base string, client *http.Client, via fu
 	if via != nil {
 		if ok, err := via(ctx, path, out); ok {
 			if err != nil {
-				if m := connectorNotFound.FindStringSubmatch(err.Error()); m != nil {
-					if m[1] == "422" {
-						return ErrUnprocessable
+				text := err.Error()
+				for i, code := range httpstatus.Codes(text) {
+					if !strings.HasSuffix(text[:i], ": ") {
+						continue
 					}
-					return ErrNotFound
+					switch code {
+					case "422":
+						return ErrUnprocessable
+					case "404":
+						return ErrNotFound
+					}
 				}
 			}
 			return err

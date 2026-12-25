@@ -276,3 +276,58 @@ func TestSessionsSnapshotConcurrentReadWrite(t *testing.T) {
 		t.Fatal(msg)
 	}
 }
+
+func TestAppendSessionsSnapshotStateSeparatesPreListPartialAndComplete(t *testing.T) {
+	d := newTestDevices(t)
+	a, b := net.Pipe()
+	t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
+	peer := rpc.New("m", a)
+	m := newMachine(d, MachineConfig{ID: "box", Name: "box", Kind: "ssh"})
+	d.addEntry(m)
+
+	// Retained pre-reconnect snapshot before current connection lists: listed=false, complete=false.
+	m.mu.Lock()
+	m.peer, m.online = peer, true
+	m.sessions = []proto.Session{{SessionID: "stale-from-prev-conn"}}
+	m.sessionsListed, m.initialListDone, m.sessionsComplete = false, false, false
+	m.mu.Unlock()
+	list, found, listed, complete := d.AppendSessionsSnapshotState(nil, "box")
+	if !found || listed || complete || len(list) != 1 || list[0].SessionID != "stale-from-prev-conn" {
+		t.Fatalf("pre-list state = (%+v, found=%v, listed=%v, complete=%v), want found=true listed=false complete=false", list, found, listed, complete)
+	}
+
+	// Current connection supplies an incomplete snapshot: listed=true, complete=false.
+	m.setSessionsState([]proto.Session{{SessionID: "partial-live"}}, true, false)
+	list, found, listed, complete = d.AppendSessionsSnapshotState(nil, "box")
+	if !found || !listed || complete || len(list) != 1 || list[0].SessionID != "partial-live" {
+		t.Fatalf("partial state = (%+v, found=%v, listed=%v, complete=%v), want found=true listed=true complete=false", list, found, listed, complete)
+	}
+
+	// Warm or reload grace suppresses both listed and complete.
+	m.mu.Lock()
+	m.warmUntil = time.Now().Add(time.Minute)
+	m.mu.Unlock()
+	_, found, listed, complete = d.AppendSessionsSnapshotState(nil, "box")
+	if !found || listed || complete {
+		t.Fatalf("warm grace state = (found=%v, listed=%v, complete=%v), want found=true listed=false complete=false", found, listed, complete)
+	}
+	m.mu.Lock()
+	m.warmUntil = time.Time{}
+	m.mu.Unlock()
+
+	// Complete snapshot enables both listed and complete.
+	m.setSessionsState([]proto.Session{{SessionID: "full-1"}, {SessionID: "full-2"}}, true, true)
+	list, found, listed, complete = d.AppendSessionsSnapshotState(nil, "box")
+	if !found || !listed || !complete || len(list) != 2 {
+		t.Fatalf("complete state = (%+v, found=%v, listed=%v, complete=%v), want found=true listed=true complete=true", list, found, listed, complete)
+	}
+
+	// Disconnected machine reports listed=false, complete=false.
+	m.mu.Lock()
+	m.online = false
+	m.mu.Unlock()
+	_, found, listed, complete = d.AppendSessionsSnapshotState(nil, "box")
+	if !found || listed || complete {
+		t.Fatalf("offline state = (found=%v, listed=%v, complete=%v), want found=true listed=false complete=false", found, listed, complete)
+	}
+}

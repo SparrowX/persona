@@ -449,6 +449,74 @@
           ]
         }
       ]
+    },
+    {
+      "name": "empty_stream_hello_never_resumes",
+      "description": "A hello whose stream is the empty string behaves like an absent stream: it never resumes, clears any cursor and asks the host to refetch, whether the driver starts fresh or already holds a cursor.",
+      "source": "apple/Shared/Reconnect.swift EventCursor.afterHello; apple/Shared/LiveConnection.swift note",
+      "derived": true,
+      "input": {
+        "features": "session_live,sessions_delta,extension_operations,managers,desktops_link,persona_contracts_v1",
+        "initial": {
+          "config": null, "socket": "idle", "generation": 0, "cursor": null, "resumed": false,
+          "stalled": false, "rejected": false, "restart_notice": false, "backoff_ms": 1000, "drop": null,
+          "background": false, "suspended": false, "network_up": true, "shown": "online", "timer_serial": 0,
+          "timers": []
+        },
+        "events": [
+          {"now": 0, "kind": "connect", "config": {"hub": 1, "credential": 1}},
+          {"now": 1, "kind": "frame", "generation": 1, "meta": {"kind": "hello", "stream": "", "seq": 0, "resumed": true}},
+          {"now": 2, "kind": "frame", "generation": 1, "meta": {"kind": "hello", "stream": "a", "seq": 0}},
+          {"now": 3, "kind": "frame", "generation": 1, "meta": {"kind": "hello", "stream": "", "resumed": true}}
+        ]
+      },
+      "expected": [
+        {
+          "state": {
+            "config": {"hub": 1, "credential": 1}, "socket": "connecting", "generation": 1, "cursor": null, "resumed": false,
+            "stalled": false, "rejected": false, "restart_notice": false, "backoff_ms": 1000, "drop": null,
+            "background": false, "suspended": false, "network_up": true, "shown": "online", "timer_serial": 1,
+            "timers": [{"kind": "phase", "id": 1, "at": 1500}]
+          },
+          "actions": [
+            {"kind": "open_socket", "generation": 1, "config": {"hub": 1, "credential": 1}, "query": [["features", "session_live,sessions_delta,extension_operations,managers,desktops_link,persona_contracts_v1"]]},
+            {"kind": "schedule", "timer": {"kind": "phase", "id": 1, "at": 1500}}
+          ]
+        },
+        {
+          "state": {
+            "config": {"hub": 1, "credential": 1}, "socket": "connected", "generation": 1, "cursor": null, "resumed": false,
+            "stalled": false, "rejected": false, "restart_notice": false, "backoff_ms": 1000, "drop": null,
+            "background": false, "suspended": false, "network_up": true, "shown": "online", "timer_serial": 1,
+            "timers": []
+          },
+          "actions": [
+            {"kind": "send_ws", "generation": 1, "message": "client_hello"},
+            {"kind": "did_connect", "generation": 1, "refetch": true},
+            {"kind": "cancel_timer", "timer": {"kind": "phase", "id": 1, "at": 1500}}
+          ]
+        },
+        {
+          "state": {
+            "config": {"hub": 1, "credential": 1}, "socket": "connected", "generation": 1, "cursor": {"stream": "a", "seq": 0}, "resumed": false,
+            "stalled": false, "rejected": false, "restart_notice": false, "backoff_ms": 1000, "drop": null,
+            "background": false, "suspended": false, "network_up": true, "shown": "online", "timer_serial": 1,
+            "timers": []
+          },
+          "actions": [
+          ]
+        },
+        {
+          "state": {
+            "config": {"hub": 1, "credential": 1}, "socket": "connected", "generation": 1, "cursor": null, "resumed": false,
+            "stalled": false, "rejected": false, "restart_notice": false, "backoff_ms": 1000, "drop": null,
+            "background": false, "suspended": false, "network_up": true, "shown": "online", "timer_serial": 1,
+            "timers": []
+          },
+          "actions": [
+          ]
+        }
+      ]
     }
   ]
 }

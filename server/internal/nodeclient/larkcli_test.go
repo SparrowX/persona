@@ -243,6 +243,34 @@ func TestLarkCLIEnvDefaultProfile(t *testing.T) {
 	}
 }
 
+func TestLarkCLIForwardsOutboundActionIDHeaderAndPreservesChildEnv(t *testing.T) {
+	const actionID = "obe_0123456789abcdef0123456789abcdef"
+	t.Setenv("PERSONA_OUTBOUND_ACTION_ID", actionID)
+	foundEnv := false
+	for _, entry := range LarkCLIEnv("/usr/bin/lark-cli", nil) {
+		if entry == "PERSONA_OUTBOUND_ACTION_ID="+actionID {
+			foundEnv = true
+			break
+		}
+	}
+	if !foundEnv {
+		t.Fatal("LarkCLIEnv must preserve PERSONA_OUTBOUND_ACTION_ID for child lark-cli execution")
+	}
+
+	var gotHeader string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Get("X-Persona-Outbound-Action-ID")
+		_ = json.NewEncoder(w).Encode(nodeproto.CLIApproval{Allow: false, Reason: "redirected"})
+	}))
+	defer server.Close()
+	t.Setenv("PERSONA_LARK_CLI_GATE", server.URL+"/approval")
+	var stdout, stderr bytes.Buffer
+	code := RunLarkCLI(context.Background(), []string{"--", "docs", "+update", "--doc", "doxcn1"}, nil, &stdout, &stderr)
+	if code != 1 || gotHeader != actionID {
+		t.Fatalf("code=%d header=%q, want 1 and %q (stderr=%q)", code, gotHeader, actionID, stderr.String())
+	}
+}
+
 func TestLarkCLIReadonlyOldNode(t *testing.T) {
 	t.Setenv("PERSONA_LARK_CLI_GATE", "")
 	t.Setenv("PERSONA_LOCALE", "")

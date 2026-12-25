@@ -7,21 +7,21 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
-// Agent is the TRAE CLI runtime/agent identity.
-const Agent = "traex"
+// agent is the TRAE CLI runtime/agent identity.
+const agent = "traex"
 
-// ForegroundSource / MultiWriterSource label where a traex session observation
+// foregroundSource / multiWriterSource label where a traex session observation
 // came from (foreground argv vs the shared multi-writer).
 const (
-	ForegroundSource  = "traex:foreground"
-	MultiWriterSource = "traex:multi-writer"
+	foregroundSource  = "traex:foreground"
+	multiWriterSource = "traex:multi-writer"
 )
 
-// ResumeSource is the node's synthetic source for a custom:persona resume.
-const ResumeSource = "custom:persona"
+// resumeSource is the node's synthetic source for a custom:persona resume.
+const resumeSource = "custom:persona"
 
-// AppServerName reports whether a process/image name looks like a TRAE app-server.
-func AppServerName(name string) bool {
+// appServerName reports whether a process/image name looks like a TRAE app-server.
+func appServerName(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	return strings.Contains(lower, "app-server") ||
 		strings.Contains(lower, "app_server") ||
@@ -33,14 +33,14 @@ func AppServerArgs(argv []string) bool {
 	if len(argv) == 0 {
 		return false
 	}
-	if AppServerName(filepath.Base(argv[0])) {
+	if appServerName(filepath.Base(argv[0])) {
 		return true
 	}
 	args := UnwrapRunner(argv)
 	if len(args) == 0 {
 		return false
 	}
-	if AppServerName(filepath.Base(args[0])) {
+	if appServerName(filepath.Base(args[0])) {
 		return true
 	}
 	for i := 1; i < len(args); i++ {
@@ -49,7 +49,7 @@ func AppServerArgs(argv []string) bool {
 			return false
 		}
 		if strings.HasPrefix(arg, "-") {
-			if !strings.Contains(arg, "=") && FlagTakesValue(arg) && i+1 < len(args) {
+			if !strings.Contains(arg, "=") && flagTakesValue(arg) && i+1 < len(args) {
 				i++
 			}
 			continue
@@ -136,8 +136,8 @@ func IsProgram(name string) bool {
 	return false
 }
 
-// FlagTakesValue reports whether a TRAE CLI flag consumes the next argument.
-func FlagTakesValue(flag string) bool {
+// flagTakesValue reports whether a TRAE CLI flag consumes the next argument.
+func flagTakesValue(flag string) bool {
 	switch flag {
 	case "-c", "--config", "-C", "--cd", "--cwd", "-m", "--model", "-p", "--profile",
 		"-s", "--sandbox", "--sandbox-mode", "-a", "--ask-for-approval", "--approval-policy",
@@ -149,8 +149,8 @@ func FlagTakesValue(flag string) bool {
 	return false
 }
 
-// ResumeFlag parses one resume flag at *i, advancing *i when it takes a value.
-func ResumeFlag(args []string, i *int, inResume bool) (string, bool) {
+// resumeFlag parses one resume flag at *i, advancing *i when it takes a value.
+func resumeFlag(args []string, i *int, inResume bool) (string, bool) {
 	arg := args[*i]
 	prefixes := []string{"--resume=", "--resume-session-id="}
 	flags := []string{"--resume", "--resume-session-id"}
@@ -207,7 +207,7 @@ func ResumedIDFromArgs(argv []string, allowAnyProgram bool, isManaged, isShell f
 			continue
 		}
 		if !afterDoubleDash {
-			if id, handled := ResumeFlag(args, &i, inResume); handled {
+			if id, handled := resumeFlag(args, &i, inResume); handled {
 				return id
 			}
 			if !inResume {
@@ -216,7 +216,7 @@ func ResumedIDFromArgs(argv []string, allowAnyProgram bool, isManaged, isShell f
 					continue
 				}
 				if strings.HasPrefix(arg, "-") {
-					if !strings.Contains(arg, "=") && FlagTakesValue(arg) && i+1 < len(args) {
+					if !strings.Contains(arg, "=") && flagTakesValue(arg) && i+1 < len(args) {
 						i++
 					}
 					continue
@@ -224,7 +224,7 @@ func ResumedIDFromArgs(argv []string, allowAnyProgram bool, isManaged, isShell f
 				return ""
 			}
 			if strings.HasPrefix(arg, "-") {
-				if !strings.Contains(arg, "=") && FlagTakesValue(arg) && i+1 < len(args) {
+				if !strings.Contains(arg, "=") && flagTakesValue(arg) && i+1 < len(args) {
 					i++
 				}
 				continue

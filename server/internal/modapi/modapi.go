@@ -110,6 +110,7 @@ type Info struct {
 	ChatAccessories []string `json:"chat_accessories,omitempty"` // views around the chat
 	BackgroundJobs  []string `json:"background_jobs,omitempty"`  // loops the module runs
 	Schedules       []string `json:"schedules,omitempty"`        // scheduler contributions (#13402)
+	Events          []string `json:"events,omitempty"`           // internal event sources the module subscribes to
 	DBMigrations    []string `json:"db_migrations,omitempty"`    // migration file names the module owns
 	I18nNamespaces  []string `json:"i18n_namespaces,omitempty"`  // localization namespaces
 	NodePrograms    []string `json:"node_programs,omitempty"`    // programs the node runs for it
@@ -157,6 +158,12 @@ type Host interface {
 	Prompts() PromptPort
 	// OwnerUtterances is the queue of the owner's own words and its triage (owner_utterances.go): built-in modules only.
 	OwnerUtterances() OwnerUtterancePort
+	// Schedules serves the declared built-in schedules slot for this module:
+	// live consumer registration and manager/owner-scoped owned tasks.
+	Schedules() SchedulePort
+	// Events subscribes the module to declared internal event sources. The
+	// manager delivers a typed event only to a live registration.
+	Events() EventPort
 	// Records is the module's isolated structured-record store. It is always safe to call; every collection must
 	// be declared in Info.RecordCollections, and calls fail with ErrRecordCollectionDenied when none are declared.
 	Records() RecordsPort

@@ -5,6 +5,7 @@ import copy
 import importlib.util
 import os
 import pathlib
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -137,7 +138,7 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
         self.server = fake_oci.FakeRegistry()
         self.candidate["packages"] = [self.registry_package(self.candidate["manifest"])]
         raw, _ = catalog.verified(self.catalog_path)
-        self.plan = {"repository_id": publisher.CLEANED_REPOSITORY_ID, "head_sha": SHA, "mode": "versions",
+        self.plan = {"repository_id": publisher.SOURCE_REPOSITORY_ID, "head_sha": SHA, "mode": "versions",
                      "base_payload_sha256": oci.digest(raw), "entries": [self.candidate], "release_receipts": [],
                      "removed_ids": [], "catalog_update_required": True}
 
@@ -151,13 +152,16 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
         return {"url": oci.package_url(extension_id, ref), "sha256": oci.digest(data)[7:], "size": len(data)}
 
     def args(self, **changes):
-        values = dict(repository=publisher.FINAL_REPOSITORY, repository_id=publisher.CLEANED_REPOSITORY_ID,
+        values = dict(repository=publisher.SOURCE_REPOSITORY, repository_id=publisher.SOURCE_REPOSITORY_ID,
                       ref="refs/heads/main", head_sha=SHA, confirm_cutover=True, run_id="123")
         values.update(changes)
         return argparse.Namespace(**values)
 
     def test_cutover_identity_gate_before_api_or_credentials(self):
-        for args in (self.args(repository="nwverse/persona-extensions-next"), self.args(repository_id=123),
+        for args in (self.args(repository="nwverse/persona-extensions-next"),
+                     self.args(repository=publisher.DISTRIBUTION_REPOSITORY,
+                               repository_id=publisher.DISTRIBUTION_REPOSITORY_ID),
+                     self.args(repository_id=123),
                      self.args(ref="untrusted"), self.args(ref="main"), self.args(ref="refs/tags/main"),
                      self.args(confirm_cutover=False)):
             with mock.patch.object(publisher, "gh") as gh:
@@ -166,11 +170,11 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
                 gh.assert_not_called()
 
     def test_cutover_gate_requires_actual_remote_id(self):
-        with mock.patch.object(publisher, "gh", return_value=catalog.encode({"full_name": publisher.FINAL_REPOSITORY, "id": 123})):
+        with mock.patch.object(publisher, "gh", return_value=catalog.encode({"full_name": publisher.SOURCE_REPOSITORY, "id": 123})):
             with self.assertRaisesRegex(ValueError, "cutover"):
                 publisher.cutover_gate(self.args())
         for ref in publisher.TRUSTED_BRANCHES:
-            publisher.identity(publisher.FINAL_REPOSITORY, publisher.CLEANED_REPOSITORY_ID, "refs/heads/" + ref)
+            publisher.identity(publisher.SOURCE_REPOSITORY, publisher.SOURCE_REPOSITORY_ID, "refs/heads/" + ref)
 
     def test_cleaned_release_checksum_mismatch_fails(self):
         package = {"sha256": oci.digest(b"cleaned")[7:], "size": 7}
@@ -482,7 +486,7 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
         self.assertFalse(any(c[0] in ("POST", "PUT", "DELETE") for c in self.server.calls))
 
     def test_actual_remote_gate_rejects_wrong_checkout_before_credentials(self):
-        remote = {"full_name": publisher.FINAL_REPOSITORY, "id": publisher.CLEANED_REPOSITORY_ID}
+        remote = {"full_name": publisher.SOURCE_REPOSITORY, "id": publisher.SOURCE_REPOSITORY_ID}
         with mock.patch.object(publisher, "gh", return_value=catalog.encode(remote)), \
              mock.patch.object(publisher.index, "git", return_value=("2" * 40).encode()):
             with self.assertRaisesRegex(ValueError, "checkout"):
@@ -545,12 +549,83 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
         self.assertEqual((self.directory / "result/catalog.json").read_bytes(), self.catalog_path.read_bytes())
         self.assertEqual((self.directory / "result/payload.json").read_bytes(), catalog.verified(self.catalog_path)[0])
 
-    def test_same_version_is_a_noop_preventing_catalog_pr_loops(self):
+    def test_same_version_manifest_change_auto_patches_from_published(self):
+        # The tracked version is the minimum desired version: a manifest change at the same
+        # source version is published as the next patch of the market version, never rejected.
         self.body["extensions"] = [copy.deepcopy(self.candidate)]
         self.assertEqual(publisher.desired_entries(self.body, "versions"), [])
         self.body["extensions"][0]["manifest"]["name"] = "Unversioned change"
-        with self.assertRaisesRegex(ValueError, "same-version"):
-            publisher.desired_entries(self.body, "versions")
+        entries = publisher.desired_entries(self.body, "versions")
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["manifest"]["version"], "2.0.1")
+        self.assertEqual(entries[0]["packages"], [])
+
+    def test_lower_source_version_with_code_change_patches_published(self):
+        # Market is ahead of the tracked manifest (an automatic patch already shipped): a source-tree
+        # change bumps the market patch again from the published version, not from the source version.
+        published = copy.deepcopy(self.candidate)
+        published["manifest"]["version"] = "2.0.4"
+        self.body["extensions"] = [published]
+        self.body["generation"] = {"source_commit": "1" * 40}
+        source = copy.deepcopy(self.candidate["manifest"])
+        source["version"] = "2.0.0"
+        with mock.patch.object(publisher.manifests, "packaged", return_value=source), \
+             mock.patch.object(publisher.index, "publishable_changed_ids", return_value={"demo"}):
+            entries = publisher.desired_entries(self.body, "versions", head_sha=SHA)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["manifest"]["version"], "2.0.5")
+
+    def test_lower_source_version_without_change_is_skipped(self):
+        published = copy.deepcopy(self.candidate)
+        published["manifest"]["version"] = "2.0.4"
+        self.body["extensions"] = [published]
+        self.body["generation"] = {"source_commit": "1" * 40}
+        source = copy.deepcopy(self.candidate["manifest"])
+        source["version"] = "2.0.0"
+        with mock.patch.object(publisher.manifests, "packaged", return_value=source), \
+             mock.patch.object(publisher.index, "publishable_changed_ids", return_value=set()):
+            self.assertEqual(publisher.desired_entries(self.body, "versions", head_sha=SHA), [])
+
+    def test_manual_minor_and_major_override_take_precedence_and_continue_patching(self):
+        for source_version, published_version, expected in (
+                ("0.2.0", "0.1.0", "0.2.0"), ("1.0.0", "0.9.9", "1.0.0")):
+            with self.subTest(source=source_version):
+                published = copy.deepcopy(self.candidate)
+                published["manifest"]["version"] = published_version
+                self.body["extensions"] = [published]
+                source = copy.deepcopy(self.candidate["manifest"])
+                source["version"] = source_version
+                with mock.patch.object(publisher.manifests, "packaged", return_value=source):
+                    entries = publisher.desired_entries(self.body, "versions")
+                self.assertEqual(entries[0]["manifest"]["version"], expected)
+                # Once the manual version is published, further changes auto-patch from it.
+                self.body["extensions"] = [copy.deepcopy(entries[0])]
+                self.body["extensions"][0]["packages"] = self.candidate["packages"]
+                source = copy.deepcopy(self.candidate["manifest"])
+                source["version"] = expected
+                source["description"] = "code-only follow-up"
+                with mock.patch.object(publisher.manifests, "packaged", return_value=source), \
+                     mock.patch.object(publisher.index, "publishable_changed_ids", return_value={"demo"}):
+                    followup = publisher.desired_entries(self.body, "versions", head_sha=SHA)
+                major, minor, patch = map(int, expected.split("."))
+                self.assertEqual(followup[0]["manifest"]["version"], f"{major}.{minor}.{patch + 1}")
+
+    def test_tags_only_change_keeps_published_version_when_source_is_behind(self):
+        published = copy.deepcopy(self.candidate)
+        published["manifest"]["version"] = "2.0.4"
+        published["tags"] = ["old"]
+        self.body["extensions"] = [published]
+        self.body["generation"] = {"source_commit": "1" * 40}
+        source = copy.deepcopy(self.candidate["manifest"])
+        source["version"] = "2.0.0"
+        with mock.patch.object(publisher.manifests, "packaged", return_value=source), \
+             mock.patch.object(publisher.manifests, "tags", return_value=["new"]), \
+             mock.patch.object(publisher.index, "publishable_changed_ids", return_value=set()):
+            entries = publisher.desired_entries(self.body, "versions", head_sha=SHA)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["manifest"]["version"], "2.0.4")
+        self.assertEqual(entries[0]["tags"], ["new"])
+        self.assertEqual(entries[0]["packages"], published["packages"])
 
     def test_new_versions_cannot_publish_before_bootstrap_catalog(self):
         self.entry["packages"][0]["url"] = "release:demo-v1.2.3/demo-1.2.3.tar.gz"
@@ -572,14 +647,17 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
             publisher.desired_entries(body, "bootstrap")
 
     def test_artifact_run_provenance_fail_closed(self):
-        run = {"repository": {"id": publisher.CLEANED_REPOSITORY_ID}, "head_sha": SHA, "head_branch": "main",
-               "conclusion": None, "status": "in_progress", "path": ".github/workflows/ci.yml", "event": "push"}
-        jobs = {"total_count": 1, "jobs": [{"name": "packages", "status": "completed", "conclusion": "success"}]}
+        run = {"repository": {"id": publisher.SOURCE_REPOSITORY_ID}, "head_sha": SHA, "head_branch": "main",
+               "conclusion": None, "status": "in_progress", "path": publisher.PUBLISH_WORKFLOW, "event": "push"}
+        jobs = {"total_count": 1, "jobs": [{"name": publisher.PACKAGES_JOB_NAME,
+                                             "status": "completed", "conclusion": "success"}]}
         with mock.patch.object(publisher, "cutover_gate"):
             with mock.patch.object(publisher, "gh", side_effect=[catalog.encode(run), catalog.encode(jobs)]):
                 publisher.validate_run(self.args())
             for change in ({"event": "pull_request"}, {"head_branch": "untrusted"},
-                           {"head_sha": "2" * 40}, {"repository": {"id": 123}}, {"path": "other.yml"}):
+                           {"head_sha": "2" * 40}, {"repository": {"id": 123}},
+                           {"repository": {"id": publisher.DISTRIBUTION_REPOSITORY_ID}},
+                           {"path": "other.yml"}):
                 with mock.patch.object(publisher, "gh", return_value=catalog.encode(dict(run, **change))):
                     with self.assertRaises(ValueError):
                         publisher.validate_run(self.args())
@@ -588,37 +666,188 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
             with mock.patch.object(publisher, "gh", side_effect=[catalog.encode(manual), catalog.encode(jobs)]):
                 publisher.validate_run(self.args())
             for bad_jobs in ({"total_count": 0, "jobs": []},
-                             {"total_count": 1, "jobs": [{"name": "packages", "status": "completed", "conclusion": "failure"}]},
-                             {"total_count": 1, "jobs": [{"name": "packages", "status": "completed", "conclusion": "skipped"}]},
+                             {"total_count": 1, "jobs": [{"name": "packages", "status": "completed", "conclusion": "success"}]},
+                             {"total_count": 1, "jobs": [{"name": publisher.PACKAGES_JOB_NAME, "status": "completed", "conclusion": "failure"}]},
+                             {"total_count": 1, "jobs": [{"name": publisher.PACKAGES_JOB_NAME, "status": "completed", "conclusion": "skipped"}]},
+                             {"total_count": 1, "jobs": [{"name": publisher.PACKAGES_JOB_NAME, "status": "in_progress", "conclusion": None}]},
                              {"total_count": 101, "jobs": [jobs["jobs"][0]]}):
                 with mock.patch.object(publisher, "gh", side_effect=[catalog.encode(manual), catalog.encode(bad_jobs)]):
                     with self.assertRaises(ValueError):
                         publisher.validate_run(self.args())
 
-    def test_workflow_and_ci_never_mutate_releases_or_default_branch(self):
+    def test_publisher_never_mutates_releases_or_git_history(self):
         root = pathlib.Path(__file__).resolve().parent.parent.parent
-        scripts = "\n".join((root / p).read_text() for p in (
+        publisher = "\n".join((root / p).read_text() for p in (
             "scripts/extensions/release.sh",
             "scripts/extensions/publish-oci.py",
             "scripts/extensions/index.py",
             "scripts/extensions/sign-index.py",
         ))
-        for prohibited in ("gh release create", "gh release delete", "git tag ", "git push", "git rebase",
-                           "::warning::no EXTENSION_MARKET_SIGNING_KEY"):
-            self.assertNotIn(prohibited, scripts)
-        self.assertNotIn("PERSONA_OCI_CUTOVER_READY", scripts)
+        for prohibited in ("gh release create", "gh release delete", "git tag ", "git push",
+                           "git rebase", "::warning::no EXTENSION_MARKET_SIGNING_KEY"):
+            self.assertNotIn(prohibited, publisher)
+        self.assertNotIn("PERSONA_OCI_CUTOVER_READY", publisher)
+
         workflow = (root / ".github/workflows/extensions-publish.yml").read_text()
         for prohibited in ("gh release create", "gh release delete", "git tag ", "git rebase",
                            "PERSONA_OCI_CUTOVER_READY"):
             self.assertNotIn(prohibited, workflow)
-        self.assertIn("on:\n  workflow_dispatch:\n", workflow)
-        # Manual mirroring only pushes a catalog/sync-* branch to the distribution repository.
+        # The only push target is the separate signed-index distribution repository.
         self.assertIn("nwverse/persona-extensions.git", workflow)
+        self.assertIn('git push origin "HEAD:main"', workflow)
         self.assertIn('branch="catalog/sync-', workflow)
-        self.assertIn('git push origin "$branch"', workflow)
-        self.assertNotIn("HEAD:main", workflow)
         self.assertIn("verified-unsigned-payload", workflow)
         self.assertIn("signed-oci-catalog", workflow)
+
+    def test_push_strips_registry_and_signing_secrets_from_package_subprocess(self):
+        output = self.directory / "push-env"
+        dist_dir = self.directory / "dist"
+        dist_dir.mkdir()
+        built = archive(self.candidate["manifest"])
+        seen_env = {}
+        real_run = publisher.subprocess.run
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd and str(cmd[0]).endswith("package.sh"):
+                seen_env.update(kwargs.get("env") or {})
+                (dist_dir / oci.filename("demo", "2.0.0")).write_bytes(built)
+                return mock.Mock(returncode=0)
+            return real_run(cmd, *args, **kwargs)
+
+        args = self.args(mode="versions", output=str(output), catalog=str(self.catalog_path))
+        env = isolated_environ(
+            GHCR_TOKEN="synthetic-ghcr",
+            EXTENSION_GHCR_TOKEN="synthetic-pat",
+            GH_TOKEN="synthetic-gh",
+            EXTENSION_MARKET_SIGNING_KEY="synthetic-key",
+            GITHUB_ACTOR="synthetic-user",
+        )
+        server = fake_oci.FakeRegistry()
+        real_registry = oci.Registry
+        with mock.patch.object(publisher, "cutover_gate"), \
+             mock.patch.object(publisher.catalog, "ROOT", self.directory), \
+             mock.patch.object(publisher.catalog_l10n, "load_registry", return_value={}), \
+             mock.patch.object(publisher.catalog_l10n, "catalog_diff_ids", return_value=[]), \
+             mock.patch.object(publisher.subprocess, "run", side_effect=fake_run), \
+             mock.patch.object(publisher.oci, "Registry",
+                               side_effect=lambda path, token, username: real_registry(path, token, username, transport=server)), \
+             mock.patch.dict(os.environ, env, clear=True):
+            publisher.push(args)
+        self.assertTrue(seen_env, "package.sh subprocess was not invoked")
+        for secret_var in ("GHCR_TOKEN", "EXTENSION_GHCR_TOKEN", "GH_TOKEN", "EXTENSION_MARKET_SIGNING_KEY"):
+            self.assertNotIn(secret_var, seen_env)
+        self.assertEqual(seen_env.get("GITHUB_ACTOR"), "synthetic-user")
+
+    def test_one_extension_failure_is_isolated_and_healthy_extensions_publish(self):
+        server = fake_oci.FakeRegistry()
+        good_manifest = {"manifest_version": 1, "id": "demo", "version": "1.0.0", "name": "Demo changed"}
+        bad_manifest = {"manifest_version": 1, "id": "other", "version": "2.0.0", "name": "Other changed"}
+        source_manifests = {"demo": good_manifest, "other": bad_manifest}
+
+        def package_for(manifest):
+            data = archive(manifest)
+            encoded = oci.manifest_bytes(oci.manifest(
+                manifest["id"], manifest["version"], oci.digest(data), len(data)))
+            ref = oci.digest(encoded)
+            server.blobs.update({oci.digest(data): data, oci.digest(oci.EMPTY_CONFIG): oci.EMPTY_CONFIG})
+            server.manifests.update({manifest["version"]: encoded, ref: encoded})
+            return data, ref, {"url": oci.package_url(manifest["id"], ref),
+                               "sha256": oci.digest(data)[7:], "size": len(data)}
+
+        old_demo = dict(self.entry["manifest"], id="demo", version="1.0.0", name="Demo")
+        old_other = dict(self.entry["manifest"], id="other", version="2.0.0", name="Other")
+        old_demo_data, _, demo_package = package_for(old_demo)
+        old_other_data, _, other_package = package_for(old_other)
+        self.body["extensions"] = [
+            {"manifest": old_demo, "tags": ["synthetic"], "packages": [demo_package]},
+            {"manifest": old_other, "tags": ["synthetic"], "packages": [other_package]},
+        ]
+        self.body["generation"] = {
+            "repository": publisher.SOURCE_REPOSITORY,
+            "repository_id": publisher.SOURCE_REPOSITORY_ID,
+            "base_catalog_hash": "sha256:" + "0" * 64,
+            "source_commit": "1" * 40,
+            "source_inventory_hash": "sha256:" + "0" * 64,
+            "mode": "versions",
+        }
+        raw, _ = self.write_signed(self.body)
+        output = self.directory / "isolated-push"
+        dist_dir = self.directory / "dist"
+        dist_dir.mkdir()
+        args = self.args(mode="versions", output=str(output), catalog=str(self.catalog_path))
+        env = isolated_environ(GHCR_TOKEN="synthetic-token", GITHUB_ACTOR="synthetic-user")
+
+        real_run = publisher.subprocess.run
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd and str(cmd[0]).endswith("package.sh"):
+                extension_id = cmd[1]
+                if extension_id == "other":
+                    raise subprocess.CalledProcessError(1, cmd)
+                manifest = dict(source_manifests[extension_id], version="1.0.1")
+                (dist_dir / oci.filename(extension_id, "1.0.1")).write_bytes(archive(manifest))
+                return mock.Mock(returncode=0)
+            return real_run(cmd, *args, **kwargs)
+
+        real_registry = oci.Registry
+        with mock.patch.object(publisher, "cutover_gate"), \
+             mock.patch.object(publisher.catalog, "ROOT", self.directory), \
+             mock.patch.object(publisher.catalog_l10n, "load_registry", return_value={}), \
+             mock.patch.object(publisher.catalog_l10n, "catalog_diff_ids", return_value=[]), \
+             mock.patch.object(publisher.manifests, "ids", return_value=["demo", "other"]), \
+             mock.patch.object(publisher.manifests, "packaged",
+                               side_effect=lambda eid: source_manifests[eid]), \
+             mock.patch.object(publisher.subprocess, "run", side_effect=fake_run), \
+             mock.patch.object(publisher.oci, "Registry",
+                               side_effect=lambda path, token, username:
+                               real_registry(path, token, username, transport=server)), \
+             mock.patch.dict(os.environ, env, clear=True):
+            publisher.push(args)
+        plan = catalog.loads((output / "plan.json").read_bytes())
+        self.assertEqual([e["manifest"]["id"] for e in plan["entries"]], ["demo"])
+        self.assertEqual(plan["entries"][0]["manifest"]["version"], "1.0.1")
+        self.assertEqual(len(plan["failed_extensions"]), 1)
+        failure = plan["failed_extensions"][0]
+        self.assertEqual(failure["id"], "other")
+        self.assertEqual(failure["stage"], "package")
+        self.assertIn("external operation failed", failure["error"])
+        self.assertTrue(plan["catalog_update_required"])
+
+        # The catalog phase recomputes the same plan and still signs/verifies the healthy extension;
+        # the failed one keeps its prior published entry.
+        factory = lambda path: oci.Registry(path, transport=server)
+        with mock.patch.object(publisher.manifests, "ids", return_value=["demo", "other"]), \
+             mock.patch.object(publisher.manifests, "packaged",
+                               side_effect=lambda eid: source_manifests[eid]):
+            entries = publisher.validate_plan(plan, raw, self.body, SHA)
+            self.assertEqual([e["manifest"]["id"] for e in entries], ["demo"])
+            payload = catalog.loads(publisher.generate_payload(plan, self.catalog_path, SHA, factory))
+        self.assertEqual([e["manifest"]["id"] for e in payload["extensions"]], ["demo", "other"])
+        self.assertEqual(payload["extensions"][0]["manifest"]["version"], "1.0.1")
+        self.assertEqual(payload["extensions"][1]["manifest"]["version"], "2.0.0")
+
+        summary = self.directory / "step-summary.md"
+        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}, clear=False):
+            self.assertEqual(publisher.report_failures(output / "plan.json", fail=False), 0)
+            self.assertEqual(publisher.report_failures(output / "plan.json", fail=True), 1)
+        text = summary.read_text()
+        self.assertIn("other", text)
+        self.assertIn("package", text)
+
+    def test_validation_failure_is_isolated_before_packaging(self):
+        good = {"manifest_version": 1, "id": "demo", "version": "1.0.0", "name": "Demo"}
+        invalid = {"manifest_version": 1, "id": "other", "version": "not-semver", "name": "Other"}
+        self.body["extensions"] = []
+        with mock.patch.object(publisher.manifests, "ids", return_value=["demo", "other"]), \
+             mock.patch.object(publisher.manifests, "packaged",
+                               side_effect=lambda eid: good if eid == "demo" else invalid):
+            entries, failures = publisher.resolve_plan(self.body, "versions", SHA)
+        self.assertEqual([e["manifest"]["id"] for e in entries], ["demo"])
+        self.assertEqual([f["id"] for f in failures], ["other"])
+        self.assertEqual(failures[0]["stage"], "validate")
+
+    def test_report_without_plan_is_non_fatal(self):
+        self.assertEqual(publisher.report_failures(self.directory / "missing.json", fail=True), 0)
 
 
 if __name__ == "__main__":

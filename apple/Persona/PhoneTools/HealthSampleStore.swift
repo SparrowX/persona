@@ -70,7 +70,7 @@ actor HealthSampleStore: HealthSampleStoring {
 /// the samples saved in the meantime arrive with the next wake or foreground catch-up after an unlock.
 @MainActor
 final class HealthSampleWatcher {
-    static let shared = HealthSampleWatcher(isLoaded: { AppModel.shared.loadsHealth })
+    static let shared = HealthSampleWatcher(isLoaded: { HealthBackgroundEligibility.shared.isEligibleForActiveScope })
     private let isLoaded: () -> Bool
     /// Every watched type can wake the app; keep the number of observers reasonable.
     static let maximumTypes = 40
@@ -82,7 +82,14 @@ final class HealthSampleWatcher {
     private let health = HKHealthStore()
     private let store: any HealthSampleStoring
     private let defaults: UserDefaults
+    private let isHealthDataAvailable: () -> Bool
+    private let deliveryCoordinator: HealthBackgroundDeliveryCoordinator
+    private let pendingStore: HealthPendingRefreshStore
     private var observers: [String: HKObserverQuery] = [:]
+    private(set) var activeTypes: Set<String> = []
+    private var observerGenerations: [String: UInt64] = [:]
+    private var nextGeneration: UInt64 = 0
+    private var deliveryTask: Task<Void, Never>?
     private var running: Set<String> = []
     private var lastForeground: Date?
     /// HealthKit turned background delivery down for at least one type although the build has it.
@@ -91,12 +98,33 @@ final class HealthSampleWatcher {
     /// Off in tests: no HealthKit observer runs there.
     private let registersObservers: Bool
 
-    init(store: any HealthSampleStoring = HealthSampleStore.shared, defaults: UserDefaults = .standard, registersObservers: Bool = true,
-         isLoaded: @escaping () -> Bool = { true }) {
+    var isObserving: Bool { !activeTypes.isEmpty }
+
+    /// Awaits any in-flight serialized subscription mutations sent to `HealthBackgroundDeliveryCoordinator`.
+    func flushDeliveryChanges() async {
+        await deliveryTask?.value
+    }
+
+    init(
+        store: any HealthSampleStoring = HealthSampleStore.shared,
+        defaults: UserDefaults = .standard,
+        registersObservers: Bool = true,
+        isLoaded: @escaping () -> Bool = { true },
+        isHealthDataAvailable: @escaping () -> Bool = { HKHealthStore.isHealthDataAvailable() },
+        deliveryCoordinator: HealthBackgroundDeliveryCoordinator = .shared,
+        pendingStore: HealthPendingRefreshStore = .shared
+    ) {
         self.isLoaded = isLoaded
         self.store = store
         self.defaults = defaults
         self.registersObservers = registersObservers
+        self.isHealthDataAvailable = isHealthDataAvailable
+        self.deliveryCoordinator = deliveryCoordinator
+        self.pendingStore = pendingStore
+    }
+
+    nonisolated static func subscriberID(for name: String) -> String {
+        "health-sample-watcher.\(name)"
     }
 
     /// The watched type names, in the order they were added. A small list that rarely changes, read synchronously at launch.
@@ -109,11 +137,11 @@ final class HealthSampleWatcher {
     func start() {
         guard isLoaded() else {
             // Suspend delivery without unwatching types or discarding their anchors.
-            for name in Array(observers.keys) { stopObserving(name) }
+            for name in Array(activeTypes) { stopObserving(name) }
             lastForeground = nil
             return
         }
-        guard HKHealthStore.isHealthDataAvailable() else { return }
+        guard isHealthDataAvailable() else { return }
         for name in watched { observe(name) }
     }
 
@@ -150,42 +178,112 @@ final class HealthSampleWatcher {
     }
 
     private func observe(_ name: String) {
-        guard isLoaded(), registersObservers, observers[name] == nil, let entry = HealthCatalog.entry(named: name),
+        guard isLoaded(), !activeTypes.contains(name), let entry = HealthCatalog.entry(named: name),
               let type = HealthCatalog.objectType(entry) as? HKSampleType else { return }
-        // HealthKit retries a wake whose completion is never called, so it is called whatever the catch-up did.
-        let query = HKObserverQuery(sampleType: type, predicate: nil) { @Sendable _, completion, failure in
-            let done = HealthWakeDone(completion)
-            if let failure { Self.log.error("health observer failed: \(failure.localizedDescription, privacy: .public)") }
-            Task { @MainActor in
-                await HealthSampleWatcher.shared.catchUp(name)
-                // The summary's locked-phone snapshot too; throttled inside its store.
-                await HealthTool.refreshSnapshot()
-                done.call()
+        activeTypes.insert(name)
+        nextGeneration &+= 1
+        let generation = nextGeneration
+        observerGenerations[name] = generation
+        if registersObservers {
+            // HealthKit retries a wake whose completion is never called, so it is called whatever the catch-up did.
+            let query = HKObserverQuery(sampleType: type, predicate: nil) { @Sendable [weak self] _, completion, failure in
+                let done = HealthWakeDone(completion)
+                if let failure { Self.log.error("health observer failed: \(failure.localizedDescription, privacy: .public)") }
+                Task { @MainActor in
+                    defer { done.call() }
+                    guard let self else { return }
+                    await self.handleObserverWake(name: name)
+                }
+            }
+            observers[name] = query
+            health.execute(query)
+        }
+        guard registersObservers || deliveryCoordinator !== HealthBackgroundDeliveryCoordinator.shared else { return }
+        let coordinator = deliveryCoordinator
+        let subscriber = Self.subscriberID(for: name)
+        let previous = deliveryTask
+        deliveryTask = Task { [weak self] in
+            await previous?.value
+            let ok = await coordinator.subscribe(subscriberID: subscriber, type: type, frequency: .immediate)
+            guard let self, self.observerGenerations[name] == generation, self.activeTypes.contains(name) else { return }
+            if !ok { self.backgroundRefused = true }
+        }
+    }
+
+    func handleObserverWake(
+        name: String,
+        isDataAvailable: @escaping @Sendable () -> Bool = HealthDataLock.isProtectedDataAvailable,
+        catchUpOverride: (@MainActor (String) async -> Bool)? = nil,
+        refreshSummary: @MainActor () async -> Bool = {
+            await HealthTool.refreshSnapshot(allowPrompt: false) != nil
+        },
+        syncOfflineCache: @MainActor () async -> Void = {
+            await HealthOfflineCacheSync.syncCurrentSnapshot()
+        },
+        markLockedWake: (@MainActor (_ summary: Bool, _ sampleTypes: [String]) async -> Void)? = nil
+    ) async {
+        guard isLoaded() else { return }
+        let recordLockedWake: @MainActor (_ summary: Bool, _ sampleTypes: [String]) async -> Void = { summary, sampleTypes in
+            if let markLockedWake {
+                await markLockedWake(summary, sampleTypes)
+            } else {
+                _ = await HealthBackgroundRefreshTask.markLockedWake(
+                    summary: summary,
+                    sampleTypes: sampleTypes,
+                    store: self.pendingStore
+                )
             }
         }
-        observers[name] = query
-        health.execute(query)
-        guard WorkoutReports.deliversInBackground else { return }
-        health.enableBackgroundDelivery(for: type, frequency: .immediate) { @Sendable ok, failure in
-            if !ok { Self.log.error("health background delivery refused: \(failure?.localizedDescription ?? "no reason", privacy: .public)") }
-            Task { @MainActor in if !ok { HealthSampleWatcher.shared.backgroundRefused = true } }
+        guard isDataAvailable() else {
+            await recordLockedWake(true, [name])
+            return
+        }
+        let caughtUp = if let catchUpOverride {
+            await catchUpOverride(name)
+        } else {
+            await catchUp(name)
+        }
+        if caughtUp {
+            await pendingStore.clear(sampleTypes: [name])
+        } else if !isDataAvailable() {
+            await recordLockedWake(true, [name])
+            return
+        }
+        // The summary's locked-phone snapshot too; throttled and coalesced inside HealthTool.
+        if await refreshSummary() {
+            await pendingStore.clear(summary: true)
+            await syncOfflineCache()
+        } else if !isDataAvailable() {
+            await recordLockedWake(true, [])
         }
     }
 
     private func stopObserving(_ name: String) {
-        guard let query = observers.removeValue(forKey: name) else { return }
-        health.stop(query)
+        guard activeTypes.remove(name) != nil else { return }
+        observerGenerations.removeValue(forKey: name)
+        if activeTypes.isEmpty { backgroundRefused = false }
+        if let query = observers.removeValue(forKey: name) {
+            health.stop(query)
+        }
+        guard registersObservers || deliveryCoordinator !== HealthBackgroundDeliveryCoordinator.shared else { return }
         if let entry = HealthCatalog.entry(named: name), let type = HealthCatalog.objectType(entry) {
-            health.disableBackgroundDelivery(for: type) { @Sendable _, _ in }
+            let coordinator = deliveryCoordinator
+            let subscriber = Self.subscriberID(for: name)
+            let previous = deliveryTask
+            deliveryTask = Task {
+                await previous?.value
+                await coordinator.unsubscribe(subscriberID: subscriber, type: type)
+            }
         }
     }
 
     /// Reads what is new since the snapshot's anchor and merges it in. Does nothing while the phone is locked: HealthKit
     /// cannot be read then, and the previous snapshot stays as it is.
-    func catchUp(_ name: String, now: Date = Date()) async {
+    @discardableResult
+    func catchUp(_ name: String, now: Date = Date()) async -> Bool {
         guard isLoaded(), HealthDataLock.isProtectedDataAvailable(), !running.contains(name),
               let entry = HealthCatalog.entry(named: name),
-              HealthCatalog.objectType(entry) is HKSampleType else { return }
+              HealthCatalog.objectType(entry) is HKSampleType else { return false }
         running.insert(name)
         defer { running.remove(name) }
         let previous = await store.load(name)
@@ -194,20 +292,20 @@ final class HealthSampleWatcher {
         var samples = previous?.samples ?? []
         let pageSize = 500
         for _ in 0..<10 {
-            guard isLoaded() else { return }
+            guard isLoaded() else { return false }
             let page: HealthRecords.Page
             do {
                 page = try await HealthRecords.readPage(entry: entry, start: keepAfter, end: nil, anchor: anchor,
                                                         limit: pageSize, store: health)
             } catch {
-                return // locked meanwhile or not allowed: keep the previous snapshot and anchor
+                return false // locked meanwhile or not allowed: keep the previous snapshot and anchor
             }
             samples = HealthSampleSnapshot.merged(samples, added: page.samples, deleted: Set(page.deleted), keepAfter: keepAfter)
             anchor = page.anchor ?? anchor
             if !page.mayHaveMore(limit: pageSize) { break }
         }
-        guard isLoaded() else { return }
-        await store.save(HealthSampleSnapshot(name: name, asOf: now, anchor: anchor, samples: samples))
+        guard isLoaded() else { return false }
+        return await store.save(HealthSampleSnapshot(name: name, asOf: now, anchor: anchor, samples: samples))
     }
 }
 

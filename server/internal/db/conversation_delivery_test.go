@@ -427,6 +427,12 @@ func TestConversationDeliveryWaitsOutAShortRowLock(t *testing.T) {
 	if row == nil || row.ClientMsgID != "one" || row.State != "sending" {
 		t.Fatalf("claim behind a short row lock = %+v", row)
 	}
+	if unsettled, err := d.ConversationInputUnsettled(ctx, "root", "chat"); err != nil || !unsettled {
+		t.Fatalf("an input on its way is settled: %v %v", unsettled, err)
+	}
+	if n, err := d.ConversationInputsWaiting(ctx, "root", "chat"); err != nil || n != 0 {
+		t.Fatalf("an input on its way still waits: %d %v", n, err)
+	}
 
 	tx = hold()
 	resolved := make(chan error, 1)
@@ -443,6 +449,12 @@ func TestConversationDeliveryWaitsOutAShortRowLock(t *testing.T) {
 	// A holder that outlasts the wait: the claim is refused as a row-lock conflict, which callers treat as busy.
 	if err := d.EnqueueConversationInput(ctx, "root", "chat", "two", 1, json.RawMessage(`{"text":"two"}`)); err != nil {
 		t.Fatal(err)
+	}
+	if unsettled, err := d.ConversationInputUnsettled(ctx, "root", "chat"); err != nil || unsettled {
+		t.Fatalf("an input that only waits is on its way: %v %v", unsettled, err)
+	}
+	if n, err := d.ConversationInputsWaiting(ctx, "root", "chat"); err != nil || n != 1 {
+		t.Fatalf("%d input(s) wait, %v", n, err)
 	}
 	tx = hold()
 	_, err = d.ClaimConversationInput(ctx, "root", "chat", 1)

@@ -4,9 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/assistant/missingreply"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -99,30 +97,16 @@ func (s *Service) spawnReported(from, to string) {
 // assistantTurnSettled: a turn of machine's session sid ended and stayed still. For an assistant conversation, a
 // failed turn is logged, and a spawned conversation's parent is told when it should be (spawnedTurnSettled).
 func (s *Service) assistantTurnSettled(ctx context.Context, machine, sid string) {
-	sess, ok := s.decoratedSession(machine, sid)
-	if !ok { // not in the node's held list (yet): as its machine lists it
-		sess, ok = s.session(ctx, machine, sid)
-	}
-	if !ok || !sess.Assistant || sess.Status == proto.StatusWorking || sess.Starting {
+	reply := missingReplyOf(s)
+	sess, failed, ok := reply.SettledSession(ctx, machine, sid)
+	if !ok {
 		return
 	}
-	// The node's word, else its last words when they are the error (an older node, fleet.go).
-	sess.TurnError, sess.TurnErrorKind = latestTurnError(sess)
+	s.turnResumeComponent().SettleLedger(s.runCtx(), machine, sess)
 	s.readiness().RememberMainSuccess(ctx, machine, sess)
-	failed := strings.TrimSpace(sess.TurnError) != ""
-	if failed {
-		// The conversation and launcher, and what kind of error: never its words, which may quote a credential.
-		s.logf("assistant %s: turn failed (launcher %s, kind %s, code %s)", sid, cmp.Or(sess.Launcher, "claude"),
-			cmp.Or(sess.TurnErrorKind, "-"), cmp.Or(sess.TurnErrorCode, turnErrorCode(sess.TurnError), "-"))
-	}
 	s.spawnedTurnSettled(ctx, sess, failed)
 	s.recoverCardWakes(ctx, machine, sess)
-	s.turnResumeComponent().SettleLedger(ctx, machine, sess.SessionID, failed)
-	// Recover first: with relay messages still queued it stands down so the next
-	// queued input owns the turn. Then release that queue now instead of waiting for
-	// the 30s held-relay sweep; a resumed continuation can end on the
-	// "No response requested." placeholder while cross-conversation messages waited.
-	missingreply.NewWired(s, s, missingreply.WithAfterSettle(s.afterSettle), missingreply.WithAppendFeedOnce(s.appendFeedOnce), missingreply.WithHeldBy(s.heldBy), missingreply.WithHistorySource(s.historySource), missingreply.WithQueuedFor(s.queuedFor), missingreply.WithSendParams(s.sendParams), missingreply.WithClaimReply(s.humanSent.claimReply)).Recover(ctx, machine, sess)
+	reply.RecoverSettled(ctx, machine, sess) // queued relay input takes precedence
 	s.drainIfIdle(ctx, machine, sess.SessionID)
 	if !failed {
 		s.inboxPostEvery(ctx, machine, sid) // a task set to put every run in the Inbox (inbox_post.go)

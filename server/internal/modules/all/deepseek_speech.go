@@ -11,5 +11,6 @@ func init() {
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module: deepseekspeech.ExtensionID, Subcommand: deepseekspeech.ExtensionID, Summary: "Run the DeepSeek speech extension",
 		Manifest: deepseekspeech.Manifest, Locales: deepseekspeech.Locales, Run: deepseekspeech.Run,
+		AutoHandoff: true,
 	})
 }

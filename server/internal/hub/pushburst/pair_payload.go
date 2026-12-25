@@ -2,7 +2,9 @@ package pushburst
 
 import "github.com/nwverse/persona/server/internal/i18n"
 
-// Pairing receipt categories.
+// Pairing receipts (docs/protocol/protocol.md "Computer pairing codes"): aps.category picks the notification's buttons
+// ("Not you? Revoke", "My computer" / "Not mine"), and the ids those buttons act on are only in `pair`, never in the
+// alert text.
 const (
 	PairCategoryReceipt = "pair_receipt"
 	PairCategoryJoining = "computer_joining"

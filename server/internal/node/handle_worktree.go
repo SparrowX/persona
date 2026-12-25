@@ -1,5 +1,7 @@
 package node
 
+import localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
+
 // The worktree.* methods (Node.handle, #8089); see handle_file.go.
 const (
 	methodWorktreePrepare  = "worktree.prepare"
@@ -25,24 +27,7 @@ type worktreePrepareParams struct {
 	AllowUntracked bool `json:"allow_untracked"`
 }
 
-// worktreeCreateParams is worktree.create's request (worktree.go): Composer asks for the composer's variant, AutoName for
-// a host-generated branch and path, ParentWorkspaceID is independent of the Git source.
-type worktreeCreateParams struct {
-	Composer          bool   `json:"composer"`
-	Kind              string `json:"kind"`
-	WorkspaceID       string `json:"workspace_id"`
-	Cwd               string `json:"cwd"`
-	Branch            string `json:"branch"`
-	Path              string `json:"path"`
-	ParentWorkspaceID string `json:"parent_workspace_id"`
-	AutoName          bool   `json:"auto_name"`
-	// ForAgent: the assistant makes this worktree for an Agent it starts there, so its first shell is Persona's
-	// (finished_close.go, #10624). The user's "New worktree…" never sends it.
-	ForAgent bool `json:"for_agent"`
-	// OpenWorkspace defaults to true. A grouped herdr or Orca task sets false for a checkout whose Agent tab opens in the
-	// task's shared workspace instead (#4786).
-	OpenWorkspace *bool `json:"open_workspace,omitempty"`
-}
+type worktreeCreateParams = localws.WorktreeCreateParams
 
 // worktreeSourceParams is the request of worktree.source, .preset and .delete: which workspace (their handlers read the rest of the request themselves).
 type worktreeSourceParams struct {

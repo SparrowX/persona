@@ -1,0 +1,8 @@
+<resources>
+    <string name="agents_bots">机器人</string>
+    <plurals name="agents_bots_count">
+        <item quantity="other">%d 个机器人</item>
+    </plurals>
+    <string name="agents_bot_paused">已暂停</string>
+    <string name="agents_bot_no_chat">%2$s 上没有打开与 %1$s 的聊天</string>
+</resources>

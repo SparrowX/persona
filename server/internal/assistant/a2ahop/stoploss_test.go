@@ -163,3 +163,19 @@ func TestA2AStartNilLaunchAllowedAndStopLossBlocked(t *testing.T) {
 		t.Fatal("blocked error must remain *stoploss.BlockedError")
 	}
 }
+
+type refusedA2ADeps struct{ *stopLossA2ADeps }
+
+func (refusedA2ADeps) RefusalStops(context.Context, string, string) bool { return true }
+
+// The gate, not the row, knows an assistant conversation started in a folder of its own: its row does not say so.
+func TestA2AAsksTheGateAboutEveryConversation(t *testing.T) {
+	deps := refusedA2ADeps{&stopLossA2ADeps{targetSess: proto.Session{SessionID: "own-folder", MachineID: "box", Cwd: "/home/u/trip", Status: proto.StatusIdle, State: proto.StateIdle}}}
+	eng := New(deps, &a2aWakeBook{NowFn: time.Now}, &inturn.Book[inTurnNote]{})
+	to, from := Ref{Machine: "box", Session: "own-folder"}, Ref{Machine: "box", Session: "caller-1"}
+	task := &Task{ID: "t1", TargetMachine: to.Machine, TargetSession: to.Session, SourceMachine: from.Machine, SourceSession: from.Session, State: a2aQueued,
+		Events: []Event{{ID: "e1", Seq: 1, Kind: "message", Text: "hello", Delivery: a2aQueued}}}
+	if changed, err := eng.A2ADeliver(t.Context(), &stopLossA2AStore{}, assistantwire.A2AConfig{}, task, 0, to, from); err != nil || changed || task.Events[0].Delivery != a2aQueued {
+		t.Fatalf("changed=%v err=%v delivery=%s", changed, err, task.Events[0].Delivery)
+	}
+}

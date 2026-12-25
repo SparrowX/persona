@@ -87,6 +87,32 @@ class CommandThreadConfigTest(unittest.TestCase):
         self.assertEqual(self.commands(["/k"], agent_prefix="/K"), ("/k",))
 
 
+    def test_reply_in_thread_is_strict_boolean_and_defaults_to_none(self):
+        routes = {
+            rule.command: rule
+            for rule in normalize_command_threads([
+                '{"command":"/on","reply_in_thread":true}',
+                '{"command":"/off","reply_in_thread":false}',
+                '{"command":"/plain"}',
+                "/string",
+            ], normalize_agent_prefix(AGENT_PREFIX))
+        }
+        self.assertIs(routes["/on"].reply_in_thread, True)
+        self.assertIs(routes["/off"].reply_in_thread, False)
+        self.assertIsNone(routes["/plain"].reply_in_thread)
+        self.assertIsNone(routes["/string"].reply_in_thread)
+
+    def test_reply_in_thread_rejects_non_boolean_values(self):
+        for value in ('"true"', "1", "0", "null", '"false"'):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError) as raised:
+                    normalize_command_threads(
+                        ['{"command":"/work","reply_in_thread":%s}' % value],
+                        normalize_agent_prefix(AGENT_PREFIX),
+                    )
+                self.assertIn("reply_in_thread must be a boolean", str(raised.exception))
+
+
 class CommandThreadTest(unittest.TestCase):
     def initialize(self, config=None, data_dir=None):
         if data_dir is None:
@@ -226,6 +252,86 @@ class CommandThreadTest(unittest.TestCase):
         self.assert_route(received, "direct")
         send.assert_called_once_with("direct", "收到", "request", plain_reply_to="request")
 
+    def _command_send_calls(self, config, request_text="/work plan", request_id="req", chat="direct",
+                            kind="dm", **message_kwargs):
+        """Drive one command plus its answer and return the mocked backend.send calls (ack then answer)."""
+        self.initialize(config)
+        request = message(request_id, chat, message_kwargs.pop("position", 1), kind=kind,
+                          sender=ME, text=request_text, **message_kwargs)
+        with mock.patch.object(self.backend, "send", wraps=self.backend.send) as send:
+            self.receive(request)
+            self.plugin.handle("channel.send", {"ref": "r-" + request_id, "reply_to": request_id, "text": "Done"})
+            return list(send.call_args_list)
+
+    def test_command_true_opens_thread_for_ack_and_answer_when_global_off(self):
+        calls = self._command_send_calls({
+            "agent_reply_in_thread": False,
+            "agent_command_threads": ['{"command":"/work","ack_text":"Got it","reply_in_thread":true}'],
+        })
+        self.assertFalse(self.c.reply_in_thread)
+        ack_call, answer_call = calls[0], calls[-1]
+        # The acknowledgement keeps its plain-reply anchor under the request (thread placement).
+        self.assertEqual(ack_call.args[:3], ("direct", "Got it", "req"))
+        self.assertEqual(ack_call.kwargs.get("plain_reply_to"), "req")
+        # The final answer opens a thread under the request despite the global switch being off.
+        self.assertEqual(answer_call.args[2], "req")
+        self.assertIs(answer_call.kwargs.get("reply_in_thread", True), True)
+
+    def test_command_false_quotes_in_main_stream_for_ack_and_answer_when_global_on(self):
+        calls = self._command_send_calls({
+            "agent_reply_in_thread": True,
+            "agent_command_threads": ['{"command":"/work","ack_text":"Got it","reply_in_thread":false}'],
+        })
+        self.assertTrue(self.c.reply_in_thread)
+        ack_call, answer_call = calls[0], calls[-1]
+        # The acknowledgement is a main-stream quote, not a plain thread reply.
+        self.assertEqual(ack_call.args[:3], ("direct", "Got it", "req"))
+        self.assertIs(ack_call.kwargs.get("reply_in_thread"), False)
+        self.assertNotIn("plain_reply_to", ack_call.kwargs)
+        # The final answer quotes the request in the main stream.
+        self.assertEqual(answer_call.args[2], "req")
+        self.assertIs(answer_call.kwargs.get("reply_in_thread"), False)
+
+    def test_omitted_command_reply_in_thread_follows_the_global_switch(self):
+        for global_on, expected in ((False, False), (True, True)):
+            with self.subTest(global_on=global_on):
+                calls = self._command_send_calls({
+                    "agent_reply_in_thread": global_on,
+                    "agent_command_threads": ['{"command":"/work","ack_text":"Got it"}'],
+                }, request_id="omit-%s" % global_on)
+                answer_call = calls[-1]
+                self.assertEqual(answer_call.args[2], "omit-%s" % global_on)
+                self.assertIs(answer_call.kwargs.get("reply_in_thread", True), expected)
+
+    def test_in_topic_request_stays_in_its_topic_even_when_command_disables_threading(self):
+        calls = self._command_send_calls({
+            "agent_command_threads": ['{"command":"/work","ack_text":"Got it","reply_in_thread":false}'],
+        }, request_id="topic-req", chat="group", kind="group", position=-1, root="topic-root", in_topic=True)
+        ack_call, answer_call = calls[0], calls[-1]
+        self.assertEqual(ack_call.args[2], "topic-root")
+        self.assertEqual(ack_call.kwargs.get("plain_reply_to"), "topic-req")
+        self.assertEqual(answer_call.args[2], "topic-root")
+        self.assertIs(answer_call.kwargs.get("reply_in_thread", True), True)
+
+    def test_reply_target_matrix_for_command_override_and_quoted_target(self):
+        self.initialize({"agent_command_threads": ['{"command":"/work","reply_in_thread":false}']})
+        non_topic_quote = {"id": "req", "root": "quoted-root", "position": 2}
+        in_topic = {"id": "req", "root": "topic-root", "position": -1, "in_topic": True}
+        # Global on + command off: the command forces a main-stream quote of the request, never the quoted root.
+        self.c.reply_in_thread = True
+        self.c.quoted_reply_target = "quoted"
+        self.assertEqual(self.c._reply_target(non_topic_quote, False), ("req", False))
+        # Global off + command on with quoted target: thread opens at the quoted message root.
+        self.c.reply_in_thread = False
+        self.assertEqual(self.c._reply_target(non_topic_quote, True), ("quoted-root", True))
+        # Omitted override (None) follows the global switch: off quotes the request itself, on uses the quoted root.
+        self.assertEqual(self.c._reply_target(non_topic_quote, None), ("req", False))
+        self.c.reply_in_thread = True
+        self.assertEqual(self.c._reply_target(non_topic_quote, None), ("quoted-root", True))
+        # An in-topic request always returns to its topic root regardless of the command override.
+        self.assertEqual(self.c._reply_target(in_topic, False), ("topic-root", True))
+        self.assertEqual(self.c._reply_target(in_topic, True), ("topic-root", True))
+
     def test_invalid_structured_config_is_rejected_before_startup(self):
         invalid = [
             ['{invalid}'],
@@ -246,6 +352,9 @@ class CommandThreadTest(unittest.TestCase):
             ['{"command":"/work","ack_text":"/work again"}'],
             ['{"command":"/work","ack_text":"got it\\nagain"}'],
             ['{"command":"/work","ack_text":3}'],
+            ['{"command":"/work","reply_in_thread":"true"}'],
+            ['{"command":"/work","reply_in_thread":1}'],
+            ['{"command":"/work","reply_in_thread":null}'],
             ['{"command":"/work"}', '{"command":"/WORK"}'],
             ['{"command":"/work","mode":"per_chat_ttl","group":"projects"}',
              '{"command":"/review","mode":"per_chat_ttl","group":"PROJECTS","ttl_hours":80}'],
@@ -1013,6 +1122,15 @@ class AgentTopicTest(unittest.TestCase):
                 "guest_dm_enabled",
                 "guest_dm_allowed_senders",
                 "guest_dm_allowed_chats",
+                "guest_dm_plain",
+                "guest_group_scope",
+                "guest_groups",
+                "guest_excluded_groups",
+                "guest_topic_allow",
+                "guest_topic_deny",
+                "guest_topic_overrides",
+                "guest_sender_rules",
+                "guest_group_rules",
                 "guest_dm_reply_suffix",
                 "guest_dm_mode",
                 "guest_dm_project_summaries",
@@ -1371,6 +1489,41 @@ class AgentSuffixTest(unittest.TestCase):
         self.handed()
         self.c.channel_send({"ref": "r1", "text": "这是总结", "kind": "answer", "reply_to": "m1"})
         self.assertEqual(self.backend.sent, [("c1", "这是总结\n\n🤖 由 AI 助手代答", "m1")])
+
+    def test_an_answer_already_ending_with_suffix_is_not_duplicated(self):
+        suffix = "🤖 由 AI 助手代答"
+        self.use(suffix)
+        for idx, body in enumerate((
+            "这是总结\n\n" + suffix,
+            "这是总结\n" + suffix + "  ",
+            "这是总结\n\n  " + suffix + "\n",
+            "这是总结\n\n" + suffix + "\n\n" + suffix,
+        ), 1):
+            mid = "m_dup_%d" % idx
+            self.c._on_live(message(mid, "c1", idx, sender=ME, text="/agent 总结"))
+            self.handed()
+            self.c.channel_send({"ref": "r_dup_%d" % idx, "text": body, "kind": "answer", "reply_to": mid})
+            self.assertEqual(self.backend.sent[-1], ("c1", "这是总结\n\n" + suffix, mid))
+
+    def test_suffix_only_and_inline_mention_are_handled_distinctly(self):
+        suffix = "🤖 由 AI 助手代答"
+        self.use(suffix)
+        self.c._on_live(message("m_only", "c1", 1, sender=ME, text="/agent 总结"))
+        self.handed()
+        self.c.channel_send({"ref": "r_only", "text": suffix, "kind": "answer", "reply_to": "m_only"})
+        self.assertEqual(self.backend.sent[-1], ("c1", suffix, "m_only"))
+
+        self.c._on_live(message("m_inline", "c1", 2, sender=ME, text="/agent 总结"))
+        self.handed()
+        self.c.channel_send({"ref": "r_inline", "text": "当前后缀是 " + suffix, "kind": "answer", "reply_to": "m_inline"})
+        self.assertEqual(self.backend.sent[-1], ("c1", "当前后缀是 " + suffix + "\n\n" + suffix, "m_inline"))
+
+    def test_push_already_ending_with_suffix_is_not_duplicated(self):
+        suffix = "🤖 由 AI 助手代答"
+        self.use(suffix)
+        self.backend.own_chat_id = "c_me"
+        self.c.channel_send({"ref": "r_push_dup", "text": "后台任务做完了\n\n" + suffix, "kind": "push"})
+        self.assertEqual(self.backend.sent, [("c_me", "后台任务做完了\n\n" + suffix, None)])
 
     def test_a_blank_suffix_keeps_the_default(self):
         for blank in ("", "   \n ", None):

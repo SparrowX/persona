@@ -25,6 +25,12 @@ object ScreenPageScripts {
 
     fun pressKey(keysym: Int, modifiers: IntArray): String = probed("pressKey", "$keysym,${list(modifiers)}")
 
+    /** Read-only bridge readiness probe used by the optional Diagnostics HUD to measure real JS bridge RTT. */
+    fun probeBridge(): String = "window.personaScreen?\"$OK\":\"$LOADING\""
+
+    /** Strictly recognizes an exact JSON `"ok"` evaluation result without stripping whitespace or accepting unquoted tokens. */
+    fun isExactJsonOk(result: String?): Boolean = result == "\"$OK\""
+
     /** Whether an `evaluateJavascript` result (a JSON value) says the page lacks the method. */
     fun isMissing(result: String?): Boolean = result?.trim()?.removeSurrounding("\"") == MISSING
 

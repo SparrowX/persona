@@ -68,7 +68,9 @@ function Strip({ images, mid, sid, cwd, onOpen }: { images: TurnImage[]; mid: st
 
 function Tile({ img, mid, sid, cwd, h, onResize, onOpen }: { img: TurnImage; mid: string; sid: string; cwd?: string; h: number; onResize: () => void; onOpen: () => void }) {
   const itemSrc = useInlineImageSrc(img.item, mid, sid);
-  const thumb = img.item ? itemSrc : fileThumbURL(mid, img.path!, cwd, 256);
+  const lone = h === ONE_H;
+  // sharp at 2x: a lone picture's box is up to 264 px wide, a strip's tile 107
+  const thumb = img.item ? itemSrc : fileThumbURL(mid, img.path!, cwd, lone ? 512 : 256);
   // the thumbnail, then the file itself (the gallery's): a picture is a quiet glyph only once neither comes
   const sources: PictureSource[] = img.item
     ? previewThenOriginal(itemSrc, imageSrc(img.item, mid, sid))
@@ -77,7 +79,9 @@ function Tile({ img, mid, sid, cwd, h, onResize, onOpen }: { img: TurnImage; mid
   const { size, imageProps } = useIntrinsicImageSize(metadataRatio === undefined ? thumb : undefined);
   // Keep the strip's height fixed when a picture loads and its tile widens or narrows.
   const ratio = metadataRatio ?? imageAspectRatio(size) ?? 1;
-  const w = Math.round(h * Math.max(h === ONE_H ? 0.75 : 1, Math.min(1.78, ratio)));
+  // A lone picture fills its box from 1:2 to 3:1, as a single photo in a message does (PhotoGrid.tsx lonePicture).
+  const [min, max] = lone ? [0.5, 3] : [1, 1.78];
+  const w = Math.round(h * Math.max(min, Math.min(max, ratio)));
   useLayoutEffect(onResize, [w, onResize]);
   return (
     <button
@@ -86,7 +90,7 @@ function Tile({ img, mid, sid, cwd, h, onResize, onOpen }: { img: TurnImage; mid
       title={[img.label, meta(img)].filter(Boolean).join(" · ")}
       aria-label={img.label}
       className="group relative shrink-0 overflow-hidden rounded-[10px] bg-field shadow-hairline outline-none focus-visible:ring-2 focus-visible:ring-accent"
-      style={{ width: w, height: h, animation: "fade-in 220ms ease-out both" }}
+      style={{ width: w, maxWidth: lone ? "100%" : undefined, height: h, animation: "fade-in 220ms ease-out both" }}
     >
       <ChatPicture
         kind="turn"

@@ -40,6 +40,15 @@ func NewSnapshotFacts(
 	}
 }
 
+// EvaluateRefreshSnapshot returns the stable unavailability reason for an
+// in-flight rollout refresh, or "" when the previous snapshot may be served.
+func EvaluateRefreshSnapshot(hasPrevious bool, f SnapshotFacts) string {
+	if !hasPrevious {
+		return ReasonNoRolloutSnapshot
+	}
+	return ClassifySnapshotFailure(f)
+}
+
 // ClassifySnapshotFailure returns the stable reason a rollout refresh cannot
 // serve its snapshot, or "" when the snapshot is usable. The order matters and
 // mirrors the node's original switch: an over-grace refresh wins, then the

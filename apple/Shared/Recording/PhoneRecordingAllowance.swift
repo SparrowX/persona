@@ -15,26 +15,38 @@ import Foundation
 nonisolated enum PhoneRecordingAllowance: Hashable, Sendable, Codable {
     /// The hub explicitly accepts recordings.
     case allowed
-    /// The hub's recording module is off: a recording made now could never be synced.
+    /// The phone is reconnecting or waiting for a live hub hello; never stops a running watch recording.
+    case awaiting
+    /// The hub's recording module is explicitly off: a recording made now could never be synced.
     case off
     /// A word this build doesn't know, as the phone wrote it.
     case unknown(String)
 
-    /// The application context key (iPhone → watch). A string: `allowedWire` or `offWire`.
+    /// What a watch recording that is already running should do when the phone's allowance updates.
+    nonisolated enum RunningAction: Equatable, Sendable {
+        /// Keep the active recording running (live grant, transient disconnect/awaiting, absent, or unknown word).
+        case keepRunning
+        /// Stop the active recording without clearing the user's all-day intent (explicit server disablement).
+        case stopByServer
+    }
+
+    /// The application context key (iPhone → watch). A string: `allowedWire`, `awaitingWire`, or `offWire`.
     static let contextKey = "recordingModule"
     /// Where the watch keeps the word: its own defaults (its views read them and redraw when the word changes) and its
     /// App Group's (the Record complication). Absent until a phone says it.
     static let storeKey = "recording.phoneModule"
     // Older phones sent "allowed" even before the hub answered. Only a live grant uses this word.
     static let allowedWire = "loaded"
+    static let awaitingWire = "awaiting"
     static let offWire = "off"
     /// The Record complication's WidgetKit kind, so the watch app reloads only its timeline when the word changes.
     static let recordWidgetKind = "persona.watch.meeting-recording"
 
-    /// From the stored or sent word; nil means off.
+    /// From the stored or sent word; nil means off (fail-closed for new starts).
     init(wire: String?) {
         switch wire {
         case Self.allowedWire: self = .allowed
+        case Self.awaitingWire: self = .awaiting
         case nil, Self.offWire: self = .off
         case let other?: self = .unknown(other)
         }
@@ -53,6 +65,7 @@ nonisolated enum PhoneRecordingAllowance: Hashable, Sendable, Codable {
     var wire: String {
         switch self {
         case .allowed: Self.allowedWire
+        case .awaiting: Self.awaitingWire
         case .off: Self.offWire
         case .unknown(let word): word
         }
@@ -71,6 +84,26 @@ nonisolated enum PhoneRecordingAllowance: Hashable, Sendable, Codable {
 
     /// New recordings, and marks in a running one, are offered: only an explicit grant.
     var offersWrites: Bool { self == .allowed }
+
+    /// Whether the stored or received wire word represents an explicit server-disabled answer (`"off"`).
+    /// Absent (`nil`), `"awaiting"`, `"loaded"`, and unknown words are NOT explicit disablement and never stop a
+    /// recording that is already running on the watch.
+    static func isExplicitlyDisabled(wire: String?) -> Bool { wire == Self.offWire }
+
+    /// Whether the watch's stored word is an explicit server-disabled `"off"`.
+    static func isExplicitlyDisabled(in defaults: UserDefaults? = .standard) -> Bool {
+        isExplicitlyDisabled(wire: defaults?.string(forKey: storeKey))
+    }
+
+    /// Watch-side reaction for an already-running recording when the phone's allowance word updates.
+    static func runningAction(wire: String?) -> RunningAction {
+        isExplicitlyDisabled(wire: wire) ? .stopByServer : .keepRunning
+    }
+
+    /// Watch-side reaction for an already-running recording, read from defaults.
+    static func runningAction(in defaults: UserDefaults? = .standard) -> RunningAction {
+        runningAction(wire: defaults?.string(forKey: storeKey))
+    }
 
     /// What the watch last heard, from the defaults it keeps it in.
     static func stored(in defaults: UserDefaults? = .standard) -> PhoneRecordingAllowance {
@@ -120,6 +153,6 @@ nonisolated struct WatchRecordingOffers: Equatable, Sendable {
         starts = recording.offersWrites
         marks = recording.offersWrites
         erases = recording.offersWrites
-        saysOff = !recording.offersWrites
+        saysOff = recording != .allowed && recording != .awaiting
     }
 }

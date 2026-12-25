@@ -189,6 +189,7 @@ type Deps interface {
 
 	// Relay book (the root-owned shared queue/hop state).
 	OwnerTurnActive(sessionID string, now time.Time) bool
+	RefusalStops(ctx context.Context, machine, sessionID string) bool
 	CheckHop(ctx context.Context, from, to Ref, now time.Time, fromMain bool, maxHops int, verify HopVerifier) (hop int, answer bool, err error)
 	ConsumeHopAnswer(ctx context.Context, fromSession string)
 	RecordDeliveredHop(ctx context.Context, t *Task, e Event)

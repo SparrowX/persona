@@ -13,7 +13,10 @@ import SwiftUI
         didSet {
             guard list !== oldValue else { return }
             listWatch = list?.observe(\.contentOffset, options: [.new]) { @Sendable [weak self] _, _ in
-                MainActor.assumeIsolated { self?.keepHeld() }
+                MainActor.assumeIsolated {
+                    self?.keepHeld()
+                    self?.reachedNewest()
+                }
             }
         }
     }
@@ -29,12 +32,40 @@ import SwiftUI
         }
         attachment = owner
         self.list = list
+        if touches.view !== list {
+            touches.pin = self
+            list.addGestureRecognizer(touches)
+        }
+        reachedNewest()
+    }
+
+    /// Whether a finger has been on the list since the chat last landed on a line: from then on nothing moves under it, a tap
+    /// on a link included (`movesReader`).
+    var touched = false
+    private lazy var touches = TouchWatch()
+
+    /// Sees each touch on the list as it begins and takes none: it has failed before anything could wait for it.
+    private final class TouchWatch: UIGestureRecognizer {
+        weak var pin: ChatPin?
+
+        init() {
+            super.init(target: nil, action: nil)
+            cancelsTouchesInView = false
+            delaysTouchesBegan = false
+            delaysTouchesEnded = false
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            pin?.touched = true
+            state = .failed
+        }
     }
 
     func detach(owner: ObjectIdentifier) {
         guard attachment == owner else { return }
         if jumps.running { jumps.cancel() }
         release()
+        leftReading = readsHistory
         list = nil
         attachment = nil
     }
@@ -43,6 +74,45 @@ import SwiftUI
     var measuredNewestGap: CGFloat? {
         guard let list else { return nil }
         return list.contentOffset.y + list.adjustedContentInset.top
+    }
+
+    /// Whether the chat shows something older than its newest end; off the screen (a page over it), whether it did.
+    var readsHistory: Bool { measuredNewestGap.map { $0 > 0.5 } ?? leftReading }
+    private var leftReading = false
+
+    /// Set by the chat: whether it keeps the line it was opened at in place itself now.
+    var keepsPlace: (() -> Bool)?
+
+    /// Whether a row that changes its height moves what is read: the newest end stays in place, and so does the line the chat
+    /// was opened at until the user touches the list.
+    var movesReader: Bool { readsHistory && (touched || keepsPlace?() != true) }
+
+    /// What waits for the list to be back at its newest end (`FilePresence.settled`).
+    private var atNewest: (() -> Void)?
+
+    /// Whether something waits for the newest end.
+    var waits: Bool { atNewest != nil }
+
+    /// Runs what waits for the newest end now: the chat keeps its line in place itself (`keepsPlace`).
+    func runWaiting() {
+        guard let run = atNewest else { return }
+        atNewest = nil
+        run()
+    }
+
+    /// Runs `run` once the list is at its newest end.
+    func whenAtNewest(_ run: @escaping () -> Void) {
+        atNewest = run
+        reachedNewest()
+    }
+
+    private func reachedNewest() {
+        guard atNewest != nil, !readsHistory else { return }
+        Task { @MainActor [weak self] in // not while the list lays out
+            guard let self, let run = atNewest, !readsHistory else { return }
+            atNewest = nil
+            run()
+        }
     }
 
     /// Reasserts an already requested edge using the current UIKit offset, which may differ from SwiftUI's last report.
@@ -81,6 +151,7 @@ import SwiftUI
         onRising = nil
         toggled = nil
         landed = nil
+        keepsPlace = nil
         #if DEBUG && (os(iOS) || os(visionOS))
         PagePerf.touchers.removeValue(forKey: ObjectIdentifier(self))
         #endif

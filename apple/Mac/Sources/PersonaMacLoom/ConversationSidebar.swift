@@ -97,6 +97,40 @@ public enum ConversationSidebar {
             guard let row = chats?[id], ConversationSidebar.nonblank(row["machine_id"]) != nil else { return nil }
             return .record(row)
         }
+
+        /// Whether a conversation is eligible for deletion on macOS, aligned with the server's `conversation_protected`
+        /// guard: main chat, background supervisor, pinned conversations, and active direction leads return `false`;
+        /// unpinning restores eligibility immediately.
+        public func canDeleteConversation(
+            _ id: String,
+            session: Value? = nil,
+            features: Set<String> = ["assistant_conversation_delete"]
+        ) -> Bool {
+            guard features.contains("assistant_conversation_delete") else { return false }
+            let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed != main, trimmed != backgroundSupervisor else { return false }
+            if leaders.contains(trimmed) { return false }
+            if pinnedConversations.contains(where: { $0.id == trimmed }) { return false }
+            let row = session?.sidebarFields ?? chats?[trimmed]
+            if let row {
+                if row["assistant"] == .bool(false) || row["deleted"] == .bool(true) { return false }
+                if row["starting"] == .bool(true) || row["waiting"] == .bool(true)
+                    || (row["pending_interactions"]?.asInt ?? 0) > 0
+                    || !(row["queued"]?.asList?.isEmpty ?? true)
+                    || (row["queued_relayed"]?.asInt ?? 0) > 0
+                    || row["compaction"]?.sidebarFields["state"] == .string("running")
+                    || row["background_working"] == .bool(true)
+                    || row["background_waiting"] == .bool(true) {
+                    return false
+                }
+                let status = row["status"]?.asString ?? ""
+                let state = row["state"]?.asString ?? ""
+                if status == "working" || status == "blocked" || state == "working" || state == "needs_you" {
+                    return false
+                }
+            }
+            return true
+        }
     }
 
     public static func project(

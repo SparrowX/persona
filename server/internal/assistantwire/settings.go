@@ -280,6 +280,9 @@ type StartResult struct {
 // message can carry it; a channel's ids (<channel>-<message>) never begin with it.
 const FirstMessageIDPrefix = "start:"
 
+// FirstReplyAnswerAgainID is the ledger key for the hub's first automatic missing-reply follow-up of a conversation.
+const FirstReplyAnswerAgainID = FirstMessageIDPrefix + "answer-again"
+
 // SendParams is assistant.send_params's params: Params are the node's assistant.send / session.send params. Lang is
 // the app's language, the one a refusal is said in ("": the user's; an older hub sends none).
 type SendParams struct {
@@ -318,13 +321,16 @@ type SendParams struct {
 // launcher, model; never what SendParams made of it): a retry runs SendParams again. Human is SendParams.Human for it;
 // Error the failure the owner is told, Code its code ("" for none).
 type KeepUndeliveredParams struct {
-	MachineID      string           `json:"machine_id"`
-	SessionID      string           `json:"session_id"`
-	Params         map[string]any   `json:"params"`
-	Human          bool             `json:"human,omitempty"`
-	Lang           string           `json:"lang,omitempty"`
-	Code           string           `json:"code,omitempty"`
-	Error          string           `json:"error,omitempty"`
+	MachineID string         `json:"machine_id"`
+	SessionID string         `json:"session_id"`
+	Params    map[string]any `json:"params"`
+	Human     bool           `json:"human,omitempty"`
+	Lang      string         `json:"lang,omitempty"`
+	Code      string         `json:"code,omitempty"`
+	Error     string         `json:"error,omitempty"`
+	// Reason carries the structured reason of a CodeConversationBusy refusal (BusyReasonCompacting when the
+	// conversation compacted while the node still had to refuse the message, e.g. for stale categories).
+	Reason         BusyReason       `json:"reason,omitempty"`
 	Launcher       string           `json:"launcher,omitempty"`
 	CredentialID   string           `json:"credential_id,omitempty"`
 	OriginDeviceID wireids.DeviceID `json:"origin_device_id,omitempty"`

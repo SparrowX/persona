@@ -30,18 +30,54 @@ class ReleaseWorkerTest(unittest.TestCase):
             git("init", "-q")
             git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-qm", "first")
             first = git("rev-parse", "HEAD")
-            code = worker.version_code(root, first)
+            code = worker.version_code(root, first, channel=worker.CHANNEL_BETA)
             git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-qm", "second")
             second = git("rev-parse", "HEAD")
-            self.assertEqual(code, worker.version_code(root, first))
-            self.assertEqual(code + 1, worker.version_code(root, second))
-            self.assertEqual(200002, worker.version_code(root, second, 200000))
+            self.assertEqual(code, worker.version_code(root, first, channel=worker.CHANNEL_BETA))
+            # Each first-parent commit advances the high-order count by one stride.
+            self.assertEqual(code + worker.VERSION_CHANNEL_STRIDE,
+                             worker.version_code(root, second, channel=worker.CHANNEL_BETA))
+            self.assertEqual(200020, worker.version_code(root, second, 200000, worker.CHANNEL_BETA))
             for invalid in (-1, True, "200000", 2100000000):
                 with self.assertRaises(ValueError):
                     worker.version_code(root, second, invalid)
             worker.check_history(root, first, second)
             with self.assertRaises(subprocess.CalledProcessError):
                 worker.check_history(root, second, first)
+
+    def test_same_source_beta_precedes_stable_and_next_commit_stays_ordered(self):
+        # The regression: beta and stable at one source shared versionCode, so a
+        # beta install never saw the same-source stable as an update.
+        for count in (1, 2, 12345):
+            beta = worker.encode_version_code(count, worker.CHANNEL_BETA)
+            stable = worker.encode_version_code(count, worker.CHANNEL_STABLE)
+            self.assertLess(beta, stable)
+            self.assertEqual(stable - beta, 1)
+            # The next commit's beta must still exceed this commit's stable.
+            next_beta = worker.encode_version_code(count + 1, worker.CHANNEL_BETA)
+            self.assertGreater(next_beta, stable)
+            # Codes stay inside Android's 32-bit versionCode ceiling.
+            self.assertLessEqual(stable, worker.VERSION_CODE_LIMIT)
+
+    def test_channel_for_version_classifies_beta_tags(self):
+        self.assertEqual(worker.CHANNEL_BETA, worker.channel_for_version("0.4.0-beta.1"))
+        self.assertEqual(worker.CHANNEL_BETA, worker.channel_for_version("1.2.3-beta.12"))
+        self.assertEqual(worker.CHANNEL_STABLE, worker.channel_for_version("0.3.0"))
+        self.assertEqual(worker.CHANNEL_STABLE, worker.channel_for_version("v0.3.0"))
+        self.assertEqual(worker.CHANNEL_STABLE, worker.channel_for_version(""))
+
+    def test_encode_version_code_rejects_bad_inputs(self):
+        # Empty channel defaults to stable; unknown non-empty channels fail closed.
+        self.assertEqual(worker.CHANNEL_RANK[worker.CHANNEL_STABLE], worker.channel_rank(""))
+        self.assertEqual(worker.CHANNEL_RANK[worker.CHANNEL_BETA], worker.channel_rank(" Beta "))
+        for channel in ("nightly", "gamma"):
+            with self.assertRaises(ValueError):
+                worker.encode_version_code(1, channel)
+        for count in (-1, 1.0, "2"):
+            with self.assertRaises(ValueError):
+                worker.encode_version_code(count)
+        with self.assertRaises(ValueError):
+            worker.encode_version_code(1_000_000_000, worker.CHANNEL_STABLE, base=2_000_000_000)
 
     def test_failure_retains_successful_state_and_reports_failure(self):
         with tempfile.TemporaryDirectory() as tmp:

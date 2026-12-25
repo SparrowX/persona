@@ -205,7 +205,8 @@ func TestTaskConversationRetainsPrivateOriginAndRedactsEveryReminderCopy(t *test
 }
 
 func TestTaskConversationRespectsContextNone(t *testing.T) {
-	e := newTodoEnv(t, nil)
+	f := newFakeHub().withMachine()
+	e := &todoEnv{t: t, f: f, s: newServiceOnOpts(t, f, nil, Options{Devices: spaceDevs{fleetDevs: newFleetDevs()}})}
 	session, err := e.s.Start(t.Context(), StartParams{Task: true, Space: SpaceHealth, Text: "PRIVATE_TASK_REQUEST", MachineID: "server"})
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +228,6 @@ func TestTaskConversationRespectsContextNone(t *testing.T) {
 	if got.Text != "" || got.Recovery != "" {
 		t.Fatalf("context:none was bypassed: %+v", got)
 	}
-	e.s.devs = spaceDevs{fleetDevs: newFleetDevs()}
 	e.s.trackReg.mu.Lock()
 	e.s.trackReg.list = append(e.s.trackReg.list, trackEntry{Slug: "private-only", Kind: trackKindOrchestration, Template: trackTemplateSpace, DirName: "tracks/private-only", Config: assistantwire.TrackKindConfig{Template: trackTemplateSpace, SpacePrivacy: true}})
 	e.s.trackReg.at = time.Now()

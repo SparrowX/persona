@@ -742,8 +742,10 @@ test('cold history cannot retain a page mapped before the native cut check finis
     steps, nativeSteps: steps.map(toNative), runtimeOptions: { cutWaitMs: 0 },
   })
   const immediate = globalThis.setImmediate
-  // stepsToItemsAsync as lib/map.js names it once built (src/map.js is minified): its frame, in that file
-  const mappingFrame = new RegExp(`at (?:async )?${stepsToItemsAsync.name} \\(.*/lib/map\\.js:`)
+  // stepsToItemsAsync as lib/map.js names it once built (src/map.js is minified, so the name can hold a `$`): its
+  // frame, in that file
+  const builtName = stepsToItemsAsync.name.replaceAll('$', '\\$&')
+  const mappingFrame = new RegExp(`at (?:async )?${builtName} \\(.*/lib/map\\.js:`)
   let paused = false
   globalThis.setImmediate = (callback, ...args) => {
     if (!paused && mappingFrame.test(new Error().stack)) {

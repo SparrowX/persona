@@ -21,7 +21,7 @@ import (
 // on a herdr computer, asked to start with Full access.
 func unverifiedRow() assistantwire.TaskPermissionPreview {
 	return assistantwire.TaskPermissionPreview{
-		Requested: proto.ModeBypass, Source: "launcher", Reason: "unverified", UnverifiedCause: permconfirm.CauseAgentUnknown, AllowedModes: []string{},
+		Requested: proto.ModeBypass, Source: "launcher", Reason: "unverified", UnverifiedCause: assistantwire.PlanUnverifiedCauseAgentUnknown, AllowedModes: []string{},
 		Machine: "mac", Launcher: "cc-wrap", Agent: "claude", Host: proto.EngineHerdr, Workspace: "/Users/me", Revision: "rev-1",
 	}
 }
@@ -126,10 +126,10 @@ func TestUnprovenAgentRowNamesTheTasksMode(t *testing.T) {
 // The review says why each unverified row is blocked, and only a row blocked because its launcher's agent is unproven
 // is offered for the owner's confirmation; a client that drops the cause when it sends the preview back still starts.
 func TestReviewNamesWhyARowIsUnverified(t *testing.T) {
-	offline := permconfirm.Unverified(assistantwire.TaskPermissionPreview{Machine: "mac", AllowedModes: []string{}, Revision: "rev-2"}, permconfirm.CauseComputerOffline)
+	offline := permconfirm.Unverified(assistantwire.TaskPermissionPreview{Machine: "mac", AllowedModes: []string{}, Revision: "rev-2"}, assistantwire.PlanUnverifiedCauseComputerOffline)
 	hostMoved := unverifiedRow() // resolved, but blocked by a review step that named no cause (a backend host that moved)
 	hostMoved.UnverifiedCause, hostMoved.Revision = "", "rev-3"
-	ready := assistantwire.TaskPermissionPreview{Requested: proto.ModeBypass, Effective: proto.ModeBypass, AllowedModes: []string{proto.ModeBypass}, UnverifiedCause: permconfirm.CauseTargetUnresolved, Revision: "rev-4"}
+	ready := assistantwire.TaskPermissionPreview{Requested: proto.ModeBypass, Effective: proto.ModeBypass, AllowedModes: []string{proto.ModeBypass}, UnverifiedCause: assistantwire.PlanUnverifiedCauseTargetUnresolved, Revision: "rev-4"}
 	rows := []assistantwire.TaskPermissionPreview{unverifiedRow(), offline, hostMoved, ready}
 	rev, err := permconfirm.BuildPlanReview(rows, nil, nil, false,
 		func(assistantwire.TaskPermissionPreview) bool { return false }, func(assistantwire.TaskPermissionPreview) bool { return false },
@@ -147,9 +147,9 @@ func TestReviewNamesWhyARowIsUnverified(t *testing.T) {
 	}
 	got := rev.Review().Permissions
 	want := []struct {
-		cause       string
+		cause       assistantwire.PlanUnverifiedCause
 		confirmable bool
-	}{{permconfirm.CauseAgentUnknown, true}, {permconfirm.CauseComputerOffline, false}, {permconfirm.CauseTargetUnresolved, false}, {"", false}}
+	}{{assistantwire.PlanUnverifiedCauseAgentUnknown, true}, {assistantwire.PlanUnverifiedCauseComputerOffline, false}, {assistantwire.PlanUnverifiedCauseTargetUnresolved, false}, {"", false}}
 	for i, w := range want {
 		if got[i].UnverifiedCause != w.cause || got[i].OwnerConfirmable != w.confirmable {
 			t.Fatalf("row %d = cause %q, confirmable %v; want %q, %v", i, got[i].UnverifiedCause, got[i].OwnerConfirmable, w.cause, w.confirmable)

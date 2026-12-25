@@ -13,6 +13,7 @@ import persona.core.contracts.generated.TodoBoardEntry
 import persona.core.contracts.generated.TodoBoardProjection
 import persona.core.contracts.generated.TodoBoardSectionKey
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 const val UNCATEGORIZED_DIRECTION_KEY = "__uncategorized__"
 
@@ -600,6 +601,7 @@ object TaskWorkspaceProjection {
 }
 
 data class TaskWorkspaceUiState(
+    val scopeKey: String = "",
     val tab: WorkspaceTab = WorkspaceTab.Board,
     val grouping: WorkspaceGrouping = WorkspaceGrouping.Direction,
     val searchQuery: String = "",
@@ -637,6 +639,7 @@ data class TaskWorkspaceUiState(
     val activeHierarchy: WorkspaceHierarchy? = null,
     val hierarchyLoading: Boolean = false,
     val hierarchyError: String? = null,
+    val okr: DirectionOkrUiState = DirectionOkrUiState(),
 ) {
     val activeFilterCount: Int
         get() = (if (!selectedDirectionId.isNullOrBlank()) 1 else 0) +
@@ -680,13 +683,19 @@ data class TaskWorkspaceUiState(
  */
 class TaskWorkspaceModel(
     private val api: TaskWorkspaceApi,
+    private val accountScope: String = "",
     private val manager: String? = null,
     initialDirectionId: String? = null,
     initialGrouping: WorkspaceGrouping = WorkspaceGrouping.Direction,
     private val onPersistGrouping: (WorkspaceGrouping) -> Unit = {},
 ) {
+    private val scopeId: String = "$accountScope\u0000${manager?.trim().orEmpty()}"
+    private val okrRequestSeq = AtomicLong(0L)
+    private val okrPresentationSeq = AtomicLong(0L)
+
     private val _state = MutableStateFlow(
         TaskWorkspaceUiState(
+            scopeKey = scopeId,
             grouping = initialGrouping,
             selectedDirectionId = initialDirectionId?.trim()?.takeIf { it.isNotEmpty() },
         ),
@@ -708,8 +717,15 @@ class TaskWorkspaceModel(
 
     suspend fun selectDirection(directionId: String?) {
         val clean = directionId?.trim()?.takeIf { it.isNotEmpty() }
+        val changed = clean != _state.value.selectedDirectionId
+        if (changed) {
+            clearOkrStateLocked()
+        }
         _state.update { it.copy(selectedDirectionId = clean) }
         refreshBoardOnly()
+        if (clean != null) {
+            loadDirectionOkr(directionId = clean, reloadPresentationIfOpen = false)
+        }
         if (_state.value.historyExpanded) {
             loadHistory(reset = true)
         }
@@ -738,6 +754,7 @@ class TaskWorkspaceModel(
     }
 
     suspend fun clearFilters() {
+        clearOkrStateLocked()
         _state.update {
             it.copy(
                 searchQuery = "",
@@ -762,6 +779,7 @@ class TaskWorkspaceModel(
 
     suspend fun loadAll(active: Boolean) {
         if (!active) {
+            clearOkrStateLocked()
             _state.update {
                 it.copy(
                     boardLoading = false,
@@ -770,6 +788,10 @@ class TaskWorkspaceModel(
                 )
             }
             return
+        }
+        val selectedDir = _state.value.selectedDirectionId
+        if (selectedDir != _state.value.okr.directionId) {
+            clearOkrStateLocked()
         }
         val hasPrevious = _state.value.effectiveBoard != null
         _state.update {
@@ -835,8 +857,222 @@ class TaskWorkspaceModel(
                 )
             }
         }
+        if (_state.value.selectedDirectionId != null) {
+            loadDirectionOkr(
+                directionId = _state.value.selectedDirectionId,
+                reloadPresentationIfOpen = _state.value.okr.presentationExpanded,
+            )
+        }
         if (_state.value.historyExpanded) {
             loadHistory(reset = true)
+        }
+    }
+
+    fun selectOkrMetric(metricId: String) {
+        val clean = metricId.trim()
+        if (clean.isEmpty()) return
+        _state.update { prev ->
+            prev.copy(okr = prev.okr.copy(selectedMetricId = clean))
+        }
+    }
+
+    fun clearOkrState() {
+        clearOkrStateLocked()
+    }
+
+    private fun clearOkrStateLocked() {
+        okrRequestSeq.incrementAndGet()
+        okrPresentationSeq.incrementAndGet()
+        _state.update { prev -> prev.copy(okr = DirectionOkrUiState()) }
+    }
+
+    /**
+     * Loads the compact, read-only Direction OKR board (`GET .../okr/directions/{id}` WITHOUT
+     * `presentation=view`). If [reloadPresentationIfOpen] is true and the user has already expanded
+     * custom details, reloads the latest snapshot on page 1.
+     */
+    suspend fun loadDirectionOkr(
+        directionId: String? = _state.value.selectedDirectionId,
+        reloadPresentationIfOpen: Boolean = false,
+    ) {
+        val cleanDir = directionId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanDir == null) {
+            clearOkrStateLocked()
+            return
+        }
+        val seq = okrRequestSeq.incrementAndGet()
+        val sameDirection = _state.value.okr.directionId == cleanDir
+        val hasPrevious = sameDirection && _state.value.okr.effectiveBoard != null
+        _state.update { prev ->
+            val base = if (sameDirection) prev.okr else DirectionOkrUiState(directionId = cleanDir)
+            prev.copy(
+                okr = base.copy(
+                    directionId = cleanDir,
+                    loading = !hasPrevious,
+                    refreshing = hasPrevious,
+                ),
+            )
+        }
+
+        val outcome = runWorkspaceCall {
+            api.getDirectionOkrBoard(
+                directionId = cleanDir,
+                query = WorkspaceOkrBoardQuery(presentation = false),
+                manager = manager,
+            )
+        }
+        if (okrRequestSeq.get() != seq || _state.value.selectedDirectionId != cleanDir) return
+
+        _state.update { prev ->
+            val loaded = (outcome as? TaskWorkspaceOutcome.Loaded)?.value
+            val prevOkr = if (prev.okr.directionId == cleanDir) prev.okr else DirectionOkrUiState(directionId = cleanDir)
+            val nextBoard = loaded ?: prevOkr.lastBoard
+            val nextMetricId = prevOkr.selectedMetricId?.takeIf { id ->
+                nextBoard?.metrics.orEmpty().any { it.metric.id == id }
+            } ?: nextBoard?.metrics?.firstOrNull()?.metric?.id
+            prev.copy(
+                okr = prevOkr.copy(
+                    directionId = cleanDir,
+                    loading = false,
+                    refreshing = false,
+                    boardOutcome = outcome,
+                    lastBoard = nextBoard,
+                    selectedMetricId = nextMetricId,
+                ),
+            )
+        }
+
+        if (reloadPresentationIfOpen &&
+            outcome is TaskWorkspaceOutcome.Loaded &&
+            _state.value.okr.presentationExpanded &&
+            _state.value.selectedDirectionId == cleanDir
+        ) {
+            loadOkrPresentationPage(page = 1, pinAnchor = false)
+        }
+    }
+
+    suspend fun refreshDirectionOkr() {
+        loadDirectionOkr(
+            directionId = _state.value.selectedDirectionId,
+            reloadPresentationIfOpen = _state.value.okr.presentationExpanded,
+        )
+    }
+
+    suspend fun toggleOkrPresentationExpanded() {
+        val currentOkr = _state.value.okr
+        val opening = !currentOkr.presentationExpanded
+        if (!opening) {
+            okrPresentationSeq.incrementAndGet()
+            _state.update { prev ->
+                prev.copy(
+                    okr = prev.okr.copy(
+                        presentationExpanded = false,
+                        presentationLoading = false,
+                    ),
+                )
+            }
+            return
+        }
+        _state.update { prev ->
+            prev.copy(okr = prev.okr.copy(presentationExpanded = true))
+        }
+        if (!currentOkr.presentationLoaded && !currentOkr.presentationLoading) {
+            loadOkrPresentationPage(page = 1, pinAnchor = false)
+        }
+    }
+
+    suspend fun goToOkrPresentationPage(targetPage: Int) {
+        if (targetPage < 1 || _state.value.okr.presentationLoading) return
+        loadOkrPresentationPage(page = targetPage, pinAnchor = true)
+    }
+
+    suspend fun reloadLatestOkrPresentation() {
+        loadOkrPresentationPage(page = 1, pinAnchor = false)
+    }
+
+    private suspend fun loadOkrPresentationPage(page: Int, pinAnchor: Boolean) {
+        val cleanDir = _state.value.selectedDirectionId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val seq = okrPresentationSeq.incrementAndGet()
+        val pinned = if (pinAnchor) _state.value.okr.presentationAnchor else null
+        val tenureId = _state.value.okr.effectiveBoard?.tenureId?.takeIf { it.isNotBlank() }
+
+        _state.update { prev ->
+            prev.copy(
+                okr = prev.okr.copy(
+                    presentationLoading = true,
+                    presentationErrorOutcome = null,
+                ),
+            )
+        }
+
+        val outcome = runWorkspaceCall {
+            api.getDirectionOkrBoard(
+                directionId = cleanDir,
+                query = WorkspaceOkrBoardQuery(
+                    tenureId = tenureId,
+                    presentation = true,
+                    page = page,
+                    observationId = pinned?.observationId?.takeIf { it.isNotBlank() },
+                ),
+                manager = manager,
+            )
+        }
+        if (okrPresentationSeq.get() != seq || _state.value.selectedDirectionId != cleanDir) return
+
+        when (outcome) {
+            is TaskWorkspaceOutcome.Loaded -> {
+                val board = outcome.value
+                val incoming = board.presentation
+                val drift = if (pinAnchor && pinned != null) {
+                    TaskWorkspaceOkrProjection.detectDrift(pinned, incoming)
+                } else {
+                    null
+                }
+                _state.update { prev ->
+                    val prevOkr = prev.okr
+                    if (drift != null) {
+                        prev.copy(
+                            okr = prevOkr.copy(
+                                presentationLoaded = true,
+                                presentationLoading = false,
+                                presentationErrorOutcome = null,
+                                presentationDrift = drift,
+                            ),
+                        )
+                    } else {
+                        val nextAnchor = if (incoming?.status == OkrPresentationStatus.Active) {
+                            if (pinAnchor && pinned != null) pinned else TaskWorkspaceOkrProjection.extractAnchor(incoming)
+                        } else {
+                            null
+                        }
+                        prev.copy(
+                            okr = prevOkr.copy(
+                                boardOutcome = TaskWorkspaceOutcome.Loaded(board),
+                                lastBoard = board,
+                                presentationLoaded = true,
+                                presentationLoading = false,
+                                presentation = incoming,
+                                presentationAnchor = nextAnchor,
+                                presentationErrorOutcome = null,
+                                presentationDrift = null,
+                            ),
+                        )
+                    }
+                }
+            }
+            is TaskWorkspaceOutcome.Unavailable,
+            is TaskWorkspaceOutcome.Offline,
+            is TaskWorkspaceOutcome.Conflict,
+            is TaskWorkspaceOutcome.Failed -> {
+                _state.update { prev ->
+                    prev.copy(
+                        okr = prev.okr.copy(
+                            presentationLoading = false,
+                            presentationErrorOutcome = outcome,
+                        ),
+                    )
+                }
+            }
         }
     }
 

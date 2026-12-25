@@ -31,7 +31,7 @@ func (c *Component) IsMultiModelQuotaLauncher(ctx context.Context, machine, laun
 	if c.gatewayPoolCanon(ctx, machine, launcher) {
 		return true
 	}
-	if l, ok := c.ManagedNamed(ctx, launcher); ok &&
+	if l, ok := c.ManagedOn(ctx, machine, launcher); ok &&
 		(l.Kind == "api" || l.Channel != "" || strings.TrimSpace(l.BaseURL) != "" || len(l.Models) > 1) {
 		return true
 	}
@@ -319,7 +319,7 @@ func (c *Component) LauncherModelAliases(ctx context.Context, machine, launcher,
 			}
 		}
 	}
-	if l, ok := c.ManagedNamed(ctx, launcher); ok {
+	if l, ok := c.ManagedOn(ctx, machine, launcher); ok {
 		for _, pair := range [][2]string{
 			{"opus", l.OpusModel},
 			{"sonnet", l.SonnetModel},
@@ -360,7 +360,7 @@ func (c *Component) DefaultLauncherModel(ctx context.Context, machine, launcher 
 			}
 		}
 	}
-	if l, ok := c.ManagedNamed(ctx, launcher); ok {
+	if l, ok := c.ManagedOn(ctx, machine, launcher); ok {
 		return strings.TrimSpace(l.Model)
 	}
 	return ""

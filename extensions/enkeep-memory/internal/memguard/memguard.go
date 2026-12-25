@@ -90,6 +90,14 @@ const (
 	// ReclaimDownHysteresisRatio requires post-GC desired limit to drop below 80% of active.LimitBytes
 	// before Reclaim down-converges GOMEMLIMIT (20% hysteresis band prevents oscillation).
 	ReclaimDownHysteresisRatio = 0.80
+	// ReclaimDownStageHysteresisRatio is the tighter band used at explicit
+	// stage boundaries (post-commit, pool build, run finish): 8% hysteresis so
+	// a batch-elevated limit converges back promptly after heavy references
+	// are released.
+	ReclaimDownStageHysteresisRatio = 0.92
+	// MinStageDownConvergeBytes is the minimum required limit reduction for a
+	// stage-boundary down-convergence, avoiding jittery small updates.
+	MinStageDownConvergeBytes int64 = 16 * MiB
 	// HeadroomGCCooldown throttles verification runtime.GC() cycles in EnsureHeadroomThrottled before
 	// raising GOMEMLIMIT so transient garbage is not permanently latched into the soft limit.
 	HeadroomGCCooldown = 15 * time.Second
@@ -926,14 +934,31 @@ func ensureHeadroom(liveBytes, nonHeapBytes uint64) (newLimit int64, adjusted bo
 // to fall strictly below floor(softLimit * ReclaimDownHysteresisRatio) (20% hysteresis band), then
 // lowers smoothly to max(baseLimit, desired).
 func ComputeReclaimDownLimit(softLimit, baseLimit, hardCapBytes int64, liveBytes, nonHeapBytes uint64, gogc int) (newLimit int64, lowered bool) {
+	return ComputeReclaimDownLimitWithPolicy(softLimit, baseLimit, hardCapBytes, liveBytes, nonHeapBytes, gogc,
+		ReclaimDownHysteresisRatio, 0)
+}
+
+// ComputeReclaimDownLimitWithPolicy is the ratio/min-delta aware form used by
+// stage-boundary reclaim. minDeltaBytes > 0 additionally requires the new
+// target to be at least that far below the current soft limit.
+func ComputeReclaimDownLimitWithPolicy(
+	softLimit, baseLimit, hardCapBytes int64,
+	liveBytes, nonHeapBytes uint64,
+	gogc int,
+	ratio float64,
+	minDeltaBytes int64,
+) (newLimit int64, lowered bool) {
 	if softLimit <= 0 || baseLimit <= 0 || softLimit <= baseLimit {
 		return softLimit, false
+	}
+	if ratio <= 0 || ratio >= 1 {
+		ratio = ReclaimDownHysteresisRatio
 	}
 	desired := computeDesiredHeadroomBytes(liveBytes, nonHeapBytes, gogc)
 	if hardCapBytes > 0 && desired > hardCapBytes {
 		desired = hardCapBytes
 	}
-	hysteresis := int64(math.Floor(float64(softLimit) * ReclaimDownHysteresisRatio))
+	hysteresis := int64(math.Floor(float64(softLimit) * ratio))
 	if desired >= hysteresis {
 		return softLimit, false
 	}
@@ -941,10 +966,24 @@ func ComputeReclaimDownLimit(softLimit, baseLimit, hardCapBytes int64, liveBytes
 	if target >= softLimit {
 		return softLimit, false
 	}
+	if minDeltaBytes > 0 && softLimit-target < minDeltaBytes {
+		return softLimit, false
+	}
 	return target, true
 }
 
 func reconcileAfterReclaim(phase string, liveBytes, nonHeapBytes uint64) {
+	reconcileAfterReclaimWithPolicy(phase, liveBytes, nonHeapBytes, ReclaimDownHysteresisRatio, 0)
+}
+
+// reconcileAfterReclaimWithPolicy converges the active soft limit using the
+// given down-hysteresis ratio and optional minimum reduction delta.
+func reconcileAfterReclaimWithPolicy(
+	phase string,
+	liveBytes, nonHeapBytes uint64,
+	ratio float64,
+	minDeltaBytes int64,
+) {
 	mu.Lock()
 	st := active
 	base := baseLimitBytes
@@ -960,7 +999,7 @@ func reconcileAfterReclaim(phase string, liveBytes, nonHeapBytes uint64) {
 		ensureHeadroom(liveBytes, nonHeapBytes)
 		return
 	}
-	target, lowered := ComputeReclaimDownLimit(st.LimitBytes, base, hardCap, liveBytes, nonHeapBytes, st.GOGC)
+	target, lowered := ComputeReclaimDownLimitWithPolicy(st.LimitBytes, base, hardCap, liveBytes, nonHeapBytes, st.GOGC, ratio, minDeltaBytes)
 	if !lowered {
 		return
 	}
@@ -1024,9 +1063,37 @@ func Reclaim(phase string) bool {
 	return true
 }
 
-func defaultPostBuildScavenge(_ string) {
-	runtime.GC()
-	debug.FreeOSMemory()
+// ReclaimCritical runs a GC/sample cycle and stage-boundary down-convergence
+// regardless of the ordinary Reclaim cooldown. It is reserved for explicit
+// commit boundaries where heavy references have just been released; regular
+// Reclaim calls remain cooldown-protected. It does not advance the ordinary
+// reclaim timestamp, so the cooldown guard for routine calls is unchanged.
+func ReclaimCritical(phase string) bool {
+	mu.Lock()
+	rfn := reclaimGCFn
+	if rfn == nil {
+		rfn = defaultReclaimAndSample
+	}
+	mu.Unlock()
+	live, nonHeap := rfn()
+	reconcileAfterReclaimWithPolicy(phase, live, nonHeap,
+		ReclaimDownStageHysteresisRatio, MinStageDownConvergeBytes)
+	return true
+}
+
+func defaultPostBuildScavenge(phase string) {
+	mu.Lock()
+	rfn := reclaimGCFn
+	if rfn == nil {
+		rfn = defaultReclaimAndSample
+	}
+	mu.Unlock()
+	live, nonHeap := rfn()
+	// A pool build is a stage boundary: after GC and OS release, converge the
+	// elevated soft limit with the tighter stage hysteresis so it does not
+	// remain latched at the burst value.
+	reconcileAfterReclaimWithPolicy(phase, live, nonHeap,
+		ReclaimDownStageHysteresisRatio, MinStageDownConvergeBytes)
 }
 
 func armPostBuildTimerLocked(wallNow time.Time) {

@@ -91,6 +91,7 @@
   "compose_original_draft": "元の下書き：{draft}",
   "compose_pre_send_warnings": "送信前メモ：{warnings}",
   "compose_pre_send_warnings_sep": "；",
+  "compose_missing_ref_warning": "下書きに参照リンクが含まれていません：{label}（送信前に確認してください）",
   "group_review_missing_decision": "相手に判断してほしい内容が明記されていません",
   "compose_dialect_residual": "社内略語が含まれており、相手に伝わりにくい可能性があります",
   "doc_stale_local_hint": "参照先のドキュメントは7日以上更新されていません。最新内容か確認してください",

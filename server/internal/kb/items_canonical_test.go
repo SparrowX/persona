@@ -350,7 +350,7 @@ func TestCollectItemsCanonicalSignalsUnionAndSelection(t *testing.T) {
 	}
 
 	// An existing pure viewed doc is not rewritten while viewed is off, but once promoted to mentions at the same
-	// revision its signals upgrade without re-tagging.
+	// revision its signal upgrade invalidates the previous tag result.
 	tagged := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	if err := e.Store.PutItem(&Item{
 		Kind: KindDoc, ID: "doxPromoted", Source: larksyncwire.ConnectorID, Title: "Viewed Doc",
@@ -370,7 +370,7 @@ func TestCollectItemsCanonicalSignalsUnionAndSelection(t *testing.T) {
 	promoted := syncDoc("doxPromoted", 4, "Viewed Doc", "body 4", syncRef("b1", larksyncwire.EntryMessage))
 	promoted.Signals = []string{kbwire.SignalMentions}
 	collect(t, e, larksyncwire.ConnectorID, promoted)
-	if it, _ := e.Store.Item(KindDoc, "doxPromoted"); !slices.Equal(it.Signals, []string{kbwire.SignalMentions, kbwire.SignalViewed}) || !it.TaggedAt.Equal(tagged) {
-		t.Fatalf("promoted doc = %+v, want signals [mentions viewed] and preserved TaggedAt", it)
+	if it, _ := e.Store.Item(KindDoc, "doxPromoted"); !slices.Equal(it.Signals, []string{kbwire.SignalMentions, kbwire.SignalViewed}) || !it.TaggedAt.IsZero() {
+		t.Fatalf("promoted doc = %+v, want signals [mentions viewed] and cleared TaggedAt", it)
 	}
 }

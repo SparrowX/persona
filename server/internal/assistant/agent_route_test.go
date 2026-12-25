@@ -176,8 +176,8 @@ func TestTaskPlanSupervisor(t *testing.T) {
 	if _, err := plan("side2", "lead1"); err == nil || !strings.Contains(err.Error(), "only the main conversation") {
 		t.Fatalf("a side conversation handed work to a leader: %v", err)
 	}
-	if _, err := plan("conv1", "side2"); err == nil || !strings.Contains(err.Error(), "not a leader") {
-		t.Fatalf("handed to a conversation that is no leader: %v", err)
+	if _, err := plan("conv1", "gone9"); err == nil || !strings.Contains(err.Error(), "not an active supervisor") {
+		t.Fatalf("handed to an unknown conversation: %v", err)
 	}
 	res, err := plan("conv1", "lead1")
 	if err != nil || !strings.Contains(res, "Leader conversation lead1 supervises them") {

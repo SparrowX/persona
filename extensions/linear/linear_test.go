@@ -194,7 +194,9 @@ func fakeProjectJSON(id, name, statusID, statusName, statusType, start, target s
 }
 
 func (f *fakeLinear) app() *app {
-	return &app{client: newClient(f.srv.URL, testKey), receipts: newWriteStore("")}
+	a := newApp()
+	a.client = newClient(f.srv.URL, testKey)
+	return a
 }
 
 func TestConformance(t *testing.T) {

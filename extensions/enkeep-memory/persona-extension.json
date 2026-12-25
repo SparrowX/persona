@@ -95,7 +95,8 @@
         "name": "enkeep 记忆",
         "methods": [
           "tension_brief",
-          "ledger_feedback"
+          "ledger_feedback",
+          "recall"
         ]
       }
     ],

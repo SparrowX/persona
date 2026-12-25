@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -55,8 +56,9 @@ func TestAssistantIdleCompaction(t *testing.T) {
 	}
 
 	n.compactIdle(p)
-	if got := strings.TrimSpace(in.String()); got != `{"message":{"content":"/compact","role":"user"},"type":"user"}` {
-		t.Fatalf("sent %s", got)
+	var sent any
+	if err := json.Unmarshal([]byte(in.String()), &sent); err != nil || !reflect.DeepEqual(sent, map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": "/compact"}}) {
+		t.Fatalf("sent %s: %v", in.String(), err)
 	}
 	p.mu.Lock()
 	reap, stuck := p.reapable(time.Now().Add(5*time.Minute)), p.reapable(time.Now().Add(11*time.Minute))

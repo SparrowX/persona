@@ -48,18 +48,19 @@ const (
 )
 
 type directionOverview struct {
-	ID           string                         `json:"id"`
-	Name         string                         `json:"name"`
-	Project      string                         `json:"project"`
-	Notes        string                         `json:"notes"`
-	Policy       assistantwire.AutoReviewPolicy `json:"auto_review_policy"`
-	EndedAt      *time.Time                     `json:"ended_at,omitempty"`
-	Workspaces   []string                       `json:"workspaces,omitempty"`
-	Sessions     []directionSessionSummary      `json:"sessions"`
-	Tasks        []directionTask                `json:"tasks"`
-	MoreTasks    bool                           `json:"more_tasks,omitempty"`
-	Routines     []directionRoutine             `json:"routines"`
-	MoreRoutines bool                           `json:"more_routines,omitempty"`
+	ID           string                                `json:"id"`
+	Name         string                                `json:"name"`
+	Project      string                                `json:"project"`
+	Notes        string                                `json:"notes"`
+	Policy       assistantwire.AutoReviewPolicy        `json:"auto_review_policy"`
+	Progress     *assistantwire.LeaderProgressSnapshot `json:"progress,omitempty"`
+	EndedAt      *time.Time                            `json:"ended_at,omitempty"`
+	Workspaces   []string                              `json:"workspaces,omitempty"`
+	Sessions     []directionSessionSummary             `json:"sessions"`
+	Tasks        []directionTask                       `json:"tasks"`
+	MoreTasks    bool                                  `json:"more_tasks,omitempty"`
+	Routines     []directionRoutine                    `json:"routines"`
+	MoreRoutines bool                                  `json:"more_routines,omitempty"`
 }
 
 type directionSessionSummary struct {
@@ -99,6 +100,13 @@ type directionRoutine struct {
 func NewDirectionOverview(id, name, project, notes string, policy assistantwire.AutoReviewPolicy, ended *time.Time) *directionOverview {
 	return &directionOverview{ID: id, Name: textfmt.Clip(name, 160), Project: project, Notes: textfmt.Clip(notes, DirectionNotesMost), Policy: policy, EndedAt: ended,
 		Sessions: []directionSessionSummary{}, Tasks: []directionTask{}, Routines: []directionRoutine{}}
+}
+
+func (o *directionOverview) SetProgress(p *assistantwire.LeaderProgressSnapshot) {
+	if p != nil {
+		cp := *p
+		o.Progress = &cp
+	}
 }
 
 func (o *directionOverview) ProjectDirs(dirs []string, private func(string) bool) {

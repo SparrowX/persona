@@ -243,7 +243,7 @@ func navigationHighlightLine(seq int, line []byte, meta *Meta) []proto.Item {
 		return ParseLine(seq, line, meta)
 	default:
 		if h.UUID != "" {
-			meta.tree = treeLine{uuid: h.UUID, parent: h.ParentUUID, sidechain: h.IsSidechain}
+			meta.tree = treeLine{seq: seq, uuid: h.UUID, parent: h.ParentUUID, sidechain: h.IsSidechain}
 		}
 		return nil
 	}

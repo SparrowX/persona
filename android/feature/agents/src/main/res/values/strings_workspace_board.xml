@@ -143,7 +143,10 @@
     <string name="agents_workspace_board_activity_absent">Not present</string>
     <string name="agents_workspace_board_activity_untitled">Untitled</string>
     <string name="agents_workspace_board_activity_unknown_column">Column unavailable</string>
-    <string name="agents_workspace_board_activity_order_count">Order changed for %1$d workspaces.</string>
+    <plurals name="agents_workspace_board_activity_order_count">
+        <item quantity="one">Order changed for %1$d workspace.</item>
+        <item quantity="other">Order changed for %1$d workspaces.</item>
+    </plurals>
     <string name="agents_workspace_board_activity_details_unavailable">No further details are available for this change.</string>
     <string name="agents_workspace_board_activity_kind_card_added">Workspace added</string>
     <string name="agents_workspace_board_activity_kind_card_removed">Workspace removed</string>

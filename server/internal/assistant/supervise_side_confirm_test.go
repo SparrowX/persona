@@ -22,14 +22,14 @@ func TestDirectSupervisionSideTranscriptConfirmsWithPushesReleased(t *testing.T)
 	if !s.deliverDigest(t.Context(), s.settings(t.Context()), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
 		t.Fatal("side supervision was not delivered")
 	}
-	if s.queuedFor("conv2") != 0 || s.supervising("conv2") {
-		t.Fatal("confirmed side supervision stayed queued or held pushes")
+	if s.queuedFor("conv2") != 0 || !s.supervising("conv2") {
+		t.Fatal("confirmed side supervision stayed queued or failed to hold pushes")
 	}
 	f.mu.Lock()
 	reads, items := f.itemReads, len(f.sentItems["conv2"])
 	send := f.sends[len(f.sends)-1]
 	f.mu.Unlock()
-	if send[holdPushesParam] != false || reads == 0 || items != 1 {
+	if send[holdPushesParam] != true || reads == 0 || items != 1 {
 		t.Fatalf("side transcript confirmation: hold=%v reads=%d items=%d", send[holdPushesParam], reads, items)
 	}
 	if got := triesOf(f, tries); len(got) != 1 || got[0] == "" {

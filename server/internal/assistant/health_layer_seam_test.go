@@ -28,7 +28,7 @@ func TestHealthLayerSeamAbsentNoops(t *testing.T) {
 	if err := s.healthWorkoutReceived(ctx, assistantwire.StrengthWorkout{ID: "w"}); err != nil {
 		t.Fatalf("absent healthWorkoutReceived rejected an upload: %v", err)
 	}
-	if _, ok, err := s.healthWorkoutReport(ctx, "w", "en"); ok || err != nil {
+	if _, ok, err := s.healthTell().WorkoutReport(ctx, "w", "en"); ok || err != nil {
 		t.Fatalf("absent healthWorkoutReport: ok=%v err=%v", ok, err)
 	}
 }
@@ -52,7 +52,7 @@ func TestHealthLayerSeamDelegates(t *testing.T) {
 	if err := s.healthWorkoutReceived(ctx, w); err != nil || len(layer.Received) != 1 || layer.Received[0].ID != "w1" {
 		t.Fatalf("healthWorkoutReceived delegation: err=%v received=%v", err, layer.Received)
 	}
-	p, ok, err := s.healthWorkoutReport(ctx, "w1", "en")
+	p, ok, err := s.healthTell().WorkoutReport(ctx, "w1", "en")
 	if !ok || err != nil || p.Prompt != "assembled" || len(layer.ReportIDs) != 1 || layer.ReportIDs[0] != "w1" {
 		t.Fatalf("healthWorkoutReport delegation: p=%+v ok=%v err=%v ids=%v", p, ok, err, layer.ReportIDs)
 	}
@@ -72,7 +72,7 @@ func TestHealthLayerSeamSurfacesErrors(t *testing.T) {
 	if err := s.healthWorkoutReceived(ctx, assistantwire.StrengthWorkout{}); !errors.Is(err, boom) {
 		t.Fatalf("healthWorkoutReceived error = %v", err)
 	}
-	if _, ok, err := s.healthWorkoutReport(ctx, "w", "en"); ok || !errors.Is(err, boom) {
+	if _, ok, err := s.healthTell().WorkoutReport(ctx, "w", "en"); ok || !errors.Is(err, boom) {
 		t.Fatalf("healthWorkoutReport error = %v ok=%v", err, ok)
 	}
 }

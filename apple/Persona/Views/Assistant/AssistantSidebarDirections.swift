@@ -19,8 +19,9 @@ extension View {
 // which opens the page of everything under it (DirectionPage.swift).
 
 /// One direction under Pinned: `head` (the leader conversation's own row, counts included) with a chevron on the
-/// right, and while open the rows of its to-dos. Folded at first; this device remembers it per direction. Without a
-/// tree (an older hub, another manager's page, or before it is read) only `head`, as the sidebar drew it before.
+/// right when it has open to-dos or (with `direction_sessions`) live filed sessions, and while open those rows. Folded
+/// at first; this device remembers it per direction. Without a tree (an older hub, another manager's page, or before it
+/// is read) or without expandable rows, only `head`, as the sidebar drew it before.
 struct AssistantSidebarDirection<Head: View>: View {
     enum Home { case pinned, main, conversation }
 
@@ -72,29 +73,63 @@ struct AssistantSidebarDirection<Head: View>: View {
     /// Where this device keeps whether a direction is open.
     nonisolated static func foldKey(_ id: String) -> String { "assistant.direction.open." + id }
 
+    /// Whether a pinned direction row has expandable children (open to-dos, or live filed sessions when
+    /// `direction_sessions` is active). Kept pure so callers and tests share one rule.
+    static func showsDisclosure(
+        _ direction: DirectionTree.Direction?,
+        showsFiled: Bool,
+        liveFiledRows: [DirectionFilings.Row]
+    ) -> Bool {
+        guard let direction else { return false }
+        return !direction.tasks.isEmpty || (showsFiled && !liveFiledRows.isEmpty)
+    }
+
+    /// Whether a pinned direction row should render its expanded children: only when it still has disclosure content
+    /// and is open, so an earlier persisted `open == true` never leaves an empty expansion behind.
+    static func showsChildren(
+        _ direction: DirectionTree.Direction?,
+        open: Bool,
+        showsFiled: Bool,
+        liveFiledRows: [DirectionFilings.Row]
+    ) -> Bool {
+        open && showsDisclosure(direction, showsFiled: showsFiled, liveFiledRows: liveFiledRows)
+    }
+
+    /// Live filed rows for `direction` when `home == .pinned` and `direction_sessions` is active. Reading
+    /// `filedLive(direction.id)` here scopes observation to this direction's own `FiledBox` (P5), never the sidebar.
+    private func pinnedFilingState(_ direction: DirectionTree.Direction) -> (shows: Bool, rows: [DirectionFilings.Row]) {
+        let filings = DirectionFilings.shared
+        let shows = filings.shows(model)
+        guard shows else { return (false, []) }
+        let rows = filings.rows(filings.filedLive(direction.id), in: direction.id, group: model.hub?.group ?? "",
+                                live: true)
+        return (true, rows)
+    }
+
     var body: some View {
+        let pinnedState = home == .pinned ? direction.map(pinnedFilingState) : nil
+        let discloses: Bool = {
+            if let direction, let pinnedState {
+                return Self.showsDisclosure(direction, showsFiled: pinnedState.shows, liveFiledRows: pinnedState.rows)
+            }
+            return direction != nil
+        }()
         // The one card presenter for every to-do row below: on the head, which stays while the tree replaces the
         // to-dos (one accepted or closed leaves it) or the direction folds, so an open card is not torn down under
         // the owner.
-        headRow
+        headRow(discloses: discloses)
             .moveDisabled(!canMove)
             .sheet(item: $shownTodo) { r in
                 NavigationStack {
                     TodoDetailView(todoID: r.id).sheetDone { shownTodo = nil }
                 }
             }
-        if let direction, open {
-            // Whether the filed rows and All › are drawn, and so whether "No open to-dos" still shows, is read by
-            // `DirectionFiledRows` alone (P5): the tree's `sessions` and the moves out redraw only it.
-            if home == .pinned {
-                DirectionFiledRows(direction: direction, name: name, inset: taskInset, lead: lead, openAgent: onOpenAgent) {
-                    Text("No open to-dos")
-                        .font(Theme.Font.secondary).foregroundStyle(.secondary).lineLimit(1)
-                        .padding(.leading, taskInset)
-                        .padding(.vertical, Theme.Sidebar.rowPadding)
-                        .scaledFrame(minHeight: Theme.Sidebar.row)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } tasks: { taskRows(direction.tasks) }
+        if let direction, open, discloses {
+            if let pinnedState {
+                DirectionFiledRows(direction: direction, name: name, inset: taskInset, lead: lead,
+                                   shows: pinnedState.shows, rows: pinnedState.rows, openAgent: onOpenAgent) {
+                    taskRows(direction.tasks)
+                }
                 .moveDisabled(true)
             } else if fixedHeader {
                 ViewThatFits(in: .vertical) {
@@ -144,10 +179,11 @@ struct AssistantSidebarDirection<Head: View>: View {
         }
     }
 
-    /// The head, and with a tree its chevron beside it, not inside it: the head keeps its own tap (the conversation),
-    /// menu, swipe and counts. The selected and hover shade then spans both, as wide as every other row's.
-    @ViewBuilder private var headRow: some View {
-        if let direction {
+    /// The head, and when this row discloses its chevron beside it, not inside it: the head keeps its own tap (the
+    /// conversation), menu, swipe and counts. The selected and hover shade then spans both, as wide as every other
+    /// row's. Without expandable content, `head(true)` draws its own shade across the full row.
+    @ViewBuilder private func headRow(discloses: Bool) -> some View {
+        if let direction, discloses {
             head(false)
                 .safeAreaInset(edge: .trailing, spacing: 0) { toggle(direction) }
                 .background {
@@ -445,11 +481,9 @@ nonisolated enum SidebarConversationTaskPresentation {
 }
 
 /// What an open direction row lists under its head (#4352, #11516): its to-dos (`tasks`), then, while the hub files
-/// sessions (`DirectionFilings.shows`), the live sessions filed there and All ›, which opens the page. `empty` ("No
-/// open to-dos") shows only while there are neither to-dos nor filed rows. Its own view, so the tree's `sessions` and
-/// the moves out are read here alone (P5), not by the row above or the sidebar.
-struct DirectionFiledRows<Empty: View, Tasks: View>: View {
-    @Environment(AppModel.self) private var model
+/// sessions (`DirectionFilings.shows`), the live sessions filed there and All ›, which opens the page. Only rendered
+/// while the direction has open to-dos or live filed rows, so no empty placeholder or standalone All › appears.
+struct DirectionFiledRows<Tasks: View>: View {
     /// The phone's shell: All › first puts its Assistant page in front, which takes the ask (and is built by it).
     @Environment(\.shell) private var shell
     let direction: DirectionTree.Direction
@@ -457,29 +491,25 @@ struct DirectionFiledRows<Empty: View, Tasks: View>: View {
     var name: String
     var inset: CGFloat
     var lead: SessionKey?
+    var shows: Bool
+    var rows: [DirectionFilings.Row]
     var onOpenAgent: (SessionKey) -> Void
-    let empty: Empty
     let tasks: Tasks
 
     init(direction: DirectionTree.Direction, name: String, inset: CGFloat, lead: SessionKey?,
-         openAgent: @escaping (SessionKey) -> Void,
-         @ViewBuilder empty: () -> Empty, @ViewBuilder tasks: () -> Tasks) {
+         shows: Bool, rows: [DirectionFilings.Row], openAgent: @escaping (SessionKey) -> Void,
+         @ViewBuilder tasks: () -> Tasks) {
         self.direction = direction
         self.name = name
         self.inset = inset
         self.lead = lead
+        self.shows = shows
+        self.rows = rows
         self.onOpenAgent = openAgent
-        self.empty = empty()
         self.tasks = tasks()
     }
 
     var body: some View {
-        let filings = DirectionFilings.shared
-        let shows = filings.shows(model)
-        // The tree's filed sessions are kept apart from it (`DirectionFilings.takeFiled`): read here, per direction.
-        let rows = shows ? filings.rows(filings.filedLive(direction.id), in: direction.id, group: model.hub?.group ?? "",
-                                        live: true) : []
-        if direction.tasks.isEmpty && rows.isEmpty { empty }
         tasks
         if shows {
             ForEach(rows) { row in

@@ -292,7 +292,7 @@ func TestCopyLocalFilesClonesBeforeIncludes(t *testing.T) {
 	includeWrite(t, repo, "node_modules/conf.json", "{}\n")
 	dest := includeWorktree(t, repo, "both")
 	n := testService(&Service{})
-	n.CopyLocalFiles(context.Background(), repo, dest)
+	n.copyLocalFiles(context.Background(), repo, dest)
 	if !slices.Equal(*calls, []string{"node_modules"}) {
 		t.Errorf("cloned %q", *calls)
 	}

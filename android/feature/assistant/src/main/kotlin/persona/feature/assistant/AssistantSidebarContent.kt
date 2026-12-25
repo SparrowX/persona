@@ -352,12 +352,12 @@ fun AssistantSidebarContent(
     }
     val searchOn = management != null && !demo && AssistantSearchFeature in LocalHubFeatures.current
     val openChats = remember(received.conversations, ended, archived, history.deleted, history.titles, history.tagEdits) {
-        history.tagged(received.conversations.filter { !it.deleted && !it.archived && it.key !in archived && it.key !in history.deleted }.map {
+        history.tagged(received.conversations.filter { !it.deleted && !it.archived && !it.isSideChat && it.key !in archived && it.key !in history.deleted }.map {
             if (it.key in ended) it.copy(status = "offline", state = "offline") else it
         })
     }
     val knownChats = remember(received.conversations, ended, archived, history.deleted, history.titles, history.tagEdits, history.archived, history.restoring) {
-        val listed = received.conversations.filter { !it.deleted && it.key !in archived && it.key !in history.deleted }.map {
+        val listed = received.conversations.filter { !it.deleted && !it.isSideChat && it.key !in archived && it.key !in history.deleted }.map {
             if (it.key in ended) it.copy(status = "offline", state = "offline") else it
         }
         history.tagged((listed + history.shownArchived(openKeys(openChats))).distinctBy { it.sessionId })
@@ -404,7 +404,16 @@ fun AssistantSidebarContent(
                     }
                 }) else null,
                 onDelete = if (deleteSupported) ({ session: Session -> history.requestDelete(session) }) else null,
-                canDelete = { session -> conversationDeleteAllowed(session, deleteSupported, received.mainSession, received.backgroundSupervisor) },
+                canDelete = { session ->
+                    conversationDeleteAllowed(
+                        session = session,
+                        supported = deleteSupported,
+                        main = received.mainSession,
+                        builtIn = received.backgroundSupervisor,
+                        pinned = isConversationPinnedForDelete(session, received),
+                        leader = isConversationLeaderForDelete(session, received),
+                    )
+                },
                 onPin = if (management != null && !demo && received.conversationPinsSupported) ({ session: Session ->
                     mutations.togglePin(session, session.sessionId in groups.pinnedIds, received.conversationPins)
                 }) else null,
@@ -510,6 +519,8 @@ fun AssistantSidebarContent(
         customizedTagFilters = received.conversationTagFilters.customized,
         mainSession = received.mainSession,
         builtInSupervisor = received.backgroundSupervisor,
+        pinnedIds = groups.pinnedIds,
+        leaderIds = groups.leaderIds,
         deleteSupported = deleteSupported,
         onDeleted = onRetired,
         notice = { feedback?.notice(it, persona.core.designsystem.FeedbackStyle.Success) }, failure = ::failed)

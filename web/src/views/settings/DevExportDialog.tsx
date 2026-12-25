@@ -6,7 +6,7 @@ import { devRecorder, startDevMode, webBuild } from "../../lib/dev-mode";
 import { buildPackage, DEV_CATEGORIES, thisDevice, type DevCategory } from "../../lib/dev-package";
 import { sendDraft } from "../../lib/drafts";
 import { bytes } from "../../lib/format";
-import { forwardBlocks, keyOf, targetTitle } from "../../lib/forward-targets";
+import { forwardBlocks, keyOf, orderKey, targetTitle } from "../../lib/forward-targets";
 import { whenComposer } from "../../lib/link-more";
 import { navigate } from "../../lib/router";
 import { getState } from "../../lib/store";
@@ -152,7 +152,7 @@ export function DevExportDialog({ since, size, onClose }: { since: string | null
 function SendTo({ file, since, query, setQuery, onClose, onBack }: { file: File; since: string; query: string; setQuery: (q: string) => void; onClose: () => void; onBack: () => void }) {
   const held = useMemo(() => ({ sessions: heldSessions(), machines: getState().machines, assistant: getState().assistant, order: sidebarOrderNow() }), []);
   const a = held.assistant;
-  const main = a?.main ? `${a.machine_id}/${a.main}` : undefined;
+  const main = a?.main ? orderKey({ machine_id: a.machine_id, session_id: a.main }) : undefined;
   // what is typed also asks the hub for the Agents the page does not hold, as Forward to does
   const hub = useHubAgentSearch({ query, on: true, loaded: held.sessions });
   const found = useMemo(() => hub.finds.map((f) => f.s), [hub.finds]);
@@ -192,7 +192,7 @@ function SendTo({ file, since, query, setQuery, onClose, onBack }: { file: File;
           {blocks.map((block) => (
             <Block key={block.id} block={block}>
               {(group) => group.sessions.map((s) => (
-                <TargetRow key={keyOf(s)} s={s} title={targetTitle(s, held.order.conversationTitle)} machine={machineOf(s, group)} busy={false} disabled={false} onClick={() => pick({ kind: "session", s })} />
+                <TargetRow key={orderKey(s)} s={s} title={targetTitle(s, held.order.conversationTitle)} machine={machineOf(s, group)} busy={false} disabled={false} onClick={() => pick({ kind: "session", s })} />
               ))}
             </Block>
           ))}

@@ -108,19 +108,3 @@ func TestCodexPanesAreFoundByTheThreadInTheirTitle(t *testing.T) {
 		t.Fatalf("user messages %q", texts)
 	}
 }
-
-// Rollouts in day directories older than the window count while they are written to, and only then.
-func TestOldRolloutsCountWhileWritten(t *testing.T) {
-	home := t.TempDir()
-	now := time.Now()
-	writeRollout(t, home, "0b000000-0000-4000-8000-000000000001", "/w", now.AddDate(0, 0, -60), now.Add(-time.Minute))
-	writeRollout(t, home, "0b000000-0000-4000-8000-000000000002", "/w", now.AddDate(0, 0, -60), now.AddDate(0, 0, -30))
-	writeRollout(t, home, "0b000000-0000-4000-8000-000000000003", "/w", now, now)
-	var ids []string
-	for _, r := range rollouts(filepath.Join(home, ".codex")) {
-		ids = append(ids, r.id[len(r.id)-1:])
-	}
-	if strings.Join(ids, ",") != "3,1" {
-		t.Fatalf("rollouts %v, want the new one and the old one still written to", ids)
-	}
-}

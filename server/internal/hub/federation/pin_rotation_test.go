@@ -285,12 +285,12 @@ type stubPeerHost struct {
 	fp, fpNext    string
 	store         *testPeerMemStore
 	principal     Principal
-	group         Group
 	tlsPinsCalled int
 }
 
 func (h *stubPeerHost) HubID() string                         { return h.id }
 func (h *stubPeerHost) HubName() string                       { return h.name }
+func (h *stubPeerHost) HubLabel(id string) string             { return id }
 func (h *stubPeerHost) Version() string                       { return "test" }
 func (h *stubPeerHost) Logf(string, ...any)                   {}
 func (h *stubPeerHost) ContextLang(context.Context) i18n.Lang { return i18n.En }
@@ -303,23 +303,25 @@ func (h *stubPeerHost) SealKey(s string) (string, error) { return "sealed:" + s,
 func (h *stubPeerHost) OpenKey(s string) (string, error) {
 	return strings.TrimPrefix(s, "sealed:"), nil
 }
-func (h *stubPeerHost) PlainPeersOn() bool                                   { return false }
-func (h *stubPeerHost) PlainEndpoints() []string                             { return nil }
-func (h *stubPeerHost) PlainPeerRequest(*http.Request) bool                  { return false }
-func (h *stubPeerHost) PeerDialable(eps []string) []string                   { return eps }
-func (h *stubPeerHost) EndpointList() []EndpointInfo                         { return nil }
-func (h *stubPeerHost) Store() TokenStore                                    { return h.store }
-func (h *stubPeerHost) StoreDB() *db.DB                                      { return nil }
-func (h *stubPeerHost) PeerStore() PeerStore                                 { return h.store }
-func (h *stubPeerHost) CenterStore() CenterStore                             { return h.store }
-func (h *stubPeerHost) Group() Group                                         { return h.group }
-func (h *stubPeerHost) DRCenterInstance() string                             { return "" }
-func (h *stubPeerHost) RememberDRCenterInstance(string, string)              {}
-func (h *stubPeerHost) ProposeGroupLocked(_, g Group, _ bool) (Group, error) { return g, nil }
-func (h *stubPeerHost) InstallGroup(_, next Group, _ string)                 { h.group = next }
-func (h *stubPeerHost) ForgetToken(string)                                   {}
-func (h *stubPeerHost) MeshTouch()                                           {}
-func (h *stubPeerHost) PrincipalOf(context.Context) Principal                { return h.principal }
+func (h *stubPeerHost) PlainPeersOn() bool                  { return false }
+func (h *stubPeerHost) PlainEndpoints() []string            { return nil }
+func (h *stubPeerHost) PlainPeerRequest(*http.Request) bool { return false }
+func (h *stubPeerHost) PeerDialable(eps []string) []string  { return eps }
+func (h *stubPeerHost) EndpointList() []EndpointInfo        { return nil }
+func (h *stubPeerHost) Store() TokenStore                   { return h.store }
+func (h *stubPeerHost) StoreDB() *db.DB                     { return nil }
+func (h *stubPeerHost) PeerStore() PeerStore                { return h.store }
+func (h *stubPeerHost) CenterStore() CenterStore            { return h.store }
+func (h *stubPeerHost) DRSelfFenced() bool                  { return false }
+func (h *stubPeerHost) DRInstance() string                  { return "" }
+func (h *stubPeerHost) DRCenterInstance() string            { return "" }
+func (h *stubPeerHost) EnterDRSelfFence(context.Context, int64, int64, string, string) {
+}
+func (h *stubPeerHost) RememberDRCenterInstance(string, string) {}
+func (h *stubPeerHost) GroupChanged(string, string)             {}
+func (h *stubPeerHost) ForgetToken(string)                      {}
+func (h *stubPeerHost) MeshTouch()                              {}
+func (h *stubPeerHost) PrincipalOf(context.Context) Principal   { return h.principal }
 func (h *stubPeerHost) DecodeJSONBody(_ http.ResponseWriter, r *http.Request, v any, _ int64) error {
 	return json.NewDecoder(r.Body).Decode(v)
 }
@@ -331,11 +333,11 @@ func (h *stubPeerHost) WriteBodyErr(w http.ResponseWriter, err, bad error) {
 }
 
 func newTestMeshHandle() *Mesh {
-	var mu, groupMu sync.Mutex
+	var mu sync.Mutex
 	var running, dirty bool
 	var epoch int64
 	var serial uint64
-	var pending Group
+	var group Group
 	peers := map[string]db.Peer{}
 	links := map[string]*Link{}
 	records := map[string]*Record{}
@@ -348,10 +350,9 @@ func newTestMeshHandle() *Mesh {
 	seenWake := make(chan struct{}, 1)
 	ctx := context.Background()
 	return &Mesh{
-		Mu: &mu, GroupMu: &groupMu, Running: &running, Ctx: &ctx, Dirty: &dirty, Epoch: &epoch, LinkSerial: &serial,
+		Mu: &mu, Running: &running, Ctx: &ctx, Dirty: &dirty, Epoch: &epoch, Group: &group, LinkSerial: &serial,
 		Peers: &peers, Links: &links, Records: &records, SeenAt: &seenAt, Dialers: &dialers,
 		SeenWake: &seenWake, SeenPending: &seenPending, DialErr: &dialErr, CommittedPeers: &committed, PeerReadRetry: &retry,
-		PendingLocal: &pending,
 	}
 }
 
@@ -368,11 +369,12 @@ func TestServePeerPairAdversarialPinContinuity(t *testing.T) {
 	st.codes["pair-hash-3"] = true
 
 	ms := newTestMeshHandle()
+	*ms.Running = true
+	*ms.Group = Group{Center: "hub-b", Term: 1}
 	(*ms.Peers)["hub-a"] = db.Peer{HubID: "hub-a", Name: "A", FP: fpA1, FPNext: fpA2, CredentialID: "dev_old", Token: "sealed:old"}
 
 	host := &stubPeerHost{
 		id: "hub-b", name: "B", port: 18662, fp: fpSelf, store: st,
-		group:     Group{Center: "hub-b", Term: 1},
 		principal: Principal{ID: "peerpair_1", Role: rolePeerPair, PairHash: "pair-hash-1"},
 	}
 	p := NewPeer(host, ms, &TunnelState{}, nil)
@@ -466,7 +468,9 @@ func TestJoinPeerAdversarialAndRotationResponseMerge(t *testing.T) {
 
 	st := newTestPeerMemStore()
 	ms := newTestMeshHandle()
-	host := &stubPeerHost{id: "hub-a", name: "A", port: 18662, fp: fpSelf, store: st, group: Group{Center: "hub-a", Term: 1}}
+	*ms.Running = true
+	*ms.Group = Group{Center: "hub-a", Term: 1}
+	host := &stubPeerHost{id: "hub-a", name: "A", port: 18662, fp: fpSelf, store: st}
 	p := NewPeer(host, ms, &TunnelState{}, nil)
 
 	// 1. P0 hijack: already paired with hub-b@fpB1, incoming code {fp: fpEvil, fp_next: fpB1} MUST fail!

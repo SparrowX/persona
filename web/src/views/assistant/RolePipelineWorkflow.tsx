@@ -9,7 +9,10 @@ import { DisclosureChevron } from "../../ui/Disclosure";
 import { DisclosureSection } from "../../ui/DisclosureSection";
 import { Icon } from "../../ui/icons";
 import type { LinkedAgents } from "../tasks/task-linked-agents";
-import { matchingRolePipelineSummary, rolePipelineEffectiveState, rolePipelineStateWord, type StoppedStage } from "./role-pipeline-status";
+import {
+  matchingRolePipelineSummary, rolePipelineAttention, rolePipelineEffectiveState, rolePipelineStateWord, type StoppedStage,
+} from "./role-pipeline-status";
+import { PipelineAttentionSummary, PipelineRecoveryActions, PipelineTechnicalDetails } from "./role-pipeline-recovery";
 import { seatStateLabel } from "./role-pipeline-seats";
 
 export interface TaskWorkflow {
@@ -220,7 +223,7 @@ function RowDetail({ row, pipeline, workflow }: { row: Row; pipeline: RolePipeli
   const { seat, stage, index } = row;
   const matched = matchingRolePipelineSummary(pipeline, workflow.summary);
   const blockedFinding = rolePipelineEffectiveState(matched ?? workflow.summary) === "blocked" && index === pipeline.current
-    ? (matched?.last_finding ?? workflow.summary.last_finding ?? "") : "";
+    ? (matched?.human_reason ?? "") : "";
   const receipts = pipeline.attempts?.filter((a) => a.stage_index === index && (!seat || a.role === seat.role)).reverse() ?? [];
   // Receipts retain the reporting role and round. A retry can be running again
   // before it has a receipt, while stages before the return point remain valid.
@@ -282,11 +285,15 @@ function RowDetail({ row, pipeline, workflow }: { row: Row; pipeline: RolePipeli
   );
 }
 
-export default function RolePipelineWorkflow({ pipeline, workflow, currentLabel, stopped }: {
+export default function RolePipelineWorkflow({ pipeline, workflow, currentLabel, stopped, todoId, manager, revision, onChanged }: {
   stopped?: StoppedStage;
   pipeline: RolePipeline;
   workflow: TaskWorkflow;
   currentLabel: string;
+  todoId?: string;
+  manager?: string;
+  revision?: number;
+  onChanged?: () => void;
 }) {
   const id = useId();
   const [selected, setSelected] = useState<{ stage: string; role?: string } | null>();
@@ -294,10 +301,18 @@ export default function RolePipelineWorkflow({ pipeline, workflow, currentLabel,
   const chosen = rows.find((r) => selected === undefined
     ? r.index === pipeline.current && !r.seat
     : r.stage.id === selected?.stage && r.seat?.role === selected?.role);
+  const summary = workflow.summary;
+  const attention = rolePipelineAttention(summary);
   // One panel follows its trigger in the tab order. Container width, including when the conversation
   // pane opens, determines whether the same panel occupies a second column or unfolds below the row.
   return (
-    <div data-role-pipeline-rail data-role-workflow className="@container/workflow min-w-0 px-2 pb-2 sm:px-3 sm:pb-3">
+    <div data-role-pipeline-rail data-role-workflow data-workflow-attention={attention} className="@container/workflow min-w-0 px-2 pb-2 sm:px-3 sm:pb-3">
+      {(summary.human_reason || attention !== "terminal") && (
+        <div data-workflow-status className="flex min-w-0 flex-col gap-1 px-1 pb-2 text-xs">
+          <PipelineAttentionSummary summary={summary} className="text-xs" />
+          {summary.human_reason && <p data-workflow-human-reason className="m-0 text-ink-2">{summary.human_reason}</p>}
+        </div>
+      )}
       <div className={cx("grid min-w-0 grid-cols-1 items-start gap-x-3",
         chosen && "@xl/workflow:grid-cols-2 @xl/workflow:[grid-template-rows:repeat(var(--workflow-rows),max-content)_auto]")}
         style={{ "--workflow-rows": rows.length } as CSSProperties}>
@@ -360,6 +375,13 @@ export default function RolePipelineWorkflow({ pipeline, workflow, currentLabel,
           );
         })}
       </div>
+      {todoId && (
+        <div className="px-1 pt-1">
+          <PipelineRecoveryActions todoId={todoId} manager={manager} summary={summary}
+            revision={revision ?? summary.revision} onChanged={onChanged} />
+        </div>
+      )}
+      <PipelineTechnicalDetails summary={summary} className="px-1 pt-1" />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 // Lazy-loaded toolbar shortcut button for promoted (`pinned`) Composer `+`-menu entries (#28869 Phase 3-a2).
 // Kept in a lazy chunk so `chat-composerpanel` i18n keys never enter the first-screen `client-early` catalog.
 import { t } from "../../../i18n";
+import { withUse } from "../../../lib/ui-placement-activation";
 import { permissionModeLook } from "../../../lib/header-mode";
 import { modeTitle } from "../../../lib/session-actions";
 import { cx } from "../../../ui/atoms";
@@ -74,6 +75,7 @@ export function ComposerPinnedTool({
       break;
   }
 
+  onClick = withUse(id, onClick);
   return (
     // renders the projected composer shortcut
     <button

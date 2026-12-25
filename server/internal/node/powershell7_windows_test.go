@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/proto"
 	"io"
 	"os"
@@ -31,34 +32,34 @@ func init() {
 		input, _ := io.ReadAll(os.Stdin)
 		record, _ := json.Marshal(map[string]any{"args": os.Args[1:], "cwd": cwd, "input": string(input), "source": os.Getenv(modelSourceEnv)})
 		if err := os.WriteFile(os.Getenv("PERSONA_PWSH_TEST_RECORD"), record, 0o600); err != nil {
-			os.Exit(2)
+			exitNodeTest(2)
 		}
 		_, _ = os.Stdout.WriteString(`{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}` + "\n" + `{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":1}}` + "\n")
-		os.Exit(0)
+		exitNodeTest(0)
 	}
 	if mode := os.Getenv("PERSONA_PWSH_TEST_MODE"); mode == "agy" || mode == "agy-exit" {
 		cwd, _ := os.Getwd()
 		input, _ := io.ReadAll(os.Stdin)
 		record, _ := json.Marshal(map[string]any{"args": os.Args[1:], "cwd": cwd, "input": string(input), "home": os.Getenv("HOME"), "profile": os.Getenv("USERPROFILE")})
 		if err := os.WriteFile(os.Getenv("PERSONA_PWSH_TEST_RECORD"), record, 0o600); err != nil {
-			os.Exit(2)
+			exitNodeTest(2)
 		}
 		if mode == "agy-exit" {
 			_, _ = os.Stderr.WriteString("controlled builtin failure\n")
-			os.Exit(23)
+			exitNodeTest(23)
 		}
 		_, _ = os.Stdout.WriteString(`{"event":"init","conversation_id":"test","init":{"model":"test-model"}}` + "\n" + `{"event":"result","result":{"status":"SUCCESS","response":"agy-ok","num_turns":1,"usage":{"input_tokens":3,"output_tokens":1}}}` + "\n")
-		os.Exit(0)
+		exitNodeTest(0)
 	}
 	if os.Getenv("PERSONA_PWSH_TEST_MODE") == "claude" {
 		cwd, _ := os.Getwd()
 		input, _ := io.ReadAll(os.Stdin)
 		record, _ := json.Marshal(map[string]any{"args": os.Args[1:], "cwd": cwd, "stdin": string(input)})
 		if err := os.WriteFile(os.Getenv("PERSONA_PWSH_TEST_RECORD"), record, 0o600); err != nil {
-			os.Exit(2)
+			exitNodeTest(2)
 		}
 		_, _ = os.Stdout.WriteString(`{"type":"result","subtype":"success","result":"ok","is_error":false,"model":"test-model"}` + "\n")
-		os.Exit(0)
+		exitNodeTest(0)
 	}
 	for i, arg := range os.Args {
 		if arg != "--" {
@@ -66,19 +67,19 @@ func init() {
 		}
 		args := os.Args[i+1:]
 		if len(args) > 0 && args[0] == "exit" {
-			os.Exit(23)
+			exitNodeTest(23)
 		}
 		if len(args) > 0 && args[0] == "sleep" {
 			// Runs until its stdin closes: the test holds that pipe open, so only the cancellation ends it.
 			_, _ = io.Copy(io.Discard, os.Stdin)
-			os.Exit(0)
+			exitNodeTest(0)
 		}
 		input, _ := io.ReadAll(os.Stdin)
 		cwd, _ := os.Getwd()
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"args": args, "cwd": cwd, "stdin": string(input), "home": os.Getenv("PERSONA_HOME"), "agent": os.Getenv("PERSONA_AGENT"), "update": os.Getenv("DISABLE_AUTOUPDATER"), "profile": os.Getenv("CLAUDE_CONFIG_DIR"), "provider": os.Getenv("PERSONA_TEST_PROVIDER_KEY")})
-		os.Exit(0)
+		exitNodeTest(0)
 	}
-	os.Exit(2)
+	exitNodeTest(2)
 }
 
 func powerShell7FakeProgram(t *testing.T, name string) string {
@@ -218,7 +219,7 @@ func TestPowerShell7ModelRunClaudePreservesPromptAndIsolation(t *testing.T) {
 		t.Fatalf("model argument changed: %v", got.Args)
 	}
 	settings := readSettings(t, settingsArg(got.Args))
-	if settings["disableAllHooks"] != true || settings["env"].(map[string]any)[claudePowerShellToolEnv] != "1" {
+	if settings["disableAllHooks"] != true || settings["env"].(map[string]any)[claude.PowerShellToolEnv] != "1" {
 		t.Fatal("the actual child argv did not receive the model-run and PowerShell policies together")
 	}
 }

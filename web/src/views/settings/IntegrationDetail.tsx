@@ -41,7 +41,7 @@ import {
   FieldRow, hasLauncherField, hasModelField, SecretDialog, SecretProviderGroups, useFormLaunchers, useFormModelCatalogs, type FieldProps,
 } from "./integrations/ExtensionConfiguration";
 import {
-  enableFooter, Information as ExtensionInformationGroup, lifecycleReason,
+  enableFooter, HealthClaimSection, Information as ExtensionInformationGroup, lifecycleReason,
   Updates as ExtensionUpdatesGroup,
 } from "./ExtensionSettingsPage";
 import { ExtensionSetupGuideDialog, hasSetupGuideSteps, SetupGuideButton } from "./ExtensionSetupGuideDialog";
@@ -1817,6 +1817,14 @@ function ExtensionCapabilityResource({
             />
           </DisclosureRow>
         )}
+
+        <HealthClaimSection
+          detail={p}
+          client={binding.client}
+          editable={editableLifecycle}
+          offline={offline}
+          onChanged={refreshAll}
+        />
 
         {!!p.contributions?.length && (
           <DisclosureRow

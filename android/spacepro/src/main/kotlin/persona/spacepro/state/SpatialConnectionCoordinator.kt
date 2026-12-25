@@ -63,6 +63,7 @@ import persona.core.hub.HubError
 import persona.core.hub.HubFailure
 import persona.core.hub.HubNetwork
 import persona.core.hub.HubPairingClient
+import persona.core.hub.HubRoute
 import persona.core.hub.HubTerminalTransport
 import persona.core.hub.HubUrlSigner
 import persona.core.hub.HubWebViewAuth
@@ -125,6 +126,8 @@ internal class SpatialConnectionCoordinator(
     private val swarmBoardCoordinator: SpatialSwarmBoardCoordinator,
     private val machineMetricsCoordinator: SpatialMachineMetricsCoordinator,
     private val machineManagementCoordinator: SpatialMachineManagementCoordinator? = null,
+    private val computerPairingCoordinator: SpatialComputerPairingCoordinator? = null,
+    private val portPreviewCoordinator: SpatialPortPreviewCoordinator? = null,
     private val serverSettingsCoordinator: SpatialServerSettingsCoordinator,
     private val messageSendCoordinator: SpatialMessageSendCoordinator,
     private val sessionStreamCoordinator: SpatialSessionStreamCoordinator,
@@ -138,6 +141,7 @@ internal class SpatialConnectionCoordinator(
     private var localProbeJob: Job? = null
     private var noticeCollectorJob: Job? = null
     private var connectionStateJob: Job? = null
+    private var connectionStateCollectorSeq: Long = 0L
     private var socketHelloJob: Job? = null
     private var routeStateJob: Job? = null
     private var featureStateJob: Job? = null
@@ -239,6 +243,9 @@ internal class SpatialConnectionCoordinator(
     @Volatile internal var networkUpdateSinkForTest: ((HubNetwork) -> Unit)? = null
     @Volatile internal var foregroundUpdateSinkForTest: ((Boolean, Boolean) -> Unit)? = null
     @Volatile internal var activeConnectionIdentityOverrideForTest: (() -> Any?)? = null
+    @Volatile internal var machinesSnapshotFetcherForTest: (suspend (OkHttpHubConnection, persona.core.hub.HubRoute?) -> List<Machine>)? = null
+    @Volatile internal var liveSocketGenerationOverrideForTest: (() -> Long?)? = null
+    @Volatile internal var liveRouteOverrideForTest: (() -> HubRoute?)? = null
 
     private val localProbeHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -265,6 +272,7 @@ internal class SpatialConnectionCoordinator(
         val demoHub: DemoHub?,
         val liveConnection: OkHttpHubConnection?,
         val voiceCutoffToken: Long,
+        val portOpener: java.io.Closeable? = null,
     )
 
     private data class LiveHubActivation(
@@ -283,9 +291,84 @@ internal class SpatialConnectionCoordinator(
         val confirmedRemovalKeys: List<SessionKey> = emptyList(),
         val promotedTerminalKeys: List<SessionKey> = emptyList(),
         val applied: Boolean = true,
-    )
+        val deferredPortsSessions: List<Session>? = null,
+        val deferredPortsRemovals: Set<SessionKey>? = null,
+    ) {
+        /** Summary-only diagnostic representation redacting deferred session rows and titles (`P2-11(R23)`). */
+        override fun toString(): String =
+            "SnapshotReconcileResult(applied=$applied, reviewerChanged=$reviewerChanged, " +
+                "toSubscribe=${sessionsToSubscribe.size}, terminals=${terminalsToResubscribe.size}, " +
+                "removed=${confirmedRemovalKeys.size}, promoted=${promotedTerminalKeys.size}, " +
+                "deferredPorts=${deferredPortsSessions?.size ?: 0})"
+    }
 
     fun reconnectHub() {
+        val recreated: LiveHubActivation? = synchronized(runtime.hubStorageLock) {
+            if (!runtime.terminalHttpIncompatible) {
+                null
+            } else {
+                val currentLiveHubId = (state.value.workspaceMode as? WorkspaceMode.Live)?.hubId ?: runtime.activeHubId
+                val hubId = runtime.activeHubId
+                val address = runtime.activeHubUrl
+                val token = runtime.activeToken
+                if (hubId != null && address != null && token != null) {
+                    val recovery = if (currentLiveHubId == hubId) {
+                        messageSendCoordinator.captureComposerRecoveryLocked(
+                            currentState = state.value,
+                            fromHubGen = runtime.lifecycleGen,
+                        )
+                    } else {
+                        null
+                    }
+                    connectLiveHubLocked(
+                        hubId = hubId,
+                        address = address,
+                        token = token,
+                        fingerprint = runtime.activeFingerprint,
+                        deviceId = runtime.activeDeviceId,
+                        candidates = runtime.activeCandidates,
+                        systemOrigins = runtime.activeSystemOrigins,
+                        landOnAssistant = false,
+                        composerRecovery = recovery,
+                    )
+                } else {
+                    val stored = runtime.appContext?.let { SecureHubStore.load(it) }
+                    if (stored != null) {
+                        val samePairingIdentity = currentLiveHubId == stored.hubId &&
+                            (runtime.activeToken == null || stored.token == runtime.activeToken)
+                        val recovery = if (samePairingIdentity) {
+                            messageSendCoordinator.captureComposerRecoveryLocked(
+                                currentState = state.value,
+                                fromHubGen = runtime.lifecycleGen,
+                            )
+                        } else {
+                            null
+                        }
+                        connectLiveHubLocked(
+                            hubId = stored.hubId,
+                            address = stored.address,
+                            token = stored.token,
+                            fingerprint = stored.fingerprint,
+                            deviceId = stored.deviceId,
+                            candidates = stored.candidates,
+                            systemOrigins = stored.systemOrigins,
+                            landOnAssistant = false,
+                            composerRecovery = recovery,
+                        )
+                    } else {
+                        null
+                    }
+                }
+            }
+        }
+        if (recreated != null) {
+            onFinalizeCancelVoice(recreated.previousResources.voiceCutoffToken)
+            recreated.previousResources.demoHub?.close()
+            recreated.previousResources.liveConnection?.close()
+            portPreviewCoordinator?.closeAsync(recreated.previousResources.portOpener)
+            activateLiveConnectionIfCurrent(recreated)
+            return
+        }
         refreshSystemNetwork()
         runtime.activeLiveConnection?.reconnect()
     }
@@ -305,6 +388,9 @@ internal class SpatialConnectionCoordinator(
             conn
         }
         foregroundUpdateSinkForTest?.invoke(foreground, wake)
+        synchronized(runtime.hubStorageLock) {
+            computerPairingCoordinator?.reconcilePollingVisibilityLocked(foreground = foreground)
+        }
         if (wake) {
             connection?.onWake()
         }
@@ -413,9 +499,13 @@ internal class SpatialConnectionCoordinator(
         val launched = synchronized(runtime.hubStorageLock) {
             if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return@synchronized false
             val hubGen = runtime.lifecycleGen
-            val isRevokedLive = (state.value.workspaceMode as? WorkspaceMode.Live)?.connectionState == ConnectionState.Revoked ||
+            val liveConnState = (state.value.workspaceMode as? WorkspaceMode.Live)?.connectionState
+            val isTerminalLive = runtime.terminalHttpIncompatible ||
+                liveConnState == ConnectionState.Revoked ||
+                liveConnState == ConnectionState.AppTooOld ||
+                liveConnState == ConnectionState.HubTooOld ||
                 runtime.activeLiveConnection?.state?.value == ConnectionState.Revoked
-            if (isRevokedLive) return@synchronized false
+            if (isTerminalLive) return@synchronized false
             val childScope = runtime.hubCoroutineScope ?: defaultScope
             val overrideRefresh = liveSnapshotRefreshOverrideForTest
             val connection = runtime.activeLiveConnection
@@ -633,6 +723,7 @@ internal class SpatialConnectionCoordinator(
         onFinalizeCancelVoice(previousResources.voiceCutoffToken)
         previousResources.demoHub?.close()
         previousResources.liveConnection?.close()
+        portPreviewCoordinator?.closeAsync(previousResources.portOpener)
         val localizedContext = SpatialLocale.wrapContext(context)
         childScope.launch {
             val demo = DemoHub.fromAssets(localizedContext, childScope)
@@ -700,6 +791,20 @@ internal class SpatialConnectionCoordinator(
                     !s.assistant && s.sessionId == "a1f3c2d4-0000-4000-8000-000000000002" -> {
                         val enriched = s.copy(
                             capabilities = baseCaps.copy(queueEdit = true, queueSendNow = true),
+                            ports = s.ports.orEmpty().ifEmpty {
+                                listOf(
+                                    persona.core.contracts.ListeningPort(
+                                        port = 5173,
+                                        process = "vite",
+                                        title = localizedContext.getString(R.string.spacepro_ports_demo_title_dashboard),
+                                    ),
+                                    persona.core.contracts.ListeningPort(
+                                        port = 8000,
+                                        process = "uvicorn",
+                                        title = localizedContext.getString(R.string.spacepro_ports_demo_title_api),
+                                    ),
+                                )
+                            },
                             queued = listOf(localizedContext.getString(R.string.spacepro_demo_queued_prompt)),
                             undelivered = listOf(
                                 persona.core.contracts.HeldAgentMessage(
@@ -1136,6 +1241,11 @@ internal class SpatialConnectionCoordinator(
                         ),
                         machineTelemetry = SpatialMachineTelemetryState(hubGeneration = demoGen),
                         machineManagement = SpatialMachineManagementState(hubGeneration = demoGen),
+                        computerPairing = SpatialComputerPairingState(hubGeneration = demoGen),
+                        portPreview = SpatialPortPreviewState(
+                            hubGeneration = demoGen,
+                            customConfigEpochFloor = portPreviewCoordinator?.currentCustomConfigEpochFloorLocked() ?: 0L,
+                        ),
                         knowledge = SpatialKnowledgeWriteModel.demoEntries(KnowledgeKind.Projects).let { demoProjects ->
                             SpatialKnowledgeState(
                                 selectedKind = KnowledgeKind.Projects,
@@ -1217,6 +1327,8 @@ internal class SpatialConnectionCoordinator(
                     swarmBoard = SpatialSwarmBoardState(hubGeneration = runtime.lifecycleGen),
                     machineTelemetry = SpatialMachineTelemetryState(hubGeneration = runtime.lifecycleGen),
                     machineManagement = SpatialMachineManagementState(hubGeneration = runtime.lifecycleGen),
+                    computerPairing = it.computerPairing,
+                    portPreview = it.portPreview,
                     serverSettings = SpatialServerSettingsState(hubGeneration = runtime.lifecycleGen),
                     assistantThreads = SpatialAssistantThreadsState(hubGeneration = runtime.lifecycleGen),
                     assistantMemory = SpatialAssistantMemoryState(hubGeneration = runtime.lifecycleGen),
@@ -1230,6 +1342,7 @@ internal class SpatialConnectionCoordinator(
         onFinalizeCancelVoice(previousResources.voiceCutoffToken)
         previousResources.demoHub?.close()
         previousResources.liveConnection?.close()
+        portPreviewCoordinator?.closeAsync(previousResources.portOpener)
         probeLocalMacHub()
     }
 
@@ -1404,6 +1517,7 @@ internal class SpatialConnectionCoordinator(
         onFinalizeCancelVoice(activation.previousResources.voiceCutoffToken)
         activation.previousResources.demoHub?.close()
         activation.previousResources.liveConnection?.close()
+        portPreviewCoordinator?.closeAsync(activation.previousResources.portOpener)
         activateLiveConnectionIfCurrent(activation)
     }
 
@@ -1477,6 +1591,8 @@ internal class SpatialConnectionCoordinator(
                     swarmBoard = SpatialSwarmBoardState(hubGeneration = runtime.lifecycleGen),
                     machineTelemetry = SpatialMachineTelemetryState(hubGeneration = runtime.lifecycleGen),
                     machineManagement = SpatialMachineManagementState(hubGeneration = runtime.lifecycleGen),
+                    computerPairing = it.computerPairing,
+                    portPreview = it.portPreview,
                     serverSettings = SpatialServerSettingsState(hubGeneration = runtime.lifecycleGen),
                     assistantThreads = SpatialAssistantThreadsState(hubGeneration = runtime.lifecycleGen),
                     assistantMemory = SpatialAssistantMemoryState(hubGeneration = runtime.lifecycleGen),
@@ -1490,6 +1606,7 @@ internal class SpatialConnectionCoordinator(
         onFinalizeCancelVoice(previousResources.voiceCutoffToken)
         previousResources.demoHub?.close()
         previousResources.liveConnection?.close()
+        portPreviewCoordinator?.closeAsync(previousResources.portOpener)
         previousHubId?.let { sshTunnel.ways.close(it) }
         probeLocalMacHub()
     }
@@ -1503,6 +1620,7 @@ internal class SpatialConnectionCoordinator(
         candidates: List<String> = emptyList(),
         systemOrigins: Set<String> = emptySet(),
         landOnAssistant: Boolean = false,
+        composerRecovery: SpatialMessageSendCoordinator.ComposerRecoverySnapshot? = null,
     ): LiveHubActivation? {
         val allowedUrls = SpatialHubEndpoints.filterAllowedHubUrls(address, candidates)
         if (allowedUrls.isEmpty()) {
@@ -1510,7 +1628,11 @@ internal class SpatialConnectionCoordinator(
             return null
         }
         val activeAddress = allowedUrls.first()
-        val previousResources = teardownActiveHubLocked(cancelPairing = false)
+        val previousResources = teardownActiveHubLocked(
+            cancelPairing = false,
+            preservedPhotoIds = composerRecovery?.preservedPhotoIds ?: emptySet(),
+            suppressComposerReset = composerRecovery != null,
+        )
         val hubGen = runtime.lifecycleGen
         val childScope = runtime.createHubCoroutineScopeLocked(defaultScope)
         val hubScope = HubScope(hubId, UUID.randomUUID().toString())
@@ -1568,6 +1690,8 @@ internal class SpatialConnectionCoordinator(
                         // Wave 45 P1-1: Invalidate live destructive computer removal consent on socket reconnect
                         // until fresh roster authority is observed on the replacement socket generation.
                         machineManagementCoordinator?.onSocketReconnectedLocked(hubGen, conn, readySockGen)
+                        // Wave 46 P1-R3-01 & P1-R5-02: Invalidate pairing roster & machine authority on socket reconnect.
+                        computerPairingCoordinator?.onSocketReconnectedLocked(hubGen, readySockGen)
                         // R53-P2-14: Reset bounded deferred clear-guard retry budget across WebSocket reconnect!
                         resetDeferredClearGuardRetryOnReconnectLocked(hubGen)
                     }
@@ -1622,6 +1746,8 @@ internal class SpatialConnectionCoordinator(
         )
 
         runtime.activeLiveConnection = connection
+        runtime.verifiedSingleOwnerConnection = if (config.members.isEmpty()) connection else null
+        runtime.terminalHttpIncompatible = false
         runtime.activeWebViewAuth = HubWebViewAuth(connection)
         runtime.activeUrlSigner = HubUrlSigner(connection)
         runtime.activeChatTransport = chatTransport
@@ -1649,6 +1775,10 @@ internal class SpatialConnectionCoordinator(
             SpatialWorkspacePrefs.loadCustomPresets(it, hubId)
         }.orEmpty()
 
+        val preparedRecovery = composerRecovery?.let {
+            messageSendCoordinator.prepareAndRestoreComposerRecoveryLocked(it)
+        }
+
         state.update { current ->
             SpatialUiState(
                 workspaceMode = WorkspaceMode.Live(activeAddress, hubId, ConnectionState.Connecting),
@@ -1656,6 +1786,9 @@ internal class SpatialConnectionCoordinator(
                 selectedLanguageTag = current.selectedLanguageTag,
                 spatialAppearance = current.spatialAppearance,
                 spatialTypographyScale = current.spatialTypographyScale,
+                drafts = preparedRecovery?.drafts ?: emptyMap(),
+                composerGenerations = preparedRecovery?.composerGenerations ?: emptyMap(),
+                pendingPhotos = preparedRecovery?.pendingPhotos ?: emptyMap(),
                 sidebarCollapsed = savedHubWorkspace?.sidebarCollapsed ?: current.sidebarCollapsed,
                 overviewWindowOpen = current.overviewWindowOpen,
                 overviewExcludedByFocus = runtime.overviewExcludedByFocus,
@@ -1672,7 +1805,19 @@ internal class SpatialConnectionCoordinator(
                 swarmBoard = SpatialSwarmBoardState(hubGeneration = hubGen),
                 machineTelemetry = SpatialMachineTelemetryState(hubGeneration = hubGen),
                 machineManagement = SpatialMachineManagementState(hubGeneration = hubGen),
+                computerPairing = SpatialComputerPairingState(hubGeneration = hubGen),
+                portPreview = SpatialPortPreviewState(
+                    hubGeneration = hubGen,
+                    customConfigEpochFloor = portPreviewCoordinator?.currentCustomConfigEpochFloorLocked() ?: 0L,
+                ),
                 serverSettings = SpatialServerSettingsState(hubGeneration = hubGen),
+            )
+        }
+        preparedRecovery?.let {
+            photoCoordinator.resumeRecoveredPhotosLocked(
+                recovery = it.photoRecovery,
+                hubScope = hubScope,
+                activeScope = childScope,
             )
         }
 
@@ -1683,22 +1828,39 @@ internal class SpatialConnectionCoordinator(
             chatTransport = chatTransport,
             hubScope = hubScope,
         )
+        connectionStateCollectorSeq += 1L
+        val collectorSeq = connectionStateCollectorSeq
         connectionStateJob?.cancel()
         connectionStateJob = childScope.launch {
             connection.state.collect { connState ->
                 var reviewsToRefresh = emptyList<SessionKey>()
+                var revokedPortOpener: java.io.Closeable? = null
                 synchronized(runtime.hubStorageLock) {
-                    if (runtime.lifecycleGen != hubGen || runtime.activeLiveConnection !== connection) return@collect
+                    // P1-03(R21): Reject emissions from a canceled/superseded collector or after terminal HTTP
+                    // incompatibility has been recorded so an in-flight emission waiting on `hubStorageLock`
+                    // can NEVER overwrite `AppTooOld` / `HubTooOld`!
+                    if (runtime.lifecycleGen != hubGen ||
+                        runtime.activeLiveConnection !== connection ||
+                        runtime.terminalHttpIncompatible ||
+                        connectionStateCollectorSeq != collectorSeq
+                    ) return@collect
                     val revoked = connState == ConnectionState.Revoked
+                    val incompatible = connState == ConnectionState.AppTooOld || connState == ConnectionState.HubTooOld
+                    val wave46Terminal = revoked || incompatible
                     if (revoked) {
-                        invalidateOnLiveRevocationLocked()
+                        revokedPortOpener = invalidateOnLiveRevocationLocked()
+                    } else if (incompatible) {
+                        // P2-01(R20) & P2-04(R25): Reset Wave 46, snapshot refreshes, and published
+                        // `machineManagement` UI slice identically to HTTP incompatibility while keeping
+                        // `terminalHttpIncompatible = false` so the reusable Core connection can recover!
+                        revokedPortOpener = invalidateOnLiveRevocationLocked(resetPublishedManagement = true)
                     }
                     // R31-P1-1: Advance listing-specific authority generation on connection loss so any in-flight
                     // pre-disconnect listing cannot restore extensionsAuthoritative=true when it later finishes!
                     if (connState != ConnectionState.Online) {
                         parityCoordinator.invalidateExtensionsAuthorityLocked()
                     }
-                    val machineMgmtConnTransition = if (!revoked) {
+                    val machineMgmtConnTransition = if (!wave46Terminal) {
                         machineManagementCoordinator?.prepareConnectionStateTransitionLocked(hubGen, connection, connState)
                     } else {
                         null
@@ -1736,7 +1898,7 @@ internal class SpatialConnectionCoordinator(
                                 current.hubParity
                             },
                             serverSettings = if (revoked) SpatialServerSettingsState(hubGeneration = hubGen) else current.serverSettings,
-                            machineManagement = if (revoked) {
+                            machineManagement = if (wave46Terminal) {
                                 SpatialMachineManagementState(hubGeneration = hubGen)
                             } else {
                                 machineManagementCoordinator?.applyConnectionStateTransition(
@@ -1744,9 +1906,32 @@ internal class SpatialConnectionCoordinator(
                                     machineMgmtConnTransition,
                                 ) ?: current.machineManagement
                             },
+                            computerPairing = if (wave46Terminal) {
+                                SpatialComputerPairingState(
+                                    hubGeneration = hubGen,
+                                    sessionToken = current.computerPairing.sessionToken,
+                                )
+                            } else {
+                                current.computerPairing
+                            },
+                            portPreview = if (wave46Terminal) {
+                                SpatialPortPreviewState(
+                                    hubGeneration = hubGen,
+                                    customConfigEpochFloor = portPreviewCoordinator?.currentCustomConfigEpochFloorLocked() ?: 0L,
+                                )
+                            } else {
+                                current.portPreview
+                            },
                         )
                     }
+                    // Wave 46 P1-R3-01 & P2-01(R20): Invalidate pairing roster authority on disconnect (so Loading
+                    // never stalls and stale online assistants cannot survive an outage) and refresh open Add form
+                    // once Online again (after state.workspaceMode already reflects connState).
+                    if (!wave46Terminal) {
+                        computerPairingCoordinator?.onConnectionStateChangedLocked(hubGen, connState)
+                    }
                 }
+                portPreviewCoordinator?.closeAsync(revokedPortOpener)
                 reviewsToRefresh.forEach(onRefreshSessionReview)
             }
         }
@@ -1782,6 +1967,7 @@ internal class SpatialConnectionCoordinator(
                         extensionsCoordinator?.onSocketHelloChangedLocked(hubGen, connection, hello?.generation)
                         extensionMarketsCoordinator?.onSocketHelloChangedLocked(hubGen, connection, hello?.generation)
                         machineManagementCoordinator?.onSocketHelloChangedLocked(hubGen, connection, hello?.generation)
+                        computerPairingCoordinator?.onSocketHelloChangedLocked(hubGen, connection, hello?.generation)
                     }
                 }
                 // Reset terminal grants ONLY when the underlying socket actually drops (`hello == null`),
@@ -1836,18 +2022,87 @@ internal class SpatialConnectionCoordinator(
     internal fun currentSnapshotSeqForTest(): Long = synchronized(runtime.hubStorageLock) { snapshotSeq }
 
     /**
+     * Records a terminal HTTP incompatibility (`app_too_old` / `hub_too_old`) from an authenticated
+     * single-owner `/api/v1/machines` request (`P1-02(R18)`): halts the connection cleanly via
+     * `connection.close()` (NEVER calling `reconnect()`, which resets compatibility to `HubCompat.Ok`),
+     * publishes `ConnectionState.AppTooOld` / `ConnectionState.HubTooOld`, and retires live resources.
+     */
+    internal fun recordTerminalIncompatibleFromHttp(
+        hubGen: Long,
+        connection: OkHttpHubConnection,
+        expectedRoute: HubRoute,
+        startSocketGen: Long,
+        compat: persona.core.contracts.api.HubCompat,
+    ) {
+        val targetState = when (compat) {
+            persona.core.contracts.api.HubCompat.AppTooOld -> ConnectionState.AppTooOld
+            persona.core.contracts.api.HubCompat.HubTooOld -> ConnectionState.HubTooOld
+            else -> return
+        }
+        var openerToClose: java.io.Closeable? = null
+        var shouldCloseConnection = false
+        synchronized(runtime.hubStorageLock) {
+            if (runtime.lifecycleGen != hubGen || runtime.activeLiveConnection !== connection) return
+            if (connection.state.value == ConnectionState.Revoked) return
+            val currentRoute = liveRouteOverrideForTest?.invoke() ?: connection.route.value
+            if (currentRoute !== expectedRoute) return
+            val currentSocketGen = liveSocketGenerationOverrideForTest?.invoke() ?: connection.currentHello.value?.generation
+            if (currentSocketGen != startSocketGen) return
+            connectionStateCollectorSeq += 1L
+            connectionStateJob?.cancel()
+            connectionStateJob = null
+            runtime.terminalHttpIncompatible = true
+            openerToClose = invalidateOnLiveRevocationLocked(resetPublishedManagement = true)
+            parityCoordinator.invalidateExtensionsAuthorityLocked()
+            shouldCloseConnection = true
+            state.update { current ->
+                val mode = current.workspaceMode as? WorkspaceMode.Live ?: return@update current
+                current.copy(
+                    workspaceMode = mode.copy(connectionState = targetState),
+                    hubParity = if (current.hubParity.extensionsAuthoritative) {
+                        current.hubParity.copy(extensionsAuthoritative = false)
+                    } else {
+                        current.hubParity
+                    },
+                )
+            }
+        }
+        if (shouldCloseConnection) {
+            connection.close()
+        }
+        openerToClose?.let { closeable ->
+            defaultScope.launch(Dispatchers.IO) { val _ = runCatching { closeable.close() } }
+        }
+    }
+
+    /**
+     * Centralized Wave 46 terminal resource invalidation for both `Revoked` and `AppTooOld`/`HubTooOld`
+     * (`P2-01(R20)`): cancels pairing jobs/polling and detaches the active port-preview opener for
+     * off-lock teardown. Caller MUST hold [runtime.hubStorageLock].
+     */
+    private fun invalidateWave46OnTerminalUnavailableLocked(): java.io.Closeable? {
+        computerPairingCoordinator?.invalidateOnLiveRevocationLocked()
+        return portPreviewCoordinator?.invalidateOnLiveRevocationLocked()
+    }
+
+    /**
      * Invalidates in-flight snapshot authority, cancels pending snapshot refreshes, and clears
      * server-settings & machine-management caches/jobs when a live connection transitions to
      * `ConnectionState.Revoked`. Caller MUST hold [runtime.hubStorageLock].
      */
-    internal fun invalidateOnLiveRevocationLocked() {
+    internal fun invalidateOnLiveRevocationLocked(resetPublishedManagement: Boolean = false): java.io.Closeable? {
         snapshotSeq += 1L
         snapshotRefreshJob?.cancel()
         snapshotRefreshJob = null
         parityCoordinator.invalidateOnLiveRevocationLocked()
         machineMetricsCoordinator.invalidateOnLiveRevocationLocked()
         serverSettingsCoordinator.clearLocked()
-        machineManagementCoordinator?.clearLocked()
+        if (resetPublishedManagement) {
+            machineManagementCoordinator?.resetPublishedStateOnTerminalUnavailableLocked()
+        } else {
+            machineManagementCoordinator?.clearLocked()
+        }
+        return invalidateWave46OnTerminalUnavailableLocked()
     }
 
     /**
@@ -1874,10 +2129,15 @@ internal class SpatialConnectionCoordinator(
         expectedSnapshotSeq: Long? = null,
         sourceSocketGen: Long? = null,
         snapshotStartRosterSeq: Long? = null,
+        prebuiltMachineIndex: SpatialMachineIndexHolder? = null,
     ): SnapshotReconcileResult {
-        val isRevokedLive = (state.value.workspaceMode as? WorkspaceMode.Live)?.connectionState == ConnectionState.Revoked ||
+        val liveConnState = (state.value.workspaceMode as? WorkspaceMode.Live)?.connectionState
+        val isTerminalLive = runtime.terminalHttpIncompatible ||
+            liveConnState == ConnectionState.Revoked ||
+            liveConnState == ConnectionState.AppTooOld ||
+            liveConnState == ConnectionState.HubTooOld ||
             runtime.activeLiveConnection?.state?.value == ConnectionState.Revoked
-        if (isRevokedLive || (expectedSnapshotSeq != null && snapshotSeq != expectedSnapshotSeq)) {
+        if (isTerminalLive || (expectedSnapshotSeq != null && snapshotSeq != expectedSnapshotSeq)) {
             return SnapshotReconcileResult(
                 newlySelectedAssistant = null,
                 departedSubscriptions = null,
@@ -1909,17 +2169,38 @@ internal class SpatialConnectionCoordinator(
         val effectiveMainId = mainAssistantId?.takeIf(String::isNotBlank) ?: state.value.mainAssistantSessionId
         val initialAssistant = mergedSessions?.firstOrNull { it.assistant && it.sessionId == effectiveMainId }
             ?: mergedSessions?.firstOrNull { it.assistant }
+        val resolvedMachineIndex = machines?.let { list ->
+            prebuiltMachineIndex?.takeIf { it.matchOrNull(list) != null } ?: SpatialMachineIndexHolder.of(list)
+        }
+        val pairingReconcileApply: ((SpatialUiState) -> SpatialUiState)?
+        val portReconcileApply: ((SpatialUiState) -> SpatialUiState)?
         val managementReconcileDelta = if (machines != null) {
             runtime.machinesRosterAuthoritySeq += 1L
-            machineManagementCoordinator?.prepareMachinesReconcileLocked(
+            // P2-R5-01, P2-08(R22), P2-01(R34) & P2-01(R36): Sync incoming pending incarnation tokens
+            // BEFORE management checks removal/rename consent, while preparing management BEFORE pairing!
+            computerPairingCoordinator?.syncPendingIncarnationsForMachinesLocked(machines, resolvedMachineIndex)
+            val mgmtDelta = machineManagementCoordinator?.prepareMachinesReconcileLocked(
                 expectedHubGen = runtime.lifecycleGen,
                 curState = state.value,
                 machines = machines,
                 sourceSocketGen = sourceSocketGen,
                 isFromEventStream = false,
                 snapshotStartRosterSeq = snapshotStartRosterSeq,
+                prebuiltIndex = resolvedMachineIndex,
             )
+            pairingReconcileApply = computerPairingCoordinator?.prepareMachinesReconcileLocked(
+                machines = machines,
+                sourceSocketGen = sourceSocketGen,
+                prebuiltIndex = resolvedMachineIndex,
+            )
+            portReconcileApply = portPreviewCoordinator?.prepareMachinesReconcileLocked(
+                machines = machines,
+                prebuiltIndex = resolvedMachineIndex,
+            )
+            mgmtDelta
         } else {
+            pairingReconcileApply = null
+            portReconcileApply = null
             null
         }
         val telemetryReconcileDelta = if (machines != null) {
@@ -1927,30 +2208,70 @@ internal class SpatialConnectionCoordinator(
                 expectedHubGen = runtime.lifecycleGen,
                 current = state.value,
                 machines = machines,
+                prebuiltIndex = resolvedMachineIndex,
             )
         } else {
             null
         }
+        var deferredPortsSessions: List<Session>? = null
+        var deferredPortsRemovals: Set<SessionKey>? = null
         state.update { current ->
             val selected = current.selectedAssistantSessionKey ?: initialAssistant?.key
             newlySelectedAssistant = selected.takeIf { current.selectedAssistantSessionKey == null }
             val withMachines = if (machines != null) {
-                val remoteReconciled = runtime.reconcileMachinesForRemoteScreenLocked(current, machines)
+                // P1-03(R17) & P2-08(R22): Attach shared off-lock prebuilt machine index atomically!
+                val remoteReconciled = runtime.reconcileMachinesForRemoteScreenLocked(
+                    current = current,
+                    machines = machines,
+                    prebuiltIndex = resolvedMachineIndex,
+                )
                 val mgmtReconciled = if (managementReconcileDelta != null && machineManagementCoordinator != null) {
                     machineManagementCoordinator.applyMachinesReconcileDelta(remoteReconciled, managementReconcileDelta)
                 } else {
                     remoteReconciled
                 }
-                if (telemetryReconcileDelta != null) {
+                val telemetryReconciled = if (telemetryReconcileDelta != null) {
                     machineMetricsCoordinator.applyMachinesReconcileDelta(mgmtReconciled, telemetryReconcileDelta)
                 } else {
                     mgmtReconciled
                 }
+                val pairingReconciled = if (pairingReconcileApply != null) {
+                    pairingReconcileApply(telemetryReconciled)
+                } else {
+                    telemetryReconciled
+                }
+                if (portReconcileApply != null) {
+                    portReconcileApply(pairingReconciled)
+                } else {
+                    pairingReconciled
+                }
             } else {
                 current
             }
+            val nextSessions = mergedSessions ?: withMachines.sessions
+            // P1-05, P1-03(R17) & P2-08(R22): Build discovered-ports index synchronously under lock ONLY
+            // within the bounded <= 64 budget; defer oversized lists to off-lock construction after releasing lock!
+            val nextPortsHolder = if (mergedSessions != null) {
+                if (SpatialPortPreviewModel.isWithinSyncIndexBudget(nextSessions)) {
+                    deferredPortsSessions = null
+                    deferredPortsRemovals = null
+                    SpatialDiscoveredPortsHolder.of(nextSessions, withMachines.agentLifecycle.pendingRemovals)
+                } else {
+                    deferredPortsSessions = nextSessions
+                    deferredPortsRemovals = withMachines.agentLifecycle.pendingRemovals
+                    withMachines.discoveredPortsHolder
+                }
+            } else {
+                withMachines.discoveredPortsHolder
+            }
             val refreshed = withMachines.copy(
-                sessions = mergedSessions ?: withMachines.sessions,
+                sessionsMutationSeq = if (sessions != null && withMachines.sessions !== nextSessions) {
+                    withMachines.sessionsMutationSeq + 1L
+                } else {
+                    withMachines.sessionsMutationSeq
+                },
+                sessions = nextSessions,
+                discoveredPortsHolder = nextPortsHolder,
                 mainAssistantSessionId = mainAssistantId?.takeIf(String::isNotBlank) ?: withMachines.mainAssistantSessionId,
                 selectedAssistantSessionKey = selected,
             )
@@ -1984,6 +2305,8 @@ internal class SpatialConnectionCoordinator(
             terminalsToResubscribe = subPair.second,
             confirmedRemovalKeys = confirmedRemovals,
             promotedTerminalKeys = promotedTerminals,
+            deferredPortsSessions = deferredPortsSessions,
+            deferredPortsRemovals = deferredPortsRemovals,
         )
     }
 
@@ -2012,11 +2335,48 @@ internal class SpatialConnectionCoordinator(
             startRosterAuthoritySeq = runtime.machinesRosterAuthoritySeq
             startInteractionsSeq = runtime.interactionsEventSeq
         }
-        val startMachinesSocketGen = connection.currentHello.value?.generation
+        val startMachinesSocketGen = liveSocketGenerationOverrideForTest?.invoke()
+            ?: connection.currentHello.value?.generation
+        val startMachinesRoute = connection.route.value
         // Parallel snapshot hydration cuts reconnect latency up to 4x vs sequential fetches.
+        // P1-05 & P2-01: Route production `/api/v1/machines` GET through Space Pro's bounded streaming
+        // decoder (`buffered = false`, 16 MiB cap, strict `machines` JSON array required) so oversized or
+        // malformed `{}` snapshots fail closed and preserve the last valid roster!
         // R30-P2-8: Capture full-session fetch order & baselines INSIDE the sessions child immediately before dispatch!
         val (machines, sessionsFetch, interactions, assistantInfo) = coroutineScope {
-            val m = async { runCatching { chatTransport.machines() }.onFailure { if (it is CancellationException) throw it }.getOrNull() }
+            val m = async {
+                runCatching {
+                    val overrideFetcher = machinesSnapshotFetcherForTest
+                    when {
+                        overrideFetcher != null -> overrideFetcher(connection, startMachinesRoute)
+                        chatTransport is HubChatTransport -> {
+                            // P1-01(R17) & P1-02(R18): Require authenticated socket generation and route
+                            // terminal incompatibility directly to `recordTerminalIncompatibleFromHttp`!
+                            val authSocketGen = startMachinesSocketGen
+                            if (authSocketGen == null) {
+                                null
+                            } else {
+                                LiveSpatialComputerPairingWire(
+                                    connection = connection,
+                                    expectedRoute = startMachinesRoute,
+                                    expectedSocketGen = authSocketGen,
+                                    verifiedSingleOwner = runtime.verifiedSingleOwnerConnection === connection,
+                                    onTerminalIncompatible = { route, sockGen, compat ->
+                                        recordTerminalIncompatibleFromHttp(
+                                            hubGen = hubGen,
+                                            connection = connection,
+                                            expectedRoute = route,
+                                            startSocketGen = sockGen,
+                                            compat = compat,
+                                        )
+                                    },
+                                ).machines()
+                            }
+                        }
+                        else -> chatTransport.machines()
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            }
             val s = async {
                 val baselines = synchronized(runtime.hubStorageLock) {
                     if (runtime.lifecycleGen != hubGen || runtime.activeLiveConnection !== connection || snapshotSeq != fetchSnapshotSeq) {
@@ -2056,6 +2416,8 @@ internal class SpatialConnectionCoordinator(
         val startDefaultInvalidated = sessionBaselines?.startDefaultOwnershipInvalidated ?: false
         val mainAssistantId: String? = (assistantInfo?.get("main") as? JsonPrimitive)?.contentOrNull
         val dictationSettings: HubDictationSettings? = assistantInfo?.let(SpatialParityCodecs::parseHubDictationSettings)
+        // P2-08(R22): Build immutable MachineIndex OFF-LOCK before entering `hubStorageLock`!
+        val prebuiltMachineIndex = machines?.let(SpatialMachineIndexHolder::of)
         var needDriftRetry = false
         var sessionsReconciled = false
         var scheduleBeforeImageRecheck = false
@@ -2119,12 +2481,30 @@ internal class SpatialConnectionCoordinator(
                 replayed
             }
             sessionsReconciled = authoritativeSessions != null
+            // P2-03: Apply the same originating-socket & route validation to ordinary HTTP machine snapshots
+            // as pairing polling so a delayed response from a disconnected or replaced socket can never
+            // overwrite the live roster or trigger pairing/Remote Screen/preview teardown.
+            val nowMachinesSocketGen = liveSocketGenerationOverrideForTest?.invoke()
+                ?: connection.currentHello.value?.generation
+            val nowMachinesRoute = connection.route.value
+            val requireLiveSocketMatch = chatTransport is HubChatTransport || liveSocketGenerationOverrideForTest != null
+            val socketStillCurrentForMachines = if (requireLiveSocketMatch) {
+                startMachinesSocketGen != null &&
+                    nowMachinesSocketGen == startMachinesSocketGen &&
+                    (startMachinesRoute == null || nowMachinesRoute === startMachinesRoute)
+            } else {
+                true
+            }
             // Skip older HTTP machines list if a newer live MachinesEvent, snapshot, or local mutation already committed while the fetch was in flight.
-            val authoritativeMachines = acceptSnapshotMachinesLocked(
-                machines = machines,
-                startMachinesEventSeq = startMachinesSeq,
-                startRosterAuthoritySeq = startRosterAuthoritySeq,
-            )
+            val authoritativeMachines = if (socketStillCurrentForMachines) {
+                acceptSnapshotMachinesLocked(
+                    machines = machines,
+                    startMachinesEventSeq = startMachinesSeq,
+                    startRosterAuthoritySeq = startRosterAuthoritySeq,
+                )
+            } else {
+                null
+            }
             val previousSessionKeys = state.value.sessions.mapTo(HashSet(state.value.sessions.size)) { it.key }
             val result = reconcileLiveSnapshotLocked(
                 machines = authoritativeMachines,
@@ -2134,6 +2514,7 @@ internal class SpatialConnectionCoordinator(
                 expectedSnapshotSeq = fetchSnapshotSeq,
                 sourceSocketGen = startMachinesSocketGen,
                 snapshotStartRosterSeq = startRosterAuthoritySeq,
+                prebuiltMachineIndex = prebuiltMachineIndex,
             )
             if (!result.applied) return false
             // R31-P2-13 / R37-P2-15: Record per-session full-snapshot coverage ONLY for sessions actually converged in
@@ -2168,6 +2549,22 @@ internal class SpatialConnectionCoordinator(
                 )
             }
             result
+        }
+        // P2-08(R22): Construct oversized (> 64) discovered-ports index OFF-LOCK, then revalidate and attach!
+        val targetPortsSessions = reconciled.deferredPortsSessions
+        val targetPortsRemovals = reconciled.deferredPortsRemovals
+        if (targetPortsSessions != null && targetPortsRemovals != null && runtime.isCurrentLiveConnection(hubGen, connection)) {
+            val builtPortsHolder = SpatialDiscoveredPortsHolder.of(targetPortsSessions, targetPortsRemovals)
+            synchronized(runtime.hubStorageLock) {
+                if (runtime.lifecycleGen == hubGen && runtime.activeLiveConnection === connection) {
+                    val current = state.value
+                    if (current.sessions === targetPortsSessions &&
+                        current.agentLifecycle.pendingRemovals === targetPortsRemovals
+                    ) {
+                        current.attachDiscoveredPortsIndex(builtPortsHolder)
+                    }
+                }
+            }
         }
         if (!runtime.isCurrentLiveConnection(hubGen, connection)) return false
         reconciled.confirmedRemovalKeys.forEach { key ->
@@ -2275,9 +2672,12 @@ internal class SpatialConnectionCoordinator(
     fun teardownActiveHubLocked(
         cancelPairing: Boolean = true,
         preserveFocusEpochs: Boolean = false,
+        preservedPhotoIds: Set<String> = emptySet(),
+        suppressComposerReset: Boolean = false,
     ): TeardownResources {
         pendingExternalPairing = null
         runtime.lifecycleGen += 1
+        connectionStateCollectorSeq += 1L
         runtime.activeDemoSessionGens = emptySet()
         runtime.pendingRelocalizedDemoDrafts = emptyMap()
         runtime.pendingRelocalizedDemoPreset = null
@@ -2318,10 +2718,18 @@ internal class SpatialConnectionCoordinator(
         featureStateJob = null
         // Clear decoded chat images so prior hub media never persists in RAM across disconnect/switch/demo exit.
         SpatialImageCache.clear()
-        // Drop photos held, in-flight, or deferred from the replaced workspace.
+        // Drop photos held, in-flight, or deferred from the replaced workspace (preserving only atomic same-pairing
+        // incompatibility recovery attachments when explicitly transferred via `preservedPhotoIds`, `P1-02(R21)`).
         (state.value.pendingPhotos.values.flatten() + state.value.sendingPhotos.values.flatten())
-            .forEach(photoCoordinator::deleteLocalPhoto)
-        messageSendCoordinator.clearDeferredRestoresLocked()
+            .forEach { photo ->
+                if (photo.id !in preservedPhotoIds) {
+                    photoCoordinator.deleteLocalPhoto(photo)
+                }
+            }
+        messageSendCoordinator.clearDeferredRestoresLocked(preservedPhotoIds = preservedPhotoIds)
+        if (preservedPhotoIds.isEmpty()) {
+            photoCoordinator.clearTransferredPhotosLocked()
+        }
         val previousResources = runtime.clearHandlesForTeardownLocked(preserveFocusEpochs = preserveFocusEpochs)
         approvalCoordinator.clearForTeardownLocked()
         knowledgeAndFilesCoordinator.clearLocked()
@@ -2346,17 +2754,23 @@ internal class SpatialConnectionCoordinator(
         swarmBoardCoordinator.clearLocked()
         machineMetricsCoordinator.clearLocked()
         machineManagementCoordinator?.clearLocked()
+        computerPairingCoordinator?.clearLocked()
+        val detachedPortOpener = portPreviewCoordinator?.takeCloseableForTeardownLocked()
         serverSettingsCoordinator.clearLocked()
         state.update {
             it.copy(
                 demoSessionGens = emptySet(),
+                machinesMutationSeq = it.machinesMutationSeq + 1L,
+                sessionsMutationSeq = it.sessionsMutationSeq + 1L,
                 machines = emptyList(),
                 sessions = emptyList(),
                 mainAssistantSessionId = null,
                 selectedAssistantSessionKey = null,
                 selectedAgentSessionKey = null,
                 selectedMachineFilterId = null,
-                drafts = emptyMap(),
+                drafts = if (suppressComposerReset) it.drafts else emptyMap(),
+                pendingPhotos = if (suppressComposerReset) it.pendingPhotos else emptyMap(),
+                sendingPhotos = if (suppressComposerReset) it.sendingPhotos else emptyMap(),
                 activeDictationOwner = null,
                 itemsBySession = emptyMap(),
                 itemsLoadBySession = emptyMap(),
@@ -2383,6 +2797,11 @@ internal class SpatialConnectionCoordinator(
                 swarmBoard = SpatialSwarmBoardState(hubGeneration = runtime.lifecycleGen),
                 machineTelemetry = SpatialMachineTelemetryState(hubGeneration = runtime.lifecycleGen),
                 machineManagement = SpatialMachineManagementState(hubGeneration = runtime.lifecycleGen),
+                computerPairing = it.computerPairing.copy(hubGeneration = runtime.lifecycleGen),
+                portPreview = SpatialPortPreviewState(
+                    hubGeneration = runtime.lifecycleGen,
+                    customConfigEpochFloor = portPreviewCoordinator?.currentCustomConfigEpochFloorLocked() ?: 0L,
+                ),
                 activeDeskPreset = null,
                 customDeskPresets = emptyList(),
                 activeCustomDeskPresetId = null,
@@ -2415,6 +2834,7 @@ internal class SpatialConnectionCoordinator(
             demoHub = previousResources.first,
             liveConnection = previousResources.second,
             voiceCutoffToken = voiceCutoffToken,
+            portOpener = detachedPortOpener,
         )
     }
 
@@ -2513,6 +2933,7 @@ internal class SpatialConnectionCoordinator(
         onFinalizeCancelVoice(activation.previousResources.voiceCutoffToken)
         activation.previousResources.demoHub?.close()
         activation.previousResources.liveConnection?.close()
+        portPreviewCoordinator?.closeAsync(activation.previousResources.portOpener)
         activateLiveConnectionIfCurrent(activation)
         return true
     }
@@ -2678,6 +3099,7 @@ internal class SpaceProDemoTransport(
             val updatedList = list.toList()
             state.update { current ->
                 current.copy(
+                    sessionsMutationSeq = current.sessionsMutationSeq + 1L,
                     itemsBySession = current.itemsBySession + (request.session to updatedList),
                     sessions = current.sessions.map { row ->
                         if (row.key == request.session) {

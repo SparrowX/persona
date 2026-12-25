@@ -303,7 +303,7 @@ interface ItemsDao {
     suspend fun insert(items: List<ItemRow>)
 }
 
-@Database(entities = [ItemRow::class, SessionCursorRow::class], version = 8,
+@Database(entities = [ItemRow::class, SessionCursorRow::class], version = 9,
     autoMigrations = [AutoMigration(from = 2, to = 3)], exportSchema = true)
 abstract class ItemsDatabase : RoomDatabase() {
     abstract fun items(): ItemsDao
@@ -365,6 +365,17 @@ abstract class ItemsDatabase : RoomDatabase() {
          * (`docs/protocol/protocol.md`); these are only cache rows.
          */
         val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DELETE FROM `items`")
+                db.execSQL("DELETE FROM `cursors`")
+            }
+        }
+
+        /**
+         * A reply's page cached as an unknown item, or as words that this app cannot show it, must be read again as the
+         * `visualization` item the chat draws now (#41216); these are only cache rows.
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("DELETE FROM `items`")
                 db.execSQL("DELETE FROM `cursors`")

@@ -32,8 +32,8 @@ func TestAssistantAnswerAgainRoutesGuardAndMarksThePrompt(t *testing.T) {
 	if !ok || sent["once_id"] != "answer-recovery" || sent["client_msg_id"] != nil || sent["answer_again_after"] != "a1#0" {
 		t.Fatalf("guarded send to node = %+v", sent)
 	}
-	items := h.withInjected([]proto.Item{{Role: "user", Kind: proto.KindText, Text: prompt}})
-	if in := items[0].Injected; in == nil || in.Kind != proto.InjectedSystem || in.State != "answer_again" || in.Line == "" {
+	items := h.withInjected([]proto.Item{{Role: "user", Kind: proto.KindText, Text: prompt}, {Role: "user", Kind: proto.KindText, Text: prompt, ClientMsgID: "turn-resume:token"}})
+	if in := items[0].Injected; in == nil || in.Kind != proto.InjectedSystem || in.State != "answer_again" || in.Line == "" || items[1].Injected == nil || items[1].Injected.State != "restart_continued" {
 		t.Fatalf("the app got an unmarked recovery prompt: %+v", items[0])
 	}
 }

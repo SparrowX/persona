@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"pgregory.net/rapid"
+
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -748,4 +750,245 @@ func TestAGYAccountSwitchSeenOnRecordStoredBeforeAccountScope(t *testing.T) {
 	if x.blocked("gemini-4-carbon") {
 		t.Fatalf("the relabelled old turn restored the block: %+v", healthState(x.s, "l4", "agy"))
 	}
+}
+
+// Regression test: an older stopped agy session with empty Model ("") must not bypass earlierAgyAccountTurn
+// or undo a newer passing availability check into an infinite usage_limit flapping loop.
+func TestAGYUnmodeledSessionLimitDoesNotBypassAccountSinceOrNewerOK(t *testing.T) {
+	ctx := context.Background()
+	a := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-a")
+	b := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-b")
+
+	t.Run("before AccountSince after account switch", func(t *testing.T) {
+		x := newAGYAccountFixture(t)
+		old := x.turn("old-unmodeled", "", a, time.Now().Add(-3*time.Hour))
+		x.read(old)
+		x.list(b)
+		if h := healthState(x.s, "l4", "agy"); h.State != HealthOK {
+			t.Fatalf("expected HealthOK after account switch, got %+v", h)
+		}
+		relabelled := old
+		relabelled.SetQuotaScope(b)
+		x.read(relabelled)
+		if h := healthState(x.s, "l4", "agy"); h.State != HealthOK {
+			t.Fatalf("unmodeled pre-AccountSince turn undid HealthOK: %+v", h)
+		}
+		// Scanning cached sessions via launcherHealthWithSessionLimits must also keep HealthOK.
+		x.d.setSessions("l4", []proto.Session{relabelled})
+		if h, ok := x.s.LauncherHealth(ctx, "l4", "agy"); !ok || h.State != HealthOK {
+			t.Fatalf("LauncherHealth before scan = %+v (ok=%v)", h, ok)
+		}
+		if _, unusable := x.s.LauncherUnusable(ctx, "l4", "agy"); unusable {
+			t.Fatalf("LauncherUnusable wrongly true after old unmodeled turn: %+v", healthState(x.s, "l4", "agy"))
+		}
+		if h := healthState(x.s, "l4", "agy"); h.State != HealthOK {
+			t.Fatalf("launcherHealthWithSessionLimits flipped state to failing: %+v", h)
+		}
+	})
+
+	t.Run("same account older than newer OK check", func(t *testing.T) {
+		x := newAGYAccountFixture(t)
+		checkAt := time.Now().Add(-5 * time.Minute)
+		x.s.RecordHealth(ctx, "l4", "agy", HealthResult{
+			Ok: true, Agent: "agy", Model: "gemini-4-neon-xhigh", Scope: a, Source: HealthSourceCheck, At: checkAt,
+		})
+		old := x.turn("old-same-acct", "", a, checkAt.Add(-time.Hour))
+		x.d.setSessions("l4", []proto.Session{old})
+		x.read(old)
+		if h := healthState(x.s, "l4", "agy"); h.State != HealthOK {
+			t.Fatalf("older unmodeled turn undid newer HealthOK check: %+v", h)
+		}
+		if _, unusable := x.s.LauncherUnusable(ctx, "l4", "agy"); unusable {
+			t.Fatalf("LauncherUnusable wrongly true after older unmodeled turn: %+v", healthState(x.s, "l4", "agy"))
+		}
+
+		// A brand-new unmodeled session limit newer than the OK check is still recorded.
+		fresh := x.turn("fresh-same-acct", "", a, checkAt.Add(time.Minute))
+		x.read(fresh)
+		if h := healthState(x.s, "l4", "agy"); h.State != HealthFailing || h.Kind != ErrKindUsageLimit {
+			t.Fatalf("fresh unmodeled usage_limit was not recorded: %+v", h)
+		}
+	})
+
+	t.Run("older unmodeled session does not overwrite newer active model limit", func(t *testing.T) {
+		x := newAGYAccountFixture(t)
+		now := time.Now().UTC().Truncate(time.Second)
+		newerAt := now.Add(-2 * time.Minute)
+		shortReset := now.Add(2 * time.Hour)
+		longReset := now.Add(164 * time.Hour)
+
+		newer := x.turn("newer-modeled", "gemini-4-neon-xhigh", a, newerAt)
+		newer.TurnError = "Individual quota reached for neon. Resets in 2h."
+		newer.TurnErrorResetsAt = &shortReset
+		x.read(newer)
+		before := healthState(x.s, "l4", "agy")
+		if before.State != HealthFailing || before.Kind != ErrKindUsageLimit || before.ResetsAt == nil || !before.ResetsAt.Equal(shortReset) {
+			t.Fatalf("expected active model limit with shortReset, got %+v", before)
+		}
+		beforeCooldown := before.ModelCooldowns["model:gemini-4-neon-xhigh"]
+
+		older := x.turn("older-unmodeled", "", a, newerAt.Add(-time.Hour))
+		older.TurnError = "Individual quota reached. Resets in 164h5m0s."
+		older.TurnErrorResetsAt = &longReset
+		x.read(older)
+		after := healthState(x.s, "l4", "agy")
+		if after.Rev != before.Rev || after.Error != before.Error || after.ResetsAt == nil || !after.ResetsAt.Equal(shortReset) {
+			t.Fatalf("older unmodeled session mutated newer active limit: before=%+v after=%+v", before, after)
+		}
+		if afterCooldown := after.ModelCooldowns["model:gemini-4-neon-xhigh"]; afterCooldown != beforeCooldown {
+			t.Fatalf("older unmodeled session mutated model cooldown: before=%+v after=%+v", beforeCooldown, afterCooldown)
+		}
+	})
+
+	t.Run("cached older unmodeled turn preserves AccountSeenAt for subsequent account switch", func(t *testing.T) {
+		x := newAGYAccountFixture(t)
+		checkAt := time.Now().UTC().Add(-2 * time.Minute)
+		// Undated account A health check (AccountSeenAt is zero until a session or listing dates it).
+		x.s.RecordHealth(ctx, "l4", "agy", HealthResult{
+			Ok: true, Agent: "agy", Model: "gemini-4-neon-xhigh", Scope: a, Source: HealthSourceCheck, At: checkAt,
+		})
+		if h := healthState(x.s, "l4", "agy"); !h.AccountSeenAt.IsZero() {
+			t.Fatalf("expected zero AccountSeenAt after initial check, got %+v", h)
+		}
+		// Older cached unmodeled turn on account A is scanned via launcherHealthWithSessionLimits:
+		// it must keep HealthOK while advancing AccountSeenAt to turnAt.
+		turnA := x.turn("cached-unmodeled-a", "", a, checkAt.Add(-time.Minute))
+		x.d.setSessions("l4", []proto.Session{turnA})
+		if _, unusable := x.s.LauncherUnusable(ctx, "l4", "agy"); unusable {
+			t.Fatalf("older unmodeled turn flipped HealthOK: %+v", healthState(x.s, "l4", "agy"))
+		}
+		h := healthState(x.s, "l4", "agy")
+		if h.State != HealthOK || !h.AccountSeenAt.Equal(turnA.UpdatedAt.UTC()) {
+			t.Fatalf("expected HealthOK with AccountSeenAt=%v, got %+v", turnA.UpdatedAt.UTC(), h)
+		}
+		// Genuine newer limit on account B before B's first listing must survive B's listing.
+		turnB := x.turn("fresh-modeled-b", "gemini-4-carbon", b, checkAt.Add(time.Minute))
+		x.read(turnB)
+		x.list(b)
+		if !x.blocked("gemini-4-carbon") {
+			t.Fatalf("account B's genuine limit was discarded by its first listing: %+v", healthState(x.s, "l4", "agy"))
+		}
+	})
+}
+
+// Regression test: account-switch cleanup resets state to HealthOK with a synthetic CheckedAt=now,
+// which must NOT suppress a genuine unmodeled quota failure that happened on the new account B after
+// AccountSince and before B's first listing.
+func TestAGYAccountSwitchCleanupDoesNotSuppressGenuineNewAccountUnmodeledLimit(t *testing.T) {
+	ctx := context.Background()
+	a := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-a")
+	b := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-b")
+	x := newAGYAccountFixture(t)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	turnAAt := now.Add(-10 * time.Minute)
+	turnBAt := now.Add(-1 * time.Minute) // after A's AccountSeenAt, before B's first listing
+
+	// 1. Account A has an active quota failure (sets AccountScope=a, AccountSeenAt=turnAAt).
+	x.read(x.turn("turn-a", "gemini-4-carbon", a, turnAAt))
+	if h := healthState(x.s, "l4", "agy"); h.State != HealthFailing {
+		t.Fatalf("expected account A failing, got %+v", h)
+	}
+
+	// 2. Hub lists account B BEFORE receiving B's failed session: cleanup sets HealthOK, Source="", CheckedAt=now.
+	x.list(b)
+	afterList := healthState(x.s, "l4", "agy")
+	if afterList.State != HealthOK || afterList.Source != "" || !afterList.AccountSince.Equal(turnAAt) {
+		t.Fatalf("expected synthetic account-switch cleanup with Source=\"\" and AccountSince=%v, got %+v", turnAAt, afterList)
+	}
+
+	// 3. Hub now receives B's genuine unmodeled failure from turnBAt (> AccountSince, <= CheckedAt).
+	turnB := x.turn("turn-b-unmodeled", "", b, turnBAt)
+	x.read(turnB)
+	afterB := healthState(x.s, "l4", "agy")
+	if afterB.State != HealthFailing || afterB.Kind != ErrKindUsageLimit {
+		t.Fatalf("account-switch cleanup suppressed genuine new-account unmodeled failure: %+v", afterB)
+	}
+
+	// 4. An actual passing availability check AFTER turnBAt still supersedes turnB.
+	x.s.RecordHealth(ctx, "l4", "agy", HealthResult{
+		Ok: true, Agent: "agy", Model: "gemini-4-neon-xhigh", Scope: b, Source: HealthSourceCheck, At: turnBAt.Add(30 * time.Second),
+	})
+	x.read(turnB)
+	if h := healthState(x.s, "l4", "agy"); h.State != HealthOK {
+		t.Fatalf("old unmodeled turn undid actual passing availability check: %+v", h)
+	}
+}
+
+func TestAGYUnmodeledSessionLimitOrderPermutationsRapid(t *testing.T) {
+	a := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-a")
+	b := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-b")
+	rapid.Check(t, func(rt *rapid.T) {
+		ctx := context.Background()
+		x := newAGYAccountFixture(t)
+		base := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Hour)
+		tA := base
+		tB := base.Add(30 * time.Minute)
+		tCheckB := base.Add(45 * time.Minute)
+		tBNew := base.Add(60 * time.Minute)
+
+		if rapid.Bool().Draw(rt, "seedAWithModeled") {
+			x.read(x.turn("a-modeled", "gemini-4-carbon", a, tA))
+		} else {
+			x.read(x.turn("a-unmodeled", "", a, tA))
+		}
+
+		// Permute the delivery order of list(b), stale relabelled A unmodeled turn (at tA),
+		// and genuine B unmodeled turn (at tB > tA) — the exact concurrent reconciliation window.
+		perm := rapid.Permutation([]string{"listB", "oldARelabelled", "turnB"}).Draw(rt, "reconcileOrder")
+		listedB := false
+		for _, ev := range perm {
+			switch ev {
+			case "listB":
+				x.list(b)
+				listedB = true
+			case "oldARelabelled":
+				x.read(x.turn("a-old-relabelled", "", b, tA))
+			case "turnB":
+				x.read(x.turn("b-unmodeled", "", b, tB))
+			}
+			if listedB {
+				before := healthState(x.s, "l4", "agy")
+				x.read(x.turn("a-replay", "", b, tA))
+				after := healthState(x.s, "l4", "agy")
+				if before.State == HealthOK && after.State != HealthOK {
+					rt.Fatalf("replayed pre-AccountSince unmodeled turn undid HealthOK (perm=%v): before=%+v after=%+v", perm, before, after)
+				}
+			}
+		}
+		// After all three events arrive in any order, B's genuine unmodeled failure at tB must be preserved.
+		afterReconcile := healthState(x.s, "l4", "agy")
+		if afterReconcile.State != HealthFailing || afterReconcile.Kind != ErrKindUsageLimit {
+			rt.Fatalf("genuine B unmodeled failure after AccountSince was lost (perm=%v): %+v", perm, afterReconcile)
+		}
+
+		// Now record an actual passing check on B at tCheckB (> tB): replaying older A or B turns in any order must keep HealthOK.
+		if rapid.Bool().Draw(rt, "runRealCheckB") {
+			x.s.RecordHealth(ctx, "l4", "agy", HealthResult{
+				Ok: true, Agent: "agy", Model: "gemini-4-neon-xhigh", Scope: b, Source: HealthSourceCheck, At: tCheckB,
+			})
+			replayPerm := rapid.Permutation([]string{"oldARelabelled", "oldB", "listB"}).Draw(rt, "postCheckReplay")
+			for _, ev := range replayPerm {
+				switch ev {
+				case "oldARelabelled":
+					x.read(x.turn("a-old-relabelled-2", "", b, tA))
+				case "oldB":
+					x.read(x.turn("b-unmodeled-old", "", b, tB))
+				case "listB":
+					x.list(b)
+				}
+			}
+			if h := healthState(x.s, "l4", "agy"); h.State != HealthOK {
+				rt.Fatalf("older unmodeled turn undid real passing check at tCheckB (perm=%v, replay=%v): %+v", perm, replayPerm, h)
+			}
+
+			// A genuinely newer B unmodeled failure at tBNew (> tCheckB) must still transition back to failing.
+			if rapid.Bool().Draw(rt, "addFreshB") {
+				x.read(x.turn("b-fresh", "", b, tBNew))
+				if h := healthState(x.s, "l4", "agy"); h.State != HealthFailing || h.Kind != ErrKindUsageLimit {
+					rt.Fatalf("fresh post-check B unmodeled failure was lost: %+v", h)
+				}
+			}
+		}
+	})
 }

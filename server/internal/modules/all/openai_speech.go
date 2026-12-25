@@ -11,5 +11,6 @@ func init() {
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module: openaispeech.ExtensionID, Subcommand: openaispeech.ExtensionID, Summary: "Run the OpenAI-compatible speech extension",
 		Manifest: openaispeech.Manifest, Locales: openaispeech.Locales, Run: openaispeech.Run,
+		AutoHandoff: true,
 	})
 }

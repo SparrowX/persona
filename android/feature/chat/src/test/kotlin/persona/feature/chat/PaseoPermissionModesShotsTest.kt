@@ -122,7 +122,7 @@ class PaseoPermissionModesShotsTest {
 
     /** None of Claude Code's own modes: those are not this agent's. */
     private fun noClaudeModes() {
-        for (w in listOf("Default permissions", "Plan mode", "Auto accept edits")) assertFalse("$w is Claude Code's", has(w))
+        for (w in listOf("Ask per request", "Plan mode", "Auto accept edits")) assertFalse("$w is Claude Code's", has(w))
     }
 
     private fun scene(name: String, style: AppStyle, dark: Boolean) {

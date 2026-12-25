@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { t } from "../../i18n";
+import { withUse } from "../../lib/ui-placement-activation";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { PHONE, useMedia } from "../../lib/viewport";
 import { IconButton } from "../../ui/atoms";
@@ -8,7 +9,7 @@ import { AGENTS_DIR_NEW_AGENT, projectAgentsDirectory } from "./agents-directory
 
 /** The full-page staged composer owns + directly. `className`: the section's + (SectionAdd's), not the header's. */
 export function AgentsAdd({ onNewAgent, header = false, className, placementId }: { onNewAgent: () => void; onNavigate?: () => void; header?: boolean; className?: string; placementId?: string }) {
-  const menu = { open: onNewAgent };
+  const menu = { open: withUse(header ? AGENTS_DIR_NEW_AGENT : (placementId ?? "core/navigation.sidebar-agents-add"), onNewAgent) };
   const publicPlacements = usePublicUIPlacements();
   const formFactor = useMedia(PHONE) ? "compact" : "regular";
   const projected = useMemo(() => {

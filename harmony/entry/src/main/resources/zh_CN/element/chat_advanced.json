@@ -89,10 +89,6 @@
       "value": "缓存命中 {rate}%"
     },
     {
-      "name": "context_cache_expired",
-      "value": "提示词缓存已过期"
-    },
-    {
       "name": "edit_images_kept",
       "value": "原消息中的图片将保留。"
     },

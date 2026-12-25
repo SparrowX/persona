@@ -1,0 +1,252 @@
+{
+  "name": "SyncDriver",
+  "spec": "SyncDriver.tla",
+  "configs": {
+    "normal": "cfg/normal.cfg",
+    "fault": "cfg/fault.cfg",
+    "deadlock": "cfg/deadlock.cfg",
+    "graph": "cfg/graph.cfg"
+  },
+  "invariants": [
+    "I1_ReconnectFence",
+    "I2_GraceFence",
+    "I3_StalledConnected",
+    "I4_SuspendedIdle",
+    "I5_ConnectedNotRejected",
+    "I6_ShownMatchesPhase",
+    "I7_PhaseTimerGate",
+    "I8_ResumedNeedsCursor",
+    "I9_SuspendedBackground",
+    "I10_DropOriginFence",
+    "I11_BackoffBound"
+  ],
+  "required_actions": [
+    "Connect",
+    "RenewCredential",
+    "Foreground",
+    "Background",
+    "WakePush",
+    "EnsureConnected",
+    "ReconnectNow",
+    "NetworkPathUp",
+    "NetworkPathDown",
+    "FrameHello",
+    "FrameBroadcast",
+    "FrameRestarting",
+    "FramePrivate",
+    "SocketHealth",
+    "SocketFailed",
+    "TickReconnect",
+    "TickGrace",
+    "TickPhase",
+    "TickSuspend"
+  ],
+  "probes": [
+    {
+      "name": "Connected",
+      "cfg": "cfg/probe_Connected.cfg",
+      "invariant": "ProbeConnected",
+      "target": {
+        "socket": "connected",
+        "generation": 1,
+        "cursor_present": true,
+        "cursor_stream": "a"
+      }
+    },
+    {
+      "name": "RejectedFailed",
+      "cfg": "cfg/probe_RejectedFailed.cfg",
+      "invariant": "ProbeRejectedFailed",
+      "target": {
+        "socket": "failed",
+        "rejected": true,
+        "generation": 1
+      }
+    },
+    {
+      "name": "DropInGrace",
+      "cfg": "cfg/probe_DropInGrace.cfg",
+      "invariant": "ProbeDropInGrace",
+      "target": {
+        "socket": "failed",
+        "drop_origin": 1,
+        "drop_grace_over": false,
+        "drop_restart": true
+      }
+    },
+    {
+      "name": "GraceOver",
+      "cfg": "cfg/probe_GraceOver.cfg",
+      "invariant": "ProbeGraceOver",
+      "target": {
+        "drop_origin": 1,
+        "drop_grace_over": true
+      }
+    },
+    {
+      "name": "Suspended",
+      "cfg": "cfg/probe_Suspended.cfg",
+      "invariant": "ProbeSuspended",
+      "target": {
+        "suspended": true,
+        "background": true,
+        "socket": "idle"
+      }
+    },
+    {
+      "name": "Resumed",
+      "cfg": "cfg/probe_Resumed.cfg",
+      "invariant": "ProbeResumed",
+      "target": {
+        "resumed": true,
+        "cursor_present": true,
+        "cursor_stream": "a",
+        "cursor_seq": 1
+      }
+    },
+    {
+      "name": "Stalled",
+      "cfg": "cfg/probe_Stalled.cfg",
+      "invariant": "ProbeStalled",
+      "target": {
+        "stalled": true,
+        "socket": "connected"
+      }
+    },
+    {
+      "name": "PhaseShown",
+      "cfg": "cfg/probe_PhaseShown.cfg",
+      "invariant": "ProbePhaseShown",
+      "target": {
+        "shown": "connecting",
+        "phase_timer": false
+      }
+    },
+    {
+      "name": "RestartNotice",
+      "cfg": "cfg/probe_RestartNotice.cfg",
+      "invariant": "ProbeRestartNotice",
+      "target": {
+        "restart_notice": true,
+        "socket": "connected"
+      }
+    },
+    {
+      "name": "BackoffGrown",
+      "cfg": "cfg/probe_BackoffGrown.cfg",
+      "invariant": "ProbeBackoffGrown",
+      "target": {
+        "backoff": 4
+      }
+    }
+  ],
+  "ablation": {
+    "cfg": "cfg/ablate_suspend.cfg",
+    "expect_invariant": "AllSafe"
+  },
+  "invariant_cfg": "CONSTANTS StrictSuspend = TRUE\nINIT Init\nNEXT Next\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n",
+  "mutants": [
+    {
+      "id": "M1_reconnect_wrong_generation",
+      "old": "  /\\ reconnect' = generation",
+      "new": "  /\\ reconnect' = generation + 1",
+      "target": "I1_ReconnectFence"
+    },
+    {
+      "id": "M2_grace_wrong_origin",
+      "old": "         new_grace == IF created THEN new_origin",
+      "new": "         new_grace == IF created THEN new_origin + 1",
+      "target": "I2_GraceFence"
+    },
+    {
+      "id": "M3_stalled_while_disconnected",
+      "old": "  /\\ socket = \"connected\"",
+      "new": "  /\\ TRUE",
+      "target": "I3_StalledConnected"
+    },
+    {
+      "id": "M4_suspended_opens_socket",
+      "old": "OpenBlockedBySuspend == IF StrictSuspend THEN suspended ELSE FALSE",
+      "new": "OpenBlockedBySuspend == FALSE",
+      "target": "I4_SuspendedIdle"
+    },
+    {
+      "id": "M5_rejected_not_cleared",
+      "old": "FirstRejected(first, prior) == IF first THEN FALSE ELSE prior",
+      "new": "FirstRejected(first, prior) == prior",
+      "target": "I5_ConnectedNotRejected"
+    },
+    {
+      "id": "M6_phase_wrong_label",
+      "old": "               THEN /\\ shown' = \"waiting\"",
+      "new": "               THEN /\\ shown' = \"connecting\"",
+      "target": "I6_ShownMatchesPhase"
+    },
+    {
+      "id": "M7_phase_timer_not_deferred",
+      "old": "  /\\ phase_timer' = TRUE",
+      "new": "  /\\ phase_timer' = FALSE",
+      "target": "I7_PhaseTimerGate"
+    },
+    {
+      "id": "M8_resumed_without_cursor",
+      "old": "         hello_resumed == resumedFlag /\\ stream_present /\\ stream = (IF cursor_present THEN cursor_stream ELSE \"\")",
+      "new": "         hello_resumed == resumedFlag",
+      "target": "I8_ResumedNeedsCursor"
+    },
+    {
+      "id": "M9_suspend_without_background",
+      "old": "  /\\ background' = TRUE",
+      "new": "  /\\ background' = FALSE",
+      "target": "I9_SuspendedBackground"
+    },
+    {
+      "id": "M10_drop_origin_beyond_generation",
+      "old": "         new_origin == IF created THEN generation ELSE drop_origin",
+      "new": "         new_origin == IF created THEN generation + 1 ELSE drop_origin",
+      "target": "I10_DropOriginFence"
+    },
+    {
+      "id": "M11_backoff_overgrows",
+      "old": "NextBackoff(b) == IF b * 2 > MaxBackoff THEN MaxBackoff ELSE b * 2",
+      "new": "NextBackoff(b) == b * 8",
+      "target": "I11_BackoffBound"
+    },
+    {
+      "id": "M12_empty_stream_resumes_without_cursor",
+      "old": "         hello_resumed == resumedFlag /\\ stream_present /\\ stream = (IF cursor_present THEN cursor_stream ELSE \"\")",
+      "new": "         hello_resumed == resumedFlag /\\ stream /= \"none\" /\\ (stream /= \"empty\" \\/ ~cursor_present) /\\ (IF stream = \"empty\" THEN \"\" ELSE stream) = (IF cursor_present THEN cursor_stream ELSE \"\")",
+      "target": "I8_ResumedNeedsCursor"
+    }
+  ],
+  "traces": [
+    "traces/backoff_reconnect_rejected.jsonl",
+    "traces/config_change_resets_cursor_while_suspended.jsonl",
+    "traces/connected_resume_and_stale_frames.jsonl",
+    "traces/drop_grace_restart_recovery.jsonl",
+    "traces/drop_restart_extended.jsonl",
+    "traces/empty_stream_hello_never_resumes.jsonl",
+    "traces/ensure_connected_after_failure.jsonl",
+    "traces/private_extension_first.jsonl",
+    "traces/random_00.jsonl",
+    "traces/random_01.jsonl",
+    "traces/random_02.jsonl",
+    "traces/random_03.jsonl",
+    "traces/random_04.jsonl",
+    "traces/random_05.jsonl",
+    "traces/random_06.jsonl",
+    "traces/random_07.jsonl",
+    "traces/random_08.jsonl",
+    "traces/random_09.jsonl",
+    "traces/rejected_cleared_on_connect.jsonl",
+    "traces/renew_credential.jsonl",
+    "traces/stalled_reconnect_now.jsonl",
+    "traces/suspend_wake_network_phase.jsonl"
+  ],
+  "workers": 1,
+  "timeout": 60,
+  "java_args": [
+    "-XX:+UseParallelGC",
+    "-XX:TieredStopAtLevel=1"
+  ]
+}

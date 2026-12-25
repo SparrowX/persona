@@ -14,7 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
-	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -483,10 +482,9 @@ func (n *Node) closeFinishedPane(ctx context.Context, c finishedPane, screen [32
 		log.Printf("finished terminal %s (session %s): close failed, trying again later: %v", p.PaneID, c.id, err)
 		return false
 	}
-	// Only detach this run's pane. Preserve any idle stop and its revision for Resume.
-	idleStop := st.StopCause == proto.StopIdle && st.StopCauseAt > n.bootAt.UnixNano()
-	if h, ok := c.h.(*herdrHost); ok && validID(c.id) && st.Pane == p.PaneID && !n.bootAt.IsZero() &&
-		(st.StartedAt.After(n.bootAt) || st.paneRun != nil && st.paneRun.Equal(n.bootAt)) && (st.StopCause == proto.StopUnknown || idleStop) && st.OrcaTerminal == nil &&
+	// Detach a verified reclaimed pane from this run or across a personad hot restart on the same host epoch.
+	if h, ok := c.h.(*herdrHost); ok && validID(c.id) && st.Pane == p.PaneID && st.OrcaTerminal == nil &&
+		nodekit.CanDetachReclaimedHerdrPane(st.StartedAt, st.RanAt, st.paneRun, st.StopCause, st.StopCauseAt, n.boot.node, n.restartBoundaryForPane(p.PaneID)) &&
 		!n.startingSession(c.id) && h.ReclaimedPaneGone(ctx, p.PaneID) && n.confirmHerdrPaneGone(ctx, c.id, p.PaneID) == nil && !n.startingSession(c.id) {
 		n.state.persistMu.Lock()
 		n.mu.Lock()

@@ -6,8 +6,27 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+const (
+	// LiveReadTimeout bounds one live status-line screen read.
+	LiveReadTimeout = 3 * time.Second
+	// LiveLines is how many visible rows are read above Claude Code's input box.
+	LiveLines = 60
+)
+
+// IsLiveHost reports whether kind exposes a readable terminal screen whose
+// Claude status line can be parsed. botmux has no screen of its own.
+func IsLiveHost(kind string) bool {
+	switch kind {
+	case host.Herdr, host.HerdrCore, host.Orca, host.Tmux:
+		return true
+	default:
+		return false
+	}
+}
 
 // LivePort is the node surface PumpLive needs: resolving the watched pane, the
 // pane-less plugin compaction report, one bounded screen read and the wire push.
@@ -58,7 +77,7 @@ func (t *LiveTracker) HasLast() bool {
 func (t *LiveTracker) Emit(l *proto.SessionLive, push func(*proto.SessionLive)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	emit, ok := MergeLive(t.last, l, t.ended)
+	emit, ok := mergeLive(t.last, l, t.ended)
 	if !ok {
 		return
 	}

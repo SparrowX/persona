@@ -32,17 +32,17 @@ const (
 // confirmation still on screen after that is reported instead of pressed again.
 const BypassConfirmTries = 3
 
-// PaneGoneLooks is the consecutive no-such-pane looks that end a not-yet-running
+// paneGoneLooks is the consecutive no-such-pane looks that end a not-yet-running
 // start as the pane being gone.
-const PaneGoneLooks = 6
+const paneGoneLooks = 6
 
-// UnknownDialogLooks is how many consecutive looks an unrecognized dialog must
+// unknownDialogLooks is how many consecutive looks an unrecognized dialog must
 // stay before it is reported.
-const UnknownDialogLooks = 6
+const unknownDialogLooks = 6
 
-// ReadyStreakNeeded is the number of consecutive quiet input-box looks that
+// readyStreakNeeded is the number of consecutive quiet input-box looks that
 // confirm Claude is ready.
-const ReadyStreakNeeded = 2
+const readyStreakNeeded = 2
 
 // BypassNotAccepted is the terminal message when the Bypass confirmation does
 // not clear after the allowed accept presses.
@@ -109,8 +109,8 @@ type ReadyPort interface {
 	NotDelivered(wait time.Duration) error
 }
 
-// PaneGoneError is the terminal error for a pane that disappeared.
-func PaneGoneError() error {
+// paneGoneError is the terminal error for a pane that disappeared.
+func paneGoneError() error {
 	return errors.New("claude did not start: the new tab's pane could not be found any more")
 }
 
@@ -121,7 +121,7 @@ func StartupError(text string) string {
 		"Warning: Unknown --effort value", "No conversation found with session ID", "Error: No conversation found"); reason != "" {
 		return reason
 	}
-	return FirstRunScreen(Unframed(text))
+	return firstRunScreen(Unframed(text))
 }
 
 func startupErrorLine(text string, prefixes ...string) string {
@@ -136,21 +136,21 @@ func startupErrorLine(text string, prefixes ...string) string {
 	return ""
 }
 
-// ReadyStreakNext advances the consecutive quiet input-box count. It returns the
+// readyStreakNext advances the consecutive quiet input-box count. It returns the
 // new streak and whether the ready streak threshold was reached. A look that is
 // not both quiet and showing the input box resets the streak.
-func ReadyStreakNext(streak int, quietAndBox bool) (int, bool) {
+func readyStreakNext(streak int, quietAndBox bool) (int, bool) {
 	if !quietAndBox {
 		return 0, false
 	}
 	streak++
-	return streak, streak >= ReadyStreakNeeded
+	return streak, streak >= readyStreakNeeded
 }
 
-// GoneSinceTick advances the "only a shell in front after Claude was seen" timer.
+// goneSinceTick advances the "only a shell in front after Claude was seen" timer.
 // It resets when Claude was never seen or a non-shell program is in front, arms
 // on the first qualifying look and reports exited once goneWait elapses.
-func GoneSinceTick(since time.Time, now time.Time, sawClaude, shellInFront bool, goneWait time.Duration) (time.Time, bool) {
+func goneSinceTick(since time.Time, now time.Time, sawClaude, shellInFront bool, goneWait time.Duration) (time.Time, bool) {
 	if !sawClaude || !shellInFront {
 		return time.Time{}, false
 	}
@@ -160,8 +160,8 @@ func GoneSinceTick(since time.Time, now time.Time, sawClaude, shellInFront bool,
 	return since, now.Sub(since) >= goneWait
 }
 
-// ShellsInFront reports whether every foreground program is a shell.
-func ShellsInFront(names []string) bool {
+// shellsInFront reports whether every foreground program is a shell.
+func shellsInFront(names []string) bool {
 	if len(names) == 0 {
 		return false
 	}
@@ -175,13 +175,13 @@ func ShellsInFront(names []string) bool {
 
 // ReadyShellInFront answers whether the pane's foreground programs are all shells.
 func ReadyShellInFront(ctx context.Context, pane string, port ReadyPort) bool {
-	return ShellsInFront(port.ForegroundNames(ctx, pane))
+	return shellsInFront(port.ForegroundNames(ctx, pane))
 }
 
-// UnrecognisedClaudeError builds the diagnostic for a herdr pane whose Claude
+// unrecognisedClaudeError builds the diagnostic for a herdr pane whose Claude
 // shows its input box while herdr never recognized it, naming the foreground
 // programs the host sees.
-func UnrecognisedClaudeError(ctx context.Context, pane string, wait time.Duration, port ReadyPort) error {
+func unrecognisedClaudeError(ctx context.Context, pane string, wait time.Duration, port ReadyPort) error {
 	sees := ""
 	if names := port.ForegroundNames(ctx, pane); len(names) > 0 {
 		sees = " (herdr sees " + strings.Join(names, ", ") + " in front)"
@@ -231,9 +231,9 @@ func WaitReady(ctx context.Context, pane string, probe ReadyProbe, exit ReadyExi
 		case <-time.After(poll):
 		}
 		screenText, err := port.ReadPane(ctx, pane, "visible", 60)
-		gone = GoneLooks(gone, port.PaneGone(err))
-		if gone >= PaneGoneLooks && !running {
-			return nil, PaneGoneError()
+		gone = goneLooks(gone, port.PaneGone(err))
+		if gone >= paneGoneLooks && !running {
+			return nil, paneGoneError()
 		}
 		if err != nil {
 			continue
@@ -288,16 +288,16 @@ func WaitReady(ctx context.Context, pane string, probe ReadyProbe, exit ReadyExi
 			}
 		}
 		stuck := func() error {
-			if running && dialog != nil && dialogLooks >= UnknownDialogLooks {
+			if running && dialog != nil && dialogLooks >= unknownDialogLooks {
 				log.Printf("start in pane %s: an unrecognized dialog blocks it: %q", pane, dialog.Question)
 				return port.DialogError(dialog)
 			}
 			return nil
 		}
 		a, err := port.PaneAgent(ctx, pane)
-		gone = GoneLooks(gone, port.PaneGone(err))
-		if gone >= PaneGoneLooks && !running {
-			return nil, PaneGoneError()
+		gone = goneLooks(gone, port.PaneGone(err))
+		if gone >= paneGoneLooks && !running {
+			return nil, paneGoneError()
 		}
 		claudeAgent := err == nil && a != nil && a.Agent == "claude"
 		if claudeAgent && ownEvidence && !running && !probe.ClaudeCame(screenText) {
@@ -327,7 +327,7 @@ func WaitReady(ctx context.Context, pane string, probe ReadyProbe, exit ReadyExi
 				// claude came up and exited: no input box will come.
 				shellFront := ReadyShellInFront(ctx, pane, port)
 				var exited bool
-				goneSince, exited = GoneSinceTick(goneSince, time.Now(), sawClaude, shellFront, goneWait)
+				goneSince, exited = goneSinceTick(goneSince, time.Now(), sawClaude, shellFront, goneWait)
 				if exited {
 					return nil, errors.New("claude exited before showing its input box")
 				}
@@ -350,7 +350,7 @@ func WaitReady(ctx context.Context, pane string, probe ReadyProbe, exit ReadyExi
 		// With claude in front, the screen decides, as long as it does not show a turn running.
 		quiet := a.AgentStatus == proto.StatusIdle || a.AgentStatus == proto.StatusDone ||
 			a.AgentStatus == proto.StatusUnknown && !strings.Contains(screenText, "esc to interrupt")
-		nextStreak, ready := ReadyStreakNext(readyStreak, quiet && InputBoxVisible(screenText))
+		nextStreak, ready := readyStreakNext(readyStreak, quiet && InputBoxVisible(screenText))
 		readyStreak = nextStreak
 		if ready {
 			return a, nil
@@ -361,13 +361,13 @@ func WaitReady(ctx context.Context, pane string, probe ReadyProbe, exit ReadyExi
 		if running { // the trust dialog was answered: the wait after it
 			wait = readyWait
 		}
-		return nil, UnrecognisedClaudeError(ctx, pane, wait, port)
+		return nil, unrecognisedClaudeError(ctx, pane, wait, port)
 	}
 	if !running && shellSaid != "" {
 		return nil, fmt.Errorf("claude did not start within %s: after the command the tab's shell printed %q", startWait, shellSaid)
 	}
 	if !running && gone > 0 {
-		return nil, PaneGoneError()
+		return nil, paneGoneError()
 	}
 	if !running && ownEvidence && !echoed && probe.Unread() {
 		return nil, port.NotDelivered(startWait)

@@ -19,10 +19,14 @@ const StreakLimit = 3
 // automatic retry that failed is the same failure once more (watchScheduledRun): neither counts. A not-ready skip
 // waits silently for its computer or model, so it neither counts nor ends the streak. An owner skip
 // was intentional and does not count either. Any run that went
-// through, a retry or a "Run now" included, ends the streak: the task works.
+// through, a retry or a "Run now" included, ends the streak: the task works. A delivered ok run whose watcher
+// settled as unconfirmed still ends a failure streak, while in-flight or unknown phases remain uncounted.
 func Counted(r ScheduleRun) bool {
-	if r.Phase.Unresolved() || r.DeliveryUnknown {
+	if r.DeliveryUnknown {
 		return false
+	}
+	if r.Phase.Unresolved() {
+		return r.Status == RunOK && r.Phase == assistantwire.ScheduleUnconfirmed
 	}
 	return r.Status == RunOK || !r.Manual && !r.Retried && !r.NotReady && !r.ConditionSkipped && !r.OwnerSkipped && !r.BackoffSkipped
 }
@@ -80,26 +84,60 @@ func StreakToldLocked(sc *Schedule, i int, wasOK bool) (t Task, n int, tell bool
 // for this streak, keeping older histories with no marks quiet as before.
 func recordStreakLocked(sc *Schedule, i int, wasOK, suppressed bool) (t Task, n int, tell bool) {
 	r := sc.Runs[i]
-	if r.Ended || r.Status == RunOK || !Counted(r) {
+	if r.Ended || r.Status == RunOK {
 		return Task{}, 0, false
+	}
+	target := i
+	afterCount := 0
+	reconnected := false
+	if !Counted(r) {
+		if !wasOK {
+			return Task{}, 0, false
+		}
+		target = -1
+		for k := len(sc.Runs) - 1; k > i; k-- {
+			later := sc.Runs[k]
+			if later.RefID != r.RefID {
+				continue
+			}
+			if later.Ended {
+				return Task{}, 0, false
+			}
+			if !Counted(later) {
+				continue
+			}
+			if later.Status == RunOK {
+				return Task{}, 0, false
+			}
+			if target < 0 {
+				target = k
+			}
+			afterCount++
+		}
+		if target < 0 {
+			return Task{}, 0, false
+		}
+		reconnected = true
 	}
 	j := sc.IndexLocked(r.RefID)
 	if j < 0 || sc.Tasks[j].Repeat == RepeatOnce || sc.Tasks[j].PageID != "" {
 		return Task{}, 0, false
 	}
-	n, newer, told, in, deferred := runStreakState(sc.Runs, r.RefID, r.ID)
+	n, newer, told, in, deferred := runStreakState(sc.Runs, r.RefID, sc.Runs[target].ID)
 	before := n - 1
-	if wasOK {
+	if reconnected {
+		before = afterCount
+	} else if wasOK {
 		before = newer
 	}
 	if !in || told || n < StreakLimit || before >= StreakLimit && !deferred {
 		return Task{}, 0, false
 	}
 	if suppressed {
-		sc.Runs[i].StreakDeferred = true
+		sc.Runs[target].StreakDeferred = true
 		return Task{}, 0, false
 	}
-	sc.Runs[i].StreakTold = true
+	sc.Runs[target].StreakTold = true
 	return sc.Tasks[j], n, true
 }
 

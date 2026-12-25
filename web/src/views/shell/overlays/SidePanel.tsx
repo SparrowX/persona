@@ -2,10 +2,11 @@
 // Wide screens (lg+) get a resizable column that pushes the page; narrower ones an overlay over the page.
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type KeyboardEventHandler, type ReactNode, type Ref } from "react";
 import { closePanel, directoryPanelKey, openPanel, panelOpener, popPanel, SidePanelHeaderContext, usePanel, usePanelCanGoBack, type Panel } from "../../../lib/panel";
+import { panelReturns } from "../../../lib/panel-memory-session";
 import { SidesPanel } from "./side-panel-chunks";
 import { ComposerSurfaceContext } from "../../../lib/composer-collapse";
 import { activeComposer } from "../../../lib/link-more";
-import { returnFocus } from "../../../ui/overlay";
+import { focusables, returnFocus, trapTabIn } from "../../../ui/overlay";
 import { CHAT_MIN, PANEL_MIN, useLayout, type Layout } from "../../../lib/layout";
 import { navigate } from "../../../lib/router";
 import { sameValue } from "../../../lib/stable-lines";
@@ -87,6 +88,8 @@ export interface SidePanelViewProps {
   fallback?: ReactNode;
   /** Over the page instead of beside it, while it opens or closes (ui/panel-motion.ts): the page keeps its layout. */
   floating?: boolean;
+  /** Narrow overlay: a modal dialog for the keyboard (role, aria-modal, trapped Tab and initial focus). */
+  modal?: boolean;
   /** It is closing: drawn as it goes, nothing in it takes the focus or a click. */
   leaving?: boolean;
   /** The workspace (#30419, views/WorkspaceTabs.tsx): its tab row, given ⤢ and × for its end, drawn over the panel (whose
@@ -300,10 +303,49 @@ function isTextField(target: EventTarget | null): boolean {
   return ce ? ce.getAttribute("contenteditable") !== "false" : Boolean((target as HTMLElement).isContentEditable);
 }
 
+/** The controls Tab can reach in `root`, in document order: shown (not display:none or visibility:hidden), not inert and
+ *  not taken out of the tab order. Used by the narrow overlay's modal focus trap and the close fallback. */
+function visibleFocusables(root: HTMLElement): HTMLElement[] {
+  return focusables(root).filter((el) => {
+    if (el.tabIndex < 0) return false;
+    for (let node: HTMLElement | null = el; node && node !== root.parentElement; node = node.parentElement) {
+      const cs = getComputedStyle(node);
+      if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return false;
+    }
+    return true;
+  });
+}
+
+/** Whether `el` sits above `aside` in the overlay stack: inside the panel (a nested dialog) or later in document order
+ *  (a portal opened from it). An earlier dialog such as the narrow sidebar drawer does not block the panel's Escape. */
+function overlaysPanel(el: Element, aside: HTMLElement): boolean {
+  return aside.contains(el) || Boolean(aside.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+}
+
+/** A phone-safe focus target when the panel's opener is gone: the first visible page control that does not bring up
+ *  the keyboard and actually takes focus, else the page itself, so closing the modal never leaves focus lost. */
+function focusPageFallback(): void {
+  const main = document.querySelector<HTMLElement>("[data-app-shell] > main");
+  if (!main) return;
+  for (const candidate of visibleFocusables(main)) {
+    if (isTextField(candidate)) continue;
+    candidate.focus({ preventScroll: true });
+    if (document.activeElement === candidate) return;
+  }
+  const hadTabIndex = main.hasAttribute("tabindex");
+  if (!hadTabIndex) main.setAttribute("tabindex", "-1");
+  main.focus({ preventScroll: true });
+  if (document.activeElement !== main) {
+    if (!hadTabIndex) main.removeAttribute("tabindex");
+  } else if (!hadTabIndex) {
+    main.addEventListener("blur", () => main.removeAttribute("tabindex"), { once: true });
+  }
+}
+
 function dismissOnEscape(e: KeyboardEvent | ReactKeyboardEvent<HTMLElement>, aside: HTMLElement, dismiss: () => void) {
   const native = "nativeEvent" in e ? e.nativeEvent : e;
   if (e.key !== "Escape" || e.defaultPrevented || native.isComposing || native.keyCode === 229) return;
-  if ([...document.querySelectorAll("[role=menu],[role=dialog],[role=alertdialog]")].some((el) => !el.closest("[data-closing],[inert]"))) return;
+  if ([...document.querySelectorAll("[role=menu],[role=dialog],[role=alertdialog]")].some((el) => el !== aside && !el.closest("[data-closing],[inert]") && overlaysPanel(el, aside))) return;
   // Keep the panel open in fields and keep the conversation's global Escape from interrupting an Agent.
   e.stopPropagation();
   if (isTextField(e.target)) return;
@@ -338,6 +380,7 @@ export function SidePanelView({
   renderPanel,
   fallback,
   floating,
+  modal = false,
   leaving,
   workspace,
 }: SidePanelViewProps) {
@@ -390,6 +433,8 @@ export function SidePanelView({
       data-side-panel=""
       data-panel-kind={panel.kind}
       data-panel-expanded={expanded || undefined}
+      role={modal ? "dialog" : undefined}
+      aria-modal={modal || undefined}
       aria-label={panelLabel(panel)}
       inert={leaving || undefined}
       tabIndex={-1}
@@ -641,9 +686,10 @@ function SidePanelBody({
   const handleBack = (navigating?: boolean) => {
     // On a link to another page useSessionPanels saves the current panel and closes it there.
     if (navigating || !isCurrent()) return;
-    const overlays = [...document.querySelectorAll<HTMLElement>("[data-menu],[role=menu],[role=dialog]")].filter(
-      (el) => !el.closest("[data-closing],[inert]"),
-    );
+    const asideEl = aside.current;
+    const overlays = [...document.querySelectorAll<HTMLElement>("[data-menu],[role=menu],[role=dialog]")]
+      .filter((el) => !el.closest("[data-closing],[inert]"))
+      .filter((el) => el !== asideEl && (!asideEl || overlaysPanel(el, asideEl)));
     const topOverlay = overlays[overlays.length - 1];
     if (topOverlay) {
       topOverlay.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
@@ -725,10 +771,10 @@ function SidePanelBody({
       const phone = cur?.isPhone !== undefined
         ? (typeof cur.isPhone === "function" ? cur.isPhone() : cur.isPhone)
         : mediaMatches(PHONE);
-      const fallback = phone
-        ? undefined
-        : cur?.focusFallback !== undefined
-          ? (cur.focusFallback ?? undefined)
+      const fallback = cur?.focusFallback !== undefined
+        ? (cur.focusFallback ?? undefined)
+        : phone
+          ? focusPageFallback
           : () => activeComposer()?.focus();
       if (cur?.restoreFocus) cur.restoreFocus(el, opener, fallback);
       else returnFocus(el, opener, fallback);
@@ -737,6 +783,67 @@ function SidePanelBody({
       }
     };
   }, [open, scopeEpoch]);
+
+  // Narrow screens draw the panel as a fixed overlay over the page: for the keyboard it is a modal dialog. Move the
+  // focus in, keep Tab and Shift+Tab inside its controls (forward and backward), and pull focus back if it ever lands
+  // outside. Wide screens keep the non-modal column beside the page. `<main>` inert is owned by App, which knows both
+  // this overlay and the sidebar drawer.
+  const modalOpen = open && narrow;
+  const modalLive = useRef(modalOpen);
+  modalLive.current = modalOpen;
+  useLayoutEffect(() => {
+    if (!modalOpen) return;
+    const el = aside.current;
+    if (!el || el.contains(document.activeElement)) return;
+    (visibleFocusables(el)[0] ?? el).focus({ preventScroll: true });
+  }, [modalOpen]);
+  useEffect(() => {
+    if (!modalOpen) return;
+    const el = aside.current;
+    if (!el) return;
+    // Lazy content or a new panel in the stack can render after opening, or replace the focused control and drop focus
+    // to the document: keep focus on the first visible control instead of losing it.
+    const recover = () => {
+      if (!modalLive.current || !el.isConnected) return;
+      const active = document.activeElement;
+      const onDocument = !active || active === document.body || active === document.documentElement;
+      if (!onDocument && active !== el) return;
+      const first = visibleFocusables(el)[0];
+      if (first) first.focus({ preventScroll: true });
+      else if (onDocument) el.focus({ preventScroll: true });
+    };
+    const observer = new MutationObserver(recover);
+    observer.observe(el, { childList: true, subtree: true, attributes: true });
+    return () => observer.disconnect();
+  }, [modalOpen]);
+  useEffect(() => {
+    if (!modalOpen) return;
+    const el = aside.current;
+    if (!el) return;
+    // An open menu, listbox or dialog portaled outside the panel keeps its own keyboard handling while it is on top.
+    const nested = (node: Element | null) =>
+      Boolean(node && !el.contains(node) && node.closest('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [data-menu], [data-searchable-select-popover]'));
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!modalLive.current || e.key !== "Tab" || e.defaultPrevented || nested(document.activeElement)) return;
+      const list = visibleFocusables(el);
+      const to = trapTabIn(el, list, e.shiftKey);
+      if (to === null) return;
+      e.preventDefault();
+      (list[to] ?? el).focus({ preventScroll: true });
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target;
+      if (!modalLive.current || !(target instanceof Element) || el.contains(target) || nested(target)) return;
+      const list = visibleFocusables(el);
+      (list[0] ?? el).focus({ preventScroll: true });
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+    };
+  }, [modalOpen]);
 
   // The page (<main>, the panel's sibling, App.tsx) and the panel share the room: measure it before paint, and again
   // whenever the page's width changes (window resized, sidebar folded / hidden / back). Their sum does not change with
@@ -829,6 +936,7 @@ function SidePanelBody({
   const viewProps: SidePanelViewProps = {
     panel: drawn,
     floating: presence.floating,
+    modal: narrow && open,
     leaving,
     maximized,
     canGoBack,
@@ -942,7 +1050,7 @@ function body(p: Panel, onClose: () => void) {
     case "changes":
       return <ChangesPanel key={`${p.mid}/${p.sid}`} mid={p.mid} sid={p.sid} opened={p} onClose={onClose} />;
     case "file":
-      return <FileViewerPanel key={`${p.mid}:${p.path}:${p.line ?? ""}-${p.to ?? ""}${p.readOnly ? ":ro" : ""}:${p.navigationId ?? ""}`} mid={p.mid} sid={p.sid} path={p.path} cwd={p.cwd} line={p.line} to={p.to} markdown={p.markdown} readOnly={p.readOnly} onClose={onClose} />;
+      return <FileViewerPanel key={`${p.mid}:${p.path}:${p.line ?? ""}-${p.to ?? ""}${p.readOnly ? ":ro" : ""}:${p.navigationId ?? ""}:${panelReturns()}`} mid={p.mid} sid={p.sid} path={p.path} cwd={p.cwd} line={p.line} to={p.to} markdown={p.markdown} readOnly={p.readOnly} onClose={onClose} />;
     case "link":
       return <LinkPanel key={`${p.manager ?? ""} ${p.url}`} url={p.url} title={p.title} manager={p.manager} onClose={onClose} />;
     case "conversation-tasks":

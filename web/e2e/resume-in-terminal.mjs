@@ -37,7 +37,7 @@ const STOPPED = "macbook/5e000000-0000-4000-8000-000000005521";
 const CODEX = "macbook/019a5521-0000-7000-8000-000000000001";
 const LIVE = "macbook/5e000000-0000-4000-8000-000000005522";
 const NO_ENGINE = "mini/5e000000-0000-4000-8000-000000005523";
-const ITEM = "在终端里恢复";
+const ITEM = "在终端中恢复";
 
 const ok = (msg) => console.log(`ok  ${msg}`);
 function fail(msg) {
@@ -126,8 +126,14 @@ async function run(browser, theme, width) {
   if (!before) {
     const item = m.getByRole("menuitem", { name: ITEM, exact: true });
     if (!(await item.count()) || (await item.isDisabled())) fail(`${tag}: no Resume in terminal for a stopped Codex thread`);
-    if (!(await page.locator("[data-stopped-agent]").count())) fail(`${tag}: the Codex thread's chat has no stopped line`);
-    ok(`${tag}: a stopped Codex thread offers it too, with the stopped line`);
+    if (await page.locator("[data-stopped-agent]").count()) fail(`${tag}: the Codex thread still renders the removed stopped line`);
+    if (await page.locator("[data-readonly-agent-line]").count()) fail(`${tag}: the Codex thread still renders the read-only line`);
+    // At phone width the composer is collapsed to its pencil trigger until opened; the shared status/usage surface
+    // proves the standard composer remains in place of the old replacement bar.
+    await page.locator(width > 600 ? "textarea" : "[data-composer-usage]").first()
+      .waitFor({ state: "visible", timeout: 5000 })
+      .catch(() => fail(`${tag}: the Codex thread lacks the standard composer surface`));
+    ok(`${tag}: a stopped Codex thread offers it too, with the standard composer`);
   }
   await closeMenu(page);
 
@@ -146,7 +152,7 @@ async function run(browser, theme, width) {
   if (!before) {
     const item = m.getByRole("menuitem", { name: new RegExp(`^${ITEM}`) });
     if (!(await item.count()) || !(await item.isDisabled())) fail(`${tag}: no disabled Resume in terminal on a computer without a terminal engine`);
-    if (!(await item.textContent()).includes("Mac mini 没有启用终端引擎")) fail(`${tag}: the disabled item doesn't say why: ${await item.textContent()}`);
+    if (!(await item.textContent()).includes("Mac mini 未启用终端引擎")) fail(`${tag}: the disabled item doesn't say why: ${await item.textContent()}`);
     ok(`${tag}: disabled with its reason where no terminal engine is enabled`);
   }
   await closeMenu(page);

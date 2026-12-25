@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -382,6 +383,10 @@ func TestCompatWorkoutRequiresTaskAndCommitsRawReceipt(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid workout = %d %s", rec.Code, rec.Body.String())
 	}
+	rec = compatTestRequest(t, handler, http.MethodGet, compatWorkoutsPath+"/"+compatWorkoutID, "", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"found":false`) {
+		t.Fatalf("lookup before commit = %d %s", rec.Code, rec.Body.String())
+	}
 	rec = compatTestRequest(t, handler, http.MethodPost, compatWorkoutsPath, body,
 		map[string]string{"X-Health-Workout-Task": task})
 	if rec.Code != http.StatusOK || rec.Body.String() != "{\"accepted\":true}" {
@@ -395,10 +400,19 @@ func TestCompatWorkoutRequiresTaskAndCommitsRawReceipt(t *testing.T) {
 		!strings.Contains(string(receipt.CompatRaw), `"splits"`) || !strings.Contains(string(receipt.CompatRaw), `"future_series"`) {
 		t.Fatalf("raw report was not preserved: %+v", receipt)
 	}
+	rec = compatTestRequest(t, handler, http.MethodGet, compatWorkoutsPath+"/"+compatWorkoutID, "", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"found":true`) {
+		t.Fatalf("lookup after commit = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = compatTestRequest(t, handler, http.MethodGet, compatWorkoutsPath+"/not-a-uuid", "", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid lookup id = %d %s", rec.Code, rec.Body.String())
+	}
 	rec = compatTestRequest(t, handler, http.MethodPost, compatWorkoutsPath, body,
 		map[string]string{"X-Health-Workout-Task": task})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("duplicate workout = %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Health-Workout-Duplicate") != "1" {
+		t.Fatalf("duplicate workout = %d %s duplicate=%q", rec.Code, rec.Body.String(),
+			rec.Header().Get("X-Health-Workout-Duplicate"))
 	}
 }
 
@@ -667,6 +681,120 @@ func TestCompatWaterValidateOnlyWritesNothing(t *testing.T) {
 	}
 }
 
+type compatTrackingBody struct {
+	data   []byte
+	pos    int
+	read   int64
+	closed bool
+}
+
+func (b *compatTrackingBody) Read(p []byte) (int, error) {
+	if b.pos >= len(b.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, b.data[b.pos:])
+	b.pos += n
+	b.read += int64(n)
+	return n, nil
+}
+
+func (b *compatTrackingBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+type compatFailingBody struct {
+	closed bool
+}
+
+func (b *compatFailingBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func (b *compatFailingBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestCompatWaterImportKeepsBadRequestForReadErrors(t *testing.T) {
+	env := newCompatTestEnv(t)
+	handler := env.svc.compatHTTP()
+	body := &compatFailingBody{}
+
+	req := httptest.NewRequest(http.MethodPost, compatImportPath, body)
+	req.Body = body
+	req.Header.Set(compatMarker, "1")
+	req.Header.Set("X-Health-Water-Storage-Key", "water-test-key")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("read error status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if !body.closed {
+		t.Fatal("request body was not closed")
+	}
+}
+
+func TestCompatWaterImportRejectsOversizedBodyWithoutReadingItAll(t *testing.T) {
+	env := newCompatTestEnv(t)
+	handler := env.svc.compatHTTP()
+	body := &compatTrackingBody{data: []byte(strings.Repeat("a", int(compatWaterImportMaxBody)+4096))}
+
+	req := httptest.NewRequest(http.MethodPost, compatImportPath, body)
+	req.Body = body
+	req.Header.Set(compatMarker, "1")
+	req.Header.Set("Accept-Language", "en")
+	req.Header.Set("X-Health-Water-Storage-Key", "water-test-key")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body status = %d, want 413: %s", rec.Code, rec.Body.String())
+	}
+	if body.read >= int64(len(body.data)) {
+		t.Fatalf("handler consumed the full %d-byte body (%d bytes read)", len(body.data), body.read)
+	}
+	if body.read > compatWaterImportMaxBody+1 {
+		t.Fatalf("handler consumed %d bytes, limit is %d", body.read, compatWaterImportMaxBody)
+	}
+	if !body.closed {
+		t.Fatal("request body was not closed")
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("error response is not JSON: %v (%q)", err, rec.Body.String())
+	}
+	if payload["code"] != "water_import_failed" || payload["error"] == "" {
+		t.Fatalf("unexpected error body: %v", payload)
+	}
+}
+
+func TestCompatWaterImportAcceptsValidBodyAtSizeLimit(t *testing.T) {
+	env := newCompatTestEnv(t)
+	handler := env.svc.compatHTTP()
+	rawState := `{"records":[{"id":"old-1","at":"2026-12-20T10:00:00Z","ml":250}]}`
+	prefix := `{"state":` + rawState + `}`
+	padding := int(compatWaterImportMaxBody) - len(prefix)
+	if padding <= 0 {
+		t.Fatalf("valid snapshot is longer than the %d-byte limit", compatWaterImportMaxBody)
+	}
+	body := prefix + strings.Repeat(" ", padding)
+
+	req := httptest.NewRequest(http.MethodPost, compatImportPath, strings.NewReader(body))
+	req.Header.Set(compatMarker, "1")
+	req.Header.Set("Accept-Language", "en")
+	req.Header.Set("X-Health-Water-Storage-Key", "water-test-key")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("body at the size limit = %d %s", rec.Code, rec.Body.String())
+	}
+	result := decodeCompatMap(t, rec)
+	if result["imported"].(float64) != 1 {
+		t.Fatalf("boundary import result = %v", result)
+	}
+}
+
 func TestCompatArchiveSamplesIgnoresAfter(t *testing.T) {
 	env := newCompatTestEnv(t)
 	path := compatPrefix + "/assistant/health/archive/samples?type=step_count&after=not-a-cursor"
@@ -696,5 +824,50 @@ func TestCompatStrengthActionTranslation(t *testing.T) {
 	compatAdaptStrengthUIAction(req)
 	if req.Action != "save" {
 		t.Fatalf("modern save should remain unchanged, got %q", req.Action)
+	}
+}
+
+func TestCompatStrengthSetRemoveValues(t *testing.T) {
+	for _, action := range []string{"set", "remove", "set:2", "remove:3"} {
+		for _, tc := range []struct {
+			name      string
+			values    string
+			wantIndex string
+			wantSet   bool
+		}{
+			{name: "omitted"},
+			{name: "null", values: `,"values":null`},
+			{name: "empty object", values: `,"values":{}`},
+			{name: "valid index", values: `,"values":{"index":"4"}`, wantIndex: "4", wantSet: true},
+		} {
+			t.Run(action+"/"+tc.name, func(t *testing.T) {
+				body := fmt.Sprintf(`{"action":%q,"state":"{\"page\":\"strength\"}"}`, action)
+				if tc.values != "" {
+					body = fmt.Sprintf(`{"action":%q,"state":"{\"page\":\"strength\"}"%s}`, action, tc.values)
+				}
+				var req wire.UIRequest
+				if err := json.Unmarshal([]byte(body), &req); err != nil {
+					t.Fatal(err)
+				}
+				compatAdaptStrengthUIAction(&req) // must not panic on a nil map
+				if req.Action != "compat."+strings.Split(action, ":")[0] {
+					t.Fatalf("action = %q", req.Action)
+				}
+				if req.Values == nil {
+					t.Fatal("values map was not initialized")
+				}
+				if strings.Contains(action, ":") {
+					_, id, _ := strings.Cut(action, ":")
+					if req.Values["index"] != id {
+						t.Fatalf("index = %q, want action id %q", req.Values["index"], id)
+					}
+					return
+				}
+				index, present := req.Values["index"]
+				if present != tc.wantSet || index != tc.wantIndex {
+					t.Fatalf("index = %q present=%v, want %q present=%v", index, present, tc.wantIndex, tc.wantSet)
+				}
+			})
+		}
 	}
 }

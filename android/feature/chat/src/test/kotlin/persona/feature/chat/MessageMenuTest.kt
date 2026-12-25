@@ -5,8 +5,11 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import persona.core.contracts.CodexTakeoverCapability
 import persona.core.contracts.Item
+import persona.core.contracts.Machine
 import persona.core.contracts.Session
+import persona.core.contracts.SessionCapabilities
 import persona.core.contracts.api.DeliveryState
 import persona.core.designsystem.ErrorTag
 import persona.core.designsystem.ErrorTagTone
@@ -14,9 +17,11 @@ import persona.core.domain.lines.ApiErrorInfo
 import persona.core.domain.lines.ChatLine
 import persona.core.domain.lines.LineItem
 import persona.core.domain.lines.chatLines
+import persona.core.domain.sort.canComposeSession
 import persona.feature.chat.MessageAction.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -66,9 +71,53 @@ class MessageMenuTest {
         assertTrue(!messageMenuWrites(readOnly = true, session = null))
         // A Codex history session takes no messages: no quote, edit or context either.
         val history = Session(machineId = "m", sessionId = "h", sourceKind = "codex_history",
-            capabilities = persona.core.contracts.SessionCapabilities(read = true))
+            capabilities = SessionCapabilities(read = true))
         assertTrue(!messageMenuWrites(readOnly = false, session = history))
         assertTrue(messageMenuWrites(readOnly = false, session = Session(machineId = "m", sessionId = "s")))
+    }
+
+    @Test fun messageMenuWritesTracksCanComposeAcrossStoppedResumableAndDegradedStates() {
+        val onlineHerdr = Machine("m", "Workstation", online = true, engineHosts = listOf("herdr"))
+        val offline = onlineHerdr.copy(online = false)
+        val pendingTrust = onlineHerdr.copy(trust = "pending")
+        val noEngine = onlineHerdr.copy(engineHosts = emptyList())
+        val stoppedCaps = SessionCapabilities(read = true, terminal = true)
+        val stopped = Session(
+            machineId = "m",
+            sessionId = "s-stopped",
+            status = "offline",
+            agent = "claude",
+            capabilities = stoppedCaps,
+        )
+        val codexTakeover = stopped.copy(
+            agent = "codex",
+            sourceKind = "codex_history",
+            capabilities = stoppedCaps.copy(takeover = CodexTakeoverCapability(running = false, canResume = true)),
+        )
+        val archived = stopped.copy(archived = true)
+
+        // Stopped resumable Agent: session.canSend is false, but canCompose enables Quote/Context/Edit in the menu.
+        assertFalse(messageMenuWrites(readOnly = false, session = stopped))
+        val resumableCompose = canComposeSession(stopped, onlineHerdr)
+        assertTrue(resumableCompose)
+        assertTrue(messageMenuWrites(readOnly = false, session = stopped, canCompose = resumableCompose))
+        val userTarget = MessageTarget("u1", "Continue the refactor", user = true)
+        assertEquals(
+            listOf(Copy, Select, Quote, Share, Context, Edit),
+            messageActions(userTarget, writes = messageMenuWrites(false, stopped, resumableCompose), forward = false),
+        )
+
+        // Truly read-only, offline, pending-trust, no-engine, archived, or takeover sessions remain strictly disabled.
+        assertFalse(messageMenuWrites(readOnly = true, session = stopped, canCompose = resumableCompose))
+        assertFalse(messageMenuWrites(readOnly = false, session = stopped, canCompose = canComposeSession(stopped, offline)))
+        assertFalse(messageMenuWrites(readOnly = false, session = stopped, canCompose = canComposeSession(stopped, pendingTrust)))
+        assertFalse(messageMenuWrites(readOnly = false, session = stopped, canCompose = canComposeSession(stopped, noEngine)))
+        assertFalse(messageMenuWrites(readOnly = false, session = archived, canCompose = canComposeSession(archived, onlineHerdr, archived = true)))
+        assertFalse(messageMenuWrites(readOnly = false, session = codexTakeover, canCompose = canComposeSession(codexTakeover, onlineHerdr)))
+        assertEquals(
+            listOf(Copy, Select, Share),
+            messageActions(userTarget, writes = messageMenuWrites(false, stopped, canComposeSession(stopped, offline)), forward = false),
+        )
     }
 
     @Test fun aQuoteGoesOverTheBoxAndLeavesTheDraft() {

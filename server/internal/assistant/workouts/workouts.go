@@ -112,7 +112,9 @@ func (v WorkoutReport) validate(now time.Time) error {
 // The schedule task remains Manager-owned; the plugin receipt is committed only after that task is durable.
 type claimedWorkoutHost interface {
 	HealthClaimed(context.Context) bool
-	CommitClaimedWorkout(ctx context.Context, report []byte, taskID string) error
+	ClaimedWorkoutReceipt(ctx context.Context, workoutID string) (bool, error)
+	// CommitClaimedWorkout reports whether the plugin already had this receipt.
+	CommitClaimedWorkout(ctx context.Context, report []byte, taskID string) (duplicate bool, err error)
 }
 
 // KeepReceipt writes the receipt of t's workout, so an upload of it again is acknowledged without a new task; a task
@@ -144,13 +146,22 @@ func (c *Component) acceptWorkout(ctx context.Context, v WorkoutReport, raw []by
 	}
 	defer sc.Mu.Unlock()
 	claimed, claimPort := c.claimed(ctx)
-	st := c.host.Store()
-	if !claimed && st == nil {
-		return errors.New("workout storage unavailable")
-	}
 	v.ID = strings.ToLower(v.ID)
 	id := "workout-" + v.ID // models.WorkoutTaskIDPrefix routes its model (#38845)
-	if !claimed {
+	if claimed {
+		// The plugin receipt outlives the Manager task. Check it before recreating a task after deletion or pruning.
+		found, err := claimPort.ClaimedWorkoutReceipt(ctx, v.ID)
+		if err != nil {
+			return err
+		}
+		if found {
+			return nil
+		}
+	} else {
+		st := c.host.Store()
+		if st == nil {
+			return errors.New("workout storage unavailable")
+		}
 		var accepted bool
 		if _, err := st.Setting(ctx, "health.workout.receipt."+v.ID, &accepted); err != nil {
 			return err
@@ -176,7 +187,8 @@ func (c *Component) acceptWorkout(ctx context.Context, v WorkoutReport, raw []by
 	}
 	if i := sc.IndexLocked(id); i >= 0 {
 		if claimed {
-			return claimPort.CommitClaimedWorkout(ctx, raw, id)
+			_, err := claimPort.CommitClaimedWorkout(ctx, raw, id)
+			return err
 		}
 		return c.KeepReceipt(ctx, sc.Tasks[i])
 	}
@@ -191,7 +203,18 @@ func (c *Component) acceptWorkout(ctx context.Context, v WorkoutReport, raw []by
 		return err
 	}
 	if claimed {
-		return claimPort.CommitClaimedWorkout(ctx, raw, id)
+		duplicate, err := claimPort.CommitClaimedWorkout(ctx, raw, id)
+		if err != nil {
+			return err
+		}
+		if duplicate {
+			// We created this task after the receipt lookup, but another writer won the receipt race. Remove only
+			// this new task; an already existing task belongs to the accepted workout and must still run.
+			if i := sc.IndexLocked(id); i >= 0 {
+				return c.host.SaveLocked(sc, slices.Delete(slices.Clone(sc.Tasks), i, i+1))
+			}
+		}
+		return nil
 	}
 	return c.KeepReceipt(ctx, task)
 }
@@ -259,4 +282,45 @@ func (c *Component) RoutesOn(r platform.Routes) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"accepted":true}`))
 	})
+}
+
+// EnsureClaimedTask is the WorkoutTaskPort implementation for the claimed plugin: it creates or returns the
+// deterministic workout-<id> schedule task in the Health space. The plugin owns its durable business receipt and
+// commits it only after this call succeeds; the Manager never replays history and never routes the task to main chat.
+// report is the validated report JSON document the plugin submitted; it seeds the task prompt so cardio workouts keep
+// their measurements, while a strength task is re-rendered with the per-set context at PromptNow time.
+func (c *Component) EnsureClaimedTask(ctx context.Context, taskID, workoutID, title, activity, report string) (string, bool, error) {
+	if taskID == "" || workoutID == "" {
+		return "", false, errors.New("workout task identity is required")
+	}
+	if gate, ok := c.host.(interface{ HealthWorkoutsBlocked(context.Context) bool }); ok && gate.HealthWorkoutsBlocked(ctx) {
+		return "", false, errors.New("Health workout writes are unavailable")
+	}
+	sc, err := c.host.LockedSchedule(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	defer sc.Mu.Unlock()
+	if i := sc.IndexLocked(taskID); i >= 0 {
+		t := sc.Tasks[i]
+		if t.Space != identity.SpaceHealth || t.WorkoutID != workoutID {
+			return "", false, errors.New("workout task identity belongs to another space")
+		}
+		return taskID, false, nil
+	}
+	now := time.Now().UTC()
+	task := schedule.Task{
+		ID: taskID, WorkoutID: workoutID, Title: title,
+		Prompt:    prompts.RenderWorkoutReport(prompts.WorkoutReport{Data: report}),
+		Repeat:    schedule.RepeatOnce,
+		At:        now,
+		Enabled:   true,
+		Space:     identity.SpaceHealth,
+		CreatedBy: "device",
+		CreatedAt: now,
+	}
+	if err := c.host.SaveLocked(sc, append(slices.Clone(sc.Tasks), task)); err != nil {
+		return "", false, err
+	}
+	return taskID, true, nil
 }

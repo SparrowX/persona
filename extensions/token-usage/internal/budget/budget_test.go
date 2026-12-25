@@ -1,7 +1,11 @@
 package budget
 
 import (
+	"errors"
+	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,6 +45,63 @@ func stateWith(lines ...string) *store.State {
 		}
 	}
 	return st
+}
+
+func TestIndependentWritersPreserveBudgetsAndAlerts(t *testing.T) {
+	dir := t.TempDir()
+	daily := func(model string) Budget { return Budget{Span: Daily, Model: model, Limit: 1000} }
+	for _, model := range []string{"active", "obsolete"} {
+		if err := Open(dir).Set(daily(model)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The assistant and the running extension have separate handles to the same files.
+	st := stateWith("2026-11-13 09 active 850")
+	now := nowAt("2026-11-13 09:30")
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, model := range []string{"alpha", "beta", "gamma"} {
+		wg.Go(func() {
+			<-start
+			if err := Open(dir).Set(daily(model)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Go(func() {
+		<-start
+		if deleted, err := Open(dir).DeleteIfPresent(Daily, "obsolete"); err != nil || !deleted {
+			t.Errorf("delete: %t, %v", deleted, err)
+		}
+	})
+	var counts [2]int
+	for i := range counts {
+		wg.Go(func() {
+			<-start
+			notes, err := Open(dir).Alerts(st, now, loc)
+			if err != nil {
+				t.Error(err)
+			}
+			counts[i] = len(notes)
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	reopened := Open(dir)
+	got, err := reopened.List()
+	if err != nil || len(got) != 4 {
+		t.Errorf("saved budgets: %+v, %v", got, err)
+	}
+	for _, model := range []string{"active", "alpha", "beta", "gamma"} {
+		if !slices.Contains(got, daily(model)) {
+			t.Errorf("lost budget for %s", model)
+		}
+	}
+	if notes, err := reopened.Alerts(st, now, loc); err != nil || counts[0]+counts[1] != 1 || len(notes) != 0 {
+		t.Errorf("want one alert across both writers and none on reopen, got %v and %+v, %v", counts, notes, err)
+	}
 }
 
 func TestBudgetThresholdsOncePerDay(t *testing.T) {
@@ -144,6 +205,28 @@ func TestSpikeOverFiveTimesTheHourMean(t *testing.T) {
 	}
 }
 
+func TestSpikeWaitsUntilUsageExceedsFiveTimesTheMean(t *testing.T) {
+	f := Open("")
+	for _, pull := range []struct {
+		at, tokens string
+		want       int
+	}{
+		{"09:10", "5000", 0},
+		{"09:20", "5001", 1},
+		{"09:30", "6000", 0},
+	} {
+		st := stateWith(
+			"2026-11-11 09 alpha 900",
+			"2026-11-12 09 alpha 1100",
+			"2026-11-13 09 alpha "+pull.tokens,
+		)
+		got, err := f.Alerts(st, nowAt("2026-11-13 "+pull.at), loc)
+		if err != nil || len(got) != pull.want || (len(got) == 1 && got[0].Key != "spike:alpha") {
+			t.Errorf("%s tokens: want %d spike alerts, got %+v, err %v", pull.tokens, pull.want, got, err)
+		}
+	}
+}
+
 func TestSetRejectsBadBudgets(t *testing.T) {
 	f := Open("")
 	if err := f.Set(Budget{Span: "month", Limit: 10}); err == nil {
@@ -151,6 +234,16 @@ func TestSetRejectsBadBudgets(t *testing.T) {
 	}
 	if err := f.Set(Budget{Span: Daily, Limit: 0}); err == nil {
 		t.Fatal("a zero limit was accepted")
+	}
+}
+
+func TestMissingBudgetDoesNotCreateFile(t *testing.T) {
+	f := Open(t.TempDir())
+	if deleted, err := f.DeleteIfPresent(Daily, "alpha"); err != nil || deleted {
+		t.Fatalf("missing budget: deleted=%t, err=%v", deleted, err)
+	}
+	if _, err := os.Stat(f.path()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no budget file, got %v", err)
 	}
 }
 

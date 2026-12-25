@@ -60,19 +60,19 @@ import (
 )
 
 const (
-	// Protocol is the only messagingSocketPath protocol the node speaks (sessions/<pid>.json peerProtocol).
-	Protocol = 1
+	// protocol is the only messagingSocketPath protocol the node speaks (sessions/<pid>.json peerProtocol).
+	protocol = 1
 	// LineMax is the inbox's line cap (1 MiB, characters): a longer line drops the connection.
 	LineMax = 1 << 20
-	// DialWait bounds connecting and the inbox reading the line.
-	DialWait = 5 * time.Second
-	// KeyMax: a key file is a few hundred bytes; Claude Code reads at most 4 KiB of one.
-	KeyMax = 4 << 10
+	// dialWait bounds connecting and the inbox reading the line.
+	dialWait = 5 * time.Second
+	// keyMax: a key file is a few hundred bytes; Claude Code reads at most 4 KiB of one.
+	keyMax = 4 << 10
 	// Sender is the name the node signs its messages with (the envelope's from-name, the chat's "From"); the
 	// transcript reader takes the user's words out of a message signed so.
 	Sender = transcript.PersonaPeer
-	// Tag is Claude Code's envelope for a message from another session.
-	Tag = "cross-session-message"
+	// tag is Claude Code's envelope for a message from another session.
+	tag = "cross-session-message"
 	// ModeBypass / ModePrompting are the from-mode classes (attestation).
 	ModeBypass    = "bypass"
 	ModePrompting = "prompting"
@@ -98,22 +98,22 @@ const (
 // User-facing refusal wording (the hub localizes by code, rpc-errors.peer_*).
 const (
 	MsgNoInbox     = "这个 Claude 没有开放会话之间的消息通道（它的版本太旧，或这项功能在那边关着）：在电脑上接着用它。这次没有发送。"
-	MsgProtocol    = "这个 Claude 的消息通道版本 Persona 不认识：在电脑上接着用它，或更新 Persona。这次没有发送。"
-	MsgPlatform    = "这台电脑上连不了这个 Claude 的消息通道：在电脑上接着用它。这次没有发送。"
-	MsgKey         = "找不到这个 Claude 的消息通道钥匙（它可能刚重启或正在退出）：稍后再发，或在电脑上接着用它。这次没有发送。"
+	msgProtocol    = "这个 Claude 的消息通道版本 Persona 不认识：在电脑上接着用它，或更新 Persona。这次没有发送。"
+	msgPlatform    = "这台电脑上连不了这个 Claude 的消息通道：在电脑上接着用它。这次没有发送。"
+	msgKey         = "找不到这个 Claude 的消息通道钥匙（它可能刚重启或正在退出）：稍后再发，或在电脑上接着用它。这次没有发送。"
 	MsgUnreach     = "连不上这个 Claude 的消息通道（它可能刚退出）：稍后再发，或在电脑上接着用它。这次没有发送。"
-	MsgTooLong     = "消息太长，会话之间的消息通道一次放不下：分成几条发。这次没有发送。"
-	MsgWriteBroke  = "给这个 Claude 的消息写到一半连接断了，不知道它收到没有：先在电脑上看一眼再决定要不要重发。"
+	msgTooLong     = "消息太长，会话之间的消息通道一次放不下：分成几条发。这次没有发送。"
+	msgWriteBroke  = "给这个 Claude 的消息写到一半连接断了，不知道它收到没有：先在电脑上看一眼再决定要不要重发。"
 	MsgUnconfirmed = "消息已交给这个 Claude，但它还没有收下：可能在等电脑上批准（权限模式是跳过确认的会话会先扣下其他会话发来的消息），也可能和上一条重复被丢掉了。先在电脑上看一眼再决定要不要重发。"
 	MsgHeld        = "消息已交给这个 Claude，但它扣下了这条消息，在等电脑上批准：在电脑上允许后它才会收下。不用重发。"
 	MsgCommand     = "会话之间的消息通道只送普通消息，不执行斜杠命令：命令请在电脑上输入。这次没有发送。"
 )
 
-// HeldNoticePrefix starts the transcript notice of a held peer message.
-const HeldNoticePrefix = "Held peer message"
+// heldNoticePrefix starts the transcript notice of a held peer message.
+const heldNoticePrefix = "Held peer message"
 
-// ScanMax bounds a transcript line Seen decodes.
-const ScanMax = 8 << 20
+// scanMax bounds a transcript line Seen decodes.
+const scanMax = 8 << 20
 
 // Peer is where a running Claude's inbox is and how to reach it, from its
 // sessions/<pid>.json. Its fields stay private: the node builds it through
@@ -121,7 +121,7 @@ const ScanMax = 8 << 20
 type Peer struct {
 	pid      int
 	socket   string // messagingSocketPath
-	protocol int    // Protocol
+	protocol int    // protocol
 	keyDir   string // the sessions directory its key file is in
 	voice    Voice  // whose words the message carries, which the head says (VoiceOf)
 	fromMode string // the class stated in the envelope's from-mode; "" states none
@@ -138,9 +138,6 @@ func NewPeer(pid int, socket string, protocol int, keyDir string) (Peer, bool) {
 
 // Socket is the inbox socket path or named pipe.
 func (p Peer) Socket() string { return p.socket }
-
-// PID is the owning Claude process id.
-func (p Peer) PID() int { return p.pid }
 
 // WithVoice returns a copy carrying v.
 func (p Peer) WithVoice(v Voice) Peer { p.voice = v; return p }
@@ -247,47 +244,47 @@ func SendAt(ctx context.Context, p Peer, sessionID, text, priority, language str
 	if p.socket == "" {
 		return &SendError{code: CodeUnsupported, msg: MsgNoInbox}
 	}
-	if p.protocol != Protocol {
-		return &SendError{code: CodeUnsupported, msg: MsgProtocol, cause: fmt.Errorf("peerProtocol %d", p.protocol)}
+	if p.protocol != protocol {
+		return &SendError{code: CodeUnsupported, msg: msgProtocol, cause: fmt.Errorf("peerProtocol %d", p.protocol)}
 	}
-	if !PathUsable(p.socket) {
-		return &SendError{code: CodeUnsupported, msg: MsgPlatform}
+	if !pathUsable(p.socket) {
+		return &SendError{code: CodeUnsupported, msg: msgPlatform}
 	}
-	token, err := Token(p)
+	tok, err := token(p)
 	if err != nil {
 		if AuthRequired {
-			return &SendError{code: CodeUnreachable, msg: MsgKey, cause: err}
+			return &SendError{code: CodeUnreachable, msg: msgKey, cause: err}
 		}
-		token = "" // auth is optional on this platform: a missing key file takes the line without it
+		tok = "" // auth is optional on this platform: a missing key file takes the line without it
 	}
-	msg, err := MessageFor(sessionID, text, priority, p.fromMode, language, p.voice)
+	msg, err := messageFor(sessionID, text, priority, p.fromMode, language, p.voice)
 	if err != nil {
 		return &SendError{code: CodeUnsupported, msg: MsgNoInbox, cause: err}
 	}
 	var buf []byte
-	if token != "" {
-		auth, _ := json.Marshal(map[string]string{"type": "auth", "token": token})
+	if tok != "" {
+		auth, _ := json.Marshal(map[string]string{"type": "auth", "token": tok})
 		buf = append(append(buf, auth...), '\n')
 	}
 	buf = append(append(buf, msg...), '\n')
 	if len(buf) > LineMax {
-		return &SendError{code: CodeTooLong, msg: MsgTooLong}
+		return &SendError{code: CodeTooLong, msg: msgTooLong}
 	}
-	dctx, cancel := context.WithTimeout(ctx, DialWait)
+	dctx, cancel := context.WithTimeout(ctx, dialWait)
 	defer cancel()
 	conn, err := dialPeer(dctx, p.socket)
 	if err != nil {
 		return &SendError{code: CodeUnreachable, msg: MsgUnreach, cause: err}
 	}
 	defer conn.Close()
-	_ = conn.SetWriteDeadline(time.Now().Add(DialWait))
+	_ = conn.SetWriteDeadline(time.Now().Add(dialWait))
 	if _, err := conn.Write(buf); err != nil {
-		return fmt.Errorf("%s: %w", MsgWriteBroke, err)
+		return fmt.Errorf("%s: %w", msgWriteBroke, err)
 	}
 	// Until the inbox read it: on a pipe, a flush returns once the other end read everything; on a socket, its end
 	// closing after ours (finish).
-	if err := finish(conn, DialWait); err != nil {
-		return fmt.Errorf("%s: %w", MsgWriteBroke, err)
+	if err := finish(conn, dialWait); err != nil {
+		return fmt.Errorf("%s: %w", msgWriteBroke, err)
 	}
 	return nil
 }
@@ -318,13 +315,13 @@ func Message(sessionID, text string) ([]byte, error) {
 
 // MessageAt is Message at priority, stating fromMode ("" for none).
 func MessageAt(sessionID, text, priority, fromMode string) ([]byte, error) {
-	return MessageFor(sessionID, text, priority, fromMode, "", NewVoice(true, "", "", "", ""))
+	return messageFor(sessionID, text, priority, fromMode, "", NewVoice(true, "", "", "", ""))
 }
 
-// MessageFor is the message line for text in voice: the owner's own under
+// messageFor is the message line for text in voice: the owner's own under
 // prompts/agents/peer_message, anyone else's under prompts/agents/peer_relay,
 // the head in language ("" for the default).
-func MessageFor(sessionID, text, priority, fromMode, language string, voice Voice) ([]byte, error) {
+func messageFor(sessionID, text, priority, fromMode, language string, voice Voice) ([]byte, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, errors.New("empty message")
 	}
@@ -332,32 +329,32 @@ func MessageFor(sessionID, text, priority, fromMode, language string, voice Voic
 	if voice.owner {
 		body = prompts.RenderPeerMessage(prompts.PeerMessage{Language: language, Text: text})
 	}
-	return MarshalNoEscape(wireMessage{
+	return marshalNoEscape(wireMessage{
 		Type:      "user",
-		Message:   wireContent{Role: "user", Content: Envelope(body, fromMode)},
+		Message:   wireContent{Role: "user", Content: envelope(body, fromMode)},
 		Priority:  priority,
 		MsgV:      1,
-		MsgID:     MsgID(),
+		MsgID:     msgID(),
 		SessionID: sessionID,
 	})
 }
 
-// Envelope wraps text as a Claude sender does: the tag on its own lines around
+// envelope wraps text as a Claude sender does: the tag on its own lines around
 // the body, with the body's own closing tags made inert (</… becomes <\/…, as
 // Claude Code's stt does); from-mode follows from-name when fromMode is set.
-func Envelope(text, fromMode string) string {
+func envelope(text, fromMode string) string {
 	attrs := ` from-name="` + Sender + `"`
 	if fromMode != "" {
 		attrs += ` from-mode="` + fromMode + `"`
 	}
-	return "<" + Tag + attrs + ">" + "\n" + CloseRe.ReplaceAllString(text, `<\$1`) + "\n</" + Tag + ">"
+	return "<" + tag + attrs + ">" + "\n" + closeRe.ReplaceAllString(text, `<\$1`) + "\n</" + tag + ">"
 }
 
-// CloseRe matches a closing envelope tag.
-var CloseRe = lazyre.New(`(?i)<(/` + Tag + `)`)
+// closeRe matches a closing envelope tag.
+var closeRe = lazyre.New(`(?i)<(/` + tag + `)`)
 
-// MarshalNoEscape is json.Marshal without HTML escaping (<, >, & as they are, as JavaScript writes them).
-func MarshalNoEscape(v any) ([]byte, error) {
+// marshalNoEscape is json.Marshal without HTML escaping (<, >, & as they are, as JavaScript writes them).
+func marshalNoEscape(v any) ([]byte, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
@@ -367,8 +364,8 @@ func MarshalNoEscape(v any) ([]byte, error) {
 	return bytes.TrimRight(b.Bytes(), "\n"), nil
 }
 
-// MsgID is a random uuid (version 4), the shape Claude Code checks msg_id against.
-func MsgID() string {
+// msgID is a random uuid (version 4), the shape Claude Code checks msg_id against.
+func msgID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	b[6] = b[6]&0x0f | 0x40
@@ -377,15 +374,15 @@ func MsgID() string {
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
-// PipeRe is a Windows named pipe path as Claude Code takes one.
-var PipeRe = lazyre.New(`(?i)^[\\/]{2}[.?][\\/]pipe[\\/](?:(LOCAL)[\\/])?([^\\/]+)$`)
+// pipeRe is a Windows named pipe path as Claude Code takes one.
+var pipeRe = lazyre.New(`(?i)^[\\/]{2}[.?][\\/]pipe[\\/](?:(LOCAL)[\\/])?([^\\/]+)$`)
 
 // KeyName is the key file's name for the inbox at socket, as Claude Code
 // derives it: the sha256 (hex) of the canonical path after the pid. "" for a
 // path Claude Code would not name a key for.
 func KeyName(pid int, socket string) string {
 	var canon string
-	if m := PipeRe.FindStringSubmatch(socket); m != nil {
+	if m := pipeRe.FindStringSubmatch(socket); m != nil {
 		name := m[2]
 		if name == "." || name == ".." || strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
 			return ""
@@ -404,8 +401,8 @@ func KeyName(pid int, socket string) string {
 	return strconv.Itoa(pid) + "." + hex.EncodeToString(sum[:]) + ".key"
 }
 
-// Token reads the inbox's token from its key file next to the sessions/<pid>.json.
-func Token(p Peer) (string, error) {
+// token reads the inbox's token from its key file next to the sessions/<pid>.json.
+func token(p Peer) (string, error) {
 	name := KeyName(p.pid, p.socket)
 	if name == "" {
 		return "", errors.New("no key name for this socket path")
@@ -415,11 +412,11 @@ func Token(p Peer) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, KeyMax+1))
+	b, err := io.ReadAll(io.LimitReader(f, keyMax+1))
 	if err != nil {
 		return "", err
 	}
-	if len(b) > KeyMax {
+	if len(b) > keyMax {
 		return "", errors.New("key file too large")
 	}
 	var k struct {
@@ -428,26 +425,26 @@ func Token(p Peer) (string, error) {
 	if err := json.Unmarshal(b, &k); err != nil {
 		return "", err
 	}
-	if !TokenRe.MatchString(k.PeerToken) {
+	if !tokenRe.MatchString(k.PeerToken) {
 		return "", errors.New("key file has no token")
 	}
 	return k.PeerToken, nil
 }
 
-// TokenRe is the 32-hex peer token shape.
-var TokenRe = lazyre.New(`^[0-9a-f]{32}$`)
+// tokenRe is the 32-hex peer token shape.
+var tokenRe = lazyre.New(`^[0-9a-f]{32}$`)
 
 // Reachable reports whether the inbox looks usable from here: a path this
 // platform dials, the protocol spoken, and (where required) a key file. It
 // opens nothing.
 func Reachable(p Peer) bool {
-	if p.socket == "" || p.protocol != Protocol || !PathUsable(p.socket) {
+	if p.socket == "" || p.protocol != protocol || !pathUsable(p.socket) {
 		return false
 	}
 	if !AuthRequired {
 		return true
 	}
-	_, err := Token(p)
+	_, err := token(p)
 	return err == nil
 }
 
@@ -477,7 +474,7 @@ func Taken(ctx context.Context, find func() string, offset int64, text string, w
 // Needle is the first words of text as the envelope carries them, at most 40
 // runes to the end of its first line; "" when there is nothing to look for.
 func Needle(text string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(CloseRe.ReplaceAllString(text, `<\$1`)), "\n")
+	line, _, _ := strings.Cut(strings.TrimSpace(closeRe.ReplaceAllString(text, `<\$1`)), "\n")
 	r := []rune(strings.TrimSpace(line))
 	if len(r) > 40 {
 		r = r[:40]
@@ -498,8 +495,8 @@ func Seen(path string, offset int64, needle string) bool {
 	}
 	br := bufio.NewReaderSize(f, 64<<10)
 	for {
-		l, err := Line(br)
-		if LineSeen(l, needle) {
+		l, err := line(br)
+		if lineSeen(l, needle) {
 			return true
 		}
 		if err != nil {
@@ -527,15 +524,15 @@ func HeldNotice(path string, offset int64) (dialogwire.HeldCause, bool) {
 	}
 	br := bufio.NewReaderSize(f, 64<<10)
 	for {
-		l, err := Line(br)
-		if bytes.Contains(l, []byte(HeldNoticePrefix)) {
+		l, err := line(br)
+		if bytes.Contains(l, []byte(heldNoticePrefix)) {
 			var e struct {
 				Type    string `json:"type"`
 				Content string `json:"content"`
 			}
-			if json.Unmarshal(l, &e) == nil && e.Type == "system" && strings.HasPrefix(e.Content, HeldNoticePrefix) &&
+			if json.Unmarshal(l, &e) == nil && e.Type == "system" && strings.HasPrefix(e.Content, heldNoticePrefix) &&
 				strings.Contains(e.Content, "(peer claims name: "+Sender+")") {
-				return HeldCauseFromNotice(e.Content), true
+				return heldCauseFromNotice(e.Content), true
 			}
 		}
 		if err != nil {
@@ -544,9 +541,9 @@ func HeldNotice(path string, offset int64) (dialogwire.HeldCause, bool) {
 	}
 }
 
-// HeldCauseFromNotice maps the reason wording inside the held notice to the
+// heldCauseFromNotice maps the reason wording inside the held notice to the
 // closed cause set the web card's grey line localizes.
-func HeldCauseFromNotice(content string) dialogwire.HeldCause {
+func heldCauseFromNotice(content string) dialogwire.HeldCause {
 	switch {
 	case strings.Contains(content, "did not attest its permission mode"):
 		return dialogwire.HeldNoMode
@@ -558,9 +555,9 @@ func HeldCauseFromNotice(content string) dialogwire.HeldCause {
 	return ""
 }
 
-// Line is br's next line without its newline: nil when longer than ScanMax.
+// line is br's next line without its newline: nil when longer than scanMax.
 // err is the last read's; io.EOF with a line is a last line without newline.
-func Line(br *bufio.Reader) ([]byte, error) {
+func line(br *bufio.Reader) ([]byte, error) {
 	b, err := br.ReadSlice('\n')
 	if !errors.Is(err, bufio.ErrBufferFull) {
 		return bytes.TrimSuffix(b, []byte("\n")), err
@@ -568,7 +565,7 @@ func Line(br *bufio.Reader) ([]byte, error) {
 	l := append([]byte(nil), b...) // copied: the next read reuses b
 	for errors.Is(err, bufio.ErrBufferFull) {
 		b, err = br.ReadSlice('\n')
-		if l != nil && len(l)+len(b) <= ScanMax {
+		if l != nil && len(l)+len(b) <= scanMax {
 			l = append(l, b...)
 		} else {
 			l = nil
@@ -577,9 +574,9 @@ func Line(br *bufio.Reader) ([]byte, error) {
 	return bytes.TrimSuffix(l, []byte("\n")), err
 }
 
-// LineSeen reports whether l is a queue-operation, or a peer-origin line, whose
+// lineSeen reports whether l is a queue-operation, or a peer-origin line, whose
 // text has needle in it.
-func LineSeen(l []byte, needle string) bool {
+func lineSeen(l []byte, needle string) bool {
 	if !bytes.Contains(l, []byte(`"queue-operation"`)) && !bytes.Contains(l, []byte(`"peer"`)) {
 		return false
 	}

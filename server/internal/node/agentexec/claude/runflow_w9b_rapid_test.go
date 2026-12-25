@@ -86,8 +86,8 @@ func TestRunflowKeySourceNameTable(t *testing.T) {
 		strings.Repeat("x", 41):          "", // over the 40-char name bound
 	}
 	for in, want := range cases {
-		if got := KeySourceName(in); got != want {
-			t.Errorf("KeySourceName(%q)=%q, want %q", in, got, want)
+		if got := keySourceName(in); got != want {
+			t.Errorf("keySourceName(%q)=%q, want %q", in, got, want)
 		}
 	}
 }
@@ -272,25 +272,25 @@ func TestRunflowValidateSettingValueTable(t *testing.T) {
 	for _, s := range catalog {
 		byKey[s.Key()] = s
 	}
-	if err := ValidateSettingValue("awaySummaryEnabled", "bool", nil, true); err != nil {
+	if err := validateSettingValue("awaySummaryEnabled", "bool", nil, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateSettingValue("awaySummaryEnabled", "bool", nil, "true"); err == nil {
+	if err := validateSettingValue("awaySummaryEnabled", "bool", nil, "true"); err == nil {
 		t.Fatal("string accepted for bool")
 	}
-	if err := ValidateSettingValue("effortLevel", "enum", byKey["effortLevel"].Options(), "xhigh"); err != nil {
+	if err := validateSettingValue("effortLevel", "enum", byKey["effortLevel"].Options(), "xhigh"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateSettingValue("effortLevel", "enum", byKey["effortLevel"].Options(), "max"); err == nil {
+	if err := validateSettingValue("effortLevel", "enum", byKey["effortLevel"].Options(), "max"); err == nil {
 		t.Fatal("max must be rejected by settings enum")
 	}
-	if err := ValidateSettingValue("language", "string", nil, "中文"); err != nil {
+	if err := validateSettingValue("language", "string", nil, "中文"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateSettingValue("language", "string", nil, 7); err == nil {
+	if err := validateSettingValue("language", "string", nil, 7); err == nil {
 		t.Fatal("number accepted for string")
 	}
-	if err := ValidateSettingValue("anything", "bool", nil, nil); err != nil {
+	if err := validateSettingValue("anything", "bool", nil, nil); err != nil {
 		t.Fatalf("nil removal must validate: %v", err)
 	}
 }
@@ -333,11 +333,11 @@ func TestRapidRunflowFlatMergeInvariant(t *testing.T) {
 	})
 }
 
-// Rapid invariant: KeySourceName never returns a value longer than the bound or one that matches the credential shape.
+// Rapid invariant: keySourceName never returns a value longer than the bound or one that matches the credential shape.
 func TestRapidRunflowKeySourceInvariant(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		s := rapid.StringMatching(`[A-Za-z0-9_/ .-]{0,60}`).Draw(t, "source")
-		got := KeySourceName(s)
+		got := keySourceName(s)
 		if len(got) > 40 {
 			t.Fatalf("source %q too long: %q", s, got)
 		}

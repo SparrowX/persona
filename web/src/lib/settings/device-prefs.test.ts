@@ -280,3 +280,31 @@ it.each(["device.pwa_install", "device.notification_permission"] as const)("repo
   expect(writeTextSize).not.toHaveBeenCalled();
   expect(followLanguage).not.toHaveBeenCalled();
 });
+
+it("reads and updates device.agent_default_view with default chat, CAS validation, and StorageEvent", () => {
+  const { receive, send } = client();
+  const storageEvents: (string | null)[] = [];
+  const onStorage = (event: StorageEvent) => { storageEvents.push(event.key); };
+  window.addEventListener("storage", onStorage);
+  try {
+    receive({ type: "device_pref_request", call_id: callID, query: { key: "device.agent_default_view" } });
+    expect(send.mock.lastCall?.[0].result).toEqual({ status: "ok", value: "chat", default: "chat" });
+
+    receive({ type: "device_pref_request", call_id: callID, query: { key: "device.agent_default_view", change: { before: "term", after: "chat" } } });
+    expect(send.mock.lastCall?.[0].result).toEqual({ status: "conflict" });
+
+    receive({ type: "device_pref_request", call_id: callID, query: { key: "device.agent_default_view", change: { before: "chat", after: "invalid" } } });
+    expect(send.mock.lastCall?.[0].result).toEqual({ status: "invalid" });
+
+    receive({ type: "device_pref_request", call_id: callID, query: { key: "device.agent_default_view", change: { before: "chat", after: "term" } } });
+    expect(send.mock.lastCall?.[0].result).toEqual({ status: "ok", value: "term" });
+    expect(localStorage.getItem("persona.agentDefaultView")).toBe("term");
+
+    receive({ type: "device_pref_request", call_id: callID, query: { key: "device.agent_default_view", change: { before: "term", after: "chat" } } });
+    expect(send.mock.lastCall?.[0].result).toEqual({ status: "ok", value: "chat" });
+    expect(localStorage.getItem("persona.agentDefaultView")).toBeNull();
+    expect(storageEvents).toContain("persona.agentDefaultView");
+  } finally {
+    window.removeEventListener("storage", onStorage);
+  }
+});

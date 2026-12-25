@@ -233,28 +233,9 @@ func TestAgyPaneListReportsTranscriptErrorMessageAndClearsOnNextTurn(t *testing.
 		t.Fatalf("recovered pane row = (%q, %q, lastText=%q), want cleared error and final text",
 			recovered.TurnError, recovered.TurnErrorKind, recovered.LastText)
 	}
-	if got := classifyAgyTurnErrorKind("⚠ Verification Required"); got != proto.TurnErrorUser {
-		t.Fatalf("classifyAgyTurnErrorKind(Verification Required) = %q, want %q", got, proto.TurnErrorUser)
-	}
 }
 
-func TestClassifyAgyTurnErrorKindQuotaAndTransient(t *testing.T) {
-	cases := []struct{ name, text, want string }{
-		{"individual quota with RESOURCE_EXHAUSTED 429", "⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h30m.", proto.TurnErrorUsageLimit},
-		{"account budget exhausted with RESOURCE_EXHAUSTED 429", "⚠ RESOURCE_EXHAUSTED (code 429): Account budget exhausted. Resets in 30m.", proto.TurnErrorUsageLimit},
-		{"third-party quota without warning icon", "RESOURCE_EXHAUSTED (code 429): Third-party quota reached. Resets in 48h.", proto.TurnErrorUsageLimit},
-		{"signed-out UNAUTHENTICATED status", "⚠ UNAUTHENTICATED (code 401): Please sign in again.", proto.TurnErrorUser},
-		{"503 UNAVAILABLE remains transient", "⚠ UNAVAILABLE (code 503): Slow down.", proto.TurnErrorTransient},
-		{"generic 429 rate limit remains transient", "API Error: 429 Too Many Requests", proto.TurnErrorTransient},
-		{"inline media budget is user", "resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824", proto.TurnErrorUser},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := classifyAgyTurnErrorKind(tc.text); got != tc.want {
-				t.Fatalf("classifyAgyTurnErrorKind(%q) = %q, want %q", tc.text, got, tc.want)
-			}
-		})
-	}
+func TestAgyPaneListQuotaAndMediaBudgetErrors(t *testing.T) {
 	// End-to-end pane list checks:
 	// - quota 429 -> usage_limit; mediaresolve after tool work -> user + media_budget_exceeded + afterWork.
 	checkPane := func(lines, wantKind, wantCode string, wantAfterWork bool) {

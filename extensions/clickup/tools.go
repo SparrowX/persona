@@ -118,8 +118,9 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		var b strings.Builder
+		zone := a.zone(ctx)
 		for _, item := range page.Tasks {
-			b.WriteString(formatTask(item, false))
+			b.WriteString(formatTask(item, false, zone))
 		}
 		if len(page.Tasks) == 0 {
 			b.WriteString("No assigned open tasks in this workspace.\n")
@@ -134,14 +135,15 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if err != nil {
 			return "", err
 		}
-		return clipText(formatTask(item, true), 90000), nil
+		return clipText(formatTask(item, true, a.zone(ctx)), 90000), nil
 	}
 	return "", fmt.Errorf("no tool %s", name)
 }
 
-func formatTask(item task, detail bool) string {
+// formatTask is one task for the assistant. Times are RFC 3339 in zone; ClickUp sends them as millisecond counts.
+func formatTask(item task, detail bool, zone string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "- Task %s: %s\n  Status: %s (%s) | due: %s | updated: %s | list: %s (%s)\n", item.ID, clipText(item.Name, 500), item.Status.Status, item.Status.Type, item.DueDate, item.DateUpdated, item.List.Name, item.List.ID)
+	fmt.Fprintf(&b, "- Task %s: %s\n  Status: %s (%s) | due: %s | updated: %s | list: %s (%s)\n", item.ID, clipText(item.Name, 500), item.Status.Status, item.Status.Type, stampIn(item.DueDate, zone), stampIn(item.DateUpdated, zone), item.List.Name, item.List.ID)
 	if detail {
 		if item.Description != "" {
 			b.WriteString("\nDescription:\n" + clipText(item.Description, 30000) + "\n")

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -116,6 +117,10 @@ func TestLeaseHandleLiveSwapInRenewal(t *testing.T) {
 }
 
 func TestLeaseWakeGuardHotPathWallJumpAndMonoStallSingleflight(t *testing.T) {
+	synctest.Test(t, leaseWakeGuardHotPathWallJumpAndMonoStall)
+}
+
+func leaseWakeGuardHotPathWallJumpAndMonoStall(t *testing.T) {
 	handle := NewLeaseHandle(&db.ManagerWriterLease{Holder: "mgr-1", Token: "tok-1", Epoch: 4})
 	gate := rpc.NewSideEffectGate()
 	gate.SetMode(rpc.GateModeEnforce)
@@ -125,7 +130,6 @@ func TestLeaseWakeGuardHotPathWallJumpAndMonoStallSingleflight(t *testing.T) {
 	wall := mono
 
 	var reclaimCalls atomic.Int32
-	reclaimEntered := make(chan struct{})
 	reclaimRelease := make(chan struct{})
 	var sawPoolLease atomic.Bool
 
@@ -135,7 +139,6 @@ func TestLeaseWakeGuardHotPathWallJumpAndMonoStallSingleflight(t *testing.T) {
 		}
 		n := reclaimCalls.Add(1)
 		if n == 1 {
-			close(reclaimEntered)
 			<-reclaimRelease
 		}
 		return nil
@@ -177,11 +180,8 @@ func TestLeaseWakeGuardHotPathWallJumpAndMonoStallSingleflight(t *testing.T) {
 			errs <- gate.Pass(t.Context())
 		}()
 	}
-	select {
-	case <-reclaimEntered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for coalesced wake reclaim")
-	}
+	// Every caller has to wait on the one reclaim before it ends: a caller that comes later starts another.
+	synctest.Wait()
 	close(reclaimRelease)
 	wg.Wait()
 	close(errs)

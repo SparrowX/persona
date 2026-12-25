@@ -1,9 +1,11 @@
 package lark
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -52,13 +54,9 @@ const (
 // interactionCard is the card asking ix, with the app's choices; v is what the core says of it (Host.AskView).
 func interactionCard(l i18n.Lang, ix proto.Interaction, v assistantwire.AskView) *botcard.Card {
 	open, hint := openPage(l, v)
-	c := interactionCardBody(l, ix, v, open, hint == "")
-	c.Note(hint)
+	c := interactionCardBody(l, ix, v, open, hint == "").Note(hint)
 	if ix.Delegate != nil {
-		for i, link := range ix.Delegate.Links {
-			if i >= 4 {
-				break
-			}
+		for _, link := range ix.Delegate.Links[:min(4, len(ix.Delegate.Links))] {
 			if u, ok := botcard.NormalizeVisualURL(strings.TrimSpace(link.URL)); ok {
 				c.AppendToLinks(botcard.LinkBtn(clip(strings.Join(strings.Fields(link.Label), " "), 60), u))
 			}
@@ -76,15 +74,17 @@ func interactionCardBody(l i18n.Lang, ix proto.Interaction, v assistantwire.AskV
 		if !ix.CreatedAt.IsZero() {
 			v["created_at"] = ix.CreatedAt.Format(time.RFC3339Nano)
 		}
-		for k, x := range extra {
-			v[k] = x
-		}
+		maps.Copy(v, extra)
 		return v
 	}
 	// Callback-only "more" menu for dismissing a question card. Open-conversation links are always rendered as real
 	// open_url buttons (PageBtn), never inside a callback Overflow menu.
 	dismissMenu := botcard.Overflow(val(nil),
 		botcard.MenuItem{Label: i18n.T(l, "assistant-feishu_cards.dismiss"), Value: map[string]any{"dismiss": "1"}})
+	if ix.AnswerIn == proto.AnswerAppOrca { // a card to read: what it asks and where to answer it, no button but the way to it
+		asks, tag := channel.ToReadText(ix), map[string]string{proto.IxPlan: "assistant-feishu_cards.tag_plan", proto.IxPermission: "assistant-feishu_cards.tag_permission"}[ix.Kind]
+		return safeCard(l, ixCard(l, v, cmp.Or(tag, "assistant-feishu_cards.tag_question"), channel.FirstLine(asks)).Markdown(botcard.EscapeMarkdown(asks)).Note(i18n.T(l, "card-answer_in.orca")).Buttons(open), open)
+	}
 	switch ix.Kind {
 	case proto.IxQuestion:
 		if ix.ToolName == sessionReviewTool && len(ix.Questions) == 1 {

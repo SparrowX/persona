@@ -2,10 +2,8 @@ package assistant
 
 import (
 	"context"
-	"errors"
-	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/devicewire"
 	"slices"
 	"strings"
 	"time"
@@ -52,37 +50,8 @@ func sendNotTaken(err error) bool {
 
 var relayErrCode = supervisequeue.ErrorCode
 
-// viewActionRetryable reports whether a failed view-action send was refused before anything was typed and should stay
-// pending for retry, together with the localized waiting reason shown on the card.
 func viewActionRetryable(lang i18n.Lang, err error) (bool, string) {
-	if err == nil {
-		return false, ""
-	}
-	if errors.Is(err, apierr.ErrOffline) || errors.Is(err, ErrNoDevice) {
-		return true, i18n.T(lang, "assistant-view_actions.waiting_machine")
-	}
-	code, coded := relayErrCode(err)
-	if !coded {
-		return false, ""
-	}
-	switch code {
-	case assistantwire.CodeConversationBusy, "adapter_busy":
-		if undeliveredbg.ErrReason(err) == logicalSwitchingReason {
-			return true, i18n.T(lang, "assistant-undelivered.switch_pending")
-		}
-		if blocker, tasks, count := undeliveredbg.ErrBackgroundTasks(err); blocker == proto.UndeliveredBlockerBackgroundTasks {
-			return true, undeliveredbg.BackgroundTasksReason(lang, tasks, count, time.Now().UTC())
-		}
-		return true, i18n.T(lang, "assistant-undelivered.busy")
-	case assistantwire.CodeConversationCompacting:
-		return true, i18n.T(lang, "assistant-undelivered.compacting")
-	case assistantwire.CodeUndeliveredAhead:
-		return true, i18n.T(lang, "assistant-undelivered.behind")
-	case CodeMachineOffline, assistantwire.CodeNoDevice, devicewire.CodeNodeReconnecting, "node_restarting", "runtime_away", "handover":
-		return true, i18n.T(lang, "assistant-view_actions.waiting_machine")
-	default:
-		return false, ""
-	}
+	return undeliveredbg.ViewActionRetryable(lang, err, ErrNoDevice, relayErrCode, logicalSwitchingReason, CodeMachineOffline, time.Now().UTC())
 }
 
 // roleChangeBusy is the node's specific refusal to replace a still-working process after its task-follow-up role
@@ -281,6 +250,55 @@ func (s *Service) reportSupervisionUnconfirmed(ctx context.Context, machine, to 
 		return
 	}
 	s.publish(ctx)
+}
+
+// refusalCloses reports whether automatic messages wait outside conversation id on machine (safetyrefusal).
+func (s *Service) refusalCloses(ctx context.Context, machine, id string) bool {
+	return !s.relays.refusals.Resumed(id) && s.refused(ctx, machine, id)
+}
+func (s *Service) refusalClosesRow(machine string, c proto.Session) bool {
+	return !s.relays.refusals.Resumed(c.SessionID) && s.refusedRow(machine, c)
+}
+func (s *Service) refused(ctx context.Context, machine, id string) bool {
+	c, ok := s.nodeSession(machine, id) // what the node said last; the hub's copy of the row may be older
+	if s.devs == nil {
+		c, ok = s.session(ctx, machine, id)
+	}
+	return ok && s.refusedRow(machine, c)
+}
+func (s *Service) refusedRow(machine string, c proto.Session) bool {
+	c.TurnErrorCode = sessionTurnErrorCode(c)
+	return safetyrefusal.Refused(c) && (c.Assistant || s.listedAssistant(machine, c.SessionID))
+}
+
+// refusalStops is refusalCloses for a message that wants in now: the owner is told once that messages wait there.
+func (s *Service) refusalStops(ctx context.Context, machine, id string) bool {
+	closed := s.refusalCloses(ctx, machine, id)
+	if closed {
+		s.tellRefusal(machine, id)
+	}
+	return closed
+}
+func (s *Service) tellRefusal(machine, id string) {
+	b := &s.relays
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	loaded := s.relayLocked(context.Background())
+	next, newly := safetyrefusal.MarkTold(b.st.SetupNotified, id)
+	if !loaded || !newly {
+		return
+	}
+	b.st.SetupNotified = next
+	s.saveRelayBestEffortLocked()
+	go func() {
+		s.reportRelaySetupHeld(s.runCtx(), machine, id, safetyrefusal.NoticeCode, nil)
+		s.publish(s.runCtx())
+	}()
+}
+
+// fromPerson reports whether msg carries what a person said or decided, so the closed gate (safetyrefusal) lets it through.
+func (msg relayMsg) fromPerson() bool {
+	return msg.Quote != nil || msg.Tool == askAnswerTool && safetyrefusal.FromPerson(msg.ApprovalResultMarker, msg.Text)
 }
 func relayRefusedBody(tool, code string) string {
 	return supervisequeue.RefusedBodyKey(tool, superviseTool, code, supervisionRefusalCode(code))

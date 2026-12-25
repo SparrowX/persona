@@ -116,7 +116,7 @@ func (s *Service) titleRecording(ctx context.Context, did kbdoc.DomainID, m *Met
 	if m.AITitleFrom == "live" {
 		in.Current = m.AITitle
 	}
-	owner := swprompt.Owner{Owner: s.ownerNameOrDefault(), Language: languagePromptName(m.Language)}
+	owner := swprompt.Owner{Owner: s.ownerNameOrDefault(), Language: languagePromptName(s.languageOf(m))}
 	raw, err := s.completeJSON(ctx, PurposeMeetingTitle, swprompt.TitleSystem(owner), swprompt.TitleUser(in), 300)
 	if err != nil {
 		if isModelOutage(err) || ctx.Err() != nil {

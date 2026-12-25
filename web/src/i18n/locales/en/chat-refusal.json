@@ -25,5 +25,10 @@
   "label_now": "Answering now",
   "label_effect": "What happens",
   "dismiss": "Dismiss",
-  "plain_refused": "This request was refused"
+  "plain_refused": "This request was refused",
+  "updates_paused": "Updates paused after a refusal",
+  "updates_waiting": "{count} waiting",
+  "resume_updates": "Resume updates",
+  "updates_resumed": "Resuming paused updates",
+  "updates_resume_failed": "Couldn't resume updates right now"
 }

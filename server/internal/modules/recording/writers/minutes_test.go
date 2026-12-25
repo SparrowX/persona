@@ -1,9 +1,11 @@
 package writers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -146,6 +148,11 @@ func TestCalendarRequiresRecordingTime(t *testing.T) {
 	}
 }
 
+type fakePutChange struct {
+	id   recordingwire.ID
+	what recordingwire.Change
+}
+
 type fakeMatchCore struct {
 	recordingwire.Core
 	mu       sync.Mutex
@@ -153,6 +160,8 @@ type fakeMatchCore struct {
 	events   []recordingwire.CalendarItem
 	meetings []recordingwire.CalendarItem
 	puts     int
+	changes  []fakePutChange
+	onPut    func(id recordingwire.ID, what recordingwire.Change)
 	indexed  int
 	recMu    sync.Mutex
 	meetMu   sync.Mutex
@@ -221,16 +230,28 @@ func (c *fakeMatchCore) RecordingName(r *Recording) string {
 	}
 }
 func (c *fakeMatchCore) PutMeta(r *Recording) error {
+	return c.PutMetaChange(r, recordingwire.ChangeMetadata)
+}
+func (c *fakeMatchCore) PutMetaChange(r *Recording, what recordingwire.Change) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.puts++
+	c.changes = append(c.changes, fakePutChange{id: r.ID, what: what})
 	cp := *r
 	if r.Meeting != nil {
 		m := *r.Meeting
 		cp.Meeting = &m
 	}
+	if r.ImportedMeeting != nil {
+		im := *r.ImportedMeeting
+		cp.ImportedMeeting = &im
+	}
 	cp.Items = append([]string(nil), r.Items...)
 	c.recs[r.ID] = &cp
+	cb := c.onPut
+	c.mu.Unlock()
+	if cb != nil {
+		cb(r.ID, what)
+	}
 	return nil
 }
 func (c *fakeMatchCore) Index(recordingwire.IndexEntry) {
@@ -293,8 +314,11 @@ func TestMatchRecordingsSafeBackfill(t *testing.T) {
 		},
 	}
 
-	eng := &engine{Store: newStore(core, &storeState{})}
-	eng.matchRecordings(core.now)
+	eng := &engine{
+		Store:    newStore(core, &storeState{}),
+		backfill: recordingwire.BackfillPacer{Delay: -1},
+	}
+	eng.matchRecordings(t.Context(), core.now)
 
 	// Unnamed late recording is safely linked without re-planning minutes.
 	late := core.recs[idLateUnnamed]
@@ -328,6 +352,231 @@ func TestMatchRecordingsSafeBackfill(t *testing.T) {
 
 	// Non-overlapping recording is not rewritten on disk.
 	if core.puts != 2 {
-		t.Fatalf("PutMeta called %d times, want 2 (only matched backfill entries)", core.puts)
+		t.Fatalf("PutMetaChange called %d times, want 2 (only matched backfill entries)", core.puts)
+	}
+	for _, ch := range core.changes {
+		if ch.what != recordingwire.ChangeLinkBackfill {
+			t.Fatalf("backfill change kind = %q, want %q", ch.what, recordingwire.ChangeLinkBackfill)
+		}
+	}
+}
+
+func TestMatchRecordingsBackfillBatchLimitAndMultiRoundResume(t *testing.T) {
+	evStart := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	evEnd := evStart.Add(10 * time.Hour)
+	unmatchedStart := evEnd.Add(24 * time.Hour)
+
+	core := &fakeMatchCore{
+		now: unmatchedStart.Add(48 * time.Hour),
+		events: []recordingwire.CalendarItem{
+			{Kind: recordingwire.CalendarEvents, ID: "ev-window", Title: "Planning block", At: evStart, EndAt: evEnd},
+		},
+		recs: map[recordingwire.ID]*Recording{},
+	}
+
+	// Seed 8 matching historical recordings (newest first when sorted) interleaved with 4 unmatched ones.
+	var wantOrder []recordingwire.ID
+	for i := 0; i < 8; i++ {
+		id := recordingwire.ID(fmt.Sprintf("10000000-0000-4000-8000-%012d", i+1))
+		start := evStart.Add(time.Duration(i+1) * 30 * time.Minute)
+		end := start.Add(10 * time.Minute)
+		core.recs[id] = &Recording{
+			ID: id, Kind: recordingwire.RecordingMeeting, Complete: true, Chars: 120,
+			Revision: 2, MatchedRev: 2, MatchVersion: 0,
+			StartedAt: start, EndedAt: &end, Duration: 600,
+			MinutesState: recordingwire.MinutesReady, MinutesRev: 2, Name: "recording",
+		}
+		wantOrder = append(wantOrder, id)
+	}
+	slices.Reverse(wantOrder) // newest StartedAt first
+	for i := 0; i < 4; i++ {
+		id := recordingwire.ID(fmt.Sprintf("20000000-0000-4000-8000-%012d", i+1))
+		start := unmatchedStart.Add(time.Duration(i+1) * 30 * time.Minute)
+		end := start.Add(10 * time.Minute)
+		core.recs[id] = &Recording{
+			ID: id, Kind: recordingwire.RecordingMeeting, Complete: true, Chars: 120,
+			Revision: 2, MatchedRev: 2, MatchVersion: 0,
+			StartedAt: start, EndedAt: &end, Duration: 600,
+			MinutesState: recordingwire.MinutesReady, MinutesRev: 2, Name: "unmatched",
+		}
+	}
+
+	var waits int
+	eng := &engine{
+		Store: newStore(core, &storeState{}),
+		backfill: recordingwire.BackfillPacer{
+			Limit: 3,
+			Delay: 50 * time.Millisecond,
+			Wait: func(_ context.Context, d time.Duration) error {
+				if d != 50*time.Millisecond {
+					t.Errorf("throttle delay = %v, want 50ms", d)
+				}
+				// Wait must happen outside recMu so concurrent recording operations are never blocked.
+				if !core.recMu.TryLock() {
+					t.Error("recMu held during backfill throttle wait")
+				} else {
+					core.recMu.Unlock()
+				}
+				waits++
+				return nil
+			},
+		},
+	}
+
+	// First pass: 3 newest matched entries, 2 inter-write waits.
+	eng.matchRecordings(t.Context(), core.now)
+	if core.puts != 3 || waits != 2 {
+		t.Fatalf("first pass: puts=%d waits=%d, want 3/2", core.puts, waits)
+	}
+	// Second pass: next 3 matched entries, 2 more waits (total 6 puts, 4 waits).
+	eng.matchRecordings(t.Context(), core.now)
+	if core.puts != 6 || waits != 4 {
+		t.Fatalf("second pass: puts=%d waits=%d, want 6/4", core.puts, waits)
+	}
+	// Third pass: final 2 matched entries, 1 more wait (total 8 puts, 5 waits).
+	eng.matchRecordings(t.Context(), core.now)
+	if core.puts != 8 || waits != 5 {
+		t.Fatalf("third pass: puts=%d waits=%d, want 8/5", core.puts, waits)
+	}
+	// Fourth pass: idempotent no-op, zero extra writes or waits.
+	eng.matchRecordings(t.Context(), core.now)
+	if core.puts != 8 || waits != 5 {
+		t.Fatalf("fourth pass: puts=%d waits=%d, want 8/5", core.puts, waits)
+	}
+
+	gotOrder := make([]recordingwire.ID, 0, len(core.changes))
+	for _, ch := range core.changes {
+		if ch.what != recordingwire.ChangeLinkBackfill {
+			t.Fatalf("change for %s = %q, want %q", ch.id, ch.what, recordingwire.ChangeLinkBackfill)
+		}
+		gotOrder = append(gotOrder, ch.id)
+	}
+	if !slices.Equal(gotOrder, wantOrder) {
+		t.Fatalf("backfill order = %v, want %v", gotOrder, wantOrder)
+	}
+	for i := 0; i < 4; i++ {
+		id := recordingwire.ID(fmt.Sprintf("20000000-0000-4000-8000-%012d", i+1))
+		if core.recs[id].Meeting != nil || core.recs[id].MatchVersion != 0 {
+			t.Fatalf("unmatched recording %s was unexpectedly modified: %+v", id, core.recs[id])
+		}
+	}
+}
+
+func TestMatchRecordingsBackfillEventDistinctionFromDueAndLate(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	evStart := now.Add(-2 * time.Hour)
+	evEnd := now.Add(-1 * time.Hour)
+	recStart := evStart.Add(15 * time.Minute)
+	recEnd := recStart.Add(20 * time.Minute)
+
+	const (
+		idDue      = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+		idBackfill = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+		idLate     = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	)
+
+	core := &fakeMatchCore{
+		now: now,
+		events: []recordingwire.CalendarItem{
+			{Kind: recordingwire.CalendarEvents, ID: "ev-1", Title: "Design review", At: evStart, EndAt: evEnd},
+		},
+		meetings: []recordingwire.CalendarItem{
+			{Kind: recordingwire.CalendarMeetings, ID: "mtg-1", Title: "Imported review", At: evStart, EndAt: evEnd},
+		},
+		recs: map[recordingwire.ID]*Recording{
+			idDue: {
+				ID: idDue, Kind: recordingwire.RecordingMeeting, Complete: true, Chars: 100,
+				Revision: 2, MatchedRev: 1, MatchVersion: 0,
+				StartedAt: recStart, EndedAt: &recEnd, Duration: 1200, Name: "recording",
+			},
+			idBackfill: {
+				ID: idBackfill, Kind: recordingwire.RecordingMeeting, Complete: true, Chars: 100,
+				Revision: 2, MatchedRev: 2, MatchVersion: 0,
+				StartedAt: recStart.Add(-48 * time.Hour), Duration: 1200, Name: "recording",
+			},
+			idLate: {
+				ID: idLate, Kind: recordingwire.RecordingMeeting, Complete: true, Chars: 100,
+				Revision: 2, MatchedRev: 2, MatchVersion: recordingwire.MatchVersionSpanOverlap,
+				Meeting:   &recordingwire.MeetingRef{Kind: recordingwire.MeetingRefEvents, ID: "ev-1", Name: "Design review"},
+				StartedAt: recStart, EndedAt: &recEnd, Duration: 1200, Name: "Design review",
+			},
+		},
+	}
+	// Add a matching older event for idBackfill so it exercises the backfill branch only.
+	oldEvStart := recStart.Add(-48*time.Hour - 10*time.Minute)
+	oldEvEnd := oldEvStart.Add(time.Hour)
+	core.events = append(core.events, recordingwire.CalendarItem{
+		Kind: recordingwire.CalendarEvents, ID: "ev-old", Title: "Earlier sync", At: oldEvStart, EndAt: oldEvEnd,
+	})
+
+	eng := &engine{
+		Store:    newStore(core, &storeState{}),
+		backfill: recordingwire.BackfillPacer{Delay: -1},
+	}
+	eng.matchRecordings(t.Context(), now)
+
+	got := map[recordingwire.ID]recordingwire.Change{}
+	for _, ch := range core.changes {
+		got[ch.id] = ch.what
+	}
+	if got[idDue] != recordingwire.ChangeMetadata {
+		t.Fatalf("due recording emitted %q, want %q", got[idDue], recordingwire.ChangeMetadata)
+	}
+	if got[idLate] != recordingwire.ChangeMetadata {
+		t.Fatalf("late recording emitted %q, want %q", got[idLate], recordingwire.ChangeMetadata)
+	}
+	if got[idBackfill] != recordingwire.ChangeLinkBackfill {
+		t.Fatalf("backfill recording emitted %q, want %q", got[idBackfill], recordingwire.ChangeLinkBackfill)
+	}
+}
+
+func TestMatchRecordingsBackfillContextCancelDuringThrottle(t *testing.T) {
+	evStart := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	evEnd := evStart.Add(4 * time.Hour)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	core := &fakeMatchCore{
+		now: evEnd.Add(48 * time.Hour),
+		events: []recordingwire.CalendarItem{
+			{Kind: recordingwire.CalendarEvents, ID: "ev-1", Title: "Team review", At: evStart, EndAt: evEnd},
+		},
+		recs: map[recordingwire.ID]*Recording{},
+	}
+	for i := 0; i < 4; i++ {
+		id := recordingwire.ID(fmt.Sprintf("30000000-0000-4000-8000-%012d", i+1))
+		start := evStart.Add(time.Duration(i+1) * 20 * time.Minute)
+		end := start.Add(10 * time.Minute)
+		core.recs[id] = &Recording{
+			ID: id, Kind: recordingwire.RecordingMeeting, Complete: true, Chars: 100,
+			Revision: 1, MatchedRev: 1, MatchVersion: 0,
+			StartedAt: start, EndedAt: &end, Duration: 600, Name: "recording",
+		}
+	}
+	core.onPut = func(recordingwire.ID, recordingwire.Change) {
+		cancel()
+	}
+
+	eng := &engine{
+		Store:    newStore(core, &storeState{}),
+		backfill: recordingwire.BackfillPacer{Limit: 4, Delay: 10 * time.Second},
+	}
+	start := time.Now()
+	eng.matchRecordings(ctx, core.now)
+	elapsed := time.Since(start)
+	if core.puts != 1 {
+		t.Fatalf("canceled round puts = %d, want 1", core.puts)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("canceled round blocked for %v, want immediate exit", elapsed)
+	}
+
+	// Next round with an active context resumes and completes the remaining 3 entries.
+	core.onPut = nil
+	eng.backfill.Delay = -1
+	eng.matchRecordings(t.Context(), core.now)
+	if core.puts != 4 {
+		t.Fatalf("resumed round total puts = %d, want 4", core.puts)
 	}
 }

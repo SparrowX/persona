@@ -47,16 +47,17 @@ func TestTuiPromptEmpty(t *testing.T) {
 }
 
 func TestValidModesAndFlags(t *testing.T) {
-	effortLevels := append([]string{EffortAuto}, proto.EffortLevels...)
-	permissionModes := proto.PermissionModes
-	if err := ValidateModeEffort("plan", "xhigh", permissionModes, effortLevels); err != nil {
+	if err := ValidateModeEffort("plan", "xhigh"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateModeEffort("", "auto", permissionModes, effortLevels); err != nil {
+	if err := ValidateModeEffort("", "auto"); err != nil {
 		t.Fatal(err)
+	}
+	if !IsClaudeEffort("auto") || !IsClaudeEffort("high") || IsClaudeEffort("") || IsClaudeEffort("ultra") {
+		t.Fatal("IsClaudeEffort mismatch")
 	}
 	for _, bad := range [][2]string{{"yolo", ""}, {"", "ultra"}, {"plan; rm -rf ~", ""}} {
-		if ValidateModeEffort(bad[0], bad[1], permissionModes, effortLevels) == nil {
+		if ValidateModeEffort(bad[0], bad[1]) == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
@@ -77,13 +78,13 @@ func TestEffortPickerAndOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := EffortPicker(string(b)); got != "slider" {
+	if got := effortPicker(string(b)); got != "slider" {
 		t.Fatalf("slider: %q", got)
 	}
-	if got := EffortPicker("Choose effort\n  ● high  for this session only (s)"); got != "list" {
+	if got := effortPicker("Choose effort\n  ● high  for this session only (s)"); got != "list" {
 		t.Fatalf("list: %q", got)
 	}
-	if got := EffortPicker("❯ \n  ⏸ manual mode on"); got != "" {
+	if got := effortPicker("❯ \n  ⏸ manual mode on"); got != "" {
 		t.Fatalf("none: %q", got)
 	}
 	// Claude Code 2.1.330 (#13534): Enter saves the level as the default for new sessions, "s" keeps it to this session.
@@ -92,16 +93,16 @@ func TestEffortPickerAndOutcome(t *testing.T) {
 		"wrapped":    "  ←/→ to adjust · s to use this session\n  only · Enter to save · Esc to\n  cancel",
 		"bare hints": "  ←/→ adjust · s use this session only · enter save · esc cancel",
 	} {
-		if got := EffortPicker(effortSlider330Migrated(footer)); got != "session-slider" {
+		if got := effortPicker(effortSlider330Migrated(footer)); got != "session-slider" {
 			t.Errorf("2.1.330 %s: %q", name, got)
 		}
 	}
 	// Already on the session's own level: Enter says it only uses it for this session, and there is no "s".
-	if got := EffortPicker(effortSlider330Migrated("  ←/→ to adjust · Enter to use this session only · Esc to cancel")); got != "slider" {
+	if got := effortPicker(effortSlider330Migrated("  ←/→ to adjust · Enter to use this session only · Esc to cancel")); got != "slider" {
 		t.Fatalf("2.1.330 Enter for this session: %q", got)
 	}
 	// After it closes, the confirmation is not the picker.
-	if got := EffortPicker("❯ /effort\n  ⎿  Set effort level to medium (this session only)\n\n❯ "); got != "" {
+	if got := effortPicker("❯ /effort\n  ⎿  Set effort level to medium (this session only)\n\n❯ "); got != "" {
 		t.Fatalf("closed: %q", got)
 	}
 	// A launcher's CLAUDE_CODE_EFFORT_LEVEL wins over the session's: told, not claimed as done.
@@ -140,7 +141,7 @@ func TestEffortPicker330(t *testing.T) {
 		{"no session binding", slider330Body + "  ←/→ to adjust · Enter to save · Esc to cancel\n", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := EffortSliderConfirmKey(tt.screen); got != tt.key {
+			if got := effortSliderConfirmKey(tt.screen); got != tt.key {
 				t.Errorf("confirmation key = %q, want %q", got, tt.key)
 			}
 			want := ""
@@ -150,7 +151,7 @@ func TestEffortPicker330(t *testing.T) {
 			case "enter":
 				want = "slider"
 			}
-			if got := EffortPicker(tt.screen); got != want {
+			if got := effortPicker(tt.screen); got != want {
 				t.Errorf("picker = %q, want %q", got, want)
 			}
 		})
@@ -190,7 +191,7 @@ func TestEffortPickerKeys(t *testing.T) {
 		}
 	}
 	allLevels := append([]string{EffortAuto}, proto.EffortLevels...)
-	if !slices.Contains(allLevels, EffortAuto) || slices.Contains(EffortPickerLevels, EffortAuto) {
+	if !slices.Contains(allLevels, EffortAuto) || slices.Contains(effortPickerLevels, EffortAuto) {
 		t.Fatal("auto is a level the app offers, not a picker slot")
 	}
 }
@@ -263,7 +264,7 @@ func TestTerminalStaleEffortPickerCannotConfirmAnotherDialog(t *testing.T) {
 		"Effort\nlow medium high\nEnter to set as default · s for this session only · Esc to cancel",
 		"Effort\n←/→ to adjust · Enter to confirm · Esc to cancel",
 	} {
-		if EffortPicker(stale) == "" || EffortPicker(stale+"\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n") != "" {
+		if effortPicker(stale) == "" || effortPicker(stale+"\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n") != "" {
 			t.Fatalf("could not distinguish the active picker from scrollback: %q", stale)
 		}
 	}

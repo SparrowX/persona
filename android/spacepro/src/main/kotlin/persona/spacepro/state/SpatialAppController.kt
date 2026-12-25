@@ -643,6 +643,117 @@ class SpatialAppController(
         activeHubUrlLocked = { runtime.activeHubUrl },
     )
 
+    private val portPreviewCoordinator: SpatialPortPreviewCoordinator = SpatialPortPreviewCoordinator(
+        runtime = runtime,
+        state = _state,
+        demoStringsProvider = {
+            val ctx = runtime.appContext?.let { SpatialLocale.wrapContext(it, _state.value.selectedLanguageTag) }
+            if (ctx == null) {
+                SpatialDemoPreviewStrings(
+                    badge = "",
+                    descriptionFmt = "%1\$s",
+                    statusOk = "200",
+                    hmrReady = "HMR",
+                    defaultTitleFmt = ":%1\$d",
+                )
+            } else {
+                SpatialDemoPreviewStrings(
+                    badge = ctx.getString(persona.spacepro.R.string.spacepro_ports_demo_badge),
+                    descriptionFmt = ctx.getString(persona.spacepro.R.string.spacepro_ports_demo_desc_fmt),
+                    statusOk = ctx.getString(persona.spacepro.R.string.spacepro_ports_demo_status_ok),
+                    hmrReady = ctx.getString(persona.spacepro.R.string.spacepro_ports_demo_hmr_ready),
+                    defaultTitleFmt = ctx.getString(persona.spacepro.R.string.spacepro_ports_preview_title_fmt),
+                )
+            }
+        },
+        demoDefaultAppTitleProvider = {
+            val ctx = runtime.appContext?.let { SpatialLocale.wrapContext(it, _state.value.selectedLanguageTag) }
+            ctx?.getString(persona.spacepro.R.string.spacepro_ports_demo_title_app).orEmpty()
+        },
+    )
+
+    private val computerPairingCoordinator: SpatialComputerPairingCoordinator = SpatialComputerPairingCoordinator(
+        runtime = runtime,
+        state = _state,
+        onTerminalIncompatible = { hubGen, connection, route, socketGen, compat ->
+            connectionCoordinator.recordTerminalIncompatibleFromHttp(
+                hubGen = hubGen,
+                connection = connection,
+                expectedRoute = route,
+                startSocketGen = socketGen,
+                compat = compat,
+            )
+        },
+        onRequestLiveRefresh = { hubGen ->
+            val canRefresh = synchronized(runtime.hubStorageLock) {
+                runtime.lifecycleGen == hubGen &&
+                    (_state.value.workspaceMode as? WorkspaceMode.Live)?.connectionState != ConnectionState.Revoked &&
+                    runtime.activeLiveConnection?.state?.value != ConnectionState.Revoked
+            }
+            if (canRefresh) {
+                val testOverride = snapshotRefreshOverrideForTest
+                if (testOverride != null) {
+                    testOverride(hubGen, null)
+                } else {
+                    connectionCoordinator.requestLiveSnapshotRefresh(hubGen, null)
+                }
+            }
+        },
+        onPrepareLocalMachinesReconcileWithIndexLocked = { curState, nextMachines, prebuiltIndex ->
+            val hubGen = runtime.lifecycleGen
+            val portApply = portPreviewCoordinator.prepareMachinesReconcileLocked(
+                machines = nextMachines,
+                prebuiltIndex = prebuiltIndex,
+            )
+            // P1-01: Local pairing mutations MUST NEVER establish fresh socket-roster authority for
+            // destructive machine management operations; preserve existing liveRemovalAuthorized independently!
+            val mgmtDelta = machineManagementCoordinator.prepareMachinesReconcileLocked(
+                expectedHubGen = hubGen,
+                curState = curState,
+                machines = nextMachines,
+                sourceSocketGen = null,
+                isFromEventStream = false,
+                preserveLiveAuthority = true,
+                prebuiltIndex = prebuiltIndex,
+            )
+            val telemetryDelta = machineMetricsCoordinator.prepareMachinesReconcileLocked(
+                expectedHubGen = hubGen,
+                current = curState,
+                machines = nextMachines,
+                prebuiltIndex = prebuiltIndex,
+            )
+            val apply: (SpatialUiState) -> SpatialUiState = { st ->
+                val withMgmt = machineManagementCoordinator.applyMachinesReconcileDelta(st, mgmtDelta)
+                val withTelemetry = machineMetricsCoordinator.applyMachinesReconcileDelta(withMgmt, telemetryDelta)
+                portApply(withTelemetry)
+            }
+            apply
+        },
+        onAuthoritativePollMachinesWithIndexLocked = { hubGen, machines, sourceSocketGen, startRosterSeq, prebuiltIndex ->
+            if (runtime.lifecycleGen == hubGen) {
+                val _ = connectionCoordinator.reconcileLiveSnapshotLocked(
+                    machines = machines,
+                    sessions = null,
+                    interactions = null,
+                    sourceSocketGen = sourceSocketGen,
+                    snapshotStartRosterSeq = startRosterSeq,
+                    prebuiltMachineIndex = prebuiltIndex,
+                )
+            }
+        },
+        isExternalMachineMutationActiveLocked = { machineId ->
+            machineManagementCoordinator.isRemovalActiveForMachineLocked(machineId) ||
+                machineManagementCoordinator.isLiveRenameActiveForMachineLocked(machineId)
+        },
+        isExternalMachineNameReservedLocked = { normalizedName ->
+            machineManagementCoordinator.isRemovalActiveForNameLocked(normalizedName) ||
+                machineManagementCoordinator.isLiveRenameActiveForNameLocked(normalizedName)
+        },
+        externalReservedCanonicalNamesLocked = {
+            machineManagementCoordinator.reservedExternalCanonicalNamesLocked()
+        },
+    )
+
     private val machineManagementCoordinator: SpatialMachineManagementCoordinator = SpatialMachineManagementCoordinator(
         hubStorageLock = runtime.hubStorageLock,
         state = _state,
@@ -654,6 +765,34 @@ class SpatialAppController(
         currentMachinesRosterAuthoritySeqLocked = { runtime.machinesRosterAuthoritySeq },
         advanceMachinesRosterAuthoritySeqLocked = { runtime.machinesRosterAuthoritySeq += 1L },
         onReconcileMachinesLocked = runtime::reconcileMachinesForRemoteScreenLocked,
+        onReconcileMachinesWithIndexLocked = { cur, machines, prebuiltIndex ->
+            runtime.reconcileMachinesForRemoteScreenLocked(cur, machines, prebuiltIndex)
+        },
+        onPrepareLocalMachinesReconcileWithIndexLocked = { curState, nextMachines, sharedIndex ->
+            val hubGen = runtime.lifecycleGen
+            // P2-05(R31): Preserve existing pairing socket-roster authority during optimistic local renames
+            // (exact counterpart to `machineManagementCoordinator.prepareMachinesReconcileLocked(preserveLiveAuthority = true)`).
+            val pairingApply = computerPairingCoordinator.prepareMachinesReconcileLocked(
+                machines = nextMachines,
+                prebuiltIndex = sharedIndex,
+                preserveLiveAuthority = true,
+            )
+            val portApply = portPreviewCoordinator.prepareMachinesReconcileLocked(
+                machines = nextMachines,
+                prebuiltIndex = sharedIndex,
+            )
+            val telemetryDelta = machineMetricsCoordinator.prepareMachinesReconcileLocked(
+                expectedHubGen = hubGen,
+                current = curState,
+                machines = nextMachines,
+                prebuiltIndex = sharedIndex,
+            )
+            val apply: (SpatialUiState) -> SpatialUiState = { st ->
+                val withTelemetry = machineMetricsCoordinator.applyMachinesReconcileDelta(st, telemetryDelta)
+                portApply(pairingApply(withTelemetry))
+            }
+            apply
+        },
         onMachinesChanged = { hubGen ->
             val canRefresh = synchronized(runtime.hubStorageLock) {
                 runtime.lifecycleGen == hubGen &&
@@ -683,6 +822,21 @@ class SpatialAppController(
                     poolHealthyDetail = ctx.getString(persona.spacepro.R.string.spacepro_machine_mgmt_demo_pool_healthy),
                 )
             }
+        },
+        isExternalMachineMutationActiveLocked = { machineId ->
+            computerPairingCoordinator.isMachineOpActiveLocked(machineId)
+        },
+        pendingIncarnationForMachineLocked = { machineId ->
+            computerPairingCoordinator.ensureAndGetPendingIncarnationLocked(machineId)
+        },
+        onMachineRemovedLocallyLocked = { machineId ->
+            computerPairingCoordinator.onExternalMachineRemovedLocked(machineId)
+        },
+        isExternalNameReservedLocked = { destName ->
+            computerPairingCoordinator.isNameReservedByPairingLocked(destName)
+        },
+        onExternalReservationsChangedLocked = {
+            computerPairingCoordinator.publishExternalReservationsLocked()
         },
     )
 
@@ -829,12 +983,23 @@ class SpatialAppController(
         activeDemoHubLocked = { runtime.activeDemoHub },
         isCurrentHubGen = runtime::isCurrentHubGen,
         advanceNavTokenLocked = { sessionStreamCoordinator.advanceTerminalNavigationTokenLocked() },
-        onOpenAgentTerminal = { hubGen, key ->
+        onOpenAgentTerminal = { hubGen, key, expectedNavToken ->
             sessionStreamCoordinator.openAgentInSubwindow(
                 sessionKey = key,
                 tab = SubwindowTab.Terminal,
                 expectedHubGen = hubGen,
                 returnWebDestination = HubWebDestination.Machines,
+                expectedNavigationToken = expectedNavToken,
+            )
+        },
+        onOpenAgentTerminalIfValid = { hubGen, key, expectedNavToken, canProceedLocked ->
+            sessionStreamCoordinator.openAgentInSubwindow(
+                sessionKey = key,
+                tab = SubwindowTab.Terminal,
+                expectedHubGen = hubGen,
+                returnWebDestination = HubWebDestination.Machines,
+                expectedNavigationToken = expectedNavToken,
+                canProceedLocked = canProceedLocked,
             )
         },
         onOpenStandaloneTerminal = { hubGen, paneKey, title, hostKind, workspaceId, tabId, paneId, isHomeSpace, onlyIfStillOnMachinesOrTerminal, expectedNavigationToken ->
@@ -851,8 +1016,40 @@ class SpatialAppController(
                 expectedNavigationToken = expectedNavigationToken,
             )
         },
+        onOpenStandaloneTerminalIfValid = { hubGen, paneKey, title, hostKind, workspaceId, tabId, paneId, isHomeSpace, onlyIfStillOnMachinesOrTerminal, expectedNavigationToken, canProceedLocked ->
+            sessionStreamCoordinator.openStandaloneTerminalPane(
+                paneKey = paneKey,
+                title = title,
+                hostKind = hostKind,
+                workspaceId = workspaceId,
+                tabId = tabId,
+                paneId = paneId,
+                isHomeSpace = isHomeSpace,
+                expectedHubGen = hubGen,
+                onlyIfStillOnMachinesOrTerminal = onlyIfStillOnMachinesOrTerminal,
+                expectedNavigationToken = expectedNavigationToken,
+                canProceedLocked = canProceedLocked,
+            )
+        },
         onCloseStandaloneTerminals = { hubGen, paneKeys ->
             sessionStreamCoordinator.closeStandaloneTerminalsIfInspecting(hubGen, paneKeys)
+        },
+        onEnsureLaunchersLoaded = { machineId, hubGen, forceRefresh ->
+            agentModesCoordinator.ensureLaunchersForMachine(machineId, expectedHubGen = hubGen, forceRefresh = forceRefresh)
+        },
+        onEnsureHostLaunchersLoaded = { machineId, host, hubGen, forceRefresh ->
+            agentModesCoordinator.ensureLaunchersForMachine(
+                machineId,
+                expectedHubGen = hubGen,
+                forceRefresh = forceRefresh,
+                host = host,
+            )
+        },
+        verifyLiveGitBranch = { hubGen, machineId, cwd ->
+            val conn = synchronized(runtime.hubStorageLock) {
+                if (runtime.isCurrentHubGen(hubGen)) runtime.activeLiveConnection else null
+            } ?: return@SpatialTerminalPanesCoordinator null
+            persona.core.hub.HubSessionFiles(conn).status(machineId, cwd).branch
         },
     )
 
@@ -1005,6 +1202,9 @@ class SpatialAppController(
             )
         },
         stubGenerationLocked = { key -> runtime.readOnlyStubGenerationLocked(key) },
+        onTerminalSnapshotPublished = { key, snapshot ->
+            terminalPanesCoordinator.onTerminalSnapshotPublished(key, snapshot)
+        },
     )
 
     private val sessionStreamCoordinator: SpatialSessionStreamCoordinator = SpatialSessionStreamCoordinator(
@@ -1027,8 +1227,8 @@ class SpatialAppController(
             val helloGen = liveConn?.currentHello?.value?.takeIf { it.hello === hello }?.generation
             machineManagementCoordinator.onEventStreamHelloDeliveredLocked(hubGen, liveConn, helloGen)
         },
-        onIsEventStreamHelloCurrentForSocketLocked = { hubGen, liveConn ->
-            machineManagementCoordinator.isEventStreamHelloCurrentForSocketLocked(hubGen, liveConn)
+        onValidatedEventStreamSocketGenLocked = { hubGen, liveConn ->
+            machineManagementCoordinator.currentEventStreamHelloSocketGenLocked(hubGen, liveConn)
         },
         onEventStreamPong = { pongId, expectedHubGen -> terminalCoordinator.onEventStreamPong(pongId, expectedHubGen) },
         onRecordTerminalUnsubscribeBarrier = { key, expectedHubGen -> terminalCoordinator.recordUnsubscribeBarrier(key, expectedHubGen) },
@@ -1069,6 +1269,7 @@ class SpatialAppController(
             synchronized(runtime.hubStorageLock) {
                 if (runtime.lifecycleGen == hubGen) {
                     parityCoordinator.invalidateExtensionsAuthorityLocked()
+                    computerPairingCoordinator.onManagersChangedLocked(expectedHubGen = hubGen)
                 }
             }
             assistantGovernanceCoordinator.onManagersRosterInvalidated(hubGen)
@@ -1109,18 +1310,38 @@ class SpatialAppController(
                 assistantGovernanceCoordinator.refreshForExtensionOperation(expectedHubGen = hubGen)
             }
         },
-        onPrepareMachinesManagementReconcileLocked = { hubGen, current, machines ->
+        onPrepareMachinesManagementReconcileLocked = { hubGen, current, machines, eventSocketGen, prebuiltMachineIndex ->
+            // P1-06, P2-R5-01, P2-08(R22), P2-01(R33) & P2-01(R36): Sync incoming pending incarnation
+            // tokens BEFORE management checks removal/rename consent, while still preparing management
+            // BEFORE final pairing reconciliation so the atomic commit captures updated reservations!
+            computerPairingCoordinator.syncPendingIncarnationsForMachinesLocked(machines, prebuiltMachineIndex)
             val mgmtDelta = machineManagementCoordinator.prepareMachinesReconcileLocked(
                 expectedHubGen = hubGen,
                 curState = current,
                 machines = machines,
                 sourceSocketGen = null,
                 isFromEventStream = true,
+                prebuiltIndex = prebuiltMachineIndex,
             )
-            val telemetryDelta = machineMetricsCoordinator.prepareMachinesReconcileLocked(hubGen, current, machines)
+            val pairingApply = computerPairingCoordinator.prepareMachinesReconcileLocked(
+                machines = machines,
+                sourceSocketGen = eventSocketGen,
+                prebuiltIndex = prebuiltMachineIndex,
+            )
+            val portApply = portPreviewCoordinator.prepareMachinesReconcileLocked(
+                machines = machines,
+                prebuiltIndex = prebuiltMachineIndex,
+            )
+            val telemetryDelta = machineMetricsCoordinator.prepareMachinesReconcileLocked(
+                expectedHubGen = hubGen,
+                current = current,
+                machines = machines,
+                prebuiltIndex = prebuiltMachineIndex,
+            )
             val apply: (SpatialUiState) -> SpatialUiState = { st ->
                 val withMgmt = machineManagementCoordinator.applyMachinesReconcileDelta(st, mgmtDelta)
-                machineMetricsCoordinator.applyMachinesReconcileDelta(withMgmt, telemetryDelta)
+                val withTelemetry = machineMetricsCoordinator.applyMachinesReconcileDelta(withMgmt, telemetryDelta)
+                portApply(pairingApply(withTelemetry))
             }
             apply
         },
@@ -1203,6 +1424,7 @@ class SpatialAppController(
         },
         onRefreshHubParityAutomatic = { refreshHubParity(automatic = true) },
         onReconcileSwarmVisibility = { swarmBoardCoordinator.reconcileVisibility() },
+        onReconcileComputerPairingVisibilityLocked = { computerPairingCoordinator.reconcilePollingVisibilityLocked() },
     )
 
     private val messageSendCoordinator: SpatialMessageSendCoordinator = SpatialMessageSendCoordinator(
@@ -1261,6 +1483,8 @@ class SpatialAppController(
         swarmBoardCoordinator = swarmBoardCoordinator,
         machineMetricsCoordinator = machineMetricsCoordinator,
         machineManagementCoordinator = machineManagementCoordinator,
+        computerPairingCoordinator = computerPairingCoordinator,
+        portPreviewCoordinator = portPreviewCoordinator,
         serverSettingsCoordinator = serverSettingsCoordinator,
         messageSendCoordinator = messageSendCoordinator,
         sessionStreamCoordinator = sessionStreamCoordinator,
@@ -1322,6 +1546,7 @@ class SpatialAppController(
                     forceWebParity = false,
                 )
             }
+            workspaceCoordinator.reconcileMachinesPeriodicRefreshLocked()
         }
         if (hadSubwindow && runtime.isCurrentHubGen(capturedHubGen)) {
             closeSubwindow(expectedHubGen = capturedHubGen, restoreReturnDestination = false)
@@ -3069,6 +3294,8 @@ class SpatialAppController(
         val hadSubwindow: Boolean
         synchronized(runtime.hubStorageLock) {
             if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            // P2-07(R26): Reject stale card navigation targeting a machine that no longer exists in the roster!
+            if (machineId !in _state.value.machineById) return
             capturedHubGen = runtime.lifecycleGen
             sessionStreamCoordinator.advanceTerminalNavigationTokenLocked()
             hadSubwindow = _state.value.subwindowMode is SubwindowMode.AgentInspector ||
@@ -3738,6 +3965,180 @@ class SpatialAppController(
         expectedHubGen: Long? = null,
     ) = machineManagementCoordinator.dismissGlobalFeedback(expectedFeedbackToken, expectedHubGen)
 
+    // ---- Wave 46: Native Computer Pairing & Dev-Server Port Forwarding Preview ----
+
+    fun toggleAddComputerPanel(expectedHubGen: Long? = null) =
+        computerPairingCoordinator.toggleAddPanel(expectedHubGen)
+
+    fun openAddComputerPanel(expectedHubGen: Long? = null) =
+        computerPairingCoordinator.openAddPanel(expectedHubGen)
+
+    fun openConfirmComputerPanel(machineId: String?, expectedHubGen: Long? = null) =
+        computerPairingCoordinator.openConfirmPanel(machineId, expectedHubGen)
+
+    fun closeComputerPairingPanel(expectedHubGen: Long? = null) =
+        computerPairingCoordinator.closePanel(expectedHubGen)
+
+    fun setComputerPairingOs(os: persona.core.contracts.api.ComputerOs, expectedHubGen: Long? = null) =
+        computerPairingCoordinator.setOs(os, expectedHubGen)
+
+    fun selectComputerPairingManager(managerId: String, expectedHubGen: Long? = null) =
+        computerPairingCoordinator.selectManager(managerId, expectedHubGen)
+
+    fun retryLoadComputerPairingRoster(expectedHubGen: Long? = null) =
+        computerPairingCoordinator.retryLoadRoster(expectedHubGen)
+
+    fun updateComputerPairingName(rawName: String, expectedHubGen: Long? = null) =
+        computerPairingCoordinator.updateNameDraft(rawName, expectedHubGen)
+
+    fun submitAddComputer(expectedSessionToken: Long? = null, expectedHubGen: Long? = null) =
+        computerPairingCoordinator.submitAdd(expectedSessionToken, expectedHubGen)
+
+    fun requestNewComputerPairingLink(
+        expectedMachineId: String? = null,
+        expectedSessionToken: Long? = null,
+        expectedHubGen: Long? = null,
+        expectedIncarnation: Long? = null,
+    ) = computerPairingCoordinator.requestNewLink(
+        expectedMachineId = expectedMachineId,
+        expectedSessionToken = expectedSessionToken,
+        expectedHubGen = expectedHubGen,
+        expectedIncarnation = expectedIncarnation,
+    )
+
+    fun answerComputerPairing(
+        confirm: Boolean,
+        expectedMachineId: String? = null,
+        expectedSessionToken: Long? = null,
+        expectedHubGen: Long? = null,
+        expectedIncarnation: Long? = null,
+    ) = computerPairingCoordinator.answerPanel(
+        confirm = confirm,
+        expectedMachineId = expectedMachineId,
+        expectedSessionToken = expectedSessionToken,
+        expectedHubGen = expectedHubGen,
+        expectedIncarnation = expectedIncarnation,
+    )
+
+    fun removeBlockingPendingComputer(
+        machineId: String,
+        expectedSessionToken: Long? = null,
+        expectedHubGen: Long? = null,
+        expectedIncarnation: Long? = null,
+    ) = computerPairingCoordinator.removeBlockingPending(
+        machineId = machineId,
+        expectedSessionToken = expectedSessionToken,
+        expectedHubGen = expectedHubGen,
+        expectedIncarnation = expectedIncarnation,
+    )
+
+    fun answerInlinePendingComputer(
+        machineId: String,
+        confirm: Boolean,
+        expectedHubGen: Long? = null,
+        expectedIncarnation: Long? = null,
+    ) = computerPairingCoordinator.answerInlinePending(
+        machineId = machineId,
+        confirm = confirm,
+        expectedHubGen = expectedHubGen,
+        expectedIncarnation = expectedIncarnation,
+    )
+
+    fun simulateDemoComputerJoined(expectedHubGen: Long? = null) =
+        computerPairingCoordinator.simulateDemoComputerJoined(expectedHubGen)
+
+    fun refreshComputerPairingStatus(expectedHubGen: Long? = null) =
+        computerPairingCoordinator.refreshStatus(expectedHubGen)
+
+    fun dismissBlockingRemovalFailure(opId: Long, expectedHubGen: Long? = null) =
+        computerPairingCoordinator.dismissBlockingRemovalFailure(opId, expectedHubGen)
+
+    fun updateCustomPortDraft(
+        machineId: String,
+        rawPort: String,
+        expectedHubGen: Long? = null,
+        expectedConfigEpoch: Long? = null,
+    ) =
+        portPreviewCoordinator.updateCustomPortDraft(machineId, rawPort, expectedHubGen, expectedConfigEpoch)
+
+    fun updateCustomPathDraft(
+        machineId: String,
+        rawPath: String,
+        expectedHubGen: Long? = null,
+        expectedConfigEpoch: Long? = null,
+    ) =
+        portPreviewCoordinator.updateCustomPathDraft(machineId, rawPath, expectedHubGen, expectedConfigEpoch)
+
+    fun setCustomPortSecure(
+        machineId: String,
+        secure: Boolean,
+        expectedHubGen: Long? = null,
+        expectedConfigEpoch: Long? = null,
+    ) =
+        portPreviewCoordinator.setCustomSecure(machineId, secure, expectedHubGen, expectedConfigEpoch)
+
+    fun probeCustomPort(
+        machineId: String,
+        expectedHubGen: Long? = null,
+        expectedConfigEpoch: Long? = null,
+    ) =
+        portPreviewCoordinator.probeCustomPort(machineId, expectedHubGen, expectedConfigEpoch)
+
+    fun openCustomPort(
+        machineId: String,
+        expectedHubGen: Long? = null,
+        expectedConfigEpoch: Long? = null,
+    ) =
+        portPreviewCoordinator.openCustomPort(machineId, expectedHubGen, expectedConfigEpoch)
+
+    fun openPortPreview(
+        machineId: String,
+        port: Int,
+        path: String = "/",
+        secure: Boolean = false,
+        listed: Boolean = false,
+        title: String? = null,
+        expectedHubGen: Long? = null,
+        expectedConfigEpoch: Long? = null,
+    ) = portPreviewCoordinator.openPortPreview(
+        machineId = machineId,
+        port = port,
+        path = path,
+        secure = secure,
+        listed = listed,
+        title = title,
+        expectedHubGen = expectedHubGen,
+        expectedConfigEpoch = expectedConfigEpoch,
+    )
+
+    fun probePort(
+        machineId: String,
+        port: Int,
+        force: Boolean = false,
+        recordMachineFeedback: Boolean = false,
+        expectedHubGen: Long? = null,
+        expectedConfigEpoch: Long? = null,
+    ) = portPreviewCoordinator.probePort(
+        machineId = machineId,
+        port = port,
+        force = force,
+        recordMachineFeedback = recordMachineFeedback,
+        expectedHubGen = expectedHubGen,
+        expectedConfigEpoch = expectedConfigEpoch,
+    )
+
+    fun reloadActivePortPreview(expectedPreviewToken: Long? = null, expectedHubGen: Long? = null) =
+        portPreviewCoordinator.reloadActivePreview(expectedHubGen = expectedHubGen, expectedPreviewToken = expectedPreviewToken)
+
+    fun closeActivePortPreview(expectedPreviewToken: Long? = null, expectedHubGen: Long? = null) =
+        portPreviewCoordinator.closeActivePreview(expectedHubGen = expectedHubGen, expectedPreviewToken = expectedPreviewToken)
+
+    fun reportActivePortPreviewWebError(previewToken: Long, detail: String?, expectedHubGen: Long? = null) =
+        portPreviewCoordinator.reportActivePreviewWebError(previewToken, detail, expectedHubGen)
+
+    fun reportActivePortPreviewIsolationUnsupported(previewToken: Long, expectedHubGen: Long? = null) =
+        portPreviewCoordinator.reportActivePreviewIsolationUnsupported(previewToken, expectedHubGen)
+
     internal var terminalPanesOverrideForTest: persona.core.contracts.api.TerminalPanes?
         get() = terminalPanesCoordinator.terminalPanesOverride
         set(value) { terminalPanesCoordinator.terminalPanesOverride = value }
@@ -3810,6 +4211,55 @@ class SpatialAppController(
 
     fun dismissTerminalPanesError(machineId: String, expectedHubGen: Long? = null) =
         terminalPanesCoordinator.dismissMachineError(machineId, expectedHubGen)
+
+    fun dismissTerminalGitReceipt(machineId: String, expectedHubGen: Long? = null) =
+        terminalPanesCoordinator.dismissGitReceipt(machineId, expectedHubGen)
+
+    fun gitTerminalPaneAction(
+        machineId: String,
+        op: persona.core.contracts.api.PaneGitOp,
+        pane: String? = null,
+        workspaceId: String? = null,
+        hostKind: String? = null,
+        expectedBranch: String? = null,
+        expectedCwd: String? = null,
+        expectedHubGen: Long? = null,
+    ) = terminalPanesCoordinator.gitPaneAction(
+        machineId = machineId,
+        op = op,
+        pane = pane,
+        workspaceId = workspaceId,
+        hostKind = hostKind,
+        expectedBranch = expectedBranch,
+        expectedCwd = expectedCwd,
+        expectedHubGen = expectedHubGen,
+    )
+
+    fun runAgentInTerminalPane(
+        machineId: String,
+        pane: String,
+        launcher: String,
+        hostKind: String? = null,
+        expectedHubGen: Long? = null,
+    ) = terminalPanesCoordinator.runAgentInPane(
+        machineId = machineId,
+        pane = pane,
+        launcher = launcher,
+        hostKind = hostKind,
+        expectedHubGen = expectedHubGen,
+    )
+
+    fun updateTerminalFontZoom(key: SessionKey, fontZoom: Float, expectedHubGen: Long? = null) =
+        terminalPanesCoordinator.updateTerminalFontZoom(key, fontZoom, expectedHubGen)
+
+    fun toggleTerminalSearch(key: SessionKey, expectedHubGen: Long? = null) =
+        terminalPanesCoordinator.toggleTerminalSearch(key, expectedHubGen)
+
+    fun updateTerminalSearchQuery(key: SessionKey, query: String, expectedHubGen: Long? = null) =
+        terminalPanesCoordinator.updateTerminalSearchQuery(key, query, expectedHubGen)
+
+    fun stepTerminalSearchMatch(key: SessionKey, delta: Int, expectedHubGen: Long? = null) =
+        terminalPanesCoordinator.stepTerminalSearchMatch(key, delta, expectedHubGen)
 
     // ---- Connection, Pairing, Demo, SSH Tunnel & WebView Auth ----
 
@@ -4143,6 +4593,7 @@ class SpatialAppController(
         dictationCoordinator.finalizeCancelVoice(prev.voiceCutoffToken)
         prev.demoHub?.close()
         prev.liveConnection?.close()
+        portPreviewCoordinator.closeAsync(prev.portOpener)
     }
 
     internal fun simulateDemoRelocalizationStateRestoreForTest(
@@ -4223,6 +4674,21 @@ class SpatialAppController(
 
     internal fun machineManagementCoordinatorForTest(): SpatialMachineManagementCoordinator =
         machineManagementCoordinator
+
+    internal fun computerPairingCoordinatorForTest(): SpatialComputerPairingCoordinator =
+        computerPairingCoordinator
+
+    internal fun portPreviewCoordinatorForTest(): SpatialPortPreviewCoordinator =
+        portPreviewCoordinator
+
+    internal fun messageSendCoordinatorForTest(): SpatialMessageSendCoordinator =
+        messageSendCoordinator
+
+    internal fun photoCoordinatorForTest(): SpatialPhotoCoordinator =
+        photoCoordinator
+
+    internal fun companionWindowsCoordinatorForTest(): SpatialCompanionWindowsCoordinator =
+        companionWindowsCoordinator
 
     internal fun eventDispatcherForTest(): SpatialServerEventDispatcher =
         sessionStreamCoordinator.eventDispatcher

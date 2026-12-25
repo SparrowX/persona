@@ -1,4 +1,4 @@
 {
-  "spawned_agents": "派出的 {count} 个 Agent",
+  "spawned_agents_other": "派出的 {count} 个 Agent",
   "secretary": "书记官"
 }

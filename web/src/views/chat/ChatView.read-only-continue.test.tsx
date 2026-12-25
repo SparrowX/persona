@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { composerModes, mockComposerPlacements } from "../../test/composer-placements";
+import { openAgentMore } from "../../test/agent-menu";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -125,32 +126,104 @@ it.each(composerModes)("can request a fresh chat and retry an unconfirmed start 
 
 const resumable = { ...source, capabilities: { read: true, terminal: true } };
 
-it.each(composerModes)("keeps Terminal and Resume when stopped while respecting hidden setup controls (%s)", async (mode) => {
+const sendFromComposer = async (text: string) => {
+  const box = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  expect(box).not.toBeNull();
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  await act(async () => {
+    setValue.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const sendButton = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composer.send")}"]`)!;
+  expect(sendButton).not.toBeNull();
+  await act(async () => { sendButton.click(); });
+  await act(async () => { await Promise.resolve(); });
+};
+
+it.each(composerModes)("shows the standard composer directly for stopped resumable Agents without stopped copy (%s)", async (mode) => {
   mockComposerPlacements(mode);
   await open({ ...resumable, permission_mode: "default" });
-  const stopped = host.querySelector("[data-stopped-agent]")!;
-  expect(Boolean(stopped.querySelector("[data-stopped-modes]"))).toBe(mode !== "hidden");
-  const buttons = [...stopped.querySelectorAll("button")];
-  for (const key of ["lib-terminals.terminal", "chat-closed.resume"]) {
-    expect(buttons.find((b) => b.textContent === t(key))?.disabled).toBe(false);
-  }
+  expect(host.querySelector("[data-stopped-agent]")).toBeNull();
+  expect(line()).toBeNull();
+  const box = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  expect(box).not.toBeNull();
+  expect(box.disabled).toBe(false);
+  expect(box.placeholder).toBe(t("chat-chatview.agent_placeholder"));
 });
 
-it.each(composerModes)("keeps recovery usable after a failed resume without a terminal (%s)", async (mode) => {
+it.each(composerModes)("transparently resumes stopped Agents via POST /api/v1/sessions when sending from the composer (%s)", async (mode) => {
   mockComposerPlacements(mode);
-  let rejectResume!: (response: Response) => void;
-  resumeResponse = new Promise((resolve) => { rejectResume = resolve; });
-  await open(resumable, { terminalAvailable: false });
-  act(() => button("chat-closed.resume")!.click());
-  expect(button("chat-closed.resume")?.getAttribute("aria-busy")).toBe("true");
-  expect(line()?.querySelector('[role="status"]')?.textContent).toContain(t("chat-readonly-agent.resuming"));
-  expect(button("chat-readonly-agent.start_new")?.disabled).toBe(true);
+  resumeResponse = Promise.resolve(json({
+    session: { ...resumable, status: "idle", state: "idle", capabilities: { read: true, send: true, terminal: true } },
+  }));
+  await open({
+    ...resumable,
+    pending_permission_mode: "auto",
+    pending_model: { model: "claude-opus-4-6", effort: "high" },
+  }, { terminalAvailable: false });
+  expect(line()).toBeNull();
+  await sendFromComposer("Continue the checkout fix");
   const start = fetcher.mock.calls.find(([url, options]) => url.endsWith("/sessions") && options?.method === "POST");
-  expect(JSON.parse(String(start?.[1]?.body))).toEqual({ machine_id: source.machine_id, resume_session_id: source.session_id });
-  await act(async () => rejectResume(json({ code: "node_unreachable", error: "Offline", delivered: "none" }, 503)));
-  expect(line()?.querySelector('[role="alert"]')?.textContent).toBe(t("chat-closed.resume_failed", { error: t("lib-api.computer_offline") }));
-  expect(button("chat-closed.resume")?.disabled).toBe(false);
-  expect(button("chat-readonly-agent.start_new")?.disabled).toBe(false);
+  expect(start).toBeDefined();
+  expect(JSON.parse(String(start?.[1]?.body))).toMatchObject({
+    machine_id: source.machine_id,
+    resume_session_id: source.session_id,
+    prompt: "Continue the checkout fix",
+    permission_mode: "auto",
+    model: "claude-opus-4-6",
+    effort: "high",
+  });
+  expect(JSON.parse(String(start?.[1]?.body)).client_msg_id).toBeTypeOf("string");
+  expect(location.search).not.toContain("view=term");
+});
+
+it("keeps a failed transparent resume in outbox and retries via POST /api/v1/sessions", async () => {
+  let attempt = 0;
+  fetcher.mockImplementation(async (url: string, options?: RequestInit) => {
+    if (url.endsWith("/sessions") && options?.method === "POST") {
+      attempt += 1;
+      if (attempt === 1) return json({ code: "node_unreachable", error: "Offline", delivered: "none" }, 503);
+      return json({ session: { ...resumable, status: "idle", state: "idle", capabilities: { read: true, send: true, terminal: true } } });
+    }
+    if (url.includes("/items")) return json({ items: [{ id: "message", seq: 1, role: "assistant", kind: "text", text: "Checked the flow.", ts: at }] });
+    return json({});
+  });
+  await open(resumable);
+  await sendFromComposer("Try resuming");
+  await vi.waitFor(() => {
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(t("lib-api.computer_offline"));
+  });
+  const retry = [...host.querySelectorAll<HTMLButtonElement>('[role="alert"] button')]
+    .find((b) => b.textContent === t("chat-outboxbubbles.retry"))!;
+  expect(retry).toBeDefined();
+  await act(async () => retry.click());
+  await vi.waitFor(() => {
+    const starts = fetcher.mock.calls.filter(([url, options]) => url.endsWith("/sessions") && options?.method === "POST");
+    expect(starts).toHaveLength(2);
+  });
+});
+
+it("renders the standard composer for stopped resumable Codex sessions with takeover and keeps takeover in the header menu", async () => {
+  const stoppedCodex: Session = {
+    ...source,
+    agent: "codex",
+    source_kind: "codex_history",
+    capabilities: { read: true, send: false, terminal: true, takeover: { running: false, can_resume: true } },
+  };
+  await open(stoppedCodex);
+  expect(host.querySelector("[data-stopped-agent]")).toBeNull();
+  expect(host.querySelector("[data-codex-readonly-line]")).toBeNull();
+  expect(line()).toBeNull();
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(false);
+
+  // Takeover remains reachable from the header ⋯ menu (under More in the grouped agent menu).
+  act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.more_actions")}"]`)!.click());
+  await act(async () => { await vi.dynamicImportSettled(); await Promise.resolve(); });
+  await vi.waitFor(() => {
+    openAgentMore();
+    const menuText = [...document.querySelectorAll('[role="menu"]')].map((m) => m.textContent ?? "").join(" ");
+    expect(menuText).toContain(t("chat-takeover.takeover"));
+  });
 });
 
 it.each(composerModes)("keeps the new-Agent entry usable when the original computer is offline (%s)", async (mode) => {
@@ -158,7 +231,7 @@ it.each(composerModes)("keeps the new-Agent entry usable when the original compu
   online = false;
   await open(resumable, { terminalAvailable: false });
   expect(line()?.textContent).toContain(t("chat-readonly-agent.computer_offline"));
-  expect(button("chat-closed.resume")).toBeUndefined();
+  expect(host.querySelector("textarea")).toBeNull();
   expect(button("chat-readonly-agent.start_new")?.disabled).toBe(false);
 });
 
@@ -181,12 +254,12 @@ it.each([
 
 it.each([
   ["writable", { capabilities: { read: true, send: true } }, "textarea"],
-  ["stopped with a terminal view", resumable, "[data-stopped-agent]"],
+  ["stopped resumable Agent", resumable, "textarea"],
   ["Codex takeover", { agent: "codex", capabilities: { read: true, takeover: { can_resume: true, running: false } } }, "[data-codex-readonly-line]"],
   ["child", { is_subagent: true, parent_session_id: "parent" }, "[data-subagent-readonly-line]"],
   ["Assistant", { assistant: true }, "textarea"],
   ["guest", { guest: true }, "textarea"],
-] satisfies [string, Partial<Session>, string][])("keeps the existing footer for %s", async (_label, patch, selector) => {
+] satisfies [string, Partial<Session>, string][])("keeps the expected footer for %s", async (_label, patch, selector) => {
   await open({ ...source, ...patch });
   expect(host.querySelector(selector)).not.toBeNull();
   expect(line()).toBeNull();

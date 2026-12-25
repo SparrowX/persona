@@ -26,6 +26,11 @@ var signalOrder = []string{entry.SigCorrection, entry.SigExplicit, entry.SigAskI
 const (
 	hitsPerSession = 8
 	hitGap         = 2 // hits closer than this many seqs are one place
+	// sigRepeatMinConsecutive is the minimum error count in one fold before a
+	// bare object mention re-fires SigRepeat. A single error only fires when it
+	// matches an established contract fingerprint, stopping the SigRepeat
+	// snowball that re-flagged every first failure touching a known tool.
+	sigRepeatMinConsecutive = 2
 )
 
 // screen finds the day's friction without a model: the ledger's corrections; the user's approval and standing
@@ -36,6 +41,10 @@ const (
 func screen(g *gathered, st *store.State, words map[string][]string, corrections []entry.Correction) []hit {
 	wide := entry.Switch(st.Switches, entry.K17DigScope) == "wide"
 	objects := knownObjects(st)
+	// Contract fingerprints are established tool-pitfall anchors (a durable fix,
+	// a recorded pitfall, or a user edit). A single first error that matches one
+	// is still worth surfacing; a bare object mention is not enough.
+	contracts := knownContractObjects(st)
 	var out []hit
 	for _, c := range corrections {
 		if s := g.session(c.Ref); s != nil {
@@ -72,9 +81,21 @@ func screen(g *gathered, st *store.State, words map[string][]string, corrections
 				if f == nil || !f.Known || f.Errors == 0 {
 					continue // unknown is not "no errors"; it is counted (foldsUnknown), not guessed
 				}
-				if obj := touches(f, objects); obj != "" {
+				obj := touches(f, objects)
+				contract := touches(f, contracts)
+				switch {
+				case f.Errors >= sigRepeatMinConsecutive && obj != "":
+					// Repeated failures (>=2) on a known object recover the repeat signal.
 					add(entry.SigRepeat, fmt.Sprintf("%d errors, %s", f.Errors, obj))
-				} else if f.Calls >= 2 || wide {
+				case contract != "":
+					// A single first error matching an existing contract fingerprint
+					// is expanded once; this is the precise antidote path.
+					add(entry.SigRepeat, fmt.Sprintf("contract %s", contract))
+				case f.Errors >= sigRepeatMinConsecutive:
+					// Unknown object / no contract: repeated errors stay a retry
+					// signal and must not be upgraded to SigRepeat (snowball guard).
+					add(entry.SigRetry, fmt.Sprintf("%d errors in %d calls", f.Errors, f.Calls))
+				case f.Calls >= 2 || wide:
 					add(entry.SigRetry, fmt.Sprintf("%d errors in %d calls", f.Errors, f.Calls))
 				}
 			}
@@ -165,6 +186,44 @@ func knownObjects(st *store.State) []string {
 			if n = strings.ToLower(strings.TrimSpace(n)); len(n) >= 3 {
 				out = append(out, n)
 			}
+		}
+	}
+	return uniq(out)
+}
+
+// knownContractObjects returns the tool/host anchors that carry an established
+// contract: a substantive fix, a user edit, or a pinned rule. A pitfall note
+// alone is not a verified contract. A first error touching one of these is a
+// precise contract-fingerprint hit rather than a speculative repeat.
+func knownContractObjects(st *store.State) []string {
+	var out []string
+	for _, e := range st.Entries {
+		if e.Facet != entry.Tools || !e.Live() {
+			continue
+		}
+		// A contract fingerprint needs a substantive antidote or user
+		// authority; a pitfall note alone is not a verified contract.
+		if strings.TrimSpace(e.Fix) == "" && e.User == nil && !e.Pinned {
+			continue
+		}
+		names := []string{e.Object}
+		for _, sc := range e.Scopes {
+			if sc.Kind == entry.ScopeObject {
+				names = append(names, sc.Name)
+			}
+		}
+		for _, n := range names {
+			n = strings.ToLower(strings.TrimSpace(n))
+			if len(n) < 3 {
+				continue
+			}
+			// Persona's own MCP protocol/parameter errors are handled platform
+			// side and must never act as a local contract fingerprint.
+			if strings.Contains(n, "mcp:persona") || strings.Contains(n, "persona_tool") ||
+				strings.Contains(n, "report_to_supervisor") {
+				continue
+			}
+			out = append(out, n)
 		}
 	}
 	return uniq(out)

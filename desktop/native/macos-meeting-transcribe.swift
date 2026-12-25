@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import CoreMedia
 import Darwin
 import Foundation
@@ -174,6 +175,32 @@ private func rmsLevel(from buffer: AVAudioPCMBuffer) -> Double {
     return max(0.0, min(1.0, (db + 50.0) / 36.0))
 }
 
+/// Whether the Mac has a default input device with at least one input channel.
+///
+/// Check this before touching `AVAudioEngine.inputNode`: without an input device the node can still report a
+/// plausible format, and `installTap` then raises an Objective-C exception, which Swift cannot catch.
+private func hasAudioInputDevice() -> Bool {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultInputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var device = AudioDeviceID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
+          device != kAudioObjectUnknown else { return false }
+
+    address.mSelector = kAudioDevicePropertyStreamConfiguration
+    address.mScope = kAudioObjectPropertyScopeInput
+    guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr,
+          size >= UInt32(MemoryLayout<AudioBufferList>.size) else { return false }
+    let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+    defer { raw.deallocate() }
+    guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, raw) == noErr else { return false }
+    let buffers = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+    return buffers.contains { $0.mNumberChannels > 0 }
+}
+
 // MARK: - macOS 26+ SpeechAnalyzer engine
 
 @available(macOS 26.0, *)
@@ -288,6 +315,14 @@ private enum AnalyzerChoice {
 // MARK: - Session Coordinator
 
 final class MeetingTranscriber: @unchecked Sendable {
+    /// Marks the main queue. `dispatchMain()` parks the main thread and drains the main queue on worker threads, so
+    /// `Thread.isMainThread` is false there and cannot tell whether a `main.sync` would deadlock.
+    private static let mainQueueKey: DispatchSpecificKey<Bool> = {
+        let key = DispatchSpecificKey<Bool>()
+        DispatchQueue.main.setSpecific(key: key, value: true)
+        return key
+    }()
+
     private let stateLock = NSLock()
     private var started = false
     private var fileMode = false
@@ -357,6 +392,12 @@ final class MeetingTranscriber: @unchecked Sendable {
         started = true
         fileMode = false
         stateLock.unlock()
+
+        // Checked before the permission requests: they are pointless on a Mac that has nothing to record with.
+        guard hasAudioInputDevice() else {
+            fail("audio-capture", message: "No audio input device")
+            return
+        }
 
         let locale = Locale(identifier: normalizeLocaleIdentifier(rawLocale))
         AVCaptureDevice.requestAccess(for: .audio) { granted in
@@ -474,7 +515,7 @@ final class MeetingTranscriber: @unchecked Sendable {
                 self.tapInstalled = false
             }
         }
-        if Thread.isMainThread {
+        if DispatchQueue.getSpecific(key: Self.mainQueueKey) == true {
             perform()
         } else {
             DispatchQueue.main.sync(execute: perform)
@@ -518,6 +559,12 @@ final class MeetingTranscriber: @unchecked Sendable {
     // MARK: - Live Capture Dispatch
 
     private func startLiveCapture(locale: Locale) {
+        // Checked again before the speech assets, whose download can take over a minute, and by each mic path right
+        // before its tap: the device can be unplugged while a permission prompt or the download is pending.
+        guard hasAudioInputDevice() else {
+            fail("audio-capture", message: "No audio input device")
+            return
+        }
         if #available(macOS 26.0, *) {
             Task {
                 if let choice = await AnalyzerChoice.pick(for: locale) {
@@ -610,6 +657,10 @@ final class MeetingTranscriber: @unchecked Sendable {
     private func startAnalyzerMicOnMain(module: any SpeechModule, targetFormat: AVAudioFormat?) {
         guard !isFinishedOrStopping() else { return }
 
+        guard hasAudioInputDevice() else {
+            fail("audio-capture", message: "No audio input device")
+            return
+        }
         let inputNode = engine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
@@ -822,6 +873,10 @@ final class MeetingTranscriber: @unchecked Sendable {
 
         sfLocale = locale
         sfRecognizer = recognizer
+        guard hasAudioInputDevice() else {
+            fail("audio-capture", message: "No audio input device")
+            return
+        }
         let inputNode = engine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {

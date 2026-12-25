@@ -6,13 +6,12 @@
 //
 // It is an effectful application package: it reads transcript files and runs
 // the resolver goroutine and rate-limited scans. Every host effect is injected
-// through narrow ports (file opener, zstd reader, SQLite query, directory
-// resolver, clock); the package never imports internal/node or any package
-// that reaches it, so the execution-domain import guard stays green. The node
-// root binds the ports to its existing usagezst and shared opencodeusage helpers and keeps
-// the *Node RPC and lifecycle wiring plus thin aliases for the white-box tests.
+// through narrow ports (file opener, zstd reader, directory resolver, clock);
+// the package never imports internal/node or any package that reaches it, so
+// the execution-domain import guard stays green. The node root binds the host
+// ports to usagezst and keeps only the *Node RPC and lifecycle wiring.
 //
-// Wire request shapes are strongly typed (BackfillRequest/ResplitRequest); no
+// Wire request shapes are strongly typed (Request/ResplitStatus); no
 // map[string]any crosses this package's boundary.
 //
 //persona:layer application

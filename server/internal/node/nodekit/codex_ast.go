@@ -82,11 +82,13 @@ type codexASTState struct {
 	homeModified bool
 	pathModified bool
 	headSize     int
+	file         string
+	note         func(reason, where string) // nil in an audit that only asks whether the script is certain to be safe
 }
 
 // codexShellStatements parses a POSIX/bash/zsh wrapper script header into AST statements
-// without ever executing it.
-func codexShellStatements(head string) []*syntax.Stmt {
+// without ever executing it. A shell with options of its own (#!/bin/sh -e) is one only with anyOptions.
+func codexShellStatements(head string, anyOptions bool) []*syntax.Stmt {
 	first, _, _ := strings.Cut(head, "\n")
 	interpreter, ok := strings.CutPrefix(first, "#!")
 	if !ok {
@@ -96,7 +98,7 @@ func codexShellStatements(head string) []*syntax.Stmt {
 	if len(fields) == 2 && filepath.Base(fields[0]) == "env" {
 		fields = fields[1:]
 	}
-	if len(fields) != 1 {
+	if len(fields) == 0 || len(fields) != 1 && !anyOptions {
 		return nil
 	}
 	switch filepath.Base(fields[0]) {
@@ -155,6 +157,10 @@ func (s *codexASTState) evalWord(word *syntax.Word, assignment, quoted bool) (va
 	}
 	var out strings.Builder
 	exact = true
+	unknown := func() { // a NUL stands for the part
+		exact = false
+		out.WriteByte(0)
+	}
 	for i, part := range word.Parts {
 		switch p := part.(type) {
 		case *syntax.Lit:
@@ -178,14 +184,14 @@ func (s *codexASTState) evalWord(word *syntax.Word, assignment, quoted bool) (va
 		case *syntax.SglQuoted:
 			if p.Dollar {
 				// ANSI-C quoting $'...' is treated fail-closed.
-				exact = false
+				unknown()
 				continue
 			}
 			// Single-quoted text is strictly literal in POSIX shells: never expand $HOME or ~.
 			out.WriteString(p.Value)
 		case *syntax.DblQuoted:
 			if p.Dollar {
-				exact = false
+				unknown()
 				continue
 			}
 			sub, subExact, _ := s.evalWord(&syntax.Word{Parts: p.Parts}, assignment, true)
@@ -194,8 +200,12 @@ func (s *codexASTState) evalWord(word *syntax.Word, assignment, quoted bool) (va
 			}
 			out.WriteString(sub)
 		case *syntax.ParamExp:
+			if script, ok := s.vars["0"]; ok && !p.Length && p.Param != nil && p.Param.Value == "0" && p.Exp != nil && p.Exp.Op == syntax.RemLargePrefix && p.Exp.Word.Lit() == "*/" {
+				out.WriteString(filepath.Base(script.val)) // ${0##*/}
+				continue
+			}
 			if !launcherParam(p) || p.Param == nil {
-				exact = false
+				unknown()
 				continue
 			}
 			key := p.Param.Value
@@ -206,7 +216,7 @@ func (s *codexASTState) evalWord(word *syntax.Word, assignment, quoted bool) (va
 					}
 					out.WriteString(s.home)
 				} else {
-					exact = false
+					unknown()
 				}
 				continue
 			}
@@ -216,11 +226,11 @@ func (s *codexASTState) evalWord(word *syntax.Word, assignment, quoted bool) (va
 				}
 				out.WriteString(v.val)
 			} else {
-				exact = false
+				unknown()
 			}
 		default:
 			// Command substitution, arithmetic expansion, process substitution, etc.
-			exact = false
+			unknown()
 		}
 		if out.Len() > s.headSize {
 			return "", false, hasGlob
@@ -245,6 +255,8 @@ func (s *codexASTState) clone() *codexASTState {
 		homeModified: s.homeModified,
 		pathModified: s.pathModified,
 		headSize:     s.headSize,
+		file:         s.file,
+		note:         s.note,
 	}
 }
 
@@ -279,6 +291,9 @@ func (s *codexASTState) applyAssigns(assigns []*syntax.Assign, export bool) (unk
 			}
 		}
 		if a.Name == nil || !syntax.ValidName(a.Name.Value) || a.Append || a.Array != nil || a.Index != nil {
+			if a.Name != nil {
+				s.vars[a.Name.Value] = codexEvalVal{}
+			}
 			unknown = true
 			continue
 		}
@@ -297,6 +312,9 @@ func (s *codexASTState) applyAssigns(assigns []*syntax.Assign, export bool) (unk
 		if a.Naked {
 			if v, ok := s.vars[name]; !ok || !v.exact {
 				unknown = true
+				if !export { // local X: the script's own, not the environment's
+					s.vars[name] = codexEvalVal{}
+				}
 			}
 			continue
 		}
@@ -576,11 +594,14 @@ func ParseCodexScript(
 	maxSize int64,
 	headSize int,
 ) (program, helperPath string, env map[string]string, args []string, envUnknown, branch, hasRemote, ok bool) {
+	if target := PnpmCodexTarget(path); target != "" { // the same as `exec <codex.js> "$@"`
+		return target, "", map[string]string{}, []string{"$@"}, false, false, false, true
+	}
 	// Thin forwarded helper wrapper (`exec /abs/helper arg "$@"`) targeting Codex.
 	if agent, prog, helper, _, fenv, fargs, fUnknown, fRemote, fOK := ParseForwardedWrapper(path, head, home, readHead, nil, maxSize, headSize); fOK && agent == "codex" {
 		return prog, helper, fenv, fargs, fUnknown, false, fRemote, true
 	}
-	stmts := codexShellStatements(head)
+	stmts := codexShellStatements(head, false)
 	if len(stmts) == 0 {
 		return "", "", nil, nil, false, false, false, false
 	}
@@ -927,19 +948,37 @@ func CodexScriptStaticAudit(
 	maxSize int64,
 	headSize int,
 ) (readonlyConflict, hasRemote, setsHome, unverified bool) {
-	return codexScriptStaticAuditWithCLI(path, head, home, readHead, maxSize, headSize, nil)
+	return codexScriptStaticAuditWithCLI(path, head, home, readHead, maxSize, headSize, nil, nil)
 }
 
+// codexScriptStaticAuditWithCLI also gives note, unless it is nil, every reason that rules a script out for all
+// sessions and its place (CodexWrapperRefusal, which then ignores unverified).
 func codexScriptStaticAuditWithCLI(
 	path, head, home string,
 	readHead func(string) (string, error),
 	maxSize int64,
 	headSize int,
 	isCLI func(string) bool,
+	note func(reason, where string),
 ) (readonlyConflict, hasRemote, setsHome, unverified bool) {
 	seen := map[string]bool{}
 	if path != "" {
 		seen[filepath.Clean(path)] = true
+	}
+	type audited struct {
+		file         string
+		pathModified bool
+	}
+	done := map[audited]bool{} // a script two branches call is read once
+	// unread: the audit did not read target. A program that is no script, or is not there, has nothing to read.
+	unread := func(target string) {
+		unverified = true
+		if note == nil || isCLI(target) {
+			return
+		}
+		if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+			note(CodexWrapperUnreadable, target)
+		}
 	}
 
 	var auditFile func(target string, depth int, inheritedPathModified bool)
@@ -1030,12 +1069,14 @@ func codexScriptStaticAuditWithCLI(
 						if a.Name == nil && a.Value != nil {
 							if _, _, ok := state.evalEnvWordAssignment(a.Value); !ok {
 								unverified = true
+								state.forget()
 							}
 						}
 					}
 				}
 			default:
 				unverified = true
+				state.forget()
 			}
 		case *syntax.CallExpr:
 			for _, a := range c.Assigns {
@@ -1048,6 +1089,12 @@ func codexScriptStaticAuditWithCLI(
 			callState := state.clone()
 			if len(c.Assigns) > 0 {
 				callState.applyAssigns(c.Assigns, false)
+			}
+			if note != nil {
+				state.noteCall(c, depth, callState.pathModified)
+			}
+			if name, _, _ := state.evalWord(c.Args[0], false, false); !filepath.IsAbs(name) && !isSafeAuditSetupCmd(name) && name != "set" && name != "cd" {
+				defer state.forget() // a builtin or a function
 			}
 			for _, w := range c.Args {
 				if k, _, ok := callState.evalEnvWordAssignment(w); ok && (k == "CODEX_HOME" || k == "HOME") {
@@ -1147,13 +1194,16 @@ func codexScriptStaticAuditWithCLI(
 			}
 			if filepath.IsAbs(cmdVal) && readHead != nil && depth < 4 {
 				if st, err := os.Stat(cmdVal); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 && st.Size() <= maxSize {
-					if nextHead, err := readHead(cmdVal); err == nil && len(codexShellStatements(nextHead)) > 0 {
+					if nextHead, err := readHead(cmdVal); err == nil && len(codexShellStatements(nextHead, note != nil)) > 0 {
 						auditFile(cmdVal, depth+1, callState.pathModified)
 						return
 					}
 				}
 			}
 			unverified = true
+			if filepath.IsAbs(cmdVal) {
+				unread(cmdVal)
+			}
 		case *syntax.IfClause:
 			unverified = true
 			for cur := c; cur != nil; cur = cur.Else {
@@ -1186,12 +1236,14 @@ func codexScriptStaticAuditWithCLI(
 		case *syntax.WhileClause:
 			unverified = true
 			wState := state.clone()
+			wState.forget()
 			auditStmts(c.Cond, wState, depth)
 			auditStmts(c.Do, wState, depth)
 			mergeBranchMutations(state, wState)
 		case *syntax.ForClause:
 			unverified = true
 			fState := state.clone()
+			fState.forget()
 			auditStmts(c.Do, fState, depth)
 			mergeBranchMutations(state, fState)
 		case *syntax.CaseClause:
@@ -1205,10 +1257,15 @@ func codexScriptStaticAuditWithCLI(
 			unverified = true
 			if c.Body != nil {
 				fnState := state.clone()
+				fnState.forget()
 				auditStmts([]*syntax.Stmt{c.Body}, fnState, depth)
+				state.pathModified = state.pathModified || fnState.pathModified
 			}
+		case *syntax.TestClause, *syntax.ArithmCmd, *syntax.LetClause:
+			unverified = true
 		default:
 			unverified = true
+			state.refuse(CodexWrapperArguments, c)
 		}
 	}
 
@@ -1224,10 +1281,10 @@ func codexScriptStaticAuditWithCLI(
 		}
 	}
 
-	auditHead := func(src string, depth int, inheritedPathModified bool) {
-		stmts := codexShellStatements(src)
+	auditHead := func(file, src string, depth int, inheritedPathModified bool) {
+		stmts := codexShellStatements(src, note != nil)
 		if len(stmts) == 0 {
-			unverified = true
+			unread(file)
 			return
 		}
 		state := &codexASTState{
@@ -1236,24 +1293,35 @@ func codexScriptStaticAuditWithCLI(
 			home:         home,
 			pathModified: inheritedPathModified,
 			headSize:     headSize,
+			file:         file,
+			note:         note,
+		}
+		if note != nil {
+			state.vars["0"] = codexEvalVal{val: file, exact: true}
 		}
 		auditStmts(stmts, state, depth)
 	}
 
 	auditFile = func(target string, depth int, inheritedPathModified bool) {
 		clean := filepath.Clean(target)
-		if seen[clean] {
+		call := audited{clean, inheritedPathModified}
+		if done[call] {
 			unverified = true
+			return
+		}
+		defer func() { done[call] = true }()
+		if seen[clean] {
+			unread(clean)
 			return
 		}
 		seen[clean] = true
 		if readHead == nil || depth > 4 {
-			unverified = true
+			unread(clean)
 			return
 		}
 		st, err := os.Stat(clean)
 		if err != nil || !st.Mode().IsRegular() || st.Mode()&0o111 == 0 || st.Size() > maxSize {
-			unverified = true
+			unread(clean)
 			return
 		}
 		if st.Size() > int64(headSize) {
@@ -1261,10 +1329,10 @@ func codexScriptStaticAuditWithCLI(
 		}
 		nextHead, err := readHead(clean)
 		if err != nil {
-			unverified = true
+			unread(clean)
 			return
 		}
-		auditHead(nextHead, depth, inheritedPathModified)
+		auditHead(clean, nextHead, depth, inheritedPathModified)
 	}
 
 	auditAbsCodexTarget = func(target string, depth int, inheritedPathModified bool) {
@@ -1278,29 +1346,29 @@ func codexScriptStaticAuditWithCLI(
 			return
 		}
 		if depth > 4 {
-			unverified = true
+			unread(target)
 			return
 		}
 		st, err := os.Stat(target)
 		if err != nil || !st.Mode().IsRegular() || st.Mode()&0o111 == 0 {
-			unverified = true
+			unread(target)
 			return
 		}
 		if st.Size() > maxSize {
 			if isCLI != nil {
-				unverified = true
+				unread(target)
 			}
 			return
 		}
 		nextHead, err := readHead(target)
 		if err != nil {
 			if isCLI != nil || err.Error() != "not a script" {
-				unverified = true
+				unread(target)
 			}
 			return
 		}
-		if len(codexShellStatements(nextHead)) == 0 {
-			unverified = true
+		if len(codexShellStatements(nextHead, note != nil)) == 0 {
+			unread(target)
 			return
 		}
 		auditFile(target, depth, inheritedPathModified)
@@ -1330,7 +1398,7 @@ func codexScriptStaticAuditWithCLI(
 		return readonlyConflict, hasRemote, setsHome, unverified
 	}
 
-	auditHead(head, 0, false)
+	auditHead(path, head, 0, false)
 	if target := forwardedWrapperHelperPath(path, head, home); target != "" && !seen[filepath.Clean(target)] {
 		auditFile(target, 1, false)
 	}
@@ -1837,6 +1905,9 @@ func AuditCanonicalCodexResumeTarget(
 	isCLI func(string) bool,
 	probeScript func(path, home string) (agent, program string, senv map[string]string, sargs []string, envUnknown, hasRemote, ok bool),
 ) (unsafe bool, nativeBin string) {
+	if target := PnpmCodexTarget(p); target != "" {
+		return true, target // run the codex.js itself
+	}
 	if agent, prog, senv, _, envUnknown, hasRemote, ok := probeScript(p, home); ok && agent == "codex" && !envUnknown && senv["CODEX_HOME"] == "" && !hasRemote {
 		if CodexWrapperChainSafeForDefaultHome(p, prog, lookupPath, home, isCLI, probeScript) {
 			return false, ""
@@ -1966,7 +2037,7 @@ func AuditCodexScriptFile(
 		}
 		return false, false, false, true
 	}
-	readonlyConflict, hasRemote, setsHome, unverified = codexScriptStaticAuditWithCLI(path, head, home, readHead, maxSize, headSize, isCLI)
+	readonlyConflict, hasRemote, setsHome, unverified = codexScriptStaticAuditWithCLI(path, head, home, readHead, maxSize, headSize, isCLI, nil)
 	if !hasRemote && CodexScriptHasRemote(path, head, home, readHead, maxSize, headSize) {
 		hasRemote = true
 	}

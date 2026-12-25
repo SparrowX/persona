@@ -56,6 +56,9 @@ func (s *Service) logicalUpdatePick(ctx context.Context, session string, change 
 			t, err := s.logicalTarget(ctx, a.MachineID, l)
 			return t.Engine, err
 		})
+		if models.RemovedLauncherPrune(ctx) && !follows && r.Launcher == a.Launcher {
+			return true, nil
+		}
 		next = &r
 	}
 	if !s.sameConversationMachine(session, next.MachineID, c.MachineID) {

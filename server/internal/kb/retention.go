@@ -100,6 +100,7 @@ func marshalLedgerBaseline(l retentionLedger) ([]byte, error) {
 }
 
 func (s *Store) replaceLedgerBaseline(id string, raw []byte, write func(string, []byte) error) error {
+	defer s.ledgerCache.drop(id)
 	return replaceArchiveBaseline(s.ledgerPath(id), s.path(KindChat, id, retentionLog), raw, write)
 }
 
@@ -176,41 +177,79 @@ type ledgerNote struct {
 }
 
 type ledgerUpdate struct {
-	ledger retentionLedger
+	rule   string
 	delta  archiveDelta[map[string]map[string]string]
 	create bool
 }
 
-// applyLedger computes the merged ledger and the final assignments made by this batch. On a read error,
-// pruning uses the longest applicable retention and ingestion leaves the unreadable ledger alone.
+// applyLedger computes the final retention assignments made by this batch using the cached ledger view.
+// On a read error, pruning uses the longest applicable retention and ingestion leaves the unreadable ledger alone.
 func (s *Store) applyLedger(id, usual string, notes []ledgerNote) *ledgerUpdate {
 	if len(notes) == 0 {
 		return nil
 	}
-	l, ok, err := s.readLedger(id)
+	lv, ok, err := s.readLedgerView(id)
 	if err != nil {
 		return nil
 	}
-	if !ok {
-		l = retentionLedger{Version: 1, Rule: usual}
+	baseRule := usual
+	if ok {
+		baseRule = lv.rule
 	}
 	entries := map[string]map[string]string{}
 	for _, n := range notes {
-		if l.note(n.day, n.key, n.rule, n.existed) {
-			if entries[n.day] == nil {
-				entries[n.day] = map[string]string{}
-			}
-			entries[n.day][n.key] = l.Lines[n.day][n.key]
+		cur, has := entries[n.day][n.key]
+		if !has && ok {
+			cur, has = lv.lookup(n.day, n.key)
 		}
+		rule := n.rule
+		switch {
+		case has:
+			rule = unionRules(cur, rule)
+			if rule == cur {
+				continue
+			}
+		case n.existed:
+			rule = unionRules(baseRule, rule)
+			if rule == baseRule {
+				continue
+			}
+		case rule == baseRule:
+			continue
+		}
+		if entries[n.day] == nil {
+			entries[n.day] = map[string]string{}
+		}
+		entries[n.day][n.key] = rule
 	}
 	if ok && len(entries) == 0 {
 		return nil
 	}
 	return &ledgerUpdate{
-		ledger: l,
-		delta:  archiveDelta[map[string]map[string]string]{Gen: l.Gen, Entries: entries},
+		rule:   baseRule,
+		delta:  archiveDelta[map[string]map[string]string]{Gen: lv.gen, Entries: entries},
 		create: !ok,
 	}
+}
+
+func (s *Store) writeLedgerDeltaBaseline(id string, update *ledgerUpdate) error {
+	l, ok, err := s.readLedger(id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		l = retentionLedger{Version: 1, Rule: update.rule}
+	}
+	for day, rules := range update.delta.Entries {
+		if l.Lines == nil {
+			l.Lines = map[string]map[string]string{}
+		}
+		if l.Lines[day] == nil {
+			l.Lines[day] = map[string]string{}
+		}
+		maps.Copy(l.Lines[day], rules)
+	}
+	return s.writeLedgerBaseline(id, l)
 }
 
 // dayLine is one line of a day file as pruning sees it: a message (its row and continuation rows) or a loose row (a

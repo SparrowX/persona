@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_page_untitled">Page</string>
+    <string name="chat_page_failed">This page couldn\'t be loaded.</string>
+    <string name="chat_page_retry">Retry</string>
+    <string name="chat_page_full_screen">Full screen</string>
+    <string name="chat_export_page">[Page: %1$s]</string>
+</resources>

@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -394,17 +395,14 @@ func TestToolViewsWatchPushSplitBatchesAndSizeAccounting(t *testing.T) {
 		return false
 	})
 
-	// itemSize accounts for ToolViews so pushParts splits oversized tool-view batches.
-	oldMax := pushBytesMax
-	pushBytesMax = 600
-	t.Cleanup(func() { pushBytesMax = oldMax })
+	// ItemSize accounts for ToolViews so PushPartsWithLimit splits oversized tool-view batches.
 	vBig := testMapView("v-big", strings.Repeat("route ", 60))
-	parts := pushParts([]proto.Item{
+	parts := sessionexec.PushPartsWithLimit([]proto.Item{
 		{ID: "i1#0", Seq: 1, Kind: proto.KindToolResult, ToolViews: []wire.View{vBig}},
 		{ID: "i2#0", Seq: 2, Kind: proto.KindText, Text: "after"},
-	}, transcript.Span{History: "h", From: 0, To: 2})
+	}, transcript.Span{History: "h", From: 0, To: 2}, 600)
 	if len(parts) != 2 {
-		t.Fatalf("expected pushParts to split oversized ToolViews batch into 2 parts, got %d", len(parts))
+		t.Fatalf("expected PushPartsWithLimit to split oversized ToolViews batch into 2 parts, got %d", len(parts))
 	}
 }
 

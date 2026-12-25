@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/secgate/inboxpolicy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -205,7 +206,7 @@ func (n *Node) isInboxSharedMemoryWrite(toolName string, toolInput json.RawMessa
 	if !inboxpolicy.IsMemoryWriteTool(toolName) {
 		return false
 	}
-	p := workspaceToolPath(toolName, toolInput)
+	p := nodeassistant.WorkspaceToolPath(toolName, toolInput)
 	return p != "" && n.isInboxSharedMemoryPath(p, baseCwd, sessionCwds...)
 }
 

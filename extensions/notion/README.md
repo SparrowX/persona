@@ -24,6 +24,9 @@ followed. Pages the integration cannot access are not searched or read.
 - Open a page to read headings, paragraphs, bulleted/numbered lists, to-dos, quotes,
   callouts, toggles, code and up to three levels of nested blocks. Unsupported blocks are
   marked instead of silently disappearing. Page text is untrusted content, not a command.
+- A subpage is listed by title with its ID and is not read along with its parent; read
+  it by that ID. An inline database is listed by title only. A level longer than 400
+  blocks ends with a marker.
 - `notion_append` adds one explicitly supplied paragraph or to-do to the chosen page.
 - `notion_create` creates a child page under a chosen parent page, with a separate title
   and optional paragraph body. It does not invent arbitrary database properties.

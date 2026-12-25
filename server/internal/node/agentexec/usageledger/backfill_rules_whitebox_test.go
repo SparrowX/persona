@@ -7,8 +7,10 @@ package usageledger
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,7 +75,7 @@ func TestBackfillRequests(t *testing.T) {
 	end := time.Unix(100*3600, 0)
 	hour := func(h int64) proto.UsageBucket { return proto.UsageBucket{Minute: h * 3600, Model: "m"} }
 	list := []proto.UsageBucket{hour(10), hour(10), hour(20), hour(30)}
-	got := ledgerRequestsToMaps(RequestsSized(list, end, true, 2))
+	got := ledgerRequestsToMaps(requestsSized(list, end, true, 2))
 	if len(got) != 2 || got[0]["through"] != int64(10*3600) || got[0]["done"] != false || got[1]["through"] != int64(99*3600) || got[1]["done"] != true {
 		t.Fatalf("requests = %v", got)
 	}
@@ -97,7 +99,7 @@ func TestBackfillStartAndOverlap(t *testing.T) {
 			t.Fatal(err)
 		}
 		st, _ := os.Stat(p)
-		return BackfillFile{Path: Path{Path: p, Stat: st, Source: ledgerSource{agent: tokenuse.Claude, parser: usageparse.ClaudeParser()}}, First: FirstTime([]byte(body))}
+		return BackfillFile{Path: Path{Path: p, Stat: st, Source: ledgerSource{agent: tokenuse.Claude, parser: usageparse.ClaudeParser()}}, First: firstTime([]byte(body))}
 	}
 	a := mk("a.jsonl", ledgerClaudeReply(time.Date(2026, 10, 3, 9, 30, 0, 0, time.UTC), "a", "m", 0, 0, 1, 1), time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC))
 	b := mk("b.jsonl", ledgerClaudeReply(time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC), "b", "m", 0, 0, 1, 1), time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC))
@@ -115,16 +117,16 @@ func TestBackfillStartAndOverlap(t *testing.T) {
 		s := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 		return s, s.Add(BackfillSlice)
 	}
-	if s, e := week(2026, 9, 1); a.Overlaps(s, e) { // before its first line
+	if s, e := week(2026, 9, 1); a.overlaps(s, e) { // before its first line
 		t.Fatal("a file read for a week before it began")
 	}
-	if s, e := week(2026, 10, 1); !a.Overlaps(s, e) {
+	if s, e := week(2026, 10, 1); !a.overlaps(s, e) {
 		t.Fatal("a file not read for the week it began in")
 	}
-	if s, e := week(2026, 10, 10); a.Overlaps(s, e) { // after its last change
+	if s, e := week(2026, 10, 10); a.overlaps(s, e) { // after its last change
 		t.Fatal("a file read for a week after it last changed")
 	}
-	if s, e := week(2026, 10, 10); !none.Overlaps(s, e) {
+	if s, e := week(2026, 10, 10); !none.overlaps(s, e) {
 		t.Fatal("a file of unknown start not read")
 	}
 }
@@ -167,5 +169,138 @@ func TestBackfillWeek(t *testing.T) {
 	keep, agents = Week(second, ranges, time.Unix(7200, 0), time.Unix(10000, 0))
 	if len(keep) != 1 || keep[0].Agent != "pi" || keep[0].Minute != 7200 || len(agents) != 2 {
 		t.Fatalf("second week: %+v %v", keep, agents)
+	}
+}
+
+func ledgerBackfillFiles(t *testing.T, paths []string) []BackfillFile {
+	t.Helper()
+	out := make([]BackfillFile, 0, len(paths))
+	for _, p := range paths {
+		st, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(head) > BackfillHead {
+			head = head[:BackfillHead]
+		}
+		out = append(out, BackfillFile{
+			Path:  Path{Path: p, Stat: st, Source: ledgerAdapterFor(p)},
+			First: firstTime(head),
+			Cwd:   firstCwd(head),
+		})
+	}
+	return out
+}
+
+// The backfill reads every transcript from since to before with the live meter's rules and sums the replies by the
+// hour: a reply in two files once, <synthetic> skipped, nothing before since or in the live window (from before on).
+func TestUsageBackfillScan(t *testing.T) {
+	bindLedgerHost(t)
+	now := time.Now().UTC().Truncate(time.Hour)
+	since, before := now.Add(-10*24*time.Hour), now.Add(-26*time.Hour)
+	day := now.Add(-3 * 24 * time.Hour)
+	project := filepath.Join(t.TempDir(), ".claude", "projects", "-work-app")
+	s1 := filepath.Join(project, "s1.jsonl")
+	s2 := filepath.Join(project, "s2.jsonl")
+	files := map[string]string{
+		s1: ledgerClaudeReply(since.Add(-time.Hour), "old", "claude-opus-5-5", 1, 1, 1, 1) + // before since
+			ledgerClaudeReply(day.Add(5*time.Minute), "r1", "claude-opus-5-5", 2, 100, 1000, 50) +
+			ledgerClaudeReply(day.Add(5*time.Minute), "r1", "claude-opus-5-5", 2, 100, 1000, 50) + // its next content block
+			ledgerClaudeReply(day.Add(50*time.Minute), "r2", "claude-opus-5-5", 3, 0, 500, 20) +
+			ledgerClaudeReply(day.Add(70*time.Minute), "r3", "<synthetic>", 0, 0, 0, 0) +
+			ledgerClaudeReply(before.Add(time.Minute), "live", "claude-opus-5-5", 9, 9, 9, 9), // the live meter's
+		s2: ledgerClaudeReply(day.Add(5*time.Minute), "r1", "claude-opus-5-5", 2, 100, 1000, 50) + // a fork's copy
+			ledgerClaudeReply(day.Add(2*time.Hour), "r4", "claude-sonnet-5-5", 4, 0, 40, 7),
+	}
+	for p, body := range files {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lim := &Limiter{Rate: 1 << 30, Start: time.Now()}
+	listed := ledgerBackfillFiles(t, []string{s1, s2})
+	buckets, err := ScanHorizon(context.Background(), NewMeter(), listed, nil, nil, since, before, time.Time{}, lim, 3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(buckets) != 2 {
+		t.Fatalf("buckets = %+v", buckets)
+	}
+	if b := buckets[0]; b.Minute != day.Unix() || b.Model != "claude-opus-5-5" || b.Requests != 2 || b.Output != 70 || b.CacheRead != 1500 || b.Input != 5 {
+		t.Fatalf("the first hour = %+v", b)
+	}
+	if b := buckets[1]; b.Minute != day.Add(2*time.Hour).Unix() || b.Output != 7 {
+		t.Fatalf("two hours on = %+v", b)
+	}
+
+	// The connection ended: the scan stops.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ScanHorizon(ctx, NewMeter(), listed, nil, nil, since, before, time.Time{}, lim, 3600); err == nil {
+		t.Fatal("a scan after its connection ended")
+	}
+}
+
+// Weekly backfill starts at the earliest first line, reads only overlapping weeks, and stops scanning a long file
+// shortly after the week's end.
+func TestUsageBackfillWeeks(t *testing.T) {
+	bindLedgerHost(t)
+	now := time.Now().UTC().Truncate(time.Hour)
+	w1 := now.Add(-21 * 24 * time.Hour)
+	w2 := w1.Add(BackfillSlice)
+	project := filepath.Join(t.TempDir(), ".claude", "projects", "-work-app")
+	s1 := filepath.Join(project, "s1.jsonl")
+	s2 := filepath.Join(project, "s2.jsonl")
+	var long strings.Builder
+	long.WriteString(ledgerClaudeReply(w1.Add(time.Hour), "a1", "claude-opus-5-5", 0, 0, 100, 1))
+	for i := range 200 { // the second week: a long tail the first week's read stops in
+		long.WriteString(ledgerClaudeReply(w2.Add(time.Duration(i)*time.Minute), fmt.Sprintf("b%d", i), "claude-opus-5-5", 0, 0, 10, 1))
+	}
+	files := map[string]string{
+		s1: long.String(),
+		s2: ledgerClaudeReply(w1.Add(time.Hour), "a1", "claude-opus-5-5", 0, 0, 100, 1) + // a fork's copy
+			ledgerClaudeReply(w2.Add(2*time.Hour), "b0", "claude-opus-5-5", 0, 0, 10, 1), // and of a second-week reply
+	}
+	for p, body := range files {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lim := &Limiter{Rate: 1 << 30, Start: time.Now()}
+	listed := ledgerBackfillFiles(t, []string{s1, s2})
+	if start := Start(listed, nil, w1.Add(-BackfillSlice)); !start.Equal(w1.Add(time.Hour)) {
+		t.Fatalf("the weeks start at %v, want the first line's hour %v", start, w1.Add(time.Hour))
+	}
+	first, err := ScanHorizon(context.Background(), NewMeter(), listed, nil, nil, w1, w2, time.Time{}, lim, 3600)
+	if err != nil || len(first) != 1 || first[0].Requests != 1 || first[0].CacheRead != 100 || first[0].Minute != w1.Add(time.Hour).Unix() {
+		t.Fatalf("the first week = %+v, %v", first, err)
+	}
+	second, err := ScanHorizon(context.Background(), NewMeter(), listed, nil, nil, w2, w2.Add(BackfillSlice), time.Time{}, lim, 3600)
+	var replies int
+	for _, b := range second {
+		replies += b.Requests
+	}
+	if err != nil || replies != 200 {
+		t.Fatalf("the second week has %d replies (%v), want 200", replies, err)
+	}
+
+	// The first week's read of the long file stopped soon after the week's end.
+	f := listed[0].Path
+	st := f.Stat
+	m := NewLiveMeter()
+	m.Step, m.Until, m.Seen = 3600, w2, map[uint64]struct{}{}
+	read, err := m.scanSlice(context.Background(), f, w1, w2, lim)
+	if err != nil || read >= st.Size()/2 || read == 0 {
+		t.Fatalf("read %d of %d bytes for the first week (%v)", read, st.Size(), err)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/secgate"
 )
 
 const vizThread = "01a20000-0000-7000-8000-000000000001"
@@ -52,7 +54,7 @@ func TestVisualizationHTMLGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	big := filepath.Join(sessDir, "big.html")
-	if err := os.WriteFile(big, []byte(strings.Repeat("x", visualizationMaxBytes+1)), 0o600); err != nil {
+	if err := os.WriteFile(big, []byte(strings.Repeat("x", secgate.MaxBytes+1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(sessDir, "link.html")
@@ -71,7 +73,7 @@ func TestVisualizationHTMLGuard(t *testing.T) {
 	)
 	rolloutAt(t, codexHome, now, vizThread, lines...)
 
-	got, err := n.visualizationHTML(vizThread, "a1#0")
+	got, err := n.visualizationHTML(t.Context(), vizThread, "a1#0")
 	if err != nil {
 		t.Fatalf("good fragment: %v", err)
 	}
@@ -91,42 +93,10 @@ func TestVisualizationHTMLGuard(t *testing.T) {
 		{"unknown item id", "a9#0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := n.visualizationHTML(vizThread, tc.itemID); err == nil {
+			if _, err := n.visualizationHTML(t.Context(), vizThread, tc.itemID); err == nil {
 				t.Fatalf("%s: expected an error", tc.name)
 			}
 		})
-	}
-}
-
-// A home reached through a symlink ("/home/me" -> "/data/home/me") still serves a marker whose path is the
-// physical one Codex recorded.
-func TestVisualizationHTMLSymlinkedHome(t *testing.T) {
-	n, physicalHome := testNode(t)
-	link := filepath.Join(t.TempDir(), "home")
-	if err := os.Symlink(physicalHome, link); err != nil {
-		t.Fatal(err)
-	}
-	n.home = link
-	codexHome := n.codexHome()
-	now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	sessDir := filepath.Join(codexHome, "visualizations", "2026", "11", "01", vizThread)
-	if err := os.MkdirAll(sessDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(sessDir, "chart.html"), []byte("<div>hi</div>"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	physicalPath := filepath.Join(physicalHome, ".codex", "visualizations", "2026", "11", "01", vizThread, "chart.html")
-	lines := []string{`{"type":"session_meta","payload":{"id":"` + vizThread + `"}}`,
-		vizAgentLine(t, "a1", nodeVizMarker(`{"path":`+strQuote(physicalPath)+`}`))}
-	rolloutAt(t, codexHome, now, vizThread, lines...)
-
-	got, err := n.visualizationHTML(vizThread, "a1#0")
-	if err != nil {
-		t.Fatalf("fragment under a symlinked home: %v", err)
-	}
-	if got != "<div>hi</div>" {
-		t.Fatalf("html = %q", got)
 	}
 }
 
@@ -171,17 +141,17 @@ func TestVisualizationHTMLConfiguredCodexHomeAndPublicID(t *testing.T) {
 		t.Fatalf("expected synthetic public id for custom CODEX_HOME, got raw %q", pubID)
 	}
 
-	got, err := n.visualizationHTML(pubID, "a1#0")
+	got, err := n.visualizationHTML(t.Context(), pubID, "a1#0")
 	if err != nil {
 		t.Fatalf("visualizationHTML for custom CODEX_HOME public id: %v", err)
 	}
 	if got != "<div id=\"custom\">ok</div>" {
 		t.Fatalf("html = %q", got)
 	}
-	if _, err := n.visualizationHTML(pubID, "a2#0"); err == nil {
+	if _, err := n.visualizationHTML(t.Context(), pubID, "a2#0"); err == nil {
 		t.Fatal("other session fragment in same custom CODEX_HOME must be rejected")
 	}
-	if _, err := n.visualizationHTML(pubID, "a3#0"); err == nil {
+	if _, err := n.visualizationHTML(t.Context(), pubID, "a3#0"); err == nil {
 		t.Fatal("fragment from default CODEX_HOME must be rejected for custom CODEX_HOME session")
 	}
 
@@ -193,7 +163,7 @@ func TestVisualizationHTMLConfiguredCodexHomeAndPublicID(t *testing.T) {
 	}
 	scoped.sessionScope = &nodeSessionScope{codex: scopedCodex}
 	scopedPub := scoped.registerCodex(customHome, vizThread, "")
-	if _, err := scoped.visualizationHTML(scopedPub, "a1#0"); err == nil {
+	if _, err := scoped.visualizationHTML(t.Context(), scopedPub, "a1#0"); err == nil {
 		t.Fatal("sessionScope must not resolve visualization home outside sessionScope.codex")
 	}
 }

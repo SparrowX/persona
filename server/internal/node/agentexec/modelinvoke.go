@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -37,6 +38,75 @@ func LookupModelInvoker(r *Registry, key AdapterKey) (ModelInvoker, error) {
 		return nil, &ModelInvokerNotFoundError{Key: key}
 	}
 	return invoker, nil
+}
+
+// LookupDynamicModelInvoker resolves a connected driver's live model.run
+// capability. The descriptor and invoker must both be dynamic registrations at
+// the same adapter key, and the descriptor must declare both model invocation
+// and the model-run behavior. A selected runtime id is authoritative: it never
+// falls back to a different runtime that merely shares the family. Family-only
+// lookup is used when no runtime id is supplied.
+func LookupDynamicModelInvoker(r *Registry, runtimeID, family string) (ModelInvoker, DriverDescriptor, AdapterKey, bool) {
+	var zeroInvoker ModelInvoker
+	var zeroDescriptor DriverDescriptor
+	var zeroKey AdapterKey
+	if r == nil {
+		return zeroInvoker, zeroDescriptor, zeroKey, false
+	}
+	runtimeID = strings.TrimSpace(runtimeID)
+	family = strings.TrimSpace(family)
+	id, runtimeMatch := runtimeID, true
+	if runtimeID == "" {
+		id, runtimeMatch = family, false
+	}
+	if id == "" {
+		return zeroInvoker, zeroDescriptor, zeroKey, false
+	}
+	for _, key := range r.Descriptors.Keys() {
+		desc, ok := r.Descriptors.LookupDynamic(key)
+		if !ok {
+			continue
+		}
+		if runtimeMatch {
+			if !matchesDynamicRuntimeID(key, desc, id) {
+				continue
+			}
+		} else if !matchesDynamicFamily(key, desc, id) {
+			continue
+		}
+		if !desc.Uses.ModelInvocation || !desc.Behaviors.ModelRun {
+			continue
+		}
+		invoker, ok := r.ModelInvokers.LookupDynamic(key)
+		if !ok || invoker == nil {
+			continue
+		}
+		return invoker, desc, key, true
+	}
+	return zeroInvoker, zeroDescriptor, zeroKey, false
+}
+
+func matchesDynamicRuntimeID(key AdapterKey, desc DriverDescriptor, id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	return matchesRuntimeID(desc, id) ||
+		strings.EqualFold(strings.TrimSpace(string(key.Family)), id) ||
+		strings.EqualFold(strings.TrimSpace(string(desc.Identity.Family)), id)
+}
+
+func matchesDynamicFamily(key AdapterKey, desc DriverDescriptor, family string) bool {
+	return desc.MatchesFamily(family) || matchesDynamicRuntimeID(key, desc, family)
+}
+
+// ValidateDynamicModelEffort applies the connected descriptor's own effort
+// vocabulary. Empty effort means the driver chooses its default.
+func ValidateDynamicModelEffort(desc DriverDescriptor, effort string) error {
+	if effort == "" || desc.AcceptsEffort(effort) {
+		return nil
+	}
+	return fmt.Errorf("effort %q is not supported by driver %q", effort, desc.Identity.Family)
 }
 
 // ModelRunHost is the node-side execution surface a ModelInvoker drives. The

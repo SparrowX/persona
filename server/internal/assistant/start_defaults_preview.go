@@ -15,7 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/startdefaults"
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -179,37 +178,6 @@ func (s *Service) startDefaultsPreviewRoutes() {
 	})
 }
 
-// startDefaultsPreviewErrorStatus separates deterministic resolve/fit refusals from operational read failures.
-// Candidate-source failures keep their separate candidates_error fallback and never come through here.
-func startDefaultsPreviewErrorStatus(err error) int {
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		return http.StatusBadRequest
-	}
-	var lr *assistantwire.LaunchRefusalError
-	if errors.As(err, &lr) {
-		return http.StatusBadRequest
-	}
-	var msg *i18n.Message
-	if errors.As(err, &msg) {
-		if strings.HasPrefix(msg.Key, "external-adapter.") || strings.HasPrefix(msg.Key, "assistant-execution.launch_") {
-			return http.StatusBadRequest
-		}
-		switch msg.Key {
-		case "assistant-model_profiles.err_active_profile_missing",
-			"assistant-model_profiles.err_no_active_profile",
-			"assistant-model_profiles.err_tier_not_found",
-			"assistant-models.err_model_invalid",
-			"assistant-models.err_not_launcher",
-			"assistant-models.err_api_as_launcher",
-			"assistant-tasks.launcher_not_on_machine",
-			"assistant-tasks.launcher_kind_missing":
-			return http.StatusBadRequest
-		}
-	}
-	return http.StatusInternalServerError
-}
-
 // previewStartDefaults answers the preview body. A nil or empty policy, or no fitting rule, reports matched=false,
 // which is exactly the no-policy start (the Codex default goal still applies). The illustrative start goes through the
 // same read-only resolve -> machine fit -> speed validation as a plan edit, so goal, effort and ultracode follow the
@@ -262,7 +230,7 @@ func (s *Service) previewStartDefaults(ctx context.Context, policy *StartDefault
 	}
 	resolved, _, fit, params, err := s.resolvePlanTask(ctx, &previewTask, launchadapt.DraftFromTaskPlan, nil)
 	if err != nil {
-		return nil, startDefaultsPreviewErrorStatus(err), err
+		return nil, models.PreviewErrorStatus(err), err
 	}
 	if facts.Permission == "" && !facts.Readonly {
 		if resolved.EffectiveLegacyMode() == "plan" && fit.SupportsPermissionMode("plan") {

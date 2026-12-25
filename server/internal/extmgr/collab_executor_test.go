@@ -3,6 +3,7 @@ package extmgr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -50,7 +51,8 @@ func TestCollabA2APauseQuarantinesLateReply(t *testing.T) {
 		}
 		close(sent)
 		<-ctx.Done()
-		cancelled = live(context.WithoutCancel(ctx)) != nil
+		cancelled = errors.Is(live(context.WithoutCancel(ctx)), collabwire.ErrOwnerTookOver) &&
+			errors.Is(context.Cause(ctx), collabwire.ErrOwnerTookOver)
 		return collabwire.TurnDispatchOutput{Text: "@verifier late Codex patch ready"}, nil
 	}
 	mux := h.routes()
@@ -149,6 +151,82 @@ func TestCollabRequiresFreshOwnerApproval(t *testing.T) {
 	}
 }
 
+// The approval card outlives the run's five-minute limit: the owner's time is not the Agent's.
+func TestCollabApprovalCardOutlivesTheRunLimit(t *testing.T) {
+	h := newTestManager(t)
+	h.store = newMemStore()
+	t.Cleanup(h.stopCollab)
+	tok := deviceToken("phone", roleFull)
+	yes := true
+	var open time.Duration
+	h.opts.Ask = func(_ context.Context, ix proto.Interaction) (proto.Resolution, error) {
+		open = time.Until(ix.ExpiresAt)
+		return proto.Resolution{Allow: &yes}, nil
+	}
+	h.opts.DispatchCollabTurn = func(ctx context.Context, _ collabwire.TurnDispatchRequest, live func(context.Context) error) (collabwire.TurnDispatchOutput, error) {
+		if due, ok := ctx.Deadline(); !ok || time.Until(due) > 5*time.Minute {
+			t.Errorf("the member's turn is due %v, want within the run's five minutes", due)
+		}
+		return collabwire.TurnDispatchOutput{Text: "done"}, live(ctx)
+	}
+	mux := h.routes()
+	call(t, mux, http.MethodPut, "/api/v1/settings/collab", tok, `{"enabled":true}`)
+	_, created := call(t, mux, http.MethodPost, "/api/v1/collab/groups", tok, `{"name":"Review","members":[{"participant_id":"lead","display_name":"Lead","kind":"persona_agent","role":"member","binding":{"endpoint_kind":"persona_conversation","conversation_id":"c-lead"}}]}`)
+	groupID := created["group"].(map[string]any)["id"].(string)
+	if code, out := call(t, mux, http.MethodPost, "/api/v1/messaging/collab/conversations/"+groupID+"/messages", tok, `{"client_id":"start","text":"@lead review this"}`); code != http.StatusOK {
+		t.Fatalf("send: %d %v", code, out)
+	}
+	h.collab.executor.Wait()
+	if open < 14*time.Minute {
+		t.Fatalf("the card stays open for %v, want about fifteen minutes", open)
+	}
+}
+
+// Turning collaboration off, or stopping the manager, ends the wait for a late reply.
+func TestCollabStopsListeningWhenTurnedOffOrStopped(t *testing.T) {
+	for name, end := range map[string]func(*testing.T, *Manager, http.Handler, string){
+		"off": func(t *testing.T, _ *Manager, mux http.Handler, tok string) {
+			call(t, mux, http.MethodPut, "/api/v1/settings/collab", tok, `{"enabled":false}`)
+		},
+		"stopped": func(_ *testing.T, h *Manager, _ http.Handler, _ string) { h.collab.stopping.Store(true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTestManager(t)
+			h.store = newMemStore()
+			t.Cleanup(h.stopCollab)
+			tok := deviceToken("phone", roleFull)
+			approveCollab(t, h)
+			sent, listening, ended, after := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			h.opts.DispatchCollabTurn = func(ctx context.Context, _ collabwire.TurnDispatchRequest, live func(context.Context) error) (collabwire.TurnDispatchOutput, error) {
+				close(sent)
+				<-ctx.Done()
+				if err := live(context.WithoutCancel(ctx)); !errors.Is(err, collabwire.ErrOwnerTookOver) {
+					t.Errorf("live after the takeover = %v", err)
+				}
+				close(listening)
+				<-ended
+				after <- live(context.WithoutCancel(ctx))
+				return collabwire.TurnDispatchOutput{}, ctx.Err()
+			}
+			mux := h.routes()
+			call(t, mux, http.MethodPut, "/api/v1/settings/collab", tok, `{"enabled":true}`)
+			_, created := call(t, mux, http.MethodPost, "/api/v1/collab/groups", tok, `{"name":"Review","members":[{"participant_id":"lead","display_name":"Lead","kind":"persona_agent","role":"member","binding":{"endpoint_kind":"persona_conversation","conversation_id":"c-lead"}}]}`)
+			groupID := created["group"].(map[string]any)["id"].(string)
+			call(t, mux, http.MethodPost, "/api/v1/messaging/collab/conversations/"+groupID+"/messages", tok, `{"client_id":"start","text":"@lead review this"}`)
+			<-sent
+			if code, out := call(t, mux, http.MethodPost, "/api/v1/collab/groups/"+groupID+"/takeover", tok, ``); code != http.StatusOK {
+				t.Fatalf("takeover: %d %v", code, out)
+			}
+			<-listening
+			end(t, h, mux, tok)
+			close(ended)
+			if err := <-after; err == nil || errors.Is(err, collabwire.ErrOwnerTookOver) {
+				t.Fatalf("live once collaboration ended = %v, want a refusal", err)
+			}
+		})
+	}
+}
+
 // A roundtable started from the web: the chair's members speak in order, one turn each, through their transports.
 func TestCollabRoundtableRoute(t *testing.T) {
 	h := newTestManager(t)
@@ -193,6 +271,67 @@ func TestCollabRoundtableRoute(t *testing.T) {
 		t.Fatalf("takeover: %d %v", code, out)
 	}
 	h.collab.executor.Wait()
+}
+
+// The owner's routes between rounds: ask the chair, then open the round; the detail says whether one is possible.
+func TestCollabNextRoundRoutes(t *testing.T) {
+	h := newTestManager(t)
+	h.store = newMemStore()
+	t.Cleanup(h.stopCollab)
+	tok := deviceToken("phone-collab-next", roleFull)
+	approveCollab(t, h)
+	h.opts.DispatchCollabTurn = func(_ context.Context, req collabwire.TurnDispatchRequest, _ func(context.Context) error) (collabwire.TurnDispatchOutput, error) {
+		return collabwire.TurnDispatchOutput{Text: "from " + string(req.Permit.SpeakerID)}, nil
+	}
+	mux := h.routes()
+	call(t, mux, http.MethodPut, "/api/v1/settings/collab", tok, `{"enabled":true}`)
+	_, created := call(t, mux, http.MethodPost, "/api/v1/collab/groups", tok, `{"name":"RT","members":[
+		{"participant_id":"architect","display_name":"Architect","kind":"persona_agent","role":"chair","binding":{"endpoint_kind":"persona_conversation","conversation_id":"c-arch"}},
+		{"participant_id":"reviewer","display_name":"Reviewer","kind":"persona_agent","role":"reviewer","binding":{"endpoint_kind":"persona_conversation","conversation_id":"c-rev"}}]}`)
+	group := "/api/v1/collab/groups/" + created["group"].(map[string]any)["id"].(string)
+	if _, ok := created["next_round"]; ok {
+		t.Fatal("an idle group offers a round")
+	}
+	_, out := call(t, mux, http.MethodPost, group+"/roundtable", tok, `{"topic":"Ship or wait?"}`)
+	run := group + "/runs/" + out["run"].(map[string]any)["id"].(string)
+	h.collab.executor.Wait()
+	next := func() map[string]any {
+		_, detail := call(t, mux, http.MethodGet, group, tok, "")
+		o, _ := detail["next_round"].(map[string]any)
+		return o
+	}
+	if o := next(); o["available"] != true {
+		t.Fatalf("offer after round 1 = %v", o)
+	}
+	if code, out := call(t, mux, http.MethodPost, run+"/advice", tok, `{}`); code != http.StatusAccepted {
+		t.Fatalf("advice: %d %v", code, out)
+	}
+	h.collab.executor.Wait()
+	watch := deviceToken("watch-collab-next", "answer")
+	if code, _ := call(t, mux, http.MethodPost, run+"/next-round", watch, `{}`); code != http.StatusForbidden {
+		t.Fatalf("next round from a restricted device: %d", code)
+	}
+	if code, out := call(t, mux, http.MethodPost, run+"/next-round", tok, `{"order":["architect"]}`); code != http.StatusBadRequest {
+		t.Fatalf("the chair as a speaker: %d %v", code, out)
+	}
+	code, out := call(t, mux, http.MethodPost, run+"/next-round", tok, `{"order":["reviewer"]}`)
+	if code != http.StatusOK || out["run"].(map[string]any)["current_round"] != float64(2) {
+		t.Fatalf("next round: %d %v", code, out)
+	}
+	h.collab.executor.Wait()
+	if o := next(); o["available"] != false || o["limit"] != "no_new_evidence" {
+		t.Fatalf("offer after two rounds without evidence = %v", o)
+	}
+	if code, out := call(t, mux, http.MethodPost, run+"/next-round", tok, `{}`); code != http.StatusConflict {
+		t.Fatalf("a round past the limit: %d %v", code, out)
+	}
+	if code, out := call(t, mux, http.MethodPost, run+"/summary", tok, `{}`); code != http.StatusAccepted {
+		t.Fatalf("summary after the limit: %d %v", code, out)
+	}
+	h.collab.executor.Wait()
+	if o := next(); o != nil {
+		t.Fatalf("a closed roundtable offers %v", o)
+	}
 }
 
 // Annotate an Agent's answer, then send it back to its author in one step: the author's conversation gets the

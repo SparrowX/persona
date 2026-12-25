@@ -6,8 +6,6 @@ import (
 	"net"
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -24,10 +22,6 @@ func (h *peer) tlsPin() (int, string)                     { return h.Host.TLSPin
 func (h *peer) tlsPins() (int, string, string)            { return h.Host.TLSPins() }
 func (h *peer) sealKey(p string) (string, error)          { return h.Host.SealKey(p) }
 func (h *peer) openKey(s string) (string, error)          { return h.Host.OpenKey(s) }
-func (h *peer) isCenter() bool                            { return h.Host.IsCenter() }
-func (h *peer) isMember() bool                            { return h.Host.IsMember() }
-func (h *peer) centerID() string                          { return h.Host.CenterID() }
-func (h *peer) group() Group                              { return h.Host.Group() }
 func (h *peer) isDeviceRevoked(id string) bool            { return h.Host.IsDeviceRevoked(id) }
 func (h *peer) securityError(w http.ResponseWriter, r *http.Request, st int, code string, f int) {
 	h.Host.SecurityError(w, r, st, code, f)
@@ -50,7 +44,6 @@ func (h *peer) meshRebuild()                        { h.Host.MeshRebuild() }
 func (h *peer) meshPublish(force bool)              { h.Host.MeshPublish(force) }
 func (h *peer) meshPersist(force bool)              { h.Host.MeshPersist(force) }
 func (h *peer) fleetRegroup()                       { h.Host.FleetRegroup() }
-func (h *peer) leftGroup()                          { h.Host.LeftGroup() }
 func (h *peer) enterWS() bool                       { return h.Host.EnterWS() }
 func (h *peer) wSDone()                             { h.Host.WSDone() }
 
@@ -76,16 +69,9 @@ func (h *peer) version() string              { return h.Host.Version() }
 func (h *peer) setupPeerHTTP(l *peerLink)                     { h.Host.SetupPeerHTTP(l) }
 func (h *peer) acceptPeerStream(l *peerLink, id string) error { return h.Host.AcceptPeerStream(l, id) }
 
-func (h *peer) proposeGroupLocked(cur, g Group, promote bool) (Group, error) {
-	return h.Host.ProposeGroupLocked(cur, g, promote)
-}
-func (h *peer) installGroup(cur, next Group, why string) { h.Host.InstallGroup(cur, next, why) }
 func (h *peer) decodeJSONBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
 	return h.Host.DecodeJSONBody(w, r, v, limit)
 }
 func (h *peer) writeBodyErr(w http.ResponseWriter, err, bad error) { h.Host.WriteBodyErr(w, err, bad) }
-func (h *peer) persistGroup(ctx context.Context, qr func(context.Context, string, ...any) pgx.Row, self string, g Group, promote bool) (Group, error) {
-	return h.Host.PersistGroup(ctx, qr, self, g, promote)
-}
 
 func (h *peer) authSourceKey(r *http.Request) string { return h.Host.AuthSourceKey(r) }

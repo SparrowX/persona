@@ -77,7 +77,7 @@ internal class ConversationHistory(private val management: AssistantManagement?,
 
     /** The archived conversations to show: the last read, less deleted tombstones, restoring ones, and open ones. */
     fun shownArchived(open: Set<SessionKey>): List<Session> =
-        archived.orEmpty().filter { !it.deleted && it.key !in deleted && it.key !in restoring && it.key !in open }
+        archived.orEmpty().filter { !it.deleted && !it.isSideChat && it.key !in deleted && it.key !in restoring && it.key !in open }
 
     /** [sessions] with the titles renamed here. */
     fun titled(sessions: List<Session>): List<Session> =
@@ -161,7 +161,7 @@ internal class ConversationHistory(private val management: AssistantManagement?,
         }
         val selected = activeTag
         if (selected != null && !repository.assistant.value.conversationTagFilters.customized &&
-            tagged(sessions).none { it.tags?.contains(selected) == true }) activeTag = null
+            tagged(sessions).none { !it.isSideChat && it.tags?.contains(selected) == true }) activeTag = null
     }
 
     private fun clearRemovedSelection(entries: List<String>?) {
@@ -328,6 +328,8 @@ internal class ConversationHistory(private val management: AssistantManagement?,
         unavailableMessage: String,
         errorMessage: (Exception) -> String,
         onConfirmed: (SessionKey) -> Unit = {},
+        pinnedIds: Set<String> = emptySet(),
+        leaderIds: Set<String> = emptySet(),
     ): ConversationDeleteOutcome {
         val target = deleting ?: return ConversationDeleteOutcome.Ignored
         if (deleteBusy) return ConversationDeleteOutcome.Ignored
@@ -339,7 +341,15 @@ internal class ConversationHistory(private val management: AssistantManagement?,
             onConfirmed(current.key)
             return ConversationDeleteOutcome.Deleted(current.key)
         }
-        if (!conversationDeleteAllowed(current, supported, main, builtIn)) {
+        if (!conversationDeleteAllowed(
+                session = current,
+                supported = supported,
+                main = main,
+                builtIn = builtIn,
+                pinned = current.sessionId in pinnedIds,
+                leader = current.sessionId in leaderIds,
+            )
+        ) {
             deleteError = unavailableMessage
             return ConversationDeleteOutcome.Failed(unavailableMessage)
         }
@@ -396,6 +406,8 @@ internal fun ConversationHistoryDialogs(
     notice: (String) -> Unit, failure: (Exception) -> Unit, customizedTagFilters: Boolean = false,
     mainSession: SessionKey? = null,
     builtInSupervisor: String? = null,
+    pinnedIds: Set<String> = emptySet(),
+    leaderIds: Set<String> = emptySet(),
     deleteSupported: Boolean = false,
     onDeleted: (SessionKey) -> Unit = {},
     showDeleteDialog: Boolean = true,
@@ -450,7 +462,16 @@ internal fun ConversationHistoryDialogs(
             }
         },
         onEditTags = if (history.canEditTags) ({ history.editingTags = it }) else null,
-        canDelete = { session -> conversationDeleteAllowed(session, deleteSupported, mainSession, builtInSupervisor) },
+        canDelete = { session ->
+            conversationDeleteAllowed(
+                session = session,
+                supported = deleteSupported,
+                main = mainSession,
+                builtIn = builtInSupervisor,
+                pinned = session.sessionId in pinnedIds,
+                leader = session.sessionId in leaderIds,
+            )
+        },
         onDelete = if (deleteSupported) ({ history.requestDelete(it) }) else null,
     )
     if (showDeleteDialog) ConversationDeleteDialogHost(
@@ -459,6 +480,8 @@ internal fun ConversationHistoryDialogs(
         scope = scope,
         mainSession = mainSession,
         builtInSupervisor = builtInSupervisor,
+        pinnedIds = pinnedIds,
+        leaderIds = leaderIds,
         deleteSupported = deleteSupported,
         onDeleted = onDeleted,
         notice = notice,
@@ -479,6 +502,8 @@ internal fun ConversationDeleteDialogHost(
     deleteSupported: Boolean,
     onDeleted: (SessionKey) -> Unit,
     notice: (String) -> Unit,
+    pinnedIds: Set<String> = emptySet(),
+    leaderIds: Set<String> = emptySet(),
 ) {
     val resources = androidx.compose.ui.platform.LocalResources.current
     val haptics = rememberHaptics()
@@ -514,6 +539,8 @@ internal fun ConversationDeleteDialogHost(
                             onDeleted(key)
                             notice(resources.getString(R.string.assistant_deleted))
                         },
+                        pinnedIds = pinnedIds,
+                        leaderIds = leaderIds,
                     )
                     if (outcome is ConversationDeleteOutcome.Failed || outcome is ConversationDeleteOutcome.Ignored) Unit
                 }

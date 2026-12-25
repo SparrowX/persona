@@ -60,7 +60,10 @@ data class SpatialMachineFeedback(
     val isError: Boolean = errorKind != null,
     val owner: SpatialMachineFeedbackOwner = SpatialMachineFeedbackOwner.None,
     val token: Long = 0L,
-)
+) {
+    override fun toString(): String =
+        "SpatialMachineFeedback(noticeKind=$noticeKind, errorKind=$errorKind, isError=$isError, owner=$owner, token=$token, detail=<redacted>)"
+}
 
 /** Active inline rename draft bound to a single machine, normalized manager owner, and monotonic token. */
 data class SpatialMachineRenameDraft(
@@ -71,19 +74,34 @@ data class SpatialMachineRenameDraft(
     val saving: Boolean = false,
     val errorKind: SpatialMachineErrorKind? = null,
     val errorDetail: String? = null,
-)
+    /** Pending trust flag captured when the rename draft opened (`P1-04(R36)`). */
+    val pending: Boolean = false,
+    /** Pending incarnation token bound when the rename draft opened (`P1-04(R36)`). */
+    val pendingIncarnation: Long? = null,
+    /** True when the effective rename destination conflicts with an active pairing reservation (`P2-04(R33)`). */
+    val destinationReserved: Boolean = false,
+) {
+    override fun toString(): String =
+        "SpatialMachineRenameDraft(draftToken=$draftToken, saving=$saving, errorKind=$errorKind, machineId=<redacted>, draftName=<redacted>, errorDetail=<redacted>)"
+}
 
-/** Active 2-step remove confirmation bound to a single machine, its normalized manager owner, socket generation, and monotonic token. */
+/** Active 2-step remove confirmation bound to a single machine, its trust status, pending incarnation, normalized manager owner, socket generation, and monotonic token. */
 data class SpatialMachineRemovePrompt(
     val machineId: String,
     val displayName: String,
     val managerOwner: String? = null,
+    val pending: Boolean = false,
+    val pendingIncarnation: Long? = null,
     val confirmToken: Long,
     val socketGeneration: Long? = null,
     val removing: Boolean = false,
     val errorKind: SpatialMachineErrorKind? = null,
     val errorDetail: String? = null,
-)
+) {
+    override fun toString(): String =
+        "SpatialMachineRemovePrompt(pending=$pending, confirmToken=$confirmToken, " +
+            "removing=$removing, errorKind=$errorKind, machineId=<redacted>, displayName=<redacted>, errorDetail=<redacted>)"
+}
 
 /** Per-launcher on-demand quota inspection state, bound to the actual responding computer identity when attributed. */
 data class SpatialLauncherQuotaState(
@@ -94,7 +112,10 @@ data class SpatialLauncherQuotaState(
     val responderTracked: Boolean = false,
     val error: String? = null,
     val failed: Boolean = false,
-)
+) {
+    override fun toString(): String =
+        "SpatialLauncherQuotaState(loading=$loading, hasAnswer=${answer != null}, responderTracked=$responderTracked, failed=$failed, error=<redacted>)"
+}
 
 /** Per-machine management, Herdr runtime, launcher roster, and quota state. */
 data class SpatialMachineDetailManagementState(
@@ -127,6 +148,13 @@ data class SpatialMachineDetailManagementState(
     val feedback: SpatialMachineFeedback? = null,
     val feedbackByOwner: Map<SpatialMachineFeedbackOwner, SpatialMachineFeedback> = emptyMap(),
 ) {
+    override fun toString(): String =
+        "SpatialMachineDetailManagementState(herdrLoaded=${herdr != null}, herdrLoading=$herdrLoading, herdrStarting=$herdrStarting, " +
+            "herdrUnsupported=$herdrUnsupported, herdrFailed=$herdrFailed, launchers=${launchers.size}, launchersLoaded=$launchersLoaded, " +
+            "launchersLoading=$launchersLoading, launchersFailed=$launchersFailed, quotas=${quotaByLauncher.size}, " +
+            "reconnecting=$reconnecting, deploying=$deploying, removing=$removing, restartRequired=$restartRequired, " +
+            "ownerTracked=$ownerTracked, feedback=${feedback != null})"
+
     /**
      * Normalized owner-keyed feedback map, preserving backward compatibility with state snapshots
      * that populate [feedback] directly without explicitly seeding [feedbackByOwner].
@@ -176,7 +204,10 @@ data class SpatialGatewayQuotasState(
     val gateways: List<LauncherQuotaAnswer> = emptyList(),
     val error: String? = null,
     val failed: Boolean = false,
-)
+) {
+    override fun toString(): String =
+        "SpatialGatewayQuotasState(expanded=$expanded, loading=$loading, loaded=$loaded, unsupported=$unsupported, gateways=${gateways.size}, failed=$failed, error=<redacted>)"
+}
 
 /** Localized strings bundle for Demo machine management fixtures (English defaults for pure JVM tests). */
 data class SpatialMachineDemoStrings(
@@ -200,6 +231,11 @@ data class SpatialMachineManagementState(
 ) {
     fun forMachine(machineId: String): SpatialMachineDetailManagementState =
         byMachine[machineId] ?: SpatialMachineDetailManagementState()
+
+    override fun toString(): String =
+        "SpatialMachineManagementState(hubGeneration=$hubGeneration, liveRemovalAuthorized=$liveRemovalAuthorized, " +
+            "machines=${byMachine.size}, hasRenameDraft=${renameDraft != null}, hasRemovePrompt=${removePrompt != null}, " +
+            "gatewayQuotas=$gatewayQuotas, hasGlobalFeedback=${globalFeedback != null})"
 }
 
 /** Normalized health severity bucket for an [AgentLauncher]'s [LauncherHealth]. */
@@ -231,7 +267,9 @@ enum class SpatialDeployPhase {
 
 /** Result of validating a user-entered computer name before calling `PUT /api/v1/machines/{id}/name`. */
 sealed interface SpatialMachineRenameValidation {
-    data class Valid(val normalizedName: String) : SpatialMachineRenameValidation
+    data class Valid(val normalizedName: String) : SpatialMachineRenameValidation {
+        override fun toString(): String = "SpatialMachineRenameValidation.Valid(length=${normalizedName.length})"
+    }
     data object Invalid : SpatialMachineRenameValidation
 }
 
@@ -279,11 +317,71 @@ object SpatialMachineManagementModel {
     )
     private val unicodeEscapePattern = Regex("""\\u([0-9a-fA-F]{4})""")
     private val lineSplitPattern = Regex("""\r\n|[\r\n\u0085\u2028\u2029]""")
+    // P2-13(R25): Full RFC 3986 scheme grammar for authority (`scheme://...`), single-slash
+    // absolute-path (`scheme:/...`), and rootless/opaque (`scheme:value`) URIs while sparing prose
+    // labels (`error: msg`), double-colon symbols (`net::ERR_FAILED`), and `host:port` pairs (`localhost:3000`).
+    private val authorityUriPattern = Regex("""(?i)\b[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s"'<>]|'[^\s"<>])+""")
+    private val absolutePathUriPattern = Regex("""(?i)\b[A-Za-z][A-Za-z0-9+.-]*:/(?:[^\s"'<>]|'[^\s"<>])*""")
+    private val opaqueAbsoluteUriPattern = Regex(
+        """(?i)\b[A-Za-z][A-Za-z0-9+.-]*:(?!:)(?!//)(?!\d{1,5}(?:[\s"'<>,;)]|$))(?:[^\s"'<>]|'[^\s"<>])+""",
+    )
+    // P1-04(R34) & P1-05(R35): Match shared ShareRedact sensitive-query inventory (including `key`/`ticket`,
+    // percent-encoded names, and apostrophes inside values) BEFORE delimiter-sensitive URI stripping!
+    private val sensitiveQueryParamPattern = Regex(
+        """(?is)(?<=[?&])(?:[a-z0-9_.\-]|%[0-9a-f]{2})*(?:sig(?:nature)?|token|secret|pass(?:word|wd|phrase)|pwd|api[_.\-]?keys?|access[_.\-]?keys?|auth(?:orization)?|credential|session[_.\-]?id|cookie|jwt|keys?|tickets?)(?:[a-z0-9_.\-]|%[0-9a-f]{2})*=(?:[^\s&#"<>]|'[^\s&#"<>])*""",
+    )
+    private val nonWhitespaceTokenPattern = Regex("""\S+""")
+    private val percentTripletPattern = Regex("""%([0-9a-fA-F]{2})""")
+
+    private fun decodePercentBounded(input: String, maxPasses: Int = 2): String {
+        var cur = input
+        repeat(maxPasses) {
+            if (!cur.contains('%')) return cur
+            val next = percentTripletPattern.replace(cur) { m ->
+                val code = m.groupValues[1].toInt(16)
+                if (code in 0x20..0x7E) code.toChar().toString() else m.value
+            }
+            if (next == cur) return cur
+            cur = next
+        }
+        return cur
+    }
+
+    private fun redactEncodedCredentialTokens(text: String): String {
+        if (!text.contains('%')) return text
+        // P1-04(R35): Replace non-whitespace tokens in place so original whitespace separators survive
+        // for downstream `schemeSecretPattern` and ordinary diagnostic readability!
+        return nonWhitespaceTokenPattern.replace(text) { m ->
+            val part = m.value
+            if (!part.contains('%')) {
+                part
+            } else {
+                val decoded = decodePercentBounded(part, maxPasses = 2)
+                if (decoded != part && (
+                        urlUserinfoPattern.containsMatchIn(decoded) ||
+                            authorityUriPattern.containsMatchIn(decoded) ||
+                            sensitiveQueryParamPattern.containsMatchIn(decoded) ||
+                            cookieHeaderPattern.containsMatchIn(decoded) ||
+                            authHeaderPattern.containsMatchIn(decoded) ||
+                            kvSecretPattern.containsMatchIn(decoded) ||
+                            sigKvPattern.containsMatchIn(decoded) ||
+                            schemeSecretPattern.containsMatchIn(decoded)
+                        )
+                ) {
+                    "[redacted-url]"
+                } else {
+                    part
+                }
+            }
+        }
+    }
 
     fun isManagementAvailable(workspaceMode: WorkspaceMode): Boolean = when (workspaceMode) {
         WorkspaceMode.Demo -> true
         WorkspaceMode.Unpaired -> false
-        is WorkspaceMode.Live -> workspaceMode.connectionState != ConnectionState.Revoked
+        is WorkspaceMode.Live -> workspaceMode.connectionState != ConnectionState.Revoked &&
+            workspaceMode.connectionState != ConnectionState.AppTooOld &&
+            workspaceMode.connectionState != ConnectionState.HubTooOld
     }
 
     fun isLiveDestructiveOnline(workspaceMode: WorkspaceMode): Boolean = when (workspaceMode) {
@@ -347,8 +445,18 @@ object SpatialMachineManagementModel {
     fun codePointLength(text: String): Int =
         text.trim().let { if (it.isEmpty()) 0 else it.codePointCount(0, it.length) }
 
+    /**
+     * Older hubs that omit `can_deploy` can only redeploy SSH-like machines (never `local`, `link`, or `service`),
+     * matching `web/src/lib/machine-connection-state.ts` and `apple/Persona/Views/Machines/NodeHealthModel.swift`.
+     */
+    fun isDeploySupported(machine: Machine): Boolean {
+        val kind = machine.kind.trim().lowercase(Locale.ROOT)
+        if (kind == "local") return false
+        return machine.canDeploy ?: (kind != "link" && kind != "service")
+    }
+
     fun canTriggerDeploy(machine: Machine, localDeploying: Boolean): Boolean =
-        !machine.deploying && !localDeploying && machine.canDeploy != false
+        !machine.deploying && !localDeploying && isDeploySupported(machine)
 
     fun deployPhaseOf(raw: String?): SpatialDeployPhase = when (raw?.trim()?.lowercase(Locale.ROOT)) {
         "waiting_idle" -> SpatialDeployPhase.WaitingIdle
@@ -464,7 +572,7 @@ object SpatialMachineManagementModel {
         return SpatialMachineErrorKind.Failed to redactErrorText(error.message)
     }
 
-    private fun normalizeDiagnosticEscapes(text: String): String {
+    internal fun normalizeDiagnosticEscapes(text: String): String {
         val unescapedUnicode = unicodeEscapePattern.replace(text) { m ->
             val code = m.groupValues[1].toInt(16)
             val ch = code.toChar()
@@ -478,12 +586,39 @@ object SpatialMachineManagementModel {
         return sb.toString()
     }
 
+    internal fun stripDiagnosticAbsoluteUris(normalized: String): String =
+        normalized
+            .replace(authorityUriPattern, "[redacted-url]")
+            .replace(absolutePathUriPattern, "[redacted-url]")
+            .replace(opaqueAbsoluteUriPattern, "[redacted-url]")
+
     fun redactErrorText(raw: String?): String? {
         val firstLine = raw?.split(lineSplitPattern)?.firstOrNull { it.isNotBlank() }?.trim() ?: return null
         if (firstLine.isEmpty()) return null
         val normalized = normalizeDiagnosticEscapes(firstLine)
+        // P1-02(R26), P1-04(R33), P1-04(R34), P1-05(R35) & P1-03(R36):
+        // Redact whole-line headers, key-value secrets, auth schemes, sensitive query params, and URL userinfo
+        // on the normalized line BEFORE token-local encoded-URI replacement so `Cookie:session=a%2Fb; sid=...`
+        // can never lose its header context before the rest of the line is masked!
+        val lineHeadersRedacted = normalized
+            .replace(urlUserinfoPattern, "$1[redacted]@")
+            .replace(cookieHeaderPattern, "[redacted]")
+            .replace(authHeaderPattern, "[redacted]")
+            .replace(kvSecretPattern, "[redacted]")
+            .replace(sigKvPattern, "[redacted]")
+            .replace(schemeSecretPattern, "[redacted]")
+            .replace(sensitiveQueryParamPattern, "[redacted]")
+        val headersRedacted = redactEncodedCredentialTokens(lineHeadersRedacted)
+            .replace(sensitiveQueryParamPattern, "[redacted]")
+            .replace(urlUserinfoPattern, "$1[redacted]@")
+            .replace(cookieHeaderPattern, "[redacted]")
+            .replace(authHeaderPattern, "[redacted]")
+            .replace(kvSecretPattern, "[redacted]")
+            .replace(sigKvPattern, "[redacted]")
+            .replace(schemeSecretPattern, "[redacted]")
+        val urlsStripped = stripDiagnosticAbsoluteUris(headersRedacted)
         val shareRedacted = ShareRedact.redactPlainText(
-            ShareRedact.stripHubCredentialsInText(normalized, redactOptions),
+            ShareRedact.stripHubCredentialsInText(urlsStripped, redactOptions),
             redactOptions,
         )
         val cleaned = shareRedacted
@@ -495,6 +630,7 @@ object SpatialMachineManagementModel {
             .replace(schemeSecretPattern, "[redacted]")
             .replace(prefixedKeyPattern, "[redacted]")
             .replace(privateIpPattern, "[private-host]")
+            .let(::stripDiagnosticAbsoluteUris)
             .replace(Regex("""\s+"""), " ")
             .trim()
         if (cleaned.isEmpty()) return null

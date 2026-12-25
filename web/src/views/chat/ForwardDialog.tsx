@@ -21,7 +21,7 @@ import type { ForwardBatch, ForwardDraft } from "../../lib/forward";
 import { forwardDraftOf } from "../../lib/forward-draft";
 import { forwardRuns } from "../../lib/forward-group";
 import { forwardLimit, forwardRef, forwardRoute } from "../../lib/forward-block";
-import { forwardBlocks, keyOf, targetDetail, targetTitle, type TargetBlock, type TargetGroup } from "../../lib/forward-targets";
+import { forwardBlocks, keyOf, orderKey, targetDetail, targetTitle, type TargetBlock, type TargetGroup } from "../../lib/forward-targets";
 import { useHubAgentSearch } from "../palette/hub-agent-search";
 import { HubSearchStatus, hubSettled } from "../palette/HubSearchStatus";
 import { agentRowOrder } from "../../lib/agent-row-order";
@@ -66,13 +66,13 @@ import { readPhoto } from "./queue-restore";
 
 type Target = { kind: "persona" } | { kind: "new" } | { kind: "session"; s: Session };
 
-const targetId = (x: Target) => (x.kind === "session" ? keyOf(x.s) : x.kind);
+const targetId = (x: Target) => (x.kind === "session" ? orderKey(x.s) : x.kind);
 
 /** Every chat this page holds: the Agents list's rows and the chats opened here, and Persona's conversations. Send To
  *  (views/settings/DevExportDialog.tsx) lists the same. */
 export function heldSessions(): Session[] {
   const st = getState();
-  const rows = st.features.includes(SESSIONS_LIST_FEATURE) ? [...st.sessionSummaries, ...Object.values(st.sessions).flat()] : Object.values(st.sessions).flat();
+  const rows = (st.features.includes(SESSIONS_LIST_FEATURE) ? [...st.sessionSummaries, ...Object.values(st.sessions).flat()] : Object.values(st.sessions).flat()).filter((s) => !s.unlisted);
   // a child session is no chat to forward to (#5120): it folds into its parent
   return [...foldRows(rows).filter((s) => !s.assistant), ...(st.assistant?.conversations ?? [])];
 }
@@ -194,9 +194,9 @@ function ForwardPicker({ batch, open, onClose }: { batch: ForwardBatch; open: bo
   const draft = drafts[0];
   // what the page holds as it opens (iOS reads the list once): rows don't move under the pointer while it is open
   const held = useMemo(() => ({ sessions: heldSessions(), machines: getState().machines, assistant: getState().assistant, order: sidebarOrderNow() }), [batch]);
-  const from = `${draft.source.mid}/${draft.source.sid}`;
+  const from = orderKey({ machine_id: draft.source.mid, session_id: draft.source.sid });
   const a = held.assistant;
-  const main = a?.main ? `${a.machine_id}/${a.main}` : undefined;
+  const main = a?.main ? orderKey({ machine_id: a.machine_id, session_id: a.main }) : undefined;
   const preview = useMemo(() => {
     const refs = drafts.map((d) => forwardRef(d.raw, d.source, forwardLimit(drafts.length)));
     return forwardRuns(refs).map((run) => run.map((i) => refs[i]));
@@ -292,7 +292,7 @@ function ForwardPicker({ batch, open, onClose }: { batch: ForwardBatch; open: bo
             <Block key={block.id} block={block}>
               {(group) => group.sessions.map((s) => (
                 <TargetRow
-                  key={keyOf(s)}
+                  key={orderKey(s)}
                   s={s}
                   title={targetTitle(s, held.order.conversationTitle)}
                   machine={machineOf(s, group)}
@@ -370,7 +370,7 @@ export function FixedRow({ icon, title, detail, busy, disabled, onClick, id }: {
 export function TargetRow({ s, title, machine, busy, disabled, onClick }: { s: Session; title?: string; machine?: string; busy: boolean; disabled: boolean; onClick: () => void }) {
   const st = stateOf(s);
   return (
-    <button type="button" className={ROW} disabled={disabled && !busy} onClick={onClick} data-forward-target={keyOf(s)}>
+    <button type="button" className={ROW} disabled={disabled && !busy} onClick={onClick} data-forward-target={orderKey(s)}>
       <span aria-hidden className={cx("flex size-7 shrink-0 items-center justify-center rounded-control", s.assistant ? "bg-accent-tint text-accent-ink" : "bg-field shadow-hairline")}>
         {s.assistant ? <Icon name="spark" size={14} /> : <SessionMark s={s} size={14} decorative />}
       </span>

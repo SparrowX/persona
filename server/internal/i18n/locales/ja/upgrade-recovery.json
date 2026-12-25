@@ -38,5 +38,22 @@
   "client_compat_field_protocol": "クライアントプロトコル",
   "client_compat_field_seen": "最終アクティブ",
   "client_compat_field_reason": "理由",
-  "check_client_inventory": "登録済みクライアントのバージョン一覧を読み取れませんでした。"
+  "check_client_inventory": "登録済みクライアントのバージョン一覧を読み取れませんでした。",
+  "client_coverage_recoverable_one": "一覧の1台は最低要件より古いですが回復可能です。そのデバイスで Persona アプリを更新してください。",
+  "client_coverage_recoverable_other": "一覧の {count} 台は最低要件より古いですが回復可能です。各デバイスで Persona アプリを更新してください。",
+  "client_coverage_server_mismatch_one": "一覧の1台は新しいサーバープロトコルを必要としており、アプリの更新だけでは解決しません。",
+  "client_coverage_server_mismatch_other": "一覧の {count} 台は新しいサーバープロトコルを必要としており、アプリの更新だけでは解決しません。",
+  "client_coverage_unobserved_devices": "最新の報告がない登録資格情報が {count} 件あり、ここでは評価されていません。これらも拒否される可能性があります。",
+  "client_coverage_unobserved_title": "この一覧では観測されない範囲です。記録がないことは互換性がある証拠ではありません:",
+  "client_coverage_surface_history": "{days} 日より古い報告は整理されて評価されないため、長く使われていないデバイスは不明です。",
+  "client_coverage_surface_native_only": "保存される一覧はネイティブのスマホ・タブレット・ウォッチアプリのみを対象とします。",
+  "client_coverage_surface_web": "Web クライアントは Hub が選択したビルドが提供されるため、このデバイス一覧には含まれません。",
+  "client_coverage_surface_cli": "CLI や自動化クライアントはプロトコルのみを使いネイティブアプリのビルド番号を送らないため、一覧化されません。",
+  "client_coverage_surface_http": "通常の HTTP やその他の API 連携はこのレポートでは観測されません。",
+  "client_coverage_surface_extensions": "拡張機能は独自の互換性ゲートで確認され、ここにデバイスとして列挙されません。",
+  "client_coverage_lockout_title": "高リスク: 既知の管理可能なデバイスがすべてこの最低要件に拒否されており、最後の管理入口がロックされる可能性があります。",
+  "client_coverage_lockout_body": "最低要件を引き上げる前に、このサーバーを管理できる到達可能な手段を確保し、動作を確認してください。",
+  "client_coverage_lockout_web": "ブラウザで Hub に同梱された Web 画面を開いてください。ネイティブアプリの最低要件の対象外です。",
+  "client_coverage_lockout_local": "Hub マシンで personad upgrade check を実行し、リスクを承認する場合は --allow-client-incompat を付けてローカル切り替えを行ってください。",
+  "client_coverage_lockout_restore": "切り替えが既に行われた場合は、以前の Hub プログラムを復元して起動してください。この直接経路は controlled-upgrade の回復マニフェストやデータベースバックアップを生成しません。"
 }

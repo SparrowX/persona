@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { fileURLToPath } from 'node:url'
 import { OpencodeAcpClient, opencodeCliMajorOf } from '../lib/acp.js'
 import { createMcpProxy } from '../lib/mcp.js'
 import { createOpencodeCompanion } from '../lib/companion.js'
@@ -49,7 +50,8 @@ test('pinned OpenCode reproduces shared MCP replacement and isolates same-direct
     node.resolve = () => ({ allow: true })
     const privateEnv = { ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...JSON.parse(env.OPENCODE_CONFIG_CONTENT), server: { port: Number(new URL(model.url).port), hostname: '0.0.0.0', mdns: true } }) }
     const firstTokens = new Map()
-    const companion = createOpencodeCompanion({ home, bin, env: privateEnv, socketPath: node.path, retryMs: 20, pushDelayMs: 5,
+    const record = join(home, 'tools.jsonl')
+    const companion = createOpencodeCompanion({ home, bin, personadBin: fileURLToPath(new URL('./fake-persona.mjs', import.meta.url)), env: { ...privateEnv, FAKE_OPENCODE_RECORD: record }, socketPath: node.path, retryMs: 20, pushDelayMs: 5,
       assistantAcpFactory: (options) => {
         const client = new OpencodeAcpClient(options)
         client.on('update', (params) => {
@@ -76,7 +78,10 @@ test('pinned OpenCode reproduces shared MCP replacement and isolates same-direct
       assert.equal(companion.live.get(id).turnError, '')
     }
     await Promise.all([prompt(a, 'PROBE_IDENTITY isolated A'), prompt(b, 'PROBE_IDENTITY isolated B')])
-    assert.deepEqual(node.toolCalls.map((call) => call.session_id).sort(), [a, b].sort())
+    const used = readFileSync(record, 'utf8').trim().split('\n').map(JSON.parse)
+    assert.deepEqual(used.map((call) => call.session).sort(), [a, b].sort())
+    for (const { session, above } of used) assert.ok(above.includes(pids[session]), 'the tools run below the conversation they act as')
+    assert.deepEqual(node.toolCalls, [])
 
     // These observations never set a performance threshold. Five process-cold
     // samples and five warm turns; OS page-cache state is uncontrolled.

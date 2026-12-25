@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 )
 
 // ---- a turn whose compactions make no room (#10278) ----
@@ -106,7 +107,7 @@ func (c *codexConn) endTurnLoop() (stop, model string) {
 // message goes to the configured model, and a new chain starts from there if it still fails.
 func (n *Node) leaveLoopingFallback(id, model string) {
 	r := n.modelRecovery(id)
-	if !modelRecoverySwitched(r) || model == "" || r.To != model {
+	if !assistantrecovery.Switched(r) || model == "" || r.To != model {
 		return
 	}
 	n.logger.Printf("assistant %s: leaving fallback %s, whose window cannot hold the conversation", short(id), model)

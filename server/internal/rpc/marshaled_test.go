@@ -165,8 +165,13 @@ func TestCallAppendedFrameBudget(t *testing.T) {
 		got, err := callWrote("http.request", a, budget)
 		value, verr := callWrote("http.request", json.RawMessage(raw), budget)
 		fits := budget == len(line)
-		check(t, !(!bytes.Equal(got, value) || err != verr || (fits && (err != nil || !bytes.Equal(got, line))) ||
-			(!fits && (err != errFrameBudget || len(got) != 0 || ran))), "budget %d for a %d-byte line: wrote %d bytes, %v (Append ran: %v); as a value %d bytes, %v", budget, len(line), len(got), err, ran, len(value), verr)
+		sameErrors := err == nil && verr == nil
+		if !fits {
+			sameErrors = errors.Is(err, errFrameBudget) && errors.Is(err, ErrNotSent) &&
+				errors.Is(verr, errFrameBudget) && errors.Is(verr, ErrNotSent)
+		}
+		check(t, bytes.Equal(got, value) && sameErrors && (fits && bytes.Equal(got, line) || !fits && len(got) == 0 && !ran),
+			"budget %d for a %d-byte line: wrote %d bytes, %v (Append ran: %v); as a value %d bytes, %v", budget, len(line), len(got), err, ran, len(value), verr)
 	}
 }
 

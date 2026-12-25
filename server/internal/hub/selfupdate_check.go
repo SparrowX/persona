@@ -299,7 +299,7 @@ func (u *updater) syncAndroid(ctx context.Context) {
 // updateActiveLocked includes the new process, where boot clears confirmed before confirm starts and running is false.
 // Called with u.mu held.
 func (u *updater) updateActiveLocked() bool {
-	return u.running || !u.confirmed || u.state == "confirming"
+	return u.running || !u.confirmed.Load() || u.state == "confirming"
 }
 
 // setCheckState leaves an install's state, progress and error alone, but still broadcasts refreshed metadata.
@@ -441,7 +441,7 @@ func upgradeRequestedBy(ctx context.Context) upgradeRequester {
 	c := requestClientOf(ctx)
 	version, build, _ := strings.Cut(c.Version, "+")
 	if c.Build > 0 {
-		build = strconv.Itoa(c.Build)
+		build = strconv.FormatInt(c.Build, 10)
 	}
 	return updateprogram.NewRequester(principalOf(ctx).ID, assistantwire.ClientApp{
 		Platform: clientAppPlatform(c.Platform), Version: versionToken(version), Build: versionToken(build),

@@ -2,7 +2,7 @@
 // Persisted in localStorage; unreadable or corrupt storage safely falls back to defaults.
 import { useSyncExternalStore } from "react";
 
-export const STATUS_LINE_ITEMS = ["workspace", "context", "speed", "runtime", "quota"] as const;
+export const STATUS_LINE_ITEMS = ["workspace", "context", "speed", "runtime", "quota", "cache"] as const;
 export type StatusLineItemId = (typeof STATUS_LINE_ITEMS)[number];
 
 export interface StatusLinePrefs {
@@ -18,6 +18,7 @@ const DEFAULT_VISIBLE: Readonly<Record<StatusLineItemId, boolean>> = {
   speed: true,
   runtime: true,
   quota: false,
+  cache: false,
 };
 
 export const DEFAULT_STATUS_LINE_PREFS: StatusLinePrefs = {

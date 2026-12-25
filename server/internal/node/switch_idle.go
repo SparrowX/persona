@@ -40,7 +40,7 @@ func (b *runtimeRegistry) switchPeers() map[*runtimeConn]*rpc.Peer {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, turn := range b.agyWork {
-		if turn.inFlight != 0 || turn.active {
+		if turn.InFlight != 0 || turn.Active {
 			return nil
 		}
 	}
@@ -74,7 +74,7 @@ func (n *Node) verifySwitchIdle(ctx context.Context) bool {
 	}
 	pass := newCodexListPass()
 	rows := n.sessionListIn(ctx, false, pass)
-	if ctx.Err() != nil || !hostsCurrent() || n.sessionListIncomplete(pass, false) || len(pass.refreshingHomes) > 0 || len(pass.unavailable) > 0 ||
+	if ctx.Err() != nil || !hostsCurrent() || n.sessionListIncomplete(pass, false) || len(pass.refreshingHomes) > 0 || len(pass.unavailable)+len(pass.unavailableHomes) > 0 ||
 		slices.ContainsFunc(rows, proto.BlocksPlannedSwitch) {
 		return false
 	}

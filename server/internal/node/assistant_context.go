@@ -39,7 +39,7 @@ func (n *Node) turnContext(id string, c contextAnswer) (block string, commit fun
 		c = n.assistantContext(id)
 	}
 	n.mu.Lock()
-	seen, openIndex := n.ctxSent[id], n.ctxOpenTodoIndex[id]
+	seen, openIndex := n.ctxSent[id], n.assistantState.ctxOpenTodoIndex[id]
 	n.mu.Unlock()
 	block, next, _ := assistant.DeliveryBlock(seen, openIndex, c.Text)
 	snapshot := block != ""
@@ -81,7 +81,7 @@ func (n *Node) turnContext(id string, c contextAnswer) (block string, commit fun
 			return
 		}
 		n.mu.Lock()
-		n.ctxSent, n.ctxOpenTodoIndex = assistant.CommitDelivery(n.ctxSent, n.ctxOpenTodoIndex, id, next)
+		n.ctxSent, n.assistantState.ctxOpenTodoIndex = assistant.CommitDelivery(n.ctxSent, n.assistantState.ctxOpenTodoIndex, id, next)
 		n.mu.Unlock()
 	}
 }
@@ -150,10 +150,10 @@ func (n *Node) contextCompacted(id string) {
 func (n *Node) toolsAtStart(id string, tools []string, eligible, space bool) string {
 	notice := n.missingPersonaMCP.ObserveStart(id, tools, eligible, space, n.logf)
 	n.mu.Lock()
-	added, gone := mcpcatalog.SwapTools(&n.ctxTools, id, tools)
+	added, gone := mcpcatalog.SwapTools(&n.assistantState.ctxTools, id, tools)
 	n.mu.Unlock()
 	if len(added)+len(gone) > 0 {
-		n.logger.Printf("assistant %s: tools changed since its last start (+%v -%v): its prompt cache starts over", short(id), added, gone)
+		n.logger.Printf("assistant %s: tool catalog attribution event=catalog_change added_count=%d gone_count=%d added=%v gone=%v: its prompt cache starts over", short(id), len(added), len(gone), added, gone)
 	}
 	return notice
 }

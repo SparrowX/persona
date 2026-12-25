@@ -58,7 +58,7 @@ func TestDesktopTurnUnreadUntilSeen(t *testing.T) {
 		}
 	}
 	// What is kept is only what still matters: not the sessions whose last turn the app showed anyway.
-	b, _ := os.ReadFile(filepath.Join(dir, SeenFile))
+	b, _ := os.ReadFile(filepath.Join(dir, seenFile))
 	var kept map[string]int64
 	if json.Unmarshal(b, &kept) != nil || len(kept) != 2 || kept[watched] == 0 || kept[beside] == 0 {
 		t.Errorf("kept %s", b)
@@ -74,16 +74,16 @@ func TestDesktopTurnUnreadUntilSeen(t *testing.T) {
 
 // What macOS's commands print: lsappinfo's bundle id line and ioreg's idle time in nanoseconds.
 func TestAttendedFromMacOSOutput(t *testing.T) {
-	if id := FrontBundleID(`"CFBundleIdentifier"="com.anthropic.claudefordesktop"` + "\n"); id != BundleID {
+	if id := frontBundleID(`"CFBundleIdentifier"="com.anthropic.claudefordesktop"` + "\n"); id != BundleID {
 		t.Errorf("bundle id %q", id)
 	}
-	if id := FrontBundleID("ASN:0x0-0x1:\n"); id != "" {
+	if id := frontBundleID("ASN:0x0-0x1:\n"); id != "" {
 		t.Errorf("no bundle id: %q", id)
 	}
-	if d, ok := HIDIdle(`+-o IOHIDSystem  <class IOHIDSystem>` + "\n" + `  |   "HIDIdleTime" = 6425263791` + "\n"); !ok || d != 6425263791*time.Nanosecond {
+	if d, ok := hidIdle(`+-o IOHIDSystem  <class IOHIDSystem>` + "\n" + `  |   "HIDIdleTime" = 6425263791` + "\n"); !ok || d != 6425263791*time.Nanosecond {
 		t.Errorf("idle %v %v", d, ok)
 	}
-	if _, ok := HIDIdle("nothing\n"); ok {
+	if _, ok := hidIdle("nothing\n"); ok {
 		t.Error("an idle time from nothing")
 	}
 }

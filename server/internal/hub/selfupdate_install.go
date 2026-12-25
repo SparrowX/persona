@@ -531,20 +531,25 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 				return
 			}
 		}
-		paused := false
+		paused, revertedReusedTools := false, false
 		restore := func() {
-			if err := u.restorePrograms(p); err == nil {
+			if swapped {
+				if err := u.restorePrograms(p); err != nil {
+					u.h.logf("update: restore failed, recovery retained: %v", err)
+					return
+				}
 				swapped = false
-				if p.ControlledAttempt != "" {
-					u.clearFailedControlled()
-				} else {
-					_ = os.Remove(update.PendingPath(u.dir))
-				}
-				if paused {
-					u.h.resumeDevelopmentWriters()
-				}
+			}
+			updateprogram.RestoreRuntimeReusedToolsAfterFailedSwitch(revertedReusedTools, configDir(u.h.cfg), u.dir)
+			revertedReusedTools = false
+			if p.ControlledAttempt != "" {
+				u.clearFailedControlled()
 			} else {
-				u.h.logf("update: restore failed, recovery retained: %v", err)
+				_ = os.Remove(update.PendingPath(u.dir))
+			}
+			if paused {
+				u.h.resumeDevelopmentWriters()
+				paused = false
 			}
 		}
 		if !cutover.Empty() {
@@ -555,14 +560,26 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 			adoption = p // cleanup must carry the same attempt ID as the bound development journal
 		}
 		clientChange := m.Protocol != proto.Protocol || m.MinClientProtocol != proto.MinClientProtocol || m.MinAppBuild != proto.MinAppBuild
-		if !cutover.Empty() || clientChange {
+		needsLegacyTools := updateprogram.NeedsLegacyReusedTools(r)
+		if !cutover.Empty() || clientChange || needsLegacyTools {
 			pauseCtx, cancel := context.WithTimeout(context.Background(), developmentQuiesceWait)
 			paused = true // even on a drain timeout, rollback must release the admission gate
 			err := u.h.pauseForSwitch(pauseCtx)
+			if err == nil && needsLegacyTools {
+				err = u.h.pauseDevelopmentWriters(pauseCtx)
+			}
 			cancel()
 			if err != nil {
 				restore()
 				fail(err)
+				return
+			}
+		}
+		if needsLegacyTools {
+			var revertErr error
+			if revertedReusedTools, revertErr = updateprogram.PrepareRuntimeReusedToolsForCandidateSwitch(r, configDir(u.h.cfg), u.dir); revertErr != nil {
+				restore()
+				fail(revertErr)
 				return
 			}
 		}

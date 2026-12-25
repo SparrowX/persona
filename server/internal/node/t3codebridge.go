@@ -14,99 +14,13 @@ import (
 
 // Thin RuntimeHost wiring for the in-process T3 Code bridge. The bridge protocol
 // and adapter logic live in server/internal/node/agentexec/t3code; this file owns the
-// RuntimeHost lifecycle state, the Node engine probe and the overridable test knobs.
+// RuntimeHost lifecycle state and the Node engine probe.
 
 const t3codeRuntimeID = t3code.RuntimeID
 
-// Test/lifecycle knobs. Tests override these node-owned copies and call
-// syncT3Knobs once in setup/teardown. Production hot paths must not rewrite the
-// adapter globals (the unsynchronized writes raced with bridge reads).
-var (
-	t3codeBridgePoll    = t3code.PollInterval
-	t3codeBridgeRestart = t3code.RestartInterval
-	t3codeSessionTTL    = t3code.SessionTTL
-	t3codeListMost      = t3code.ListMost
-	t3codeReadPages     = t3code.ReadPages
-	t3codeBin           = t3code.Bin
-	t3codeRun           = t3code.Run
-	t3codeAlive         = t3code.Alive
-)
-
-// syncT3Knobs pushes test-overridden node knobs into the adapter package.
-// Test setup/teardown only; never call from a running bridge/engine hot path.
-func syncT3Knobs() {
-	t3code.PollInterval = t3codeBridgePoll
-	t3code.RestartInterval = t3codeBridgeRestart
-	t3code.SessionTTL = t3codeSessionTTL
-	t3code.ListMost = t3codeListMost
-	t3code.ReadPages = t3codeReadPages
-	t3code.Bin = t3codeBin
-	t3code.Run = t3codeRun
-	t3code.Alive = t3codeAlive
-}
-
-// Compatibility aliases for the node white-box tests that predate the T3 Code
-// extraction. The implementation and its test seams live in
-// server/internal/node/agentexec/t3code.
-type t3codeBridge = t3code.Bridge
-type t3codeQuestion = t3code.Question
-type t3codeWaitingFileBody = t3code.WaitingFileBody
-type t3codeWaiting = t3code.Waiting
-type t3codeThreadListed = t3code.ThreadListed
-
-var t3codeModes = t3code.Modes
-
-func newT3CodeMCP(endpoint, token string) *t3code.MCP { return t3code.NewMCP(endpoint, token) }
-
-func newT3CodeBridge(mcp *t3code.MCP, conn net.Conn, logf func(string, ...any)) *t3code.Bridge {
-	return t3code.NewBasicBridge(mcp, conn, logf)
-}
-
-const (
-	t3codeStateDB     = t3code.StateDB
-	t3codeWaitingFile = t3code.WaitingFile
-)
-
-func newT3CodeWaitingForTest(thread t3codeThreadListed) *t3codeWaiting {
-	return t3code.NewWaitingForTest(thread)
-}
-func t3codeWithinCeiling(m string) bool { return t3code.WithinCeiling(m) }
-
-const t3codeAttachmentOnly = t3code.AttachmentOnly
-
-var (
-	t3codeAgent       = t3code.AgentForTest
-	t3codeAnswers     = t3code.AnswersForTest
-	t3codeAskID       = t3code.AskIDForTest
-	t3codeInteraction = t3code.InteractionForTest
-	t3codeItem        = t3code.ItemForTest
-	t3codeLaunchTitle = t3code.LaunchTitleForTest
-	t3codeLive        = t3code.LiveForTest
-	t3codeMCPEndpoint = t3code.MCPEndpointForTest
-	t3codeMode        = t3code.ModeForTest
-	t3codeSessionID   = t3code.SessionIDForTest
-)
-var t3codeRuntimeModes = t3code.RuntimeModes
-
-const t3codeMCPProtocol = t3code.MCPProtocol
-
-type (
-	t3codeClaude    = t3code.Claude
-	t3codeToolError = t3code.ToolError
-)
-
-func newT3CodeBridgeForTest(stateDB string, logf func(string, ...any)) *t3code.Bridge {
-	return t3code.NewBridgeForTestState(stateDB, logf)
-}
-
-type t3codeProject = t3code.Project
-type t3codeTimelineItem = t3code.TimelineItem
-
-const t3codeWaitingPrefix = t3code.WaitingPrefix
-
-func newT3CodeClaude(session string, earlier []string, codex string) t3codeClaude {
-	return t3code.NewClaudeForTest(session, earlier, codex)
-}
+// t3codeBin resolves the local t3 binary for the engine probe; TestMain and engine
+// probe tests override it to isolate host PATH lookups.
+var t3codeBin = t3code.Bin
 
 // t3codeBridgeState is the RuntimeHost-owned lifecycle wrapper for the T3 Code bridge.
 type t3codeBridgeState struct {
@@ -166,7 +80,7 @@ func (rh *RuntimeHost) t3codeBridgeLoop(ctx context.Context, done chan struct{})
 			}
 			if err != nil {
 				rh.setT3CodeStatus(err.Error())
-				rh.logger.Printf("t3code bridge: %v (again in %s)", err, t3codeBridgeRestart)
+				rh.logger.Printf("t3code bridge: %v (again in %s)", err, t3code.RestartInterval)
 			}
 		} else {
 			rh.setT3CodeStatus("")
@@ -174,7 +88,7 @@ func (rh *RuntimeHost) t3codeBridgeLoop(ctx context.Context, done chan struct{})
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(t3codeBridgeRestart):
+		case <-time.After(t3code.RestartInterval):
 		}
 	}
 }
@@ -253,9 +167,7 @@ func (n *Node) t3codeEngine(ctx context.Context) proto.Engine {
 	return e
 }
 
-// t3codeHome / t3codeServerOf are node-root wrappers used by the transcript and usage
-// adapters. The adapter globals keep their defaults in production; tests propagate
-// their overrides once via syncT3Knobs in setup.
+// t3codeHome / t3codeServerOf are node-root wrappers used by the transcript and usage adapters.
 func t3codeHome() string { return t3code.Home() }
 
 func t3codeServerOf(home string) (t3code.ServerState, bool) {

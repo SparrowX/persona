@@ -107,6 +107,7 @@ export function lastActivity(todo: Todo, lookup?: SessionLookup, restoredAt = 0)
     ms(todo.created_at),
     ms(todo.reopened_at),
     ms(todo.done_at),
+    ms(todo.idle?.since),
     ms(sup?.updated_at),
     ms(sup?.progress?.at),
     ms(latestReview(sup)?.at),
@@ -188,7 +189,8 @@ export function triage(todo: Todo, lookup: SessionLookup | undefined, now: numbe
   // Live owner requests above still have an actionable home.
   if (todo.wait != null && !closed) return at("parked", todo.wait.kind === "pr_merge" ? "pr_open" : "parked");
   // rule 8's signals, read here so rule 9 yields to them: a turn or review still awaiting acceptance stays Just finished
-  const finished = status === "unread" || review === "pending_review" || (ask && !ask.outcome) || ask?.outcome === "done";
+  const coreFinished = !closed && todo.phase === "idle" && todo.idle?.reason === "finished";
+  const finished = status === "unread" || review === "pending_review" || (ask && !ask.outcome) || ask?.outcome === "done" || coreFinished;
   const acceptanceRequired = review === "pending_review" || Boolean(todo.supervision?.supervisor);
   // a parked hold is its supervisor's reading of the latest turn: an agent session left unread does not hide its PR
   // accepted or delivered work keeps its finished semantics whatever its PR facts say (#7614, #5732)

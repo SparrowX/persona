@@ -24,39 +24,54 @@ const archiveDeltaBaselineDivisor = 10
 // replayArchiveDeltas applies newline-terminated JSON records of the baseline's generation in file order.
 // A partial tail is uncommitted. An invalid complete record must surface as a read error.
 func replayArchiveDeltas[T any](path string, gen uint64, apply func(T)) error {
+	_, _, _, err := replayArchiveDeltasWithStamp(path, gen, apply)
+	return err
+}
+
+func replayArchiveDeltasWithStamp[T any](path string, gen uint64, apply func(T)) (archiveFileStamp, bool, bool, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return archiveFileStamp{exists: false}, false, true, nil
 	}
 	if err != nil {
-		return err
+		return archiveFileStamp{}, false, false, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return archiveFileStamp{}, false, false, err
+	}
 	r := bufio.NewReader(f)
 	for n := 1; ; n++ {
 		line, err := r.ReadBytes('\n')
 		if err == io.EOF {
-			return nil
+			if !info.Mode().IsRegular() {
+				return archiveFileStamp{}, true, false, nil
+			}
+			openStamp := archiveFileStamp{exists: true, meta: stampOf(info)}
+			after, aerr := os.Stat(path)
+			cacheable := aerr == nil && after.Mode().IsRegular() && stampOf(after) == openStamp.meta
+			return openStamp, true, cacheable, nil
 		}
 		if err != nil {
-			return err
+			return archiveFileStamp{}, true, false, err
 		}
 		var row struct {
 			Gen     *uint64         `json:"gen"`
 			Entries json.RawMessage `json:"entries"`
 		}
 		if err := json.Unmarshal(line, &row); err != nil {
-			return fmt.Errorf("%s line %d: %w", path, n, err)
+			return archiveFileStamp{}, true, false, fmt.Errorf("%s line %d: %w", path, n, err)
 		}
 		if row.Gen == nil {
-			return fmt.Errorf("%s line %d: missing generation", path, n)
+			return archiveFileStamp{}, true, false, fmt.Errorf("%s line %d: missing generation", path, n)
 		}
 		if *row.Gen != gen {
 			continue
 		}
 		var entries T
 		if err := json.Unmarshal(row.Entries, &entries); err != nil {
-			return fmt.Errorf("%s line %d: %w", path, n, err)
+			return archiveFileStamp{}, true, false, fmt.Errorf("%s line %d: %w", path, n, err)
 		}
 		apply(entries)
 	}
@@ -136,6 +151,7 @@ func archiveDeltaDue(path, logPath string, force bool) (bool, error) {
 }
 
 func (s *Store) finishReceiptDelta(in *ingestIntent, c *Chat, recovering bool) error {
+	defer s.receiptsCache.dropOverlay(in.ChatID)
 	delta := in.ReceiptDelta
 	path := s.path(KindChat, in.ChatID, ingestReceipts)
 	logPath := s.path(KindChat, in.ChatID, ingestReceiptLog)
@@ -150,6 +166,7 @@ func (s *Store) finishReceiptDelta(in *ingestIntent, c *Chat, recovering bool) e
 }
 
 func (s *Store) finishLedgerDelta(in *ingestIntent, recovering bool) error {
+	defer s.ledgerCache.dropOverlay(in.ChatID)
 	delta := in.RetentionDelta
 	path := s.ledgerPath(in.ChatID)
 	logPath := s.path(KindChat, in.ChatID, retentionLog)

@@ -24,7 +24,8 @@ type PhysicalCtx struct {
 	// (RetiredAtEpoch / MinSegmentEpoch); 0 sends none.
 	epoch int64
 	// lease is the execution lease a leased call runs under; its local validity is checked before dispatch.
-	lease *logicalhistory.HeldLease
+	lease      *logicalhistory.HeldLease
+	dispatched *bool
 }
 
 type physicalBasis struct{ kind uint8 }
@@ -56,6 +57,12 @@ func readOnlyPhysical(ctx context.Context) PhysicalCtx {
 // its epoch fence.
 func leasedPhysical(lease *logicalhistory.HeldLease) PhysicalCtx {
 	return PhysicalCtx{ctx: lease.LeaseCtx(), basis: physicalLeased, epoch: lease.LeaseEpoch(), lease: lease}
+}
+func (pc PhysicalCtx) trackDispatch(flag *bool) PhysicalCtx { pc.dispatched = flag; return pc }
+func (pc PhysicalCtx) noteDispatched() {
+	if pc.dispatched != nil {
+		*pc.dispatched = true
+	}
 }
 
 // logicalHistoryPhysicalCall is the single raw boundary from logical history's write port to a physical segment. It

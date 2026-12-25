@@ -13,6 +13,7 @@ func init() {
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module: "knowledge-history", Subcommand: "knowledge-history", Summary: "Run the chat history importer",
 		Manifest: kbhistory.Manifest, Locales: kbhistory.Locales, Run: kbhistory.Run, EnabledByDefault: true,
+		AutoHandoff: true,
 	})
 	knowledgeuihost.Provide(knowledgeuihost.ModuleID, historyadapt.New, kbhistory.Tools()...)
 }

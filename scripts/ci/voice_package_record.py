@@ -3,10 +3,10 @@
 
 The official voice package (nwverse/persona-extensions, extensions/voice) is a port of server/internal/modules/voice
 pinned to a persona revision (its port.json `source`), published on its own cycle under exactly the version
-server/internal/modules/voice/official_package.json names at that revision. A hub runs its built-in voice in place of an
-installed official package older than the version its own record names (server/internal/extmgr/voice_standin.go), so
-the record must say which code each version is: its `digest` is the digest of the files the port takes from persona
-(covered() below, the same rule as official_package_test.go), and a change to those files raises its `version`.
+server/internal/modules/voice/official_package.json names at that revision. The record must say which code each version
+is: its `digest` is the digest of the files the port takes from persona (covered() below, the same rule as
+official_package_test.go), and a change to those files raises its `version`. The host no longer substitutes this module
+for an installed package; the record keeps the published port honest to the module code.
 
 This reads the merge as merge-pr.sh would make it, not the change's head: a change branched before the record existed,
 or one that keeps a stale digest, is held to the record main has. A change that touches neither the covered files nor

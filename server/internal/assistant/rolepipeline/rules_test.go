@@ -234,7 +234,7 @@ func TestStageSummaryShowsCurrentBlocker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := SummaryOf(p); got.State != assistantwire.RolePipelineNeedsUser || got.LastFinding != "The computer is offline." {
+	if got := SummaryOf(p); got.State != assistantwire.RolePipelineNeedsUser || got.LastFinding == "" || got.LastFinding != got.HumanReason || !strings.Contains(got.TechnicalDetail, "The computer is offline.") {
 		t.Fatalf("blocked stage: %+v", got)
 	}
 }

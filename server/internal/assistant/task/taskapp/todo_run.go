@@ -60,6 +60,8 @@ func StartTodoRun(ctx context.Context, store any, id string, run *db.TodoRun, ho
 		return nil, db.ErrTodoRunChanged
 	case row.Legacy.DoneAt != nil:
 		return nil, db.ErrTodoCompleted
+	case row.Legacy.SomedayUntil != nil && row.Legacy.SomedayUntil.After(time.Now()):
+		return nil, db.ErrTodoPutOff
 	}
 	switch row.State.ExecutionState {
 	case "waiting_agent_input", "waiting_owner", "waiting_external", "needs_review":

@@ -221,30 +221,46 @@ const (
 	audienceRegisterInvalid uint8 = iota
 	audienceRegisterEngineer
 	audienceRegisterExecutive
+	audienceRegisterCrossTeam
+	audienceRegisterGeneral
+	audienceRegisterExternal
 )
 
-// AudienceRegister classifies whether the recipient expects full technical symbol preservation
-// (RegisterEngineer) or management-level summary where internal identifiers may be omitted while
-// still forbidding invented or mutated symbols (RegisterExecutive).
+// AudienceRegister classifies the reader tier for outbound composition and airlock symbol guards:
+// RegisterEngineer requires full technical ASCII symbol preservation, whereas non-engineer registers
+// (RegisterExecutive, RegisterCrossTeam, RegisterGeneral, RegisterExternal) permit omitting internal
+// identifiers while still strictly forbidding invented or mutated symbols, numbers, dates, or URLs.
 type AudienceRegister struct{ value uint8 }
 
 var (
 	RegisterEngineer  = AudienceRegister{value: audienceRegisterEngineer}
 	RegisterExecutive = AudienceRegister{value: audienceRegisterExecutive}
+	RegisterCrossTeam = AudienceRegister{value: audienceRegisterCrossTeam}
+	RegisterGeneral   = AudienceRegister{value: audienceRegisterGeneral}
+	RegisterExternal  = AudienceRegister{value: audienceRegisterExternal}
 )
 
 var audienceRegisterNames = [...]string{
 	audienceRegisterEngineer:  "engineer",
 	audienceRegisterExecutive: "executive",
+	audienceRegisterCrossTeam: "cross_team",
+	audienceRegisterGeneral:   "general",
+	audienceRegisterExternal:  "external",
 }
 
 func AllAudienceRegisters() []AudienceRegister {
-	return []AudienceRegister{RegisterEngineer, RegisterExecutive}
+	return []AudienceRegister{
+		RegisterEngineer,
+		RegisterExecutive,
+		RegisterCrossTeam,
+		RegisterGeneral,
+		RegisterExternal,
+	}
 }
 
 func ParseAudienceRegister(raw string) (AudienceRegister, bool) {
 	norm := strings.ToLower(strings.TrimSpace(raw))
-	for i := audienceRegisterEngineer; i <= audienceRegisterExecutive; i++ {
+	for i := audienceRegisterEngineer; i <= audienceRegisterExternal; i++ {
 		if audienceRegisterNames[i] == norm {
 			return AudienceRegister{value: i}, true
 		}
@@ -253,8 +269,16 @@ func ParseAudienceRegister(raw string) (AudienceRegister, bool) {
 }
 
 func (r AudienceRegister) Valid() bool {
-	return r.value == audienceRegisterEngineer || r.value == audienceRegisterExecutive
+	return r.value >= audienceRegisterEngineer && r.value <= audienceRegisterExternal
 }
+
+// AllowsOmittingInternalSymbols reports whether this valid register allows omitting internal
+// technical symbols from composed output while still keeping the ASCII subset guard locked against
+// invented or mutated symbols.
+func (r AudienceRegister) AllowsOmittingInternalSymbols() bool {
+	return r.Valid() && r != RegisterEngineer
+}
+
 func (r AudienceRegister) String() string {
 	if !r.Valid() {
 		return ""

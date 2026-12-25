@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 )
 
 // fastBoxProbe shortens the box probe's waits for a test.
@@ -106,7 +108,7 @@ func TestProbeBox(t *testing.T) {
 	ctx := context.Background()
 	text := func(s *claudeBoxSim) string {
 		b, _ := s.Read(ctx)
-		got, _ := tuiPromptText(b)
+		got, _ := modelpool.TuiPromptText(b)
 		return got
 	}
 	for _, c := range []struct {
@@ -229,7 +231,7 @@ func TestClearBox(t *testing.T) {
 	ctx := context.Background()
 	text := func(s *claudeBoxSim) string {
 		b, _ := s.Read(ctx)
-		got, _ := tuiPromptText(b)
+		got, _ := modelpool.TuiPromptText(b)
 		return got
 	}
 	const probe, clear = "z|\x7f", "\x0b|\x15"

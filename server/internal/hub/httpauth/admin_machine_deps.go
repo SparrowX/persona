@@ -31,6 +31,12 @@ type machineDeps struct {
 	PendingRestart func(i18n.Lang) RestartView
 	RequestLang    func(*http.Request) i18n.Lang
 
+	// App-API device routes (machines/ssh, machines/{id}/name). DeviceCaller classifies the request principal
+	// (a signed-in full device, a pairing-code stand-in or the hub token) and its audit actor; SourceLoopback
+	// tells whether the source is this machine, where the hub token is accepted for SSH setup.
+	DeviceCaller   func(r *http.Request) DeviceCaller
+	SourceLoopback func(r *http.Request) bool
+
 	// Mutations / actions.
 	AddOwnedLocalMachine func(context.Context, *MachineConfigView, string, json.RawMessage) error
 	AddSSHMachine        func(context.Context, *MachineConfigView, string) (string, error)
@@ -70,4 +76,17 @@ type machineDetail struct {
 	Proxy   string
 	Derived bool
 	Paths   []devicewire.PathInfo
+}
+
+// DeviceCaller is the request principal slice the app-API machine routes authorize on. The root classifies the
+// hub principal (full device vs pairing-code stand-in, master token) and supplies the audit actor.
+type DeviceCaller = deviceCaller
+
+type deviceCaller struct {
+	// Actor is the credential id, or "master" for hub.json's token.
+	Actor string
+	// Full reports a signed-in full device (not a pairing code's stand-in).
+	Full bool
+	// Master reports hub.json's token (an empty principal id), accepted for SSH setup only from loopback.
+	Master bool
 }

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InboxItem } from "../../lib/inbox";
 import { resetMailForTests } from "../../lib/mail";
 import { initI18n } from "../../i18n";
+import { plainHTTPClipboard } from "../../test/plain-http-clipboard";
 import type { MailMessage } from "./mail";
 import { isExactMailDeepLink, mailOpenURL, mailProviderName } from "./mail";
 
@@ -158,6 +159,16 @@ describe("FullMailBody actions and safety", () => {
     expect(copyBtn).not.toBeNull();
     await act(async () => copyBtn.click());
     expect(writeText).toHaveBeenCalledExactlyOnceWith("Quarterly report");
+
+    const plain = plainHTTPClipboard();
+    try {
+      copyBtn.focus();
+      await act(async () => copyBtn.click());
+      expect(plain.copied).toEqual(["Quarterly report"]);
+      expect(document.activeElement).toBe(copyBtn);
+    } finally {
+      plain.restore();
+    }
   });
 
   it("switches across earlier UIDs in a multi-message thread", async () => {

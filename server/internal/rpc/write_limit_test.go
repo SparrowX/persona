@@ -84,6 +84,7 @@ func TestPeerWriteLimitExactBoundary(t *testing.T) {
 						requireEqual(t, len(log.snapshot()), 0)
 						return
 					}
+					requireErrorIs(t, err, ErrNotSent)
 					checkRejection(t, err, &log, writeRejectRecord{"request", "devices.call", len(line), budget})
 					require(t, len(w.line) == 0 && wire.Len() == 0, "oversized request reached the wire")
 					require(t, !appendedOnWire && !ready(p.Done()), "oversized request encoded or closed the peer")

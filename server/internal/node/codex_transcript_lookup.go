@@ -10,11 +10,6 @@ import (
 // codexTranscriptGlob is the test-injectable rollout glob seam (also used by the home-index helper).
 var codexTranscriptGlob = filepath.Glob
 
-const (
-	oldCodexLookupFor = codexhistory.OpaqueLookupTTL
-	oldCodexLookupMax = codexhistory.OpaqueLookupMax
-)
-
 // oldCodexLookup aliases the node-free cache entry shape for node.go's oldCache field.
 type oldCodexLookup = codexhistory.OpaqueEntry
 

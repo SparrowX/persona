@@ -18,8 +18,12 @@
     <string name="knowledge_ui_record_default_title">会議 · %1$s</string>
     <string name="knowledge_ui_record_privacy_hub">音声は文字起こしのため Persona サーバーに設定された音声サービスへ送信されます。議事録の作成後にサーバー側の音声は削除され、端末内の音声は自動整理または手動削除まで保持されます。</string>
     <string name="knowledge_ui_record_sync_uploading">音声を同期中（%1$d/%2$d セグメント）</string>
-    <string name="knowledge_ui_record_sync_uploaded">%1$d セグメントをナレッジへ同期済み</string>
-    <string name="knowledge_ui_record_sync_waiting">同期待機中（端末に %1$d セグメント保存済み）</string>
+    <plurals name="knowledge_ui_record_sync_uploaded">
+        <item quantity="other">%1$d セグメントをナレッジへ同期済み</item>
+    </plurals>
+    <plurals name="knowledge_ui_record_sync_waiting">
+        <item quantity="other">同期待機中（端末に %1$d セグメント保存済み）</item>
+    </plurals>
     <string name="knowledge_ui_record_sync_starting">Persona サーバーへ接続中…</string>
     <string name="knowledge_ui_record_sync_hub_unavailable">サーバーの文字起こし機能が利用できないため、音声は端末に保存されています。</string>
     <string name="knowledge_ui_record_sync_paused_tag">同期を一時停止</string>
@@ -42,7 +46,9 @@
     <string name="knowledge_ui_record_notification_text">%1$s · %2$s</string>
     <string name="knowledge_ui_record_local_section">この端末内</string>
     <string name="knowledge_ui_record_recovered_note">予期しない中断の前に完了していた音声セグメントを復元しました。</string>
-    <string name="knowledge_ui_record_bookmarks_count">ブックマーク %1$d 件</string>
+    <plurals name="knowledge_ui_record_bookmarks_count">
+        <item quantity="other">ブックマーク %1$d 件</item>
+    </plurals>
 
     <!-- Feishu meeting bot join & recording elsewhere (#32151, docs/protocol/protocol.md) -->
     <string name="knowledge_ui_meeting_source_this_device">このデバイス</string>

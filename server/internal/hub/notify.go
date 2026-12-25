@@ -217,15 +217,6 @@ func devicePrefs(raw json.RawMessage) NotifyPrefs {
 	return p
 }
 
-// prefsView is a device's prefs plus the hub's timings, so the app can say what "long" means.
-func (h *Hub) prefsView(p NotifyPrefs) any {
-	return struct {
-		NotifyPrefs
-		LongTurnSeconds  int `json:"long_turn_seconds"`
-		DoneDelaySeconds int `json:"done_delay_seconds"`
-	}{p, int(h.cfg.Notify.longTurn().Seconds()), int(h.cfg.Notify.doneDelay().Seconds())}
-}
-
 // wantsDone: does a device with these prefs get the push for a turn that took d?
 func (p NotifyPrefs) wantsDone(d, long time.Duration) bool {
 	switch p.Done {

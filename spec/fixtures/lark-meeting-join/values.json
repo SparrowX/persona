@@ -104,6 +104,20 @@
       }
     },
     {
+      "name": "failed_ai_summary_off",
+      "description": "The meeting's AI Summary is off, so Feishu lets no agent in.",
+      "expected": {
+        "definition": "LarkMeetingJoin",
+        "value": {
+          "state": "failed",
+          "reason": "ai_summary_off",
+          "message": "AI Summary is off in this meeting, so Persona can't join. Ask the host to turn on AI Summary in the meeting, then try again.",
+          "retryable": true,
+          "action": "none"
+        }
+      }
+    },
+    {
       "name": "cancelled",
       "description": "The owner stopped the wait.",
       "expected": {

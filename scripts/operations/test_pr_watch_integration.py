@@ -124,8 +124,13 @@ assert "fix.py" in prompt
 assert "diff --git" in prompt
 with open(os.environ["FAKE_GH_LOG"], "a") as log:
     log.write(json.dumps({"reviewer": sys.argv[1:], "cwd": os.getcwd(), "prompt": prompt, "findings": findings}) + "\n")
+if "adversarial verifier" in prompt:
+    record = json.loads(os.environ.get("FAKE_VERIFIER_RECORD", "null"))
+    structured = {"findings": findings} if record is None else {"findings": [record]}
+else:
+    structured = {"findings": findings}
 result = {"subtype": "success", "is_error": False, "permission_denials": [],
-          "structured_output": {"findings": findings}}
+          "structured_output": structured}
 print(json.dumps(result))
 '''
 
@@ -256,6 +261,105 @@ class WatcherIntegrationTests(unittest.TestCase):
         self.assertEqual(state["findings"][0]["category"], "code")
         self.assertFalse(any(call.get("argv", [])[:2] == ["pr", "merge"] for call in calls))
         self.assertNotIn("merged", json.loads(self.state_path.read_text()))
+
+    def test_verifier_drop_of_p1_allows_merge_without_publishing_a_finding(self):
+        self.env["FAKE_REVIEW_FINDINGS"] = json.dumps([{"path": "fix.py", "line": 2, "severity": "P1",
+                                                        "category": "code", "summary": "Example defect",
+                                                        "suggestion": "Correct it"}])
+        self.env["FAKE_VERIFIER_RECORD"] = json.dumps({"verdict": "drop", "category": "code",
+                                                       "reason": "disproven by the existing test"})
+        calls = self.run_watch()
+        self.assertEqual(json.loads(self.state_path.read_text())["pr"]["state"], "MERGED")
+        self.assertFalse(any(call.get("review") for call in calls))
+        state = json.loads((self.root / "watch-state.json").read_text())["prs"]["example/one#7"]
+        self.assertEqual(state["semantic"], "passed")
+        self.assertEqual(state["findings"], [])
+        reviewer_calls = [call for call in calls if "reviewer" in call]
+        self.assertEqual(len(reviewer_calls), 2)
+        self.assertTrue(any("adversarial verifier" in call["prompt"] for call in reviewer_calls))
+
+    def test_verifier_downgrade_to_p2_is_a_nonblocking_note_and_merges(self):
+        self.env["FAKE_REVIEW_FINDINGS"] = json.dumps([{"path": "fix.py", "line": 2, "severity": "P1",
+                                                        "category": "code", "summary": "Weak concern",
+                                                        "suggestion": "Maybe rename"}])
+        self.env["FAKE_VERIFIER_RECORD"] = json.dumps({"verdict": "downgrade", "category": "code",
+                                                       "reason": "no concrete failure path"})
+        calls = self.run_watch()
+        self.assertEqual(json.loads(self.state_path.read_text())["pr"]["state"], "MERGED")
+        reviewed = next(call for call in calls if call.get("review"))
+        self.assertEqual(reviewed["review"]["comments"][0]["body"].split(" ", 1)[0], "**P2**")
+        state = json.loads((self.root / "watch-state.json").read_text())["prs"]["example/one#7"]
+        self.assertEqual(state["findings"][0]["severity"], "P2")
+        self.assertEqual(state["semantic"], "passed")
+
+    def test_verifier_confirmed_architecture_p1_blocks_for_manual_resolution(self):
+        self.env["FAKE_REVIEW_FINDINGS"] = json.dumps([{"path": "fix.py", "line": 2, "severity": "P1",
+                                                        "category": "architecture", "summary": "Admission gap",
+                                                        "suggestion": "Move to an extension"}])
+        self.env["FAKE_VERIFIER_RECORD"] = json.dumps({"verdict": "confirm", "category": "architecture",
+                                                       "reason": "real admission breach"})
+        calls = self.run_watch()
+        current = json.loads(self.state_path.read_text())
+        self.assertEqual(current["pr"]["state"], "OPEN")
+        self.assertNotIn("merged", current)
+        self.assertFalse(any(call.get("argv", [])[:2] == ["pr", "merge"] for call in calls))
+        state = json.loads((self.root / "watch-state.json").read_text())["prs"]["example/one#7"]
+        self.assertEqual(state["semantic"], "findings")
+        self.assertEqual(state["findings"][0]["severity"], "P1")
+        self.assertEqual(state["findings"][0]["category"], "architecture")
+        self.assertEqual(state["outcome"], "findings")
+
+    def test_verifier_confirm_cannot_rewrite_architecture_p1_to_code_repair(self):
+        self.env["FAKE_REVIEW_FINDINGS"] = json.dumps([{"path": "fix.py", "line": 2, "severity": "P1",
+                                                        "category": "architecture", "summary": "Admission gap",
+                                                        "suggestion": "Move to an extension"}])
+        self.env["FAKE_VERIFIER_RECORD"] = json.dumps({"verdict": "confirm", "category": "code",
+                                                       "reason": "try to make it repairable"})
+        calls = self.run_watch()
+        current = json.loads(self.state_path.read_text())
+        self.assertEqual(current["pr"]["state"], "OPEN")
+        self.assertNotIn("merged", current)
+        self.assertFalse(any(call.get("argv", [])[:2] == ["pr", "merge"] for call in calls))
+        state = json.loads((self.root / "watch-state.json").read_text())["prs"]["example/one#7"]
+        self.assertEqual(state["semantic"], "findings")
+        self.assertEqual(state["findings"][0]["category"], "architecture")
+        self.assertEqual(state["outcome"], "findings")
+
+    def test_same_anchor_distinct_root_causes_merge_and_park_for_manual_resolution(self):
+        self.env["FAKE_REVIEW_FINDINGS"] = json.dumps([
+            {"path": "fix.py", "line": 2, "severity": "P1", "category": "code",
+             "summary": "validation missing", "suggestion": "validate input",
+             "root_cause": "sql-injection"},
+            {"path": "fix.py", "line": 2, "severity": "P1", "category": "architecture",
+             "summary": "validation missing", "suggestion": "route through admission gate",
+             "root_cause": "admission-gap"},
+        ])
+        self.env["FAKE_VERIFIER_RECORD"] = json.dumps({"verdict": "confirm", "category": "code",
+                                                       "reason": "both confirmed"})
+        calls = self.run_watch()
+        current = json.loads(self.state_path.read_text())
+        self.assertEqual(current["pr"]["state"], "OPEN")
+        self.assertNotIn("merged", current)
+        self.assertFalse(any(call.get("argv", [])[:2] == ["pr", "merge"] for call in calls))
+        state = json.loads((self.root / "watch-state.json").read_text())["prs"]["example/one#7"]
+        self.assertEqual(state["semantic"], "findings")
+        self.assertEqual(state["outcome"], "findings")
+        self.assertEqual(len(state["findings"]), 1)
+        finding = state["findings"][0]
+        self.assertEqual(set(finding),
+                         {"path", "line", "severity", "category", "summary", "suggestion"})
+        self.assertEqual(finding["category"], "architecture")
+        self.assertEqual(finding["summary"], "validation missing")
+        self.assertEqual(finding["suggestion"],
+                         "(1) route through admission gate; (2) validate input")
+        reviewed = next(call for call in calls if call.get("review"))
+        body = reviewed["review"]["comments"][0]["body"]
+        self.assertIn("route through admission gate", body)
+        self.assertIn("validate input", body)
+        self.assertIn("require author or maintainer resolution", reviewed["review"]["body"])
+        verifier_calls = [call for call in calls
+                          if "reviewer" in call and "adversarial verifier" in call["prompt"]]
+        self.assertEqual(len(verifier_calls), 2)
 
     def test_invalid_inline_anchor_falls_back_to_a_grouped_review(self):
         self.env["FAKE_REJECT_INLINE"] = "1"

@@ -53,6 +53,7 @@ struct SettingsAgentView: View {
             }
             AgentTurnChangesSection()
             AgentHerdrTabNameSection()
+            AgentHideDispatchedAgentsSection()
             AgentQuietIntroducedUnreadSection()
             settledLabExperimentsSection
             readSection
@@ -155,6 +156,12 @@ struct AgentTurnChangesSection: View {
 struct AgentHerdrTabNameSection: View {
     var body: some View {
         AgentDisplaySwitchSection(title: String(localized: "Use the tab name as the session name"), symbol: Theme.Icon.terminal, accessibilityID: "settings-use-herdr-tab-name", savingText: String(localized: "Saving session naming preference…"), savingID: "settings-herdr-tab-name-saving", retryID: "settings-herdr-tab-name-retry", footer: String(localized: "Shows the name of the tab the agent runs in. Syncs across your devices."), refreshOnAppear: true, value: \.useHerdrTabName, saving: \.saving, error: \.error, set: { await $0.setUseHerdrTabName($1) }, retry: { await $0.retry() })
+    }
+}
+
+struct AgentHideDispatchedAgentsSection: View {
+    var body: some View {
+        AgentDisplaySwitchSection(title: String(localized: "Show dispatched Agents only under their conversations"), symbol: Theme.Icon.conversation, accessibilityID: "settings-hide-dispatched-agents", savingText: String(localized: "Saving dispatched Agents display setting…"), savingID: "settings-hide-dispatched-agents-saving", retryID: "settings-hide-dispatched-agents-retry", footer: String(localized: "When enabled, Agents dispatched from conversations stay attached under their owning conversations and tasks and are hidden from the Agents list. You can still view and open them from their conversation or task. Syncs across your devices."), refreshOnAppear: false, value: \.hideDispatchedAgents, saving: \.savingHideDispatchedAgents, error: \.hideDispatchedAgentsError, set: { await $0.setHideDispatchedAgents($1) }, retry: { await $0.retryHideDispatchedAgents() })
     }
 }
 

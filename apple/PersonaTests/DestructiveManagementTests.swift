@@ -166,6 +166,14 @@ struct DestructiveManagementTests {
         var agent = chat
         agent.assistant = false
         #expect(!RemovalRules.conversation(agent, features: feature, mainID: nil, backgroundSupervisor: nil))
+
+        // Pinned conversations and active direction leads are protected; unpinning restores eligibility immediately.
+        #expect(!RemovalRules.conversation(chat, features: feature, mainID: "main", backgroundSupervisor: "background",
+                                           pinnedIDs: [chat.sessionID], leaderIDs: []))
+        #expect(!RemovalRules.conversation(chat, features: feature, mainID: "main", backgroundSupervisor: "background",
+                                           pinnedIDs: [], leaderIDs: [chat.sessionID]))
+        #expect(RemovalRules.conversation(chat, features: feature, mainID: "main", backgroundSupervisor: "background",
+                                          pinnedIDs: ["other-pin"], leaderIDs: ["other-lead"]))
     }
 
     @Test(arguments: ["not_found", "conversation_protected", "conversation_busy"])

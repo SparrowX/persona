@@ -70,7 +70,9 @@ func blockText(b block) string {
 	case "code":
 		text = plain(b.Code.RichText)
 	case "child_page":
-		text = plain(b.ChildPage.Title)
+		return "[Subpage: " + childTitle(b.ChildPage.Title) + "] ID: " + b.ID
+	case "child_database": // named only: notion_read reads pages, and a database is not one
+		return "[Database: " + childTitle(b.ChildDB.Title) + "]"
 	case "to_do":
 		text = "- [ ] " + plain(b.Todo.RichText)
 		if b.Todo.Checked {
@@ -84,20 +86,38 @@ func blockText(b block) string {
 	return text
 }
 
+// childTitle is the one-line title of a subpage or an inline database. Either is an object of its own that is named
+// in its parent's text instead of being inlined into it; a subpage is read on request by its ID.
+func childTitle(title string) string {
+	if title = strings.Join(strings.Fields(title), " "); title != "" {
+		return title
+	}
+	return "Untitled"
+}
+
+// ownPage reports whether b is a page or database of its own rather than content of the page being read.
+func ownPage(b block) bool { return b.Type == "child_page" || b.Type == "child_database" }
+
+// blockPages is how many result pages (100 blocks each) one level is read for.
+const blockPages = 4
+
+// moreBlocks marks a level that has more blocks than were read, so a long page does not look complete.
+const moreBlocks = "[More blocks follow that are not shown]"
+
 func (a *app) readBlocks(ctx context.Context, id string, depth int) ([]string, error) {
 	if depth > 3 {
 		return nil, nil
 	}
 	var lines []string
 	cursor, seen := "", map[string]bool{}
-	for range 4 {
+	for n := 1; ; n++ {
 		page, err := a.client.children(ctx, id, cursor)
 		if err != nil {
 			return nil, err
 		}
 		for _, b := range page.Results {
 			lines = append(lines, blockText(b))
-			if b.HasChildren && depth < 3 {
+			if b.HasChildren && depth < 3 && !ownPage(b) {
 				children, err := a.readBlocks(ctx, b.ID, depth+1)
 				if err != nil {
 					return nil, err
@@ -112,6 +132,10 @@ func (a *app) readBlocks(ctx context.Context, id string, depth int) ([]string, e
 		}
 		if seen[*page.NextCursor] {
 			return nil, errors.New("Notion repeated its pagination cursor")
+		}
+		if n == blockPages {
+			lines = append(lines, moreBlocks)
+			break
 		}
 		seen[*page.NextCursor], cursor = true, *page.NextCursor
 	}

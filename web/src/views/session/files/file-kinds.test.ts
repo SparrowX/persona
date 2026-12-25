@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { AUDIO_EXTS, VIDEO_EXTS } from "../../../lib/file-panels";
 import { OFFICE_CONVERTED, OFFICE_RENDERED } from "../../../lib/files";
 import { BY_EXT } from "../../../lib/files-syntax";
-import { fileKind } from "./file-kinds";
+import { BY_EXT as KNOWN, fileKind } from "./file-kinds";
+import shared from "../../../../../spec/fixtures/file-kinds/kinds.json";
 
 // Every extension the table names, with its icon and color ("": the color of its place).
 const TABLE: [icon: string, color: string, exts: string][] = [
@@ -29,6 +30,20 @@ describe("fileKind", () => {
       const kind = fileKind(name);
       expect([name, kind.icon, /--hue-([a-z]+)/.exec(kind.color ?? "")?.[1] ?? ""]).toEqual([name, icon, color]);
     }
+  });
+
+  // spec/fixtures/file-kinds: the iPhone reads the same list (apple/PersonaTests/FileGlyphTests.swift)
+  it("has the shared list's kinds, extensions and colors", () => {
+    const icons = shared.kinds.map(({ kind, color, extensions }) => {
+      const kinds = new Set(extensions.map((ext) => fileKind(`a.${ext}`)));
+      expect(kinds.size, kind).toBe(1);
+      const [only] = kinds;
+      expect(/--hue-([a-z]+)/.exec(only!.color ?? "")?.[1] ?? null, kind).toBe(color);
+      return only!.icon;
+    });
+    expect(new Set([...icons, "file"]).size).toBe(shared.kinds.length + 1);
+    expect([...KNOWN.keys()].sort()).toEqual(shared.kinds.flatMap(({ extensions }) => extensions).sort());
+    for (const name of shared.other) expect(fileKind(name), name).toEqual({ icon: "file" });
   });
 
   it("gives a name it does not know the plain file, never code", () => {

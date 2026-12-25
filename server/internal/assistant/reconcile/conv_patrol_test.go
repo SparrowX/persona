@@ -362,6 +362,13 @@ func TestClassifyRecoverySafetyAtSupervisionHolds(t *testing.T) {
 		wantReason string
 	}{
 		{
+			name:       "hold_after_a_safety_refusal",
+			snap:       mkIdle(proto.Session{Queued: []string{pureSupervise}, TurnError: "The model's safeguards flagged this request."}),
+			at:         now,
+			wantSafe:   false,
+			wantReason: "refused_turn",
+		},
+		{
 			name:       "hold_supervision_context_stalled",
 			snap:       mkIdle(proto.Session{Queued: []string{pureSupervise}, TurnErrorCode: proto.TurnErrorContextStalled}),
 			at:         now,

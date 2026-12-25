@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -333,16 +332,6 @@ func TestLiveClaudeRecoveryBySessionIDAndOpenFD(t *testing.T) {
 		if strings.Contains(strings.ToLower(errRestartProcessUnknown.Error()), "answered") ||
 			strings.Contains(strings.ToLower(errRestartProcessUnknown.Error()), "wait for") {
 			t.Fatalf("errRestartProcessUnknown still tells user to wait: %q", errRestartProcessUnknown.Error())
-		}
-		for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-			for _, key := range []string{"rpc-errors.modes_process_unknown", "apierr-apierr.modes_process_unknown_machine"} {
-				msg := i18n.T(lang, key, i18n.Args{"machine": "dev-box"})
-				for _, forbidden := range []string{"Wait for the", "等 Agent 回复", "応答を待"} {
-					if strings.Contains(msg, forbidden) {
-						t.Errorf("%s %s still contains %q: %q", lang, key, forbidden, msg)
-					}
-				}
-			}
 		}
 	})
 }

@@ -4,6 +4,7 @@ import { readPersonaToolCall } from "./persona-tool-call";
 import type { Interaction, Item } from "./types";
 
 export function blockedDecisionSkip(ix: Interaction): "terminal" | "terminal_chat" | "permission" | "plan" | undefined {
+  if (ix.terminal_only) return undefined;
   if (ix.kind === "permission" || ix.kind === "plan") return ix.kind;
   if (ix.kind === "screen") {
     if (isCommandPrompt(ix.dialog)) return "permission";

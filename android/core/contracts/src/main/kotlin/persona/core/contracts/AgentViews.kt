@@ -139,7 +139,7 @@ private fun turnView(s: Session, state: String): AgentView {
     }
 }
 
-private val Session.listed: Boolean get() = !assistant && !hiddenByDirectory
+private val Session.listed: Boolean get() = !assistant && !hiddenByDirectory && !hiddenInAgents
 
 /** The parent this row is folded under on its own computer; a cross-computer parent leaves it a row of its own. */
 private val Session.localParent: String? get() {

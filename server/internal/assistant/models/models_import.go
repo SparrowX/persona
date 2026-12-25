@@ -332,6 +332,9 @@ func (c *Component) StoredKnown(ctx context.Context) ([]StoredLauncher, []knownP
 func (c *Component) knownProviders(stored []StoredLauncher) ([]knownProvider, error) {
 	known := make([]knownProvider, 0, len(stored))
 	for _, l := range stored {
+		if l.Local {
+			continue // the computer's own CLI is no gateway an alias could be of
+		}
 		key, err := c.OpenKey(l.KeySealed)
 		if err != nil {
 			return nil, i18n.Err("assistant-models.err_key_decrypt")
@@ -747,7 +750,7 @@ func NonNil(s []string) []string {
 func (c *Component) PickerDefault(ctx context.Context, r *http.Request, picker []assistantwire.ConfiguredLauncher) map[string]any {
 	purpose := r.URL.Query().Get("purpose")
 	if purpose == "assistant" || purpose == PurposeMain {
-		return c.assistantPickerDefaultFor(ctx, picker, purpose)
+		return c.assistantPickerDefaultFor(ctx, r.PathValue("mid"), picker, purpose)
 	}
 	if purpose == "" {
 		purpose = "agent.new"
@@ -773,10 +776,10 @@ func (c *Component) LauncherDefault(ctx context.Context, purpose string) map[str
 // assistantPickerDefault fills the effective default from the choices already read for the picker and the last
 // snapshot. Building the full Settings provider catalog here could wait for another shell scan on a cold manager.
 func (c *Component) assistantPickerDefault(ctx context.Context, picker []assistantwire.ConfiguredLauncher) map[string]any {
-	return c.assistantPickerDefaultFor(ctx, picker, "assistant")
+	return c.assistantPickerDefaultFor(ctx, "", picker, "assistant")
 }
 
-func (c *Component) assistantPickerDefaultFor(ctx context.Context, picker []assistantwire.ConfiguredLauncher, purpose string) map[string]any {
+func (c *Component) assistantPickerDefaultFor(ctx context.Context, machine string, picker []assistantwire.ConfiguredLauncher, purpose string) map[string]any {
 	b, err := c.ResolveModel(ctx, purpose)
 	if err != nil {
 		return nil
@@ -787,7 +790,7 @@ func (c *Component) assistantPickerDefaultFor(ctx context.Context, picker []assi
 	}
 	followsLauncher := b.Model == ""
 	if followsLauncher {
-		if m, ok := c.ManagedNamed(ctx, name); ok {
+		if m, ok := c.ManagedOn(ctx, machine, name); ok {
 			b.Model = m.Model
 		} else if i := slices.IndexFunc(picker, func(l assistantwire.ConfiguredLauncher) bool {
 			return l.Name == name && name != "claude" && listedRCLauncher(l.Launcher)

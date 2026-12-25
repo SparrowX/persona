@@ -42,5 +42,8 @@
     <string name="chat_context_inspector_jump">Jump to message</string>
     <string name="chat_context_inspector_jump_unavailable">This entry does not map to a single visible message row.</string>
     <string name="chat_context_inspector_bar_segment_cd">%1$s: %2$s</string>
-    <string name="chat_context_inspector_item_count">%1$d items</string>
+    <plurals name="chat_context_inspector_item_count">
+        <item quantity="one">%1$d item</item>
+        <item quantity="other">%1$d items</item>
+    </plurals>
 </resources>

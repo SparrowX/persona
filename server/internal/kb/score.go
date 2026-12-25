@@ -4,16 +4,20 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
 // modelScore is a 0–100 relevance score as a model writes it in its JSON. Models sometimes quote it ("80") or write a
 // fraction (80.5): both read as that number, rounded. Anything else (a word, a value outside 0–100, an object) reads
 // as -1, which applyTags ignores, so the chat, project, recording or item keeps the relevance it had. Before #1099
 // such a field failed the whole answer: a chat's summary, a project's rewrite, a recording's title and summary, or a
-// batch of up to 40 tagged items.
+// batch of up to 20 tagged items.
 // null and an absent field leave it at 0, as the int field it replaces did.
 type modelScore int
 
@@ -115,6 +119,66 @@ func calibrateChatScore(c *Chat, importance string, relevance int, now time.Time
 		}
 	}
 	return importance, relevance
+}
+
+const (
+	authoredDocMinBodyBytes       = 500
+	authoredDocMinNonWhitespace   = 150
+	authoredDocLongBodyBytes      = 2048
+	authoredDocRelevanceFloor     = 55
+	authoredDocLongRelevanceFloor = 60
+)
+
+// calibrateItemScore keeps a substantive document authored by the owner at a bounded importance and relevance floor.
+// Higher model scores are preserved, malformed scores keep their existing ignore behavior, and locked fields are
+// returned with their stored values.
+func calibrateItemScore(it *Item, importance string, relevance int) (string, int) {
+	if it == nil || it.Locked {
+		return importance, relevance
+	}
+	if taggingFieldLocked(&it.Tagging, "importance") {
+		importance = it.Importance
+	}
+	if taggingFieldLocked(&it.Tagging, "relevance") {
+		relevance = it.Relevance
+	}
+	floor, ok := authoredDocScoreFloor(it)
+	if !ok {
+		return importance, relevance
+	}
+	if !taggingFieldLocked(&it.Tagging, "importance") && importanceRe.MatchString(importance) && importanceOrder(importance) > 2 {
+		importance = "P2"
+	}
+	if !taggingFieldLocked(&it.Tagging, "relevance") && relevance >= 0 && relevance < floor {
+		relevance = floor
+	}
+	return importance, relevance
+}
+
+func authoredDocScoreFloor(it *Item) (int, bool) {
+	if it == nil || it.Kind != KindDoc || !slices.Contains(it.Signals, kbwire.SignalAuthored) {
+		return 0, false
+	}
+	bodyBytes := max(it.BodyBytes, len(it.Content))
+	if bodyBytes < authoredDocMinBodyBytes {
+		return 0, false
+	}
+	nonWhitespace := 0
+	for _, r := range it.Content {
+		if !unicode.IsSpace(r) {
+			nonWhitespace++
+			if nonWhitespace >= authoredDocMinNonWhitespace {
+				break
+			}
+		}
+	}
+	if nonWhitespace < authoredDocMinNonWhitespace {
+		return 0, false
+	}
+	if bodyBytes >= authoredDocLongBodyBytes {
+		return authoredDocLongRelevanceFloor, true
+	}
+	return authoredDocRelevanceFloor, true
 }
 
 // derivePersonTagging computes a lightweight, deterministic importance/relevance score for a person from their linked

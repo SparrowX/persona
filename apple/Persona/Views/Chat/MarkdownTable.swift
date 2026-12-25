@@ -124,12 +124,13 @@ nonisolated enum MarkdownTableText {
     /// The rows of a GFM table, header first and without the delimiter row.
     static func rows(_ markdown: String, preservingInline: Bool = false) -> [[String]] {
         var rows: [[String]] = []
-        let lines = markdown.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }).filter { $0.hasPrefix("|") }
+        let lines = markdown.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }).filter { $0.contains("|") }
         for (index, line) in lines.enumerated() {
+            let body = line.hasPrefix("|") ? line.dropFirst() : line[...]
             var cells: [String] = []
             var cur = ""
             var escaped = false
-            for ch in line.dropFirst() {
+            for ch in body {
                 if escaped {
                     // The pipe escape belongs to the table, not the inline text (inside code it would be literal).
                     if preservingInline, ch != "|" { cur.append("\\") }
@@ -139,9 +140,10 @@ nonisolated enum MarkdownTableText {
                 if ch == "|" { cells.append(cur); cur = ""; continue }
                 cur.append(ch)
             }
+            if escaped { cur.append("\\") }
             if !cur.trimmingCharacters(in: .whitespaces).isEmpty { cells.append(cur) }
             let trimmed = cells.map { $0.trimmingCharacters(in: .whitespaces) }
-            if index == 1, trimmed.allSatisfy({ !$0.isEmpty && $0.allSatisfy { ":-".contains($0) } }) { continue } // | --- | :-: |
+            if index == 1, !trimmed.isEmpty, trimmed.allSatisfy({ $0.contains("-") && $0.allSatisfy { ":-".contains($0) } }) { continue } // | --- | :-: |
             rows.append(preservingInline ? trimmed : trimmed.map(plain))
         }
         return rows
@@ -179,7 +181,7 @@ nonisolated enum MarkdownTableText {
     }
 
     private static func replacingLineBreaks(in text: String) -> String {
-        text.replacingOccurrences(of: #"<br\s*/?>"#, with: "\n", options: [.regularExpression, .caseInsensitive])
+        text.replacingOccurrences(of: #"<br\s*/?> *"#, with: "\n", options: [.regularExpression, .caseInsensitive])
     }
 
     /// The faces a cell's runs are drawn in, as the reply theme draws them: its words (semibold in the header), strong
@@ -201,7 +203,10 @@ nonisolated enum MarkdownTableText {
     /// A cell's words styled as the cell draws them (`CellFonts`), so they are measured as wide as they are drawn: inline
     /// code measured in the body font made a column of code narrower than drawn, and a table planned to fit ran past
     /// the reply's right edge (#39801).
-    private static func styledCell(_ source: String, fonts: CellFonts) -> NSAttributedString {
+    /// A link whose words are a code span is measured without its address (brackets in it are escaped): in a link the parser does
+    /// not say that words are code, and in a chat every span is in one that copies it (`CodeCopyMarkdown`).
+    private static func styledCell(_ written: String, fonts: CellFonts) -> NSAttributedString {
+        let source = written.contains("`](") ? written.replacingOccurrences(of: #"\[(\u2007*(?:`[^`]{1,400}`|``.{1,400}?``))\]\((?:[^)\\\s]|\\.)*\)"#, with: "$1", options: .regularExpression) : written
         // Most cells need only the plain-text conversion. Parse possible strong and code runs with Markdown's escape and
         // nesting rules, including strong text inside links and literal asterisks inside code spans.
         if source.contains("**") || source.contains("__") || source.contains("`") || source.contains("\\"),
@@ -300,7 +305,8 @@ nonisolated enum MarkdownTableText {
         var wordStart = text.startIndex
         for index in text.indices {
             let character = text[index]
-            if character.isASCII && !character.isWhitespace { continue }
+            // A figure space breaks no line: a file's icon stays with its name (`PathMarkdown.mark`).
+            if character.isASCII && !character.isWhitespace || character == "\u{2007}" { continue }
             if wordStart < index { widest = max(widest, width(wordStart..<index)) }
             let next = text.index(after: index)
             if !character.isWhitespace { widest = max(widest, width(index..<next)) }
@@ -384,6 +390,13 @@ struct FittedTable: View {
             .overlay { shape.strokeBorder(Theme.cardStroke, lineWidth: TablePlan.border).allowsHitTesting(false) }
     }
 
+    /// The target width for a non-scrolling table (`nil` when it scrolls or has no measured columns, so an empty plan
+    /// never clamps the framed viewport to `chrome` = 1 pt).
+    nonisolated static func fittedWidth(for plan: TablePlan, chrome: CGFloat) -> CGFloat? {
+        guard !plan.scrolls, !plan.maximum.isEmpty else { return nil }
+        return plan.maximum.reduce(0, +) + chrome
+    }
+
     var body: some View {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("FittedTable")
@@ -391,16 +404,21 @@ struct FittedTable: View {
         let measure = preparation.measure(config.content, fontSize: fontSize)
         let chrome = TablePlan.chrome(columns: measure.natural.count)
         let plan = TablePlan.fit(measure, width: width ?? Self.recentWidth)
+        let targetWidth = Self.fittedWidth(for: plan, chrome: chrome)
         let table = Self.drawn(config.label)
-            .environment(\.tableColumns, plan)
+            .environment(\.tableColumns, plan.maximum.isEmpty ? nil : plan)
             .environment(\.tableColumnAlignments, measure.alignments)
             .liftTableSize() // its room in the text view over a lifted copy's words
         OfferedWidth {
-            Self.framed(viewport(table, scrolls: plan.scrolls)
-                .frame(minWidth: .zero, maxWidth: plan.scrolls ? .infinity : plan.maximum.reduce(0, +) + chrome, alignment: .leading))
+            Self.framed(
+                FittedTableWidth(targetWidth: targetWidth) {
+                    viewport(table, scrolls: plan.scrolls)
+                }
+            )
         }
         // Measure the full offer even when a compact table uses less. A change in the offer can reclassify the table.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { drawn in
+            guard drawn.isFinite, drawn > 0 else { return }
             Self.recentWidth = drawn
             width = drawn
         }
@@ -443,6 +461,29 @@ struct FittedTable: View {
     }
 }
 
+/// Sizes the framed table viewport explicitly: to `min(targetWidth, offered)` for a fitting table (never proposing a
+/// zero minimum width that can collapse the table), or to `offered` when scrolling or when no columns were measured.
+struct FittedTableWidth: Layout {
+    var targetWidth: CGFloat?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let offered = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let width: CGFloat? = switch (targetWidth, offered) {
+        case let (target?, offer?): min(target, offer)
+        case let (target?, nil): target
+        case let (nil, offer?): offer
+        case (nil, nil): nil
+        }
+        let size = content.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return CGSize(width: width ?? size.width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
 /// Exactly as wide as it is offered and as tall as its content. A table drawn before
 /// it is known not to fit is wider than that: reported as it is, it made the reply around it as wide, paragraphs and
 /// all, and then it fitted the reply it had widened, so it never scrolled. Offered no width, it is its content's size.
@@ -455,7 +496,7 @@ private struct OfferedWidth: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }
 
@@ -484,6 +525,8 @@ struct FittedTableCell: View {
             }
             .relativeLineSpacing(.em(0.15))
             .multilineTextAlignment(alignment)
+            // The cell's own words, not the translation under them.
+            .pressableLinks(config.content).formulaBaselines(config.content)
         let horizontal: HorizontalAlignment = switch alignment {
         case .leading: .leading
         case .center: .center

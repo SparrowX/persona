@@ -20,16 +20,14 @@ import (
 )
 
 const (
-	// LocalFileMaxBytes is the largest accepted local usage file.
-	LocalFileMaxBytes = 64 << 10
-	// LocalFileMaxSources bounds retained local-file sources.
-	LocalFileMaxSources = 32
-	// LocalFileMaxEntries is the directory scan cap.
-	LocalFileMaxEntries = 128
-	// LocalFileMaxWindows bounds windows in one file.
-	LocalFileMaxWindows = 32
-	// LocalFileMaxMinutes bounds a window length (~10 years).
-	LocalFileMaxMinutes = 10 * 365 * 24 * 60
+	// localFileMaxBytes is the largest accepted local usage file.
+	localFileMaxBytes = 64 << 10
+	// localFileMaxSources bounds retained local-file sources.
+	localFileMaxSources = 32
+	// localFileMaxWindows bounds windows in one file.
+	localFileMaxWindows = 32
+	// localFileMaxMinutes bounds a window length (~10 years).
+	localFileMaxMinutes = 10 * 365 * 24 * 60
 )
 
 var (
@@ -43,8 +41,8 @@ func LocalFileKey(name string) string {
 	return fmt.Sprintf("%s%x", proto.LocalFileUsageSourcePrefix, sha256.Sum256([]byte(name)))
 }
 
-// ValidLocalUsageText bounds a free-text field and forbids control characters.
-func ValidLocalUsageText(s string) bool {
+// validLocalUsageText bounds a free-text field and forbids control characters.
+func validLocalUsageText(s string) bool {
 	return len(s) <= 128 && !strings.ContainsFunc(s, unicode.IsControl)
 }
 
@@ -65,7 +63,7 @@ func ParseLocalUsageFile(data []byte, now time.Time) (proto.UsageAccount, bool) 
 		} `json:"windows"`
 		Balance *proto.UsageBalance `json:"balance"`
 	}
-	if len(data) > LocalFileMaxBytes || !utf8.Valid(data) {
+	if len(data) > localFileMaxBytes || !utf8.Valid(data) {
 		return proto.UsageAccount{}, false
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -74,9 +72,9 @@ func ParseLocalUsageFile(data []byte, now time.Time) (proto.UsageAccount, bool) 
 		return proto.UsageAccount{}, false
 	}
 	name, plan := strings.TrimSpace(file.Name), strings.TrimSpace(file.Plan)
-	if !localUsageSlug.MatchString(file.Provider) || name == "" || !ValidLocalUsageText(name) ||
-		!ValidLocalUsageText(plan) || !ValidSampleTime(file.SampledAt, now) ||
-		len(file.Windows) > LocalFileMaxWindows || (file.Windows == nil && file.Balance == nil) {
+	if !localUsageSlug.MatchString(file.Provider) || name == "" || !validLocalUsageText(name) ||
+		!validLocalUsageText(plan) || !ValidSampleTime(file.SampledAt, now) ||
+		len(file.Windows) > localFileMaxWindows || (file.Windows == nil && file.Balance == nil) {
 		return proto.UsageAccount{}, false
 	}
 	if b := file.Balance; b != nil &&
@@ -86,8 +84,8 @@ func ParseLocalUsageFile(data []byte, now time.Time) (proto.UsageAccount, bool) 
 	windows := make([]proto.UsageWindow, 0, len(file.Windows))
 	for _, w := range file.Windows {
 		model := strings.TrimSpace(w.Model)
-		if w.WindowMinutes < 1 || w.WindowMinutes > LocalFileMaxMinutes || w.UsedPercent == nil ||
-			*w.UsedPercent < 0 || *w.UsedPercent > 100 || !ValidLocalUsageText(model) {
+		if w.WindowMinutes < 1 || w.WindowMinutes > localFileMaxMinutes || w.UsedPercent == nil ||
+			*w.UsedPercent < 0 || *w.UsedPercent > 100 || !validLocalUsageText(model) {
 			return proto.UsageAccount{}, false
 		}
 		if w.ResetsAt != nil {
@@ -109,10 +107,10 @@ func ParseLocalUsageFile(data []byte, now time.Time) (proto.UsageAccount, bool) 
 	}, true
 }
 
-// BoundLocalUsageFiles keeps only the newest LocalFileMaxSources local-file sources if files are
+// boundLocalUsageFiles keeps only the newest localFileMaxSources local-file sources if files are
 // rotated faster than old samples expire.
-func BoundLocalUsageFiles(accounts map[string]proto.UsageNodeAccount) {
-	if len(accounts) <= LocalFileMaxSources {
+func boundLocalUsageFiles(accounts map[string]proto.UsageNodeAccount) {
+	if len(accounts) <= localFileMaxSources {
 		return
 	}
 	var keys []string
@@ -121,7 +119,7 @@ func BoundLocalUsageFiles(accounts map[string]proto.UsageNodeAccount) {
 			keys = append(keys, key)
 		}
 	}
-	if len(keys) <= LocalFileMaxSources {
+	if len(keys) <= localFileMaxSources {
 		return
 	}
 	slices.SortFunc(keys, func(a, b string) int {
@@ -130,7 +128,7 @@ func BoundLocalUsageFiles(accounts map[string]proto.UsageNodeAccount) {
 		}
 		return strings.Compare(a, b)
 	})
-	for _, key := range keys[LocalFileMaxSources:] {
+	for _, key := range keys[localFileMaxSources:] {
 		delete(accounts, key)
 	}
 }

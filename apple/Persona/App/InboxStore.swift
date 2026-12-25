@@ -512,7 +512,10 @@ final class InboxStore {
     }
 
     private func apply(_ list: [InboxItem]) {
-        guard list != items else { return }
+        let landing = SDKOperations.beginLanding("read", "inbox")
+        let changes = list != items
+        defer { SDKOperations.endLanding(landing, changed: changes ? ["inbox"] : [], rows: list.count) }
+        guard changes else { return }
         items = list
         teachLarkSync()
         save()

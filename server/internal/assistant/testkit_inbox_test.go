@@ -2410,6 +2410,11 @@ func newQuietServiceWithOpts(t testing.TB, st Store, times superviseTimings, opt
 	return newQuietServiceOnHub(t, f, st, times, opts), f
 }
 
+// Set the retry bounds on this service before starting any tasks. Other services may still be retrying.
+func shortAgentReach(s *Service) {
+	s.tasks.reachAttempts, s.tasks.reachBackoff, s.tasks.reachMax = 2, time.Millisecond, 200*time.Millisecond
+}
+
 // newQuietServiceOnHub is newQuietServiceWithOpts on a caller-constructed fakeHub f (for tests that wrap f in opts.Hub).
 func newQuietServiceOnHub(t testing.TB, f *fakeHub, st Store, times superviseTimings, opts Options) *Service {
 	t.Helper()
@@ -2418,15 +2423,9 @@ func newQuietServiceOnHub(t testing.TB, f *fakeHub, st Store, times superviseTim
 		quietNoticeDelay = 30 * time.Millisecond
 		t.Cleanup(func() { quietNoticeDelay = old })
 	}
-	if agentReachAttempts != 2 || agentReachBackoff != time.Millisecond || agentReachMax != 200*time.Millisecond {
-		reachA, reachB, reachM := agentReachAttempts, agentReachBackoff, agentReachMax
-		agentReachAttempts, agentReachBackoff, agentReachMax = 2, time.Millisecond, 200*time.Millisecond
-		t.Cleanup(func() { agentReachAttempts, agentReachBackoff, agentReachMax = reachA, reachB, reachM })
-	}
 	s := newServiceOnOpts(t, f, st, opts)
-	// Cleanups run last registered first: the digest and notice timers below are stopped and drained, then the
-	// answered cards' hooks still running are waited for (they read the reach timings, tasks_follow.go), then the relay
-	// drains all these started, whose retry timers would fire into later tests, and only then are the timings put back.
+	shortAgentReach(s)
+	// Drain timers, answered card hooks and relays before restoring the notice delay.
 	quiesceRelaysBeforeRestore(t, s)
 	t.Cleanup(func() { waitAnsweredCardHooks(t, s) })
 	t.Cleanup(s.stopQuietTimers)

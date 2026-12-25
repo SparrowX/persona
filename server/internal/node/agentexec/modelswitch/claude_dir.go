@@ -3,6 +3,8 @@ package modelswitch
 import (
 	"path/filepath"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ClaudeDirInput is everything ResolveClaudeConfigDir needs from the node
@@ -19,6 +21,7 @@ type claudeDirInput struct {
 	Home string
 
 	Managed          bool
+	Local            bool // a local launcher: its script may set a directory of its own
 	ManagedConfigDir string
 	ManagedConfigSet bool
 
@@ -59,6 +62,9 @@ func ResolveClaudeConfigDir(in ClaudeDirInput) (string, bool) {
 		if in.ManagedConfigSet {
 			return AbsConfigDir(in.ManagedConfigDir, in.Home)
 		}
+		if in.Local {
+			return "", false
+		}
 		return shell()
 	}
 	if in.IsPlainClaude {
@@ -86,4 +92,10 @@ func ResolveClaudeConfigDir(in ClaudeDirInput) (string, bool) {
 		return AbsConfigDir(d, in.Home)
 	}
 	return filepath.Join(in.Home, ".claude"), true
+}
+
+// LocalNamesModel: l is a local launcher whose registration names the model it runs, in the record or its arguments,
+// so a switch to it needs none picked.
+func LocalNamesModel(l proto.ManagedLauncher) bool {
+	return l.Local && (l.Model != "" || modelArg(l.Args) != "")
 }

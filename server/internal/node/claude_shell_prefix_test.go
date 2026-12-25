@@ -101,19 +101,3 @@ func TestClaudeTerminalPromptScope(t *testing.T) {
 		t.Fatalf("generic then Claude prompts = %+v, want %q then %q", got, raw, " "+raw)
 	}
 }
-
-func TestClaudeTerminalMessageText(t *testing.T) {
-	const raw = "!echo shell-prefix-fixture"
-	if got := claudeMessageText(raw); got != " "+raw {
-		t.Fatalf("escaped text = %q", got)
-	}
-	if got := claudeMessageText(" " + raw); got != " "+raw {
-		t.Fatalf("escaping is not idempotent: %q", got)
-	}
-	if localInput(" " + raw) {
-		t.Fatal("an escaped shell prefix is still treated as local input")
-	}
-	if !localInput(raw) || !localInput(" /compact") {
-		t.Fatal("existing local-command recognition changed")
-	}
-}

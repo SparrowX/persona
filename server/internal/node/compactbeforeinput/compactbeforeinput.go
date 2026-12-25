@@ -18,6 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -34,7 +35,7 @@ const (
 // transientFailureMarkers are provider/runtime errors worth one later retry. The match is case-insensitive against
 // the recorded compaction error.
 var transientFailureMarkers = []string{
-	"summarization produced empty response", "502", "503", "504", "529", "upstream", "timeout", "deadline exceeded",
+	"summarization produced empty response", "upstream", "timeout", "deadline exceeded",
 	"overloaded", "connection reset", "eof", "bad gateway",
 }
 
@@ -162,6 +163,9 @@ func RetryEligible(retried bool, attemptStartedAt time.Time, run *proto.Compacti
 		return false
 	}
 	failure := strings.ToLower(run.Error)
+	if httpstatus.Has(failure, "502", "503", "504", "529") {
+		return true
+	}
 	for _, marker := range transientFailureMarkers {
 		if strings.Contains(failure, marker) {
 			return true

@@ -45,6 +45,7 @@ type AgentsDisplay struct {
 
 	HideBackgroundUnread      bool     `json:"hide_background_unread"`
 	HideAgentIntroducedUnread bool     `json:"hide_agent_introduced_unread"`
+	HideDispatchedAgents      bool     `json:"hide_dispatched_agents"`
 	HideRoutineTaskUnread     bool     `json:"hide_routine_task_unread"`
 	UnreadQuietOrigins        []string `json:"unread_quiet_origins"`
 	UnreadQuietPrefixes       []string `json:"unread_quiet_prefixes"`

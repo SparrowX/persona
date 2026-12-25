@@ -218,6 +218,9 @@
   /* A ring inside an entry that is new and waits for the owner's look (the task tray's Summary, #24076): the AI's purple,
      which turns with the theme, so one value serves light and dark. */
   --shadow-ring-new: inset 0 0 0 1.5px var(--hue-purple);
+  /* The leading edge of a Task Story diagram node that waits for the owner (#40545): the needs-you status color,
+     which turns with the theme, so one value serves light and dark. */
+  --shadow-edge-needs: inset 2px 0 0 var(--status-needs);
 }
 
 [data-terminal-scheme="dark"], .dark {
@@ -322,7 +325,11 @@
    an icon and a short word (#4316). */
 @theme { --breakpoint-xs: 340px; }
 /* The task cards' type scale by role (docs/design/task-cards.md §4.1): the card and row title, the meta line, the chip / label, and secondary meta. The sizes the cards already used, now named; iOS Theme.Font bodyStrong / caption / label. */
-@theme { --text-card-title: 14.5px; --text-meta: 13px; --text-tree-row: 12.5px; --text-label: 12px; --text-submeta: 11.5px; }
+@theme { --text-card-title: 14.5px; --text-card-title--letter-spacing: -.01em; --text-meta: 13px; --text-tree-row: 12.5px; --text-label: 12px; --text-submeta: 11.5px; }
+@layer components {
+  .font-mono, code, pre, kbd, samp, .state-tally > span { letter-spacing: normal; }
+  .uppercase:is(.text-submeta, .text-\[11px\], .text-\[10\.5px\]) { letter-spacing: .06em; }
+}
 @theme inline {
   --color-page: var(--page);
   --color-canvas: var(--canvas);
@@ -368,6 +375,7 @@
   --shadow-nav-preview: var(--shadow-nav-preview);
   --shadow-inset-field: var(--shadow-inset-field);
   --shadow-ring-new: var(--shadow-ring-new);
+  --shadow-edge-needs: var(--shadow-edge-needs);
 
   --radius-chip: 6px;
   --radius-control: 8px;
@@ -403,14 +411,28 @@
 .font-sans { font-family: var(--font-sans); }
 .font-mono { font-family: var(--font-mono); }
 
+body, .font-sans {
+  font-feature-settings: "cv02", "cv03", "cv04", "cv05", "cv11";
+}
+.font-mono, code, pre, kbd, samp, .state-tally > span {
+  font-feature-settings: "liga" 0, "calt" 0;
+}
+
 body {
   background: var(--page);
   color: var(--ink);
   font-family: var(--font-sans);
+  font-optical-sizing: auto;
+  font-kerning: normal;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 /* ── Keyframes & Interactive Surfaces ──────────────────── */
 @keyframes shimmer-text{0%{background-position:150%}to{background-position:-50%}}
+/* the band is four labels wide and moves two to the right; its copy, one label wide, moves two back */
+@keyframes chat-shimmer-band{0%{transform:translateX(-87.5%)}to{transform:translateX(-37.5%)}}
+@keyframes chat-shimmer-hold{0%{transform:translateX(350%)}to{transform:translateX(150%)}}
 @keyframes fade-up{0%{opacity:0;transform:translateY(6px) scale(.992)}to{opacity:1;transform:none}}
 @keyframes fade-in{0%{opacity:0}to{opacity:1}}
 @keyframes eq-bounce{0%,to{transform:scaleY(.35)}50%{transform:scaleY(1)}}
@@ -1023,17 +1045,35 @@ body {
    card keeps the column's, so nothing in it moves while the ring shows */
 [data-answer][data-search-hit] { outline-offset: 6px; } /* text has no padding of its own: the ring sits just outside it */
 [data-answer][data-search-hit]:not(:has(pre, table, .card-ui)) { width: fit-content; max-width: 100%; }
-/* Active working/thinking text shimmer (inspired by Orca tw-shimmer).
- * Keep currentColor available to paint the gradient when the glyph fill is transparent. */
+/* Active working/thinking text shimmer (inspired by Orca tw-shimmer). A masked band with a brighter copy of the words
+ * (ui/atoms.tsx ShimmerBand) slides over them while the copy slides back as far, so the copy stands still and only the
+ * light moves. Both are transforms, which the compositor runs: an animated background-position restyles and paints on
+ * the main thread 60 times a second for as long as the agent works, and takes every spinner on the page along. */
+.chat-shimmer { overflow: hidden; }
+.chat-shimmer:not(.absolute) { position: relative; } /* a label that leaves (TurnStatusVerb) keeps its own absolute place */
+.chat-shimmer-band { display: none; }
 .attachment-progress-fill { width: 45%; }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .chat-shimmer {
-    background-image: linear-gradient(90deg, currentColor 0%, color-mix(in srgb, currentColor 42%, var(--ink)) 50%, currentColor 100%);
-    background-size: 200% 100%;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    animation: shimmer-text 2.2s linear infinite;
+  .chat-shimmer-band {
+    display: block;
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 400%;
+    pointer-events: none;
+    color: color-mix(in srgb, currentColor 42%, var(--ink));
+    mask: linear-gradient(90deg, transparent, #000 50%, transparent) 0 0 / 50% 100%;
+    will-change: transform;
+    animation: chat-shimmer-band 2.2s linear infinite;
+  }
+  .chat-shimmer-band::before {
+    content: attr(data-text);
+    display: block;
+    width: 25%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    will-change: transform;
+    animation: chat-shimmer-hold 2.2s linear infinite;
   }
   .attachment-shimmer {
     background-image: linear-gradient(105deg, transparent 22%, color-mix(in srgb, var(--surface) 68%, transparent) 50%, transparent 78%);
@@ -1058,7 +1098,6 @@ html, body { overscroll-behavior-y: none; }
    notch (viewport-fit=cover); the status bar keeps its own strip (apple-mobile-web-app-status-bar-style: default). */
 #root { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 @media (display-mode: standalone) { #root { padding-bottom: env(safe-area-inset-bottom); } }
-body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; }
 /* Selection on inverted (always-dark) surfaces: toasts, tips, dark media labels and badges. The global fill below
    is light in the light scheme, so the near-white text these surfaces carry on it loses contrast
    (the error-toast report). The pair follows the scheme and accent like the blockquote selection: accent-ink fill
@@ -1140,7 +1179,7 @@ button:disabled { cursor: default; }
 }
 
 /* Assistant prose (react-markdown): reading first, no bubble. */
-.prose-j { min-width: 0; max-width: 100%; font-size: 14px; line-height: 1.7; color: var(--ink); overflow-wrap: anywhere; }
+.prose-j { min-width: 0; max-width: 100%; font-size: 14px; line-height: 1.7; letter-spacing: -.01em; color: var(--ink); overflow-wrap: anywhere; }
 [data-work-detail] [data-answer] .prose-j { color: var(--ink-3); }
 [data-work-detail] [data-answer] .prose-j code { color: var(--ink-2); }
 [data-work-detail] [data-answer] .prose-j :is(a, pre) code { color: inherit; }
@@ -1148,8 +1187,11 @@ button:disabled { cursor: default; }
 .prose-j > :first-child { margin-top: 0; }
 .prose-j > :last-child { margin-bottom: 0; }
 .prose-j p { margin: .55em 0; }
-.prose-j h1, .prose-j h2, .prose-j h3, .prose-j h4 { font-weight: 600; line-height: 1.35; margin: 1.1em 0 .45em; letter-spacing: -.005em; }
-.prose-j h1 { font-size: 1.3em; } .prose-j h2 { font-size: 1.15em; } .prose-j h3 { font-size: 1.03em; } .prose-j h4 { font-size: 1em; color: var(--ink-2); }
+.prose-j h1, .prose-j h2, .prose-j h3, .prose-j h4 { font-weight: 600; margin: 1.1em 0 .45em; }
+.prose-j h1 { font-size: 1.3em; line-height: 1.2; letter-spacing: -.025em; }
+.prose-j h2 { font-size: 1.15em; line-height: 1.25; letter-spacing: -.02em; }
+.prose-j h3 { font-size: 1.03em; line-height: 1.3; letter-spacing: -.015em; }
+.prose-j h4 { font-size: 1em; line-height: 1.35; letter-spacing: -.01em; color: var(--ink-2); }
 .prose-j ul, .prose-j ol { margin: .5em 0; padding-left: 1.35em; }
 .prose-j ul { list-style: disc; } .prose-j ol { list-style: decimal; }
 .prose-j li { margin: .2em 0; } .prose-j li::marker { color: var(--ink-3); }
@@ -1476,6 +1518,30 @@ a.path-link { text-decoration-color: transparent; }
   @media (pointer: coarse) {
     &::before { content: ""; position: absolute; top: min(0px, calc(50% - 22px)); bottom: min(0px, calc(50% - 22px)); left: min(0px, calc(50% - 22px)); right: min(0px, calc(50% - 22px)); }
   }
+}
+/* The composer's row of buttons (Composer.tsx) never wraps. From eight buttons on, its gaps give way before the row runs
+   out of the card: what is left after 30px a button, 18px more for the model's, and the words the meter and the follow-up
+   button have from 420px on, shared out. The file input and the stretching space are children too, so eight buttons are
+   ten children. A finger's area then ends in the middle of the gap, so Stop and Send keep their whole width; in a row
+   with room it ends 1px short of the next button, which 44px round Send would take a pixel of. Dictation hides the
+   other buttons and has the row to itself. */
+[data-composer-toolbar] {
+  --tool-gap: clamp(1px, (100cqw - 18px - var(--tool-words)) / var(--tools, 1) - 30px, var(--tool-gap-max));
+  --tool-gap-max: 4px;
+  --tool-words: 0px;
+  gap: var(--tool-gap);
+  @media (pointer: coarse) { --tool-gap-max: 8px; }
+  @container composer (width >= 420px) { --tool-words: 56px; }
+  .touch-hit::before { inset-inline: min(0px, max(50% - 22px, 1px - var(--tool-gap))); }
+  &:not([data-dictating]):has(> :nth-child(10)) {
+    --tools: 8;
+    .touch-hit::before { inset-inline: calc(var(--tool-gap) / -2); }
+    [data-ui-placement="core/composer.model"] { min-width: 0; }
+  }
+  &:not([data-dictating]):has(> :nth-child(11)) { --tools: 9; }
+  &:not([data-dictating]):has(> :nth-child(12)) { --tools: 10; }
+  &:not([data-dictating]):has(> :nth-child(13)) { --tools: 11; }
+  &:not([data-dictating]):has(> :nth-child(14)) { --tools: 12; }
 }
 /* The same for a ✕ in a tile's top-right corner (an attachment's remove): the area grows out of the corner instead, up
    through the 6 px gap above a row of tiles (no further) and right as far as touch-hit reaches, and only --hit-in-x /

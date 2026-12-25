@@ -404,8 +404,9 @@ func (ps *extensions) voiceDefaultTranscriber(p *extension.Extension) bool {
 	return ps.isVoice(p) || ps.voiceOfficialPackage(p)
 }
 
-// voiceArchiveSet says whether p's saved settings name a computer to archive calls on (archive_machine): the official
-// package's first version writes no archive, so such a hub keeps the built-in (builtinMarketUpgrade).
+// voiceArchiveSet says whether p's saved settings name a computer to archive calls on (archive_machine): the
+// official package cannot write that archive until a narrow, archive_dir-bounded machine files capability is opened
+// to extension tokens, so such a hub keeps the built-in (voiceStaysBuiltin, builtinMarketUpgrade).
 func voiceArchiveSet(config json.RawMessage) bool {
 	var f struct {
 		ArchiveMachine string `json:"archive_machine"`
@@ -419,9 +420,10 @@ const gatewaySecretKey = "gateway_key"
 // voiceSpec gives the built-in voice extension what the hub.json entry it took over had (docs/assistant/voice.md "How the
 // extension gets its configuration"): its config as PERSONA_VOICE_HUB_CONFIG (upstreams, default, owner, notes), its
 // env and its directory, plus PERSONA_VOICE_GATEWAY_CONFIG when a quota gateway extension is configured with an API key.
-// The form's settings and key come as any extension's (PERSONA_EXTENSION_CONFIG, PERSONA_EXTENSION_SECRETS).
-func (ps *extensions) voiceSpec(p *extension.Extension, s *host.Spec, standIn bool) {
-	if !ps.isVoice(p) && !standIn { // the built-in, or the built-in standing in for an outdated package (voice_standin.go)
+// The form's settings and key come as any extension's (PERSONA_EXTENSION_CONFIG, PERSONA_EXTENSION_SECRETS). An official
+// voice package runs its own program and is not given the hub.json/derived upstream env: its manifest owns its settings.
+func (ps *extensions) voiceSpec(p *extension.Extension, s *host.Spec) {
+	if !ps.isVoice(p) {
 		return
 	}
 	if c := ps.voice; c != nil {
@@ -450,6 +452,18 @@ func (ps *extensions) voiceSpec(p *extension.Extension, s *host.Spec, standIn bo
 	if len(deepseek) > 0 {
 		s.Env = append(s.Env, "PERSONA_VOICE_DEEPSEEK_CONFIG="+string(deepseek))
 	}
+}
+
+// volcSpeechID is the built-in Volcengine speech extension's id.
+const volcSpeechID = "volc"
+
+// trustedVolcSpeech says whether provider is the trusted built-in Volcengine speech extension that declares a
+// meeting transcription provider: the built-in program or a verified handoff package, never an unrelated package
+// that merely carries the same id.
+func trustedVolcSpeech(provider *extension.Extension) bool {
+	return provider != nil && provider.Record.ID == volcSpeechID && provider.Problem == "" && provider.PendingBuiltin == nil &&
+		provider.SpeechProvider() != nil && provider.SpeechProvider().MeetingTranscription != "" &&
+		(provider.Record.Source == extension.SourceBuiltin && provider.Record.UsesPublicRuntime() || provider.Record.TrustedBuiltin())
 }
 
 // volcOldConsole says the Volcengine Speech extension holds the old console's App ID and Access Token (its advanced.app_id):

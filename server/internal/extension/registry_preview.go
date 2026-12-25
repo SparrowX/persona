@@ -558,7 +558,11 @@ func (r *Registry) conflictsCandidates(m *Manifest, candidates []*Manifest) erro
 	for point, ids := range m.Contributions() {
 		for _, id := range ids {
 			if who, ok := r.reserved[point][id]; ok {
-				errs = append(errs, fmt.Errorf("%s 里的 %q 已经是 %s 的", point, id, who))
+				// The host-managed implementation owner may carry the declaration for
+				// older managers; extmgr deduplicates it against the host offer.
+				if point != "mcp_tools" || !r.hostManagedTool(m.ID, id) {
+					errs = append(errs, fmt.Errorf("%s 里的 %q 已经是 %s 的", point, id, who))
+				}
 			}
 			// UI routes, contribution switches and page state already name the owning extension.
 			// Only IDs inside that manifest must be unique (checked by Manifest.Validate).

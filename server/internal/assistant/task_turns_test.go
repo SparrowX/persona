@@ -159,6 +159,28 @@ func TestCompletionDuplicateEvents(t *testing.T) {
 	stillTurns(t, "after the review waits again", oneEach, s, todo.ID, f)
 }
 
+// A quiet turn (a bot's NO_REPLY in Orca) is none of the task's: the review its start took off waits again, told once.
+func TestCompletionOutlastsQuietTurns(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	nodeListed(s, f, turnRow(proto.StatusWorking, 2, ""))
+	f.setItems(turnPage("turn-1", "修好了", true)...)
+	done := turnRow(proto.StatusDone, 3, "修好了")
+	nodeListed(s, f, done)
+	wantTurns(t, "the turn", oneEach, s, todo.ID, f)
+	done.SetQuietEnd(true, done.UpdatedAt)
+	for done.Rev = 5; done.Rev < 9; done.Rev += 2 {
+		nodeListed(s, f, turnRow(proto.StatusWorking, done.Rev-1, ""))
+		waitFor(t, "the start to be taken", func() bool { return todoNow(s, todo.ID).Supervision.State != reviewPending })
+		page := turnPage(fmt.Sprintf("turn-%d", done.Rev), "没有新情况", true)
+		page[1].CodexHeartbeatQuiet, done.UpdatedAt = true, turnStamp()
+		f.setItems(page...)
+		nodeListed(s, f, done)
+		waitFor(t, "the review to wait again", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
+		s.superviseWatch(context.Background(), time.Now())
+		stillTurns(t, "after a quiet turn", oneEach, s, todo.ID, f)
+	}
+}
+
 // A second turn in the same session is its own completion: here it ran while the manager heard nothing from the
 // node (disconnected), and the list it hears afterwards says done, as the one before did.
 func TestCompletionWhileDisconnected(t *testing.T) { turnBubble(t, completionWhileDisconnected) }
@@ -549,15 +571,14 @@ func TestTurnSweepReadsAreBounded(t *testing.T) {
 func TestTaskReceiptReservationIsReleased(t *testing.T) {
 	for _, how := range []string{"told again", "by itself"} {
 		t.Run(how, func(t *testing.T) {
-			reachA, reachB, reachM, retry := agentReachAttempts, agentReachBackoff, agentReachMax, receiptRetryAfter
-			agentReachAttempts, agentReachBackoff, agentReachMax, receiptRetryAfter = 2, time.Millisecond, 200*time.Millisecond, time.Hour
+			retry := receiptRetryAfter
+			receiptRetryAfter = time.Hour
 			if how == "by itself" {
 				receiptRetryAfter = 30 * time.Millisecond
 			}
-			t.Cleanup(func() {
-				agentReachAttempts, agentReachBackoff, agentReachMax, receiptRetryAfter = reachA, reachB, reachM, retry
-			})
+			t.Cleanup(func() { receiptRetryAfter = retry })
 			s, f := newTaskService(t) // no main conversation: the task is not supervised, so no sweep looks at it
+			shortAgentReach(s)
 			f.judge = `{"verdict":"done","reason":"修好了"}`
 			todo := startedTask(t, s, f)
 			if todo.Supervision != nil {
@@ -583,8 +604,8 @@ func TestTaskReceiptReservationIsReleased(t *testing.T) {
 				return reserved
 			}
 			s.taskTurnEnded(context.WithValue(ctx, sessionListOfflineForTest{}, offline), "box", "s1")
-			if got := failures.Load(); int(got) != agentReachAttempts {
-				t.Fatalf("the reserved turn met %d offline reads, want %d", got, agentReachAttempts)
+			if got := failures.Load(); int(got) != s.tasks.reachAttempts {
+				t.Fatalf("the reserved turn met %d offline reads, want %d", got, s.tasks.reachAttempts)
 			}
 			if how == "told again" {
 				if got := len(recoveryReceipts(t, s, todo.ID)); got != 0 {

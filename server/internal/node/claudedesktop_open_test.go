@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 )
 
 const desktopLocal = "eeeeeeee-0000-4000-8000-000000000001" // the app's own id of sidA's session: local_<this>
@@ -198,7 +200,7 @@ func TestADesktopSessionRefusals(t *testing.T) {
 		start            bool // the app starts a claude without an inbox
 		links            int
 	}{
-		{"not opened in time", "still there?", desktopOpenFailed, false, 1},
+		{"not opened in time", "still there?", desktop.DesktopOpenFailedCode, false, 1},
 		{"no inbox", "still there?", peerUnsupported, true, 1},
 		{"a command", "/compact", peerCommand, false, 0},
 	} {

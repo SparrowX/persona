@@ -67,6 +67,9 @@ func Delivered(err error) string {
 // A2ANoDelivery reports a definitive refusal before delivery. A lost reply
 // alone does not establish that a send can be retried.
 func A2ANoDelivery(err error) bool {
+	if d := Delivered(err); d != "" {
+		return d == "none"
+	}
 	if errors.Is(err, apierr.ErrOffline) || errors.Is(err, assistantwire.ErrNoDevice) || errors.Is(err, rpc.ErrNotSent) {
 		return true
 	}
@@ -74,7 +77,7 @@ func A2ANoDelivery(err error) bool {
 	if !errors.As(err, &re) {
 		return false
 	}
-	return Delivered(re) == "none" || re.Code == devicewire.CodeMachineOffline || re.Code == devicewire.CodeNoDevice ||
+	return re.Code == devicewire.CodeMachineOffline || re.Code == devicewire.CodeNoDevice ||
 		re.Code == "a2a_session_busy" || re.Code == "a2a_turn_interrupted" || re.Code == proto.CodeAgentStopped
 }
 

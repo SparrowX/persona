@@ -6,6 +6,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelretry"
+	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
@@ -79,9 +80,9 @@ var (
 	routeWords = lazyre.New(`(?i)bare claude model name|cannot be routed|no account match|` +
 		`model[^.\n]{0,60}(not found|not supported|not available|does not exist|unknown)|unknown model|invalid model`)
 	authWords = lazyre.New(`(?i)` + credentialWords +
-		`|\b40[13]\b|unauthori[sz]ed|permission_error|forbidden|verification[ _-]?required`)
+		`|unauthori[sz]ed|permission_error|forbidden|verification[ _-]?required`)
 	signInWords = lazyre.New(`(?i)` + credentialWords +
-		`|missing bearer|401\s+unauthori[sz]ed|\bunauthori[sz]ed\b|no oauth token|codex_not_logged_in|sign in|please log in`)
+		`|missing bearer|\bunauthori[sz]ed\b|no oauth token|codex_not_logged_in|sign in|please log in`)
 	outdatedWords = lazyre.New(`(?i)unknown option|unrecognized option|unexpected argument|method not found|` +
 		`please (update|upgrade)|(update|upgrade) (claude|codex|your)|` +
 		`version[^.\n]{0,40}(too old|no longer supported|not supported|outdated)|minimum (required )?version|requires (a )?newer`)
@@ -124,7 +125,7 @@ func launcherHint(text string, exhausted bool) Fact {
 		f.kind = KindUpstreamUnavailable()
 	case routeWords.MatchString(text):
 		f.kind = KindModelRoute()
-	case authWords.MatchString(text):
+	case httpstatus.Has(text, "401", "403"), authWords.MatchString(text):
 		f.kind = KindAuth()
 		f.signInHint = signInWords.MatchString(text)
 	case outdatedWords.MatchString(text):

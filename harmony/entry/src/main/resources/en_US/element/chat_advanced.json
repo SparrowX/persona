@@ -89,10 +89,6 @@
       "value": "{rate}% cache hit"
     },
     {
-      "name": "context_cache_expired",
-      "value": "Prompt cache expired"
-    },
-    {
       "name": "edit_images_kept",
       "value": "Images from this message will be kept."
     },

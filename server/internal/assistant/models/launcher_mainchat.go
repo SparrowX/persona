@@ -117,7 +117,12 @@ func (c *Component) MainChatFitState(ctx context.Context, machine, name string, 
 		return MainChatFitResult{Fit: MainChatFits, Verified: true}
 	}
 	ctx = WithUnhidden(WithSettingsMemo(ctx), name)
-	if m, managed := c.ManagedNamed(ctx, name); managed { // the same on every machine in its scope, except managed agy (needs the agy runtime there)
+	if m, managed := c.ManagedOn(ctx, machine, name); managed { // the same on every machine in its scope, except managed agy (needs the agy runtime there)
+		if m.Local && c.localNodeOutdated(machine) { // refused, never gone: nothing runs in its place
+			if err := c.LauncherScopeErr(ctx, machine, name); LocalNodeRefused(err) {
+				return MainChatFitResult{Fit: MainChatRefused, refusal: err, configRefusal: err}
+			}
+		}
 		if !c.UsableOn(ctx, m, machine) {
 			return MainChatFitResult{Fit: MainChatGone}
 		}
@@ -384,6 +389,9 @@ func (c *Component) finishConversationModel(ctx context.Context, machine, sid, p
 	if r.DiscoveryErr != nil {
 		return "", r.DiscoveryErr
 	}
+	if LocalNodeRefused(r.refusal) {
+		return "", r.refusal // the user updates that computer: no recovery fallback runs in its place
+	}
 	d, _ := c.host.Device(ctx, machine)
 	where := textfmt.FirstNonEmpty(d.Name, machine)
 	if len(fallbacks) == 0 {
@@ -630,7 +638,7 @@ func (c *Component) purposeUnavailable(ctx context.Context, machine, purpose str
 	}
 	stored := c.StoredLaunchers(ctx)
 	managed := func(name string) (StoredLauncher, bool) {
-		i := slices.IndexFunc(stored, func(l StoredLauncher) bool { return l.Name == name })
+		i := slices.IndexFunc(stored, func(l StoredLauncher) bool { return l.Name == name && c.RegisteredOn(l, machine) })
 		if i < 0 {
 			return StoredLauncher{}, false
 		}
@@ -676,7 +684,7 @@ func (c *Component) purposeUnavailable(ctx context.Context, machine, purpose str
 	p, err := c.ModelPurposeDef(ctx, purpose)
 	p.MachineID = "" // what the provider is, its scope apart: that is the next reason
 	for _, l := range stored {
-		if seen[l.Name] {
+		if seen[l.Name] || !c.RegisteredOn(l, machine) {
 			continue
 		}
 		seen[l.Name] = true
@@ -691,7 +699,7 @@ func (c *Component) purposeUnavailable(ctx context.Context, machine, purpose str
 		case err == nil && !c.ModelProviderCompatible(p, ModelProvider{ID: "launcher." + l.Name, Kind: kind, Agent: l.Agent, API: l.API}, stored):
 			u.Code, u.Reason = incompatCode, incompatReason
 		case c.ScopeReason(l, machine) != "":
-			u.Code, u.Reason = proto.CodeLauncherOutOfScope, c.scopeText(ctx, lang, c.ScopeReason(l, machine), l, machine)
+			u.Code, u.Reason = scopeCode(c.ScopeReason(l, machine)), c.scopeText(ctx, lang, c.ScopeReason(l, machine), l, machine)
 		case !c.UsableOn(ctx, l, machine): // its own-service rule, as the node said
 			u.Code, u.Reason = proto.CodeLauncherOwnService, c.ownServiceErr(ctx, lang, l, machine).Error()
 		default:
@@ -707,13 +715,21 @@ func (c *Component) purposeUnavailable(ctx context.Context, machine, purpose str
 // the harness has a service of its own. A provider added with the defaults (own_service skip) would otherwise just be
 // missing from the picker on a computer where Claude Code is signed in. Those out of scope stay out (the scope is
 // what the user chose for the provider), and so do hidden names, direct API connections (never in this picker) and
-// what the picker lists already (a launcher of the computer's own by the same name).
+// what the picker lists already (a launcher of the computer's own by the same name). A local launcher registered for a
+// computer whose Persona is too old for it is listed too, with that reason.
 func (s *Component) ownServiceSkipped(ctx context.Context, machine string, listed []assistantwire.ConfiguredLauncher, lang i18n.Lang) []UnavailableLauncher {
 	hidden := s.HiddenLaunchers(ctx)
 	out := []UnavailableLauncher{}
 	for _, l := range s.StoredLaunchers(ctx) {
-		if l.Kind == "api" || !l.SkipsOwnService() || slices.Contains(hidden, l.Name) ||
+		if l.Kind == "api" || !l.SkipsOwnService() && !l.Local || slices.Contains(hidden, l.Name) ||
 			slices.ContainsFunc(listed, func(c assistantwire.ConfiguredLauncher) bool { return c.Name == l.Name }) {
+			continue
+		}
+		if l.Local {
+			if s.RegisteredOn(l, machine) && s.ScopeReason(l, machine) == scopeNodeOutdated {
+				out = append(out, UnavailableLauncher{Name: l.Name, DisplayName: l.DisplayName, Kind: "launcher", Agent: l.Agent,
+					Code: proto.CodeNodeOutdated, Reason: s.scopeText(ctx, lang, scopeNodeOutdated, l, machine)})
+			}
 			continue
 		}
 		if s.ScopeReason(l, machine) != "" || s.UsableOn(ctx, l, machine) {

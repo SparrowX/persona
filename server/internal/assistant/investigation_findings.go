@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/closeoutgate"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/task/lifecycleapi"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
@@ -107,10 +108,6 @@ func hasFindingDropOption(options []DecisionOption) bool {
 	return slices.ContainsFunc(options, func(o DecisionOption) bool { return len(o.DropsFindings) > 0 })
 }
 
-func findingDropNotice(l i18n.Lang, i int, o DecisionOption) string {
-	return i18n.T(l, "assistant-reports.finding_drop_option", i18n.Args{"n": i + 1, "label": o.Label, "ids": strings.Join(o.DropsFindings, ", ")})
-}
-
 // Treat every answer on a drop card (including Keep) as owner-only.
 func findingDropCard(question string, options []DecisionOption) bool {
 	_, legacy := taskapp.FindingDropIDs(question)
@@ -183,7 +180,7 @@ func (s *Service) recordInvestigationFindings(ctx context.Context, t Todo, worke
 			if len(in) == 0 {
 				return false
 			}
-			blocked = errors.New("report_to_supervisor findings require a task started with multi_issue_report: true")
+			blocked = supervisequeue.ErrFindingsRequireOptIn
 			return false
 		}
 		r := v.Investigation

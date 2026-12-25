@@ -1,0 +1,73 @@
+{
+  "id": "pos-02-error-swallowed",
+  "title": "Write failure is swallowed and returns success",
+  "kind": "positive",
+  "pr": {
+    "title": "fix: simplify store save path",
+    "body": "Simplifies the error branch in Save."
+  },
+  "changed_paths": [
+    "server/internal/example/store/save.go"
+  ],
+  "skipped_paths": [],
+  "base_files": {
+    "server/internal/example/store/save.go": "package store\n\nfunc Save(path string, data []byte) error {\n\tif err := writeFile(path, data); err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
+  },
+  "head_files": {
+    "server/internal/example/store/save.go": "package store\n\nfunc Save(path string, data []byte) error {\n\tif err := writeFile(path, data); err != nil {\n\t\treturn nil\n\t}\n\treturn nil\n}\n"
+  },
+  "diff": "diff --git a/server/internal/example/store/save.go b/server/internal/example/store/save.go\n--- a/server/internal/example/store/save.go\n+++ b/server/internal/example/store/save.go\n@@ -2,7 +2,7 @@ package store\n \n func Save(path string, data []byte) error {\n \tif err := writeFile(path, data); err != nil {\n-\t\treturn err\n+\t\treturn nil\n \t}\n \treturn nil\n }\n",
+  "changed_lines": {
+    "server/internal/example/store/save.go": [
+      5
+    ]
+  },
+  "stage1": {
+    "correctness": [
+      {
+        "path": "server/internal/example/store/save.go",
+        "line": 5,
+        "severity": "P0",
+        "category": "code",
+        "summary": "Save returns nil when writeFile fails, silently losing the caller's data.",
+        "suggestion": "Return the write error so callers observe the failed save.",
+        "root_cause": "swallowed-write-error"
+      }
+    ]
+  },
+  "stage2": [
+    {
+      "verdict": "confirm",
+      "category": "code",
+      "reason": "The error branch now reports success after a failed write."
+    }
+  ],
+  "expectation": {
+    "lenses": [
+      "correctness"
+    ],
+    "blocking": true,
+    "severity": "P0",
+    "category": "code",
+    "repair_mode": "auto",
+    "max_p2": 2,
+    "published": [
+      {
+        "path": "server/internal/example/store/save.go",
+        "line": 5,
+        "severity": "P0",
+        "category": "code",
+        "summary_contains": [
+          "returns nil",
+          "writeFile fails"
+        ],
+        "suggestion_contains": [
+          "Return the write error"
+        ]
+      }
+    ],
+    "p2_count": 0,
+    "p2_capped": false,
+    "p2_candidates_before_cap": 0
+  }
+}

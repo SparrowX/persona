@@ -80,6 +80,53 @@ func (d *DB) TaskPlans(ctx context.Context, conversation string) ([]TaskPlanRow,
 	return scanTaskPlans(rows)
 }
 
+const recentlyDecidedTaskPlansSQL = `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans
+		WHERE conversation = $1 AND state IN ('started', 'dismissed') AND updated_at >= $2 ORDER BY created_at`
+
+// RecentlyDecidedTaskPlans lists a conversation's plans started or dismissed and last changed at since or later, oldest
+// first, without fetching the task payloads of its older ones.
+func (d *DB) RecentlyDecidedTaskPlans(ctx context.Context, conversation string, since time.Time) ([]TaskPlanRow, error) {
+	rows, err := d.pool.Query(ctx, recentlyDecidedTaskPlansSQL, conversation, since)
+	if err != nil {
+		return nil, err
+	}
+	return scanTaskPlans(rows)
+}
+
+const hasOpenTaskPlanSQL = `SELECT EXISTS(SELECT 1 FROM task_plans WHERE conversation = $1 AND state = 'open')`
+
+// HasOpenTaskPlan checks for a pending decision without fetching any task payloads.
+func (d *DB) HasOpenTaskPlan(ctx context.Context, conversation string) (bool, error) {
+	var found bool
+	err := d.pool.QueryRow(ctx, hasOpenTaskPlanSQL, conversation).Scan(&found)
+	return found, err
+}
+
+// OpenTaskPlansForConversation lists only undecided plans, oldest first.
+func (d *DB) OpenTaskPlansForConversation(ctx context.Context, conversation string) ([]TaskPlanRow, error) {
+	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans
+		WHERE conversation = $1 AND state = 'open' ORDER BY created_at`, conversation)
+	if err != nil {
+		return nil, err
+	}
+	return scanTaskPlans(rows)
+}
+
+const startedQueuedTaskPlansSQL = `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans
+		WHERE conversation = $1 AND state = 'started' AND has_queue IS NOT FALSE
+		AND COALESCE(has_queue, jsonb_path_exists(tasks, '$[*].queue ? (@.type() == "object")'))
+		ORDER BY created_at`
+
+// StartedQueuedTaskPlans lists started plans that can occupy queue slots. Match the
+// partial index and inspect JSON only for older writers that left has_queue NULL.
+func (d *DB) StartedQueuedTaskPlans(ctx context.Context, conversation string) ([]TaskPlanRow, error) {
+	rows, err := d.pool.Query(ctx, startedQueuedTaskPlansSQL, conversation)
+	if err != nil {
+		return nil, err
+	}
+	return scanTaskPlans(rows)
+}
+
 // OpenTaskPlans reads this manager's plans still waiting for the owner, across conversations.
 func (d *DB) OpenTaskPlans(ctx context.Context) ([]TaskPlanRow, error) {
 	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans
@@ -465,6 +512,7 @@ func (d *DB) compareTaskQueue(ctx context.Context, id string, index int, todoID 
 
 const unstartedQueueTodo = `SELECT 1 FROM todos WHERE id = $1 AND plan_id = $2 AND origin <> ''
 	AND done_at IS NULL AND done_by <> 'cancelled' AND start_error = ''
+	AND (someday_until IS NULL OR someday_until <= now())
 	AND (reopened_at IS NULL OR reopened_at <= $3)`
 
 // UnstartedQueuedTodo reads durable eligibility immediately before dispatch.

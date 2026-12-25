@@ -109,6 +109,7 @@ func TestAgentLabel(t *testing.T) {
 		{proto.Session{Cwd: "/code/app", SpaceName: "客户端"}, "客户端 › app"},
 		{proto.Session{Title: "修登录", SpaceName: "客户端", SlotName: "修登录"}, "客户端 › 修登录"},
 		{proto.Session{Title: "修登录", SpaceName: "客户端", SlotName: "左"}, "客户端 › 左「修登录」"},
+		{proto.Session{Title: "Research bot", SpaceName: "Research bot", Cwd: "/home/example/.orca/bots/research-bot"}, "Research bot"},
 	} {
 		if got := AgentLabel(tc.s); got != tc.want {
 			t.Errorf("AgentLabel(%+v) = %q, want %q", tc.s, got, tc.want)

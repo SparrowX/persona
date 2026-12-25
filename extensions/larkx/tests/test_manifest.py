@@ -30,6 +30,15 @@ class ManifestTest(unittest.TestCase):
             "agent_reply_suffix": "channel",
             "agent_mention": "channel",
             "agent_trusted_rules": "channel",
+            "guest_dm_plain": "advanced",
+            "guest_group_scope": "advanced",
+            "guest_groups": "advanced",
+            "guest_excluded_groups": "advanced",
+            "guest_topic_allow": "advanced",
+            "guest_topic_deny": "advanced",
+            "guest_topic_overrides": "advanced",
+            "guest_sender_rules": "advanced",
+            "guest_group_rules": "advanced",
             "guest_dm_enabled": "channel",
             "guest_dm_allowed_senders": "channel",
             "guest_dm_allowed_chats": "channel",
@@ -185,3 +194,17 @@ class ManifestTest(unittest.TestCase):
             sys.path.insert(0, str(scripts_dir))
         import config_form
         config_form.check(self.manifest)
+
+    def test_guest_rules_are_optional_localized_scalar_rows(self):
+        for key, identity in (("guest_sender_rules", "sender_id"), ("guest_group_rules", "chat_id")):
+            field = self.manifest["configuration"]["properties"][key]
+            self.assertEqual(field["default"], [])
+            self.assertEqual(field["items"]["required"], [identity])
+            props = field["items"]["properties"]
+            self.assertEqual(props["mode"]["enum"], ["inherit", "off", "shadow", "all_confirm", "auto"])
+            for language in ("en", "zh-Hans", "ja"):
+                path = Path(__file__).resolve().parents[1] / "l10n" / (language + ".json")
+                labels = json.loads(path.read_text(encoding="utf-8"))["configuration"][key]
+                self.assertTrue(labels["description"])
+                self.assertEqual(set(labels["properties"]), set(props))
+                self.assertTrue(all(item["title"] for item in labels["properties"].values()))

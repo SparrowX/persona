@@ -41,6 +41,10 @@ func (p ParkConnections) Current(fresh func(string) bool, epoch func(string) (ui
 // ParkPresence checks every matching alias. An archived label or an offline
 // duplicate must never mask a running row. An ordinary listed idle Agent can
 // still wait for an external event.
+// It deliberately stays conservative for superseded links: park admission is
+// not settlement, and any unreleased link that might still execute prevents an
+// explicit park. Historical links must be released or dismissed to stop being
+// considered here.
 func ParkPresence(list []proto.Session, id string, reportedDone func(proto.Session) (time.Time, bool)) (listed, executing bool) {
 	for _, c := range list {
 		if !proto.SessionNamesID(c, id) {

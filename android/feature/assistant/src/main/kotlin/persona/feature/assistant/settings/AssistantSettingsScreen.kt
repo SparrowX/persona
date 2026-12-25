@@ -105,8 +105,19 @@ private fun AssistantSettingsDetails(
     // The outbox that binds the main conversation: told when a move clears it.
     val sender by rememberUpdatedState(LocalAssistantHost.current?.mainSender)
     val controller = remember(management, conversations) {
-        AssistantSettingsState(management.settingsApi(), StoredTimezoneChoice(context), mainChanged = { sender?.mainChanged() },
-            recentTaskChatsChanged = { conversations?.recentTaskChatsUpdater() ?: { _ -> } }) { moved() }
+        AssistantSettingsState(
+            management.settingsApi(),
+            StoredTimezoneChoice(context),
+            mainChanged = { sender?.mainChanged() },
+            recentTaskChatsChanged = { conversations?.recentTaskChatsUpdater() ?: { _ -> } },
+            onMoved = { moved() },
+            conversationTitles = {
+                conversations?.assistant?.value?.conversations
+                    ?.filter { !it.deleted && !it.archived && it.title.isNotBlank() }
+                    ?.associate { it.sessionId to it.title.trim() }
+                    .orEmpty()
+            },
+        )
     }
     val state by controller.state.collectAsStateWithLifecycle()
     val capabilitiesController = remember(management, owner) {

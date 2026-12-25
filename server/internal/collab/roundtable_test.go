@@ -159,8 +159,8 @@ func TestRoundtableMultiRoundChairConvergenceAndMinorityObjections(t *testing.T)
 		Converged:             true,
 		Summary:               "Recommend Raft with batched ReadIndex; keep lease read disabled.",
 		RequiresOwnerDecision: true,
-		LinkedTodoIDs:         []wireids.TodoID{"todo_raft_impl"},
-		DecisionCardRef:       "ask_card_77",
+		ProposedTodoIDs:       []wireids.TodoID{"todo_raft_impl"},
+		ProposedCardRef:       "ask_card_77",
 	})
 	if err != nil {
 		t.Fatalf("ChairEvaluate Round 2: %v", err)

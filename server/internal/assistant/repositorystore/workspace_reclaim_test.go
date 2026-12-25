@@ -33,6 +33,14 @@ func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	proof := taskworkspace.MergeProof{Repository: identity, PRURL: identity.CanonicalURL + "/pull/1",
 		HeadOID: repositorywire.CommitOID(strings.Repeat("1", 40)), ResultOID: repositorywire.CommitOID(strings.Repeat("2", 40)), MergedAt: now.Add(-time.Minute)}
+	assertDelivery := func(manager string, p taskworkspace.MergeProof, want bool) {
+		t.Helper()
+		got, err := st.ConfirmedWorkspaceDeliveryMerge(ctx, manager, todo, p)
+		if err != nil || got != want {
+			t.Fatalf("delivery confirmed=%t want=%t err=%v", got, want, err)
+		}
+	}
+	assertDelivery("assistant", proof, false)
 	reference, short, wrong := proof, proof, proof
 	reference.PRURL = identity.CanonicalURL + "/pull/2"
 	short.HeadOID = short.HeadOID[:7]
@@ -45,6 +53,12 @@ func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 	if changed, err := st.SaveWorkspaceDeliveryMerge(ctx, "assistant", todo, proof); !changed || err != nil {
 		t.Fatalf("record delivery: %v %v", changed, err)
 	}
+	assertDelivery("assistant", proof, true)
+	assertDelivery("other", proof, false)
+	assertDelivery("assistant", reference, false)
+	changedResult := proof
+	changedResult.ResultOID = repositorywire.CommitOID(strings.Repeat("4", 40))
+	assertDelivery("assistant", changedResult, false)
 	setting := taskworkspace.RetentionSetting{Since: now.Add(-time.Hour), Override: "immediate"}
 	requireWorkspaceOK(t, st.PutSetting(ctx, taskworkspace.RetentionSettingKey, setting))
 	window := taskworkspace.ReclaimWindow{Setting: setting, Cutoff: now}
@@ -78,6 +92,7 @@ func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 	_, err = st.SetTodoRepositoryLinkRole(ctx, todo, proof.PRURL, "reference")
 	requireWorkspaceOK(t, err)
 	claim()
+	assertDelivery("assistant", proof, false)
 	_, err = st.SetTodoRepositoryLinkRole(ctx, todo, proof.PRURL, "delivery")
 	requireWorkspaceOK(t, err)
 	conflict := proof
@@ -86,6 +101,8 @@ func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 		t.Fatalf("record conflict: %v %v", changed, err)
 	}
 	claim()
+	assertDelivery("assistant", proof, false)
+	assertDelivery("assistant", conflict, false)
 	if saved, _ := singleReclaimCandidate(t, st, window).Snapshot(); len(saved.DeliveryMerges) != 2 || saved.DeliveryMerges[0].HeadOID != proof.HeadOID || saved.ReclaimError == nil || saved.ReclaimError.Code != "worktree_dirty" {
 		t.Fatalf("merge history or refusal lost: %+v", saved)
 	}

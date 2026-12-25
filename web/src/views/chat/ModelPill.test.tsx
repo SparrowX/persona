@@ -37,7 +37,8 @@ vi.mock("../../ui/model-panel/ModelPanel", async (load) => {
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../ui/atoms")>()), toast }));
 
-const { AgentModelPill, ModelPill, pillShortName } = await import("./ModelPill");
+const { AgentModelPill, ModelPill, pillShortName, useAssistantTurnFix } = await import("./ModelPill");
+const { CollapsedComposerModel } = await import("./CollapsedComposerModel");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -229,6 +230,59 @@ describe("the pill's states", () => {
     expect(html).not.toContain("<button");
     expect(html).toContain(`<span class="sr-only">${t("chat-modelpill.aria_effort", { model: "Opus 5.5", effort: "High" })}</span>`);
     expect(html.match(/<svg/g)).toBeNull(); // no chevron (Claude's mark is an image)
+  });
+
+  it("model variant omits redundant engine/launcher prefix while preserving full tooltip and short model + effort", () => {
+    const claudeHtml = markup(
+      <ModelPill
+        variant="model"
+        current={{ engine: "claude", provider: "claude", launcherName: "Claude Code", model: "Claude Opus 4.6 (1M context)", effort: "high" }}
+        onOpen={() => {}}
+      />,
+    );
+    expect(claudeHtml).not.toContain("data-pill-target");
+    expect(claudeHtml.replace(/<[^>]+>/g, "|").split("|").filter(Boolean)).toEqual(["Opus 4.6 1M", "High"]);
+    expect(claudeHtml).toContain('data-agent-mark="claude"');
+    expect(claudeHtml).toContain('data-pill-effort');
+    expect(claudeHtml).toContain('title="Claude Code · Claude Opus 4.6 (1M context) · High"');
+
+    const codexHtml = markup(
+      <ModelPill
+        variant="model"
+        current={{ engine: "codex", provider: "codex", launcherName: "Codex", model: "GPT-5.4 (recommended)", effort: "medium" }}
+        onOpen={() => {}}
+      />,
+    );
+    expect(codexHtml).not.toContain("data-pill-target");
+    expect(codexHtml).toContain('data-agent-mark="codex"');
+    expect(codexHtml).toContain(">GPT-5.4<");
+    expect(codexHtml).toContain('title="Codex · GPT-5.4 (recommended) · Medium"');
+
+    const geminiHtml = markup(
+      <ModelPill
+        variant="model"
+        current={{ engine: "gemini", provider: "gemini", launcherName: "Gemini CLI", model: "Gemini 2.5 Pro", effort: "high" }}
+        onOpen={() => {}}
+      />,
+    );
+    expect(geminiHtml).not.toContain("data-pill-target");
+    expect(geminiHtml).toContain(">Gemini 2.5 Pro<");
+    expect(geminiHtml).toContain('title="Gemini CLI · Gemini 2.5 Pro · High"');
+  });
+
+  it("progressively hides launcher prefix under 600px and compresses name + effort under 420px even with launcher and effortControl", () => {
+    const html = markup(
+      <ModelPill
+        variant="full"
+        current={{ engine: "claude", provider: "claude", launcherName: "Claude Code", model: "Opus 4.6 (1M context)", effort: "high" }}
+        effortControl={{}}
+        onOpen={() => {}}
+      />,
+    );
+    expect(classOf(html, "data-pill-target")).toContain("@max-[600px]/composer:hidden");
+    expect(classOf(html, "data-effort-picker")).toContain("@max-[420px]/composer:hidden");
+    expect(html).toContain("@max-[420px]/composer:w-auto");
+    expect(html).toContain("min-w-0");
   });
 
 });
@@ -803,4 +857,63 @@ it("opens the level column by keyboard and keeps a waiting level distinct from t
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
   expect(button.getAttribute("aria-expanded")).toBe("false");
   expect(modes()).toEqual([]);
+});
+
+describe("unlisted read-only sessions disable interactive model and turn-fix controls", () => {
+  it("renders AgentModelPill as a non-interactive label for unlisted Codex sessions without opening or fetching models", async () => {
+    const unlistedCodex = agent({
+      agent: "codex",
+      launcher: "codex",
+      model: "gpt-5.4",
+      status: "offline",
+      state: "offline",
+      archived: false,
+      unlisted: true,
+      capabilities: { read: true, send: false, terminal: false, modes: false, model: false },
+    });
+    await show(unlistedCodex);
+    expect(pill()).toBeNull();
+    const label = host.querySelector('[data-model-pill="label"]');
+    expect(label).not.toBeNull();
+    expect(label?.textContent).toContain("GPT-5.4");
+    expect(calls.some((c) => c.url.includes("/models"))).toBe(false);
+    await act(async () => { (label as HTMLElement).click(); });
+    requestModelPicker(`${unlistedCodex.machine_id}/${unlistedCodex.session_id}`);
+    await flush();
+    expect(panel.props).toBeNull();
+  });
+
+  it("hides CollapsedComposerModel and suppresses model fetches for unlisted sessions", async () => {
+    const unlistedCodex = agent({
+      agent: "codex",
+      launcher: "codex",
+      model: "gpt-5.4",
+      status: "offline",
+      state: "offline",
+      unlisted: true,
+      capabilities: { read: true, send: false },
+    });
+    await act(async () => root.render(<CollapsedComposerModel session={unlistedCodex} isAssistantChat={false} />));
+    await flush();
+    expect(host.innerHTML).toBe("");
+    expect(calls.some((c) => c.url.includes("/models"))).toBe(false);
+    await act(async () => root.render(<CollapsedComposerModel session={{ ...unlistedCodex, assistant: true }} isAssistantChat />));
+    await flush();
+    expect(host.innerHTML).toBe("");
+  });
+
+  it("disables useAssistantTurnFix write actions for unlisted sessions while preserving listed assistant sessions", async () => {
+    const seen: Array<ReturnType<typeof useAssistantTurnFix>> = [];
+    const Probe = ({ session }: { session: Session }) => {
+      seen.push(useAssistantTurnFix(session, true));
+      return null;
+    };
+    const listed = agent({ assistant: true, launcher: "claude", turn_error_code: "model_route" });
+    await act(async () => root.render(<Probe session={listed} />));
+    expect(seen.at(-1)?.action).toBe("pick_model");
+    expect(seen.at(-1)?.onPickModel).toBeTypeOf("function");
+
+    await act(async () => root.render(<Probe session={{ ...listed, unlisted: true }} />));
+    expect(seen.at(-1)).toBeNull();
+  });
 });

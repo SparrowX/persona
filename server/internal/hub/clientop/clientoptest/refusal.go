@@ -31,43 +31,40 @@ func CheckSendRefusalSaysWhyInTheRequestLanguage(t *testing.T, deliver DeliverRe
 	}
 }
 
-func CheckSendNotDeliveredRefusalLocalized(t *testing.T, deliver DeliverRefusal) {
+// CheckSendNotDeliveredRefusalLocalized checks the wording of a not_delivered refusal. specific is a node's own sentence
+// with recovery instructions, which stays as it came for an English reader too. The catalog's sentences themselves are pinned by the
+// i18n package's TestNotDeliveredMessages.
+func CheckSendNotDeliveredRefusalLocalized(t *testing.T, deliver DeliverRefusal, specific string) {
 	t.Run("generic terminal refusal localizes by reason", func(t *testing.T) {
-		for _, tc := range []struct {
-			reason string
-			lang   i18n.Lang
-			want   string
-		}{
-			{"terminal_refused", i18n.En, "The terminal on the computer didn’t accept this message, and nothing was typed. Try again shortly."},
-			{"terminal_refused", i18n.ZhHans, "电脑上的终端这次没有收下这条消息，什么都没输入：稍后再发。"},
-			{"terminal_refused", i18n.Ja, "コンピューターのターミナルがこのメッセージを受け取れず、何も入力されませんでした。少し待ってからもう一度お試しください。"},
-			{"terminal_finished", i18n.En, "This agent’s terminal has already ended, so nothing was typed. Reopen or resume it on the computer before sending again."},
-			{"terminal_finished", i18n.ZhHans, "电脑上这个 Agent 的终端已经结束，这次什么都没输入：请在电脑上重新打开或恢复后再发。"},
-			{"terminal_finished", i18n.Ja, "コンピューターのこのエージェントのターミナルはすでに終了しているため、何も入力されませんでした。コンピューターで開き直すか再開してから送信してください。"},
+		for _, tc := range []struct{ reason, wantKey string }{
+			{"terminal_refused", "rpc-errors.not_delivered"},
+			{"terminal_finished", "rpc-errors.not_delivered_finished"},
 		} {
-			t.Run(tc.reason+"/"+string(tc.lang), func(t *testing.T) {
-				reject := func(context.Context) error {
-					return &rpc.Error{
-						Code:    "not_delivered",
-						Message: "电脑上的终端这次没有收下这条消息，什么都没输入：稍后再发。",
-						Data:    json.RawMessage(`{"delivered":"none","reason":"` + tc.reason + `"}`),
+			for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+				t.Run(tc.reason+"/"+string(lang), func(t *testing.T) {
+					reject := func(context.Context) error {
+						return &rpc.Error{
+							Code:    "not_delivered",
+							Message: i18n.T(i18n.Default, "rpc-errors.not_delivered"),
+							Data:    json.RawMessage(`{"delivered":"none","reason":"` + tc.reason + `"}`),
+						}
 					}
-				}
-				ctx := i18n.With(context.Background(), tc.lang)
-				status, body := deliver(t, ctx, "", reject)
-				var out map[string]any
-				if err := json.Unmarshal(body, &out); err != nil {
-					t.Fatalf("body %s: %v", body, err)
-				}
-				if status != 409 || out["code"] != "not_delivered" || out["delivered"] != "none" || out["error"] != tc.want {
-					t.Fatalf("refusal(%s/%s) = %d %v, want 409 error=%q", tc.reason, tc.lang, status, out, tc.want)
-				}
-			})
+					ctx := i18n.With(context.Background(), lang)
+					status, body := deliver(t, ctx, "", reject)
+					var out map[string]any
+					if err := json.Unmarshal(body, &out); err != nil {
+						t.Fatalf("body %s: %v", body, err)
+					}
+					want := i18n.T(lang, tc.wantKey)
+					if status != 409 || out["code"] != "not_delivered" || out["delivered"] != "none" || out["error"] != want {
+						t.Fatalf("refusal(%s/%s) = %d %v, want 409 error=%q", tc.reason, lang, status, out, want)
+					}
+				})
+			}
 		}
 	})
 
 	t.Run("specific not_delivered recovery guidance is preserved", func(t *testing.T) {
-		const specific = "终端上的这个对话框太长，读不全（这台电脑的终端一次只能读回 8 KB），这次什么都没按：在电脑上回答。"
 		reject := func(context.Context) error {
 			return &rpc.Error{
 				Code:    "not_delivered",

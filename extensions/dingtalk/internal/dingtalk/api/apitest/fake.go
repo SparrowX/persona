@@ -5,7 +5,6 @@ package apitest
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -13,7 +12,12 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/sdk/go/ext"
 )
+
+// maxWebhookBody bounds the JSON request bodies the fake platform accepts so
+// a runaway client cannot make the test server buffer an unbounded body.
+const maxWebhookBody = 4 << 20
 
 // The fake app's credentials.
 const (
@@ -95,7 +99,7 @@ func (f *Fake) Client() *http.Client { return f.Server.Client() }
 func (f *Fake) Webhook(id string) string { return f.Server.URL + "/webhook/" + id }
 
 func readJSON(r *http.Request, v any) bool {
-	data, err := io.ReadAll(r.Body)
+	data, err := ext.ReadBounded(r.Body, maxWebhookBody)
 	return err == nil && json.Unmarshal(data, v) == nil
 }
 

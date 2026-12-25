@@ -9,7 +9,7 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 // Antigravity conversation ids are lowercase UUIDs (the CLI's brain directories and the Desktop's cascade ids).
-export const AGY_CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const AGY_CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 // historyMs normalizes an RFC 3339 string, a Date or a Unix ms number to Unix milliseconds. It returns 0 for
 // missing, garbage or implausible values (including the year-0000/0001 timestamps some native records carry, and

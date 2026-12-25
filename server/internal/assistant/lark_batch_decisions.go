@@ -102,7 +102,7 @@ func batchIneligibleReasonKey(t Todo, a *acceptAsk) string {
 		return "assistant-reports.batch_reason_irreversible"
 	case why == whyVisible:
 		return "assistant-reports.batch_reason_visible"
-	case why == whyOnlyOwnerKnow:
+	case why == whyOnlyOwnerKnow, grantsByPress(a.Options, a.Recommend):
 		return "assistant-reports.batch_reason_owner_knows"
 	case why == whyAcceptance:
 		return "assistant-reports.batch_reason_acceptance"

@@ -1,0 +1,121 @@
+{
+  "name": "ChildHandoverProbation",
+  "spec": "ChildHandover.tla",
+  "configs": {
+    "normal": "cfg/normal.cfg",
+    "fault": "cfg/fault.cfg",
+    "deadlock": "cfg/deadlock.cfg",
+    "graph": "cfg/graph.cfg"
+  },
+  "invariants": [
+    "I1_MutualExclusion",
+    "I2_FailedClosesWake",
+    "I3_AbortAtMostOnce",
+    "I4_HaltRequiresFailure",
+    "I5_EvalConfirmedMeansConfirmed",
+    "I6_EvalRollbackMeansFailed"
+  ],
+  "required_actions": [
+    "ConfirmCall",
+    "FailCall",
+    "WakeCall",
+    "HaltEligible",
+    "HaltRepeat",
+    "HaltIneligible",
+    "EvalHealthy",
+    "EvalWait",
+    "EvalTimeout"
+  ],
+  "probes": [
+    {
+      "name": "Confirmed",
+      "cfg": "cfg/probe_Confirmed.cfg",
+      "invariant": "ProbeConfirmed",
+      "target": {"confirmed": true, "lastEval": "confirmed"}
+    },
+    {
+      "name": "TimeoutFailed",
+      "cfg": "cfg/probe_TimeoutFailed.cfg",
+      "invariant": "ProbeTimeoutFailed",
+      "target": {"failed": true, "wakeClosed": true, "lastEval": "rollback", "abortCalls": 0}
+    },
+    {
+      "name": "HaltAborted",
+      "cfg": "cfg/probe_HaltAborted.cfg",
+      "invariant": "ProbeHaltAborted",
+      "target": {"failed": true, "abortCalls": 1, "lastHalt": "true", "lastEval": "none"}
+    },
+    {
+      "name": "RepeatHalt",
+      "cfg": "cfg/probe_RepeatHalt.cfg",
+      "invariant": "ProbeRepeatHalt",
+      "target": {"failed": true, "abortCalls": 0, "lastHalt": "true", "lastFail": "true"}
+    },
+    {
+      "name": "FailedRollback",
+      "cfg": "cfg/probe_FailedRollback.cfg",
+      "invariant": "ProbeFailedRollback",
+      "target": {"failed": true, "lastEval": "rollback", "lastFail": "true"}
+    },
+    {
+      "name": "ConfirmedBlocksHalt",
+      "cfg": "cfg/probe_ConfirmedBlocksHalt.cfg",
+      "invariant": "ProbeConfirmedBlocksHalt",
+      "target": {"confirmed": true, "failed": false, "lastHalt": "false", "abortCalls": 0}
+    }
+  ],
+  "ablation": {
+    "cfg": "cfg/ablate.cfg",
+    "expect_invariant": "AllSafe"
+  },
+  "invariant_cfg": "CONSTANTS Strict = TRUE\nINIT Init\nNEXT Next\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n",
+  "mutants": [
+    {
+      "id": "M1_confirm_after_failed",
+      "old": "  /\\ confirmed' = IF failed /\\ Strict THEN confirmed ELSE TRUE",
+      "new": "  /\\ confirmed' = TRUE",
+      "target": "I1_MutualExclusion"
+    },
+    {
+      "id": "M2_failed_keeps_wake_open",
+      "old": "  /\\ wakeClosed' = (wakeClosed \\/ (~confirmed /\\ ~failed))",
+      "new": "  /\\ wakeClosed' = wakeClosed",
+      "target": "I2_FailedClosesWake"
+    },
+    {
+      "id": "M3_repeat_halt_reaborts",
+      "old": "  /\\ abortCalls' = abortCalls",
+      "new": "  /\\ abortCalls' = abortCalls + 1",
+      "target": "I3_AbortAtMostOnce"
+    },
+    {
+      "id": "M4_ineligible_halt_reports_true",
+      "old": "  /\\ lastHalt' = \"false\"",
+      "new": "  /\\ lastHalt' = \"true\"",
+      "target": "I4_HaltRequiresFailure"
+    },
+    {
+      "id": "M5_eval_healthy_reports_confirmed_when_failed",
+      "old": "EvalHealthyOutcome == IF failed THEN \"rollback\" ELSE \"confirmed\"",
+      "new": "EvalHealthyOutcome == \"confirmed\"",
+      "target": "I5_EvalConfirmedMeansConfirmed"
+    },
+    {
+      "id": "M6_timeout_does_not_fail",
+      "old": "  /\\ failed' = IF failed \\/ confirmed THEN failed ELSE TRUE",
+      "new": "  /\\ failed' = failed",
+      "target": "I6_EvalRollbackMeansFailed"
+    }
+  ],
+  "traces": [
+    "traces/confirm_wake_and_timeout_stays_confirmed.jsonl",
+    "traces/fail_before_confirm_then_repeat_halt.jsonl",
+    "traces/halt_eligible_fails_and_aborts_once.jsonl",
+    "traces/timeout_fails_closed.jsonl",
+    "traces/halt_ineligible_and_wake_open.jsonl",
+    "traces/healthy_at_deadline_confirms.jsonl"
+  ],
+  "workers": 1,
+  "timeout": 60,
+  "java_args": ["-XX:+UseParallelGC", "-XX:TieredStopAtLevel=1"]
+}
