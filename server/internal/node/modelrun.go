@@ -282,33 +282,33 @@ func tomlString(s string) string {
 	return string(b)
 }
 
-// modelRunCodexCommand uses native execution when possible and preserves shell launchers otherwise.
-func (n *Node) modelRunCodexCommand(ctx context.Context, launcher string, args []string, dir string, input *os.File) (*exec.Cmd, error) {
+// modelRunCodexCommand returns the command and whether it came from a managed launcher.
+func (n *Node) modelRunCodexCommand(ctx context.Context, launcher string, args []string, dir string, input *os.File) (*exec.Cmd, bool, error) {
 	if provider, ok := n.managedLauncher(launcher); ok && provider.AgentType() == "codex" {
 		provider, err := n.readyManagedLauncher(ctx, launcher)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		bin, err := agentExecutable("codex")
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if codexReadonlyConflict(provider.Args) {
-			return nil, errors.New("model.run: cannot isolate Codex launcher")
+			return nil, false, errors.New("model.run: cannot isolate Codex launcher")
 		}
 		managed := managedEnv(provider)
 		env := append(withoutEnv(os.Environ(), envNames(managed)), managed...)
 		respArgs := provider.Args
 		if runtime.GOOS == "windows" {
 			if !nodekit.IsWindowsNativeCodexBin(bin) {
-				return nil, errors.New("model.run: cannot isolate Codex launcher")
+				return nil, false, errors.New("model.run: cannot isolate Codex launcher")
 			}
 		} else {
 			var launchArgs []string
 			var envMap map[string]string
 			bin, launchArgs, envMap, err = n.resolveAuditedCodexRun(Probe{File: bin, Shell: envListToMap(env)}, "", dir)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			env = append(withoutEnv(envList(envMap), envNames(managed)), managed...)
 			if provider.Model != "" {
@@ -318,10 +318,11 @@ func (n *Node) modelRunCodexCommand(ctx context.Context, launcher string, args [
 		}
 		argv := launchArgv("codex", args, respArgs, "", provider.Model, managed, "")
 		argv[0] = bin
-		return n.resolvedCodexCommand(ctx, bin, argv, withOpGuardEnv(env, n.dir), dir, input)
+		cmd, err := n.resolvedCodexCommand(ctx, bin, argv, withOpGuardEnv(env, n.dir), dir, input)
+		return cmd, true, err
 	}
 	if cmd, handled, err := n.nativeModelRunCodexCommand(ctx, launcher, args, dir, input); handled {
-		return cmd, err
+		return cmd, false, err
 	}
 	var bin string
 	var launch Probe
@@ -335,7 +336,7 @@ func (n *Node) modelRunCodexCommand(ctx context.Context, launcher string, args [
 	} else {
 		launch, err = n.codexRunProbe(ctx, launcher)
 		if strings.EqualFold(filepath.Ext(launch.File), ".ps1") {
-			return nil, errors.New("model.run: cannot isolate Codex launcher")
+			return nil, false, errors.New("model.run: cannot isolate Codex launcher")
 		}
 		if err == nil && launch.File != "" && launch.Shell == nil {
 			if shell, shellErr := shellEnvProbe(ctx); shellErr == nil {
@@ -344,14 +345,14 @@ func (n *Node) modelRunCodexCommand(ctx context.Context, launcher string, args [
 		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var launchArgs []string
 	var env map[string]string
 	if runtime.GOOS == "windows" {
 		if launch.Agent != "codex" || launch.envUnknown || codexOnRemote(launch.Args) || codexReadonlyConflict(launch.Args) ||
 			strings.EqualFold(filepath.Ext(launch.File), ".ps1") {
-			return nil, errors.New("model.run: cannot isolate Codex launcher")
+			return nil, false, errors.New("model.run: cannot isolate Codex launcher")
 		}
 		env = launch.Shell
 		if env == nil {
@@ -368,17 +369,18 @@ func (n *Node) modelRunCodexCommand(ctx context.Context, launcher string, args [
 			bin = agentExecutableOnDisk("codex")
 		}
 		if !nodekit.IsWindowsNativeCodexBin(bin) {
-			return nil, errors.New("model.run: cannot isolate Codex launcher")
+			return nil, false, errors.New("model.run: cannot isolate Codex launcher")
 		}
 		launchArgs = launch.Args
 	} else {
 		bin, launchArgs, env, err = n.resolveAuditedCodexRun(launch, bin, dir)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	argv := append([]string{bin}, launchArgs...)
-	return n.resolvedCodexCommand(ctx, bin, append(argv, args...), envList(env), dir, input)
+	cmd, err := n.resolvedCodexCommand(ctx, bin, append(argv, args...), envList(env), dir, input)
+	return cmd, false, err
 }
 
 func (n *Node) resolveAuditedCodexRun(launch Probe, bin, dir string) (string, []string, map[string]string, error) {

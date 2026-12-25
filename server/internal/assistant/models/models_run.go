@@ -102,6 +102,20 @@ func (s *Component) modelRun(ctx context.Context, c ai.Config, r ai.Request) (ai
 	return s.modelRunOnce(ctx, c, r)
 }
 
+// nativeRunHealth returns the pre-run observation and whether this launcher can
+// report local sign-in. A managed provider may have the same name as a runtime.
+func (s *Component) nativeRunHealth(ctx context.Context, c ai.Config) (LauncherHealth, bool) {
+	switch c.RunLauncher {
+	case "claude", "codex", "agy":
+		target := s.ResolveHealthTarget(ctx, c.ViaMachine, c.RunLauncher)
+		if target.channelKind == proto.ChannelNative {
+			h, _ := s.launcherHealthFor(ctx, c.ViaMachine, c.RunLauncher, target)
+			return h, true
+		}
+	}
+	return LauncherHealth{}, false
+}
+
 // modelRunOnce is one model.run of r with c's launcher; ctx carries its deadline.
 func (s *Component) modelRunOnce(ctx context.Context, c ai.Config, r ai.Request) (ai.Reply, error) {
 	_, callerSource := spendcap.CallerFromContext(ctx)
@@ -127,6 +141,8 @@ func (s *Component) modelRunOnce(ctx context.Context, c ai.Config, r ai.Request)
 	if err != nil {
 		return ai.Reply{}, err
 	}
+	// Fence both outcomes against newer checks or account changes while the RPC runs.
+	observed, native := s.nativeRunHealth(ctx, c)
 	var out json.RawMessage
 	if s.host.DeviceLayer() == nil {
 		err = devices.ErrNoMachine
@@ -134,6 +150,15 @@ func (s *Component) modelRunOnce(ctx context.Context, c ai.Config, r ai.Request)
 		out, err = s.host.DeviceLayer().CallNode(ctx, c.ViaMachine, proto.MethodModelRun, raw)
 	}
 	if err != nil {
+		// Only trust the node's refusal code. modelRunAnswerErr also translates
+		// CLI text into this code for display, without confirming sign-in.
+		var re *rpc.Error
+		if native && errors.As(err, &re) && re.Code == proto.CodeModelRunLoggedOut {
+			s.RecordHealth(ctx, c.ViaMachine, c.RunLauncher, HealthResult{
+				Source: HealthSourceSession, Kind: ErrKindNotLoggedIn, NotLoggedIn: true,
+				Scope: observed.QuotaScope, Observed: &observed,
+			})
+		}
 		return ai.Reply{}, s.ModelRunErr(ctx, c, err)
 	}
 	var a proto.ModelRunAnswer
@@ -150,6 +175,11 @@ func (s *Component) modelRunOnce(ctx context.Context, c ai.Config, r ai.Request)
 	}
 	if strings.TrimSpace(a.Text) == "" && !a.Truncated {
 		return ai.Reply{Model: a.Model, Usage: a.Usage}, errors.New("model.run: empty answer")
+	}
+	if observed.State == HealthNotLoggedIn {
+		s.RecordHealth(ctx, c.ViaMachine, c.RunLauncher, HealthResult{
+			Source: HealthSourceSession, Ok: true, Model: a.Model, Scope: observed.QuotaScope, Observed: &observed,
+		})
 	}
 	return ai.Reply{Text: a.Text, Truncated: a.Truncated, Model: a.Model, Usage: a.Usage}, nil
 }

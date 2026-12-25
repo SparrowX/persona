@@ -2,8 +2,6 @@ package node
 
 import (
 	"context"
-	"os"
-	"os/exec"
 
 	"github.com/nwverse/persona/server/internal/modelhttp/sourceproxy"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
@@ -37,9 +35,7 @@ func (n *Node) codexRunDeps() modelpool.CodexRunDeps {
 	return modelpool.NewCodexRunDeps(
 		n.dir,
 		n.codexExecDeps(),
-		func(ctx context.Context, launcher string, args []string, dir string, input *os.File) (*exec.Cmd, error) {
-			return n.modelRunCodexCommand(ctx, launcher, args, dir, input)
-		},
+		n.modelRunCodexCommand,
 		checkOutput,
 		func(s string) string { return clipText(redactCheck(s), 400) },
 	)

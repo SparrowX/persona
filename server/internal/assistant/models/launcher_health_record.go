@@ -135,7 +135,7 @@ type HealthResult struct {
 }
 
 // SignInChecked reports whether r is an explicit sign-in check's "signed out": the node's sign-in pre-check (a check's
-// not_logged_in flag) or a start the node refused for it by code, not a failure whose words merely say so.
+// not_logged_in flag) or a start or model.run the node refused by code, not a failure whose words merely say so.
 func (r HealthResult) SignInChecked() bool {
 	return !r.Ok && r.NotLoggedIn
 }
@@ -144,7 +144,7 @@ func (r HealthResult) SignInChecked() bool {
 const (
 	HealthSourceCheck = "check" // launchers.check, in the node's login shell
 	HealthSourceStart = "start" // an agent's start, in a terminal tab
-	// HealthSourceSession: an agent's own turn with the launcher ended on the subscription's usage limit
+	// HealthSourceSession: a native model.run sign-in result or an agent turn reaching the subscription limit
 	// (launcherLimitTurnEnded). Nothing was run for it: no check, no repair.
 	HealthSourceSession = "session"
 )
@@ -232,6 +232,9 @@ func (c *Component) persistRecheckFailure(ctx context.Context, machine, launcher
 // only folds, any other failure leaves it, and every change advances the record's rev.
 func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, r HealthResult) LauncherHealth {
 	target := c.ResolveHealthTarget(ctx, machine, launcher)
+	if r.Source == HealthSourceSession && r.NotLoggedIn && target.channelKind != proto.ChannelNative {
+		return LauncherHealth{} // a managed provider took the name while model.run was in flight
+	}
 	var pruneOpt quotaRecoveryOpt
 	var agyAliases []string
 	if r.Ok {

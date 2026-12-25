@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -147,6 +148,8 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 				p.Status = i18n.Localize(e, l) // no main chat computer
 			} else if d, ok := c.host.Device(ctx, config.ViaMachine); ok && !d.Online {
 				p.Status = Mc(l, "status_machine_offline")
+			} else if h, native := c.nativeRunHealth(ctx, config); native && h.SignedOut(time.Now()) {
+				p.Status = Mc(l, "err_run_logged_out", i18n.Args{"launcher": config.RunLauncher, "name": cmp.Or(d.Name, config.ViaMachine)})
 			}
 		case effectiveProvider.Kind == proto.KindFallback:
 			if e != nil {

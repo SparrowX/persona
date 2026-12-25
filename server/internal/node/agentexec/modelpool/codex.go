@@ -207,6 +207,8 @@ func ChoosesProvider(args []string) bool {
 	return false
 }
 
+const codexSystemConfig = "/etc/codex/config.toml"
+
 // CodexRunProvider reads the launcher's provider configuration and rewrites
 // run.Args so -c/--config overrides and -p/--profile selections are merged into
 // the isolated config instead of being passed to the CLI. It returns the safe
@@ -214,12 +216,30 @@ func ChoosesProvider(args []string) bool {
 // TOML tree uses modelhttp's named dynamic type so the execution domain stays
 // free of untyped map payloads.
 func CodexRunProvider(runArgs []string, runEnv []string, profile string) ([]string, modelhttp.CodexConfigTree, error) {
+	return codexRunProvider(runArgs, runEnv, profile, codexSystemConfig, false)
+}
+
+func codexRunProvider(runArgs, runEnv []string, profile, system string, managed bool) ([]string, modelhttp.CodexConfigTree, error) {
+	// A managed launcher keeps its previous inputs: only an explicit home or
+	// provider selection reads its profile, never a new machine-wide layer.
+	paths := []string{system, filepath.Join(profile, "config.toml")}
+	if managed {
+		paths = paths[1:]
+		if envValue(runEnv, "CODEX_HOME") == "" && !ChoosesProvider(runArgs) {
+			paths = nil
+		}
+	}
 	settings := modelhttp.CodexConfigTree{}
-	if envValue(runEnv, "CODEX_HOME") != "" || ChoosesProvider(runArgs) {
-		raw, err := os.ReadFile(filepath.Join(profile, "config.toml"))
-		if !os.IsNotExist(err) && (err != nil || toml.Unmarshal(raw, &settings) != nil) {
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		var layer modelhttp.CodexConfigTree
+		if err != nil || toml.Unmarshal(raw, &layer) != nil {
 			return nil, nil, errors.New("codex: cannot read launcher provider configuration")
 		}
+		modelhttp.MergeCodexConfig(settings, layer)
 	}
 	config := modelhttp.CodexConfigTree{}
 	if len(runArgs) == 0 {
@@ -523,7 +543,7 @@ func BuildNativeCodexSpec(words, args, env []string, onDisk func(string) string)
 // strict zero-tool defaults and the caller's system prompt. It rewrites
 // run.Args (dropping the consumed -c overrides) and run.Env (pinning CODEX_HOME)
 // and writes <home>/config.toml with 0600.
-func PrepareCodexExec(ctx context.Context, run *exec.Cmd, home string, p proto.ModelRunParams, deps CodexExecDeps) error {
+func PrepareCodexExec(ctx context.Context, run *exec.Cmd, home string, p proto.ModelRunParams, deps CodexExecDeps, managed bool) error {
 	catalogPath, err := WriteCodexRunCatalog(ctx, run, home, deps)
 	if err != nil {
 		return err
@@ -532,7 +552,7 @@ func PrepareCodexExec(ctx context.Context, run *exec.Cmd, home string, p proto.M
 	if err != nil {
 		return err
 	}
-	args, config, err := CodexRunProvider(run.Args, run.Env, profile)
+	args, config, err := codexRunProvider(run.Args, run.Env, profile, codexSystemConfig, managed)
 	if err != nil {
 		return err
 	}
@@ -571,7 +591,7 @@ func PrepareCodexExec(ctx context.Context, run *exec.Cmd, home string, p proto.M
 type CodexRunDeps struct {
 	nodeDir       string
 	exec          CodexExecDeps
-	buildCommand  func(ctx context.Context, launcher string, args []string, dir string, input *os.File) (*exec.Cmd, error)
+	buildCommand  func(ctx context.Context, launcher string, args []string, dir string, input *os.File) (*exec.Cmd, bool, error)
 	summarize     func(string) string
 	redactClip400 func(string) string
 }
@@ -580,7 +600,7 @@ type CodexRunDeps struct {
 func NewCodexRunDeps(
 	nodeDir string,
 	exec CodexExecDeps,
-	buildCommand func(ctx context.Context, launcher string, args []string, dir string, input *os.File) (*exec.Cmd, error),
+	buildCommand func(ctx context.Context, launcher string, args []string, dir string, input *os.File) (*exec.Cmd, bool, error),
 	summarize func(string) string,
 	redactClip400 func(string) string,
 ) CodexRunDeps {
@@ -611,9 +631,9 @@ func RunCodexModel(ctx context.Context, p proto.ModelRunParams, dir string, time
 		return proto.ModelRunAnswer{}, err
 	}
 	defer input.Close()
-	cmd, err := deps.buildCommand(ctx, p.Launcher, agentexec.CodexModelRunArgs(p), dir, input)
+	cmd, managed, err := deps.buildCommand(ctx, p.Launcher, agentexec.CodexModelRunArgs(p), dir, input)
 	if err == nil {
-		err = PrepareCodexExec(ctx, cmd, home, p, deps.exec)
+		err = PrepareCodexExec(ctx, cmd, home, p, deps.exec, managed)
 	}
 	if ctx.Err() != nil {
 		return proto.ModelRunAnswer{}, timedOut
