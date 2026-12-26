@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { Peer } from '../../runtime-sdk/lib/wire.js'
 import { AgyAcpClient } from '../lib/acp.js'
+import { remoteInstanceOptions, REMOTE_PREFIX } from '../lib/remote-agent.js'
 import { toAgyId } from '../lib/map.js'
 import { createAgyRuntime } from './fast-timing.mjs'
 import '../lib/prompt-order.js'
@@ -17,7 +18,7 @@ const fake = fileURLToPath(new URL('./fake-acp-policy.mjs', import.meta.url))
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB9sAAAAASUVORK5CYII='
 const BAD_PNG = Buffer.from(PNG, 'base64').subarray(0, 8).toString('base64')
 
-async function fixture(t, options = {}) {
+async function fixture(t, options = {}, features = ['assistant_pids']) {
   const home = mkdtempSync(join(tmpdir(), 'agy-isolation-'))
   const binary = join(home, 'agy')
   const record = join(home, 'requests.jsonl')
@@ -25,7 +26,11 @@ async function fixture(t, options = {}) {
   mkdirSync(assistantDir, { recursive: true })
   writeFileSync(record, '')
   writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${fake}' --record '${record}' "$@"\n`, { mode: 0o700 })
-  const node = await startFakeNode(t, { features: ['assistant_pids'] })
+  if (options.remoteAgent) {
+    features.push('remote_agent')
+    options = { agyArgs: ['acp', '--remote-agent'], ...remoteInstanceOptions({}, { home, env: {} }), ...options }
+  }
+  const node = await startFakeNode(t, { features, cancels: options.remoteAgent ? ['session.start'] : undefined })
   const runtime = createAgyRuntime({ home, agyBin: binary, personadBin: binary, socketPath: node.path, log: () => {}, coldStartGateMs: 0, ...options })
   t.after(async () => { await runtime.stop(); rmSync(home, { recursive: true, force: true }) })
   await runtime.start()
@@ -38,8 +43,13 @@ async function fixture(t, options = {}) {
   return { node, home, runtime, assistantDir, calls, pids, start, call, request }
 }
 
-test('Assistant repeats its worker PID before the first resume with a delayed session list', { timeout: 15_000 }, async t => {
-  const { node, start, call, request, calls } = await fixture(t)
+for (const remoteAgent of [false, true]) {
+  test(`${remoteAgent ? 'Remote' : 'Local'} Assistant repeats its worker PID before the first resume with a delayed session list`,
+    { timeout: 15_000 }, t => checkFirstResume(t, remoteAgent))
+}
+
+async function checkFirstResume(t, remoteAgent) {
+  const { node, start, call, calls } = await fixture(t, { remoteAgent })
   await until('initial inventory', () => node.last('runtime.sessions'))
   const write = Peer.prototype.writeLine
   const held = []
@@ -61,21 +71,61 @@ test('Assistant repeats its worker PID before the first resume with a delayed se
     if (sent && session && event === 'runtime.assistant_pids') reported = params.pids[session]
     return sent
   })
-  session = await start({ assistant: true, prompt: 'First input', defer_mcp: true })
+  session = await start(remoteAgent ? { assistant: true } : { assistant: true, prompt: 'First input', defer_mcp: true })
+  const rawId = remoteAgent ? session.slice(REMOTE_PREFIX.length) : toAgyId(session)
   const worker = calls().find(entry => entry.method === 'session/new').worker
   assert.ok(worker > 0)
-  assert.equal(request('session/resume', session), undefined)
+  assert.equal(calls().some(entry => entry.method === 'session/resume'), false)
   const load = AgyAcpClient.prototype.ensureSessionLoaded
   t.mock.method(AgyAcpClient.prototype, 'ensureSessionLoaded', function (id, ...args) {
-    if (id === toAgyId(session) && !atLoad) atLoad = { reported, worker: this.proc?.pid }
+    if (id === rawId && !atLoad) atLoad = { reported, worker: this.proc?.pid }
     return load.call(this, id, ...args)
   })
   await call('send', session, { assistant: true, text: 'First input' })
   assert.deepEqual(atLoad, { reported: worker, worker })
-  assert.equal(request('session/resume', session).worker, worker)
+  const resume = calls().find(entry => entry.method === 'session/resume')
+  assert.equal(resume.worker, worker)
+  assert.equal(resume.params.sessionId, rawId)
+  assert.ok(resume.params.mcpServers.some(server => server.name === 'persona'))
   assert.equal(node.last('runtime.sessions').sessions.some(row => row.session_id === session), false)
   for (const release of held) release()
+}
+
+test('Remote Assistant keeps the eager load on nodes without worker reports', async t => {
+  const { start, calls } = await fixture(t, { remoteAgent: true }, [])
+  await start({ assistant: true })
+  assert.ok(calls().some(entry => entry.method === 'session/resume'))
 })
+
+for (const reason of ['cancelled', 'failed', 'disconnected']) {
+  test(`Remote Assistant drops a ${reason} start before discovery, including on reconnect`, { timeout: 20_000 }, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-start-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const gate = join(dir, 'gate')
+    const model = 'test-model'
+    const { node, home, calls } = await fixture(t, {
+      remoteAgent: true,
+      agyArgs: ['acp', '--remote-agent', ...(reason === 'failed' ? ['--reject-model', model] : ['--set-model-gate', gate])],
+    })
+    const controller = new AbortController()
+    const starting = node.peer.call('session.start', { cwd: home, assistant: true, model }, { signal: controller.signal })
+    const peer = node.peer
+    const before = node.all('runtime.sessions').length
+    if (reason !== 'failed') {
+      await until('model selection', () => calls().some(c => c.setModelHolding))
+      if (reason === 'disconnected') peer.close()
+      else controller.abort(new Error('cancel start'))
+    }
+    await assert.rejects(starting, reason === 'failed' ? /model/i : /cancel start|closed/i)
+    await until('rollback', () => calls().some(c => c.method === 'session/cancel'))
+    writeFileSync(gate, 'go')
+    if (reason !== 'disconnected') peer.close()
+    await until('reconnected inventory', () => node.peer !== peer && node.all('runtime.sessions').length > before)
+    assert.equal(calls().some(c => c.method === 'session/resume'), false)
+    assert.equal(node.all('runtime.assistant_pids').some(({ pids }) => Object.values(pids).some(Boolean)), false)
+    assert.deepEqual(node.last('runtime.sessions').sessions, [])
+  })
+}
 
 test('Assistant sends the user request before its live snapshot on the first and next turn', async (t) => {
   const { calls, start, call, request } = await fixture(t)

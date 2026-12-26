@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ type fakeAgyWorkerProbeReport struct {
 	ToolsReply   assistantwire.MCPLocalToolsReply `json:"tools_reply"`
 	CallReply    proto.ToolResult                 `json:"call_reply"`
 	CrossReply   json.RawMessage                  `json:"cross_reply"`
+	SharedReply  json.RawMessage                  `json:"shared_reply"`
 	RevokedReply json.RawMessage                  `json:"revoked_reply"`
 }
 
@@ -132,7 +134,11 @@ func runFakeAgyCallerCwdCompanion(args []string) int {
 	}
 	defer func() { _ = conn.Close() }()
 
-	const sid = "agy-space-first-turn"
+	remote := os.Getenv("PERSONA_FAKE_AGY_REMOTE") == "1"
+	launcher, sid := "agy", "agy-space-first-turn"
+	if remote {
+		launcher, sid = "agy-remote", "agyr-space-first-turn"
+	}
 	peer := rpc.New("antigravity", conn)
 	peer.OnRequest = func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 		var p map[string]any
@@ -226,6 +232,16 @@ func runFakeAgyCallerCwdCompanion(args []string) int {
 			if report.CrossReply, err = list("agy-other-session", "/forged/other"); err != nil {
 				return nil, fmt.Errorf("cross-session probe: %w", err)
 			}
+			if err := reportPIDs(map[string]int{sid: worker.Process.Pid, "other-session": worker.Process.Pid}); err != nil {
+				return nil, err
+			}
+			if report.SharedReply, err = list(sid, "/forged/shared"); err != nil {
+				return nil, fmt.Errorf("shared worker probe: %w", err)
+			}
+			// Restore the unique binding before testing its removal independently.
+			if err := reportPIDs(map[string]int{sid: worker.Process.Pid}); err != nil {
+				return nil, err
+			}
 			if err := reportPIDs(map[string]int{}); err != nil {
 				return nil, err
 			}
@@ -253,18 +269,19 @@ func runFakeAgyCallerCwdCompanion(args []string) int {
 	go func() { done <- peer.Serve(ctx, conn) }()
 	var helloOut map[string]any
 	if err := peer.Call(ctx, "runtime.hello", map[string]any{
-		"runtime":  "agy",
+		"runtime":  launcher,
 		"name":     "Antigravity",
 		"agent":    "agy",
-		"launcher": "agy",
+		"launcher": launcher,
 		"instance": instance,
 		"version":  "1.0.0",
 		"protocol": 1,
 		"caps": map[string]any{
-			"assistant": true,
-			"start":     true,
-			"send":      true,
-			"modes":     true,
+			"assistant":    true,
+			"remote_agent": remote,
+			"start":        true,
+			"send":         true,
+			"modes":        true,
 		},
 	}, &helloOut); err != nil {
 		return 4
@@ -283,6 +300,14 @@ func runFakeAgyCallerCwdCompanion(args []string) int {
 //  3. the worker's mcp.call carries the node-trusted Space caller_cwd and ignores forged claims;
 //  4. cross-session requests and revoked workers never borrow or receive the Space directory.
 func TestAgyRuntimeWorkerFirstTurnCallerCwdAndPrewarm(t *testing.T) {
+	checkAgyFirstTurn(t, "agy", "agy-space-first-turn")
+}
+
+func TestRemoteAgyFirstTurnBeforeSessionList(t *testing.T) {
+	checkAgyFirstTurn(t, "agy-remote", "agyr-space-first-turn")
+}
+
+func checkAgyFirstTurn(t *testing.T, launcher, session string) {
 	baseDir := visitorTestSockDir(t)
 	home, err := filepath.EvalSymlinks(baseDir)
 	if err != nil {
@@ -308,35 +333,25 @@ func TestAgyRuntimeWorkerFirstTurnCallerCwdAndPrewarm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fakeNode := "#!/bin/sh\n" +
-		"if [ \"$1\" = \"-v\" ] || [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-e\" ]; then echo '22.14.0'; exit 0; fi\n" +
-		"PERSONA_FAKE_AGY_CALLER_CWD=1 " +
-		"PERSONA_FAKE_AGY_HOOK_SOCK_FILE=" + strconvQuote(hookSockFile) + " " +
-		"PERSONA_FAKE_AGY_REPORT=" + strconvQuote(reportPath) + " " +
-		"PERSONA_FAKE_AGY_PREWARM_DONE=" + strconvQuote(prewarmMarker) + " " +
-		"exec " + strconvQuote(exe) + " \"$@\"\n"
-	fakeNodePath := filepath.Join(binDir, "node")
-	if err := os.WriteFile(fakeNodePath, []byte(fakeNode), 0o700); err != nil {
-		t.Fatal(err)
+	if launcher == "agy" {
+		installLocalAgyProbe(t, home, binDir, exe, hookSockFile, reportPath, prewarmMarker)
 	}
-	pkgDir := filepath.Join(home, "runtime-pkgs", "persona-antigravity-runtime", "antigravity")
-	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pkgDir, "companion.mjs"), []byte("// test fixture\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, "runtime-pkgs", "persona-antigravity-runtime", "package.json"), []byte(`{"name":"persona-antigravity-runtime","version":"1.0.0"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PERSONA_RUNTIME_PACKAGES", filepath.Join(home, "runtime-pkgs"))
-	t.Setenv("PERSONA_NODEJS", fakeNodePath)
 
 	h := newVisitorNodeHarness(t, home, nil)
 	if err := os.WriteFile(hookSockFile, []byte(filepath.Join(h.sockDir, "n.sock")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
+	if launcher == "agy-remote" {
+		cmd := exec.Command(exe, "--socket", filepath.Join(h.sockDir, "r.sock"))
+		cmd.Env = append(os.Environ(), "PERSONA_FAKE_AGY_CALLER_CWD=1", "PERSONA_FAKE_AGY_REMOTE=1",
+			"PERSONA_FAKE_AGY_HOOK_SOCK_FILE="+hookSockFile, "PERSONA_FAKE_AGY_REPORT="+reportPath,
+			"PERSONA_FAKE_AGY_PREWARM_DONE="+prewarmMarker)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	}
 	type hubCallRecord struct {
 		Method    string
 		SessionID string
@@ -363,7 +378,7 @@ func TestAgyRuntimeWorkerFirstTurnCallerCwdAndPrewarm(t *testing.T) {
 				Assistant: q.Assistant,
 			})
 			hubMu.Unlock()
-			if q.SessionID.String() == "agy-space-first-turn" && q.CallerCwd == spaceCwd {
+			if q.SessionID.String() == session && q.CallerCwd == spaceCwd {
 				if !q.Assistant || !q.WithVisibility || !q.WithSOTASurface || !q.WithSOTASurfaceScene || q.SOTAClient == nil ||
 					q.SOTAClient.Client != assistantwire.CapabilityBudgetAntigravity || q.SOTAClient.BudgetBytes != 26_000 {
 					return nil, fmt.Errorf("unexpected Antigravity discovery shape: %+v", q)
@@ -422,7 +437,7 @@ func TestAgyRuntimeWorkerFirstTurnCallerCwdAndPrewarm(t *testing.T) {
 			if json.Unmarshal(raw, &res) == nil {
 				found := false
 				for _, l := range res.Launchers {
-					if l.Name == "agy" {
+					if l.Name == launcher {
 						found = true
 						break
 					}
@@ -441,7 +456,7 @@ func TestAgyRuntimeWorkerFirstTurnCallerCwdAndPrewarm(t *testing.T) {
 	// Trigger a brand-new Space assistant turn on agy before any session publication to the hub.
 	raw, err := h.call("assistant.send", map[string]any{
 		"cwd":      spaceCwd,
-		"launcher": "agy",
+		"launcher": launcher,
 		"text":     "Check my space status.",
 	})
 	if err != nil {
@@ -450,7 +465,7 @@ func TestAgyRuntimeWorkerFirstTurnCallerCwdAndPrewarm(t *testing.T) {
 	var sent struct {
 		SessionID string `json:"session_id"`
 	}
-	if err := json.Unmarshal(raw, &sent); err != nil || sent.SessionID != "agy-space-first-turn" {
+	if err := json.Unmarshal(raw, &sent); err != nil || sent.SessionID != session {
 		t.Fatalf("assistant.send reply = %s (err=%v)", string(raw), err)
 	}
 
@@ -483,10 +498,10 @@ func TestAgyRuntimeWorkerFirstTurnCallerCwdAndPrewarm(t *testing.T) {
 
 	spaceToolsCount := 0
 	for _, c := range toolsCalls {
-		if c.CallerCwd == "/forged/space" || c.CallerCwd == "/forged/other" || c.CallerCwd == "/forged/revoked" {
+		if strings.HasPrefix(c.CallerCwd, "/forged/") {
 			t.Fatalf("hub received forged caller_cwd: %+v", c)
 		}
-		if c.SessionID == "agy-space-first-turn" && c.Assistant {
+		if c.SessionID == session && c.Assistant {
 			if c.CallerCwd != spaceCwd {
 				t.Fatalf("bound assistant mcp.tools sent caller_cwd=%q, want %q (all=%+v)", c.CallerCwd, spaceCwd, toolsCalls)
 			}
@@ -504,12 +519,12 @@ func TestAgyRuntimeWorkerFirstTurnCallerCwdAndPrewarm(t *testing.T) {
 	if report.CallReply.IsError {
 		t.Fatalf("worker mcp.call returned error: %+v", report.CallReply)
 	}
-	if len(mcpCalls) != 1 || mcpCalls[0].SessionID != "agy-space-first-turn" || mcpCalls[0].CallerCwd != spaceCwd || mcpCalls[0].Name != "space_state_update" {
+	if len(mcpCalls) != 1 || mcpCalls[0].SessionID != session || mcpCalls[0].CallerCwd != spaceCwd || mcpCalls[0].Name != "space_state_update" {
 		t.Fatalf("hub mcp.call records = %+v, want single space_state_update with caller_cwd=%q", mcpCalls, spaceCwd)
 	}
 
 	// A missing or failed probe must never look like a successful refusal.
-	for name, raw := range map[string]json.RawMessage{"cross-session": report.CrossReply, "revoked": report.RevokedReply} {
+	for name, raw := range map[string]json.RawMessage{"cross-session": report.CrossReply, "shared": report.SharedReply, "revoked": report.RevokedReply} {
 		var reply assistantwire.MCPLocalToolsReply
 		if len(bytes.TrimSpace(raw)) == 0 {
 			t.Fatalf("%s probe returned no data", name)
@@ -521,4 +536,31 @@ func TestAgyRuntimeWorkerFirstTurnCallerCwdAndPrewarm(t *testing.T) {
 			t.Fatalf("%s probe returned unexpected tools for worker %d: %s", name, report.WorkerPID, raw)
 		}
 	}
+}
+
+func installLocalAgyProbe(t *testing.T, home, binDir, exe, hookSockFile, reportPath, prewarmMarker string) {
+	t.Helper()
+	fakeNode := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"-v\" ] || [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-e\" ]; then echo '22.14.0'; exit 0; fi\n" +
+		"PERSONA_FAKE_AGY_CALLER_CWD=1 " +
+		"PERSONA_FAKE_AGY_HOOK_SOCK_FILE=" + strconvQuote(hookSockFile) + " " +
+		"PERSONA_FAKE_AGY_REPORT=" + strconvQuote(reportPath) + " " +
+		"PERSONA_FAKE_AGY_PREWARM_DONE=" + strconvQuote(prewarmMarker) + " " +
+		"exec " + strconvQuote(exe) + " \"$@\"\n"
+	fakeNodePath := filepath.Join(binDir, "node")
+	if err := os.WriteFile(fakeNodePath, []byte(fakeNode), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pkgDir := filepath.Join(home, "runtime-pkgs", "persona-antigravity-runtime", "antigravity")
+	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "companion.mjs"), []byte("// test fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "runtime-pkgs", "persona-antigravity-runtime", "package.json"), []byte(`{"name":"persona-antigravity-runtime","version":"1.0.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PERSONA_RUNTIME_PACKAGES", filepath.Join(home, "runtime-pkgs"))
+	t.Setenv("PERSONA_NODEJS", fakeNodePath)
 }
