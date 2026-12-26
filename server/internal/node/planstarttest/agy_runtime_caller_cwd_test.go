@@ -424,7 +424,7 @@ func checkAgyFirstTurn(t *testing.T, launcher, session string) {
 		return prevHandler(ctx, method, raw)
 	}
 
-	// Wait until the fake agy companion registers its launcher with the node.
+	// The shell can advertise agy before the companion finishes its Assistant handshake.
 	deadline := time.Now().Add(15 * time.Second)
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()
@@ -437,7 +437,7 @@ func checkAgyFirstTurn(t *testing.T, launcher, session string) {
 			if json.Unmarshal(raw, &res) == nil {
 				found := false
 				for _, l := range res.Launchers {
-					if l.Name == launcher {
+					if l.Name == launcher && l.Assistant {
 						found = true
 						break
 					}
